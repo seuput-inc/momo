@@ -557,9 +557,30 @@ pub struct ResumeHandle {
 
 impl ResumeHandle {
     pub const WORKER_KEY: &'static str = "worker";
+    /// The conversations this one continues, oldest first and space-separated: the provider could not go on with them,
+    /// so the backend opened a new one that got the earlier messages as text (Antigravity's request media limit). The
+    /// chat moves here from whichever of them it still names, as a pending id's does once the provider names it. An id
+    /// stays on until a turn nobody replaced has reported it, so a lane that dropped a replaced turn's handle still
+    /// finds the conversation it holds.
+    pub const CONTINUES_KEY: &'static str = "continues";
 
     pub fn is_worker(&self) -> bool {
         self.metadata.contains_key(Self::WORKER_KEY)
+    }
+
+    /// The conversations this one continues ([`Self::CONTINUES_KEY`]), oldest first.
+    pub fn continued(&self) -> Vec<&str> {
+        self.metadata
+            .get(Self::CONTINUES_KEY)
+            .map_or_else(Vec::new, |ids| ids.split_whitespace().collect())
+    }
+
+    /// [`Self::continued`], taken off the handle: a saved handle never keeps them.
+    pub fn take_continued(&mut self) -> Vec<String> {
+        self.metadata
+            .remove(Self::CONTINUES_KEY)
+            .map(|ids| ids.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default()
     }
 
     pub fn new(backend: BackendId, native_id: impl Into<String>) -> Self {
@@ -627,12 +648,19 @@ pub struct HistoryMessage {
 /// Formats prior profile-neutral conversation turns into a concise handoff preamble prepended to
 /// the first prompt sent to a newly started Provider CLI thread after an account switch.
 pub fn format_history_handoff_prompt(history: &[HistoryMessage], user_prompt: &str) -> String {
+    format_history_prompt(
+        "Continue this conversation seamlessly. Prior conversation history before account switch:\n",
+        history,
+        user_prompt,
+    )
+}
+
+/// `intro`, one `Role: text` line per prior turn, then the current message: the layout every history handoff sends.
+pub fn format_history_prompt(intro: &str, history: &[HistoryMessage], user_prompt: &str) -> String {
     if history.is_empty() {
         return user_prompt.to_owned();
     }
-    let mut out = String::from(
-        "Continue this conversation seamlessly. Prior conversation history before account switch:\n",
-    );
+    let mut out = String::from(intro);
     for msg in history {
         let role = match msg.role.as_str() {
             "user" => "User",

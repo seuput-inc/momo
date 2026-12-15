@@ -17,6 +17,7 @@
 //! | Full access  | `agy acp --dangerously-skip-permissions`| 1.5.0+ | Runs tools without prompting                     |
 
 mod envelope;
+mod media;
 pub(crate) use envelope::clean_saved_reply;
 
 use crate::relock::Relock;
@@ -2122,6 +2123,14 @@ impl AcpRpcFailure {
         matches!(self, Self::JsonRpc { code: -32002, .. })
     }
 
+    /// agy refused the request for its inline media ([`media`]).
+    fn is_media_refusal(&self) -> bool {
+        match self {
+            Self::JsonRpc { message, data, .. } => media::refused(message, data.as_ref()),
+            Self::Agent(err) => media::refused(&err.to_string(), None),
+        }
+    }
+
     pub(super) fn into_agent_error(self) -> AgentError {
         match self {
             Self::JsonRpc { code, message, .. } => AgentError::Protocol {
@@ -2169,7 +2178,8 @@ fn stream_failure(obj: &Map<String, Value>) -> (String, String) {
 
 /// Normalizes Antigravity `RESOURCE_EXHAUSTED` / HTTP 429 / quota errors into the structured
 /// `account_quota_exhausted` error code so `usage::rotation::explicit` detects and cools down the
-/// exhausted quota pool cleanly.
+/// exhausted quota pool cleanly, and agy's refusal of a request's inline media into
+/// `antigravity_media_limit` with a message that says what to do.
 pub fn normalize_antigravity_error(
     default_code: &str,
     rpc_code: Option<i64>,
@@ -2185,6 +2195,10 @@ pub fn normalize_antigravity_error(
         .and_then(|d| d.get("error_code").or_else(|| d.get("statusCode")))
         .and_then(Value::as_i64);
     let (data_key, detail) = error_fields(data);
+    // agy's Go error chain says nothing a person can act on.
+    if media::refused(raw_message, data) {
+        return (media::LIMIT_CODE.to_owned(), media::REFUSED.to_owned());
+    }
     let raw_message = detail
         .filter(|msg| crate::usage::rotation::account_exhausted("", msg))
         .unwrap_or(raw_message);
@@ -2375,6 +2389,31 @@ fn parse_acp_current_mode(result: &Value, options: &[AcpConfigOptionInfo]) -> Op
         .or_else(|| find_mode_config_option(options).and_then(|opt| opt.current_value.clone()))
 }
 
+/// The end of a turn's prompt task, however it ends ([`AntigravityCliAdapter::send_turn`]): its cancel slot is
+/// released and, unless a newer turn replaced it, the conversations its handle continues come off the handle, since the
+/// lane learnt of them from this turn's events (a later handle, a hibernation's, continues nothing). The lane drops a
+/// replaced turn's events, so its mark stays for the next turn's ([`ResumeHandle::CONTINUES_KEY`]).
+struct TurnEnd {
+    runtime: Arc<AntigravitySessionRuntime>,
+    turn_gen: Option<u64>,
+    cancel_gen: u64,
+}
+
+impl Drop for TurnEnd {
+    fn drop(&mut self) {
+        let replaced = self
+            .runtime
+            .journal
+            .transcript
+            .relock()
+            .is_stale(self.turn_gen);
+        if !replaced && let Some(handle) = self.runtime.journal.resume_handle.relock().as_mut() {
+            handle.metadata.remove(ResumeHandle::CONTINUES_KEY);
+        }
+        self.runtime.active_cancel.finish(self.cancel_gen);
+    }
+}
+
 struct ReplayingHistoryGuard {
     flag: Arc<AtomicBool>,
 }
@@ -2452,6 +2491,9 @@ struct AcpSessionHandle {
     /// acp` holds `mcpServers` for its whole life, so a different one reopens the conversation on a fresh process.
     user_mcp: String,
     session_id: String,
+    /// Opened to continue the tab's conversation ([`Opening::Continue`]) and not the tab's yet: it becomes the tab's
+    /// once it is set up. One left so (its setup failed or was stopped) is closed, never used for the tab's turns.
+    continuing: bool,
     available_modes: Vec<String>,
     config_options: Vec<AcpConfigOptionInfo>,
     reported_permission_policy: Option<(String, String)>,
@@ -2767,13 +2809,21 @@ impl AntigravitySessionRuntime {
         if guard
             .as_ref()
             .is_some_and(|handle| handle.child_gen == expected_child_gen)
-            && let Some(handle) = guard.take()
         {
-            self.cancel_pending_permissions();
-            self.clear_active_slots_for(expected_child_gen);
-            handle.detach(true, drain_server).await;
-            self.had_session_approvals.store(false, Ordering::SeqCst);
+            self.close_held(&mut guard, drain_server).await;
         }
+    }
+
+    /// Closes the live session `held` holds (`session/close`), if any, and releases its lease (`drain_server`: the
+    /// server goes too once no other session uses it).
+    async fn close_held(&self, held: &mut Option<AcpSessionHandle>, drain_server: bool) {
+        let Some(handle) = held.take() else {
+            return;
+        };
+        self.cancel_pending_permissions();
+        self.clear_active_slots_for(handle.child_gen);
+        handle.detach(true, drain_server).await;
+        self.had_session_approvals.store(false, Ordering::SeqCst);
     }
 
     fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
@@ -2791,6 +2841,37 @@ impl AntigravitySessionRuntime {
             transcript.forget_native_id(&previous.native_id)?;
         }
         Ok(())
+    }
+
+    /// agy goes on with this chat in its new conversation `session_id` ([`Opening::Continue`]): the journal moves
+    /// there (the old conversation's goes once the turn has ended) and the handle names the conversations it continues
+    /// (those a replaced turn moved off too: the lane may have dropped that turn's handle), so the lane moves the
+    /// chat's places (a bot's home, work items) with it.
+    fn continue_conversation(&self, session_id: &str, media_from: usize) -> Result<(), AgentError> {
+        let mut handle = ResumeHandle::new(
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            session_id,
+        );
+        if let Some(acct) = &self.spec.account_id {
+            handle.set_account_id(acct.clone());
+        }
+        let mut slot = self.journal.resume_handle.relock();
+        if let Some(previous) = slot.as_ref()
+            && previous.native_id != session_id
+            && !is_pending_conversation(&previous.native_id)
+        {
+            let mut continued = previous.continued();
+            continued.push(&previous.native_id);
+            handle
+                .metadata
+                .insert(ResumeHandle::CONTINUES_KEY.into(), continued.join(" "));
+        }
+        *slot = Some(handle);
+        drop(slot);
+        self.journal
+            .transcript
+            .relock()
+            .continue_as(session_id, media_from)
     }
 }
 
@@ -3072,12 +3153,35 @@ async fn apply_acp_effort(handle: &mut AcpSessionHandle, effort: &str) -> Result
     Ok(())
 }
 
+/// What a new conversation that continues the chat is sent in place of `prompt` ([`media`]): the journal's messages
+/// before this turn's (`turn_input`) as text, then the message.
+fn continuation_prompt(
+    runtime: &AntigravitySessionRuntime,
+    turn_input: usize,
+    prompt: &str,
+    cut_off: bool,
+) -> String {
+    let transcript = runtime.journal.transcript.relock();
+    media::continuation_prompt(transcript.messages_before(turn_input), prompt, cut_off)
+}
+
+/// Which conversation [`ensure_acp_session`] opens when it has no live session for the tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opening {
+    /// The tab's own: `session/resume` (or `session/load`), or `session/new` while agy has not named one.
+    Current,
+    /// A new conversation that continues the tab's in text ([`media`]): the live session (and its conversation) is
+    /// closed first, and the new one holds the media of journal message `media_from` on.
+    Continue { media_from: usize },
+}
+
 /// Ensures a live leased `agy acp` session matching the runtime's current approval mode, applies
 /// any changed mode/model/effort, and returns `(lease, session_id, child_gen)`.
 async fn ensure_acp_session(
     runtime: &Arc<AntigravitySessionRuntime>,
     shared_pool: &Arc<AcpSharedServerPool>,
     turn: &TurnInput,
+    opening: Opening,
 ) -> Result<(Arc<AcpServerLease>, String, u64), AgentError> {
     let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
     let effective_model = runtime.spec.effective_model(turn.model_override.as_deref());
@@ -3102,19 +3206,17 @@ async fn ensure_acp_session(
     // The person's MCP servers as they are now (one added, signed in to or refreshed since this process opened):
     // `agy acp` keeps the `mcpServers` it was opened with, so a change reopens the conversation on a fresh process.
     let user_mcp = crate::agent::user_mcp::session_fingerprint(&runtime.spec);
+    let continues = matches!(opening, Opening::Continue { .. });
     if let Some(existing) = guard.as_ref()
-        && (!existing.lease.is_alive()
+        && (continues
+            || existing.continuing
+            || !existing.lease.is_alive()
             || existing.full_access != want_full_access
             || existing.system_prompt.as_deref() != system_prompt
             || existing.user_mcp != user_mcp)
-        && let Some(old) = guard.take()
     {
-        let mcp_changed = old.user_mcp != user_mcp;
-        runtime.cancel_pending_permissions();
-        let old_gen = old.child_gen;
-        runtime.clear_active_slots_for(old_gen);
-        old.detach(true, mcp_changed).await;
-        runtime.had_session_approvals.store(false, Ordering::SeqCst);
+        let mcp_changed = existing.user_mcp != user_mcp;
+        runtime.close_held(&mut guard, mcp_changed).await;
     }
 
     if guard.is_none() {
@@ -3455,6 +3557,7 @@ async fn ensure_acp_session(
             system_prompt: system_prompt.map(str::to_owned),
             user_mcp,
             session_id: String::new(),
+            continuing: continues,
             available_modes: Vec::new(),
             config_options: Vec::new(),
             reported_permission_policy: None,
@@ -3465,13 +3568,14 @@ async fn ensure_acp_session(
         };
 
         // Session open: `session/resume` (or `session/load` if unsupported; never silently
-        // replace a missing conversation with a blank `session/new`) or `session/new`.
+        // replace a missing conversation with a blank `session/new`) or `session/new` (no conversation
+        // yet, or one that continues the tab's in text: `Opening::Continue`).
         let handshake: Result<(String, Value), AgentError> = async {
             let existing_resume = runtime
                 .journal
                 .current_resume_handle()
                 .map(|h| h.native_id)
-                .filter(|id| !id.is_empty() && !is_pending_conversation(id));
+                .filter(|id| !continues && !id.is_empty() && !is_pending_conversation(id));
             let session_result = if let Some(resume_id) = existing_resume.as_deref() {
                 // Pre-bind `resume_id` before sending so replayed notifications route ONLY here.
                 lease.bind_session(resume_id);
@@ -3541,7 +3645,10 @@ async fn ensure_acp_session(
                 })?;
 
             lease.bind_session(&session_id);
-            runtime.set_resume_handle(ResumeHandle::new(backend, session_id.clone()))?;
+            // A conversation that continues the tab's becomes the tab's only once it is set up (below).
+            if !continues {
+                runtime.set_resume_handle(ResumeHandle::new(backend, session_id.clone()))?;
+            }
             Ok((session_id, session_result))
         }
         .await;
@@ -3589,35 +3696,57 @@ async fn ensure_acp_session(
     }
 
     let handle = guard.as_mut().expect("acp session initialized");
-    if !turn.attachments.is_empty() && !handle.image_prompts {
-        return Err(AgentError::UnsupportedCapability {
-            backend,
-            capability: "ACP image prompts".into(),
-        });
+    let setup: Result<(), AgentError> = async {
+        if !turn.attachments.is_empty() && !handle.image_prompts {
+            return Err(AgentError::UnsupportedCapability {
+                backend,
+                capability: "ACP image prompts".into(),
+            });
+        }
+        handle.sync_from_live_cache(&runtime.live_cache);
+        if !handle.full_access && handle.applied_mode.as_deref() != Some(desired_mode_id) {
+            apply_acp_mode(handle, desired_mode, desired_mode_id).await?;
+        } else if !handle.full_access
+            && matches!(desired_mode, ApprovalMode::Ask | ApprovalMode::ReadOnly)
+            && !handle.available_modes.is_empty()
+            && !handle.available_modes.iter().any(|m| m == desired_mode_id)
+        {
+            return Err(AgentError::UnsupportedCapability {
+                backend,
+                capability: format!("agy acp session mode `{desired_mode_id}`"),
+            });
+        }
+        if let Some(model) = effective_model
+            && handle.applied_model.as_deref() != Some(model)
+        {
+            apply_acp_model(handle, model).await?;
+        }
+        if let Some(effort) = effective_effort.as_deref()
+            && handle.applied_effort.as_deref() != Some(effort)
+        {
+            apply_acp_effort(handle, effort).await?;
+        }
+        Ok(())
     }
-    handle.sync_from_live_cache(&runtime.live_cache);
-    if !handle.full_access && handle.applied_mode.as_deref() != Some(desired_mode_id) {
-        apply_acp_mode(handle, desired_mode, desired_mode_id).await?;
-    } else if !handle.full_access
-        && matches!(desired_mode, ApprovalMode::Ask | ApprovalMode::ReadOnly)
-        && !handle.available_modes.is_empty()
-        && !handle.available_modes.iter().any(|m| m == desired_mode_id)
-    {
-        return Err(AgentError::UnsupportedCapability {
-            backend,
-            capability: format!("agy acp session mode `{desired_mode_id}`"),
-        });
+    .await;
+    // The conversation that continues the tab's becomes the tab's now, with nothing left to wait for: one whose setup
+    // failed is closed, and the tab's own conversation, journal and handle stay as they were (a stop drops this call
+    // before here, and the next turn closes what it left).
+    let continuing = handle.continuing;
+    let committed = setup.and_then(|()| match opening {
+        Opening::Continue { media_from } if continuing => {
+            runtime.continue_conversation(&handle.session_id, media_from)
+        }
+        _ => Ok(()),
+    });
+    if let Err(err) = committed {
+        if continuing {
+            runtime.close_held(&mut guard, false).await;
+        }
+        return Err(err);
     }
-    if let Some(model) = effective_model
-        && handle.applied_model.as_deref() != Some(model)
-    {
-        apply_acp_model(handle, model).await?;
-    }
-    if let Some(effort) = effective_effort.as_deref()
-        && handle.applied_effort.as_deref() != Some(effort)
-    {
-        apply_acp_effort(handle, effort).await?;
-    }
+    let handle = guard.as_mut().expect("acp session initialized");
+    handle.continuing = false;
     Ok((
         Arc::clone(&handle.lease),
         handle.session_id.clone(),
@@ -3939,6 +4068,9 @@ impl AgentAdapter for AntigravityCliAdapter {
             let runtime = runtime?;
             let my_gen = input.turn_gen;
             runtime.journal.record_user(&input)?;
+            // Where this message is in the journal: a new conversation that continues the chat gets what came
+            // before as text and holds the media from here on ([`media`]).
+            let turn_input = runtime.journal.transcript.relock().turn_input();
 
             let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
             let effective_prompt =
@@ -3953,6 +4085,12 @@ impl AgentAdapter for AntigravityCliAdapter {
                 // Wait for any previous turn's cancel/kill barrier to settle before touching the
                 // ACP session or updating `active_turn_gen` (#8).
                 let _turn_guard = runtime_bg.turn_gate.lock().await;
+                // Dropped before the gate, on every way out of this task.
+                let _turn_end = TurnEnd {
+                    runtime: Arc::clone(&runtime_bg),
+                    turn_gen: my_gen,
+                    cancel_gen: turn_gen,
+                };
 
                 let finish = |reason| AgentEvent::TurnFinished {
                     turn_id: input.turn_id.clone(),
@@ -3995,20 +4133,60 @@ impl AgentAdapter for AntigravityCliAdapter {
                         finish(TurnFinishReason::Interrupted),
                     )
                     .await;
-                    runtime_bg.active_cancel.finish(turn_gen);
                     return;
                 }
 
                 *runtime_bg.active_turn_gen.relock() = my_gen;
 
-                let session_ready = tokio::select! {
-                    res = ensure_acp_session(&runtime_bg, &shared_pool, &input) => Some(res),
-                    _ = &mut cancel_rx => None,
+                // agy refuses a request whose images pass its limit, and its conversation keeps every image it was
+                // sent ([`media`]). A message over the limit on its own is not sent; one that would take the images
+                // Momo sent into the conversation past the budget goes on in a new conversation at once.
+                let turn_media = crate::agent::attachments::decoded_total(&input.attachments);
+                let new_conversation = runtime_bg
+                    .journal
+                    .current_resume_handle()
+                    .is_none_or(|handle| is_pending_conversation(&handle.native_id));
+                let (held_media, handoff_pending) = {
+                    let transcript = runtime_bg.journal.transcript.relock();
+                    (
+                        transcript.media_before(turn_input),
+                        transcript.handoff_pending(),
+                    )
                 };
-                let (lease, acp_session_id, child_gen) = match session_ready {
+                // A conversation that continues the chat but never answered the message with the earlier ones (it
+                // failed, was stopped or refused) does not hold them: a new conversation gets them again.
+                let opening = if !new_conversation
+                    && (handoff_pending || media::over_budget(held_media, turn_media))
+                {
+                    Opening::Continue {
+                        media_from: turn_input,
+                    }
+                } else {
+                    Opening::Current
+                };
+                let session_ready = if turn_media > media::REQUEST_LIMIT {
+                    let message = media::too_large(turn_media);
+                    Some(Err((
+                        message.clone(),
+                        media::LIMIT_CODE.to_owned(),
+                        message,
+                    )))
+                } else {
+                    tokio::select! {
+                        res = ensure_acp_session(&runtime_bg, &shared_pool, &input, opening) => {
+                            Some(res.map_err(|err| {
+                                let msg = err.to_string();
+                                let (code, message) =
+                                    normalize_antigravity_error("antigravity_error", None, &msg, None);
+                                (msg, code, message)
+                            }))
+                        }
+                        _ = &mut cancel_rx => None,
+                    }
+                };
+                let (mut lease, mut acp_session_id, mut child_gen) = match session_ready {
                     Some(Ok(triple)) => triple,
-                    Some(Err(err)) => {
-                        let msg = err.to_string();
+                    Some(Err((msg, err_code, err_msg))) => {
                         if let Err(rec_err) = runtime_bg.journal.record_not_sent(
                             &msg,
                             TurnCheckpointOutcome::Error,
@@ -4022,14 +4200,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                             )
                             .await;
                         }
-                        let (err_code, err_msg) =
-                            normalize_antigravity_error("antigravity_error", None, &msg, None);
                         let _ = send_tagged(&tx, my_gen, &runtime_bg, failure(&err_code, err_msg))
                             .await;
                         let _ =
                             send_tagged(&tx, my_gen, &runtime_bg, finish(TurnFinishReason::Error))
                                 .await;
-                        runtime_bg.active_cancel.finish(turn_gen);
                         return;
                     }
                     None => {
@@ -4062,7 +4237,6 @@ impl AgentAdapter for AntigravityCliAdapter {
                             finish(TurnFinishReason::Interrupted),
                         )
                         .await;
-                        runtime_bg.active_cancel.finish(turn_gen);
                         return;
                     }
                 };
@@ -4085,7 +4259,15 @@ impl AgentAdapter for AntigravityCliAdapter {
                     let _ = send_tagged(&tx, my_gen, &runtime_bg, started).await;
                 }
 
-                let mut prompt_text = effective_prompt;
+                let mut prompt_text = effective_prompt.clone();
+                // At most one new conversation per turn: refused there too, the turn ends.
+                let mut continued = opening != Opening::Current;
+                if continued {
+                    let notice = failure(media::CONTINUED_CODE, media::CONTINUED.to_owned());
+                    let _ = send_tagged(&tx, my_gen, &runtime_bg, notice).await;
+                    prompt_text =
+                        continuation_prompt(&runtime_bg, turn_input, &effective_prompt, false);
+                }
                 let mut attachments = input.attachments.as_slice();
                 let mut recoveries = 0;
                 let mut closing: Vec<AgentEvent> = Vec::new();
@@ -4111,7 +4293,6 @@ impl AgentAdapter for AntigravityCliAdapter {
                                 finish(TurnFinishReason::Error),
                             )
                             .await;
-                            runtime_bg.active_cancel.finish(turn_gen);
                             return;
                         }
                     };
@@ -4133,6 +4314,54 @@ impl AgentAdapter for AntigravityCliAdapter {
                                 }
                             }
                             let refused = std::mem::take(&mut *runtime_bg.guard_refusals.relock());
+                            if matches!(&answer, Ok(Err(err)) if err.is_media_refusal()) {
+                                // agy refused the images its conversation holds: go on in a new conversation
+                                // once, unless this one held nothing but this message.
+                                if continued || new_conversation {
+                                    closing.push(failure(media::LIMIT_CODE, media::REFUSED.to_owned()));
+                                    closing.push(finish(TurnFinishReason::Error));
+                                    break;
+                                }
+                                continued = true;
+                                let cut_off = recoveries > 0
+                                    || runtime_bg.journal.transcript.relock().turn_has_steps();
+                                let opening = Opening::Continue { media_from: turn_input };
+                                let reopened = tokio::select! {
+                                    res = ensure_acp_session(
+                                        &runtime_bg, &shared_pool, &input, opening,
+                                    ) => Some(res),
+                                    _ = &mut cancel_rx => None,
+                                };
+                                match reopened {
+                                    Some(Ok(reopened)) => {
+                                        (lease, acp_session_id, child_gen) = reopened;
+                                        runtime_bg.live_cache.relock().begin_turn(child_gen);
+                                        *runtime_bg.active_turn_child.relock() = Some(child_gen);
+                                        *runtime_bg.guard_refusals.relock() = BotRefusals::default();
+                                        let notice =
+                                            failure(media::CONTINUED_CODE, media::CONTINUED.to_owned());
+                                        let _ = send_tagged(&tx, my_gen, &runtime_bg, notice).await;
+                                        prompt_text = continuation_prompt(
+                                            &runtime_bg, turn_input, &effective_prompt, cut_off,
+                                        );
+                                        attachments = input.attachments.as_slice();
+                                        closing.clear();
+                                        continue;
+                                    }
+                                    Some(Err(err)) => {
+                                        let (err_code, err_msg) = normalize_antigravity_error(
+                                            "antigravity_error",
+                                            None,
+                                            &err.to_string(),
+                                            None,
+                                        );
+                                        closing.push(failure(&err_code, err_msg));
+                                        closing.push(finish(TurnFinishReason::Error));
+                                    }
+                                    None => closing.push(finish(TurnFinishReason::Interrupted)),
+                                }
+                                break;
+                            }
                             let reason = match answer {
                                 Ok(Ok(result)) => {
                                     let usage = result.get("usage").and_then(Value::as_object)
@@ -4145,7 +4374,13 @@ impl AgentAdapter for AntigravityCliAdapter {
                                         .get("stopReason")
                                         .or_else(|| result.get("stop_reason"))
                                         .and_then(Value::as_str);
-                                    map_antigravity_finish_reason(stop_reason)
+                                    let reason = map_antigravity_finish_reason(stop_reason);
+                                    if !matches!(reason, TurnFinishReason::Interrupted | TurnFinishReason::Error) {
+                                        // The conversation answered: it holds the earlier messages it was given. A
+                                        // failed write leaves the mark to the next one (a new conversation at worst).
+                                        let _ = runtime_bg.journal.transcript.relock().handoff_delivered();
+                                    }
+                                    reason
                                 }
                                 Ok(Err(rpc_err)) => {
                                     let denied = !refused.calls.is_empty() && rpc_err.is_permission_denial();
@@ -4216,7 +4451,6 @@ impl AgentAdapter for AntigravityCliAdapter {
                         break;
                     }
                 }
-                runtime_bg.active_cancel.finish(turn_gen);
             });
 
             Ok(())
@@ -6084,13 +6318,25 @@ done"#,
     async fn until_finished(
         events: &mut crate::agent::adapter::AgentEventStream,
     ) -> Vec<AgentEvent> {
+        until_event(events, |event| {
+            matches!(event, AgentEvent::TurnFinished { .. })
+        })
+        .await
+    }
+
+    /// The events up to the first one `last` accepts.
+    #[cfg(unix)]
+    async fn until_event(
+        events: &mut crate::agent::adapter::AgentEventStream,
+        last: impl Fn(&AgentEvent) -> bool,
+    ) -> Vec<AgentEvent> {
         let mut seen = Vec::new();
         loop {
             let event = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
                 .await
-                .expect("no TurnFinished in time")
+                .expect("no such event in time")
                 .expect("event stream ended");
-            let done = matches!(event, AgentEvent::TurnFinished { .. });
+            let done = last(&event);
             seen.push(event);
             if done {
                 return seen;
@@ -8905,6 +9151,773 @@ done"#;
         assert_eq!(
             crate::agent::turn_state::resets_at_ms(&msg429),
             Some(1_800_000_000_000)
+        );
+    }
+
+    /// agy's refusal of a conversation's images, word for word as the owner's bot chat showed it (#693).
+    const AGY_MEDIA_REFUSAL: &str = "agent executor error: generating and executing: resolving message[568] media: \
+        mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824";
+
+    /// What a fake `agy acp` ([`media_agy`]) does with a conversation, by shell `case` patterns of its id (`-` matches
+    /// none): refuses its prompts for their media, fails them, holds the first prompt of all those until `session/cancel`
+    /// answers it as cancelled, or fails `session/set_model`. Any other prompt gets an answer with an envelope agy
+    /// appended (#650).
+    #[cfg(unix)]
+    struct AgyScript {
+        refuse: &'static str,
+        fail: &'static str,
+        hold_once: &'static str,
+        model_fails: &'static str,
+    }
+
+    /// `conv-full` holds more images than agy takes; every other conversation answers.
+    #[cfg(unix)]
+    const FULL: AgyScript = AgyScript {
+        refuse: "conv-full",
+        fail: "-",
+        hold_once: "-",
+        model_fails: "-",
+    };
+
+    /// A fake `agy acp` playing `script`; it names each new conversation `conv-fresh-N`.
+    #[cfg(unix)]
+    fn media_agy(dir: &Path, script: &AgyScript) -> PathBuf {
+        let body = format!(
+            r#"seq=0
+held=
+hung=
+answer() {{
+  echo "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"$sid\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"Recovered answer.restore user <USER_REQUEST>continue privately\"}}}}}}}}"
+  echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"stopReason\":\"end_turn\"}}}}"
+}}
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "{rpc_log}"
+  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  sid=$(printf '%s\n' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{\"promptCapabilities\":{{\"image\":true}}}}}}}}"
+      ;;
+    *'"method":"session/new"'*)
+      seq=$((seq + 1))
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"conv-fresh-$seq\"}}}}"
+      ;;
+    *'"method":"session/resume"'*|*'"method":"session/close"'*)
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"sessionId\":\"$sid\"}}}}"
+      ;;
+    *'"method":"session/set_model"'*)
+      case "$sid" in
+        {model_fails}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32000,\"message\":\"model unavailable here\"}}}}" ;;
+        *) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}" ;;
+      esac
+      ;;
+    *'"method":"session/cancel"'*)
+      if [ -n "$held" ]; then
+        echo "{{\"jsonrpc\":\"2.0\",\"id\":$held,\"result\":{{\"stopReason\":\"cancelled\"}}}}"
+        held=
+      fi
+      ;;
+    *'"method":"session/prompt"'*)
+      case "$sid" in
+        {refuse}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"{refusal}\"}}}}" ;;
+        {fail}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"upstream unavailable\"}}}}" ;;
+        {hold_once})
+          if [ -z "$hung" ]; then hung=1; held=$id; else answer; fi
+          ;;
+        *) answer ;;
+      esac
+      ;;
+  esac
+done"#,
+            rpc_log = dir.join("rpc.log").display(),
+            refuse = script.refuse,
+            fail = script.fail,
+            hold_once = script.hold_once,
+            model_fails = script.model_fails,
+            refusal = AGY_MEDIA_REFUSAL,
+        );
+        fake_agy(dir, "1.5.23", &body)
+    }
+
+    /// A fake `agy acp` that refuses every prompt to `conv-full` (with `refuse_all`, every prompt) for its media.
+    #[cfg(unix)]
+    fn media_limit_agy(dir: &Path, refuse_all: bool) -> PathBuf {
+        let refuse = if refuse_all { "*" } else { FULL.refuse };
+        media_agy(dir, &AgyScript { refuse, ..FULL })
+    }
+
+    #[cfg(unix)]
+    fn png(name: &str, data: &str) -> crate::agent::TurnAttachment {
+        crate::agent::TurnAttachment {
+            name: name.into(),
+            mime_type: "image/png".into(),
+            data_base64: Some(data.into()),
+            path: None,
+        }
+    }
+
+    /// The journal of agy conversation `native`: one exchange, a message with `image` and its answer.
+    #[cfg(unix)]
+    fn journal_with_image(
+        store: &Arc<JournalStore>,
+        cwd: &Path,
+        native: &str,
+        image: crate::agent::TurnAttachment,
+    ) {
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let mut journal = crate::agent::journal::CliTranscriptJournal::new(
+            backend,
+            cwd.into(),
+            None,
+            Some(Arc::clone(store)),
+            Some(native),
+        );
+        journal
+            .record_user("look at this", &[image], None, Some(1))
+            .unwrap();
+        for event in [
+            AgentEvent::TextDelta {
+                text: "A cat.".into(),
+                block_index: None,
+            },
+            AgentEvent::TurnFinished {
+                turn_id: None,
+                resume_handle: None,
+                reason: TurnFinishReason::Completed,
+            },
+        ] {
+            journal.observe_event(&event, Some(1)).unwrap();
+        }
+    }
+
+    /// A tab over `adapter` reopened on agy conversation `native`, with its event stream.
+    #[cfg(unix)]
+    async fn media_tab(
+        adapter: &AntigravityCliAdapter,
+        cwd: &Path,
+        native: Option<&str>,
+    ) -> (AgentSession, crate::agent::adapter::AgentEventStream) {
+        let mut spec = SessionSpec::new("tab-media", cwd);
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = match native {
+            Some(native) => adapter
+                .resume(ResumeHandle::new(adapter.id(), native), spec)
+                .await
+                .unwrap(),
+            None => adapter.start(spec).await.unwrap(),
+        };
+        let events = session.take_events().unwrap();
+        (session, events)
+    }
+
+    #[cfg(unix)]
+    fn media_turn(
+        prompt: &str,
+        turn_gen: u64,
+        images: Vec<crate::agent::TurnAttachment>,
+    ) -> TurnInput {
+        let mut turn = TurnInput::text(prompt);
+        turn.turn_gen = Some(turn_gen);
+        turn.attachments = images;
+        turn
+    }
+
+    /// The `session/prompt` frames agy received, in order.
+    #[cfg(unix)]
+    fn prompts_sent(dir: &Path) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("rpc.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|frame| frame["method"] == "session/prompt")
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn rpc_calls(dir: &Path, method: &str) -> usize {
+        let needle = format!(r#""method":"{method}""#);
+        std::fs::read_to_string(dir.join("rpc.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.contains(&needle))
+            .count()
+    }
+
+    /// The `sessionId` of each `method` frame agy received, in order.
+    #[cfg(unix)]
+    fn rpc_sessions(dir: &Path, method: &str) -> Vec<String> {
+        std::fs::read_to_string(dir.join("rpc.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|frame| frame["method"] == method)
+            .map(|frame| {
+                frame["params"]["sessionId"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn started_handle(events: &[AgentEvent]) -> ResumeHandle {
+        events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::TurnStarted {
+                    resume_handle: Some(handle),
+                    ..
+                } => Some((**handle).clone()),
+                _ => None,
+            })
+            .expect("the turn started with a handle")
+    }
+
+    /// The text of the last `session/prompt` agy received, and its conversation.
+    #[cfg(unix)]
+    fn last_prompt(dir: &Path) -> (String, String) {
+        let prompts = prompts_sent(dir);
+        let last = prompts.last().expect("a prompt went out");
+        (
+            last["params"]["sessionId"].as_str().unwrap().to_owned(),
+            last["params"]["prompt"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+    }
+
+    #[cfg(unix)]
+    fn is_continued_notice(event: &AgentEvent) -> bool {
+        matches!(event, AgentEvent::Error { code, .. } if code == media::CONTINUED_CODE)
+    }
+
+    #[cfg(unix)]
+    fn finished_handle(events: &[AgentEvent]) -> (TurnFinishReason, Option<ResumeHandle>) {
+        match events.last() {
+            Some(AgentEvent::TurnFinished {
+                reason,
+                resume_handle,
+                ..
+            }) => (*reason, resume_handle.as_deref().cloned()),
+            other => panic!("the turn did not finish: {other:?}"),
+        }
+    }
+
+    /// #693: agy refused every turn of the owner's bot chat once its conversation held more than 24 MiB of images.
+    /// The turn goes on in a new agy conversation that gets the earlier messages as text (an image as a placeholder)
+    /// and this message with its own image; the answer keeps no envelope agy appended (#650), the journal and the
+    /// handle move to the new conversation, and the person's message is saved as typed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_refusal_continues_the_turn_in_a_new_text_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        journal_with_image(&store, dir.path(), "conv-full", png("old.png", "b2xk"));
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(dir.path(), false))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
+        let turn = media_turn("what now?", 1, vec![png("now.png", "bm93")]);
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+
+        assert_eq!(error_codes(&seen), [media::CONTINUED_CODE], "{seen:?}");
+        assert_eq!(reply_text(&seen), "Recovered answer.");
+        let (reason, handle) = finished_handle(&seen);
+        assert_eq!(reason, TurnFinishReason::Completed);
+        let handle = handle.unwrap();
+        assert_eq!(handle.native_id, "conv-fresh-1");
+        assert_eq!(
+            handle
+                .metadata
+                .get(ResumeHandle::CONTINUES_KEY)
+                .map(String::as_str),
+            Some("conv-full")
+        );
+
+        let prompts = prompts_sent(dir.path());
+        assert_eq!(prompts.len(), 2, "{prompts:?}");
+        assert_eq!(prompts[0]["params"]["sessionId"], "conv-full");
+        assert_eq!(prompts[1]["params"]["sessionId"], "conv-fresh-1");
+        let retry = prompts[1]["params"]["prompt"].as_array().unwrap();
+        let text = retry[0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("\nUser: look at this\n[image left out: old.png]\nAssistant: A cat.\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("\nCurrent user message:\nwhat now?"),
+            "{text}"
+        );
+        let images: Vec<&Value> = retry.iter().filter(|b| b["type"] == "image").collect();
+        assert_eq!(images.len(), 1, "{retry:?}");
+        assert_eq!(images[0]["data"], "bm93");
+        let rpc = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
+        assert!(
+            !rpc.contains("b2xk"),
+            "an earlier image never goes to agy again: {rpc}"
+        );
+        let closed = rpc.find(r#""method":"session/close""#).unwrap();
+        assert!(
+            closed < rpc.find(r#""method":"session/new""#).unwrap(),
+            "{rpc}"
+        );
+
+        let backend = adapter.id();
+        let journal_of = |native| crate::agent::journal::cli_journal_id(backend, native);
+        assert!(!store.exists(&journal_of("conv-full")).unwrap());
+        assert!(store.exists(&journal_of("conv-fresh-1")).unwrap());
+        let saved = adapter.session_messages(&session).await;
+        let texts: Vec<&str> = saved
+            .iter()
+            .filter_map(|m| m["content"][0]["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            ["look at this", "A cat.", "what now?", "Recovered answer."]
+        );
+        let saved = serde_json::to_string(&saved).unwrap();
+        for private in [
+            "Continue this conversation",
+            "<USER_REQUEST>",
+            "continue privately",
+        ] {
+            assert!(!saved.contains(private), "{private}: {saved}");
+        }
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// Refused again in the new conversation, the turn ends after that one new conversation with one plain error,
+    /// never a loop; a conversation that held nothing but this message gets no new one at all.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_refusal_continues_once_per_turn_then_ends_with_a_plain_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        journal_with_image(&store, dir.path(), "conv-full", png("old.png", "b2xk"));
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(dir.path(), true))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
+        let turn = media_turn("again", 1, vec![png("now.png", "bm93")]);
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert_eq!(
+            error_codes(&seen),
+            [media::CONTINUED_CODE, media::LIMIT_CODE],
+            "{seen:?}"
+        );
+        assert!(seen.iter().any(
+            |e| matches!(e, AgentEvent::Error { code, message, .. } if code == media::LIMIT_CODE && message == media::REFUSED)
+        ));
+        assert!(!format!("{seen:?}").contains("mediaresolve"), "{seen:?}");
+        assert_eq!(finished_handle(&seen).0, TurnFinishReason::Error);
+        assert_eq!(rpc_calls(dir.path(), "session/new"), 1);
+        assert_eq!(prompts_sent(dir.path()).len(), 2);
+        adapter.stop(&mut session).await.unwrap();
+
+        let fresh = tempfile::tempdir().unwrap();
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(fresh.path(), true));
+        let (mut session, mut events) = media_tab(&adapter, fresh.path(), None).await;
+        let turn = media_turn("first", 1, vec![png("now.png", "bm93")]);
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert_eq!(error_codes(&seen), [media::LIMIT_CODE], "{seen:?}");
+        assert_eq!(finished_handle(&seen).0, TurnFinishReason::Error);
+        assert_eq!(rpc_calls(fresh.path(), "session/new"), 1);
+        assert_eq!(prompts_sent(fresh.path()).len(), 1);
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// Before a message goes out: one whose images would take what Momo sent into the conversation past the budget goes
+    /// to a new conversation first, so agy never refuses it (and the next message stays there), and one whose images
+    /// alone pass agy's limit is not sent at all.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_budget_moves_a_full_conversation_before_agy_can_refuse_it() {
+        use base64::Engine as _;
+        let encode = |bytes: u64| {
+            base64::engine::general_purpose::STANDARD
+                .encode(vec![0u8; usize::try_from(bytes).unwrap()])
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let big = png("big.png", &encode(media::CONVERSATION_BUDGET));
+        journal_with_image(&store, dir.path(), "conv-full", big);
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(dir.path(), false))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
+        let turn = media_turn("one more", 1, vec![png("now.png", "bm93")]);
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert_eq!(error_codes(&seen), [media::CONTINUED_CODE], "{seen:?}");
+        assert_eq!(reply_text(&seen), "Recovered answer.");
+        // The lane moves the chat as the turn starts.
+        let started = seen.iter().find_map(|e| match e {
+            AgentEvent::TurnStarted { resume_handle, .. } => resume_handle.as_deref(),
+            _ => None,
+        });
+        assert_eq!(started.map(|h| h.native_id.as_str()), Some("conv-fresh-1"));
+        assert_eq!(
+            started
+                .and_then(|h| h.metadata.get(ResumeHandle::CONTINUES_KEY))
+                .map(String::as_str),
+            Some("conv-full")
+        );
+        assert_eq!(rpc_calls(dir.path(), "session/resume"), 0);
+        let prompts = prompts_sent(dir.path());
+        assert_eq!(
+            prompts.len(),
+            1,
+            "agy never got the full conversation's prompt"
+        );
+        assert_eq!(prompts[0]["params"]["sessionId"], "conv-fresh-1");
+        let text = prompts[0]["params"]["prompt"][0]["text"].as_str().unwrap();
+        assert!(text.contains("[image left out: big.png]"), "{text}");
+
+        // What the new conversation holds is this message's image only: the next one stays there.
+        let turn = media_turn("and this", 2, vec![png("next.png", "bmV4dA==")]);
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(error_codes(&seen).is_empty(), "{seen:?}");
+        assert_eq!(rpc_calls(dir.path(), "session/new"), 1);
+        let prompts = prompts_sent(dir.path());
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[1]["params"]["prompt"][0]["text"], "and this");
+        adapter.stop(&mut session).await.unwrap();
+
+        let over = tempfile::tempdir().unwrap();
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(over.path(), false));
+        let (mut session, mut events) = media_tab(&adapter, over.path(), None).await;
+        let huge = png("huge.png", &encode(media::REQUEST_LIMIT + 1));
+        adapter
+            .send_turn(&session, media_turn("too much", 1, vec![huge]))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert_eq!(error_codes(&seen), [media::LIMIT_CODE], "{seen:?}");
+        assert!(seen.iter().any(|e| matches!(
+            e,
+            AgentEvent::Error { message, .. } if message.starts_with("This message's images come to 24.1 MiB")
+        )));
+        assert_eq!(finished_handle(&seen).0, TurnFinishReason::Error);
+        assert_eq!(
+            rpc_calls(over.path(), "initialize"),
+            0,
+            "agy was never started"
+        );
+        let saved = adapter.session_messages(&session).await;
+        assert_eq!(saved.len(), 2, "the message and why it was not sent");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// #693 review: a steer replaced the turn while its message was on its way to the new conversation, so the lane
+    /// drops that turn's end. The next turn's handle still names the conversation the chat moved off (with the one it
+    /// moved to: that one never took the earlier messages, so the turn goes on in another), and the lane moves the
+    /// chat's places from whichever it holds. A turn nobody replaced takes the mark off; nothing of the chat is lost.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_continuation_cut_off_by_a_steer_keeps_its_move_for_the_next_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        journal_with_image(&store, dir.path(), "conv-full", png("old.png", "b2xk"));
+        let script = AgyScript {
+            hold_once: "conv-fresh-1",
+            ..FULL
+        };
+        let adapter = AntigravityCliAdapter::with_binary(media_agy(dir.path(), &script))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
+        let turn = media_turn("what now?", 1, vec![png("now.png", "bm93")]);
+        adapter.send_turn(&session, turn).await.unwrap();
+        until_event(&mut events, is_continued_notice).await;
+        assert!(adapter.interrupt_for_steer(&session, 1));
+        let steer = media_turn("actually, this", 2, Vec::new());
+        adapter.send_turn(&session, steer).await.unwrap();
+
+        let replaced = until_finished(&mut events).await;
+        let (reason, handle) = finished_handle(&replaced);
+        assert_eq!(reason, TurnFinishReason::Interrupted);
+        let handle = handle.unwrap();
+        assert_eq!(handle.native_id, "conv-fresh-1");
+        assert_eq!(handle.continued(), ["conv-full"]);
+
+        let seen = until_finished(&mut events).await;
+        assert_eq!(reply_text(&seen), "Recovered answer.", "{seen:?}");
+        let started = started_handle(&seen);
+        assert_eq!(started.native_id, "conv-fresh-2");
+        assert_eq!(started.continued(), ["conv-full", "conv-fresh-1"]);
+        let (conversation, text) = last_prompt(dir.path());
+        assert_eq!(conversation, "conv-fresh-2");
+        assert!(
+            text.contains(
+                "User: look at this\n[image left out: old.png]\nAssistant: A cat.\nUser: what now?\n\
+                 [image left out: now.png]\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("\nCurrent user message:\nactually, this"),
+            "{text}"
+        );
+
+        // That turn was nobody's to replace: the next one continues nothing and stays in the conversation.
+        adapter
+            .send_turn(&session, media_turn("and then?", 3, Vec::new()))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        let started = started_handle(&seen);
+        assert_eq!(started.native_id, "conv-fresh-2");
+        assert!(started.continued().is_empty(), "{started:?}");
+        assert_eq!(
+            last_prompt(dir.path()),
+            ("conv-fresh-2".to_owned(), "and then?".to_owned())
+        );
+
+        let backend = adapter.id();
+        let journal_of = |native| crate::agent::journal::cli_journal_id(backend, native);
+        assert!(!store.exists(&journal_of("conv-full")).unwrap());
+        assert!(!store.exists(&journal_of("conv-fresh-1")).unwrap());
+        let saved = adapter.session_messages(&session).await;
+        let texts: Vec<&str> = saved
+            .iter()
+            .filter_map(|m| m["content"][0]["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                "look at this",
+                "A cat.",
+                "what now?",
+                "actually, this",
+                "Recovered answer.",
+                "and then?",
+                "Recovered answer."
+            ]
+        );
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// #693 review: the new conversation becomes the chat's only once it is set up. When its setup fails (here agy
+    /// cannot set the model there), it is closed and the chat stays on its conversation and journal; the next turn
+    /// opens that conversation again, never the empty one, and goes on from there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_continuation_whose_setup_fails_leaves_the_chat_where_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        journal_with_image(&store, dir.path(), "conv-full", png("old.png", "b2xk"));
+        let script = AgyScript {
+            model_fails: "conv-fresh-*",
+            ..FULL
+        };
+        let adapter = AntigravityCliAdapter::with_binary(media_agy(dir.path(), &script))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
+        let mut turn = media_turn("again", 1, vec![png("now.png", "bm93")]);
+        turn.model_override = Some("gemini-3-pro".into());
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(!seen.iter().any(is_continued_notice), "{seen:?}");
+        let (reason, handle) = finished_handle(&seen);
+        assert_eq!(reason, TurnFinishReason::Error);
+        let handle = handle.unwrap();
+        assert_eq!(handle.native_id, "conv-full");
+        assert!(handle.continued().is_empty());
+        assert_eq!(
+            rpc_sessions(dir.path(), "session/close"),
+            ["conv-full", "conv-fresh-1"],
+            "the new conversation is closed"
+        );
+        let backend = adapter.id();
+        let journal_of = |native| crate::agent::journal::cli_journal_id(backend, native);
+        assert!(store.exists(&journal_of("conv-full")).unwrap());
+        assert!(!store.exists(&journal_of("conv-fresh-1")).unwrap());
+
+        let turn = media_turn("once more", 2, Vec::new());
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert_eq!(error_codes(&seen), [media::CONTINUED_CODE], "{seen:?}");
+        assert_eq!(reply_text(&seen), "Recovered answer.");
+        assert_eq!(
+            rpc_sessions(dir.path(), "session/resume"),
+            ["conv-full", "conv-full"]
+        );
+        assert_eq!(
+            rpc_sessions(dir.path(), "session/prompt"),
+            ["conv-full", "conv-full", "conv-fresh-2"]
+        );
+        let (_, text) = last_prompt(dir.path());
+        assert!(
+            text.contains(
+                "User: look at this\n[image left out: old.png]\nAssistant: A cat.\nUser: again\n\
+                 [image left out: now.png]\n"
+            ),
+            "{text}"
+        );
+        let (_, handle) = finished_handle(&seen);
+        let handle = handle.unwrap();
+        assert_eq!(handle.native_id, "conv-fresh-2");
+        assert_eq!(handle.continued(), ["conv-full"]);
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    /// #693 review: the new conversation holds the earlier messages only once it answered the message that carries
+    /// them. When that message failed, was refused or was stopped, the next message gives them to a new conversation
+    /// again (never goes on without them); answered, the conversation stays.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_continuation_never_answered_gives_the_earlier_messages_again() {
+        for (ending, script) in [
+            (
+                "failed",
+                AgyScript {
+                    fail: "conv-fresh-1",
+                    ..FULL
+                },
+            ),
+            (
+                "refused",
+                AgyScript {
+                    refuse: "conv-full|conv-fresh-1",
+                    ..FULL
+                },
+            ),
+            (
+                "stopped",
+                AgyScript {
+                    hold_once: "conv-fresh-1",
+                    ..FULL
+                },
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+            journal_with_image(&store, dir.path(), "conv-full", png("old.png", "b2xk"));
+            let adapter = AntigravityCliAdapter::with_binary(media_agy(dir.path(), &script))
+                .with_journal_store(Arc::clone(&store));
+            let (mut session, mut events) =
+                media_tab(&adapter, dir.path(), Some("conv-full")).await;
+            let turn = media_turn("again", 1, vec![png("now.png", "bm93")]);
+            adapter.send_turn(&session, turn).await.unwrap();
+            if ending == "stopped" {
+                until_event(&mut events, is_continued_notice).await;
+                adapter.interrupt(&session).await.unwrap();
+            }
+            let seen = until_finished(&mut events).await;
+            let (reason, handle) = finished_handle(&seen);
+            assert_ne!(reason, TurnFinishReason::Completed, "{ending}: {seen:?}");
+            assert_eq!(handle.unwrap().native_id, "conv-fresh-1", "{ending}");
+
+            let turn = media_turn("next", 2, Vec::new());
+            adapter.send_turn(&session, turn).await.unwrap();
+            let seen = until_finished(&mut events).await;
+            assert_eq!(reply_text(&seen), "Recovered answer.", "{ending}: {seen:?}");
+            let started = started_handle(&seen);
+            assert_eq!(started.native_id, "conv-fresh-2", "{ending}");
+            assert_eq!(started.continued(), ["conv-fresh-1"], "{ending}");
+            let (conversation, text) = last_prompt(dir.path());
+            assert_eq!(conversation, "conv-fresh-2", "{ending}");
+            assert!(
+                text.contains(
+                    "User: look at this\n[image left out: old.png]\nAssistant: A cat.\nUser: again\n\
+                     [image left out: now.png]\n"
+                ),
+                "{ending}: {text}"
+            );
+            assert!(
+                text.ends_with("\nCurrent user message:\nnext"),
+                "{ending}: {text}"
+            );
+
+            let turn = media_turn("after", 3, Vec::new());
+            adapter.send_turn(&session, turn).await.unwrap();
+            let seen = until_finished(&mut events).await;
+            assert_eq!(reply_text(&seen), "Recovered answer.", "{ending}: {seen:?}");
+            assert_eq!(rpc_calls(dir.path(), "session/new"), 2, "{ending}");
+            assert_eq!(
+                last_prompt(dir.path()),
+                ("conv-fresh-2".to_owned(), "after".to_owned()),
+                "{ending}"
+            );
+            let saved = serde_json::to_string(&adapter.session_messages(&session).await).unwrap();
+            for private in [
+                "Continue this conversation",
+                "<USER_REQUEST>",
+                "continue privately",
+            ] {
+                assert!(!saved.contains(private), "{ending}: {private}: {saved}");
+            }
+            adapter.stop(&mut session).await.unwrap();
+        }
+    }
+
+    /// #693 review: a message whose images alone pass agy's limit is not sent, so none of its images are in the
+    /// conversation: the next message goes on there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_a_message_never_sent_leaves_the_conversation_as_it_was() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        journal_with_image(&store, dir.path(), "conv-full", png("old.png", "b2xk"));
+        let script = AgyScript {
+            refuse: "-",
+            ..FULL
+        };
+        let adapter = AntigravityCliAdapter::with_binary(media_agy(dir.path(), &script))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
+        let bytes = usize::try_from(media::REQUEST_LIMIT + 1).unwrap();
+        let huge = png(
+            "huge.png",
+            &base64::engine::general_purpose::STANDARD.encode(vec![0u8; bytes]),
+        );
+        adapter
+            .send_turn(&session, media_turn("too much", 1, vec![huge]))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert_eq!(error_codes(&seen), [media::LIMIT_CODE], "{seen:?}");
+
+        let turn = media_turn("just text", 2, Vec::new());
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(error_codes(&seen).is_empty(), "{seen:?}");
+        assert_eq!(rpc_calls(dir.path(), "session/new"), 0);
+        assert_eq!(
+            last_prompt(dir.path()),
+            ("conv-full".to_owned(), "just text".to_owned())
+        );
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[test]
+    fn a_media_refusal_reads_as_what_to_do_whichever_way_agy_reports_it() {
+        let failure = AcpRpcFailure::JsonRpc {
+            code: -32603,
+            message: "Internal error".into(),
+            data: Some(json!({ "details": AGY_MEDIA_REFUSAL })),
+        };
+        assert!(failure.is_media_refusal());
+        let (code, message) = failure.into_turn_error();
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            (media::LIMIT_CODE, media::REFUSED)
+        );
+        let streamed = json!({ "type": "error", "message": AGY_MEDIA_REFUSAL });
+        assert_eq!(
+            stream_failure(streamed.as_object().unwrap()),
+            (media::LIMIT_CODE.to_owned(), media::REFUSED.to_owned())
+        );
+        assert!(
+            !AcpRpcFailure::JsonRpc {
+                code: -32603,
+                message: "Internal error".into(),
+                data: None,
+            }
+            .is_media_refusal()
         );
     }
 }

@@ -1762,12 +1762,11 @@ impl Lane {
 
     fn adopt_native_handle(
         &mut self,
-        handle: crate::agent::ResumeHandle,
+        mut handle: crate::agent::ResumeHandle,
     ) -> crate::agent::ResumeHandle {
+        let continued = handle.take_continued();
         if let Some(old) = &self.agent.resume_handle
-            && old.backend == handle.backend
-            && crate::agent::journal::is_pending_native_id(&old.native_id)
-            && old.native_id != handle.native_id
+            && moves_conversation(old, &handle, &continued)
         {
             if self.item_worker_peer.is_none()
                 && let Some(file) = self.items_file.as_deref()
@@ -1781,6 +1780,14 @@ impl Lane {
             crate::agentctl::runtime::promote_bot_home(&self.cwd, &old.native_id, &handle);
         }
         self.agent.adopt_handle(handle)
+    }
+
+    /// The tab's session is the conversation `handle` names (a turn's, a hibernation's): the pool saves it.
+    fn adopt_session_handle(&mut self, handle: crate::agent::ResumeHandle) {
+        let native_id = handle.native_id.clone();
+        let handle = self.adopt_native_handle(handle);
+        self.set_tab_session(Some(native_id), false);
+        self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
     }
 
     fn set_tab_session(&mut self, path: Option<String>, is_new: bool) {
@@ -3880,10 +3887,7 @@ impl Lane {
                         .streaming
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     if let Some(handle) = resume_handle.as_deref().cloned() {
-                        let native_id = handle.native_id.clone();
-                        let handle = self.adopt_native_handle(handle);
-                        self.set_tab_session(Some(native_id), false);
-                        self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+                        self.adopt_session_handle(handle);
                     }
                 }
                 AgentEvent::TurnFinished {
@@ -3898,10 +3902,7 @@ impl Lane {
                         crate::usage::note_account_turn_succeeded(self.agent.account_id.as_deref());
                     }
                     if let Some(handle) = resume_handle.as_deref().cloned() {
-                        let native_id = handle.native_id.clone();
-                        let handle = self.adopt_native_handle(handle);
-                        self.set_tab_session(Some(native_id), false);
-                        self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+                        self.adopt_session_handle(handle);
                     }
                 }
                 _ => {}
@@ -4214,10 +4215,30 @@ impl Lane {
         self.emit_frame(value_frame(&frame), None);
     }
 
-    /// A superseded turn's request is never shown, so nobody can approve it.
-    fn drop_superseded_event(&self, event: &AgentEvent) {
-        if let AgentEvent::ApprovalRequested { request_id, .. } = event {
-            self.agent.decline_unshown(request_id);
+    /// A superseded turn's request is never shown, so nobody can approve it. A conversation it moved the chat off
+    /// stays moved (agy continued it in a new one, [`crate::agent::ResumeHandle::CONTINUES_KEY`]): the chat and its
+    /// places follow its handle, or they would stay on a conversation whose journal goes.
+    fn drop_superseded_event(&mut self, event: &AgentEvent) {
+        match event {
+            AgentEvent::ApprovalRequested { request_id, .. } => {
+                self.agent.decline_unshown(request_id);
+            }
+            AgentEvent::TurnStarted {
+                resume_handle: Some(handle),
+                ..
+            }
+            | AgentEvent::TurnFinished {
+                resume_handle: Some(handle),
+                ..
+            } if self
+                .agent
+                .resume_handle
+                .as_ref()
+                .is_some_and(|old| handle.continued().contains(&old.native_id.as_str())) =>
+            {
+                self.adopt_session_handle((**handle).clone());
+            }
+            _ => {}
         }
     }
 
@@ -4237,10 +4258,7 @@ impl Lane {
             Ok(hibernated) => {
                 self.agent.active = None;
                 if let Some(handle) = hibernated.handle {
-                    let native_id = handle.native_id.clone();
-                    let handle = self.adopt_native_handle(handle);
-                    self.set_tab_session(Some(native_id), false);
-                    self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+                    self.adopt_session_handle(handle);
                 }
                 self.set_status("asleep", Detail::default());
                 if let Some(reply) = reply {
@@ -7021,6 +7039,20 @@ impl Lane {
     }
 }
 
+/// Whether the backend's `next` handle moves the chat off `old` (its bot's home and sessions, the work items that
+/// name it go along): a Momo-named id the provider has named, or a conversation the provider continues in a new one
+/// (one of `continued`, [`crate::agent::ResumeHandle::CONTINUES_KEY`]). Another id is another conversation.
+fn moves_conversation(
+    old: &crate::agent::ResumeHandle,
+    next: &crate::agent::ResumeHandle,
+    continued: &[String],
+) -> bool {
+    old.backend == next.backend
+        && old.native_id != next.native_id
+        && (crate::agent::journal::is_pending_native_id(&old.native_id)
+            || continued.contains(&old.native_id))
+}
+
 /// A frame made from a JSON value.
 fn value_frame(value: &Value) -> Frame {
     Frame {
@@ -7033,6 +7065,125 @@ fn value_frame(value: &Value) -> Frame {
 pub async fn wait_all(exits: Vec<watch::Receiver<bool>>) {
     for mut exit in exits {
         let _ = exit.wait_for(|done| *done).await;
+    }
+}
+
+#[cfg(test)]
+mod conversation_move_tests {
+    use super::codex_r10_lane_tests::bare_lane;
+    use super::*;
+    use crate::agent::{ProviderCliKind, ResumeHandle, TurnFinishReason};
+
+    fn agy_handle(native: &str, continued: Option<&str>) -> ResumeHandle {
+        let mut handle =
+            ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Antigravity), native);
+        if let Some(ids) = continued {
+            handle
+                .metadata
+                .insert(ResumeHandle::CONTINUES_KEY.into(), ids.into());
+        }
+        handle
+    }
+
+    /// A chat whose agy conversation was over the media limit goes on in a new one: its bot home and work items follow
+    /// it there, as for a pending id agy named, from any conversation the new one continues; the marker never stays on
+    /// the saved handle.
+    #[test]
+    fn agy_media_continuation_moves_the_chat_like_a_named_pending_id() {
+        let pending = crate::agent::backends::antigravity::new_pending_conversation().unwrap();
+        let old = agy_handle("conv-full", None);
+        let mut next = agy_handle("conv-new", Some("conv-full"));
+        let continued = next.take_continued();
+        assert_eq!(continued, ["conv-full"]);
+        assert!(!next.metadata.contains_key(ResumeHandle::CONTINUES_KEY));
+        assert!(moves_conversation(&old, &next, &continued));
+        assert!(moves_conversation(&pending, &next, &[]));
+        // A conversation continued twice before the lane heard of the first: either one moves.
+        let mut twice = agy_handle("conv-newer", Some("conv-full conv-new"));
+        let continued = twice.take_continued();
+        assert_eq!(continued, ["conv-full", "conv-new"]);
+        assert!(moves_conversation(&old, &twice, &continued));
+        assert!(moves_conversation(&next, &twice, &continued));
+        // Another conversation, the same one, a stale marker or another backend move nothing.
+        let full = || vec!["conv-full".to_owned()];
+        assert!(!moves_conversation(&old, &next, &[]));
+        assert!(!moves_conversation(&old, &old, &full()));
+        assert!(!moves_conversation(&old, &next, &["conv-older".to_owned()]));
+        let claude = ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::ClaudeCode), "c");
+        assert!(!moves_conversation(&old, &claude, &full()));
+    }
+
+    /// #693: a steer replaced the turn that continued the chat's agy conversation in a new one, so the lane drops that
+    /// turn's end, and the next turn's handle no longer names the conversation it continued. The move still holds: the
+    /// chat follows the new conversation (`adopt_native_handle`: its bot home and work items go along), the tab names
+    /// it and the pool saves its handle without the marker. A replaced turn's other handles change nothing.
+    #[test]
+    fn a_replaced_turn_that_continued_the_conversation_still_moves_the_chat() {
+        let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _frames_tx, mut frames) = Events::capture();
+        let mut lane = bare_lane(
+            "tab-agy-steer",
+            inbox,
+            events,
+            AgentBackend::new(agy, None, None, None),
+        );
+        lane.quiet = false;
+        lane.agent.resume_handle = Some(agy_handle("conv-full", None));
+        lane.agent.begin_turn(None);
+        // The steer: turn 1 is replaced by turn 2.
+        lane.agent.begin_turn(None);
+        let replaced_end = |native, continued| AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Interrupted,
+            resume_handle: Some(Box::new(agy_handle(native, continued))),
+        };
+        let generation = lane.generation;
+        lane.on_agent_event(generation, Some(1), replaced_end("conv-other", None));
+        lane.on_agent_event(
+            generation,
+            Some(1),
+            replaced_end("conv-other", Some("conv-elsewhere")),
+        );
+        assert_eq!(
+            lane.agent.resume_handle.as_ref().unwrap().native_id,
+            "conv-full"
+        );
+        assert!(frames.try_recv().is_err(), "nothing moved");
+
+        lane.on_agent_event(
+            generation,
+            Some(1),
+            replaced_end("conv-fresh-1", Some("conv-full")),
+        );
+        let adopted = lane.agent.resume_handle.clone().unwrap();
+        assert_eq!(adopted.native_id, "conv-fresh-1");
+        assert!(adopted.continued().is_empty());
+        assert_eq!(lane.session_path.as_deref(), Some("conv-fresh-1"));
+        let mut told = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            let (head, _) = frame.parts();
+            let head: Value = serde_json::from_slice(head).unwrap();
+            told.push(head);
+        }
+        let saved: Vec<&Value> = told
+            .iter()
+            .filter(|head| head["event"] == "sidecar.resumeHandle")
+            .map(|head| &head["data"]["resumeHandle"])
+            .collect();
+        assert_eq!(saved.len(), 1, "{told:?}");
+        assert_eq!(saved[0]["nativeId"], "conv-fresh-1");
+        assert!(
+            saved[0]["metadata"]
+                .get(ResumeHandle::CONTINUES_KEY)
+                .is_none(),
+            "{told:?}"
+        );
+        assert!(
+            told.iter().any(|head| head["event"] == "sidecar.tabSession"
+                && head["data"]["sessionPath"] == "conv-fresh-1"),
+            "{told:?}"
+        );
     }
 }
 

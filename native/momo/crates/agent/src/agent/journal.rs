@@ -2009,6 +2009,15 @@ enum PendingCliItem {
     Message(ConversationMessage),
 }
 
+/// Journal header key: the message index from which the provider's current conversation holds the attachments
+/// (decimal; absent is 0). Earlier messages reached it as text only ([`CliTranscriptJournal::continue_as`]).
+const PROVIDER_MEDIA_FROM_KEY: &str = "providerMediaFrom";
+
+/// Journal entry key: `"1"` while the provider's conversation has not taken the earlier messages a new conversation
+/// that continues this one is sent first ([`CliTranscriptJournal::continue_as`]), any other value once it has
+/// ([`CliTranscriptJournal::handoff_delivered`]). The latest entry holds.
+const PROVIDER_HANDOFF_KEY: &str = "providerHandoffPending";
+
 /// Shared transcript recorder and [`JournalStore`] persister for Provider CLI adapters
 /// (`ClaudeCliAdapter`, `CodexCliAdapter`, `AntigravityCliAdapter`) so restored CLI sessions
 /// hydrate their prior user/assistant/tool history through `session_messages` and
@@ -2033,9 +2042,22 @@ pub struct CliTranscriptJournal {
     journal_id: Option<String>,
     /// The conversation id `journal_id` is named after.
     native_id: Option<String>,
-    /// The journal of a Momo-named conversation id ([`is_pending_native_id`]) the CLI's own id replaced: deleted once
-    /// the turn that moved the conversation off it has ended (the tab's saved handle names the new id by then).
-    retired_native_id: Option<String>,
+    /// The journals of conversation ids the conversation moved off: a Momo-named one ([`is_pending_native_id`]) the
+    /// CLI's own id replaced, or one the CLI continues in a new conversation ([`Self::continue_as`]). Each is deleted
+    /// once the turn that moved the conversation off it has ended (the tab's saved handle names the new id by then).
+    retired_native_ids: Vec<String>,
+    /// The first message whose attachments the provider's conversation holds: 0, or where the conversation it
+    /// continues in began ([`Self::continue_as`]; earlier ones reached it as text only). Kept in the journal header
+    /// ([`PROVIDER_MEDIA_FROM_KEY`]).
+    media_from: usize,
+    /// The provider's conversation continues this one ([`Self::continue_as`]) and has not answered the message that
+    /// gave it the earlier messages: the next turn gives them to a new conversation again
+    /// ([`PROVIDER_HANDOFF_KEY`]).
+    handoff_pending: bool,
+    /// [`Self::handoff_pending`] changed since the journal last recorded it.
+    handoff_dirty: bool,
+    /// The open turn's input message (the latest [`Self::record_user`]).
+    turn_input: Option<usize>,
     next_seq: u64,
     persisted_count: usize,
     context_reading: ContextReading,
@@ -2072,7 +2094,11 @@ impl CliTranscriptJournal {
             store,
             journal_id: None,
             native_id: None,
-            retired_native_id: None,
+            retired_native_ids: Vec::new(),
+            media_from: 0,
+            handoff_pending: false,
+            handoff_dirty: false,
+            turn_input: None,
             next_seq: 1,
             persisted_count: 0,
             context_reading: ContextReading::default(),
@@ -2101,6 +2127,17 @@ impl CliTranscriptJournal {
                     journal.model = snapshot.last_model().map(str::to_owned);
                 }
                 journal.context_reading = snapshot.context_reading().unwrap_or_default();
+                journal.media_from = snapshot
+                    .metadata
+                    .get(PROVIDER_MEDIA_FROM_KEY)
+                    .and_then(|at| at.parse::<usize>().ok())
+                    .unwrap_or(0)
+                    .min(snapshot.messages.len());
+                journal.handoff_pending = snapshot
+                    .metadata
+                    .get(PROVIDER_HANDOFF_KEY)
+                    .map(String::as_str)
+                    == Some("1");
                 journal.history = snapshot.messages;
                 journal.message_timestamps = snapshot.message_timestamps;
                 journal.persisted_count = journal.history.len();
@@ -2118,6 +2155,36 @@ impl CliTranscriptJournal {
     }
 
     pub fn bind_native_id(&mut self, native_id: &str) -> Result<(), AgentError> {
+        self.move_to(native_id, false)
+    }
+
+    /// The CLI goes on with this conversation in a new one of its own, `native_id`, that got the earlier messages as
+    /// text: the journal moves there whole (its mail and title too) and the old id's goes once this turn has ended, as
+    /// for a Momo-named id the CLI names. The new conversation holds the media of message `media_from` on, and has the
+    /// earlier messages only once it answered the message that carries them ([`Self::handoff_delivered`]).
+    pub fn continue_as(&mut self, native_id: &str, media_from: usize) -> Result<(), AgentError> {
+        self.media_from = media_from.min(self.history.len());
+        self.handoff_pending = true;
+        self.move_to(native_id, true)
+    }
+
+    /// The provider's conversation continues this one and has not taken the earlier messages yet
+    /// ([`Self::continue_as`]): the next message goes to a new conversation with them again.
+    pub fn handoff_pending(&self) -> bool {
+        self.handoff_pending
+    }
+
+    /// The provider's conversation answered the message that gave it the earlier messages.
+    pub fn handoff_delivered(&mut self) -> Result<(), AgentError> {
+        if !self.handoff_pending {
+            return Ok(());
+        }
+        self.handoff_pending = false;
+        self.handoff_dirty = true;
+        self.flush_to_disk()
+    }
+
+    fn move_to(&mut self, native_id: &str, continues: bool) -> Result<(), AgentError> {
         let trimmed = native_id.trim();
         if trimmed.is_empty() {
             return Ok(());
@@ -2125,8 +2192,12 @@ impl CliTranscriptJournal {
         let jid = cli_journal_id(self.backend, trimmed);
         let mut mail = BTreeMap::new();
         if self.journal_id.as_deref() != Some(jid.as_str()) {
-            // A Momo-named conversation the CLI just named: its journal goes once this turn has ended.
-            if self.native_id.as_deref().is_some_and(is_pending_native_id)
+            // A Momo-named conversation the CLI just named, or one it continues in a new conversation: its journal
+            // goes once this turn has ended.
+            if self
+                .native_id
+                .as_deref()
+                .is_some_and(|old| continues || is_pending_native_id(old))
                 && !is_pending_native_id(trimmed)
             {
                 if let (Some(store), Some(old)) = (&self.store, &self.journal_id)
@@ -2134,12 +2205,13 @@ impl CliTranscriptJournal {
                 {
                     mail = store.catalog_history(old)?.mail;
                 }
-                self.retired_native_id = self.native_id.take();
+                self.retired_native_ids.extend(self.native_id.take());
             }
             self.journal_id = Some(jid);
             self.native_id = Some(trimmed.to_owned());
             self.persisted_count = 0;
             self.context_dirty = self.context_reading != ContextReading::default();
+            self.handoff_dirty = self.handoff_pending;
             // The new journal gets the whole conversation and, mid-turn, the open turn's records so far.
             self.pending_checkpoints.clone_from(&self.turn_log);
         }
@@ -2185,6 +2257,7 @@ impl CliTranscriptJournal {
         self.turn_gen = turn_gen;
         self.next_reply = ReplyMeta::default();
         let index = self.history.len();
+        self.turn_input = Some(index);
         self.history
             .push(ConversationMessage::user_with_attachments(
                 text.to_owned(),
@@ -2201,6 +2274,7 @@ impl CliTranscriptJournal {
             // The turn never starts: its input record goes, and the message too unless it is already on disk. What
             // the replaced turn left stays queued for the next write.
             self.turn_open = false;
+            self.turn_input = None;
             self.turn_log.clear();
             if matches!(
                 self.pending_checkpoints.last(),
@@ -2277,7 +2351,7 @@ impl CliTranscriptJournal {
     }
 
     /// Whether `turn_gen` is a replaced turn's: the lane tagged it, and a newer input has another generation.
-    fn is_stale(&self, turn_gen: Option<u64>) -> bool {
+    pub fn is_stale(&self, turn_gen: Option<u64>) -> bool {
         matches!((turn_gen, self.turn_gen), (Some(event), Some(current)) if event != current)
     }
 
@@ -2565,21 +2639,65 @@ impl CliTranscriptJournal {
         Ok(())
     }
 
-    /// Deletes the journal a Momo-named conversation id kept before the CLI named it, once no turn is open (a failed
-    /// delete is tried again after the next turn).
+    /// Deletes the journals of the ids the conversation moved off ([`Self::retired_native_ids`]), once no turn is open
+    /// (a failed delete is tried again after the next turn).
     fn release_retired_journal(&mut self) {
         if self.turn_open {
             return;
         }
-        let (Some(store), Some(native)) = (&self.store, &self.retired_native_id) else {
+        let Some(store) = &self.store else {
             return;
         };
-        if store
-            .delete(&cli_journal_id(self.backend, native), Some(self.backend))
-            .is_ok()
-        {
-            self.retired_native_id = None;
-        }
+        let backend = self.backend;
+        self.retired_native_ids.retain(|native| {
+            store
+                .delete(&cli_journal_id(backend, native), Some(backend))
+                .is_err()
+        });
+    }
+
+    /// The open turn's input message (the end of the conversation outside a turn): where a new conversation that
+    /// continues this one starts holding media ([`Self::continue_as`]).
+    pub fn turn_input(&self) -> usize {
+        self.turn_input
+            .filter(|_| self.turn_open)
+            .unwrap_or(self.history.len())
+            .min(self.history.len())
+    }
+
+    /// The messages before message `end`: what a new conversation that continues this one there gets as text.
+    pub fn messages_before(&self, end: usize) -> &[ConversationMessage] {
+        &self.history[..end.min(self.history.len())]
+    }
+
+    /// Decoded bytes of the images the person's messages before message `end` put into the provider's current
+    /// conversation (those from where it began holding media, [`Self::continue_as`]); a message that never reached it
+    /// put none there.
+    pub fn media_before(&self, end: usize) -> u64 {
+        self.messages_before(end)
+            .iter()
+            .enumerate()
+            .skip(self.media_from)
+            .filter(|(at, message)| message.role == ConversationRole::User && !self.not_sent(*at))
+            .map(|(_, message)| super::attachments::decoded_total(&message.attachments))
+            .sum()
+    }
+
+    /// Whether message `at` never reached the provider: [`Self::record_not_sent`]'s notice follows it. A CLI journal's
+    /// only other error reply is the notice of a turn a crash cut off ([`INTERRUPTED_TURN_NOTICE`]), whose message may
+    /// have gone out.
+    fn not_sent(&self, at: usize) -> bool {
+        self.history.get(at + 1).is_some_and(|next| {
+            next.role == ConversationRole::Assistant
+                && next.is_error
+                && next.tool_calls.is_empty()
+                && next.content != INTERRUPTED_TURN_NOTICE
+        })
+    }
+
+    /// The open turn has steps already (text, a tool call or its result).
+    pub fn turn_has_steps(&self) -> bool {
+        self.turn_open && !self.pending.is_empty()
     }
 
     pub fn with_account(mut self, account: Option<String>) -> Self {
@@ -2602,24 +2720,36 @@ impl CliTranscriptJournal {
                 .metadata
                 .insert("catalogNativeId".into(), native.clone());
         }
-        if self.persisted_count == 0
-            && let Some(retired) = &self.retired_native_id
-        {
-            header
-                .metadata
-                .insert("previousPendingId".into(), retired.clone());
-            if let Some(old) = self.store.as_ref().and_then(|store| {
-                store
+        if self.persisted_count == 0 {
+            if let Some(pending) = self
+                .retired_native_ids
+                .iter()
+                .find(|id| is_pending_native_id(id))
+            {
+                header
+                    .metadata
+                    .insert("previousPendingId".into(), pending.clone());
+            }
+            // The latest id the conversation moved off names it.
+            if let Some(title) = self.retired_native_ids.iter().rev().find_map(|retired| {
+                let old = self
+                    .store
+                    .as_ref()?
                     .header(&cli_journal_id(self.backend, retired))
                     .ok()
-                    .flatten()
-            }) && let Some(title) = old
-                .metadata
-                .get("sessionTitle")
-                .filter(|text| usable_session_title(text))
-            {
-                header.metadata.insert("sessionTitle".into(), title.clone());
+                    .flatten()?;
+                old.metadata
+                    .get("sessionTitle")
+                    .filter(|text| usable_session_title(text))
+                    .cloned()
+            }) {
+                header.metadata.insert("sessionTitle".into(), title);
             }
+        }
+        if self.media_from > 0 {
+            header
+                .metadata
+                .insert(PROVIDER_MEDIA_FROM_KEY.into(), self.media_from.to_string());
         }
         header
     }
@@ -2633,6 +2763,7 @@ impl CliTranscriptJournal {
         if self.persisted_count >= self.history.len()
             && self.pending_checkpoints.is_empty()
             && !self.context_dirty
+            && !self.handoff_dirty
         {
             return Ok(());
         }
@@ -2666,6 +2797,19 @@ impl CliTranscriptJournal {
             )?;
             self.next_seq = self.next_seq.saturating_add(1);
             self.context_dirty = false;
+        }
+        if self.handoff_dirty {
+            store.append_entry(
+                jid,
+                &JournalEntry::Metadata {
+                    seq: self.next_seq,
+                    timestamp_ms: now_unix_ms(),
+                    key: PROVIDER_HANDOFF_KEY.into(),
+                    value: if self.handoff_pending { "1" } else { "0" }.into(),
+                },
+            )?;
+            self.next_seq = self.next_seq.saturating_add(1);
+            self.handoff_dirty = false;
         }
         while let Some(turn) = self.pending_checkpoints.first() {
             let entry = JournalEntry::Checkpoint {
@@ -4612,5 +4756,148 @@ mod tests {
             assert!(!history.iter().any(is_interrupted_notice));
             assert_eq!(store.load(&jid).unwrap().last_turn_outcome, Some(outcome));
         }
+    }
+
+    /// agy goes on with a conversation in a new one (its old one held more images than a request can carry): the
+    /// journal moves whole, with its title, the old one goes once the turn ends, and the images the new conversation
+    /// holds are counted from where it began, also after a reopen.
+    #[test]
+    fn a_continued_conversation_moves_its_journal_and_counts_media_from_where_it_began() {
+        use crate::agent::types::ProviderCliKind;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let image = |bytes: usize| TurnAttachment {
+            name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: Some(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                vec![7u8; bytes],
+            )),
+            path: None,
+        };
+        let finished = AgentEvent::TurnFinished {
+            turn_id: None,
+            resume_handle: None,
+            reason: TurnFinishReason::Completed,
+        };
+        let open = |native: &str| {
+            CliTranscriptJournal::new(
+                backend,
+                "/repo".into(),
+                None,
+                Some(store.clone()),
+                Some(native),
+            )
+        };
+        let mut journal = open("conv-full");
+        journal
+            .record_user("one", &[image(100)], None, Some(1))
+            .unwrap();
+        journal.observe_event(&finished, Some(1)).unwrap();
+        store
+            .set_catalog_title(&cli_journal_id(backend, "conv-full"), backend, "Neon chat")
+            .unwrap();
+        assert_eq!(journal.turn_input(), 1);
+        journal
+            .record_user("two", &[image(50)], None, Some(2))
+            .unwrap();
+        assert_eq!(journal.turn_input(), 1);
+        assert_eq!(journal.messages_before(1).len(), 1);
+        assert_eq!(journal.media_before(1), 100);
+        assert!(!journal.turn_has_steps());
+
+        journal.continue_as("conv-fresh", 1).unwrap();
+        let old = cli_journal_id(backend, "conv-full");
+        let new = cli_journal_id(backend, "conv-fresh");
+        assert!(
+            store.exists(&old).unwrap(),
+            "the old journal stays while the turn runs"
+        );
+        assert_eq!(journal.media_before(2), 50);
+        journal.observe_event(&finished, Some(2)).unwrap();
+        assert!(!store.exists(&old).unwrap());
+        let header = store.header(&new).unwrap().unwrap();
+        assert_eq!(header.metadata["catalogNativeId"], "conv-fresh");
+        assert_eq!(header.metadata["sessionTitle"], "Neon chat");
+        assert_eq!(header.metadata[PROVIDER_MEDIA_FROM_KEY], "1");
+        assert!(!header.metadata.contains_key("previousPendingId"));
+
+        let reopened = open("conv-fresh");
+        assert_eq!(reopened.omp_messages().len(), 2);
+        assert_eq!(reopened.turn_input(), 2);
+        assert_eq!(reopened.media_before(2), 50);
+    }
+
+    /// #693: a conversation that continues another holds the earlier messages only once it answered the message that
+    /// carried them, and a reopened tab still knows it has not; a message that never reached the provider (too many
+    /// images, stopped before it went) put no images there, while one a crash cut off may have.
+    #[test]
+    fn a_continuation_waits_for_its_answer_and_an_unsent_message_holds_no_media() {
+        use crate::agent::types::ProviderCliKind;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let image = |bytes: usize| TurnAttachment {
+            name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: Some(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                vec![7u8; bytes],
+            )),
+            path: None,
+        };
+        let open = |native: &str| {
+            CliTranscriptJournal::new(
+                backend,
+                "/repo".into(),
+                None,
+                Some(store.clone()),
+                Some(native),
+            )
+        };
+        let mut journal = open("conv-full");
+        journal
+            .record_user("one", &[image(100)], None, Some(1))
+            .unwrap();
+        assert!(!journal.handoff_pending());
+        journal.continue_as("conv-fresh-1", 0).unwrap();
+        assert!(journal.handoff_pending());
+        let failed = AgentEvent::TurnFinished {
+            turn_id: None,
+            resume_handle: None,
+            reason: TurnFinishReason::Error,
+        };
+        journal.observe_event(&failed, Some(1)).unwrap();
+        drop(journal);
+
+        let mut journal = open("conv-fresh-1");
+        assert!(journal.handoff_pending(), "its first message failed");
+        journal
+            .record_user("too big", &[image(3000)], None, Some(2))
+            .unwrap();
+        journal
+            .record_not_sent("not sent", TurnCheckpointOutcome::Error, Some(2))
+            .unwrap();
+        journal.record_user("text", &[], None, Some(3)).unwrap();
+        assert_eq!(journal.media_before(journal.turn_input()), 100);
+        let input = journal.turn_input();
+        journal.continue_as("conv-fresh-2", input).unwrap();
+        journal.handoff_delivered().unwrap();
+        assert!(!journal.handoff_pending());
+        drop(journal);
+        let reopened = open("conv-fresh-2");
+        assert!(!reopened.handoff_pending(), "answered");
+        assert_eq!(reopened.media_before(input + 1), 0);
+
+        // A crash cut the turn off: its message may have gone out.
+        let mut journal = open("conv-crash");
+        journal
+            .record_user("cut", &[image(40)], None, Some(1))
+            .unwrap();
+        drop(journal);
+        let mut reopened = open("conv-crash");
+        reopened.record_user("next", &[], None, Some(2)).unwrap();
+        assert_eq!(reopened.media_before(reopened.turn_input()), 40);
     }
 }

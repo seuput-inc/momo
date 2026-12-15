@@ -45,6 +45,17 @@ pub fn decoded(att: &TurnAttachment) -> Result<Vec<u8>, AgentError> {
     })
 }
 
+/// Bytes `att`'s inline data comes to once decoded, read off its base64 length (no copy is made).
+pub fn decoded_len(att: &TurnAttachment) -> u64 {
+    let data = att.data_base64.as_deref().unwrap_or_default();
+    data.trim_end_matches('=').len() as u64 * 3 / 4
+}
+
+/// What `attachments` come to once decoded ([`decoded_len`]).
+pub fn decoded_total<'a>(attachments: impl IntoIterator<Item = &'a TurnAttachment>) -> u64 {
+    attachments.into_iter().map(decoded_len).sum()
+}
+
 pub fn image_block(att: &TurnAttachment) -> Value {
     json!({"type":"image", "data": att.data_base64, "mimeType":att.mime_type.trim().to_ascii_lowercase()})
 }
@@ -77,6 +88,23 @@ pub fn pictures() -> Vec<TurnAttachment> {
             path: None,
         })
         .collect()
+}
+
+#[test]
+fn decoded_len_matches_the_decoded_payload() {
+    for raw in [&b""[..], b"a", b"ab", b"abc", b"abcd", &[0u8; 1000]] {
+        let att = TurnAttachment {
+            name: "image.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: Some(STANDARD.encode(raw)),
+            path: None,
+        };
+        assert_eq!(
+            decoded_len(&att),
+            decoded(&att).map_or(0, |d| d.len() as u64)
+        );
+    }
+    assert_eq!(decoded_total(&pictures()), 2);
 }
 
 #[test]
