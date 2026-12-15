@@ -2,6 +2,12 @@
 
 The coordinator's and the child's rules, and the turnaround defaults every brief carries: skill://momo/references/coordinator.md
 
+## Batch calls with `momo_ptc`
+
+For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_open` or `momo_session_stop`, prefer one `momo_ptc` plan. Call single steps and other tools (`momo_schedule`, `momo_a2ui`, `momo_bot`, `momo_skill`) directly.
+
+Give adjacent independent reads (`momo_sessions`, `momo_item` list/show) the same `group` to run in parallel. Compare and writes run in order. Pass earlier results with `{"$from":"task/id"}` in args, gate writes with `"when":{"at":"task/status","eq":"planned"}` and set a stable plan `request_id`. Open one session per step. Use `select` for just the fields you need, e.g. `["next/session"]`. Check `completedWrites` before retrying.
+
 ## Open
 
 `momo_session_open` takes one session's fields or `sessions: [ … ]` for several at once. Each: `message`, `folder`, `model` (a role or `provider/id`), `mode` (`goal` only, and it needs a `message`, which becomes the goal; leave it out for a plain first message), `worktree` (`true`, or `{branch, base}` where `base` is `HEAD` (default), `default` (the remote's default branch) or any branch, tag or commit the repo resolves). Shared: `show` (`background` default, `focus`, `split-right`, `split-down`). It returns the ids. On a paired host's tab it opens on that host. Set `model` to the role the session does, `worker`, `review`, `design`, `fastHelper` or `image`: Momo spreads that role’s opens across the models Settings › Orchestration sets for it on that host. Leaving `model` out opens a `worker` (a `throwaway` one too). An empty `image` pool uses only ChatGPT or Antigravity subscriptions. Other empty roles follow your current model and effort. A `provider/id`, model id or stock role bypasses the pools.

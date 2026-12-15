@@ -252,6 +252,14 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
             .find(|t| t["name"] == name)
             .unwrap();
         assert_eq!(schema.input_schema, public["parameters"]);
+        // The CLI adapters receive the same schema through MCP tools/list.
+        if name == "momo_ptc" {
+            let mcp = super::available_host_tools()
+                .into_iter()
+                .find(|tool| tool.name == name)
+                .unwrap();
+            assert_eq!(json!(mcp)["inputSchema"], public["parameters"]);
+        }
         if name != "momo_generate_image" {
             assert_eq!(schema.input_schema, TOOLS["arguments"][name]);
         }

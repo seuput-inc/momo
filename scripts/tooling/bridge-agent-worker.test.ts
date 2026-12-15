@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import desktop from "../../native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json";
 import { methods, WORKER_CONTRACT } from "../../resources/gui-bridge/agent-control";
@@ -47,6 +48,23 @@ it("routes chat, worker and bot requests through Momo's native MCP and skill too
 	expect(description("momo_app_list")).toContain("query=mcp");
 	expect(description("momo_app")).toContain("extensions.install_mcp");
 	expect(description("momo_skill")).toContain("Skills Hub");
+});
+
+it("keeps coordinator batching guidance aligned with the host plan schema", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false }, null);
+	const guide = (name: string) => readFileSync(`resources/momo-builtin/skills/momo/references/${name}.md`, "utf8");
+	const orchestration = guide("orchestration");
+	const schema = desktop.hostTools.find(tool => tool.name === "momo_ptc")?.parameters.properties;
+	const allowed = schema?.steps?.items.properties.tool.enum;
+	expect(allowed).toBeDefined();
+	for (const text of [bot, orchestration, guide("bots"), guide("coordinator")]) {
+		for (const term of ["momo_ptc", "group", "$from", "when", "request_id", "select"]) expect(text).toContain(term);
+	}
+	for (const text of [bot, orchestration]) {
+		const rule = text.split("\n").find(line => line.includes("2+ calls"));
+		expect(rule?.split("prefer one")[0].match(/momo_\w+/g)).toEqual(allowed);
+		expect(rule).toContain("directly");
+	}
 });
 
 describe("worker system maintenance", () => {
