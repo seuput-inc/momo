@@ -11,6 +11,7 @@
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { IpcSidecarStatusPayload } from "../../shared/ipc-types";
 import type {
@@ -28,6 +29,7 @@ import type {
 	TodoPhase,
 } from "../../shared/rpc-types";
 import { TurnStatusRow } from "../components/chat/ChatStream";
+import { MessageBubble } from "../components/chat/MessageBubble";
 import { ThinkingLevelField } from "../components/layout/composer/ThinkingControl";
 import { formatClock } from "../lib/format";
 import { I18nProvider, translate } from "../lib/i18n";
@@ -2498,6 +2500,68 @@ describe("hydrateSession streaming reconcile (F-HYDRATE)", () => {
 		expect(sessionRuntimeStore<MessagesStore>("t-page", "messages")?.getState().messages).toEqual([hydrated]);
 		expect(commandForTab.mock.calls.some(call => call[1]?.type === "get_transcript_page")).toBe(true);
 	});
+
+	it.each(["echo", "short tail", "delivery", "commit"])(
+		"keeps one attached prompt above its reply when a paired tail races the %s",
+		async stage => {
+			const { commandForTab } = installTabRoutedMockOmp();
+			const tab = `picture-${stage}`;
+			const session = seedReadyTab(tab);
+			const store = sessionRuntimeStore<MessagesStore>(tab, "messages")!;
+			const text = { type: "text", text: "[Image #1] 사용량 확인" } as const;
+			const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+			const image = { type: "image", data: png, mimeType: "image/png" } as const;
+			const prompt: AgentMessage = { role: "user", content: [text, image], timestamp: 1, entryId: "agy:e-1" };
+			const answer: AgentMessage = { role: "assistant", content: "done", timestamp: 2, entryId: "agy:e-2" };
+			// A host that declined read_image_blob left the address of the bytes in the page.
+			const ref = "blob:sha256:6b7fa434f92a8b80aab02d9bf1a12e49ffcae424e4013a1c4f68b67e3d2bbcd0";
+			const page = [{ ...prompt, content: [text, { type: "image", mimeType: image.mimeType, data: ref }] }, answer];
+			const original = commandForTab.getMockImplementation()!;
+			commandForTab.mockImplementation(async (tabId, command) =>
+				command.type === "get_transcript_page"
+					? success(
+							stage === "short tail"
+								? { messages: page, totalMessages: 3, startIndex: 1, prevCursor: "before-picture" }
+								: { messages: page, totalMessages: 2 },
+						)
+					: original(tabId, command),
+			);
+			// A screenshot over the page budget leaves the previous turn just outside the tail.
+			if (stage === "short tail")
+				store.getState().appendMessage({ role: "assistant", content: "earlier", entryId: "previous" });
+			store.getState().appendLiveMessage({
+				role: "user",
+				content: prompt.content,
+				timestamp: 30_001,
+				optimistic: true,
+				optimisticAfterEntryId: store.getState().messages.at(-1)?.entryId ?? null,
+			});
+			const hydration = hydrateTabSession(tab);
+			if (stage === "delivery" || stage === "commit") {
+				store
+					.getState()
+					.applyEvents([
+						{ type: "agent_start" },
+						{ type: "message_start", message: prompt },
+						{ type: "message_end", message: prompt },
+						{ type: "message_end", message: answer },
+					]);
+				if (stage === "commit") store.getState().applyEvents([{ type: "agent_end", messages: [prompt, answer] }]);
+				session.setState(state => ({ eventVersion: state.eventVersion + 1 }));
+			}
+			await hydration;
+			const { messages, liveMessages } = store.getState();
+			expect(transcriptRows(messages, liveMessages).map(row => row.role)).toEqual(["user", "assistant"]);
+			const html = renderToStaticMarkup(
+				<I18nProvider>
+					<MessageBubble message={messages[0]} />
+				</I18nProvider>,
+			);
+			expect(html).toContain(`src="data:image/png;base64,${png}"`);
+			expect(html).not.toContain("data-image-unavailable");
+			expect(messages[1]).toEqual(answer);
+		},
+	);
 
 	it("retains loaded older history and its cursor when a tail-only rehydrate reconciles live ids", async () => {
 		const { commandForTab } = installTabRoutedMockOmp();

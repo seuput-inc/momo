@@ -1,0 +1,86 @@
+import type { AgentMessage, ImageContent, MessagesPage } from "../../shared/rpc-types";
+import { WEB_BLOB_URL_PREFIX } from "../../shared/web-protocol";
+import { base64ToBytes } from "../web/download";
+
+export const BLOB_REF_PREFIX = "blob:sha256:";
+
+export function imageBytes(data: string, mimeType: string): string {
+	const prefix = `data:${mimeType};base64,`;
+	return data?.startsWith(prefix) ? data.slice(prefix.length) : data;
+}
+
+function pictures(message: AgentMessage): ImageContent[] {
+	return message.role === "user" && Array.isArray(message.content)
+		? message.content.filter(block => block.type === "image")
+		: [];
+}
+
+/** A web page gets new URLs for the same pictures on each read. A scrubbed snapshot has neither URL nor bytes. */
+export function samePromptPictures(left: AgentMessage, right: AgentMessage): boolean {
+	const a = pictures(left);
+	const b = pictures(right);
+	if (a.length !== b.length) return false;
+	if (!a.length) return true;
+	if (left.entryId && right.entryId && left.entryId !== right.entryId) return false;
+	if (left.optimistic && !left.optimisticDelivered && (right.promptFrom || right.fromOtherViewer)) return false;
+	return a.every((image, i) => {
+		const other = b[i];
+		if (image.mimeType !== other.mimeType) return false;
+		const web = image.blobUrl?.startsWith(WEB_BLOB_URL_PREFIX);
+		const otherWeb = other.blobUrl?.startsWith(WEB_BLOB_URL_PREFIX);
+		if (web || otherWeb) {
+			if (web && otherWeb) return true;
+			const inline = web ? other : image;
+			return !!inline.data && !inline.data.startsWith(BLOB_REF_PREFIX);
+		}
+		return imageBytes(image.data, image.mimeType) === imageBytes(other.data, other.mimeType);
+	});
+}
+
+/**
+ * A paired host may have sent the picture live but declined its later blob read. Recover only bytes that
+ * verify against the page's address. A repeated caption or a position in the transcript proves nothing.
+ */
+export async function recoverPromptPictures(
+	page: MessagesPage,
+	live: AgentMessage[],
+	committed: AgentMessage[],
+): Promise<MessagesPage> {
+	const missing = new Set<string>();
+	const ids = new Set<string>();
+	for (const row of page.messages) {
+		for (const image of pictures(row)) {
+			if (!image.data?.startsWith(BLOB_REF_PREFIX)) continue;
+			missing.add(image.data);
+			if (row.entryId) ids.add(row.entryId);
+		}
+	}
+	if (!missing.size) return page;
+	const found = new Map<string, string>();
+	for (const row of [...live, ...committed.filter(row => row.entryId && ids.has(row.entryId))]) {
+		for (const image of pictures(row)) {
+			if (!missing.size) break;
+			const data = imageBytes(image.data, image.mimeType);
+			if (!data || data.startsWith(BLOB_REF_PREFIX)) continue;
+			try {
+				const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", base64ToBytes(data)));
+				const ref = BLOB_REF_PREFIX + Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
+				if (missing.delete(ref)) found.set(ref, data);
+			} catch {
+				// A malformed picture or unavailable Web Crypto must not fail the transcript read.
+			}
+		}
+	}
+	// Do not vouch for missing bytes with ifVersion. The next tab switch can retry the blob read.
+	const version = missing.size ? undefined : page.version;
+	if (!found.size) return { ...page, version };
+	const messages = page.messages.map(row => {
+		if (!Array.isArray(row.content) || !pictures(row).some(image => found.has(image.data))) return row;
+		const content = row.content.map(block => {
+			const data = block.type === "image" && found.get(block.data);
+			return data ? { ...block, data } : block;
+		});
+		return { ...row, content };
+	});
+	return { ...page, version, messages };
+}

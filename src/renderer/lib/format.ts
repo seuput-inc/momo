@@ -7,6 +7,7 @@ import { WEB_BLOB_URL_PREFIX } from "../../shared/web-protocol";
 import { parseAnsi } from "./ansi";
 import { getCurrentLanguage, translate } from "./i18n";
 import { PREVIEW_TEXT_CHARS } from "./preview";
+import { BLOB_REF_PREFIX, imageBytes } from "./prompt-images";
 
 /** Join class names, dropping falsy parts. */
 export function cx(...parts: Array<string | false | null | undefined>): string {
@@ -464,19 +465,13 @@ export function resultBodyText(result: unknown): string {
 
 const SINGLE_IMAGE_KEYS = ["image", "screenshot", "dataUrl", "data_url", "content"] as const;
 const MULTI_IMAGE_KEYS = [...SINGLE_IMAGE_KEYS, "images", "details"] as const;
-/**
- * Stock's persisted stand-in for image bytes it moved to its blob store. Main
- * restores the bytes before a transcript reaches the renderer; one still here
- * means the blob itself is gone.
- */
-const BLOB_REF_PREFIX = "blob:sha256:";
 
 /**
  * An image payload's source: its data URL, or the payload itself when it holds
  * no bytes to draw (a blob reference whose blob is gone, or empty data).
  */
 function imageSource(data: string, mimeType: string): string {
-	return data && !data.startsWith(BLOB_REF_PREFIX) ? `data:${mimeType};base64,${data}` : data;
+	return data && !data.startsWith(BLOB_REF_PREFIX) ? `data:${mimeType};base64,${imageBytes(data, mimeType)}` : data;
 }
 
 /** The URL a paired page's host keeps a large picture behind (`ImageContent.blobUrl`), or null. */

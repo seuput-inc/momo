@@ -1,4 +1,5 @@
 import type { AgentMessage } from "../../shared/rpc-types";
+import { samePromptPictures } from "./prompt-images";
 
 /**
  * Identity shared by live delivery, persisted transcript reconciliation, and viewport anchors:
@@ -29,7 +30,12 @@ function withoutReadGroup(key: string, value: unknown): unknown {
  */
 function comparableContent(message: AgentMessage): unknown {
 	const blocks = typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;
-	return blocks?.filter(block => block.type !== "text" || block.text.trim().length > 0);
+	const visible = blocks?.filter(block => block.type !== "text" || block.text.trim().length > 0);
+	// Compare the pictures separately by their payload. Stringifying a screenshot copies megabytes,
+	// and the journal can write the same fields in another order.
+	if (message.role === "user" && visible?.some(block => block.type === "image"))
+		return visible.map(block => (block.type === "image" ? null : block.type === "text" ? block.text : block));
+	return visible;
 }
 
 /** User text can arrive as either a string or text blocks on the wire; read calls with or without bridge metadata. */
@@ -37,7 +43,8 @@ export function sameMessageContent(left: AgentMessage, right: AgentMessage): boo
 	return (
 		left.role === right.role &&
 		JSON.stringify(comparableContent(left), withoutReadGroup) ===
-			JSON.stringify(comparableContent(right), withoutReadGroup)
+			JSON.stringify(comparableContent(right), withoutReadGroup) &&
+		(left.role !== "user" || samePromptPictures(left, right))
 	);
 }
 

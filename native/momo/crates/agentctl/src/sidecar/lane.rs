@@ -2517,6 +2517,7 @@ impl Lane {
                             | "get_queue"
                             | "get_transcript"
                             | "get_transcript_page"
+                            | "read_image_blob"
                             | "get_messages"
                             | "get_last_assistant_text"
                             | "set_session_name"
@@ -7631,6 +7632,62 @@ mod codex_r10_lane_tests {
                 () = async { while let Some(msg) = rx.recv().await { lane.handle(msg); } } => panic!("lane ended"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_paired_transcript_picture_can_be_read_through_the_host_lane() {
+        use crate::sidecar::LocalCommand;
+
+        let tab = "paired-picture";
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _tx, _frames) = Events::capture();
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            None,
+            None,
+            None,
+        );
+        let data = "AQID".repeat(512);
+        agent.transcript.hydrate_history(
+            tab,
+            vec![
+                json!({"role":"user","content":[{"type":"text","text":"[Image #1] check"},
+                    {"type":"image","mimeType":"image/png","data":data}]}),
+                json!({"role":"assistant","content":"done"}),
+            ],
+        );
+        let mut lane = bare_lane(tab, inbox, events, agent);
+        lane.status = "ready";
+        let mut send = |command| {
+            let (reply, answer) = oneshot::channel();
+            lane.handle(Msg::LocalCommand {
+                spawn: None,
+                command,
+                timeout: COMMAND_TIMEOUT,
+                reply,
+            });
+            answer
+        };
+        let page = send(
+            LocalCommand::from_page(&json!({
+                "type":"get_transcript_page","fromEnd":true,"imageRefs":true
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        let reference = &page["data"]["messages"][0]["content"][1]["data"];
+        assert!(reference.as_str().unwrap().starts_with("blob:sha256:"));
+        let blob = send(LocalCommand::internal(json!({
+            "type":"read_image_blob","ref":reference
+        })))
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("host lane declined its own picture");
+        assert_eq!(blob["data"]["data"], data);
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import type { AgentMessage, AgentSessionEvent } from "../../shared/rpc-types";
+import { extractResultImage } from "../lib/format";
 import { createMessagesStore, mergeFetchedTranscript, transcriptRows } from "./messages";
 
 const PROMPT = "안녕";
@@ -256,6 +257,60 @@ describe("a prompt and its reply", () => {
 			]);
 		expect(shown()).toEqual(["user:A의 질문", "assistant:A에게 답", "user:B의 질문"]);
 		expect(store.getState().liveMessages).toEqual([]);
+	});
+
+	it("matches fresh web picture URLs to the same delivery, keeping the newest URL through replay", () => {
+		const picture = (blobUrl: string): AgentMessage => ({
+			...user(PROMPT, 1, "entry"),
+			content: [
+				{ type: "text", text: PROMPT },
+				{ type: "image", data: "", mimeType: "image/png", blobUrl },
+			],
+		});
+		const delivery = picture("/blob/live");
+		const page = picture("/blob/page");
+		apply({ type: "message_end", message: delivery });
+		store.getState().reconcileFetched([page, assistant(REPLY, 2, "answer")]);
+		apply({ type: "message_end", message: delivery });
+		expect(shown()).toEqual([`user:${PROMPT}`, `assistant:${REPLY}`]);
+		expect(extractResultImage(store.getState().messages[0]?.content)?.src).toBe("/blob/page");
+	});
+
+	it("keeps a different picture waiting even when another viewer sends identical text", () => {
+		store.getState().setSharedTab(true);
+		const picture = (data: string): AgentMessage => ({
+			role: "user",
+			content: [
+				{ type: "text", text: PROMPT },
+				{ type: "image", mimeType: "image/png", data },
+			],
+		});
+		const mine = { ...picture("YQ=="), optimistic: true, optimisticAfterEntryId: null };
+		store.getState().appendLiveMessage(mine);
+		const theirs = { ...picture("Yg=="), entryId: "other", timestamp: 1 };
+		apply({ type: "message_end", message: theirs });
+		store.getState().reconcileFetched([theirs]);
+		expect(store.getState().liveMessages).toEqual([mine]);
+	});
+
+	it("does not retire a repeat attachment against an older copy when a tail omits the anchor", () => {
+		const first: AgentMessage = {
+			role: "user",
+			entryId: "old",
+			timestamp: 1,
+			content: [{ type: "image", mimeType: "image/png", data: "aGk=" }],
+		};
+		store.getState().reconcileFetched([first, assistant(REPLY, 2, "anchor")]);
+		const echo: AgentMessage = {
+			role: "user",
+			content: first.content,
+			timestamp: 3,
+			optimistic: true,
+			optimisticAfterEntryId: "anchor",
+		};
+		store.getState().appendLiveMessage(echo);
+		store.getState().reconcileFetched([first], true);
+		expect(store.getState().liveMessages).toEqual([echo]);
 	});
 
 	it("show an image-only prompt once above its reply after a transcript read mid-run", () => {

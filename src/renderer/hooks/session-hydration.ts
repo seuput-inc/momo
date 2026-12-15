@@ -15,6 +15,7 @@ import type {
 } from "../../shared/rpc-types";
 import { workTurnStartedAt } from "../components/chat/work/work-turn";
 import { MODEL_WRITE_DELAY_MS, type ModelSeedBatch, seedModelStore, writeModelSnapshot } from "../lib/model-snapshot";
+import { recoverPromptPictures } from "../lib/prompt-images";
 import { reportRuntimeError } from "../lib/runtime-errors";
 import {
 	reuseSeededRows,
@@ -472,8 +473,14 @@ async function fetchTranscriptTail(command: TabCommand, messages?: StoreApi<Mess
 			now.tailVersion === ifVersion;
 		if (!stillHeld) {
 			const { ifVersion: _asked, ...full } = request;
-			return command(full);
+			response = await command(full);
 		}
+	}
+	const page = response.success ? (response.data as MessagesPage | undefined) : undefined;
+	const current = messages?.getState();
+	if (current && page?.messages?.length) {
+		const data = await recoverPromptPictures(page, current.liveMessages, current.messages);
+		if (data !== page) return { ...response, data };
 	}
 	return response;
 }
@@ -735,7 +742,7 @@ function commitHydration({
 		const retained = restored ? reuseSeededRows(merged, before.messages) : retainLoadedHistory(merged, current);
 		const prevCursor =
 			!restored && retained.length > merged.length ? messages?.getState().prevCursor : page?.prevCursor;
-		messages?.getState().reconcileFetched(retained);
+		messages?.getState().reconcileFetched(retained, !!prevCursor);
 		messages?.setState({ prevCursor, pageError: null, restoredAt: null, tailVersion: page?.version ?? null });
 	}
 	if (eventsUnchanged && stateIsIdle && messages?.getState().liveMessages === before.liveMessages) {
