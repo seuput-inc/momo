@@ -8,52 +8,12 @@ import { readdirSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { MenuAction } from "../../shared/ipc-types";
-import { buildCommandMenu, type CommandMenuItem, type CommandRegistryContext } from "./command-registry";
-import { setLanguageOverride, translate } from "./i18n";
+import { commandContext } from "../test-support/command-context";
+import { buildCommandMenu, type CommandMenuItem } from "./command-registry";
+import { setLanguageOverride } from "./i18n";
 import { actionKbd, KEYMAP_ACTIONS, type KeymapActionId } from "./keymap";
 
-const ok = () => ({ type: "response" as const, command: "x", success: true as const });
-
-const ctx: CommandRegistryContext = {
-	t: translate,
-	isStreaming: false,
-	fastModeEnabled: false,
-	autoCompaction: false,
-	autoRetry: false,
-	prewalkArmed: false,
-	availableCommands: [],
-	openModelPicker: () => {},
-	openSettings: () => {},
-	openProviders: () => {},
-	openFeedback: () => {},
-	openRenameDialog: () => {},
-	openSessionPicker: () => {},
-	openBranchPicker: () => {},
-	openSessionTree: () => {},
-	openBenchmark: () => {},
-	openHandoffDialog: () => {},
-	openThemePicker: () => {},
-	openModes: () => {},
-	openAgents: () => {},
-	openInsights: () => {},
-	openImportDialog: () => {},
-	openProviderConfig: () => {},
-	focusDockCard: () => {},
-	retryTurn: async () => {},
-	retryLastTurn: async () => {},
-	forkSession: async () => {},
-	hydrateSession: async () => {},
-	rpc: {
-		setFastMode: async () => ok(),
-		setAutoCompaction: async () => ok(),
-		setAutoRetry: async () => ok(),
-		compact: async () => ok(),
-		newSession: async () => {},
-		setPrewalk: async () => ok(),
-		cycleModel: async () => {},
-		cycleThinkingLevel: async () => {},
-	},
-};
+const ctx = commandContext(() => ({ type: "response", command: "x", success: true }));
 
 /** Palette row for each native menu action; null where the palette itself is the target. */
 const MENU_ROWS: Record<MenuAction, string | null> = {

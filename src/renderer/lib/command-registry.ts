@@ -326,40 +326,31 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 		meta?: EntryMeta,
 	) => entry(name, category, { kind: "toggle", get, set }, meta);
 
-	/** Helper to build a submenu item; the label resolves through the ctx translator. */
-	const sub = (name: string, text: string, argUsage?: string, guard?: CommandGuard): CommandMenuItem => ({
-		name,
-		label: t(`cmd.${keyOf(name)}`),
-		category: "extensions",
-		affordance: p(text, argUsage),
-		...(guard ? { guard } : {}),
-	});
-
-	/** Helper to build a submenu item executing a native action (RPC/store) instead of prompt text. */
+	/** Submenu rows stay local to their parent and opt in to descriptions. */
+	const subItem = (
+		name: string,
+		affordance: CommandAffordance,
+		opts?: { category?: CommandCategory; guard?: CommandGuard; desc?: boolean },
+	): CommandMenuItem => {
+		const stem = `cmd.${keyOf(name)}`;
+		return {
+			name,
+			label: t(stem),
+			...(opts?.desc ? { description: t(`${stem}.desc`) } : {}),
+			category: opts?.category ?? "extensions",
+			affordance,
+			...(opts?.guard ? { guard: opts.guard } : {}),
+		};
+	};
+	const sub = (name: string, text: string, argUsage?: string, guard?: CommandGuard) =>
+		subItem(name, p(text, argUsage), { guard });
 	const subAction = (
 		name: string,
 		run: (args?: string) => unknown,
 		opts?: { category?: CommandCategory; guard?: CommandGuard },
-	): CommandMenuItem => ({
-		name,
-		label: t(`cmd.${keyOf(name)}`),
-		category: opts?.category ?? "extensions",
-		affordance: { kind: "action", run },
-		...(opts?.guard ? { guard: opts.guard } : {}),
-	});
-
-	/** Helper to build a submenu item opening a native surface (panel/tab/dialog). */
-	const subWindow = (
-		name: string,
-		open: () => void,
-		opts?: { desc?: boolean; category?: CommandCategory },
-	): CommandMenuItem => ({
-		name,
-		label: t(`cmd.${keyOf(name)}`),
-		...(opts?.desc ? { description: t(`cmd.${keyOf(name)}.desc`) } : {}),
-		category: opts?.category ?? "extensions",
-		affordance: { kind: "window", open },
-	});
+	) => subItem(name, { kind: "action", run }, opts);
+	const subWindow = (name: string, open: () => void, opts?: { desc?: boolean; category?: CommandCategory }) =>
+		subItem(name, { kind: "window", open }, opts);
 
 	/** Read a single setting for status toasts; RPC failures throw for the palette to surface. */
 	const readSetting = async (path: string): Promise<unknown> => {
