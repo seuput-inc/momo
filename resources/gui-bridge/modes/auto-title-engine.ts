@@ -32,14 +32,11 @@
  *   person's own TITLE_SYSTEM.md is left as written, and its titles uncut.
  * - Cards: under `title.icons: boring` a fresh title for a session whose title has a card comes back plain
  *   (stock adds none, but its retitle keeps the current title's card).
- *
- * No omp imports: the GUI's vitest drives it with fake sessions (src/main/bridge-auto-title.test.ts).
  */
 import { isUtf8Mojibake } from "../mojibake";
 import {
 	AUTO_TITLE_ENTRY,
 	type AutoTitleSettings,
-	DEFAULT_AUTO_TITLE,
 	evolveEffective,
 	latestAutoTitle,
 	normalizeAutoTitle,
@@ -178,10 +175,6 @@ const BRANCH_NAME_LINE =
 let stock: AutoTitleStock | undefined;
 let loadStock: (() => Promise<AutoTitleStock>) | undefined;
 
-export function setAutoTitleStock(next: AutoTitleStock | undefined): void {
-	stock = next;
-}
-
 export function setAutoTitleStockLoader(loader: () => Promise<AutoTitleStock>): void {
 	loadStock = loader;
 }
@@ -210,7 +203,6 @@ const subscribed = new WeakSet<TitleSession>();
 /** Managers whose name changes the engine follows (a rename from anywhere shows or drops the automatic title). */
 const followedManagers = new WeakSet<TitleManager>();
 let emitFrame: AutoTitleEnv["emit"] | undefined;
-let clock: () => number = Date.now;
 /** Title-model requests started (a first title, a retitle, a card, a regeneration), for the cost report. */
 let requests = 0;
 /** The title prompt the engine last set on each session; any other value there is the person's TITLE_SYSTEM.md. */
@@ -223,7 +215,7 @@ function tracking(session: TitleSession): Tracking {
 	const sessionId = session.sessionManager.getSessionId();
 	let state = tracked.get(session);
 	if (!state || state.sessionId !== sessionId) {
-		state = { sessionId, gate: new EvolveGate(clock()), busy: false, shownAuto: null };
+		state = { sessionId, gate: new EvolveGate(Date.now()), busy: false, shownAuto: null };
 		tracked.set(session, state);
 	}
 	return state;
@@ -397,7 +389,7 @@ async function writeTitle(session: TitleSession, title: string): Promise<boolean
 	const sessionId = manager.getSessionId();
 	const ok = await manager.setSessionName(title, writeSource(manager), TITLE_TRIGGER);
 	if (!ok) return false;
-	tracking(session).gate.reset(clock());
+	tracking(session).gate.reset(Date.now());
 	emitFrame?.({ type: "session_info_update", title: manager.getSessionName(), sessionId });
 	return true;
 }
@@ -410,7 +402,7 @@ async function writeAutomatic(session: TitleSession, sessionId: string, title: s
 	const manager = session.sessionManager;
 	if (manager.getSessionId() !== sessionId || hasFixedBotTitle(manager)) return false;
 	if (!typedName(session)) return writeTitle(session, title);
-	tracking(session).gate.reset(clock());
+	tracking(session).gate.reset(Date.now());
 	if (latestAutoTitle(manager.getEntries()) === title) return false;
 	manager.appendCustomEntry(AUTO_TITLE_ENTRY, { title });
 	announceAutoTitle(session);
@@ -506,7 +498,7 @@ async function onEvent(event: TitleEvent, session: TitleSession): Promise<void> 
 	state.gate.note(event);
 	if (event.type === "tool_execution_end") {
 		// The gate first: it is a counter, while the current title reads the journal.
-		if (evolveEffective(settings) && state.gate.workMoved(clock()) && currentAutoTitle(session))
+		if (evolveEffective(settings) && state.gate.workMoved(Date.now()) && currentAutoTitle(session))
 			runBackground(session, () => evolveTitle(session));
 		return;
 	}
@@ -527,7 +519,7 @@ async function onEvent(event: TitleEvent, session: TitleSession): Promise<void> 
 		return;
 	}
 	if (!evolveEffective(settings)) return;
-	if (state.gate.turnEnded(clock())) runBackground(session, () => evolveTitle(session));
+	if (state.gate.turnEnded(Date.now())) runBackground(session, () => evolveTitle(session));
 }
 
 /** Follow the live session's events, and give its title prompt the reply language. */
@@ -641,19 +633,3 @@ export const handlers: AutoTitleMethods = {
 		return { title: title?.trim() || null };
 	},
 };
-
-/** Tests: back to the spawn-time state. */
-export function resetAutoTitleState(next: AutoTitleSettings = DEFAULT_AUTO_TITLE, now: () => number = Date.now): void {
-	settings = { ...next };
-	emitFrame = undefined;
-	live = undefined;
-	clock = now;
-	requests = 0;
-	regenerations.clear();
-	calledOffEarly.clear();
-}
-
-/** Tests: feed one event as the subscription would. */
-export function deliverAutoTitleEvent(event: TitleEvent, session: TitleSession): Promise<void> {
-	return onEvent(event, session);
-}
