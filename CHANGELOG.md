@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.7] - 2026-12-16
+
+macOS 릴리즈 검증에서 가장 늦게 끝나던 테스트를 따로 나눠 릴리즈 파이프라인을 단축했으며, 앱 동작은 바뀌지 않습니다.
+
+- **릴리즈 파이프라인** — macOS 네이티브 단위 테스트를 세 갈래로 나눠, 가장 큰 테스트 묶음이 다른 여덟 크레이트의 테스트 옆에서 마지막에 링크되며 배포를 붙잡던 대기를 없앴습니다. v0.18.6에서는 이 갈래가 9분 8초 걸려 배포를 67초 늦췄습니다. 모든 대상을 빌드하는 macOS clippy 검사는 Tauri 빌드가 넘겨준 러너에서 별도 작업으로 돌고, 설치된 앱 업데이트 검증은 macOS 바이너리를 빌드한 러너에서 시작합니다. 동시에 시작하는 macOS 작업은 여전히 여덟 개 이하이며, 빠진 검사는 없습니다. (#706)
+- **회귀 가드** — 릴리즈 워크플로 테스트가 macOS 네이티브 검사 네 갈래와 새 clippy 작업, 그 작업에 대한 배포 조건을 고정하고, 각 단위 테스트 갈래가 건너뛰는 빌드를 실제 크레이트 의존 관계로 확인합니다. 나중에 시작하는 macOS 작업이 모두 자신이 기다리는 macOS 작업이 돌려준 러너에서 시작하는지도 검사합니다. 단위 테스트 로그에는 러너의 CPU 수와 메모리, macOS에서는 스왑 대신 메모리 압축 사용량을 남깁니다. 호스트 macOS 러너에는 스왑이 없어 이전 수치는 늘 0이었습니다. (#706)
+
+<!-- en -->
+
+The macOS release checks now run their slowest test build on its own, shortening the release pipeline; the app itself is unchanged.
+
+- **Release pipeline** — macOS native unit tests now run in three legs, so the largest test unit no longer links last beside eight other crates' tests and holds up publishing. In v0.18.6 that leg took 9 min 8 s and delayed publishing by 67 s. The macOS clippy check of all targets runs as its own job on a runner the Tauri build hands back, and the installed-update check starts on the runner that built the macOS binaries. No more than eight macOS jobs start at once, and no check was dropped. (#706)
+- **Regression guards** — Release workflow tests now pin the four macOS native check legs, the new clippy job and how publishing depends on it, and check the builds each unit test leg skips against the workspace's real crate graph. Another test checks that every later macOS job starts on a runner handed back by a macOS job it waits for. Unit test logs now record each runner's CPU count and memory, and on macOS the memory compressor's use instead of swap: hosted macOS runners have no swap, so the old reading was always 0. (#706)
+
 ## [0.18.6] - 2026-12-16
 
 이미지가 많이 쌓인 Antigravity 대화가 24 MiB 미디어 한도에 걸려도 새 대화로 옮겨 계속 이어갑니다.
