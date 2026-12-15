@@ -1,23 +1,20 @@
-import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	writeFileSync,
-} from "node:fs";
-import * as http from "node:http";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, describe, type ExpectStatic, expect, it } from "vitest";
 import { isNewer } from "../../src/shared/version";
-import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
+import {
+	journal as mainJournal,
+	type Omp,
+	restoreFolders,
+	type Signal,
+	type Step,
+	serveCompletions,
+	startRestoreOmp,
+	textOf,
+} from "./bridge-restore-fixture";
 import { parseOmpVersion } from "./omp-runtime";
-import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp } from "./test-bridge-probe";
+import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 import { removeWhenFree } from "./test-folders";
 
 /**
@@ -49,35 +46,6 @@ const restoresEvalTurn = installedVersion !== null && !isNewer(STOCK_RESTORES_EV
 const SUBTASK = "SUBTASK-MARK: list the files and report";
 /** A line of the bridge's follow-up for revived subagents (restart-core.ts `restartFollowUp`). */
 const NOTICE_MARK = "These background agents you started are working again";
-
-type Step = { text: string } | { tool: string; args: Record<string, unknown> };
-
-function sse(chunks: unknown[]): string {
-	return `${chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`;
-}
-
-function completion(step: Step, tools: string[], callId: string): string {
-	const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: "m1" };
-	const usage = { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 };
-	if ("text" in step) {
-		return sse([
-			{ ...base, choices: [{ index: 0, delta: { role: "assistant", content: step.text }, finish_reason: null }] },
-			{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage },
-		]);
-	}
-	const name = tools.find(tool => tool === step.tool || tool.endsWith(`_${step.tool}`)) ?? step.tool;
-	const call = { index: 0, id: callId, type: "function", function: { name, arguments: JSON.stringify(step.args) } };
-	return sse([
-		{ ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null }] },
-		{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage },
-	]);
-}
-
-function textOf(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (Array.isArray(content)) return content.map(part => textOf((part as { text?: unknown }).text ?? "")).join("");
-	return "";
-}
 
 const SPAWN: Step = {
 	tool: "task",
@@ -120,92 +88,39 @@ interface Call {
  * `PARENT-NOTED`.
  */
 async function startProvider(script: readonly Step[], subagentScript: readonly Step[] = []): Promise<Provider> {
-	const provider: Provider = {
-		url: "",
+	const provider: Omit<Provider, "url" | "close"> = {
 		subagentRequests: 0,
 		subagentCalls: [],
 		parentCalls: [],
 		noticeRequests: [],
-		close: async () => undefined,
 	};
-	const server = http.createServer((req, res) => {
-		let body = "";
-		req.on("data", chunk => {
-			body += chunk;
-		});
-		req.on("end", () => {
-			if (!req.url?.endsWith("/chat/completions")) {
-				res.writeHead(404).end();
-				return;
-			}
-			const parsed = JSON.parse(body) as {
-				messages: Array<{ role: string; content: unknown }>;
-				tools?: Array<{ function?: { name?: string } }>;
-			};
-			const tools = (parsed.tools ?? []).map(tool => tool.function?.name ?? "");
-			const system = parsed.messages
-				.filter(message => message.role === "system" || message.role === "developer")
-				.map(message => textOf(message.content))
-				.join("\n");
-			const user = parsed.messages
-				.filter(message => message.role === "user")
-				.map(message => textOf(message.content));
-			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-			// The follow-up names the subagent's assignment too: only a conversation without it is the subagent's.
-			const notice = user.find(text => text.includes(NOTICE_MARK));
-			if (!notice && user.some(text => text.includes(SUBTASK))) {
-				provider.subagentRequests++;
-				provider.subagentCalls.push({ system, tools });
-				const step = subagentScript[parsed.messages.filter(message => message.role === "tool").length];
-				if (step) {
-					res.end(completion(step, tools, `sub_${provider.subagentRequests}`));
-					return;
-				}
-				return; // the subagent works until omp is killed (and again once revived)
-			}
-			// Side requests (the next-prompt suggestion, a title) offer no task tool: a plain answer.
-			if (!tools.some(tool => tool.endsWith("task"))) {
-				res.end(completion({ text: "side" }, tools, "side"));
-				return;
-			}
-			provider.parentCalls.push({ system, tools });
-			if (notice) {
-				provider.noticeRequests.push(notice);
-				res.end(completion({ text: "PARENT-NOTED" }, tools, "noted"));
-				return;
-			}
-			const step = parsed.messages.filter(message => message.role === "tool").length;
-			res.end(completion(script[step] ?? { text: "PARENT-DONE" }, tools, `call_${step}`));
-		});
+	const server = await serveCompletions((messages, tools) => {
+		const system = messages
+			.filter(message => message.role === "system" || message.role === "developer")
+			.map(message => textOf(message.content))
+			.join("\n");
+		const user = messages.filter(message => message.role === "user").map(message => textOf(message.content));
+		const step = messages.filter(message => message.role === "tool").length;
+		// The follow-up names the subagent's assignment too: only a conversation without it is the subagent's.
+		const notice = user.find(text => text.includes(NOTICE_MARK));
+		if (!notice && user.some(text => text.includes(SUBTASK))) {
+			provider.subagentRequests++;
+			provider.subagentCalls.push({ system, tools });
+			const scripted = subagentScript[step];
+			// The subagent works until omp is killed (and again once revived).
+			return scripted ? { ...scripted, callId: `sub_${provider.subagentRequests}` } : undefined;
+		}
+		if (!tools.some(tool => tool.endsWith("task"))) return { text: "side" };
+		provider.parentCalls.push({ system, tools });
+		if (notice) {
+			provider.noticeRequests.push(notice);
+			return { text: "PARENT-NOTED" };
+		}
+		const scripted = script[step];
+		return scripted ? { ...scripted, callId: `call_${step}` } : { text: "PARENT-DONE" };
 	});
-	await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-	const { port } = server.address() as { port: number };
-	provider.url = `http://127.0.0.1:${port}/v1`;
-	provider.close = () => {
-		server.closeAllConnections();
-		return new Promise<void>(done => server.close(() => done()));
-	};
-	return provider;
+	return Object.assign(provider, server);
 }
-
-interface Omp {
-	bridge: GuiBridgeClient;
-	frames: Array<{ type: string; [key: string]: unknown }>;
-	send(command: Record<string, unknown>): Promise<Record<string, unknown>>;
-	/**
-	 * What a restart does to omp: Momo's own stop (`STOP`, the core's stop: an update's approved quit or a tab restart;
-	 * stock journals the exit), a crash (`SIGKILL`), the way SidecarManager stops it while ai-memory runs, closing its
-	 * stdin (`EOF`; stock disposes the session and parks its background subagents), or the app going away under it (`GONE`, an update swap: its next write to the closed stdout fails, and stock's
-	 * stdout-disconnect handling quits at once, journaling every session's exit as `manual` and aborting nothing).
-	 */
-	kill(signal?: Signal): Promise<void>;
-}
-
-/**
- * How the omp ends: a signal, its stdin closed (`EOF`, an app quit while ai-memory runs), its stdout gone (`GONE`, the
- * app going away under it), or `STOP`, Momo's own stop of a tab's omp (the core's stop: a restart, a tab close, a quit).
- */
-type Signal = "SIGKILL" | "EOF" | "GONE" | "STOP";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterAll(async () => {
@@ -219,24 +134,6 @@ async function startOmp(
 	resume: boolean,
 	assert = expect,
 ): Promise<Omp> {
-	const agentDir = join(isolated, "agent");
-	mkdirSync(agentDir, { recursive: true });
-	writeFileSync(
-		join(agentDir, "models.yml"),
-		[
-			"providers:",
-			"  fake:",
-			`    baseUrl: ${provider.url}`,
-			"    apiKey: x",
-			"    api: openai-completions",
-			"    models:",
-			"      - id: m1",
-			"        name: m1",
-			"        reasoning: false",
-			"        cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }",
-			"",
-		].join("\n"),
-	);
 	mkdirSync(join(root, ".omp", "agents"), { recursive: true });
 	writeFileSync(
 		join(root, ".omp", "agents", "worker.md"),
@@ -244,90 +141,11 @@ async function startOmp(
 			"\n",
 		),
 	);
-	const address = newBridgeAddress();
-	const env: Record<string, string | undefined> = {
-		...process.env,
-		PI_CODING_AGENT_DIR: agentDir,
-		PI_CONFIG_DIR: configDirName(isolated),
-		OMP_PROFILE: "",
-		PI_PROFILE: "",
-		MOMO_BRIDGE: address,
-		MOMO_TEST_A2UI: "1",
-	};
-	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]) Reflect.deleteProperty(env, key);
-	const child: ChildProcessWithoutNullStreams = spawn(
-		OMP_COMMAND.file,
-		[
-			...OMP_COMMAND.args,
-			...["--mode", "rpc-ui", "--no-extensions", "--no-skills", "--no-rules"],
-			...(resume ? ["--continue"] : []),
-			...["--model", "fake/m1", "-e", resolve("resources/gui-bridge/index.ts")],
-		],
-		{ cwd: root, env: env as NodeJS.ProcessEnv },
+	return startRestoreOmp(
+		{ url: provider.url, isolated, root, resume, extraEnv: { MOMO_TEST_A2UI: "1" } },
+		assert,
+		stop => cleanups.push(() => stop("SIGKILL")),
 	);
-	let stderr = "";
-	child.stderr.on("data", chunk => {
-		stderr += chunk;
-	});
-	const exited = new Promise<void>(done => child.once("exit", () => done()));
-	const frames: Omp["frames"] = [];
-	const responses = new Map<string, (value: Record<string, unknown>) => void>();
-	createInterface({ input: child.stdout }).on("line", line => {
-		try {
-			const frame = JSON.parse(line) as { type: string; id?: string; [key: string]: unknown };
-			if (frame.type === "response" && frame.id && responses.has(frame.id)) responses.get(frame.id)?.(frame);
-			else frames.push(frame);
-		} catch {
-			// not a frame
-		}
-	});
-	const bridge = new GuiBridgeClient(address);
-	let counter = 0;
-	const kill = async (signal: Signal = "SIGKILL") => {
-		bridge.close();
-		if (signal === "EOF") child.stdin.end();
-		else if (signal === "GONE") {
-			child.stdout.destroy();
-			child.stdin.write(`${JSON.stringify({ id: "gone", type: "get_state" })}\n`);
-		} else if (signal === "STOP") {
-			// Momo's own stop of a tab's omp (the core's `sidecar/stop.rs`, which no test reaches without a lane): SIGTERM
-			// on POSIX; Windows has no signals, so stdin ends first and the omp disposes its session as stock does then.
-			if (process.platform === "win32") child.stdin.end();
-			else child.kill("SIGTERM");
-		} else child.kill(signal);
-		await exited;
-		removeBridgeAddress(address);
-	};
-	cleanups.push(() => kill());
-	await assert.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
-	await assert
-		.poll(
-			() =>
-				bridge.connect(1_000).then(
-					() => true,
-					() => false,
-				),
-			{ timeout: 60_000, message: `bridge never came up\n${stderr.slice(-2000)}` },
-		)
-		.toBe(true);
-	return {
-		bridge,
-		frames,
-		kill,
-		send: command => {
-			const id = `c${++counter}`;
-			const { promise, resolve: done, reject: fail } = Promise.withResolvers<Record<string, unknown>>();
-			// A guard, not a wait: an omp that never answers fails the test with its stderr.
-			const timer = setTimeout(() => fail(new Error(`no response\n${stderr.slice(-1500)}`)), 60_000);
-			responses.set(id, value => {
-				clearTimeout(timer);
-				done(value);
-			});
-			child.stdin.write(`${JSON.stringify({ id, ...command })}\n`);
-			return promise;
-		},
-	};
 }
 
 /** omp's RPC subagent registry, as the GUI reads it (`get_subagents`). */
@@ -336,17 +154,6 @@ async function roster(omp: Omp): Promise<Array<{ id?: unknown; status?: unknown 
 	return typeof data === "object" && data !== null && "subagents" in data && Array.isArray(data.subagents)
 		? data.subagents
 		: [];
-}
-
-/** The main session's journal entries (the subagent's transcript lives in a folder beside it). */
-function mainJournal(isolated: string): Array<{ type?: string; customType?: string; details?: unknown }> {
-	const sessions = join(isolated, "agent", "sessions");
-	const [project] = readdirSync(sessions);
-	const [file] = readdirSync(join(sessions, project ?? "")).filter(name => name.endsWith(".jsonl"));
-	return readFileSync(join(sessions, project ?? "", file ?? ""), "utf8")
-		.split("\n")
-		.filter(Boolean)
-		.map(line => JSON.parse(line));
 }
 
 /**
@@ -379,9 +186,7 @@ async function cutOff(
 ) {
 	const provider = await startProvider(script, subagentScript);
 	cleanups.push(() => provider.close());
-	const isolated = mkdtempSync(join(tmpdir(), "momo-revive-"));
-	chmodSync(isolated, 0o700);
-	const root = realpathSync(mkdtempSync(join(tmpdir(), "momo-revive-repo-")));
+	const { isolated, root } = restoreFolders("revive");
 	cleanups.push(async () => {
 		await removeWhenFree(isolated);
 		await removeWhenFree(root);
@@ -404,7 +209,7 @@ async function cutOff(
 		.toBe(true);
 	const [spawned] = await roster(first);
 	expect(spawned).toMatchObject({ status: "running" });
-	await first.kill(signal);
+	await first.stop(signal);
 	// Counted with no omp running: stock starts a revived subagent during the restore, before it answers.
 	const requestsAtCut = provider.subagentRequests;
 	const parentCallsAtCut = provider.parentCalls.length;
@@ -638,7 +443,7 @@ describe.skipIf(!existsSync(omp)).concurrent("a subagent an earlier stop cut", (
 				await expect
 					.poll(() => idle.frames.some(frame => frame.type === "agent_end"), { timeout: 60_000 })
 					.toBe(true);
-				await idle.kill("EOF");
+				await idle.stop("EOF");
 			},
 		);
 		expect(outcome).toMatchObject({ turn: false, subagents: [], followUp: false });
