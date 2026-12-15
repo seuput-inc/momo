@@ -1,26 +1,21 @@
-import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
-import * as http from "node:http";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
-import { describe, it, type TestContext } from "vitest";
-import { RM_TEMP } from "../../e2e/fixture/test-fake-omp";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, it } from "vitest";
 import { KEEP_CLI_ENV } from "../../resources/gui-bridge/kept-jobs-core";
 import { QUIT_COMMAND_DRAIN_ENV } from "../../resources/gui-bridge/quit-journal-core";
-import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
+import {
+	type Entry,
+	journal,
+	journalFile,
+	type Step,
+	serveCompletions,
+	startTestOmp,
+	type RestoreTest as T,
+	testFolders,
+	textOf,
+} from "./bridge-restore-fixture";
 import { nativeBinPath } from "./native-bin";
-import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp, stockSource, stopOmpDaemon } from "./test-bridge-probe";
+import { INSTALLED_OMP as omp, stockSource } from "./test-bridge-probe";
 
 /**
  * A relaunch continues a turn that Momo's quit cut while omp was preparing its next model request (bridge
@@ -41,38 +36,8 @@ import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp, stockSource, stopOmpD
  * Every case owns its provider, folders and omps and runs beside the others (each `describe` is concurrent), so a helper
  * takes the case's own `expect` and `onTestFinished` (`T`): the module's would not know which running case is theirs.
  */
-type T = Pick<TestContext, "expect" | "onTestFinished">;
 const FIRST = "FIRST-MARK say hello";
 const SECOND = "SECOND-MARK go on";
-
-type Step = { text: string } | { tool: string; args: Record<string, unknown> };
-
-function sse(chunks: unknown[]): string {
-	return `${chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`;
-}
-
-function completion(step: Step, tools: string[], callId: string): string {
-	const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: "m1" };
-	const usage = { prompt_tokens: 1000, completion_tokens: 100, total_tokens: 1100 };
-	if ("text" in step) {
-		return sse([
-			{ ...base, choices: [{ index: 0, delta: { role: "assistant", content: step.text }, finish_reason: null }] },
-			{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage },
-		]);
-	}
-	const name = tools.find(tool => tool === step.tool || tool.endsWith(`_${step.tool}`)) ?? step.tool;
-	const call = { index: 0, id: callId, type: "function", function: { name, arguments: JSON.stringify(step.args) } };
-	return sse([
-		{ ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null }] },
-		{ ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage },
-	]);
-}
-
-function textOf(content: unknown): string {
-	if (typeof content === "string") return content;
-	if (Array.isArray(content)) return content.map(part => textOf((part as { text?: unknown }).text ?? "")).join("");
-	return "";
-}
 
 interface Provider {
 	url: string;
@@ -85,53 +50,19 @@ interface Provider {
 /** The first prompt is answered in text; the second runs `secondTurn` (one step per tool result since it), then `CONTINUED`. */
 async function startProvider(t: T, secondTurn: readonly Step[]): Promise<Provider> {
 	const provider: Provider = { url: "", continued: 0, requests: [] };
-	const server = http.createServer((req, res) => {
-		let body = "";
-		req.on("data", chunk => {
-			body += chunk;
-		});
-		req.on("end", () => {
-			provider.requests.push(body);
-			if (!req.url?.endsWith("/chat/completions")) {
-				res.writeHead(404).end();
-				return;
-			}
-			const parsed = JSON.parse(body) as {
-				messages: Array<{ role: string; content: unknown }>;
-				tools?: Array<{ function?: { name?: string } }>;
-			};
-			const tools = (parsed.tools ?? []).map(tool => tool.function?.name ?? "");
-			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-			// Side requests (the next-prompt suggestion, a title) offer no bash tool: a plain answer.
-			if (!tools.some(tool => tool.endsWith("bash"))) {
-				res.end(completion({ text: "side" }, tools, "side"));
-				return;
-			}
-			const second = parsed.messages.findIndex(
-				message => message.role === "user" && textOf(message.content).includes(SECOND),
-			);
-			if (second === -1) {
-				res.end(completion({ text: "FIRST-DONE" }, tools, "first"));
-				return;
-			}
-			const step = parsed.messages.slice(second).filter(message => message.role === "tool").length;
-			const scripted = secondTurn[step];
-			if (scripted) {
-				res.end(completion(scripted, tools, `call_${step}`));
-				return;
-			}
-			provider.continued++;
-			res.end(completion({ text: "CONTINUED" }, tools, "continued"));
-		});
-	});
-	await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-	const { port } = server.address() as { port: number };
-	provider.url = `http://127.0.0.1:${port}/v1`;
-	t.onTestFinished(() => {
-		const closed = server[Symbol.asyncDispose]();
-		server.closeAllConnections();
-		return closed;
-	});
+	const server = await serveCompletions((messages, tools) => {
+		// Side requests (the next-prompt suggestion, a title) offer no bash tool.
+		if (!tools.some(tool => tool.endsWith("bash"))) return { text: "side" };
+		const second = messages.findIndex(message => message.role === "user" && textOf(message.content).includes(SECOND));
+		if (second === -1) return { text: "FIRST-DONE" };
+		const step = messages.slice(second).filter(message => message.role === "tool").length;
+		const scripted = secondTurn[step];
+		if (scripted) return { ...scripted, callId: `call_${step}` };
+		provider.continued++;
+		return { text: "CONTINUED" };
+	}, provider.requests);
+	provider.url = server.url;
+	t.onTestFinished(() => server.close());
 	return provider;
 }
 
@@ -165,29 +96,6 @@ export default function (pi: { on(event: string, handler: (event: { messages: Ar
 	return { hold, held };
 }
 
-interface Omp {
-	bridge: GuiBridgeClient;
-	frames: Array<{ type: string; [key: string]: unknown }>;
-	send(command: Record<string, unknown>): Promise<Record<string, unknown>>;
-	/** Momo's quit of a tab's omp (sidecar.ts): stdin closes and stock disposes the session. */
-	quit(): Promise<void>;
-	/** A crash, or a computer that went off: the process ends with nothing journaled. */
-	kill(): Promise<void>;
-}
-
-function testFolders(t: T, prefix: string) {
-	const isolated = mkdtempSync(join(tmpdir(), `momo-${prefix}-`));
-	chmodSync(isolated, 0o700);
-	const root = realpathSync(mkdtempSync(join(tmpdir(), `momo-${prefix}-repo-`)));
-	t.onTestFinished(() => {
-		// omp 19's daemon for this config folder keeps it and the repository busy on Windows.
-		stopOmpDaemon(isolated);
-		rmSync(isolated, RM_TEMP);
-		rmSync(root, RM_TEMP);
-	});
-	return { isolated, root };
-}
-
 async function startOmp(
 	t: T,
 	provider: Provider,
@@ -195,137 +103,15 @@ async function startOmp(
 	root: string,
 	resume: boolean,
 	extraEnv: Record<string, string> = {},
-): Promise<Omp> {
-	const agentDir = join(isolated, "agent");
-	mkdirSync(agentDir, { recursive: true });
-	writeFileSync(
-		join(agentDir, "models.yml"),
-		[
-			"providers:",
-			"  fake:",
-			`    baseUrl: ${provider.url}`,
-			"    apiKey: x",
-			"    api: openai-completions",
-			"    models:",
-			"      - id: m1",
-			"        name: m1",
-			"        reasoning: false",
-			"        cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }",
-			"",
-		].join("\n"),
-	);
-	const address = newBridgeAddress();
-	const env: Record<string, string | undefined> = {
-		...process.env,
-		PI_CODING_AGENT_DIR: agentDir,
-		PI_CONFIG_DIR: configDirName(isolated),
-		OMP_PROFILE: "",
-		PI_PROFILE: "",
-		MOMO_BRIDGE: address,
-		...extraEnv,
-	};
-	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
-	for (const key of ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_OAUTH_TOKEN"]) Reflect.deleteProperty(env, key);
-	const child: ChildProcessWithoutNullStreams = spawn(
-		OMP_COMMAND.file,
-		[
-			...OMP_COMMAND.args,
-			...["--mode", "rpc-ui", "--no-extensions", "--no-skills", "--no-rules"],
-			...(resume ? ["--continue"] : []),
-			...["--model", "fake/m1", "-e", resolve("resources/gui-bridge/index.ts")],
-			...["-e", join(isolated, "hold-extension.ts")],
-		],
-		{ cwd: root, env: env as NodeJS.ProcessEnv },
-	);
-	let stderr = "";
-	child.stderr.on("data", chunk => {
-		stderr += chunk;
+) {
+	return startTestOmp(t, {
+		url: provider.url,
+		isolated,
+		root,
+		resume,
+		extraEnv,
+		extraArgs: ["-e", join(isolated, "hold-extension.ts")],
 	});
-	const exited = new Promise<void>(done => child.once("exit", () => done()));
-	const frames: Omp["frames"] = [];
-	const responses = new Map<string, (value: Record<string, unknown>) => void>();
-	createInterface({ input: child.stdout }).on("line", line => {
-		try {
-			const frame = JSON.parse(line) as { type: string; id?: string; [key: string]: unknown };
-			if (frame.type === "response" && frame.id && responses.has(frame.id)) responses.get(frame.id)?.(frame);
-			else frames.push(frame);
-		} catch {
-			// not a frame
-		}
-	});
-	const bridge = new GuiBridgeClient(address);
-	let counter = 0;
-	// A killed omp can close its stdin while a write is pending.
-	child.stdin.on("error", () => undefined);
-	const quit = async () => {
-		bridge.close();
-		if (child.exitCode === null && child.signalCode === null) {
-			child.stdin.end();
-			// A guard, not a wait: an omp that ignores its closed stdin is killed so the test ends.
-			const timer = setTimeout(() => child.kill("SIGKILL"), 30_000);
-			await exited;
-			clearTimeout(timer);
-		}
-		removeBridgeAddress(address);
-	};
-	const kill = async () => {
-		bridge.close();
-		child.kill("SIGKILL");
-		await exited;
-		removeBridgeAddress(address);
-	};
-	t.onTestFinished(quit);
-	await t.expect.poll(() => frames.some(frame => frame.type === "ready"), { timeout: 60_000 }).toBe(true);
-	await t.expect
-		.poll(
-			() =>
-				bridge.connect(1_000).then(
-					() => true,
-					() => false,
-				),
-			{ timeout: 60_000, message: `bridge never came up\n${stderr.slice(-2000)}` },
-		)
-		.toBe(true);
-	return {
-		bridge,
-		frames,
-		quit,
-		kill,
-		send: command => {
-			const id = `c${++counter}`;
-			const { promise, resolve: done, reject: fail } = Promise.withResolvers<Record<string, unknown>>();
-			// A guard, not a wait: an omp that never answers fails the test with its stderr.
-			const timer = setTimeout(() => fail(new Error(`no response\n${stderr.slice(-1500)}`)), 60_000);
-			responses.set(id, value => {
-				clearTimeout(timer);
-				done(value);
-			});
-			child.stdin.write(`${JSON.stringify({ id, ...command })}\n`);
-			return promise;
-		},
-	};
-}
-
-interface Entry {
-	type?: string;
-	customType?: string;
-	content?: unknown;
-	data?: { kind?: string; pendingToolCalls?: unknown[] };
-	message?: { role?: string; content?: unknown; stopReason?: string };
-}
-
-function journalFile(isolated: string): string {
-	const sessions = join(isolated, "agent", "sessions");
-	const [project] = readdirSync(sessions);
-	const [file] = readdirSync(join(sessions, project ?? "")).filter(name => name.endsWith(".jsonl"));
-	return join(sessions, project ?? "", file ?? "");
-}
-
-function journal(isolated: string): Entry[] {
-	return readFileSync(journalFile(isolated), "utf8")
-		.split("\n")
-		.filter(Boolean)
-		.map(line => JSON.parse(line) as Entry);
 }
 
 const messagesOf = (entries: readonly Entry[]) => entries.filter(entry => entry.type === "message");
@@ -354,7 +140,7 @@ async function quitBeforeRequest(
 	if (options.lostAfterExit) {
 		await expect.poll(() => messagesOf(journal(isolated)).at(-1)?.message?.role, { timeout: 30_000 }).toBe(holdAfter);
 	}
-	await first.quit();
+	await first.stop("EOF");
 	const lines = readFileSync(journalFile(isolated), "utf8").split("\n").filter(Boolean);
 	const exitAt = lines.findLastIndex(line => (JSON.parse(line) as Entry).customType === "session_exit");
 	if (options.lostAfterExit) {
@@ -441,7 +227,7 @@ describe
 			await expect
 				.poll(() => first.frames.some(frame => frame.type === "tool_execution_start"), { timeout: 60_000 })
 				.toBe(true);
-			await first.quit();
+			await first.stop("EOF");
 			const lines = readFileSync(journalFile(isolated), "utf8").split("\n").filter(Boolean);
 			const last = JSON.parse(lines.at(-1) ?? "{}") as { id?: string };
 			// Stock journals the aborted reply after the aborted tool result, unless its graceful exit ends the process first
@@ -497,7 +283,7 @@ describe.skipIf(!existsSync(omp)).concurrent("a command a stop or a crash cuts, 
 		await expect.poll(() => first.frames.some(frame => frame.type === "agent_end"), { timeout: 60_000 }).toBe(true);
 		await first.send({ type: "prompt", message: SECOND });
 		await expect.poll(() => existsSync(counter), { timeout: 60_000 }).toBe(true);
-		await (end === "quit" ? first.quit() : first.kill());
+		await first.stop(end === "quit" ? "EOF" : "SIGKILL");
 		const runs = () => readFileSync(counter, "utf8").split("\n").filter(Boolean).length;
 		const results = () => messagesOf(journal(isolated)).filter(entry => entry.message?.role === "toolResult");
 		const cut = results();
@@ -579,7 +365,7 @@ describe.skipIf(withoutKeepCli).concurrent("a background job on stock omp", () =
 			await first.send({ type: "prompt", message: SECOND });
 			await expect.poll(() => existsSync(counter), { timeout: 60_000 }).toBe(true);
 			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBe(1);
-			await first.quit();
+			await first.stop("EOF");
 			expect(lines(counter)).toEqual(["started"]);
 			const second = await startOmp(t, provider, isolated, root, true, keep);
 			const outcome = await second.bridge.request<{ jobs: string[]; followUp: boolean }>(
@@ -615,7 +401,7 @@ describe.skipIf(withoutKeepCli).concurrent("a background job on stock omp", () =
 			// A message while the command runs moves it to the background; the turn goes on without its result.
 			await first.send({ type: "steer", message: "carry on while it runs" });
 			await expect.poll(() => provider.continued, { timeout: 60_000 }).toBeGreaterThanOrEqual(1);
-			await first.quit();
+			await first.stop("EOF");
 			expect(lines(counter)).toEqual(["started"]);
 			const second = await startOmp(t, provider, isolated, root, true, keep);
 			const outcome = await second.bridge.request<{ jobs: string[]; followUp: boolean }>(
