@@ -1,8 +1,8 @@
 import * as fs from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+import { freePort } from "./fixture/test-ports";
 
 // Model setup ("자동으로 구성") on the dev harness: full auto opens onto its proposal, picked mode, the evidence
 // confirm line and the research model's list beside it, the entry's applied + Undo line and its "set up again?" offer.
@@ -14,18 +14,6 @@ const captures = process.env.MOMO_MODEL_SETUP_SHOTS;
 let server: ViteDevServer | undefined;
 let origin = "";
 let browser: Browser;
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		const port = typeof address === "object" && address ? address.port : 0;
-		probe.close(() => resolve(port));
-	});
-	return promise;
-}
 
 test.beforeAll(async () => {
 	if (!captures) return;

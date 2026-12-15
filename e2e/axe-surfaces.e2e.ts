@@ -1,9 +1,9 @@
 import * as fs from "node:fs/promises";
 import { createRequire } from "node:module";
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+import { freePort } from "./fixture/test-ports";
 import { type Look, openLook, resetPage } from "./responsive-audit";
 import { surfacesFor } from "./responsive-surfaces";
 
@@ -120,17 +120,6 @@ function parseLook(spec: string): Look {
 		lang: lang as Look["lang"],
 		device: phone ? "touch" : "electron",
 	};
-}
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		probe.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-	});
-	return promise;
 }
 
 if (dir) {

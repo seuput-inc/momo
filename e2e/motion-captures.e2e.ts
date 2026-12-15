@@ -32,7 +32,6 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import * as fs from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import {
@@ -46,6 +45,7 @@ import {
 } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import type { SessionSummary } from "../src/shared/session-summary";
+import { freePort } from "./fixture/test-ports";
 
 const SHOTS = process.env.MOMO_MOTION_SHOTS;
 const VIDEO = process.env.MOMO_MOTION_VIDEO === "1";
@@ -158,18 +158,6 @@ const CLOCK_SCRIPT = `(() => {
 		scale = next;
 	};
 })();`;
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		const port = typeof address === "object" && address ? address.port : 0;
-		probe.close(() => resolve(port));
-	});
-	return promise;
-}
 
 async function uiAction(page: Page, action: string, ...args: unknown[]): Promise<void> {
 	await page.evaluate(

@@ -1,8 +1,18 @@
-/**
- * Test-only: ports for a remote host under test (unit tests and the two-app e2e harness), free of vitest so the
- * Playwright side can import it.
- */
+/** Test ports shared by Playwright and unit tests. Keep this module free of Vitest imports. */
 import { createServer, type Server } from "node:net";
+
+/** Ask the OS for one loopback port and release it before returning it to the test. */
+export async function freePort(): Promise<number> {
+	const { promise, resolve, reject } = Promise.withResolvers<number>();
+	const probe = createServer();
+	probe.once("error", reject);
+	probe.listen(0, "127.0.0.1", () => {
+		const address = probe.address();
+		const port = typeof address === "object" && address ? address.port : 0;
+		probe.close(() => resolve(port));
+	});
+	return promise;
+}
 
 /** How many ports a host tries from its first (the core's `address::REMOTE_PORT_SPAN`). */
 export const REMOTE_PORT_SPAN = 5;

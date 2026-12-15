@@ -1,8 +1,8 @@
 import * as fs from "node:fs/promises";
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+import { freePort } from "./fixture/test-ports";
 import { type Look, openLook, resetPage } from "./responsive-audit";
 import { SURFACES } from "./responsive-surfaces";
 
@@ -45,17 +45,6 @@ let server: ViteDevServer | undefined;
 let origin = "";
 let browser: Browser | undefined;
 const captures = process.env.MOMO_CAPTION_CAPTURES;
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		probe.close(() => resolve(typeof address === "object" && address ? address.port : 0));
-	});
-	return promise;
-}
 
 test.describe.configure({ retries: 1 });
 

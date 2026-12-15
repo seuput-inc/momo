@@ -5,26 +5,14 @@
  * the page's viewport meta and `touch-action` as a real phone's does. iOS Safari ignores both for a pinch, so its
  * WebKit gesture events are refused (`lib/no-page-zoom.ts`), pinned by `no-page-zoom.test.ts`.
  */
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
+import { freePort } from "./fixture/test-ports";
 
 let server: ViteDevServer | undefined;
 let origin = "";
 let browser: Browser | undefined;
-
-async function freePort(): Promise<number> {
-	const { promise, resolve, reject } = Promise.withResolvers<number>();
-	const probe = createNetServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const address = probe.address();
-		const port = typeof address === "object" && address ? address.port : 0;
-		probe.close(() => resolve(port));
-	});
-	return promise;
-}
 
 test.beforeAll(async () => {
 	const port = await freePort();
