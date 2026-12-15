@@ -3388,6 +3388,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::agent::backends::test_steps::{pool_reaches, send_text, start_session};
 
     use tokio::io::DuplexStream;
 
@@ -4516,12 +4517,8 @@ url = "http://127.0.0.1:9/mcp"
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.ephemeral = true;
         spec.disable_tools = true;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("suggest"))
-            .await
-            .unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "suggest").await;
         let mut text = String::new();
         while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
             .await
@@ -4947,8 +4944,7 @@ echo '{"type":"turn.completed"}'
         spec.hosted = true;
         spec.bot_coordinator = true;
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
         let mut scoped = TurnInput::text("memory upkeep");
         scoped.turn_gen = Some(1);
         scoped.permission_scope = Some(crate::agent::TurnPermissionScope::MemoryUpkeep);
@@ -4987,11 +4983,8 @@ echo '{"type":"turn.completed"}'
         let state = Arc::new(StdMutex::new(FakeCodex::default()));
         let (seen_tx, mut seen) = mpsc::unbounded_channel();
         let adapter = loopback_codex(&state, &seen_tx);
-        let mut session = adapter
-            .start(SessionSpec::new("steer", "/repo"))
-            .await
-            .unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) =
+            start_session(&adapter, SessionSpec::new("steer", "/repo")).await;
         let mut first = TurnInput::text("one");
         first.turn_gen = Some(7);
         adapter.send_turn(&session, first).await.unwrap();
@@ -5095,10 +5088,7 @@ echo '{"type":"turn.completed"}'
         let mut events = session.take_events().unwrap();
 
         // Turn 1: declined.
-        adapter
-            .send_turn(&session, TurnInput::text("one"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "one").await;
         let refused = next_seen(&mut seen, |f| f["id"] == "uin-1").await;
         assert_eq!(
             refused["error"]["code"], -32601,
@@ -5151,10 +5141,7 @@ echo '{"type":"turn.completed"}'
         assert_eq!(state.lock().unwrap().ran, 0);
 
         // Turn 2: approved once.
-        adapter
-            .send_turn(&session, TurnInput::text("two"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "two").await;
         let AgentEvent::ApprovalRequested { request_id, .. } = next_event(&mut events, |e| {
             matches!(e, AgentEvent::ApprovalRequested { .. })
         })
@@ -5180,10 +5167,7 @@ echo '{"type":"turn.completed"}'
         assert_eq!(state.lock().unwrap().ran, 1);
 
         // Turn 3: the session stops while the request waits, so it is declined.
-        adapter
-            .send_turn(&session, TurnInput::text("three"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "three").await;
         next_event(&mut events, |e| {
             matches!(e, AgentEvent::ApprovalRequested { .. })
         })
@@ -5228,10 +5212,7 @@ echo '{"type":"turn.completed"}'
         assert!(disabled.iter().any(|n| n == "write_file"));
         assert!(disabled.iter().any(|n| n == "mine"));
         let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("work"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "work").await;
         let reply = next_seen(&mut seen, |f| f["id"] == 101).await;
         assert_eq!(reply["result"]["decision"], "decline");
         next_event(&mut events, |e| {
@@ -5789,15 +5770,9 @@ after restart"
         let state = Arc::new(StdMutex::new(FakeCodex::default()));
         let (seen_tx, mut seen) = mpsc::unbounded_channel();
         let adapter = loopback_codex(&state, &seen_tx);
-        let mut session = adapter
-            .start(SessionSpec::new("tab-stop", "/repo"))
-            .await
-            .unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("one"))
-            .await
-            .unwrap();
+        let (mut session, mut events) =
+            start_session(&adapter, SessionSpec::new("tab-stop", "/repo")).await;
+        send_text(&adapter, &session, "one").await;
         next_event(&mut events, |e| {
             matches!(e, AgentEvent::ApprovalRequested { .. })
         })
@@ -5820,10 +5795,7 @@ after restart"
         assert_eq!(interrupt["params"]["turnId"], "t1");
         assert_eq!(state.lock().unwrap().ran, 0);
 
-        adapter
-            .send_turn(&session, TurnInput::text("two"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "two").await;
         let next = next_event(&mut events, |e| {
             matches!(
                 e,
@@ -6045,15 +6017,9 @@ after restart"
         assert_eq!(probe["params"]["sandbox"], "workspace-write");
         assert_eq!(probe["params"]["approvalPolicy"], "never");
 
-        let mut ask = adapter
-            .start(SessionSpec::new("tab-ask", "/repo"))
-            .await
-            .unwrap();
-        let mut events = ask.take_events().unwrap();
-        adapter
-            .send_turn(&ask, TurnInput::text("write"))
-            .await
-            .unwrap();
+        let (mut ask, mut events) =
+            start_session(&adapter, SessionSpec::new("tab-ask", "/repo")).await;
+        send_text(&adapter, &ask, "write").await;
         let event = next_event(&mut events, |e| {
             matches!(
                 e,
@@ -6469,10 +6435,7 @@ url = "http://127.0.0.1:9/mcp"
         prompt: &str,
         decision: Option<ApprovalDecision>,
     ) -> (u32, Vec<AgentEvent>) {
-        adapter
-            .send_turn(session, TurnInput::text(prompt))
-            .await
-            .unwrap();
+        send_text(adapter, session, prompt).await;
         let mut asked = 0;
         let mut seen = Vec::new();
         let finished = tokio::time::timeout(Duration::from_secs(240), async {
@@ -6573,10 +6536,7 @@ url = "http://127.0.0.1:9/mcp"
 
         // Stop while the card is open: the request is declined, the turn is interrupted by its
         // id and ends, and the tab takes the next message.
-        adapter
-            .send_turn(&session, TurnInput::text("fixture"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "fixture").await;
         let stopped = tokio::time::timeout(Duration::from_secs(120), async {
             let mut seen = Vec::new();
             while let Some(event) = events.recv().await {
@@ -6869,12 +6829,8 @@ exit "$TEST_CODEX_EXIT"
             let mut spec = SessionSpec::new("tab-exec-credits", dir.path());
             spec.approval_mode = ApprovalMode::ReadOnly;
             spec.env.insert("TEST_CODEX_EXIT".into(), status.into());
-            let mut session = adapter.start(spec).await.unwrap();
-            let mut events = session.take_events().unwrap();
-            adapter
-                .send_turn(&session, TurnInput::text("work"))
-                .await
-                .unwrap();
+            let (mut session, mut events) = start_session(&adapter, spec).await;
+            send_text(&adapter, &session, "work").await;
             let first = next_event(&mut events, |event| match event {
                 AgentEvent::Error { message, .. } => {
                     message.contains("Your workspace is out of credits.")
@@ -6915,8 +6871,7 @@ exit "$TEST_CODEX_EXIT"
         let adapter = CodexCliAdapter::with_binary(bin);
         let mut spec = SessionSpec::new("tab-codex-perm", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         let mut turn1 = TurnInput::text("turn 1");
         turn1.turn_gen = Some(1);
@@ -6999,14 +6954,10 @@ exit "$TEST_CODEX_EXIT"
         let adapter = CodexCliAdapter::with_binary(bin);
         let mut spec = SessionSpec::new(LANE, dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
         assert!(crate::procs::live_cli::of_lane(LANE).is_empty());
 
-        adapter
-            .send_turn(&session, TurnInput::text("count me"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "count me").await;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
         let pid: u32 = loop {
             if let Some(pid) = std::fs::read_to_string(&pid_file)
@@ -7078,8 +7029,7 @@ done"#,
         let mut spec = SessionSpec::new("tab-codex-swap", dir.path());
         spec.approval_mode = ApprovalMode::Ask;
         spec.allow_session_grants = true;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         // #5: Swap running `app-server` on `AskAndRemember -> Ask` (`allow_session_grants: true -> false`).
         adapter
@@ -7088,10 +7038,7 @@ done"#,
             .unwrap();
 
         // Next turn MUST succeed on the swapped server without its requests being wiped by the old task!
-        adapter
-            .send_turn(&session, TurnInput::text("after swap"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "after swap").await;
         let mut reply = String::new();
         while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
             .await
@@ -7162,8 +7109,7 @@ done"#,
         let mut spec = SessionSpec::new("tab-codex-mid-downgrade", dir.path());
         spec.approval_mode = ApprovalMode::Ask;
         spec.allow_session_grants = true;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         let mut t1 = TurnInput::text("hang-turn-1");
         t1.turn_id = Some("turn-mid-1".to_owned());
@@ -7493,14 +7439,8 @@ done"#,
         assert!(rpcs.contains(r#""MOMO_SESSION_LEASE":"lease-b""#), "{rpcs}");
 
         // Concurrent turns route strictly by threadId with zero cross-talk.
-        adapter
-            .send_turn(&sess_a, TurnInput::text("hello-a"))
-            .await
-            .unwrap();
-        adapter
-            .send_turn(&sess_b, TurnInput::text("hello-b"))
-            .await
-            .unwrap();
+        send_text(&adapter, &sess_a, "hello-a").await;
+        send_text(&adapter, &sess_b, "hello-b").await;
         let (reply_a, reason_a) = collect_codex_turn(&mut events_a).await;
         let (reply_b, reason_b) = collect_codex_turn(&mut events_b).await;
         assert_eq!(reason_a, TurnFinishReason::Completed);
@@ -7509,10 +7449,7 @@ done"#,
         assert!(reply_b.starts_with("reply:thr-"), "{reply_b}");
 
         // Interrupting & stopping Session A (even with an open approval card) MUST NOT disrupt Session B.
-        adapter
-            .send_turn(&sess_a, TurnInput::text("need-approval"))
-            .await
-            .unwrap();
+        send_text(&adapter, &sess_a, "need-approval").await;
         let _ = next_event(&mut events_a, |e| {
             matches!(e, AgentEvent::ApprovalRequested { .. })
         })
@@ -7525,10 +7462,7 @@ done"#,
         assert_eq!(live("tab-codex-b"), Vec::from_iter(sess_b.pid()));
 
         // Session B still runs cleanly on its own untouched server without respawning.
-        adapter
-            .send_turn(&sess_b, TurnInput::text("still-alive"))
-            .await
-            .unwrap();
+        send_text(&adapter, &sess_b, "still-alive").await;
         let (reply_b2, reason_b2) = collect_codex_turn(&mut events_b).await;
         assert_eq!(reason_b2, TurnFinishReason::Completed);
         assert_eq!(reply_b2, reply_b);
@@ -7543,10 +7477,7 @@ done"#,
             .unwrap();
         let mut events_b_resumed = resumed_b.take_events().unwrap();
         assert_eq!(adapter.session_server_id(&resumed_b), Some(server_id_b));
-        adapter
-            .send_turn(&resumed_b, TurnInput::text("after-resume"))
-            .await
-            .unwrap();
+        send_text(&adapter, &resumed_b, "after-resume").await;
         let (reply_b3, reason_b3) = collect_codex_turn(&mut events_b_resumed).await;
         assert_eq!(reason_b3, TurnFinishReason::Completed);
         assert_eq!(reply_b3, reply_b);
@@ -7562,10 +7493,7 @@ done"#,
         let mut rotated_b = adapter.resume(handle_b, spec_b_rotated).await.unwrap();
         let mut events_b_rotated = rotated_b.take_events().unwrap();
         assert_ne!(adapter.session_server_id(&rotated_b), Some(server_id_b));
-        adapter
-            .send_turn(&rotated_b, TurnInput::text("after-rotate"))
-            .await
-            .unwrap();
+        send_text(&adapter, &rotated_b, "after-rotate").await;
         let (_, reason_b4) = collect_codex_turn(&mut events_b_rotated).await;
         assert_eq!(reason_b4, TurnFinishReason::Completed);
         assert_eq!(spawned(), 3);
@@ -7600,27 +7528,19 @@ done"#,
 
         // Releasing s1's lease idles only its own server; s2's stays alive.
         adapter.stop(&mut s1).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (1, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "idle codex server of s1 did not auto-shutdown: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (1, 0)).await,
+            "idle codex server of s1 did not auto-shutdown: {:?}",
+            adapter.shared_pool_stats()
+        );
 
         // Releasing the last lease arms idle auto-shutdown.
         adapter.stop(&mut s2).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (0, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "idle shared codex server did not auto-shutdown: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (0, 0)).await,
+            "idle shared codex server did not auto-shutdown: {:?}",
+            adapter.shared_pool_stats()
+        );
 
         // Next session spawns a fresh server.
         let mut s3 = adapter
@@ -7649,11 +7569,8 @@ done"#,
         // release instead of waiting for idle timeout.
         let adapter = CodexCliAdapter::with_binary(bin);
 
-        let mut s1 = adapter
-            .start(SessionSpec::new("tab-drain-1", dir.path()))
-            .await
-            .unwrap();
-        let mut ev1 = s1.take_events().unwrap();
+        let (mut s1, mut ev1) =
+            start_session(&adapter, SessionSpec::new("tab-drain-1", dir.path())).await;
         let id1 = adapter.session_server_id(&s1).unwrap();
 
         // Revision change marks Server 1 draining without disrupting Session 1.
@@ -7661,40 +7578,27 @@ done"#,
         assert_eq!(adapter.shared_pool_stats(), (0, 1));
 
         // New Session 2 gets a brand-new Server 2 while Session 1 still finishes turns on Server 1.
-        let mut s2 = adapter
-            .start(SessionSpec::new("tab-drain-2", dir.path()))
-            .await
-            .unwrap();
-        let mut ev2 = s2.take_events().unwrap();
+        let (mut s2, mut ev2) =
+            start_session(&adapter, SessionSpec::new("tab-drain-2", dir.path())).await;
         let id2 = adapter.session_server_id(&s2).unwrap();
         assert_ne!(id1, id2);
         assert_eq!(adapter.shared_pool_stats(), (1, 1));
 
-        adapter
-            .send_turn(&s1, TurnInput::text("on-draining"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "on-draining").await;
         let (_, reason1) = collect_codex_turn(&mut ev1).await;
         assert_eq!(reason1, TurnFinishReason::Completed);
 
-        adapter
-            .send_turn(&s2, TurnInput::text("on-fresh"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s2, "on-fresh").await;
         let (_, reason2) = collect_codex_turn(&mut ev2).await;
         assert_eq!(reason2, TurnFinishReason::Completed);
 
         // Once Session 1 releases the last lease on draining Server 1, Server 1 exits immediately.
         adapter.stop(&mut s1).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (1, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "draining server did not shut down after last lease release: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (1, 0)).await,
+            "draining server did not shut down after last lease release: {:?}",
+            adapter.shared_pool_stats()
+        );
         assert_eq!(
             std::fs::read_to_string(&spawns_log)
                 .unwrap()
@@ -7715,11 +7619,8 @@ done"#,
         let bin = write_multiplex_fake_codex(dir.path(), &spawns_log, &rpc_log, &env_log);
         let adapter = CodexCliAdapter::with_binary(bin);
 
-        let mut s1 = adapter
-            .start(SessionSpec::new("tab-crash-1", dir.path()))
-            .await
-            .unwrap();
-        let mut ev1 = s1.take_events().unwrap();
+        let (mut s1, mut ev1) =
+            start_session(&adapter, SessionSpec::new("tab-crash-1", dir.path())).await;
         let mut s2 = adapter
             .start(SessionSpec::new("tab-crash-2", dir.path()))
             .await
@@ -7729,39 +7630,26 @@ done"#,
         assert_ne!(id_s2, Some(id1));
 
         // First normal turn records a resumable thread_id (`thr-1`).
-        adapter
-            .send_turn(&s1, TurnInput::text("warmup"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "warmup").await;
         let (reply1, reason1) = collect_codex_turn(&mut ev1).await;
         assert_eq!(reason1, TurnFinishReason::Completed);
         let thread_id = reply1.strip_prefix("reply:").unwrap().to_owned();
 
         // Trigger a crash of the shared server process mid-turn.
-        adapter
-            .send_turn(&s1, TurnInput::text("crash-now"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "crash-now").await;
         let (_, crash_reason) = collect_codex_turn(&mut ev1).await;
         assert_eq!(crash_reason, TurnFinishReason::Error);
 
         // Only s1's crashed server is evicted; s2's own server is untouched.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (1, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "crashed server was not evicted: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (1, 0)).await,
+            "crashed server was not evicted: {:?}",
+            adapter.shared_pool_stats()
+        );
         assert_eq!(adapter.session_server_id(&s2), id_s2);
 
         // Next turn on Session 1 transparently spawns a fresh shared server and sends thread/resume!
-        adapter
-            .send_turn(&s1, TurnInput::text("recover"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "recover").await;
         let (reply_recovered, reason_recovered) = collect_codex_turn(&mut ev1).await;
         assert_eq!(reason_recovered, TurnFinishReason::Completed);
         assert_eq!(reply_recovered, format!("reply:{thread_id}"));
@@ -7809,8 +7697,7 @@ done"#,
         let mut spec = hosted_spec(agent.path());
         spec.session_id = "tab-codex-mcp".to_owned();
         spec.cwd = dir.path().to_path_buf();
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
         let opens = || -> Vec<(String, Value)> {
             std::fs::read_to_string(&rpc_log)
                 .unwrap()
@@ -7833,10 +7720,7 @@ done"#,
                 .count()
         };
 
-        adapter
-            .send_turn(&session, TurnInput::text("before the sign-in"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "before the sign-in").await;
         let (reply, reason) = collect_codex_turn(&mut events).await;
         assert_eq!(reason, TurnFinishReason::Completed);
         assert_eq!(reply, "reply:thr-1");
@@ -7856,10 +7740,7 @@ done"#,
         )
         .unwrap();
 
-        adapter
-            .send_turn(&session, TurnInput::text("after the sign-in"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "after the sign-in").await;
         let (reply, reason) = collect_codex_turn(&mut events).await;
         assert_eq!(reason, TurnFinishReason::Completed);
         assert_eq!(reply, "reply:thr-1", "the same thread goes on");
@@ -7874,10 +7755,7 @@ done"#,
             json!({"url": MOBBIN, "http_headers": {"Authorization": "Bearer fresh-token"}})
         );
 
-        adapter
-            .send_turn(&session, TurnInput::text("again"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "again").await;
         let (_, reason) = collect_codex_turn(&mut events).await;
         assert_eq!(reason, TurnFinishReason::Completed);
         assert_eq!(spawns(), 2);
@@ -7963,8 +7841,8 @@ done"#,
         // Consecutive turns of one session reuse its server.
         let s2_server = adapter.session_server_id(&s2);
 
-        adapter.send_turn(&s1, TurnInput::text("m1")).await.unwrap();
-        adapter.send_turn(&s2, TurnInput::text("m2")).await.unwrap();
+        send_text(&adapter, &s1, "m1").await;
+        send_text(&adapter, &s2, "m2").await;
         let e1 = next_event(&mut ev1, |e| matches!(e, AgentEvent::TextDelta { .. })).await;
         let e2 = next_event(&mut ev2, |e| matches!(e, AgentEvent::TextDelta { .. })).await;
         // Each session runs on its own server, so each sees exactly its own server's first thread.
@@ -7975,24 +7853,16 @@ done"#,
 
         // Stopping s1 idles out only its own server; s2 is untouched on its server.
         adapter.stop(&mut s1).await.unwrap();
-        adapter.send_turn(&s2, TurnInput::text("m3")).await.unwrap();
+        send_text(&adapter, &s2, "m3").await;
         let _ = next_event(&mut ev2, |e| matches!(e, AgentEvent::TurnFinished { .. })).await;
         assert_eq!(spawns.load(Ordering::SeqCst), 2);
         assert_eq!(adapter.session_server_id(&s2), s2_server);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (1, 0) {
-            assert!(std::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
+        assert!(pool_reaches(|| adapter.shared_pool_stats(), (1, 0)).await);
 
         // Drain via revision bump, then stop s2 -> draining server closes immediately.
         adapter.bump_revision();
         assert_eq!(adapter.shared_pool_stats(), (0, 1));
         adapter.stop(&mut s2).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (0, 0) {
-            assert!(std::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
+        assert!(pool_reaches(|| adapter.shared_pool_stats(), (0, 0)).await);
     }
 }

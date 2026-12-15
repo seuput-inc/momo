@@ -4703,6 +4703,9 @@ mod tests {
     use tokio::io::BufReader;
 
     use super::*;
+    #[cfg(unix)]
+    use crate::agent::backends::test_steps::pool_reaches;
+    use crate::agent::backends::test_steps::{send_text, start_session};
     use crate::agent::types::InstallStatus;
 
     #[test]
@@ -5185,17 +5188,13 @@ mod tests {
         let mut spec = SessionSpec::new("tab-agy-real", &cwd);
         // A session that sets a system prompt must not fail.
         spec.system_prompt = Some("Be brief.".to_owned());
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
         // Two Ask turns: each message waits for agy's `init`, and the second resumes the conversation.
         for (prompt, word) in [
             ("Reply with the single word OK.", "OK"),
             ("Reply with the single word YES.", "YES"),
         ] {
-            adapter
-                .send_turn(&session, TurnInput::text(prompt))
-                .await
-                .unwrap();
+            send_text(&adapter, &session, prompt).await;
             let mut text = String::new();
             let deadline = std::time::Duration::from_secs(180);
             loop {
@@ -6358,8 +6357,7 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body));
         let mut spec = SessionSpec::new("tab-fake-agy", dir.path());
         spec.approval_mode = mode;
-        let mut session = adapter.start(spec).await.unwrap();
-        let events = session.take_events().unwrap();
+        let (session, events) = start_session(&adapter, spec).await;
         (dir, adapter, session, events)
     }
 
@@ -6385,8 +6383,7 @@ done"#,
             .with_idle_timeout(Duration::from_millis(50));
         let mut spec = SessionSpec::new(LANE, dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
         assert_eq!(session.pid(), None);
         let before = read(TAB, LANE, AGY, &folder).await;
         assert_eq!(
@@ -6395,10 +6392,7 @@ done"#,
             "{before:?}"
         );
 
-        adapter
-            .send_turn(&session, TurnInput::text("edit the file"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "edit the file").await;
         until_finished(&mut events).await;
         let live = of_lane(LANE);
         assert_eq!(
@@ -6518,13 +6512,9 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
         let mut spec = SessionSpec::new("tab-full", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("edit the file"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "edit the file").await;
         let seen = until_finished(&mut events).await;
 
         assert!(
@@ -6577,8 +6567,7 @@ done"#,
             assert!(adapter.answers_approvals());
             let mut spec = SessionSpec::new("tab-ask", dir.path());
             spec.approval_mode = ApprovalMode::Ask;
-            let mut session = adapter.start(spec).await.unwrap();
-            let mut events = session.take_events().unwrap();
+            let (mut session, mut events) = start_session(&adapter, spec).await;
 
             let mut input = TurnInput::text("edit please");
             input.turn_gen = Some(7);
@@ -6644,13 +6633,9 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
         let mut spec = SessionSpec::new("tab-edit", dir.path());
         spec.approval_mode = ApprovalMode::AutoApprove;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("run shell"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "run shell").await;
 
         let mut answered = false;
         let mut seen = Vec::new();
@@ -6704,12 +6689,8 @@ done"#,
         spec.approval_mode = ApprovalMode::Ask;
         spec.ephemeral = true;
         spec.disable_tools = true;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("suggest"))
-            .await
-            .unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "suggest").await;
         let seen = until_finished(&mut events).await;
         assert!(
             !seen
@@ -6732,13 +6713,9 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
         let mut spec = SessionSpec::new("tab-ro", dir.path());
         spec.approval_mode = ApprovalMode::ReadOnly;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("try edit"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "try edit").await;
         let seen = until_finished(&mut events).await;
 
         assert!(
@@ -6766,13 +6743,9 @@ done"#,
         spec.approval_mode = ApprovalMode::Ask;
         spec.ephemeral = true;
         spec.disable_tools = true;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("name this chat"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "name this chat").await;
         let seen = until_finished(&mut events).await;
 
         assert!(
@@ -6804,12 +6777,8 @@ done"#,
             let mut spec = SessionSpec::new("bot-edit", workspace.path());
             spec.bot_coordinator = true;
             spec.approval_mode = ApprovalMode::FullAccess;
-            let mut session = adapter.start(spec).await.unwrap();
-            let mut events = session.take_events().unwrap();
-            adapter
-                .send_turn(&session, TurnInput::text("edit"))
-                .await
-                .unwrap();
+            let (mut session, mut events) = start_session(&adapter, spec).await;
+            send_text(&adapter, &session, "edit").await;
             let seen = until_finished(&mut events).await;
             assert!(
                 !seen
@@ -6946,12 +6915,8 @@ done"#,
         let mut spec = SessionSpec::new("bot-refusal", workspace.path());
         spec.bot_coordinator = true;
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("install left-pad"))
-            .await
-            .unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "install left-pad").await;
         let seen = until_finished(&mut events).await;
         assert_eq!(
             seen.iter().filter(|event| matches!(event,
@@ -7039,14 +7004,10 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
         let mut spec = SessionSpec::new("tab-switch", dir.path());
         spec.approval_mode = ApprovalMode::Ask;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         // Turn 1 in Ask mode -> switch to AutoApprove live -> Turn 2 edits without asking!
-        adapter
-            .send_turn(&session, TurnInput::text("turn 1"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "turn 1").await;
         loop {
             let ev = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
                 .await
@@ -7072,10 +7033,7 @@ done"#,
             .set_approval_mode(&session, ApprovalMode::AutoApprove)
             .await
             .unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("turn 2"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "turn 2").await;
         let turn2 = until_finished(&mut events).await;
         assert!(
             !turn2
@@ -7089,10 +7047,7 @@ done"#,
             .set_approval_mode(&session, ApprovalMode::FullAccess)
             .await
             .unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("turn 3"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "turn 3").await;
         let _turn3 = until_finished(&mut events).await;
 
         let argv = std::fs::read_to_string(dir.path().join("args.log")).unwrap();
@@ -7132,10 +7087,7 @@ done"#,
         );
         assert!(!store.exists(&backing).unwrap());
         let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("keep this message"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "keep this message").await;
         let header = store.header(&backing).unwrap().unwrap();
         assert_eq!(header.metadata["firstPromptTitle"], "keep this message");
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
@@ -7178,10 +7130,7 @@ done"#,
         assert!(shown.contains("it was not sent"), "{shown}");
 
         let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("next"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "next").await;
         until_finished(&mut events).await;
         let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
         assert!(
@@ -7213,10 +7162,7 @@ done"#,
         );
         let (_dir, adapter, mut session, mut events) =
             fake_session(&body, ApprovalMode::FullAccess).await;
-        adapter
-            .send_turn(&session, TurnInput::text("hi"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "hi").await;
         let seen = until_finished(&mut events).await;
         assert!(
             seen.iter().any(|e| matches!(
@@ -7254,12 +7200,8 @@ done"#,
             let adapter = AntigravityCliAdapter::new();
             let mut spec = SessionSpec::new("tab-agy-real-tool", dir.path());
             spec.approval_mode = mode;
-            let mut session = adapter.start(spec).await.unwrap();
-            let mut events = session.take_events().unwrap();
-            adapter
-                .send_turn(&session, TurnInput::text(prompt))
-                .await
-                .unwrap();
+            let (mut session, mut events) = start_session(&adapter, spec).await;
+            send_text(&adapter, &session, prompt).await;
             let mut seen = Vec::new();
             loop {
                 let event =
@@ -7328,12 +7270,8 @@ done"#,
             for mode in [ApprovalMode::Ask, ApprovalMode::ReadOnly] {
                 let mut spec = SessionSpec::new("tab-strict-settings", dir.path());
                 spec.approval_mode = mode;
-                let mut session = adapter.start(spec).await.unwrap();
-                let mut events = session.take_events().unwrap();
-                adapter
-                    .send_turn(&session, TurnInput::text("should fail closed"))
-                    .await
-                    .unwrap();
+                let (mut session, mut events) = start_session(&adapter, spec).await;
+                send_text(&adapter, &session, "should fail closed").await;
                 let seen = until_finished(&mut events).await;
                 assert!(
                     matches!(
@@ -7381,12 +7319,8 @@ done"#,
             AntigravityCliAdapter::with_binary(fake_agy(dir2.path(), "1.5.23", &stubborn));
         let mut spec = SessionSpec::new("tab-stubborn", dir2.path());
         spec.approval_mode = ApprovalMode::ReadOnly;
-        let mut session = adapter2.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter2
-            .send_turn(&session, TurnInput::text("do not send"))
-            .await
-            .unwrap();
+        let (mut session, mut events) = start_session(&adapter2, spec).await;
+        send_text(&adapter2, &session, "do not send").await;
         let seen = until_finished(&mut events).await;
         assert!(matches!(
             seen.last(),
@@ -7411,14 +7345,10 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
         let mut spec = SessionSpec::new("tab-downgrade", dir.path());
         spec.approval_mode = ApprovalMode::Ask;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         // Turn 1: grant `AllowSession` so `had_session_approvals` is recorded.
-        adapter
-            .send_turn(&session, TurnInput::text("turn 1"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "turn 1").await;
         loop {
             let ev = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
                 .await
@@ -7443,10 +7373,7 @@ done"#,
             .await
             .unwrap();
         let _ = std::fs::remove_file(dir.path().join("edited.txt"));
-        adapter
-            .send_turn(&session, TurnInput::text("turn 2"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "turn 2").await;
         loop {
             let ev = tokio::time::timeout(std::time::Duration::from_secs(15), events.recv())
                 .await
@@ -7509,13 +7436,9 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
         let mut spec = SessionSpec::new("tab-ids", dir.path());
         spec.approval_mode = ApprovalMode::Ask;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("two concurrent permissions"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "two concurrent permissions").await;
         let mut num_req = None;
         let mut str_req = None;
         while num_req.is_none() || str_req.is_none() {
@@ -7605,13 +7528,9 @@ done"#,
             .with_cancel_grace(Duration::from_millis(300));
         let mut spec = SessionSpec::new("tab-hang", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("hang forever"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "hang forever").await;
         // Wait for the child to write its PID and receive `session/prompt`.
         for _ in 0..50 {
             if pid_file.exists() {
@@ -7647,10 +7566,7 @@ done"#,
         );
 
         // Next turn cleanly spawns a fresh child and gets only FRESH text.
-        adapter
-            .send_turn(&session, TurnInput::text("second"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "second").await;
         let turn2 = until_finished(&mut events).await;
         let reply: String = turn2
             .iter()
@@ -7688,13 +7604,9 @@ done"#;
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body));
         let mut spec = SessionSpec::new("tab-eof", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("close stdout"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "close stdout").await;
         until_finished(&mut events).await;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -7756,8 +7668,7 @@ done"#,
         let mut spec = SessionSpec::new("tab-cfg", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
         spec.model = Some("gemini-4-neon".to_owned());
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         let mut turn1 = TurnInput::text("turn 1");
         turn1.model_override = Some("@default".into());
@@ -7840,8 +7751,7 @@ done"#,
         spec.session_id = "tab-mcp".to_owned();
         spec.cwd = dir.path().to_path_buf();
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
         let opens = || -> Vec<(String, Value)> {
             std::fs::read_to_string(&rpc_log)
                 .unwrap()
@@ -7866,10 +7776,7 @@ done"#,
                 .collect()
         };
 
-        adapter
-            .send_turn(&session, TurnInput::text("before the sign-in"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "before the sign-in").await;
         until_finished(&mut events).await;
         let first = opens();
         assert_eq!(first.len(), 1, "{first:?}");
@@ -7884,10 +7791,7 @@ done"#,
         )
         .unwrap();
 
-        adapter
-            .send_turn(&session, TurnInput::text("after the sign-in"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "after the sign-in").await;
         until_finished(&mut events).await;
         let second = opens();
         assert_eq!(second.len(), 2, "{second:?}");
@@ -7907,10 +7811,7 @@ done"#,
         );
 
         // Nothing changed: the same conversation on the same process.
-        adapter
-            .send_turn(&session, TurnInput::text("again"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "again").await;
         until_finished(&mut events).await;
         assert_eq!(opens().len(), 2);
         adapter.stop(&mut session).await.unwrap();
@@ -7950,10 +7851,7 @@ done"#,
         );
         let mut session1 = adapter1.resume(handle, spec1).await.unwrap();
         let mut events1 = session1.take_events().unwrap();
-        adapter1
-            .send_turn(&session1, TurnInput::text("follow-up"))
-            .await
-            .unwrap();
+        send_text(&adapter1, &session1, "follow-up").await;
         let seen1 = until_finished(&mut events1).await;
         assert!(matches!(
             seen1.last(),
@@ -8013,10 +7911,7 @@ done"#;
         );
         let mut session2 = adapter2.resume(handle2, spec2).await.unwrap();
         let mut events2 = session2.take_events().unwrap();
-        adapter2
-            .send_turn(&session2, TurnInput::text("new question"))
-            .await
-            .unwrap();
+        send_text(&adapter2, &session2, "new question").await;
         let seen2 = until_finished(&mut events2).await;
         assert_eq!(
             usages(&seen2)
@@ -8070,13 +7965,9 @@ done"#;
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", body));
         let mut spec = SessionSpec::new("tab-mode-cache", dir.path());
         spec.approval_mode = ApprovalMode::AutoApprove;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("turn 1"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "turn 1").await;
         until_finished(&mut events).await;
 
         // Downgrading AutoApprove -> Ask on the reused child must succeed even though
@@ -8085,10 +7976,7 @@ done"#;
             .set_approval_mode(&session, ApprovalMode::Ask)
             .await
             .unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("turn 2"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "turn 2").await;
         let seen = until_finished(&mut events).await;
         let reply = reply_text(&seen);
         assert_eq!(reply, "mode-ok");
@@ -8203,8 +8091,7 @@ done"#;
             .with_cancel_grace(Duration::from_millis(300));
         let mut spec = SessionSpec::new("tab-steer", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         let mut t1 = TurnInput::text("hang turn 1");
         t1.turn_id = Some("t1".to_owned());
@@ -8336,8 +8223,7 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
         let mut spec = SessionSpec::new("tab-init-fence", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         let mut t1 = TurnInput::text("initial connect");
         t1.turn_id = Some("t1".to_owned());
@@ -8587,10 +8473,7 @@ done"#;
             .await
             .unwrap();
         let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("quiet"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "quiet").await;
         let seen = until_finished(&mut events).await;
         assert_eq!(
             usages(&seen)
@@ -8601,10 +8484,7 @@ done"#;
         );
         let text = reply_text(&seen);
         assert_eq!(text, "NO_REPLY");
-        adapter
-            .send_turn(&session, TurnInput::text("again"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "again").await;
         let (text, reason) = collect_acp_turn(&mut events).await;
         assert_eq!(reason, TurnFinishReason::Completed);
         assert_eq!(text, "restore user settings later");
@@ -8733,10 +8613,7 @@ done"#;
         assert_ne!(live_a, live_b);
 
         // Approval card routes strictly to Session A.
-        adapter
-            .send_turn(&sess_a, TurnInput::text("need-perm"))
-            .await
-            .unwrap();
+        send_text(&adapter, &sess_a, "need-perm").await;
         let req_id = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(ev) = events_a.recv().await {
                 if let AgentEvent::ApprovalRequested { request_id, .. } = ev {
@@ -8759,10 +8636,7 @@ done"#;
         adapter.stop(&mut sess_a).await.unwrap();
         assert!(of_lane("lane-acp-mux-a").is_empty());
         assert_eq!(of_lane("lane-acp-mux-b"), live_b);
-        adapter
-            .send_turn(&sess_b, TurnInput::text("after-a-stopped"))
-            .await
-            .unwrap();
+        send_text(&adapter, &sess_b, "after-a-stopped").await;
         let (reply_b2, reason_b2) = collect_acp_turn(&mut events_b).await;
         assert_eq!(reason_b2, TurnFinishReason::Completed);
         assert_eq!(reply_b2, reply_b);
@@ -8774,10 +8648,7 @@ done"#;
         assert!(of_lane("lane-acp-mux-b").is_empty());
         let mut resumed_b = adapter.resume(handle_b, spec_b.clone()).await.unwrap();
         let mut events_resumed = resumed_b.take_events().unwrap();
-        adapter
-            .send_turn(&resumed_b, TurnInput::text("resumed-hi"))
-            .await
-            .unwrap();
+        send_text(&adapter, &resumed_b, "resumed-hi").await;
         let (reply_b3, reason_b3) = collect_acp_turn(&mut events_resumed).await;
         assert_eq!(reason_b3, TurnFinishReason::Completed);
         assert_eq!(reply_b3, reply_b);
@@ -8795,10 +8666,7 @@ done"#;
         );
         let mut rotated_b = adapter.resume(handle_b, rotated).await.unwrap();
         let mut events_rotated = rotated_b.take_events().unwrap();
-        adapter
-            .send_turn(&rotated_b, TurnInput::text("rotated-hi"))
-            .await
-            .unwrap();
+        send_text(&adapter, &rotated_b, "rotated-hi").await;
         let (_, reason_rotated) = collect_acp_turn(&mut events_rotated).await;
         assert_eq!(reason_rotated, TurnFinishReason::Completed);
         assert_ne!(adapter.session_server_id(&rotated_b).await, Some(sid_b));
@@ -8808,12 +8676,8 @@ done"#;
         // FullAccess uses `--dangerously-skip-permissions` and is isolated too.
         let mut spec_full = SessionSpec::new("lane-acp-full", dir.path());
         spec_full.approval_mode = ApprovalMode::FullAccess;
-        let mut sess_full = adapter.start(spec_full).await.unwrap();
-        let mut events_full = sess_full.take_events().unwrap();
-        adapter
-            .send_turn(&sess_full, TurnInput::text("full-hi"))
-            .await
-            .unwrap();
+        let (mut sess_full, mut events_full) = start_session(&adapter, spec_full).await;
+        send_text(&adapter, &sess_full, "full-hi").await;
         let (_, reason_full) = collect_acp_turn(&mut events_full).await;
         assert_eq!(reason_full, TurnFinishReason::Completed);
         assert_ne!(adapter.session_server_id(&sess_full).await.unwrap(), sid_b);
@@ -8834,30 +8698,21 @@ done"#;
         let adapter =
             AntigravityCliAdapter::with_binary(bin).with_idle_timeout(Duration::from_millis(80));
 
-        let mut s1 = adapter
-            .start(SessionSpec::new("lane-acp-idle-1", dir.path()))
-            .await
-            .unwrap();
-        let mut ev1 = s1.take_events().unwrap();
-        let mut s2 = adapter
-            .start(SessionSpec::new("lane-acp-idle-2", dir.path()))
-            .await
-            .unwrap();
-        let mut ev2 = s2.take_events().unwrap();
+        let (mut s1, mut ev1) =
+            start_session(&adapter, SessionSpec::new("lane-acp-idle-1", dir.path())).await;
+        let (mut s2, mut ev2) =
+            start_session(&adapter, SessionSpec::new("lane-acp-idle-2", dir.path())).await;
 
-        adapter.send_turn(&s1, TurnInput::text("t1")).await.unwrap();
+        send_text(&adapter, &s1, "t1").await;
         let (_, r1) = collect_acp_turn(&mut ev1).await;
         assert_eq!(r1, TurnFinishReason::Completed);
         let server_1 = adapter.session_server_id(&s1).await;
         // Consecutive turns of one session reuse its process.
-        adapter
-            .send_turn(&s1, TurnInput::text("t1b"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "t1b").await;
         let (_, r1b) = collect_acp_turn(&mut ev1).await;
         assert_eq!(r1b, TurnFinishReason::Completed);
         assert_eq!(adapter.session_server_id(&s1).await, server_1);
-        adapter.send_turn(&s2, TurnInput::text("t2")).await.unwrap();
+        send_text(&adapter, &s2, "t2").await;
         let (_, r2) = collect_acp_turn(&mut ev2).await;
         assert_eq!(r2, TurnFinishReason::Completed);
         assert_ne!(adapter.session_server_id(&s2).await, server_1);
@@ -8865,41 +8720,27 @@ done"#;
 
         // Stopping s1 idles only its own process; s2's stays warm.
         adapter.stop(&mut s1).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (1, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "idle ACP server of s1 did not auto-shutdown: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        adapter
-            .send_turn(&s2, TurnInput::text("t2b"))
-            .await
-            .unwrap();
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (1, 0)).await,
+            "idle ACP server of s1 did not auto-shutdown: {:?}",
+            adapter.shared_pool_stats()
+        );
+        send_text(&adapter, &s2, "t2b").await;
         let (_, r2b) = collect_acp_turn(&mut ev2).await;
         assert_eq!(r2b, TurnFinishReason::Completed);
 
         // Stopping s2 releases the last lease -> idle auto-shutdown fires.
         adapter.stop(&mut s2).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (0, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "idle shared ACP server did not auto-shutdown: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (0, 0)).await,
+            "idle shared ACP server did not auto-shutdown: {:?}",
+            adapter.shared_pool_stats()
+        );
 
         // Next session spawns a fresh 3rd ACP server.
-        let mut s3 = adapter
-            .start(SessionSpec::new("lane-acp-idle-3", dir.path()))
-            .await
-            .unwrap();
-        let mut ev3 = s3.take_events().unwrap();
-        adapter.send_turn(&s3, TurnInput::text("t3")).await.unwrap();
+        let (mut s3, mut ev3) =
+            start_session(&adapter, SessionSpec::new("lane-acp-idle-3", dir.path())).await;
+        send_text(&adapter, &s3, "t3").await;
         let (_, r3) = collect_acp_turn(&mut ev3).await;
         assert_eq!(r3, TurnFinishReason::Completed);
         assert_eq!(
@@ -8922,15 +8763,9 @@ done"#;
         let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
         let adapter = AntigravityCliAdapter::with_binary(bin);
 
-        let mut s1 = adapter
-            .start(SessionSpec::new("lane-acp-drain-1", dir.path()))
-            .await
-            .unwrap();
-        let mut ev1 = s1.take_events().unwrap();
-        adapter
-            .send_turn(&s1, TurnInput::text("init-1"))
-            .await
-            .unwrap();
+        let (mut s1, mut ev1) =
+            start_session(&adapter, SessionSpec::new("lane-acp-drain-1", dir.path())).await;
+        send_text(&adapter, &s1, "init-1").await;
         let (_, r1) = collect_acp_turn(&mut ev1).await;
         assert_eq!(r1, TurnFinishReason::Completed);
         let id1 = adapter.session_server_id(&s1).await.unwrap();
@@ -8940,39 +8775,26 @@ done"#;
         assert_eq!(adapter.shared_pool_stats(), (0, 1));
 
         // New Session 2 spawns Server 2 while Session 1 still completes turns on Server 1.
-        let mut s2 = adapter
-            .start(SessionSpec::new("lane-acp-drain-2", dir.path()))
-            .await
-            .unwrap();
-        let mut ev2 = s2.take_events().unwrap();
-        adapter
-            .send_turn(&s2, TurnInput::text("init-2"))
-            .await
-            .unwrap();
+        let (mut s2, mut ev2) =
+            start_session(&adapter, SessionSpec::new("lane-acp-drain-2", dir.path())).await;
+        send_text(&adapter, &s2, "init-2").await;
         let (_, r2) = collect_acp_turn(&mut ev2).await;
         assert_eq!(r2, TurnFinishReason::Completed);
         let id2 = adapter.session_server_id(&s2).await.unwrap();
         assert_ne!(id1, id2);
         assert_eq!(adapter.shared_pool_stats(), (1, 1));
 
-        adapter
-            .send_turn(&s1, TurnInput::text("still-on-1"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "still-on-1").await;
         let (_, r1_again) = collect_acp_turn(&mut ev1).await;
         assert_eq!(r1_again, TurnFinishReason::Completed);
 
         // Releasing the last lease on draining Server 1 shuts it down immediately.
         adapter.stop(&mut s1).await.unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (1, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "draining ACP server did not exit on last lease release: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (1, 0)).await,
+            "draining ACP server did not exit on last lease release: {:?}",
+            adapter.shared_pool_stats()
+        );
         adapter.stop(&mut s2).await.unwrap();
     }
 
@@ -8986,45 +8808,29 @@ done"#;
         let bin = write_multiplex_fake_acp(dir.path(), &spawns_log, &rpc_log, &env_log);
         let adapter = AntigravityCliAdapter::with_binary(bin);
 
-        let mut s1 = adapter
-            .start(SessionSpec::new("lane-acp-crash-1", dir.path()))
-            .await
-            .unwrap();
-        let mut ev1 = s1.take_events().unwrap();
+        let (mut s1, mut ev1) =
+            start_session(&adapter, SessionSpec::new("lane-acp-crash-1", dir.path())).await;
 
-        adapter
-            .send_turn(&s1, TurnInput::text("warmup"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "warmup").await;
         let (reply1, r1) = collect_acp_turn(&mut ev1).await;
         assert_eq!(r1, TurnFinishReason::Completed);
         let sid = reply1.strip_prefix("reply:").unwrap().to_owned();
         let server_id_1 = adapter.session_server_id(&s1).await.unwrap();
 
         // Trigger a crash of the shared ACP process.
-        adapter
-            .send_turn(&s1, TurnInput::text("crash-now"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "crash-now").await;
         let (partial, crash_reason) = collect_acp_turn(&mut ev1).await;
         assert_eq!(partial, "last letter");
         assert_eq!(crash_reason, TurnFinishReason::Error);
 
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (0, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "crashed ACP server was not evicted: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (0, 0)).await,
+            "crashed ACP server was not evicted: {:?}",
+            adapter.shared_pool_stats()
+        );
 
         // Next turn automatically spawns a fresh shared ACP server and sends `session/resume`.
-        adapter
-            .send_turn(&s1, TurnInput::text("recover"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "recover").await;
         let (reply2, r2) = collect_acp_turn(&mut ev1).await;
         assert_eq!(r2, TurnFinishReason::Completed);
         assert_eq!(reply2, format!("reply:{sid}"));
@@ -9058,28 +8864,22 @@ done"#;
         let adapter =
             AntigravityCliAdapter::with_binary(bin).with_cancel_grace(Duration::from_millis(300));
 
-        let mut s1 = adapter
-            .start(SessionSpec::new("lane-acp-stubborn-1", dir.path()))
-            .await
-            .unwrap();
-        let mut ev1 = s1.take_events().unwrap();
-        let mut s2 = adapter
-            .start(SessionSpec::new("lane-acp-stubborn-2", dir.path()))
-            .await
-            .unwrap();
-        let mut ev2 = s2.take_events().unwrap();
+        let (mut s1, mut ev1) = start_session(
+            &adapter,
+            SessionSpec::new("lane-acp-stubborn-1", dir.path()),
+        )
+        .await;
+        let (mut s2, mut ev2) = start_session(
+            &adapter,
+            SessionSpec::new("lane-acp-stubborn-2", dir.path()),
+        )
+        .await;
 
         // Warm both sessions; each runs on its own ACP process.
-        adapter
-            .send_turn(&s1, TurnInput::text("warm-1"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "warm-1").await;
         let (_, r1) = collect_acp_turn(&mut ev1).await;
         assert_eq!(r1, TurnFinishReason::Completed);
-        adapter
-            .send_turn(&s2, TurnInput::text("warm-2"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s2, "warm-2").await;
         let (reply2, r2) = collect_acp_turn(&mut ev2).await;
         assert_eq!(r2, TurnFinishReason::Completed);
         let server_2 = adapter.session_server_id(&s2).await;
@@ -9088,29 +8888,19 @@ done"#;
 
         // Session 1 enters an unresponsive turn and is interrupted -> after cancel grace, it
         // detaches and drains its own process WITHOUT touching Session 2's.
-        adapter
-            .send_turn(&s1, TurnInput::text("hang-stubborn"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s1, "hang-stubborn").await;
         tokio::time::sleep(Duration::from_millis(80)).await;
         adapter.interrupt(&s1).await.unwrap();
         let (_, interrupted) = collect_acp_turn(&mut ev1).await;
         assert_eq!(interrupted, TurnFinishReason::Interrupted);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while adapter.shared_pool_stats() != (1, 0) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "stubborn ACP server did not drain: {:?}",
-                adapter.shared_pool_stats()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(
+            pool_reaches(|| adapter.shared_pool_stats(), (1, 0)).await,
+            "stubborn ACP server did not drain: {:?}",
+            adapter.shared_pool_stats()
+        );
 
         // Session 2 is STILL healthy on its untouched process.
-        adapter
-            .send_turn(&s2, TurnInput::text("sibling-ok"))
-            .await
-            .unwrap();
+        send_text(&adapter, &s2, "sibling-ok").await;
         let (reply2_after, r2_after) = collect_acp_turn(&mut ev2).await;
         assert_eq!(r2_after, TurnFinishReason::Completed);
         assert_eq!(reply2_after, reply2);
