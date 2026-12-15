@@ -1,20 +1,16 @@
 //! A session's question routed to the bot whose request its run served: who gets the card, who may answer it, and
 //! when it stays with the owner.
 
-use std::sync::{Arc, Mutex};
-
-use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use serde_json::{Value, json};
 
 use super::AskOrigin;
 use crate::agentctl::journal::bots::BotRecord;
-use crate::agentctl::journal::system_clock;
-use crate::agentctl::service::host::{Caps, HostState};
+use crate::agentctl::service::host::Caps;
+use crate::agentctl::service::tests::{
+    Asked, asked_with, port_with_id, rig_with_port, session_tab as tab, state_with_parent,
+};
 use crate::agentctl::service::tuning::Tuning;
 use crate::agentctl::service::{AgentControl, CallId, Files};
-use crate::ports::Port;
-
-type Asked = Arc<Mutex<Vec<(String, Value)>>>;
 
 const CHAT: &str = "/s/1_chat.jsonl";
 const FORM: &str = "<form><p>Which one?</p><input type=radio name=pick value=a>A<input type=radio name=pick value=b>B</form>";
@@ -24,42 +20,13 @@ fn rig(
     state: Value,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    let (writer, reader) = tokio::io::duplex(1 << 20);
-    let (tx, _task) = crate::wire::spawn_writer(writer);
-    let events = crate::server::test_events(&tx);
-    std::mem::forget(tx);
-    let port =
-        Port::<HostState>::open(&events, id, serde_json::from_value(state).unwrap()).unwrap();
-    let asked: Asked = Arc::default();
-    let record = asked.clone();
-    let answers = port.clone();
-    let mut lines = BufReader::new(reader).lines();
-    tokio::spawn(async move {
-        while let Ok(Some(line)) = lines.next_line().await {
-            let event: Value = serde_json::from_str(&line).unwrap();
-            let data = &event["data"];
-            let method = data["method"].as_str().unwrap_or("").to_owned();
-            let args = data["args"].clone();
-            record.lock().unwrap().push((method.clone(), args.clone()));
-            if let Some(ask) = data["ask"].as_u64() {
-                match reply(&method, &args) {
-                    Ok(value) => crate::ports::apply_answer(&answers, ask, Ok(&value.to_string())),
-                    Err(message) => {
-                        crate::ports::apply_answer(&answers, ask, Err((&message, None)))
-                    }
-                }
-            }
-        }
-    });
-    let control = AgentControl::new(
-        port,
+    rig_with_port(
+        port_with_id(id, state, 1 << 20),
         Caps::default(),
         &Files::default(),
         Tuning::default(),
-        system_clock(),
+        reply,
     )
-    .unwrap();
-    (control, asked)
 }
 
 /// Main as these tests need it: the bot's chat is reached at once, the asking session's bridge projects the one-field
@@ -92,10 +59,6 @@ fn main_replies(method: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
-fn tab(id: &str, path: &str) -> Value {
-    json!({ "tabId": id, "title": id, "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false, "sessionPath": path })
-}
-
 /// The worker `work` (opened by `boss`) waits on `asks`; `chat` is the bot Ada's chat, `other` an agent of nobody's.
 fn world(asks: Value) -> Value {
     let mut work = tab("work", "/s/1_work.jsonl");
@@ -106,17 +69,7 @@ fn world(asks: Value) -> Value {
         tab("other", "/s/1_other.jsonl"),
         work,
     ];
-    let windows: Map<String, Value> = tabs
-        .iter()
-        .map(|tab| (tab["tabId"].as_str().unwrap().to_owned(), json!("w")))
-        .collect();
-    json!({
-        "enabled": true,
-        "approveEnabled": true,
-        "tabs": tabs,
-        "windowOf": windows,
-        "parents": { "work": { "callerTabId": "boss" } },
-    })
+    state_with_parent(tabs, "work", "boss")
 }
 
 fn form(id: &str) -> Value {
@@ -144,16 +97,6 @@ fn origin() -> AskOrigin {
         session: "chat".into(),
         mark: Some("m-1".into()),
     }
-}
-
-fn asked_with(asked: &Asked, method: &str) -> Vec<Value> {
-    asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(name, _)| name == method)
-        .map(|(_, args)| args.clone())
-        .collect()
 }
 
 async fn answer(control: &AgentControl, caller: &str, args: Value) -> (String, bool) {

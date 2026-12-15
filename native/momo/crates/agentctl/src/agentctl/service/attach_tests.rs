@@ -4,16 +4,15 @@
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
-use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use serde_json::{Value, json};
 
-use super::super::host::{Caps, HostState};
+use super::super::host::Caps;
+use super::super::tests::{
+    Asked, asked_with, message_state as state, message_tab as tab, port_with_id, rig_with_port,
+};
 use super::super::tuning::Tuning;
 use super::super::{AgentControl, Files, JournalFile};
 use crate::agentctl::journal::system_clock;
-use crate::ports::Port;
-
-type Asked = Arc<Mutex<Vec<(String, Value)>>>;
 
 fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -26,45 +25,16 @@ fn rig(
     files: &Files,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    let (writer, reader) = tokio::io::duplex(1 << 24);
-    let (tx, _task) = crate::wire::spawn_writer(writer);
-    let events = crate::server::test_events(&tx);
-    std::mem::forget(tx);
-    let port =
-        Port::<HostState>::open(&events, id, serde_json::from_value(state).unwrap()).unwrap();
-    let asked: Asked = Arc::default();
-    let record = asked.clone();
-    let answers = port.clone();
-    let mut lines = BufReader::new(reader).lines();
-    tokio::spawn(async move {
-        while let Ok(Some(line)) = lines.next_line().await {
-            let event: Value = serde_json::from_str(&line).unwrap();
-            let data = &event["data"];
-            let method = data["method"].as_str().unwrap_or("").to_owned();
-            let args = data["args"].clone();
-            record.lock().unwrap().push((method.clone(), args.clone()));
-            if let Some(ask) = data["ask"].as_u64() {
-                match reply(&method, &args) {
-                    Ok(value) => crate::ports::apply_answer(&answers, ask, Ok(&value.to_string())),
-                    Err(message) => {
-                        crate::ports::apply_answer(&answers, ask, Err((&message, None)))
-                    }
-                }
-            }
-        }
-    });
-    let control = AgentControl::new(
-        port,
+    rig_with_port(
+        port_with_id(id, state, 1 << 24),
         caps,
         files,
         Tuning {
             turn_start_wait_ms: 20,
             ..Tuning::default()
         },
-        system_clock(),
+        reply,
     )
-    .unwrap();
-    (control, asked)
 }
 
 const PNG: &[u8] = &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
@@ -119,34 +89,6 @@ fn omp(method: &str, args: &Value) -> Result<Value, String> {
         "mail" | "answer" | "markAnswered" => Ok(Value::Null),
         other => Err(format!("fake main has no {other}")),
     }
-}
-
-fn tab(id: &str) -> Value {
-    json!({ "tabId": id, "title": id, "cwd": "/w", "status": "ready", "busy": false, "asks": [], "hidden": false, "sessionPath": format!("/s/{id}_1.jsonl") })
-}
-
-fn state(tabs: Vec<Value>) -> Value {
-    let windows: Map<String, Value> = tabs
-        .iter()
-        .map(|tab| (tab["tabId"].as_str().unwrap().to_owned(), json!("w")))
-        .collect();
-    json!({
-        "enabled": true,
-        "approveEnabled": true,
-        "tabs": tabs,
-        "windowOf": windows,
-        "parents": { "b": { "callerTabId": "a" } },
-    })
-}
-
-fn asked_with(asked: &Asked, method: &str) -> Vec<Value> {
-    asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(name, _)| name == method)
-        .map(|(_, args)| args.clone())
-        .collect()
 }
 
 fn commands(asked: &Asked, kind: &str) -> Vec<Value> {
