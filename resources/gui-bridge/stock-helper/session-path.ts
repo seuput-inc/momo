@@ -84,12 +84,6 @@ export function isStrictlyInsideRoot(
 	return target.length > prefix.length && target.startsWith(prefix);
 }
 
-/** Resolve `sessionsRoot` to its canonical realpath (or ancestor + suffix when not yet created). */
-export function resolveSessionsRoot(sessionsRoot: string): string | null {
-	if (!isAbsolute(sessionsRoot)) return null;
-	return realPathOrAncestor(resolve(sessionsRoot));
-}
-
 /**
  * Resolves `sessionPath` and `sessionsRoot` to verified canonical realpaths strictly contained within
  * `sessionsRoot`. Rejects relative paths, non-`.jsonl` files, symlink target files (even when pointing inside
@@ -121,13 +115,6 @@ export function resolveSessionPathWithinRoot(
 		if (errorCode(error) !== "ENOENT") return null;
 	}
 	return { sessionsRoot: realRoot, sessionPath: realTarget };
-}
-
-/**
- * True iff `sessionPath` resolves to a non-symlink `.jsonl` path strictly inside `sessionsRoot`'s realpath.
- */
-export function isWithinSessionsRoot(sessionPath: string, sessionsRoot: string): boolean {
-	return resolveSessionPathWithinRoot(sessionPath, sessionsRoot) !== null;
 }
 
 /**
