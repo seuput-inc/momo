@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.5] - 2026-12-15
+
+macOS 배포 대기 시간을 줄이고, 빌드를 다시 실행할 때 이전 검증 결과로 배포되지 않도록 했습니다.
+
+- **릴리즈 파이프라인 및 검증** — macOS 앱을 패키징하는 동안 스모크 테스트 환경을 준비합니다. 릴리즈를 다시 실행하면 각 병렬 검증 작업이 해당 앱의 최신 빌드가 끝난 뒤에 통과했는지 확인합니다. (#668)
+- **네이티브 Rust 코어와 백엔드** — OMP, Claude Code, Codex, Antigravity, Direct API를 지원하는 코어에서 세션 조회, CLI 대화 기록, 공유 서버 시작과 종료에 쓰이는 중복 코드를 통합했습니다. 원격 이미지 참조와 Base64 디코딩, 터미널 로그인 결과 처리도 통합했습니다. 이전 호스트의 미사용 도구 래퍼를 제거하고 형식 모델의 참조 태그를 현재 코드에 맞췄습니다. (#669, #671, #672, #673, #678, #684, #685)
+- **UI와 코드 정리** — 메시지 표시 조건과 사용량 추출, 사이드바 메뉴와 세션별 리뷰 조회, 명령 팔레트 등록 코드를 통합했습니다. 미사용 내보내기와 중복 테스트 준비 코드도 정리했습니다. 릴리즈 파이프라인 변경을 제외하면 이번 정리로 기존 기능을 유지하면서 코드 2,522줄을 순감축했습니다. (#674, #675, #676, #679, #680, #686, #687, #688, #689, #690, #691)
+
+<!-- en -->
+
+macOS releases take less time to prepare, and a rebuilt app can no longer ship with test results from an earlier build.
+
+- **Release pipeline and verification** — Momo prepares the macOS smoke test environment while packaging the app. On a rerun, the release workflow checks that each parallel verification job passed after its latest build finished. (#668)
+- **Native Rust core and backends** — The core that supports OMP, Claude Code, Codex, Antigravity and Direct API now shares code for session lookup, CLI transcripts and shared server startup and shutdown. We also consolidated remote image references, Base64 decoding and CLI sign-in results, removed unused tool wrappers from the former host and updated the formal model’s reference tags to match the code. (#669, #671, #672, #673, #678, #684, #685)
+- **UI and code cleanup** — We consolidated message visibility checks, usage extraction, sidebar menus, session review lookups and command palette registration. We also removed unused exports and duplicate test setup. Excluding release pipeline changes, the cleanup reduced the codebase by a net 2,522 lines without changing app behavior. (#674, #675, #676, #679, #680, #686, #687, #688, #689, #690, #691)
+
 ## [0.18.4] - 2026-12-15
 
 봇이 여러 도구를 한 번에 실행할 수 있고, 대화를 다시 불러올 때 첨부 이미지가 사라지거나 메시지가 중복되던 문제를 고쳤습니다.
