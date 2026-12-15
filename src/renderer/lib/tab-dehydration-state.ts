@@ -62,10 +62,6 @@ export function forgetTabDehydrationState(tabId: string): void {
 	dirtyHiddenTabs.delete(tabId);
 }
 
-export function dehydratedTabCount(): number {
-	return dehydratedTabs.size;
-}
-
 export function resetTabDehydrationStateForTest(): void {
 	dehydratedTabs.clear();
 	dirtyHiddenTabs.clear();

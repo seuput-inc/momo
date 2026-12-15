@@ -35,18 +35,6 @@ export function isAsk(kind: AttentionKind | undefined): kind is AskKind {
 	return kind === "question" || kind === "approval";
 }
 
-/**
- * The session works: its turn streams, compacts or waits to retry. The title bar, the window title, the dock badge
- * and the tray share it.
- */
-export function sessionWorking(session: {
-	isStreaming: boolean;
-	isCompacting: boolean;
-	retryInfo: object | null;
-}): boolean {
-	return session.isStreaming || session.isCompacting || session.retryInfo !== null;
-}
-
 /** The locale key of each kind's one wording. */
 export const ATTENTION_LABEL_KEY: Record<AttentionKind, string> = {
 	question: "attention.question",

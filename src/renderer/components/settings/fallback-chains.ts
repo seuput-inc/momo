@@ -11,7 +11,6 @@ export const FALLBACK_ON_PATH = "retry.fallbackOn";
 export const MODEL_FALLBACK_PATH = "retry.modelFallback";
 /** Stock's `retry.enabled`: off, a failed request never walks a chain (only a model with no credential switches). */
 export const RETRY_ENABLED_PATH = "retry.enabled";
-export const FALLBACK_REVERT_PATH = "retry.fallbackRevertPolicy";
 
 /** Stock's `retry.fallbackOn` values, in the order the control offers them. */
 export const FALLBACK_TRIGGERS = ["usage-limit", "any", "except-usage-limit"] as const;

@@ -3,13 +3,11 @@
  * the same way for this computer's list and a paired host's: this computer's from its `sidebar` prefs, a host's from
  * the layout its list carries (a host older than them has none), each change sent to the computer that owns it.
  */
-import type { SidebarEntryField, SidebarPrefs } from "../../shared/sidebar-prefs";
+import type { SidebarEntryField } from "../../shared/sidebar-prefs";
 import { translate } from "../lib/i18n";
 import { useSidebarPrefs } from "./sidebar-prefs";
 import { useSidebarProjects } from "./sidebar-projects";
 import { toastError } from "./toast";
-
-export type SidebarEntries = Pick<SidebarPrefs, SidebarEntryField>;
 
 const NONE: Readonly<Record<string, string>> = {};
 
