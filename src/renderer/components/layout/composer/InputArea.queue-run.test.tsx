@@ -4,27 +4,29 @@
  * queued message (out of stock's queue, held by the core) and Save / Cancel / Esc queue it back, and the queue the core
  * kept from an omp that went, which comes back into the restored tray and is never sent by itself.
  */
-import { parseHTML } from "linkedom";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { RpcCommand, RpcQueuedMessage, RpcResponse } from "../../../../shared/rpc-types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RpcQueuedMessage } from "../../../../shared/rpc-types";
 import type * as ShellMode from "../../../hooks/use-shell-mode";
 import { resetHardwareKeyboardForTests } from "../../../lib/hardware-keyboard";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { translate } from "../../../lib/i18n";
 import { restoreAbortedQueue } from "../../../lib/messages";
 import { useComposerStore } from "../../../stores/composer";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
-import { useInputHistoryStore } from "../../../stores/input-history";
 import { useMessagesStore } from "../../../stores/messages";
-import { useModelStore } from "../../../stores/model";
-import { useNextPromptStore } from "../../../stores/next-prompt";
 import { useQueueStore } from "../../../stores/queue";
 import { useSessionStore } from "../../../stores/session";
-import { useTabsStore } from "../../../stores/tabs";
-import { useToastStore } from "../../../stores/toast";
-import { useUiStore } from "../../../stores/ui";
-import { InputArea } from "./InputArea";
+import {
+	cleanup,
+	findTextarea,
+	flush,
+	mount as mountInputArea,
+	placeholder,
+	press,
+	propsOf,
+	type QueueOptions,
+	typeInto,
+} from "./InputArea.test-harness";
 
 /** The input the shell reports: touch (a phone or tablet) or none (the desktop). */
 const input = vi.hoisted(() => ({ current: null as "touch" | null }));
@@ -33,209 +35,33 @@ vi.mock("../../../hooks/use-shell-mode", async importOriginal => ({
 	useShellInput: () => input.current,
 }));
 
-const { document, window, Event, CustomEvent, HTMLElement, Node } = parseHTML("<html><body></body></html>");
-const globals = globalThis as Record<string, unknown>;
-globals.document = document;
-globals.window = window;
-globals.Event = Event;
-globals.CustomEvent = CustomEvent;
-globals.HTMLElement = HTMLElement;
-globals.Node = Node;
-globals.IS_REACT_ACT_ENVIRONMENT = true;
-globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
-
-const elementPrototype = HTMLElement.prototype as unknown as Record<string, unknown>;
-elementPrototype.focus = () => {};
-if (typeof elementPrototype.scrollIntoView !== "function") elementPrototype.scrollIntoView = () => {};
-if (typeof elementPrototype.setSelectionRange !== "function")
-	elementPrototype.setSelectionRange = function (this: Record<string, unknown>, start: number, end: number) {
-		this.selectionStart = start;
-		this.selectionEnd = end;
-	};
-elementPrototype.getBoundingClientRect = () => ({
-	bottom: 0,
-	height: 0,
-	left: 0,
-	right: 0,
-	top: 0,
-	width: 0,
-	x: 0,
-	y: 0,
-	toJSON: () => ({}),
-});
-Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
-Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
-
-interface TestElement {
-	textContent: string | null;
-	remove(): void;
-	getAttribute(name: string): string | null;
-	hasAttribute(name: string): boolean;
-	querySelector(selector: string): TestElement | null;
-}
-
-type Handler = (event: Record<string, unknown>) => void;
-
-const ok = (data?: unknown) => ({ type: "response" as const, command: "x", success: true as const, data });
 const image = {
 	content: { type: "image" as const, data: "AA==", mimeType: "image/png" },
 	preview: "data:image/png;base64,AA==",
 };
 
-let container: TestElement;
-let root: Root;
-let rpcCommand: Mock<(command: RpcCommand) => Promise<RpcResponse>>;
-/** What the core answers the tray's `queue_take_held`. */
-let held: unknown;
-let prompt: Mock<(...args: unknown[]) => Promise<unknown>>;
-
-function propsOf(element: unknown): Record<string, Handler | undefined> {
-	const record = element as Record<string, unknown>;
-	const key = Object.getOwnPropertyNames(record).find(name => name.startsWith("__reactProps$"));
-	if (!key) throw new Error("element has no React props");
-	return record[key] as Record<string, Handler | undefined>;
-}
-
-function findTextarea(): TestElement {
-	const textarea = document.querySelector("textarea") as unknown as TestElement | null;
-	if (!textarea) throw new Error("composer textarea not found");
-	return textarea;
-}
-
 function fieldValue(): string {
-	return (findTextarea() as unknown as { value: string }).value;
+	return findTextarea().value;
 }
 
-async function typeInto(value: string): Promise<void> {
-	const element = findTextarea();
-	const descriptor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), "value");
-	if (descriptor?.set) descriptor.set.call(element, value);
-	else (element as unknown as { value: string }).value = value;
-	await act(async () => propsOf(element).onChange?.({ target: element, currentTarget: element }));
+function button(label: string): Element | null {
+	return document.querySelector(`button[aria-label="${label}"]`);
 }
-
-/** A keydown on the field; says whether the composer kept the browser's default and the app-wide Escape away. */
-async function press(
-	key: string,
-	init: Record<string, unknown> = {},
-): Promise<{ prevented: boolean; stopped: boolean }> {
-	const state = { prevented: false, stopped: false };
-	await act(async () =>
-		propsOf(findTextarea()).onKeyDown?.({
-			key,
-			shiftKey: false,
-			ctrlKey: false,
-			metaKey: false,
-			altKey: false,
-			repeat: false,
-			nativeEvent: { isComposing: false },
-			preventDefault: () => {
-				state.prevented = true;
-			},
-			stopPropagation: () => {
-				state.stopped = true;
-			},
-			...init,
-		}),
-	);
-	return state;
-}
-
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-function button(label: string): TestElement | null {
-	return document.querySelector(`button[aria-label="${label}"]`) as unknown as TestElement | null;
-}
-
-const placeholder = () => findTextarea().getAttribute("placeholder");
 
 function queued(id: string, text: string): RpcQueuedMessage {
 	return { id, text, editable: true, timestamp: 1 };
 }
 
-async function mount(opts: { streaming?: boolean; steering?: RpcQueuedMessage[]; followUp?: RpcQueuedMessage[] } = {}) {
-	const steering = opts.steering ?? [];
-	const followUp = opts.followUp ?? [];
-	prompt = vi.fn(async () => ok());
-	rpcCommand = vi.fn(async (command: RpcCommand): Promise<RpcResponse> => {
-		if (command.type === "get_queue") return ok({ steering, followUp });
-		if (command.type === "queue_take_held") {
-			const answer = held ?? { steering: [], followUp: [] };
-			held = undefined;
-			return ok(answer);
-		}
-		return ok();
-	});
-	(window as unknown as Record<string, unknown>).omp = {
-		fs: { list: vi.fn(async () => ({ entries: [] })) },
-		events: { onTabCommandsUpdate: vi.fn(() => () => {}), onConfigUpdate: vi.fn(() => () => {}) },
-		prefs: { set: vi.fn(async () => ({})), get: vi.fn(async () => []) },
-		rpc: {
-			historyRecent: vi.fn(async () => ok([])),
-			historySearch: vi.fn(async () => ok([])),
-			getAvailableCommands: vi.fn(async () => ok({ commands: [] })),
-			command: rpcCommand,
-			followUp: vi.fn(async () => ok()),
-			steer: vi.fn(async () => ok()),
-			prompt,
-		},
-	};
-	useSessionStore.setState({
-		status: "ready",
-		isStreaming: opts.streaming ?? false,
-		queuedMessageCount: steering.length + followUp.length,
-		cwd: "/tmp",
-		sessionId: "s1",
-		sessionFile: null,
-		sessionName: null,
-	});
-	useQueueStore.getState().setFromFrame({ steering, followUp });
-	useTabsStore.setState({
-		tabs: [{ kind: "agent", id: "t0", cwd: "/tmp", status: "ready", unreadDone: false }],
-		activeTabId: "t0",
-		bundles: new Map(),
-	});
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<InputArea />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+function mount(queue: QueueOptions = {}) {
+	return mountInputArea({ queue });
 }
 
 beforeEach(() => {
 	input.current = null;
-	held = undefined;
 	resetHardwareKeyboardForTests();
 });
 
-afterEach(async () => {
-	await act(async () => root.unmount());
-	container.remove();
-	useSessionStore.getState().reset();
-	useMessagesStore.getState().reset();
-	useModelStore.getState().reset();
-	useComposerStore.getState().reset();
-	useQueueStore.getState().setFromFrame({ steering: [], followUp: [] });
-	useExtensionUiStore.setState({ pendingRequests: [], loginRequestIds: {} });
-	useInputHistoryStore.setState({ entries: [], navIndex: -1, navDraft: "", navContext: undefined });
-	useNextPromptStore.getState().reset();
-	useTabsStore.getState().reset();
-	useToastStore.setState({ toasts: [] });
-	useUiStore.setState({ displayPreferences: {} });
-	vi.restoreAllMocks();
-});
+afterEach(cleanup);
 
 describe("Esc and Stop in the composer", () => {
 	it("takes a withdrawn steer back out of chat when Stop restores it", async () => {
@@ -278,9 +104,9 @@ describe("Esc and Stop in the composer", () => {
 
 describe("⌘↵ on an empty field", () => {
 	it("steers the first follow-up into the running turn, as its row's Steer now does", async () => {
-		await mount({ streaming: true, followUp: [queued("f1", "first"), queued("f2", "second")] });
+		const { prompt } = await mount({ streaming: true, followUp: [queued("f1", "first"), queued("f2", "second")] });
 		const queueMove = vi.fn(async () => ({ type: "response", command: "queue_move", success: true }));
-		Object.assign((window as unknown as { omp: { rpc: object } }).omp.rpc, { queueMove });
+		Object.assign(window.omp.rpc, { queueMove });
 		const result = await press("Enter", { metaKey: true });
 		expect(result.prevented).toBe(true);
 		await flush();
@@ -290,7 +116,7 @@ describe("⌘↵ on an empty field", () => {
 	});
 
 	it("resumes what a Stop held once no turn runs, and plain Enter still does nothing", async () => {
-		await mount();
+		const { prompt } = await mount();
 		await act(async () =>
 			restoreAbortedQueue(useComposerStore.getState(), { steering: [{ text: "held one" }], followUp: [] }),
 		);
@@ -335,10 +161,13 @@ describe("the field's placeholder, by priority", () => {
 describe("Edit queued", () => {
 	/** The core's hold of the edited message: `queue_hold` with text holds it, without lets it go. */
 	const holds = () =>
-		rpcCommand.mock.calls.map(([command]) => command).filter(command => command.type === "queue_hold");
+		vi
+			.mocked(window.omp.rpc.command)
+			.mock.calls.map(([command]) => command)
+			.filter(command => command.type === "queue_hold");
 
-	async function mountEditing(streaming = true, began = Promise.resolve(true)): Promise<void> {
-		await mount({ streaming, steering: [queued("s1", "queued text")] });
+	async function mountEditing(streaming = true, began = Promise.resolve(true)) {
+		const spies = await mount({ streaming, steering: [queued("s1", "queued text")] });
 		await act(async () => {
 			useComposerStore.getState().setDraft("my draft");
 			useComposerStore.getState().setImages([image]);
@@ -352,6 +181,7 @@ describe("Edit queued", () => {
 				began,
 			});
 		});
+		return spies;
 	}
 
 	it("puts the message in the field under a banner, with Send as a check", async () => {
@@ -367,7 +197,7 @@ describe("Edit queued", () => {
 	});
 
 	it("stays open while stock's queue no longer lists the message: it is held, nothing delivered it", async () => {
-		await mountEditing();
+		const { prompt } = await mountEditing();
 		await typeInto("better text");
 		await act(async () => useQueueStore.getState().setFromFrame({ steering: [], followUp: [] }));
 		expect(useComposerStore.getState().editingQueued).not.toBeNull();
@@ -375,7 +205,7 @@ describe("Edit queued", () => {
 	});
 
 	it("on Esc restores the exact draft and pictures and queues the original back in its lane", async () => {
-		await mountEditing();
+		const { prompt } = await mountEditing();
 		await typeInto("changed my mind");
 		const result = await press("Escape");
 		expect(result).toEqual({ prevented: true, stopped: true });
@@ -392,7 +222,7 @@ describe("Edit queued", () => {
 
 	it("after an Esc that came before the core answered, queues the original only once it is out of stock's queue, and keeps the pill away until then", async () => {
 		const { promise: began, resolve } = Promise.withResolvers<boolean>();
-		await mountEditing(true, began);
+		const { prompt } = await mountEditing(true, began);
 		// Another message still waits, so the pill could show; it waits until the original is queued again.
 		await act(async () => useQueueStore.getState().setFromFrame({ steering: [queued("s2", "other")], followUp: [] }));
 		await press("Escape");
@@ -408,7 +238,7 @@ describe("Edit queued", () => {
 
 	it("holds a Save's new words in the restored tray when the edit never began (stock delivered the message meanwhile)", async () => {
 		const { promise: began, resolve } = Promise.withResolvers<boolean>();
-		await mountEditing(true, began);
+		const { prompt } = await mountEditing(true, began);
 		await typeInto("better text");
 		await press("Enter");
 		await act(async () => resolve(false));
@@ -421,7 +251,7 @@ describe("Edit queued", () => {
 
 	it("queues nothing on a Cancel whose edit never began: the original never left stock's queue, or went", async () => {
 		const { promise: began, resolve } = Promise.withResolvers<boolean>();
-		await mountEditing(true, began);
+		const { prompt } = await mountEditing(true, began);
 		await press("Escape");
 		await act(async () => resolve(false));
 		await flush();
@@ -430,7 +260,7 @@ describe("Edit queued", () => {
 	});
 
 	it("on Cancel after the turn ended holds the original in the restored tray instead of starting a turn", async () => {
-		await mountEditing(false);
+		const { prompt } = await mountEditing(false);
 		const cancel = document.querySelector("[data-queue-edit-cancel]");
 		await act(async () => propsOf(cancel).onClick?.({}));
 		await flush();
@@ -444,7 +274,7 @@ describe("Edit queued", () => {
 	});
 
 	it("saves on Enter: the edited text is queued in the message's lane and the draft comes back", async () => {
-		await mountEditing();
+		const { prompt } = await mountEditing();
 		await typeInto("better text");
 		const result = await press("Enter");
 		expect(result.prevented).toBe(true);
@@ -471,7 +301,7 @@ describe("Edit queued", () => {
 	});
 
 	it("queues the unchanged text back on Enter", async () => {
-		await mountEditing();
+		const { prompt } = await mountEditing();
 		await press("Enter");
 		await flush();
 		expect(prompt).toHaveBeenCalledWith("queued text", undefined, "steer");
@@ -479,7 +309,7 @@ describe("Edit queued", () => {
 	});
 
 	it("never saves an emptied message", async () => {
-		await mountEditing();
+		const { prompt } = await mountEditing();
 		await typeInto("   ");
 		await press("Enter");
 		expect(prompt).not.toHaveBeenCalled();
@@ -495,7 +325,7 @@ describe("Edit queued", () => {
 
 	it("on a touch keyboard Enter is a newline and the check button saves", async () => {
 		input.current = "touch";
-		await mountEditing();
+		const { prompt } = await mountEditing();
 		await typeInto("better text");
 		const result = await press("Enter");
 		expect(result.prevented).toBe(false);
@@ -510,8 +340,9 @@ describe("Edit queued", () => {
 
 describe("the queue kept from an omp that went", () => {
 	it("comes back into the restored tray once, and nothing is sent by itself", async () => {
-		held = { steering: [{ text: "first" }], followUp: [{ text: "later" }] };
-		await mount();
+		const { prompt, rpcCommand } = await mount({
+			held: { steering: [{ text: "first" }], followUp: [{ text: "later" }] },
+		});
 		await flush();
 		const takes = rpcCommand.mock.calls.filter(([command]) => command.type === "queue_take_held");
 		expect(takes).toHaveLength(1);
@@ -523,7 +354,7 @@ describe("the queue kept from an omp that went", () => {
 			translate("composerQueue.pausedKept"),
 		);
 		expect(prompt).not.toHaveBeenCalled();
-		const rpc = (window as unknown as { omp: { rpc: Record<string, Mock> } }).omp.rpc;
+		const rpc = window.omp.rpc;
 		expect(rpc.followUp).not.toHaveBeenCalled();
 		expect(rpc.steer).not.toHaveBeenCalled();
 		// The omp comes back after another loss: the core has nothing left to offer, the tray keeps what it holds.
