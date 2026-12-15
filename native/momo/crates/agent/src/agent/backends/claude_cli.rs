@@ -1801,8 +1801,26 @@ mod tests {
             let args = build(&spec);
             let settings = args.windows(2).find(|p| p[0] == "--settings").unwrap();
             let settings: serde_json::Value = serde_json::from_str(&settings[1]).unwrap();
+            let pre_tool = &settings["hooks"]["PreToolUse"][0];
+            let matcher = regex::Regex::new(pre_tool["matcher"].as_str().unwrap()).unwrap();
+            for (tool, refused) in [
+                ("mcp__momo__momo_ptc", false),
+                ("mcp__files__write_file", true),
+            ] {
+                assert!(matcher.is_match(tool));
+                assert_eq!(
+                    crate::agent::bot_guard::refuses(
+                        &spec.cwd,
+                        &spec.cwd,
+                        tool,
+                        &serde_json::Value::Null
+                    ),
+                    refused,
+                    "{tool}"
+                );
+            }
             assert!(
-                settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                pre_tool["hooks"][0]["command"]
                     .as_str()
                     .unwrap()
                     .contains("bot-write-hook || exit 2")

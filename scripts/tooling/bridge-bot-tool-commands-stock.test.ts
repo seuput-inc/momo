@@ -10,12 +10,16 @@ import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "vitest";
+import CATALOG from "../../native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json" with { type: "json" };
 import POLICY from "../../resources/gui-bridge/modes/bot-write-policy.json" with { type: "json" };
 import { type Frame, fakeAgent, onCleanup, sse, startOmp, startProvider } from "./bridge-todo-stock-rig";
 import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 
 const tool = (properties: Record<string, unknown>) => ({ type: "object", properties });
+const planTool = CATALOG.hostTools.find(tool => tool.name === "momo_ptc");
+if (!planTool) throw new Error("Missing desktop plan tool");
 const HOST_TOOLS = {
+	momo_ptc: { ...planTool, answer: "plan complete", mounted: true },
 	momo_item: {
 		description: "Track the bot's work items",
 		parameters: tool({ action: { type: "string" }, title: { type: "string" } }),
@@ -50,7 +54,11 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		const outside = realpathSync(mkdtempSync(join(tmpdir(), "momo-bot-outside-")));
 		onCleanup(() => rmSync(outside, { recursive: true, force: true }));
 		const windows = String.raw`C:\Users\admin\Desktop\github\momo`;
+		const plan = { steps: [{ id: "list", tool: "momo_sessions", args: {} }], select: ["list/ids"] };
+		const planCommand = `momo_ptc --json '${JSON.stringify(plan)}'`;
 		const steps: Array<{ name?: string; args: Record<string, unknown>; runs: boolean }> = [
+			{ args: { command: planCommand }, runs: true },
+			{ args: { command: `${planCommand} && echo x > ${join(outside, "plan.md")}` }, runs: false },
 			{ args: { command: "momo_item --action list" }, runs: true },
 			{ args: { command: `momo_session_open --folder '${windows}' --message "Fix the bot guard"` }, runs: true },
 			{ args: { command: `momo_item --action add --title "A & B | C; D"`, timeout: 30 }, runs: true },
@@ -92,6 +100,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		expect(advertised).toContain("bash");
 		expect(advertised).not.toContain("momo_item");
 		expect(provider.bodies[0]).toContain("momo_item");
+		expect(provider.bodies[0]).toContain("momo_ptc");
 
 		const ended = new Map(
 			frames
@@ -107,6 +116,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 			.filter(f => f.type === "host_tool_call")
 			.map(f => ({ tool: f.toolName, args: f.arguments as Record<string, unknown> }));
 		expect(reached).toEqual([
+			{ tool: "momo_ptc", args: plan },
 			{ tool: "momo_item", args: { action: "list" } },
 			{ tool: "momo_session_open", args: { folder: windows, message: "Fix the bot guard" } },
 			{ tool: "momo_item", args: { action: "add", title: "A & B | C; D" } },

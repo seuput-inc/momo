@@ -23,6 +23,10 @@ struct Profile {
     stage: Stage,
     economical: bool,
     read_only: bool,
+    disabled: bool,
+    bot: bool,
+    scoped: Option<crate::agent::types::TurnPermissionScope>,
+    autopilot: bool,
     catalog_len: usize,
 }
 
@@ -48,6 +52,7 @@ impl Profile {
             "momo_skill" => role != FastHelper,
             "momo_memory" => role == Coordinator || (matches!(role, Chat | Worker) && full),
             "momo_item" => matches!(role, Coordinator | Worker | Review),
+            "momo_ptc" => role == Coordinator,
             "momo_sessions" | "momo_session_open" => role == Coordinator || (role == Chat && full),
             "momo_session_send" | "momo_session_read" | "momo_session_result" => {
                 role == Coordinator || (role == Chat && delegating)
@@ -94,6 +99,10 @@ impl Toolset {
                 Some("off" | "none" | "minimal" | "low")
             ),
             read_only: spec.approval_mode == ApprovalMode::ReadOnly,
+            disabled: spec.disable_tools,
+            bot: spec.bot_coordinator,
+            scoped: input.permission_scope,
+            autopilot: input.autopilot_guard.is_some(),
             catalog_len: catalog.len(),
         };
         if self.profile == Some(profile) {
@@ -112,10 +121,9 @@ impl Toolset {
                 || input
                     .permission_scope
                     .is_some_and(|scope| !permission_scope::offers(scope, name))
-                || input
-                    .autopilot_guard
-                    .as_ref()
-                    .is_some_and(|g| g.tool_refusal(name, &Value::Null).is_some())
+                || input.autopilot_guard.as_ref().is_some_and(|g| {
+                    permission_scope::autopilot_refusal(g, name, &Value::Null).is_some()
+                })
                 || (name == "momo_a2ui"
                     && matches!(profile.role, Role::Worker | Role::Review | Role::FastHelper))
             {
@@ -246,6 +254,7 @@ mod tests {
             ] {
                 let mut tools = Toolset::default();
                 tools.refresh(&catalog, &spec, &turn, stage);
+                assert!(has(&tools.schemas, "momo_ptc"));
                 let deferred = control
                     .iter()
                     .filter(|name| !has(&tools.schemas, name))
@@ -263,6 +272,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ptc_is_primary_for_coordinators_deferred_for_chat_and_unavailable_under_restrictions() {
+        use crate::autopilot::guard::{AutopilotShipLevel, AutopilotToolGuard};
+        let mut catalog = builtin_tool_schemas(true);
+        let mut plan = catalog[0].clone();
+        plan.name = "momo_ptc".into();
+        catalog.push(plan);
+        let mut spec = SessionSpec::new("chat", ".");
+        let mut turn = TurnInput::text("coordinate");
+        let load = json!({"names":["momo_ptc"]});
+        let mut tools = Toolset::default();
+        tools.refresh(&catalog, &spec, &turn, Stage::Start);
+        assert!(!has(&tools.schemas, "momo_ptc"));
+        assert!(!tools.load(&load).is_error);
+        tools.refresh(&catalog, &spec, &turn, Stage::Work);
+        assert!(has(&tools.schemas, "momo_ptc"));
+
+        turn.tool_role = Role::Coordinator;
+        let mut coordinator = Toolset::default();
+        coordinator.refresh(&catalog, &spec, &turn, Stage::Start);
+        assert!(has(&coordinator.schemas, "momo_ptc"));
+        let mut restricted = |spec: &SessionSpec, turn: &TurnInput| {
+            let tools = &mut coordinator;
+            tools.refresh(&catalog, spec, turn, Stage::Start);
+            assert!(!has(&tools.schemas, "momo_ptc"));
+            assert!(tools.load(&load).is_error);
+        };
+        spec.disable_tools = true;
+        restricted(&spec, &turn);
+        spec.disable_tools = false;
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        restricted(&spec, &turn);
+        spec.approval_mode = ApprovalMode::FullAccess;
+        turn.permission_scope = Some(TurnPermissionScope::MemoryUpkeep);
+        restricted(&spec, &turn);
+        turn.permission_scope = None;
+        turn.autopilot_guard = Some(AutopilotToolGuard {
+            root: "/repo".into(),
+            role: "parent".into(),
+            ship_level: AutopilotShipLevel::Local,
+            release_open: false,
+            remote: "origin".into(),
+            default_branch: "main".into(),
+        });
+        restricted(&spec, &turn);
     }
 
     #[test]

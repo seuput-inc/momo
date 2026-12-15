@@ -197,7 +197,8 @@ mod tests {
     use serde_json::json;
     #[test]
     fn filesystem_tools_are_withheld_alongside_the_owners_existing_exclusions() {
-        let servers = json!({"files":{"disabled_tools":["owner_disabled"]},"momo":{}});
+        let servers =
+            json!({"files":{"disabled_tools":["owner_disabled"]},"momo":{"args":["mcp"]}});
         let limits = disabled_tools(servers.as_object().unwrap());
         assert!(limits["files"].iter().any(|name| name == "owner_disabled"));
         for tools in limits.values() {
@@ -205,6 +206,15 @@ mod tests {
             assert!(!tools.iter().any(|name| name == "read_file"));
         }
         assert!(!limits.contains_key("momo"));
+        // A plan runs on the leased MCP server. A shell command with that name has no such grant.
+        let mut guard = BotApprovals::default();
+        let command = json!({"id":1, "method":"item/commandExecution/requestApproval",
+            "params":{"command":"momo_ptc --json @plan.json"}});
+        assert!(
+            guard
+                .refusal(Path::new("/bot"), &command.to_string())
+                .is_some()
+        );
     }
 
     #[test]

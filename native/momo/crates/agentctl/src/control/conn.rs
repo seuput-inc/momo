@@ -402,8 +402,16 @@ impl Conn {
                     )
                     .expect("host tool definitions are JSON"));
                 }
+                let mut ptc = None;
                 if let Some(lease) = lease {
                     let tab = lease.owner().await?;
+                    if method == "tool" && frame.text("tool").as_deref() == Some("momo_ptc") {
+                        ptc = Some(super::desktop::PtcLease::new(
+                            lease,
+                            &tab,
+                            frame.text("mcpInvocation"),
+                        )?);
+                    }
                     connection.caller = Arc::new(Caller {
                         name: format!(
                             "session-{}",
@@ -417,7 +425,9 @@ impl Conn {
                         local_session: tab.session_path,
                     });
                 }
-                router::handle(link, connection, id.clone(), frame).await
+                super::desktop::PTC_REQUEST
+                    .scope(ptc, router::handle(link, connection, id.clone(), frame))
+                    .await
             }
             .await;
             let _ = done.send((id, result));

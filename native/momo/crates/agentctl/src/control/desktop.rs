@@ -1,6 +1,6 @@
 //! The managed CLI endpoint in the shell-owned desktop. Link still enforces the protocol,
 //! token, per-spawn lease and idempotency. Only the last hop to AgentControl is local.
-use super::{Ask, Caller, Events, Fault, Push, View, servers};
+use super::{Ask, Caller, ControlTab, Events, Fault, Push, View, servers, session::Lease};
 use crate::agentctl::{
     runtime,
     service::{self, desktop::PORT},
@@ -19,6 +19,86 @@ use std::{
 
 static OUTSIDE: LazyLock<Mutex<HashMap<String, Arc<Caller>>>> = LazyLock::new(Default::default);
 static SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A transport id is only a label. The sender's authority and the namespace for
+/// replay both come from the lease that authenticated this specific request.
+#[derive(Clone)]
+pub(crate) struct PtcLease {
+    lease: Arc<Lease>,
+    tab: String,
+    session: String,
+    parent: String,
+}
+
+impl std::fmt::Debug for PtcLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtcLease")
+            .field("tab", &self.tab)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PtcLease {
+    pub(super) fn new(
+        lease: Arc<Lease>,
+        tab: &ControlTab,
+        invocation: Option<String>,
+    ) -> Result<Self, super::router::Failure> {
+        let Some(session) = tab
+            .session_path
+            .as_ref()
+            .filter(|s| !s.is_empty() && lease.permits_ptc(tab))
+        else {
+            return Err(super::router::Failure {
+                code: "unauthorized",
+                message: service::TAB_GONE.into(),
+            });
+        };
+        // A leased CLI can also submit a plan directly, without an MCP transport id.
+        let invocation = match invocation {
+            Some(id) => id,
+            None => {
+                let mut nonce = [0; 16];
+                crate::sys::random(&mut nonce).map_err(|_| super::router::Failure {
+                    code: "unavailable",
+                    message: "Could not allocate a plan id.".into(),
+                })?;
+                crate::hex(&nonce)
+            }
+        };
+        Ok(Self {
+            parent: lease.ptc_parent(tab, &invocation),
+            lease,
+            tab: tab.tab_id.clone(),
+            session: session.clone(),
+        })
+    }
+
+    pub(crate) fn permits(&self, tab: &ControlTab) -> bool {
+        self.tab == tab.tab_id
+            && tab.session_path.as_ref() == Some(&self.session)
+            && self.lease.permits_ptc(tab)
+    }
+
+    fn call(&self) -> service::CallId {
+        service::CallId {
+            id: self.parent.clone(),
+            resent: false,
+            // The leased CLI has no host-bot message provenance on ordinary opens.
+            local_session: None,
+        }
+    }
+}
+
+tokio::task_local! {
+    pub(super) static PTC_REQUEST: Option<PtcLease>;
+}
+
+/// The socket can disappear while its plan is still executing. Recheck the
+/// adapter generation even after the socket's own revocation watch has ended.
+pub(crate) fn ptc_lease() -> Option<PtcLease> {
+    PTC_REQUEST.try_with(Clone::clone).ok().flatten()
+}
 
 pub fn outside() -> Value {
     Value::Object(
@@ -127,8 +207,10 @@ fn dispatch(ask: Ask) {
         OUTSIDE.relock().insert(caller.id.clone(), caller.clone());
     }
     let began = Some(SEQ.load(Ordering::SeqCst));
+    let ptc = ptc_lease();
     tokio::spawn(async move {
-        let result = run(&caller, ask)
+        let result = PTC_REQUEST
+            .scope(ptc, run(&caller, ask))
             .await
             .and_then(|v| to_raw_value(&v).map_err(|e| e.to_string()));
         push(Push::Reply {
@@ -164,7 +246,22 @@ async fn run(caller: &Caller, ask: Ask) -> Result<Value, String> {
                 .transpose()
                 .map_err(|e| e.to_string())?
                 .unwrap_or_else(|| json!({}));
-            let outcome = ctl.run(id, &text(&tool)?, args, None).await;
+            let tool = text(&tool)?;
+            let call = if tool == "momo_ptc" {
+                let request =
+                    ptc_lease().ok_or("momo_ptc requires an authenticated Momo session.")?;
+                if !state
+                    .tabs
+                    .iter()
+                    .any(|t| t.tab_id == *id && request.permits(t))
+                {
+                    return Err(service::TAB_GONE.into());
+                }
+                Some(request.call())
+            } else {
+                None
+            };
+            let outcome = ctl.run(id, &tool, args, call).await;
             if let Ok(runtime) = runtime::runtime_of(PORT) {
                 runtime.sweep_soon(id);
                 runtime.push_review(id);
@@ -232,4 +329,63 @@ async fn terminals(state: &service::host::HostState, query: Value) -> Result<Val
         }
     }
     Ok(json!({"host":host,"terminals":rows}))
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::agent::BackendId;
+    use crate::control::session::{ENV, Epoch, RESTART_ENV, issue_for_lane};
+    use std::collections::BTreeMap;
+
+    fn issue(epoch: &Arc<Epoch>) -> (Arc<Lease>, Arc<Lease>) {
+        let mut env = BTreeMap::new();
+        issue_for_lane("lane", BackendId::Omp, 1, epoch, true, &mut env).unwrap();
+        (
+            Lease::lookup(&env[ENV]).unwrap(),
+            Lease::lookup(&env[RESTART_ENV]).unwrap(),
+        )
+    }
+
+    pub(crate) async fn with_ptc_lease<T>(
+        owner: &ControlTab,
+        epoch: &Arc<Epoch>,
+        call: impl Future<Output = T>,
+    ) -> T {
+        let lease = PtcLease::new(issue(epoch).0, owner, Some("1".into())).unwrap();
+        PTC_REQUEST.scope(Some(lease), call).await
+    }
+
+    #[tokio::test]
+    async fn ptc_parent_is_bound_to_the_lease_and_revocation_reaches_delayed_work() {
+        let epoch = Arc::new(Epoch::new(1));
+        let owner: ControlTab = serde_json::from_value(json!({
+            "tabId":"t", "sessionPath":"chat", "laneTab":"lane", "status":"running"
+        }))
+        .unwrap();
+        let (lease, restart) = issue(&epoch);
+        let plan = |lease, id: &str| PtcLease::new(lease, &owner, Some(id.into()));
+        assert!(plan(restart, "1").is_err());
+        let request = plan(lease.clone(), "1").unwrap();
+        let call = request.call();
+        assert!(call.local_session.is_none());
+        assert_eq!(plan(lease.clone(), "1").unwrap().call().id, call.id);
+        assert_ne!(plan(lease.clone(), "2").unwrap().call().id, call.id);
+        assert_ne!(plan(issue(&epoch).0, "1").unwrap().call().id, call.id);
+        assert!(ptc_lease().is_none());
+        let delayed = PTC_REQUEST
+            .scope(Some(request), async { ptc_lease().unwrap() })
+            .await;
+        assert!(ptc_lease().is_none());
+        assert!(delayed.permits(&owner));
+        let mut other = owner.clone();
+        other.session_path = Some("another".into());
+        assert!(!delayed.permits(&other));
+        other = owner.clone();
+        other.lane_tab = Some("another".into());
+        assert!(!delayed.permits(&other));
+        epoch.send_replace(2);
+        assert!(!delayed.permits(&owner));
+        assert!(plan(lease, "1").is_err());
+    }
 }

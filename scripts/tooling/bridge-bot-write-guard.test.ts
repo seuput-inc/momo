@@ -22,9 +22,12 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 const platform = process.platform;
 afterEach(() => Object.defineProperty(process, "platform", { value: platform }));
 
-const HOST = ["momo_item", "momo_session_open", "momo_report", "momo_sessions", "gui_visualize"];
+const HOST = ["momo_item", "momo_session_open", "momo_report", "momo_sessions", "momo_ptc", "gui_visualize"];
 const WIN = String.raw`C:\Users\admin\Desktop\github\momo`;
-const LINES = [
+const PLAN = `momo_ptc --json '{"steps":[{"id":"list","tool":"momo_sessions","args":{}}]}'`;
+const ALLOWED = [
+	PLAN,
+	"momo_ptc --json @plan.json",
 	"momo_item --action list",
 	`momo_session_open --folder '${WIN}' --message 'Fix the guard'`,
 	`momo_session_open --folder "${WIN}" --message hi`,
@@ -32,13 +35,16 @@ const LINES = [
 	"momo_report --kind done",
 	"momo_item --action list && momo_sessions",
 	"momo_item --help",
-	// Lines stock would vouch for that reach other tools.
+];
+// Lines stock would vouch for that reach other tools.
+const OTHER_TOOLS = [
+	"momo_ptc --json @plan.json && gui_visualize --x 1",
 	"gui_visualize --x 1",
 	"momo_item --action list && gui_visualize --x 1",
 	"ast_edit --path /Users/owner/github/momo/a.ts",
 	"momo_fake --x 1",
 ];
-const session = toolCommandSession(LINES, HOST);
+const session = toolCommandSession([...ALLOWED, ...OTHER_TOOLS], HOST);
 type Session = Parameters<typeof botWriteRefusal>[2];
 const bash = (command: string, s: unknown = session) =>
 	botWriteRefusal(root, { toolName: "bash", input: { command } }, s as Session);
@@ -65,16 +71,27 @@ describe("a bot chat's Momo tool commands", () => {
 	it("runs a line made only of the core's momo_* tools, on Windows with single quotes too", async () => {
 		for (const os of ["darwin", "linux", "win32"]) {
 			Object.defineProperty(process, "platform", { value: os });
-			for (const command of LINES.slice(0, 7)) expect(await bash(command), `${os}: ${command}`).toBeUndefined();
+			for (const command of ALLOWED) expect(await bash(command), `${os}: ${command}`).toBeUndefined();
 		}
 	});
 
 	it("refuses a line of tool commands that reaches any other tool, or a momo_* tool the core did not register", async () => {
-		for (const command of LINES.slice(7)) expect(await bash(command), command).toContain(POLICY.refusal);
+		for (const command of OTHER_TOOLS) expect(await bash(command), command).toContain(POLICY.refusal);
+		expect(await bash(PLAN, toolCommandSession([PLAN], ["momo_sessions"]))).toContain(POLICY.refusal);
+		expect(
+			await bash(PLAN, {
+				...session,
+				hasRpcHostTool() {
+					throw new Error("host tool registry unavailable");
+				},
+			}),
+		).toContain(POLICY.refusal);
 	});
 
 	it("refuses every line stock does not vouch for, and says how to call Momo's tools when it named one", async () => {
 		for (const command of [
+			`${PLAN} && echo x > ${WIN}\\foo.md`,
+			"momo_ptc --json @plan.json > ../escaped",
 			`momo_item --action list && echo x > ${WIN}\\foo.md`,
 			`momo_item --action list; Copy-Item -Path SOUL.md -Destination ${WIN}\\foo.md`,
 			`momo_item --action list > /Users/owner/github/momo/foo.md`,
@@ -145,7 +162,7 @@ describe("a bot chat's Momo tool commands", () => {
 	it("never refuses any of the core's control tools, as a tool command line, a direct call or Momo's MCP name", async () => {
 		const control = CATALOG.hostTools.map(tool => tool.name).filter(name => name.startsWith("momo_"));
 		expect(control).toEqual(
-			expect.arrayContaining(["momo_item", "momo_session_open", "momo_merge", "momo_schedule"]),
+			expect.arrayContaining(["momo_item", "momo_session_open", "momo_merge", "momo_schedule", "momo_ptc"]),
 		);
 		const lines = control.map(name => `${name} --help`);
 		const every = toolCommandSession(lines, control);

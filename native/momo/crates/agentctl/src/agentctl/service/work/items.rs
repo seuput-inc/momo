@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
+use super::super::ptc::{self, OpStatus};
 use super::super::types::{ControlTab, ItemArgs, TabStatus};
 use super::super::util::{Flight, join};
 use super::auto::same_worker_session;
@@ -109,6 +110,39 @@ fn ask_words(context: &str, decisions: &[ItemDecision]) -> String {
         .chain(parts)
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+impl AgentControl {
+    /// Read the authority record, since the v1 list deliberately drops work and mail.
+    /// A session link or a worker receipt alone is never evidence of a live assignment.
+    fn item_data(&self, item: &ItemRecord, authorized: bool) -> Value {
+        let state = self.host.state();
+        let worker = authorized
+            .then(|| {
+                let (tab, generation) = {
+                    let store = self.items();
+                    let current = store
+                        .get(&item.id)
+                        .filter(|row| row.bot == item.bot && row.version == item.version)?;
+                    let work = current.work.as_ref()?;
+                    (work_tab(&state, work)?, work.generation)
+                };
+                self.holds_item(tab, &item.id, generation)
+                    .then_some(&tab.tab_id)
+            })
+            .flatten();
+        json!({
+            "id":item.id, "number":item.number, "status":item.status, "version":item.version,
+            "worker": worker
+        })
+    }
+
+    fn emit_item(&self, caller: &ControlTab, item: &ItemRecord) {
+        if ptc::active() {
+            let data = self.item_data(item, self.item_assigner(caller, &item.bot));
+            ptc::emit(data, OpStatus::Succeeded);
+        }
+    }
 }
 
 /// One line of an item in a list.
@@ -551,6 +585,12 @@ impl AgentControl {
         if args.session.is_some() || !self.holds_item(tab, key, generation) {
             return Err(denied());
         }
+        if ptc::active() {
+            ptc::emit(
+                json!({"id": key, "generation": generation}),
+                OpStatus::Succeeded,
+            );
+        }
         Ok(format!(
             "Item {key} generation {generation} held by this session."
         ))
@@ -797,6 +837,7 @@ impl AgentControl {
             if !STATUSES.contains(&status.as_str()) {
                 return fail(format!("status is one of {}.", STATUSES.join(", ")));
             }
+            ptc::writing(self)?;
             let mut store = self.items();
             let after = match args.after.as_deref() {
                 Some(key) => predecessor(&store, &bot.id, None, key)?,
@@ -820,6 +861,7 @@ impl AgentControl {
             item.event(&at, "bot", "made", Some(&status));
             let item = store.add(item).map_err(item_store_error)?;
             drop(store);
+            self.emit_item(caller, &item);
             self.items_changed(true);
             return Ok(format!(
                 "Added item #{} “{}” ({}).",
@@ -840,6 +882,18 @@ impl AgentControl {
                     .map(|item| self.read_item(&state, Some(&bot), item, now))
                     .collect()
             };
+            if ptc::active() {
+                let mut rows = Vec::new();
+                let authorized = self.item_assigner(caller, &bot.id);
+                for item in &items {
+                    let row = self.item_data(item, authorized);
+                    ptc::bounded(&row)?;
+                    rows.push(row);
+                }
+                let mut data = json!({"count":rows.len()});
+                data["items"] = Value::Array(rows);
+                ptc::emit(data, OpStatus::Succeeded);
+            }
             if items.is_empty() {
                 return Ok("No items.".to_owned());
             }
@@ -878,6 +932,7 @@ impl AgentControl {
         if args.action == "show" {
             let state = self.host.state();
             let read = self.read_item(&state, Some(&bot), &found, now);
+            self.emit_item(caller, &found);
             let mut lines = vec![item_line(&read)];
             if let Some(work) = &found.work
                 && self.item_assigner(caller, &bot.id)
@@ -1048,6 +1103,7 @@ impl AgentControl {
         } else {
             Vec::new()
         };
+        ptc::writing(self)?;
         let changed = {
             let mut store = self.items();
             let after = match (action, args.after.as_deref()) {
@@ -1239,6 +1295,7 @@ impl AgentControl {
             };
             changed
         };
+        self.emit_item(caller, &changed);
         self.stop_revoked_worker(&changed);
         if matches!(changed.status.as_str(), "done" | "canceled")
             && let Some(work) = &changed.work

@@ -102,10 +102,27 @@ fn iso(v: &str) -> bool {
 }
 
 fn check(key: &str, s: &Value, v: &mut Value) -> bool {
+    check_value(key, s, v, false)
+}
+
+// A plan may defer a field until its producer finishes. Its full value must pass
+// the same strict schema again after evaluation, before the host sees the call.
+pub(in crate::agentctl::service) fn plan_args(
+    name: &str,
+    args: &mut Value,
+    deferred: bool,
+) -> bool {
+    check_value("", &TOOLS["arguments"][name], args, deferred) && refined(name, args)
+}
+
+fn check_value(key: &str, s: &Value, v: &mut Value, deferred: bool) -> bool {
+    if deferred && !key.is_empty() && v.get("$from").is_some() {
+        return true;
+    }
     if let Some(options) = s["anyOf"].as_array().or_else(|| s["oneOf"].as_array()) {
         for o in options {
             let mut arg = v.clone();
-            if check(key, o, &mut arg) {
+            if check_value(key, o, &mut arg, deferred) {
                 *v = arg;
                 return true;
             }
@@ -144,7 +161,7 @@ fn check(key: &str, s: &Value, v: &mut Value) -> bool {
                     }
                     continue;
                 };
-                if !check(k, field, x) {
+                if !check_value(k, field, x, deferred) {
                     return false;
                 }
             }
@@ -152,7 +169,8 @@ fn check(key: &str, s: &Value, v: &mut Value) -> bool {
         }
         Some("array") => v.as_array_mut().is_some_and(|a| {
             fits(a.len(), "minItems", "maxItems")
-                && a.iter_mut().all(|x| check(key, &s["items"], x))
+                && a.iter_mut()
+                    .all(|x| check_value(key, &s["items"], x, deferred))
         }),
         Some("boolean") => v.is_boolean(),
         Some("null") => v.is_null(),
@@ -231,8 +249,14 @@ fn refined(tool: &str, v: &Value) -> bool {
         _ => true,
     }
 }
-pub(super) fn parse(request: &Value) -> Value {
+pub(in crate::agentctl::service) fn parse(request: &Value) -> Value {
     let name = request["tool"].as_str().unwrap_or_default();
+    if name == "momo_ptc" {
+        return match super::super::ptc::validate::check(&request["args"]) {
+            Ok(_) => json!({"ok":true,"args":request["args"]}),
+            Err(code) => json!({"ok":false,"error":code}),
+        };
+    }
     let schema = &TOOLS["arguments"][name];
     let mut args = request["args"].clone();
     if request["loose"] == true {

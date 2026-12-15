@@ -5250,6 +5250,7 @@ mod tests {
             }
             for call in [
                 json!({"title":"MCP Tool","kind":"execute","rawInput":{"ToolName":"momo_item"}}),
+                json!({"title":"call_mcp_tool","kind":"execute","rawInput":{"ServerName":"momo","ToolName":"momo_ptc","Arguments":{"steps":[{"id":"list","tool":"momo_sessions","args":{}}]}}}),
                 json!({"title":"call_mcp_tool","kind":"other","rawInput":{"ServerName":"momo"}}),
                 json!({"kind":"execute","rawInput":{"ServerName":"momo"}}),
             ] {

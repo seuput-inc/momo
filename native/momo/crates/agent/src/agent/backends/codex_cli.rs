@@ -3742,6 +3742,41 @@ mod tests {
     }
 
     #[test]
+    fn a_hosted_bot_keeps_the_momo_server_for_plans_while_limiting_file_writers() {
+        use crate::agent::user_mcp::tests::{hosted_spec, mobbin_dir};
+        let dir = mobbin_dir();
+        let mut spec = hosted_spec(dir.path());
+        spec.bot_coordinator = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut frame = json!({"method":"thread/start","params":{}});
+        inject_momo_mcp_thread_config(&mut frame, &spec);
+        let servers = &frame["params"]["config"]["mcp_servers"];
+        assert_eq!(servers["momo"]["args"], json!(["mcp"]));
+        assert!(servers["momo"].get("disabled_tools").is_none());
+        assert!(
+            servers["files"]["disabled_tools"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("write_file"))
+        );
+        let args = build_codex_exec_command(
+            "codex".into(),
+            &spec,
+            &TurnInput::text("work"),
+            None,
+            false,
+            None,
+        )
+        .unwrap()
+        .args;
+        let server = args
+            .iter()
+            .find(|arg| arg.starts_with("mcp_servers.momo="))
+            .unwrap();
+        assert!(server.contains("MOMO_SESSION_LEASE") && !server.contains("disabled_tools"));
+    }
+
+    #[test]
     fn a_bot_never_runs_codex_exec_with_an_unrestricted_workspace() {
         let mut spec = SessionSpec::new("bot", "/bot");
         spec.bot_coordinator = true;

@@ -27,6 +27,7 @@ pub mod connector_replies;
 pub mod items;
 pub mod mail_outbox;
 pub mod pending_cleanups;
+pub(crate) mod ptc;
 pub mod rooms;
 pub mod send_outbox;
 pub mod session_fates;

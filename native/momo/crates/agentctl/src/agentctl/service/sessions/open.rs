@@ -18,6 +18,7 @@ use crate::agentctl::service::fail::{Fail, R, fail};
 use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::messages::sent_answer;
+use crate::agentctl::service::ptc::{self, OpStatus};
 use crate::agentctl::service::resolve::{DeviceScope, Wanted};
 use crate::agentctl::service::text::{
     folder_key, label, open_in_text, response_data, start_failure, unreached_text, with_dispatch,
@@ -52,6 +53,8 @@ pub struct OpenResult {
     /// "" when the session did not open.
     pub tab_id: String,
     pub error: Option<String>,
+    /// No confirmation of the host effect. A plan must not retry this open.
+    pub uncertain: bool,
     pub held: Option<String>,
     /// Past the host's worker budget: what its queue line says (`sessions::queue`); it starts by itself later.
     pub queued: Option<String>,
@@ -61,6 +64,44 @@ pub struct OpenResult {
     pub setup_pending: bool,
     /// Where it opened: its folder, and the computer when that is a paired one.
     pub where_: Option<String>,
+}
+
+impl OpenResult {
+    /// A plan permits one open per step. Receipts, notes and error text are never references.
+    fn emit(&self, link_failed: bool) {
+        if !ptc::active() {
+            return;
+        }
+        let session = (!self.tab_id.is_empty()).then_some(&self.tab_id);
+        let queued = self.queued.is_some();
+        let status = if link_failed {
+            OpStatus::CommittedWithWarning
+        } else if self.uncertain {
+            OpStatus::Unknown
+        } else if self.error.is_some() {
+            OpStatus::Failed
+        } else if queued {
+            OpStatus::Queued
+        } else {
+            OpStatus::Succeeded
+        };
+        // A newly assigned worker also has a receipt. Only an existing assignment
+        // returns a receipt without having opened a new tab.
+        let effect = if queued {
+            "queued"
+        } else if session.is_some() {
+            "opened"
+        } else if self.held.is_some() {
+            "held"
+        } else {
+            "failed"
+        };
+        ptc::emit(
+            json!({"session":session, "tabId":session, "status":effect, "queued":queued,
+            "sessions":[{"id":session,"queued":queued,"started":self.started}]}),
+            status,
+        );
+    }
 }
 
 /// The commands of an open (worker marker, model, first message or goal) to one child, none with a
@@ -325,6 +366,7 @@ impl AgentControl {
             .map(|outcome| match outcome {
                 Ok(result) => result,
                 Err(error) => OpenResult {
+                    uncertain: error.unanswered() || matches!(&error, Fail::Other { code: Some(code), .. } if code == "rpc_delivery_unknown"),
                     error: Some(error.message()),
                     ..OpenResult::default()
                 },
@@ -422,6 +464,9 @@ impl AgentControl {
                 return fail("The user hid that session from other agents.");
             }
             let now = self.current_row(&row).await;
+            if now.hidden {
+                return fail("The user hid that session from other agents.");
+            }
             let open = self.live_tab(
                 &self.host.state().tabs(&caller.tab_id).unwrap_or_default(),
                 &now,
@@ -579,6 +624,7 @@ impl AgentControl {
         } else {
             None
         };
+        ptc::check_write(self)?;
         let opening_item = if let Some(id) = &args.item {
             let Some((bot, sender)) = owner.as_deref().zip(caller.session_path.as_deref()) else {
                 return fail("item works only from a bot's chat.");
@@ -622,6 +668,7 @@ impl AgentControl {
                 drop(assignment.take());
                 stop.wait().await;
                 let guard = self.bot_moves.write().await;
+                ptc::check_write(self)?;
                 if !self.item_assigner(caller, bot) {
                     return fail("The assigning bot chat changed.");
                 }
@@ -637,6 +684,7 @@ impl AgentControl {
                     })?;
                 // A predecessor not done holds the start (Orca's task-store `pending` until every dep completed).
                 if let Some(why) = crate::agentctl::service::work::waits_for(&store, item) {
+                    ptc::failure_code("item_blocked");
                     return fail(why);
                 }
                 let current = item.work.as_ref();
@@ -742,6 +790,7 @@ impl AgentControl {
                 if let Some(opening) = opening {
                     opening.wait().await;
                 }
+                ptc::check_write(self)?;
                 if !self.item_assigner(caller, bot) {
                     return fail("The assigning bot chat changed.");
                 }
@@ -796,6 +845,7 @@ impl AgentControl {
         // so every other bot's Home (`open_home_chat`) and paired `homeChat` keeps answering. The assigning chat is
         // checked again under the lock once it returns.
         drop(assignment);
+        ptc::check_write(self)?;
         let spawned = self
             .host
             .spawn(
@@ -1053,6 +1103,7 @@ impl AgentControl {
         bot_spawn: Option<(&str, bool)>,
     ) -> R<OpenResult> {
         self.when_ready(tab_id, &caller.tab_id, None).await?;
+        ptc::check_write(self)?;
         let mut send = self.open_commands(tab_id, &caller.tab_id);
         let mut notes: Vec<String> = Vec::new();
         // What sets the child up before its first message, each with what it does (for its error).
@@ -1273,6 +1324,7 @@ impl AgentControl {
         };
         let mut setup_pending = false;
         let steps = async {
+            ptc::check_write(self)?;
             if let Some((outbox, entry)) = &kept {
                 outbox.try_keep(entry.clone()).map_err(Fail::Tool)?;
             }
@@ -1293,6 +1345,7 @@ impl AgentControl {
                     tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
                 })
                 .await?;
+            ptc::check_write(self)?;
             // Before its first message: a quick lookup may end before this call returns.
             if args.throwaway == Some(true) {
                 self.mem().throwaway.insert(tab_id.to_owned());
@@ -1387,6 +1440,7 @@ impl AgentControl {
         Ok(OpenResult {
             tab_id: tab_id.to_owned(),
             error: None,
+            uncertain: false,
             notes,
             worktree: worktree.as_ref().map(|worktree| worktree.branch.clone()),
             started: args.message.is_some(),
@@ -1572,6 +1626,7 @@ impl AgentControl {
             }
         }
         // The host's worker budget: what fits starts now, the rest waits in the host queue and starts by itself.
+        ptc::writing(self)?;
         let admissions = self.admit_opens(caller, &items);
         let starting: Vec<OpenOne> = items
             .iter()
@@ -1600,8 +1655,10 @@ impl AgentControl {
             if let Some(key) = item.item.as_deref()
                 && !result.tab_id.is_empty()
             {
-                self.link_opened(caller, key, &result.tab_id)?;
+                self.link_opened(caller, key, &result.tab_id)
+                    .inspect_err(|_| result.emit(true))?;
             }
+            result.emit(false);
         }
         let text = Self::open_text(&results);
         if results.iter().all(|result| {
@@ -1742,6 +1799,7 @@ impl OpenCommand<'_> {
     pub async fn send(&mut self, command: Value) -> R<RpcResponse> {
         let tuning = &self.control.tuning;
         loop {
+            ptc::check_write(self.control)?;
             let response = self.answer_of(&command).await?;
             if response.success {
                 return Ok(response);

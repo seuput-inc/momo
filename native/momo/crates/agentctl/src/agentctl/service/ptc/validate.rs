@@ -1,0 +1,192 @@
+use super::super::desktop::args::plan_args;
+use super::{budget::*, plan::*};
+use serde_json::Value;
+
+fn name(s: &str) -> bool {
+    (1..=48).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
+fn index(s: &str) -> bool {
+    s.parse::<usize>().is_ok_and(|i| i.to_string() == s)
+}
+
+/// Check the producer's public projection, not just the existence of a step.
+/// Array lengths and nullable values are checked when the producer finishes.
+fn path(known: &[Step], raw: &str) -> Checked<usize> {
+    let (id, tail) = raw.split_once('/').ok_or("bad_path")?;
+    let index_of = known
+        .iter()
+        .position(|s| s.id == id)
+        .ok_or("missing_step")?;
+    let step = &known[index_of];
+    let parts: Vec<_> = tail.split('/').collect();
+    if parts.len() > DEPTH || raw.len() > 256 {
+        return Err("bad_path");
+    }
+    let valid = match (step.tool, parts.as_slice()) {
+        (PtcTool::Sessions | PtcTool::Compare, ["sessions" | "ids"]) => true,
+        (PtcTool::Sessions | PtcTool::Compare, ["ids", i]) => index(i),
+        (PtcTool::Sessions | PtcTool::Compare | PtcTool::SessionOpen, ["sessions", i]) => index(i),
+        (PtcTool::Sessions, ["sessions", i, "id" | "status"]) => index(i),
+        (PtcTool::Sessions | PtcTool::Compare, ["count"]) => true,
+        (
+            PtcTool::Compare,
+            [
+                "sessions",
+                i,
+                "id" | "checksPassed" | "mergeable" | "mergeReady",
+            ],
+        ) => index(i),
+        (PtcTool::Compare, ["winner" | "mergeReady"]) => true,
+        (PtcTool::Merge, ["merged" | "sha" | "session" | "status"]) => true,
+        (PtcTool::SessionOpen, ["session" | "queued" | "sessions" | "tabId" | "status"]) => true,
+        (PtcTool::SessionOpen, ["sessions", i, "id" | "queued" | "started"]) => index(i),
+        (PtcTool::SessionStop, ["session" | "stopped" | "closed" | "deleted" | "status"]) => true,
+        (PtcTool::Item, p) => match step.args["action"].as_str() {
+            Some("list") => match p {
+                ["items" | "count"] => true,
+                ["items", i]
+                | [
+                    "items",
+                    i,
+                    "id" | "status" | "number" | "version" | "worker",
+                ] => index(i),
+                _ => false,
+            },
+            Some("claim") => matches!(p, ["id" | "generation"]),
+            _ => matches!(p, ["id" | "status" | "number" | "version" | "worker"]),
+        },
+        _ => false,
+    };
+    if valid { Ok(index_of) } else { Err("bad_path") }
+}
+fn expression(
+    known: &[Step],
+    v: &Value,
+    depth: usize,
+    dependencies: &mut Vec<usize>,
+) -> Checked<()> {
+    if depth > DEPTH {
+        return Err("max_depth");
+    }
+    match v {
+        Value::Object(m) if m.contains_key("$from") => {
+            if m.len() != 1 || depth == 0 {
+                return Err("bad_reference");
+            }
+            dependencies.push(path(known, m["$from"].as_str().ok_or("bad_reference")?)?);
+        }
+        Value::Object(m) => {
+            for v in m.values() {
+                expression(known, v, depth + 1, dependencies)?
+            }
+        }
+        Value::Array(a) => {
+            for v in a {
+                expression(known, v, depth + 1, dependencies)?
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+pub(in crate::agentctl::service) fn check(raw: &Value) -> Checked<()> {
+    parse(raw).map(drop)
+}
+
+pub(in crate::agentctl::service) fn writes(raw: &Value) -> bool {
+    parse(raw).is_ok_and(|p| p.writes())
+}
+
+pub(super) fn parse(raw: &Value) -> Checked<Plan> {
+    if size(raw) > INPUT {
+        return Err("max_input");
+    }
+    // Option<T> would otherwise silently accept null for every optional field.
+    let null = |v: &Value, k: &str| v.get(k).is_some_and(Value::is_null);
+    if null(raw, "select")
+        || null(raw, "request_id")
+        || null(raw, "timeout_ms")
+        || raw["steps"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|s| null(s, "group") || null(s, "when")))
+    {
+        return Err("invalid_plan");
+    }
+    let mut plan: Plan = serde_json::from_value(raw.clone()).map_err(|_| "invalid_plan")?;
+    if !(1..=STEPS).contains(&plan.steps.len()) {
+        return Err("max_steps");
+    }
+    if plan.select.as_ref().is_some_and(|v| v.len() > STEPS) {
+        return Err("max_select");
+    }
+    if plan
+        .timeout_ms
+        .is_some_and(|ms| !(1..=MAX_MS).contains(&ms))
+    {
+        return Err("invalid_timeout");
+    }
+    if plan
+        .request_id
+        .as_ref()
+        .is_some_and(|id| id.trim().is_empty() || id.len() > 128)
+    {
+        return Err("invalid_request_id");
+    }
+    let mut writes = 0;
+    for i in 0..plan.steps.len() {
+        let (known, rest) = plan.steps.split_at_mut(i);
+        let step = &mut rest[0];
+        let mut dependencies = Vec::new();
+        if !name(&step.id) || step.group.as_deref().is_some_and(|s| !name(s)) {
+            return Err("invalid_id");
+        }
+        if known.iter().any(|s| s.id == step.id) {
+            return Err("duplicate_id");
+        }
+        expression(known, &step.args, 0, &mut dependencies)?;
+        if !step.args.is_object()
+            || (step.tool == PtcTool::Item && !step.args["action"].is_string())
+            || !plan_args(step.tool.tool().name(), &mut step.args.clone(), true)
+        {
+            return Err("invalid_args");
+        }
+        // The host's batch open is internally concurrent. Keep the single-write
+        // boundary, including after references resolve.
+        if step.tool == PtcTool::SessionOpen
+            && step
+                .args
+                .get("sessions")
+                .is_some_and(|v| v.as_array().is_none_or(|a| a.len() != 1))
+        {
+            return Err("single_open_required");
+        }
+        if let Some(condition) = &step.when {
+            let (at, value) = match condition {
+                Condition::Equals { at, eq } => (at, eq),
+                Condition::Member { path, value } => (path, value),
+            };
+            dependencies.push(path(known, at)?);
+            expression(known, value, 1, &mut dependencies)?;
+        }
+        for index in dependencies {
+            step.after = step.after.max(index + 1);
+            step.depth = step.depth.max(known[index].depth + 1);
+        }
+        if step.depth > DEPTH {
+            return Err("max_depth");
+        }
+        if step.effect() == Effect::Write {
+            writes += 1
+        }
+    }
+    if writes > WRITES {
+        return Err("max_writes");
+    }
+    for key in plan.select.iter().flatten() {
+        path(&plan.steps, key)?;
+    }
+    Ok(plan)
+}

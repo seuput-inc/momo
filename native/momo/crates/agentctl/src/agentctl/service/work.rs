@@ -52,6 +52,7 @@ use serde_json::json;
 use super::fail::{R, fail};
 use super::host::Deadline;
 use super::js::{cut, len16, number, one_line};
+use super::ptc::{self, OpStatus};
 use super::text::{
     CheckRun, JudgeReply, checks_run, content_text, error_text, hook_failure, judge_label, label,
     parse_verdict, prediction_line, response_data, stored_title, transcript_page, waits,
@@ -87,6 +88,9 @@ struct Evidence {
     facts: String,
     answer: Option<String>,
     checks: Vec<CheckRun>,
+    mergeable: bool,
+    checks_passed: bool,
+    merge_ready: bool,
     /// The worktree's diff against where it lands, already cut by its git; "" without a worktree.
     diff: String,
     diff_omitted: f64,
@@ -141,9 +145,17 @@ impl AgentControl {
         let mut messages: Vec<AgentMessage> = Vec::new();
         let mut state = "saved, not open".to_owned();
         let answer: Option<String>;
+        let mut settled = false;
         if let Some(tab) = open {
             let session = self.session_state(tab).await;
             state = self.state_line(&self.host.state(), tab, &session);
+            settled = session.state.as_ref().is_some_and(|info| {
+                !info.is_streaming
+                    && !info.is_compacting
+                    && info.is_settled != Some(false)
+                    && info.agent_messages_pending != Some(true)
+                    && info.queued_message_count.unwrap_or_default() == 0.0
+            });
             answer = session.last.clone();
             if tab.status.is_up() {
                 let page = self
@@ -175,6 +187,7 @@ impl AgentControl {
             answer = None;
         }
         let checks = checks_run(&messages);
+        let checks_passed = !checks.is_empty() && checks.iter().all(|check| check.passed);
         let check_line = if checks.is_empty() {
             "checks run: none seen in its transcript".to_owned()
         } else {
@@ -194,6 +207,8 @@ impl AgentControl {
         let mut lines = vec![format!("- {id} {name}: {state}"), format!("  {check_line}")];
         let bound = open.is_some_and(|tab| tab.worktree.is_some());
         let device = open.and_then(|tab| tab.device.as_deref());
+        let mut mergeable = false;
+        let mut merge_ready = false;
         let mut diff = String::new();
         let mut diff_omitted = 0.0;
         match worktree {
@@ -257,6 +272,18 @@ impl AgentControl {
                                     )
                                 })
                         });
+                        mergeable = problem.is_none()
+                            && open.is_some_and(|tab| bound && !tab.busy && !waits(tab));
+                        // Unknown predictions and absent checks cannot recommend a merge.
+                        merge_ready = mergeable
+                            && checks_passed
+                            && settled
+                            && matches!(prediction, MergePrediction::Clean)
+                            && open.is_some_and(|tab| {
+                                tab.status == super::types::TabStatus::Ready
+                                    && !tab.setup_pending
+                                    && !tab.recovering()
+                            });
                         lines.push(format!(
                             "  branch {} → {}: {} commit(s) ahead, {} file(s) changed (+{} −{}){}",
                             facts.branch,
@@ -322,6 +349,9 @@ impl AgentControl {
             facts,
             answer,
             checks,
+            mergeable,
+            checks_passed,
+            merge_ready,
             diff,
             diff_omitted,
         })
@@ -387,6 +417,22 @@ impl AgentControl {
         .await
         .into_iter()
         .collect::<R<Vec<Evidence>>>()?;
+        if ptc::active() {
+            // The visibility of a tab can change during evidence collection. Never forward
+            // newly hidden content to the judge, even if its final projection would be withheld.
+            for (target, _) in &targets {
+                match target {
+                    Target::Tab(tab) => self.host_shows(tab).await?,
+                    Target::Stored(row) => self.stored_shows(row).await?,
+                }
+            }
+            // Recheck all local identities after the last remote await.
+            for (target, _) in &targets {
+                if let Target::Tab(tab) = target {
+                    ptc::check_target(self, caller, tab)?;
+                }
+            }
+        }
         {
             let mut mem = self.mem();
             for (target, _) in &targets {
@@ -400,19 +446,41 @@ impl AgentControl {
             .map(|entry| entry.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        let Some(criteria) = criteria else {
-            return Ok(format!(
-                "{blocks}\nCompare runs no tests: ask each session to run them (momo_session_send) and read its answer. Pass criteria to have them judged."
-            ));
+        let (text, winner) = if let Some(criteria) = criteria {
+            let (verdict, winner) = match self.judge(caller, &evidence, &criteria).await {
+                Ok(reply) => reply,
+                Err(error) => (
+                    format!(
+                        "Verdict: unavailable ({}). Judge the evidence below yourself or compare again.",
+                        one_line(&error_text(&error), 400)
+                    ),
+                    None,
+                ),
+            };
+            (format!("{verdict}\n\nEvidence:\n{blocks}"), winner)
+        } else {
+            (
+                format!(
+                    "{blocks}\nCompare runs no tests: ask each session to run them (momo_session_send) and read its answer. Pass criteria to have them judged."
+                ),
+                None,
+            )
         };
-        let verdict = match self.judge(caller, &evidence, &criteria).await {
-            Ok(verdict) => verdict,
-            Err(error) => format!(
-                "Verdict: unavailable ({}). Judge the evidence below yourself or compare again.",
-                one_line(&error_text(&error), 400)
-            ),
-        };
-        Ok(format!("{verdict}\n\nEvidence:\n{blocks}"))
+        if ptc::active() {
+            let rows = evidence.iter().map(|entry| {
+                json!({
+                    "id":entry.id,
+                    "checksPassed":entry.checks_passed,
+                    "mergeable":entry.mergeable, "mergeReady":entry.merge_ready,
+                })
+            });
+            let merge_ready = evidence.iter().all(|entry| entry.merge_ready);
+            super::sessions::emit_session_rows(
+                rows,
+                json!({"winner":winner,"mergeReady":merge_ready}),
+            )?;
+        }
+        Ok(text)
     }
 
     /// `#judge`.
@@ -421,7 +489,7 @@ impl AgentControl {
         caller: &ControlTab,
         evidence: &[Evidence],
         criteria: &[String],
-    ) -> R<String> {
+    ) -> R<(String, Option<String>)> {
         let per = JUDGE_EVIDENCE_CHARS / evidence.len();
         let session = |entry: &Evidence| -> String {
             let answer_room = 500.max((per as f64 * 0.2).floor() as usize);
@@ -508,10 +576,14 @@ impl AgentControl {
                 None => String::new(),
             }
         );
-        let Some(parsed) = parse_verdict(text.unwrap_or("")) else {
-            return Ok(format!(
-                "Judge{cost} (its answer was not the expected JSON):\n{}",
-                cut(text.unwrap_or(""), 4000)
+        let raw = text.unwrap_or("").trim();
+        let Some(parsed) = parse_verdict(raw) else {
+            return Ok((
+                format!(
+                    "Judge{cost} (its answer was not the expected JSON):\n{}",
+                    cut(text.unwrap_or(""), 4000)
+                ),
+                None,
             ));
         };
         let known: std::collections::HashSet<&str> =
@@ -544,8 +616,12 @@ impl AgentControl {
                 ));
             }
         }
-        lines.push(match parsed.winner.as_deref() {
-            Some(winner) if !winner.is_empty() && known.contains(winner) => {
+        // A judge's answer is untrusted. Only a member of this comparison can be named.
+        let winner = parsed
+            .winner
+            .filter(|id| !id.is_empty() && known.contains(id.as_str()));
+        lines.push(match winner.as_deref() {
+            Some(winner) => {
                 format!("Winner: {winner}. {}", one_line(&parsed.why, 500))
             }
             _ => format!(
@@ -560,7 +636,10 @@ impl AgentControl {
                 )
             ),
         });
-        Ok(lines.join("\n"))
+        // The display accepts a fenced verdict. Only a complete JSON object may
+        // provide a reference for a later operation.
+        let selected = winner.filter(|_| raw.starts_with('{') && raw.ends_with('}'));
+        Ok((lines.join("\n"), selected))
     }
 
     /// `momo_merge` of `target`, resolved by `open` (`#merge`): a worktree session's branch into the parent
@@ -574,6 +653,8 @@ impl AgentControl {
         if let Some(problem) = merge_problem(&worktree, &facts) {
             return fail(problem);
         }
+        ptc::check_write(self)?;
+        ptc::check_target(self, caller, target)?;
         let state = self.host.state();
         if !state.manage_enabled {
             let caller_name = if caller.title.is_empty() {
@@ -604,6 +685,10 @@ impl AgentControl {
                 )
                 .await?;
             if !approved {
+                ptc::emit(
+                    json!({"session":target.tab_id, "status":"declined", "merged":false, "sha":null}),
+                    OpStatus::Declined,
+                );
                 return Ok(format!(
                     "The user declined the merge of {}. Do not ask again unless they tell you to.",
                     worktree.branch
@@ -655,10 +740,45 @@ impl AgentControl {
         target: &ControlTab,
         worktree: &WorktreeRef,
     ) -> R<String> {
+        if ptc::active() {
+            ptc::check_target(self, caller, target)?;
+            let state = self.host.state();
+            let Some(live) = state.tabs.iter().find(|tab| tab.tab_id == target.tab_id) else {
+                return fail("The session to merge is gone.");
+            };
+            if self.mergeable(caller, live)? != *worktree {
+                return fail("The worktree to merge changed during confirmation.");
+            }
+        }
+        ptc::writing(self)?;
         let outcome = self
             .host
             .merge_branch(worktree, &target.title, target.device.as_deref())
-            .await?;
+            .await
+            .inspect_err(|error| {
+                if error.unanswered() {
+                    ptc::emit(json!({"status":"failed"}), OpStatus::Unknown);
+                }
+            })?;
+        if ptc::active() {
+            let (status, effect) = if !outcome.merged {
+                let conflict = outcome.reason.as_deref() == Some("conflict")
+                    || outcome.predicted
+                    || !outcome.files.is_empty();
+                (
+                    OpStatus::Failed,
+                    if conflict { "conflict" } else { "failed" },
+                )
+            } else if outcome.post_merge.as_ref().is_some_and(|hook| !hook.ok) {
+                (OpStatus::CommittedWithWarning, "committed_with_warning")
+            } else {
+                (OpStatus::Succeeded, "merged")
+            };
+            ptc::emit(
+                json!({"session":target.tab_id, "status":effect,"merged":outcome.merged,"sha":outcome.sha}),
+                status,
+            );
+        }
         if !outcome.merged {
             if outcome.reason.as_deref() == Some("hook")
                 && let Some(hook) = &outcome.hook

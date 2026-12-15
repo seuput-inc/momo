@@ -576,6 +576,7 @@ mod tests {
         let tools = control_tools();
         for name in [
             "momo_item",
+            "momo_ptc",
             "momo_session_open",
             "momo_merge",
             "momo_schedule",

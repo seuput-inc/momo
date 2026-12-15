@@ -41,5 +41,10 @@ export async function toolCommandLine(
 
 /** One of Momo's control tools: a `momo_*` tool the core registered in this session (not an extension's namesake). */
 export function momoControlTool(name: string, session: ToolCommandSession | undefined): boolean {
-	return /^momo_[a-z][a-z0-9_]*$/.test(name) && session?.hasRpcHostTool?.(name) === true;
+	try {
+		return /^momo_[a-z][a-z0-9_]*$/.test(name) && session?.hasRpcHostTool?.(name) === true;
+	} catch {
+		// If the session can't attest the host registration, never admit a namesake as a tool command.
+		return false;
+	}
 }

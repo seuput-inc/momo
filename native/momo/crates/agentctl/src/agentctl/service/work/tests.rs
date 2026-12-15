@@ -6773,3 +6773,664 @@ async fn aborted_and_failed_turns_wake_once_each_even_when_the_sweep_missed_the_
         assert!(last["content"].as_str().unwrap().contains(reason));
     }
 }
+
+async fn run_ptc(control: &AgentControl, caller: &str, plan: Value) -> (Value, bool) {
+    static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
+    let call = super::super::CallId {
+        id: format!(
+            "coordinator-call-{}",
+            NEXT_CALL.fetch_add(1, Ordering::Relaxed)
+        ),
+        resent: false,
+        local_session: None,
+    };
+    let out = control.run(caller, "momo_ptc", plan, Some(call)).await;
+    assert!(out.text.len() <= 8192);
+    (
+        serde_json::from_str(&out.text).unwrap_or_else(|_| panic!("{}", out.text)),
+        out.is_error,
+    )
+}
+
+fn check_page(exit: u32) -> Value {
+    json!({"success":true, "data":{"messages":[
+        {"role":"bashExecution","command":"cargo test","exitCode":exit,"output":"checked"}
+    ],"totalMessages":1}})
+}
+
+#[tokio::test]
+async fn ptc_coordinator_collects_merges_and_opens_the_next_managed_worker() {
+    let root = Scratch::new();
+    let receiver = Arc::new(Mutex::new(None));
+    let worker = bot_flow::worker_main(receiver.clone());
+    let git = main_of(|method, _| {
+        (method == "mergeBranch").then(|| json!({"merged":true,"sha":"abcd123"}))
+    });
+    let (control, asked, board) = ada(&root, Mails::default(), move |method, args| match method {
+        "branchFacts" | "branchEvidence" | "mergeBranch" => Some(git(method, args).unwrap()),
+        "command" if args["command"]["type"] == "get_transcript_page" => Some(check_page(0)),
+        _ => worker(method, args),
+    })
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let added = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({"action":"add","title":"Private task"}),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["parents"] = json!({"send1":{"callerTabId":"bot1"}});
+    world["tabs"][2]["worktree"] = worktree("omp/agent/a");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+
+    let (result, error) = run_ptc(&control, "bot1", json!({
+        "steps":[
+            {"id":"workers","tool":"momo_sessions","args":{"mine":true},"group":"look"},
+            {"id":"task","tool":"momo_item","args":{"action":"show","item":"#1"},"group":"look"},
+            {"id":"compare","tool":"momo_compare","args":{"sessions":{"$from":"workers/ids"}},
+                "when":{"at":"task/status","eq":"planned"}},
+            {"id":"land","tool":"momo_merge","args":{"session":{"$from":"compare/sessions/0/id"}},
+                "when":{"in":"workers/ids","value":{"$from":"compare/ids/0"}}},
+            {"id":"next","tool":"momo_session_open","args":{"item":{"$from":"task/id"},"worktree":false,"message":"Continue."},
+                "when":{"at":"land/status","eq":"merged"}}
+        ],
+        "select":["task/worker","compare/mergeReady","compare/sessions/0/mergeable","compare/sessions/0/mergeReady",
+            "land/status","land/sha","next/status","next/session","next/tabId"]
+    })).await;
+    *receiver.lock().unwrap() = None;
+    assert!(!error, "{result}");
+    assert_eq!(result["ops"].as_array().unwrap().len(), 5);
+    assert!(
+        result["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|op| op["status"] == "succeeded"),
+        "{result}"
+    );
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["truncated"], false);
+    assert_eq!(result["retryable"], json!([]));
+    assert_eq!(result["ops"][3]["effect"], "merged");
+    assert_eq!(result["ops"][3]["sha"], "abcd123");
+    assert_eq!(result["ops"][4]["effect"], "opened");
+    assert_eq!(result["completedWrites"], json!(["land", "next"]));
+    assert_eq!(
+        result["selected"],
+        json!({"task/worker":null, "compare/mergeReady":true,"compare/sessions/0/mergeable":true,
+            "compare/sessions/0/mergeReady":true,"land/status":"merged","land/sha":"abcd123",
+            "next/status":"opened","next/session":"work1","next/tabId":"work1"})
+    );
+    assert!(!result.to_string().contains("Private task"));
+    let calls: Vec<_> = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| matches!(method.as_str(), "mergeBranch" | "spawn"))
+        .map(|(m, _)| m.clone())
+        .collect();
+    assert_eq!(calls, ["mergeBranch", "spawn"]);
+
+    // The board's v1 list omits work credentials. Both reads should project the
+    // same live worker and stop naming it as soon as it becomes hidden.
+    for (version, expected) in [(2, json!("work1")), (3, Value::Null)] {
+        world["tabs"][3]["hidden"] = json!(expected.is_null());
+        crate::ports::apply_state(control.host.port(), version, &world.to_string()).unwrap();
+        let (read, error) = run_ptc(&control, "bot1", json!({
+            "steps":[
+                {"id":"one","tool":"momo_item","args":{"action":"show","item":"#1"},"group":"read"},
+                {"id":"all","tool":"momo_item","args":{"action":"list"},"group":"read"}
+            ],
+            "select":["one/worker","all/items/0/worker"]
+        })).await;
+        assert!(!error, "{read}");
+        assert_eq!(
+            read["selected"],
+            json!({"one/worker":expected, "all/items/0/worker":expected})
+        );
+    }
+    let store = control.items();
+    let assigned = store
+        .find(&board, "#1")
+        .unwrap()
+        .unwrap()
+        .work
+        .as_ref()
+        .unwrap();
+    assert_eq!(assigned.accepted_tab.as_deref(), Some("work1"));
+    assert_eq!(assigned.session.as_deref(), Some("/s/work.jsonl"));
+}
+
+#[tokio::test]
+async fn ptc_decline_and_post_merge_hook_failure_each_block_the_next_write() {
+    for approved in [false, true] {
+        let (control, asked) = rig(
+            family(),
+            Caps::default(),
+            main_of(move |method, _| match method {
+                "confirm" => Some(json!(approved)),
+                "mergeBranch" => Some(json!({"merged":true,"sha":"abc1234","postMerge":{
+                    "script":".momo/worktree-post-merge","ok":false,"exitCode":3,"timedOut":false,
+                    "durationMs":12,"logPath":"/l","outputTail":"failed"
+                }})),
+                _ => None,
+            }),
+        );
+        let (result, error) = run_ptc(
+            &control,
+            "main0001",
+            json!({"steps":[
+                {"id":"first","tool":"momo_merge","args":{"session":"alpha001"}},
+                {"id":"second","tool":"momo_merge","args":{"session":"beta0002"}}
+            ]}),
+        )
+        .await;
+        assert!(error, "{result}");
+        assert_eq!(
+            result["ops"][0]["status"],
+            if approved {
+                "committed_with_warning"
+            } else {
+                "declined"
+            },
+            "{result}"
+        );
+        assert_eq!(
+            result["selected"]["first"]["status"],
+            result["ops"][0]["status"]
+        );
+        assert_eq!(result["ops"][1]["status"], "skipped", "{result}");
+        assert_eq!(
+            result["completedWrites"],
+            if approved {
+                json!(["first"])
+            } else {
+                json!([])
+            }
+        );
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.iter().filter(|(m, _)| m == "confirm").count(), 1);
+        assert_eq!(
+            asked.iter().filter(|(m, _)| m == "mergeBranch").count(),
+            usize::from(approved)
+        );
+    }
+}
+
+#[tokio::test]
+async fn ptc_approval_does_not_authorize_a_hidden_target_or_a_replacement_generation() {
+    for hide in [true, false] {
+        let root = Scratch::new();
+        let receiver = Arc::new(Mutex::new(std::sync::Weak::new()));
+        let saved = receiver.clone();
+        let (control, asked, board) =
+            ada(&root, Mails::default(), move |method, args| match method {
+                "branchFacts" => Some(facts(&branch_of(args), 0)),
+                "confirm" => {
+                    let control = AgentControl(saved.lock().unwrap().upgrade().unwrap());
+                    let bot = control.bot_named("Ada").unwrap();
+                    if hide {
+                        let mut changed = bot_world(&bot.folder);
+                        changed["tabs"][2]["hidden"] = json!(true);
+                        changed["tabs"][2]["worktree"] = worktree("omp/agent/a");
+                        crate::ports::apply_state(control.host.port(), 2, &changed.to_string())
+                            .unwrap();
+                    } else {
+                        let mut items = control.items();
+                        let current = items.find(&bot.id, "#1").unwrap().unwrap();
+                        let id = current.id.clone();
+                        let mut next = current.work.clone().unwrap();
+                        next.generation += 1;
+                        items.commit_work(&id, next).unwrap();
+                    }
+                    Some(json!(true))
+                }
+                _ => None,
+            })
+            .await;
+        *receiver.lock().unwrap() = Arc::downgrade(&control.0);
+        let added = control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({"action":"add","title":"Work"}),
+                None,
+            )
+            .await;
+        assert!(!added.is_error, "{}", added.text);
+        let id = control
+            .items()
+            .find(&board, "#1")
+            .unwrap()
+            .unwrap()
+            .id
+            .clone();
+        let work = serde_json::from_value(json!({"generation":1,"requestedBy":"/s/bot.jsonl",
+            "effectKey":"initial","acceptedTab":"work1","session":"/s/work.jsonl"}))
+        .unwrap();
+        control.items().commit_work(&id, work).unwrap();
+        let mut state = bot_world(&control.bot_named("Ada").unwrap().folder);
+        state["manageEnabled"] = json!(false);
+        state["tabs"][2]["worktree"] = worktree("omp/agent/a");
+        crate::ports::apply_state(control.host.port(), 1, &state.to_string()).unwrap();
+        let (result, error) = run_ptc(
+            &control,
+            "work1",
+            json!({"steps":[
+            {"id":"see","tool":"momo_sessions","args":{"query":"Sender"}},
+            {"id":"merge","tool":"momo_merge","args":{"session":{"$from":"see/ids/0"}}}
+        ],"select":["see/ids"]}),
+        )
+        .await;
+        assert!(error, "{result}");
+        assert!(!result.to_string().contains("send1"), "{result}");
+        let asked = asked.lock().unwrap();
+        assert!(asked.iter().any(|(m, _)| m == "confirm"), "{result}");
+        assert!(!asked.iter().any(|(m, _)| m == "mergeBranch"));
+    }
+}
+
+#[tokio::test]
+async fn ptc_compare_only_projects_known_winners_from_a_complete_json_reply() {
+    for (reply, expected) in [
+        (r#"{"ranking":[],"winner":"alpha001"}"#, json!("alpha001")),
+        (r#"{"ranking":[],"winner":"elsewhere"}"#, Value::Null),
+        (r#"Use {"ranking":[],"winner":"alpha001"} now"#, Value::Null),
+    ] {
+        let (ctl, _) = rig(
+            family(),
+            Caps::default(),
+            main_of(move |_, args| {
+                (args["command"]["type"] == "agent_control_judge")
+                    .then(|| json!({"success":true,"data":{"text":reply}}))
+            }),
+        );
+        let (out, error) = run_ptc(
+            &ctl,
+            "main0001",
+            json!({
+                "steps":[{"id":"rank","tool":"momo_compare","args":{"criteria":["ready"]}}],
+                "select":["rank/winner"]
+            }),
+        )
+        .await;
+        assert!(!error, "{out}");
+        assert_eq!(out["selected"], json!({"rank/winner":expected}));
+    }
+}
+
+#[tokio::test]
+async fn ptc_keeps_a_merge_receipt_when_a_later_step_fails() {
+    let (ctl, asked) = rig(
+        family(),
+        Caps::default(),
+        main_of(|method, _| {
+            (method == "mergeBranch").then(|| json!({"merged":true,"sha":"abc1234"}))
+        }),
+    );
+    let (out, error) = run_ptc(
+        &ctl,
+        "main0001",
+        json!({
+            "steps":[
+                {"id":"land", "tool":"momo_merge", "args":{"session":"alpha001"}},
+                {"id":"bad", "tool":"momo_merge", "args":{"session":"main0001"}}
+            ],
+            "select":["land/sha"]
+        }),
+    )
+    .await;
+    assert!(error, "{out}");
+    assert_eq!(out["completedWrites"], json!(["land"]));
+    assert_eq!(out["status"], "partial");
+    assert_eq!(out["truncated"], false);
+    assert_eq!(out["retryable"], json!([]));
+    assert_eq!(out["ops"][0]["effect"], "merged");
+    assert_eq!(out["ops"][0]["sha"], "abc1234");
+    assert_eq!(out["selected"]["land/sha"], "abc1234");
+    assert_eq!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "mergeBranch")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn ptc_only_retries_the_item_blocked_after_a_successful_merge() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |method, args| match method {
+        "branchFacts" => Some(facts(&branch_of(args), 0)),
+        "mergeBranch" => Some(json!({"merged":true,"sha":"abc1234"})),
+        _ => None,
+    })
+    .await;
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["tabs"][2]["worktree"] = worktree("omp/agent/a");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    for item in [
+        json!({"action":"add","title":"First"}),
+        json!({"action":"add","title":"Second","after":"#1"}),
+    ] {
+        let added = control.run("bot1", "momo_item", item, None).await;
+        assert!(!added.is_error, "{}", added.text);
+    }
+    let (out, error) = run_ptc(&control, "bot1", json!({
+        "steps":[
+            {"id":"land","tool":"momo_merge","args":{"session":"send1"}},
+            {"id":"next","tool":"momo_session_open","args":{"item":"#2","worktree":false,"message":"Continue."},
+                "when":{"at":"land/status","eq":"merged"}}
+        ],
+        "select":["land/status","land/sha","next/status","next/tabId"]
+    })).await;
+    assert!(error, "{out}");
+    assert_eq!(out["status"], "partial", "{out}");
+    assert_eq!(out["completedWrites"], json!(["land"]));
+    assert_eq!(out["ops"][0]["effect"], "merged");
+    assert_eq!(out["ops"][0]["sha"], "abc1234");
+    assert_eq!(out["ops"][1]["code"], "item_blocked", "{out}");
+    assert_eq!(out["retryable"], json!(["next"]));
+    assert_eq!(
+        out["selected"],
+        json!({"land/status":"merged","land/sha":"abc1234","next/status":"failed","next/tabId":null})
+    );
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.iter().filter(|(m, _)| m == "mergeBranch").count(), 1);
+    assert!(!asked.iter().any(|(m, _)| m == "spawn"));
+}
+
+#[tokio::test]
+async fn ptc_merge_readiness_needs_a_clean_prediction_checked_branch_and_settled_session() {
+    for missing in ["checks", "pass", "prediction", "settled", "clean"] {
+        let (ctl, _) = rig(
+            family(),
+            Caps::default(),
+            main_of(
+                move |method, args| match (method, args["command"]["type"].as_str()) {
+                    ("command", Some("get_transcript_page")) if missing != "checks" => {
+                        Some(check_page(u32::from(missing == "pass")))
+                    }
+                    ("command", Some("get_state")) if missing == "settled" => {
+                        Some(json!({"success":true,"data":{"isStreaming":false,"isSettled":false}}))
+                    }
+                    ("branchEvidence", _) if missing == "prediction" => Some(
+                        json!({"diff":"","diffOmitted":0,"merge":{"kind":"unknown","reason":"unavailable"}}),
+                    ),
+                    ("branchFacts", _) if missing == "clean" => Some(facts(&branch_of(args), 1)),
+                    _ => None,
+                },
+            ),
+        );
+        let (out, error) = run_ptc(
+            &ctl,
+            "main0001",
+            json!({
+                "steps":[{"id":"compare","tool":"momo_compare","args":{"sessions":["alpha001"]}}],
+                "select":["compare/mergeReady","compare/sessions/0/mergeReady"]
+            }),
+        )
+        .await;
+        assert!(!error, "{missing} {out}");
+        assert_eq!(
+            out["selected"],
+            json!({"compare/mergeReady":false,"compare/sessions/0/mergeReady":false}),
+            "{missing}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ptc_stop_distinguishes_a_refusal_from_a_completed_stop() {
+    for approved in [true, false] {
+        let mut world = family();
+        world["parents"] = json!({});
+        let (ctl, _) = rig(
+            world,
+            Caps::default(),
+            main_of(move |method, _| (method == "confirm").then(|| json!(approved))),
+        );
+        let (out, error) = run_ptc(
+            &ctl,
+            "main0001",
+            json!({
+                "steps":[{"id":"stop","tool":"momo_session_stop","args":{"session":"alpha001"}}],
+                "select":["stop/status"]
+            }),
+        )
+        .await;
+        assert_eq!(error, !approved, "{out}");
+        assert_eq!(
+            out["selected"]["stop/status"],
+            if approved { "stopped" } else { "refused" },
+            "{out}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn ptc_queued_open_keeps_its_authority_after_the_synchronous_deadline() {
+    use crate::agentctl::service::sessions::queue::{host_budget, kick, set_test_budget};
+    use std::time::Duration;
+
+    // A full process-wide queue would also hold unrelated tests' opens.
+    const ISOLATED: &str = "MOMO_TEST_PTC_QUEUE";
+    if std::env::var_os(ISOLATED).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(ISOLATED, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        return;
+    }
+    for change in ["session", "lease", "none"] {
+        let mut world = family();
+        world["tabs"][0]["laneTab"] = json!("lane");
+        let epoch = Arc::new(crate::control::session::Epoch::new(1));
+        let (control, asked) = rig(
+            world.clone(),
+            Caps::default(),
+            main_of(|method, _| match method {
+                "spawn" => Some(json!({"tabId":"alpha001"})),
+                "command" => Some(json!({"success":true})),
+                "mail" => Some(json!(true)),
+                _ => None,
+            }),
+        );
+        let mut full = host_budget();
+        full.active = full.code;
+        set_test_budget(Some(full));
+        let plan = json!({
+            "timeout_ms":100,
+            "steps":[{"id":"next","tool":"momo_session_open","args":{"message":"queued work"}}],
+            "select":["next/status"]
+        });
+        let (out, error) = crate::control::desktop::tests::with_ptc_lease(
+            &control.host.state().tabs[0],
+            &epoch,
+            run_ptc(&control, "main0001", plan),
+        )
+        .await;
+        assert!(!error, "{out}");
+        assert_eq!(out["selected"]["next/status"], "queued", "{out}");
+        tokio::time::advance(Duration::from_secs(120)).await;
+        if change == "lease" {
+            epoch.send_replace(2);
+        } else if change == "session" {
+            world["tabs"][0]["sessionPath"] = json!("/s/replaced.jsonl");
+            crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+        }
+        let count = |name: &str| {
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, _)| m == name)
+                .count()
+        };
+        assert_eq!(count("spawn"), 0);
+        set_test_budget(None);
+        kick();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(
+            count("spawn"),
+            usize::from(change == "none"),
+            "change={change}"
+        );
+        assert_eq!(
+            count("mail"),
+            usize::from(change == "none"),
+            "change={change}"
+        );
+        control.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn ptc_deleting_a_listed_session_preserves_its_receipt_but_never_overrides_hidden() {
+    use std::sync::atomic::AtomicBool;
+    for paired in [false, true] {
+        let mut world = family();
+        let (id, path) = if paired {
+            world["tabs"][1]["device"] = json!("peer");
+            world["devices"] = json!([{"id":"peer","name":"Peer","state":"online"}]);
+            ("alpha001", "/s/a.jsonl")
+        } else {
+            ("kid22222", "/s/kid22222.jsonl")
+        };
+        let deleted = Arc::new(AtomicBool::new(false));
+        let hidden = Arc::new(AtomicBool::new(false));
+        let (gone, private) = (deleted.clone(), hidden.clone());
+        let (control, asked) = rig(
+            world.clone(),
+            Caps::default(),
+            main_of(move |method, _| match method {
+                "stored" => {
+                    let hidden = private.load(Ordering::SeqCst);
+                    Some(if gone.load(Ordering::SeqCst) && !hidden {
+                        json!([])
+                    } else {
+                        json!([{"id":id,"path":path,"hidden":hidden}])
+                    })
+                }
+                "deleteStored" | "deleteSession" => {
+                    gone.store(true, Ordering::SeqCst);
+                    Some(Value::Null)
+                }
+                _ => None,
+            }),
+        );
+        let mut list = json!({"scope":"stored"});
+        if paired {
+            list["device"] = json!("peer");
+        }
+        let read = json!({
+            "request_id":"list-saved",
+            "steps":[{"id":"saved","tool":"momo_sessions","args":list}],
+            "select":["saved/ids"]
+        });
+        let before = run_ptc(&control, "main0001", read.clone()).await;
+        assert!(!before.1, "{before:?}");
+        let plan = json!({
+            "request_id":"delete-saved",
+            "steps":[
+                {"id":"saved","tool":"momo_sessions","args":list},
+                {"id":"remove","tool":"momo_session_stop","args":{"session":{"$from":"saved/ids/0"},"delete":true}}
+            ],
+            "select":["saved/ids","remove/status"]
+        });
+        let (out, error) = run_ptc(&control, "main0001", plan.clone()).await;
+        assert!(deleted.load(Ordering::SeqCst), "{out}");
+        assert!(!error, "{out}");
+        assert_eq!(out["status"], "ok");
+        assert_eq!(
+            out["selected"],
+            json!({"saved/ids":[id],"remove/status":"deleted"})
+        );
+        assert_eq!(out["completedWrites"], json!(["remove"]));
+        assert_eq!(
+            run_ptc(&control, "main0001", plan.clone()).await,
+            (out, false)
+        );
+        // The earlier read had no delete of its own. A tombstone for a different
+        // device cannot vouch for the missing row. A matching one can.
+        for (version, device) in [(1, Some("other")), (2, paired.then_some("peer"))] {
+            world["deleted"] = json!({"byPath":[{"path":path,"device":device,"at":1}]});
+            crate::ports::apply_state(control.host.port(), version, &world.to_string()).unwrap();
+            let replay = run_ptc(&control, "main0001", read.clone()).await;
+            if version == 1 {
+                assert!(replay.1, "{replay:?}");
+                assert_eq!(replay.0["code"], "hidden");
+            } else {
+                assert_eq!(replay, before);
+            }
+        }
+        hidden.store(true, Ordering::SeqCst);
+        let (redacted, error) = run_ptc(&control, "main0001", plan).await;
+        assert!(error, "{redacted}");
+        assert_eq!(redacted["code"], "hidden");
+        assert_eq!(redacted["selected"], json!({}));
+        let delete = if paired {
+            "deleteSession"
+        } else {
+            "deleteStored"
+        };
+        assert_eq!(
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, _)| m == delete)
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn ptc_compare_rechecks_the_paired_host_after_collecting_evidence_before_judging() {
+    use std::sync::atomic::AtomicBool;
+    let mut world = family();
+    world["tabs"][1]["device"] = json!("peer");
+    world["devices"] = json!([{"id":"peer","name":"Peer","state":"online"}]);
+    let collected = Arc::new(AtomicBool::new(false));
+    let hidden = collected.clone();
+    let (control, asked) = rig(
+        world,
+        Caps::default(),
+        main_of(move |method, args| match method {
+            "stored" => Some(
+                json!([{"id":"alpha001","path":"/s/a.jsonl","device":"peer","hidden":hidden.load(Ordering::SeqCst)}]),
+            ),
+            "command" if args["command"]["type"] == "get_transcript_page" => {
+                hidden.store(true, Ordering::SeqCst);
+                Some(check_page(0))
+            }
+            _ => None,
+        }),
+    );
+    let (out, error) = run_ptc(&control, "main0001", json!({
+        "steps":[{"id":"compare","tool":"momo_compare","args":{"sessions":["alpha001"],"criteria":["ready"]}}]
+    })).await;
+    assert!(collected.load(Ordering::SeqCst), "{out}");
+    assert!(error, "{out}");
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, args)| args["command"]["type"] == "agent_control_judge"),
+        "{out}"
+    );
+}

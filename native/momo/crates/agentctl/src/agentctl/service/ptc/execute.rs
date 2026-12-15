@@ -1,0 +1,433 @@
+use super::super::util::join;
+use super::{budget::*, plan::*, result::*, *};
+use crate::{
+    agentctl::journal::{
+        ptc::{Identity, Visibility, hash},
+        session_fates::FateState,
+    },
+    relock::Relock,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::{Instant, timeout_at};
+
+// Keep the per-tab permit until even an already-admitted timed-out effect
+// has returned to the service. No other plan may race its cleanup.
+struct Running(AgentControl, String);
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.mem().ptc_running.remove(&self.1);
+    }
+}
+
+// The boxed boundary breaks the recursive future type. Only a PtcTool can
+// enter run() here, so no plan can recursively execute another plan.
+pub(in crate::agentctl::service) fn run<'a>(
+    ctl: &'a AgentControl,
+    tab: &'a str,
+    args: Value,
+    call: Option<CallId>,
+) -> join::BoxFut<'a, ToolOutcome> {
+    join::boxed(async move {
+        let start = Instant::now();
+        let Some(parent) = call.filter(|c| !c.id.is_empty()) else {
+            return rejected("missing_parent");
+        };
+        let plan = match validate::parse(&args) {
+            Ok(p) => p,
+            Err(code) => return rejected(code),
+        };
+        let deadline = start + Duration::from_millis(plan.timeout_ms.unwrap_or(DEFAULT_MS));
+        let Ok(caller) = VerifiedCaller::verify(ctl, tab, deadline) else {
+            return rejected("invalid_caller");
+        };
+        if parent
+            .local_session
+            .as_ref()
+            .is_some_and(|s| s != &caller.session)
+        {
+            return rejected("session_changed");
+        }
+        if !ctl.mem().ptc_running.insert(tab.into()) {
+            return rejected("busy");
+        }
+        let running = Arc::new(Running(ctl.clone(), tab.into()));
+        let id = Identity::new(
+            caller.device.as_deref(),
+            &caller.session,
+            &parent.id,
+            plan.request_id.as_deref(),
+            args,
+        );
+        let record = plan.request_id.is_some() || plan.writes();
+        let began = ctl
+            .plans
+            .relock()
+            .begin(&id, ctl.now(), parent.resent, record);
+        let context = PtcContext {
+            caller,
+            parent,
+            budget: Default::default(),
+            deadline,
+        };
+        match began {
+            Err(code) => return rejected(code),
+            Ok(Some(mut saved)) => {
+                if let Err(code) = visible(ctl, &context, &mut saved.sessions).await {
+                    return redact(saved.result, code);
+                }
+                return saved.result;
+            }
+            Ok(None) => {}
+        }
+        let mut sessions = Visibility::default();
+        let mut outcome = execute(&running, &context, &plan, &id, &mut sessions).await;
+        if record {
+            let saved = ctl.plans.relock().finish(&id, &outcome, sessions);
+            if saved.is_err() {
+                outcome = redact(outcome, "journal_unavailable")
+            }
+        }
+        outcome
+    })
+}
+
+fn redact(mut outcome: ToolOutcome, code: &str) -> ToolOutcome {
+    // This is our own versioned JSON receipt, never the text of a child tool.
+    let Ok(mut receipt) = serde_json::from_str::<Value>(&outcome.text) else {
+        return rejected(code);
+    };
+    receipt["selected"] = json!({});
+    receipt["retryable"] = json!([]);
+    if let Some(ops) = receipt["ops"].as_array_mut() {
+        for row in ops {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("sha");
+            }
+        }
+    }
+    receipt["status"] = json!(if receipt["completedWrites"]
+        .as_array()
+        .is_some_and(|ids| !ids.is_empty())
+    {
+        "partial"
+    } else {
+        "failed"
+    });
+    receipt["code"] = json!(code);
+    outcome.text = receipt.to_string();
+    outcome.is_error = true;
+    outcome
+}
+
+fn includes(ids: &HashSet<String>, t: &ControlTab) -> bool {
+    ids.contains(&t.tab_id)
+        || t.former_ids.iter().any(|id| ids.contains(id))
+        || t.session_path.as_deref().is_some_and(|p| {
+            ids.contains(p) || super::super::text::saved_id(p).is_some_and(|id| ids.contains(id))
+        })
+}
+
+async fn visible(ctl: &AgentControl, ctx: &PtcContext, watch: &mut Visibility) -> Checked<()> {
+    let check = async {
+        if Instant::now() >= ctx.deadline {
+            return Err("timeout");
+        }
+        let state = ctl.host.fresh().await.map_err(|_| "state_unavailable")?;
+        ctx.caller.check(ctl).map_err(|_| "caller_revoked")?;
+        {
+            let mem = ctl.mem();
+            for id in &watch.ids {
+                if let Some(row) = mem.stored.get(id) {
+                    watch.stored.insert((row.device.clone(), row.path.clone()));
+                }
+            }
+        }
+        // As in host_shows and stored_shows, require a current visible row
+        // from its owner. Fetch one listing per device, even for a large group.
+        for t in state
+            .tabs
+            .iter()
+            .filter(|t| t.device.is_some() && includes(&watch.ids, t))
+        {
+            let path = t
+                .session_path
+                .clone()
+                .filter(|p| !p.is_empty())
+                .ok_or("hidden")?;
+            watch.stored.insert((t.device.clone(), path));
+        }
+        for device in watch.stored.iter().map(|(d, _)| d).collect::<HashSet<_>>() {
+            let rows = ctl
+                .host
+                .stored(device.as_deref(), None)
+                .await
+                .map_err(|_| "hidden")?;
+            let mut listed = HashSet::new();
+            for row in rows {
+                if row.hidden && watch.stored.contains(&(device.clone(), row.path.clone())) {
+                    return Err("hidden");
+                }
+                listed.insert(row.path);
+            }
+            let state = ctl.host.state();
+            for address @ (d, path) in &watch.stored {
+                if d != device || listed.contains(path) {
+                    continue;
+                }
+                // A successful stop can remove the very row an earlier list
+                // returned. Absence alone is never evidence of deletion.
+                let deleted = watch.deleted.contains(address)
+                    || state.deleted_at_path(path, d.as_deref()).is_some();
+                if !deleted
+                    || ctl
+                        .fates()
+                        .of(path, d.as_deref())
+                        .is_some_and(|f| f.session.hidden)
+                {
+                    return Err("hidden");
+                }
+            }
+        }
+        // No await between the final local visibility check and projection.
+        let state = ctl.host.state();
+        let caller = state
+            .tabs
+            .iter()
+            .find(|t| t.tab_id == ctx.caller.tab)
+            .ok_or("caller_gone")?;
+        for t in state.tabs.iter().filter(|t| includes(&watch.ids, t)) {
+            ctl.refuse_hidden(t, caller).map_err(|_| "hidden")?;
+        }
+        ctx.caller.check(ctl).map_err(|_| "caller_revoked")
+    };
+    timeout_at(ctx.deadline, check)
+        .await
+        .map_err(|_| "timeout")?
+}
+
+fn collect_sessions(ctl: &AgentControl, step: &Step, op: &Op, watch: &mut Visibility) {
+    let Some(ControlData(value)) = &op.data else {
+        return;
+    };
+    if step.tool == PtcTool::SessionStop
+        && op.status == OpStatus::Succeeded
+        && value["deleted"] == true
+        && let Some(id) = value["session"].as_str()
+        && let Some(fate) = ctl.fate_of(&ctl.host.state(), id)
+        && fate.state == FateState::Deleted
+        && !fate.session.hidden
+        && let Some(path) = fate.session.path
+    {
+        watch.deleted.insert((fate.session.device, path));
+    }
+    let ids = &mut watch.ids;
+    if step.tool == PtcTool::Item {
+        for id in value["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain([value])
+            .filter_map(|item| item["worker"].as_str())
+        {
+            ids.insert(id.into());
+        }
+    } else {
+        for id in value["ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain([&value["session"], &value["winner"]])
+            .filter_map(Value::as_str)
+        {
+            ids.insert(id.into());
+        }
+    }
+}
+
+// A dependent read starts a new wave even when it has the same group.
+pub(super) fn wave(steps: &[Step], completed: usize) -> usize {
+    let first = &steps[0];
+    if first.group.is_none() || first.effect() != Effect::Read {
+        return 1;
+    }
+    let mut n = 1;
+    for step in steps.iter().take(READS).skip(1) {
+        if step.group != first.group || step.effect() != Effect::Read || step.after > completed {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+async fn execute(
+    running: &Arc<Running>,
+    ctx: &PtcContext,
+    plan: &Plan,
+    identity: &Identity,
+    watch: &mut Visibility,
+) -> ToolOutcome {
+    let ctl = &running.0;
+    let mut ops: Vec<Op> = Vec::new();
+    let mut error = None;
+    while ops.len() < plan.steps.len() {
+        let rest = &plan.steps[ops.len()..];
+        if let Err(code) = visible(ctl, ctx, watch).await {
+            error = Some(code);
+            ops.extend(rest.iter().map(|s| Op::stopped(s, code)));
+            break;
+        }
+        let batch = &rest[..wave(rest, ops.len())];
+        let results = join::all(
+            batch
+                .iter()
+                .map(|step| join::boxed(one(running, ctx, identity, step, &ops)))
+                .collect(),
+        )
+        .await;
+        for (step, op) in batch.iter().zip(results) {
+            collect_sessions(ctl, step, &op, watch);
+            ops.push(op)
+        }
+        // A crash in a later call must not erase earlier confirmed writes.
+        // A checkpoint is a terminal unknown receipt on restart, never a cursor
+        // from which unfinished operations may run again.
+        if batch[0].effect() == Effect::Write && ops.len() < plan.steps.len() {
+            let checkpoint = finish(plan, &ops, &ctx.budget, Some("unknown"));
+            if ctl
+                .plans
+                .relock()
+                .finish(identity, &checkpoint, Visibility::default())
+                .is_err()
+            {
+                error = Some("journal_unavailable");
+                ops.extend(
+                    plan.steps[ops.len()..]
+                        .iter()
+                        .map(|s| Op::stopped(s, "writes_stopped")),
+                );
+                break;
+            }
+        }
+    }
+    if error.is_none() {
+        error = visible(ctl, ctx, watch).await.err()
+    }
+    finish(plan, &ops, &ctx.budget, error)
+}
+
+fn child_id(parent: &CallId, step: &str, iteration: u64) -> CallId {
+    CallId {
+        id: hash(&json!(["momo.ptc.child.v1", parent.id, step, iteration])),
+        resent: false,
+        local_session: parent.local_session.clone(),
+    }
+}
+
+async fn one(
+    running: &Arc<Running>,
+    ctx: &PtcContext,
+    identity: &Identity,
+    step: &Step,
+    prior: &[Op],
+) -> Op {
+    let ctl = &running.0;
+    let write = step.effect() == Effect::Write;
+    if write
+        && prior
+            .iter()
+            .any(|op| op.failed() || op.status == OpStatus::Queued)
+    {
+        return Op::stopped(step, "writes_stopped");
+    }
+    let args = match evaluate::arguments(step, prior, &ctx.budget) {
+        Ok(args) => args,
+        Err(code) => return Op::stopped(step, code),
+    };
+    if let Err(code) = ctx.budget.call(write) {
+        return Op::stopped(step, code);
+    }
+    if ctx.caller.check(ctl).is_err() {
+        return Op::stopped(step, "caller_revoked");
+    }
+    let child = Arc::new(ChildScope {
+        caller: ctx.caller.clone(),
+        budget: ctx.budget.clone(),
+        state: Mutex::default(),
+    });
+    let call = child_id(&ctx.parent, &step.id, 0);
+    let id = call.id.clone();
+    let tab = &ctx.caller.tab;
+    let owner = running.clone();
+    let name = step.tool.tool().name();
+    if let Err(code) = ctl.plans.relock().step(identity, &id, name, &args, write) {
+        return Op::stopped(step, code);
+    }
+    let mut future = Box::pin(CHILD.scope(child.clone(), async move {
+        owner.0.run(&owner.1, name, args, Some(call)).await
+    }));
+    let public = match timeout_at(ctx.deadline, &mut future).await {
+        Ok(out) => Some(out),
+        Err(_) if child.state.relock().writing => {
+            // Only drain a future already polled under CHILD. Its task-local
+            // scope travels with it, so subsequent writes still see expiry.
+            // A merge may already be confirmed while its worker retires.
+            let status = child
+                .state
+                .relock()
+                .output
+                .as_ref()
+                .map(|(_, status)| *status);
+            let owner = running.clone();
+            tokio::spawn(async move {
+                let _ = future.await;
+                let joined = std::mem::take(&mut child.state.relock().joined);
+                owner.0.release_views(&owner.1, joined).await;
+                if let Some(mut calls) = owner.0.calls() {
+                    let _ = calls.acknowledge(&id);
+                }
+            });
+            let mut op = Op::stopped(step, "timeout");
+            op.write = true;
+            op.status = status.unwrap_or(OpStatus::Unknown);
+            return op;
+        }
+        Err(_) => None,
+    };
+    let state = std::mem::take(&mut *child.state.relock());
+    ctl.release_views(tab, state.joined).await;
+    let Some(public) = public else {
+        return Op::stopped(step, "timeout");
+    };
+    if write && let Some(mut calls) = ctl.calls() {
+        let _ = calls.acknowledge(&id);
+    }
+    let (data, status) = match state.output {
+        Some((data, status)) => (Some(data), status),
+        None if public.is_error => (None, OpStatus::Failed),
+        // A replay or unconfirmed host result supplies no structured proof.
+        None => (None, OpStatus::Unknown),
+    };
+    let mut op = Op::from_child(
+        step,
+        ExecutionOutcome {
+            public,
+            data,
+            status,
+        },
+    );
+    if op.status == OpStatus::Failed
+        && let Some(code) = state.failure
+    {
+        op.code = Some(code);
+    }
+    if let Some(code) = state.problem {
+        op.code = Some(code);
+        op.data = None
+    }
+    op
+}

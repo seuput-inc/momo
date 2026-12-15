@@ -593,6 +593,12 @@ impl AgentControl {
         let total = rows.len();
         let limit = args.limit.unwrap_or(super::super::text::LIST_DEFAULT_ROWS);
         let shown: Vec<Value> = rows.into_iter().take(limit).map(|(_, row)| row).collect();
+        super::emit_sessions(
+            shown
+                .iter()
+                .flat_map(|row| row["sessions"].as_array().into_iter().flatten())
+                .filter_map(|entry| Some((entry["session"].as_str()?, entry["state"].as_str()?))),
+        )?;
         let mut notices: Vec<String> = reached
             .iter()
             .filter_map(|reach| reach.notice.clone())

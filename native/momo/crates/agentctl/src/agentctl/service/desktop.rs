@@ -17,7 +17,7 @@ use std::{
 };
 
 #[path = "desktop_args.rs"]
-mod args;
+pub(super) mod args;
 
 pub const PORT: u64 = u64::MAX - 1;
 pub type Response = Pin<Box<dyn Future<Output = Result<Value, Fault>> + Send>>;
@@ -185,8 +185,7 @@ impl HostPort {
 }
 
 #[tokio::test]
-async fn direct_api_host_exposes_and_executes_the_same_memory_skill_and_image_tools_as_omp_and_cli()
-{
+async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
     use crate::agent::types::{BackendId, DirectApiProvider};
     let dir = tempfile::tempdir().unwrap();
     let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
@@ -210,8 +209,13 @@ async fn direct_api_host_exposes_and_executes_the_same_memory_skill_and_image_to
         }),
     )
     .unwrap();
-    let (control, tab) = super::native_host(lane, backend, session).unwrap();
+    crate::agent_hooks::install();
+    let (control, tab) = momo_agent::hooks::native_host(lane, backend, session).unwrap();
     for (name, args) in [
+        (
+            "momo_ptc",
+            json!({"steps":[{"id":"list","tool":"momo_sessions","args":{"scope":"stored"}}],"select":["list/count"]}),
+        ),
         ("momo_memory", json!({"action":"add","text":"Cache fixed"})),
         ("momo_recall", json!({"query":"cache"})),
         ("momo_skill", json!({"action":"list"})),
@@ -264,6 +268,10 @@ async fn direct_api_host_exposes_and_executes_the_same_memory_skill_and_image_to
             );
         } else {
             assert!(!answer.is_error, "{}", answer.text);
+            if name == "momo_ptc" {
+                let result: Value = serde_json::from_str(&answer.text).unwrap();
+                assert_eq!(result["ops"][0]["status"], "succeeded", "{result}");
+            }
         }
     }
     assert!(
