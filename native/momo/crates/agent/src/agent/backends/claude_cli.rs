@@ -1422,6 +1422,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::agent::backends::test_steps::{send_text, start_session};
 
     #[test]
     fn attached_turn_uses_stream_json_and_ordered_image_blocks() {
@@ -1865,8 +1866,7 @@ mod tests {
             .insert("CLAUDE_CODE_EFFORT_LEVEL".into(), "max".into());
         let mut turn = TurnInput::text("suggest");
         turn.effort = Some("low".into());
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut rx = session.take_events().unwrap();
+        let (mut session, mut rx) = start_session(&adapter, spec).await;
         adapter.send_turn(&session, turn).await.unwrap();
         let mut text = String::new();
         while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
@@ -2154,15 +2154,9 @@ mod tests {
         };
 
         let adapter = ClaudeCliAdapter::with_binary(&script);
-        let mut session = adapter
-            .start(SessionSpec::new("tab-stderr-fail", dir.path()))
-            .await
-            .unwrap();
-        let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("hello"))
-            .await
-            .unwrap();
+        let (session, mut rx) =
+            start_session(&adapter, SessionSpec::new("tab-stderr-fail", dir.path())).await;
+        send_text(&adapter, &session, "hello").await;
 
         let mut events = Vec::new();
         while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv())
@@ -2227,11 +2221,8 @@ cat >/dev/null
             .unwrap();
             std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
             let adapter = ClaudeCliAdapter::with_binary(bin);
-            let mut session = adapter
-                .start(SessionSpec::new("claude-steer", dir.path()))
-                .await
-                .unwrap();
-            let mut events = session.take_events().unwrap();
+            let (mut session, mut events) =
+                start_session(&adapter, SessionSpec::new("claude-steer", dir.path())).await;
             let mut input = TurnInput::text("read");
             input.turn_gen = Some(7);
             adapter.send_turn(&session, input.clone()).await.unwrap();
@@ -2761,8 +2752,7 @@ cat >/dev/null
         let adapter = ClaudeCliAdapter::with_binary(bin);
         let mut spec = SessionSpec::new("tab-claude-perm", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (mut session, mut events) = start_session(&adapter, spec).await;
 
         let mut turn1 = TurnInput::text("turn 1");
         turn1.turn_gen = Some(1);
@@ -2837,13 +2827,9 @@ cat >/dev/null
         let adapter = ClaudeCliAdapter::with_binary(bin);
         let mut spec = SessionSpec::new("tab-claude-midturn", dir.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let _events = session.take_events().unwrap();
+        let (mut session, _events) = start_session(&adapter, spec).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("long turn"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "long turn").await;
         for _ in 0..50 {
             if pid_file.exists() {
                 break;
@@ -2895,15 +2881,9 @@ cat >/dev/null
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let adapter = ClaudeCliAdapter::with_binary(bin);
-        let mut session = adapter
-            .start(SessionSpec::new("tab-claude-drop", dir.path()))
-            .await
-            .unwrap();
-        let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("hello"))
-            .await
-            .unwrap();
+        let (mut session, mut rx) =
+            start_session(&adapter, SessionSpec::new("tab-claude-drop", dir.path())).await;
+        send_text(&adapter, &session, "hello").await;
 
         let mut saw_disconnect = false;
         let mut finish_reason = None;
@@ -2953,15 +2933,9 @@ cat >/dev/null
             Duration::from_millis(500),
             Duration::from_millis(200),
         );
-        let mut session = adapter
-            .start(SessionSpec::new("tab-claude-stall", dir.path()))
-            .await
-            .unwrap();
-        let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("hello"))
-            .await
-            .unwrap();
+        let (mut session, mut rx) =
+            start_session(&adapter, SessionSpec::new("tab-claude-stall", dir.path())).await;
+        send_text(&adapter, &session, "hello").await;
 
         let mut saw_timeout = false;
         let mut finish_reason = None;
@@ -3028,11 +3002,11 @@ cat >/dev/null
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let adapter = ClaudeCliAdapter::with_binary(bin);
-        let mut session = adapter
-            .start(SessionSpec::new("tab-claude-background", dir.path()))
-            .await
-            .unwrap();
-        let mut rx = session.take_events().unwrap();
+        let (mut session, mut rx) = start_session(
+            &adapter,
+            SessionSpec::new("tab-claude-background", dir.path()),
+        )
+        .await;
         let mut input = TurnInput::text("start it in the background");
         input.turn_gen = Some(1);
         adapter.send_turn(&session, input).await.unwrap();
@@ -3090,11 +3064,8 @@ cat >/dev/null
             Duration::from_millis(400),
             Duration::from_millis(200),
         );
-        let mut session = adapter
-            .start(SessionSpec::new(tab, dir.path()))
-            .await
-            .unwrap();
-        let mut rx = session.take_events().unwrap();
+        let (mut session, mut rx) =
+            start_session(&adapter, SessionSpec::new(tab, dir.path())).await;
         let mut input = TurnInput::text("hello");
         input.turn_gen = Some(1);
         adapter.send_turn(&session, input).await.unwrap();

@@ -707,93 +707,60 @@ fn decode_text_attachment(att: &TurnAttachment) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn build_anthropic_user_content(msg: &ConversationMessage) -> Value {
+/// A user message as a provider's content: the text alone when nothing is attached, else a list of blocks, the
+/// text first (a `text_type` block) when there is any, then one block per attachment in order: `image(att, mime,
+/// data)` for an image with inline data (`mime` lowercased), a `text_type` block holding a text attachment decoded
+/// under its name. Any other attachment is left out.
+fn build_user_content(
+    msg: &ConversationMessage,
+    text_type: &str,
+    image: impl Fn(&TurnAttachment, &str, &str) -> Value,
+) -> Value {
     if msg.attachments.is_empty() {
         return Value::String(msg.content.clone());
     }
+    let text = |text: &str| json!({ "type": text_type, "text": text });
     let mut blocks = Vec::new();
     if !msg.content.is_empty() {
-        blocks.push(json!({ "type": "text", "text": msg.content }));
+        blocks.push(text(&msg.content));
     }
     for att in &msg.attachments {
         let mime = att.mime_type.trim().to_ascii_lowercase();
         if mime.starts_with("image/")
-            && att
-                .data_base64
-                .as_deref()
-                .is_some_and(|d| !d.trim().is_empty())
+            && let Some(data) = att.data_base64.as_deref().filter(|d| !d.trim().is_empty())
         {
-            blocks.push(crate::agent::attachments::anthropic_image(att));
+            blocks.push(image(att, &mime, data));
         } else if is_supported_text_mime(&mime)
             && let Some(decoded) = decode_text_attachment(att)
         {
-            blocks.push(json!({
-                "type": "text",
-                "text": format!("[Attachment: {}]\n{}", att.name, decoded),
-            }));
+            blocks.push(text(&format!("[Attachment: {}]\n{}", att.name, decoded)));
         }
     }
     Value::Array(blocks)
+}
+
+fn build_anthropic_user_content(msg: &ConversationMessage) -> Value {
+    build_user_content(msg, "text", |att, _, _| {
+        crate::agent::attachments::anthropic_image(att)
+    })
 }
 
 fn build_openai_responses_user_content(msg: &ConversationMessage) -> Value {
-    if msg.attachments.is_empty() {
-        return Value::String(msg.content.clone());
-    }
-    let mut blocks = Vec::new();
-    if !msg.content.is_empty() {
-        blocks.push(json!({ "type": "input_text", "text": msg.content }));
-    }
-    for att in &msg.attachments {
-        let mime = att.mime_type.trim().to_ascii_lowercase();
-        if mime.starts_with("image/")
-            && let Some(data) = att.data_base64.as_deref().filter(|d| !d.trim().is_empty())
-        {
-            blocks.push(json!({
-                "type": "input_image",
-                "image_url": format!("data:{mime};base64,{data}"),
-            }));
-        } else if is_supported_text_mime(&mime)
-            && let Some(decoded) = decode_text_attachment(att)
-        {
-            blocks.push(json!({
-                "type": "input_text",
-                "text": format!("[Attachment: {}]\n{}", att.name, decoded),
-            }));
-        }
-    }
-    Value::Array(blocks)
+    build_user_content(msg, "input_text", |_, mime, data| {
+        json!({
+            "type": "input_image",
+            "image_url": format!("data:{mime};base64,{data}"),
+        })
+    })
 }
 
 fn build_chat_completions_user_content(msg: &ConversationMessage) -> Value {
-    if msg.attachments.is_empty() {
-        return Value::String(msg.content.clone());
-    }
-    let mut blocks = Vec::new();
-    if !msg.content.is_empty() {
-        blocks.push(json!({ "type": "text", "text": msg.content }));
-    }
-    for att in &msg.attachments {
-        let mime = att.mime_type.trim().to_ascii_lowercase();
-        if mime.starts_with("image/")
-            && let Some(data) = att.data_base64.as_deref().filter(|d| !d.trim().is_empty())
-        {
-            blocks.push(json!({
-                "type": "image_url",
-                "image_url": {
-                    "url": format!("data:{mime};base64,{data}"),
-                },
-            }));
-        } else if is_supported_text_mime(&mime)
-            && let Some(decoded) = decode_text_attachment(att)
-        {
-            blocks.push(json!({
-                "type": "text",
-                "text": format!("[Attachment: {}]\n{}", att.name, decoded),
-            }));
-        }
-    }
-    Value::Array(blocks)
+    build_user_content(msg, "text", |_, mime, data| {
+        json!({
+            "type": "image_url",
+            "image_url": { "url": format!("data:{mime};base64,{data}") },
+        })
+    })
 }
 
 fn build_anthropic_body(
@@ -3880,6 +3847,7 @@ pub mod tests {
     use std::fs;
 
     use super::*;
+    use crate::agent::backends::test_steps::{send_text, start_session};
     use crate::agent::tools::LocalToolExecutor;
     use crate::agent::types::DirectApiConfig;
 
@@ -3959,10 +3927,7 @@ pub mod tests {
         let mut spec = hosted_spec(dir.path());
         spec.approval_mode = ApprovalMode::AutoApprove;
         let mut session = adapter.start(spec).await.unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("ask"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "ask").await;
         let events = finished_turn(session.events_mut().unwrap()).await;
         let requests = transport.captured();
         assert_eq!(requests[0].body["tools"][0]["name"], "mcp__test__lookup");
@@ -4015,10 +3980,7 @@ pub mod tests {
         let mut spec = SessionSpec::new("batch", "/repo");
         spec.approval_mode = ApprovalMode::AutoApprove;
         let mut session = adapter.start(spec).await.unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("inspect"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "inspect").await;
         let events = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             finished_turn(session.events_mut().unwrap()),
@@ -4080,10 +4042,7 @@ pub mod tests {
             .start(SessionSpec::new("retry", "/repo"))
             .await
             .unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("try"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "try").await;
         let events = finished_turn(session.events_mut().unwrap()).await;
         assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })));
         let times = busy.0.relock();
@@ -4208,10 +4167,7 @@ pub mod tests {
             .start(SessionSpec::new("long", "/repo"))
             .await
             .unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("work"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "work").await;
         finished_turn(session.events_mut().unwrap()).await;
         assert_eq!(transport.captured().len(), 21);
 
@@ -4226,10 +4182,7 @@ pub mod tests {
         let mut spec = SessionSpec::new("fail", "/repo");
         spec.approval_mode = ApprovalMode::ReadOnly;
         let mut session = adapter.start(spec).await.unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("work"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "work").await;
         let events = finished_turn(session.events_mut().unwrap()).await;
         assert_eq!(transport.captured().len(), 3);
         assert!(
@@ -4252,19 +4205,13 @@ pub mod tests {
         let spec = SessionSpec::new("compact", "/repo");
         let mut session = adapter.start(spec.clone()).await.unwrap();
         for text in ["goal ".repeat(3000), "next".into()] {
-            adapter
-                .send_turn(&session, TurnInput::text(text))
-                .await
-                .unwrap();
+            send_text(&adapter, &session, text).await;
             finished_turn(session.events_mut().unwrap()).await;
         }
         assert!(adapter.compact(&session).unwrap());
         let handle = adapter.hibernate(&mut session).await.unwrap();
         let mut session = adapter.resume(handle, spec).await.unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("continue"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "continue").await;
         finished_turn(session.events_mut().unwrap()).await;
         let third = transport.captured()[2].body["messages"].to_string();
         assert!(
@@ -4276,10 +4223,7 @@ pub mod tests {
             .steer(&session, TurnInput::text("evidence ".repeat(30000)))
             .await
             .unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("latest"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "latest").await;
         let events = finished_turn(session.events_mut().unwrap()).await;
         assert!(events.iter().any(
             |e| matches!(e,AgentEvent::SessionStateChanged{detail:Some(d),..} if d=="compacted")
@@ -4563,12 +4507,8 @@ pub mod tests {
         spec.ephemeral = true;
         spec.disable_tools = true;
         spec.approval_mode = ApprovalMode::ReadOnly;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("suggest"))
-            .await
-            .unwrap();
+        let (session, mut rx) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "suggest").await;
         let mut events = Vec::new();
         while let Some(ev) = rx.recv().await {
             let done = matches!(ev, AgentEvent::TurnFinished { .. });
@@ -4633,16 +4573,10 @@ pub mod tests {
             .with_api_key("sk-ant-loop-test")
             .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
 
-        let mut session = adapter
-            .start(SessionSpec::new("tab-loop", ws.path()))
-            .await
-            .unwrap();
-        let mut rx = session.take_events().unwrap();
+        let (session, mut rx) =
+            start_session(&adapter, SessionSpec::new("tab-loop", ws.path())).await;
 
-        adapter
-            .send_turn(&session, TurnInput::text("Read hello.txt"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "Read hello.txt").await;
 
         let mut events = Vec::new();
         while let Some(ev) = rx.recv().await {
@@ -4734,12 +4668,8 @@ pub mod tests {
         spec.approval_mode = ApprovalMode::ReadOnly;
         spec.ephemeral = true;
         spec.disable_tools = true;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("Name this chat"))
-            .await
-            .unwrap();
+        let (session, mut rx) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "Name this chat").await;
         let mut events = Vec::new();
         while let Some(ev) = rx.recv().await {
             let done = matches!(ev, AgentEvent::TurnFinished { .. });
@@ -4894,11 +4824,8 @@ pub mod tests {
         .with_api_key("sk-ant-ckpt-test")
         .with_journal_dir(journal_dir.path())
         .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
-        let mut session = adapter
-            .start(SessionSpec::new("tab-ckpt", ws.path()))
-            .await
-            .unwrap();
-        let mut rx = session.take_events().unwrap();
+        let (mut session, mut rx) =
+            start_session(&adapter, SessionSpec::new("tab-ckpt", ws.path())).await;
         let mut turn = TurnInput::text("Read note.txt");
         turn.turn_id = Some("turn-9".to_owned());
         turn.turn_gen = Some(9);
@@ -5031,15 +4958,9 @@ pub mod tests {
             .with_journal_dir(journal_dir.path())
             .with_transport(Arc::clone(&transport1) as Arc<dyn SseTransport>);
 
-        let mut session1 = adapter1
-            .start(SessionSpec::new("tab-journal-resume", ws.path()))
-            .await
-            .unwrap();
-        let mut rx1 = session1.take_events().unwrap();
-        adapter1
-            .send_turn(&session1, TurnInput::text("Read note.txt"))
-            .await
-            .unwrap();
+        let (mut session1, mut rx1) =
+            start_session(&adapter1, SessionSpec::new("tab-journal-resume", ws.path())).await;
+        send_text(&adapter1, &session1, "Read note.txt").await;
         while let Some(ev) = rx1.recv().await {
             if matches!(ev, AgentEvent::TurnFinished { .. }) {
                 break;
@@ -5107,10 +5028,7 @@ pub mod tests {
             4
         );
 
-        adapter2
-            .send_turn(&session2, TurnInput::text("Summarize what you read"))
-            .await
-            .unwrap();
+        send_text(&adapter2, &session2, "Summarize what you read").await;
         while let Some(ev) = rx2.recv().await {
             if matches!(ev, AgentEvent::TurnFinished { .. }) {
                 break;
@@ -5262,8 +5180,7 @@ pub mod tests {
             .with_transport(transport);
         let mut spec = SessionSpec::new("tab-upkeep", ws.path());
         spec.approval_mode = ApprovalMode::FullAccess;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut rx = session.take_events().unwrap();
+        let (session, mut rx) = start_session(&adapter, spec).await;
 
         let mut upkeep = TurnInput::text("memory upkeep");
         upkeep.permission_scope = Some(crate::agent::types::TurnPermissionScope::MemoryUpkeep);
@@ -5306,10 +5223,7 @@ pub mod tests {
         );
 
         // The scope was this turn's alone: the session's own full access applies to the next one.
-        adapter
-            .send_turn(&session, TurnInput::text("Write it"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "Write it").await;
         finished_turn(&mut rx).await;
         assert_eq!(std::fs::read_to_string(external).unwrap(), "updated");
     }
@@ -5355,12 +5269,8 @@ pub mod tests {
             let mut spec = SessionSpec::new("bot", bot.path());
             spec.bot_coordinator = true;
             spec.approval_mode = mode;
-            let mut session = adapter.start(spec).await.unwrap();
-            let mut rx = session.take_events().unwrap();
-            adapter
-                .send_turn(&session, TurnInput::text("improve project"))
-                .await
-                .unwrap();
+            let (session, mut rx) = start_session(&adapter, spec).await;
+            send_text(&adapter, &session, "improve project").await;
             let events =
                 tokio::time::timeout(std::time::Duration::from_secs(10), finished_turn(&mut rx))
                     .await
@@ -5433,12 +5343,8 @@ pub mod tests {
 
         let mut ro_spec = SessionSpec::new("tab-ro", ws.path());
         ro_spec.approval_mode = ApprovalMode::ReadOnly;
-        let mut ro_session = adapter_ro.start(ro_spec).await.unwrap();
-        let mut ro_rx = ro_session.take_events().unwrap();
-        adapter_ro
-            .send_turn(&ro_session, TurnInput::text("Write file and run shell"))
-            .await
-            .unwrap();
+        let (ro_session, mut ro_rx) = start_session(&adapter_ro, ro_spec).await;
+        send_text(&adapter_ro, &ro_session, "Write file and run shell").await;
 
         let mut ro_events = Vec::new();
         while let Some(ev) = ro_rx.recv().await {
@@ -5473,8 +5379,7 @@ pub mod tests {
 
         let mut ask_spec = SessionSpec::new("tab-ask", ws.path());
         ask_spec.approval_mode = ApprovalMode::Ask;
-        let mut ask_session = adapter_ask.start(ask_spec).await.unwrap();
-        let mut ask_rx = ask_session.take_events().unwrap();
+        let (ask_session, mut ask_rx) = start_session(&adapter_ask, ask_spec).await;
         adapter_ask
             .send_turn(
                 &ask_session,
@@ -5559,12 +5464,8 @@ pub mod tests {
         .with_transport(Arc::new(ScriptedSseTransport::new(vec![round])));
         let mut spec = SessionSpec::new("tab-held", ws.path());
         spec.approval_mode = ApprovalMode::Ask;
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut rx = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("Write it"))
-            .await
-            .unwrap();
+        let (session, mut rx) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "Write it").await;
         let mut held = None;
         while let Some(ev) = rx.recv().await {
             match ev {
@@ -5691,11 +5592,8 @@ pub mod tests {
                 .with_api_key("sk-ant-gen-test")
                 .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
 
-        let mut session = adapter
-            .start(SessionSpec::new("tab-gen", ws.path()))
-            .await
-            .unwrap();
-        let mut rx = session.take_events().unwrap();
+        let (session, mut rx) =
+            start_session(&adapter, SessionSpec::new("tab-gen", ws.path())).await;
 
         // Start turn 1 and wait until it is blocked in transport.
         let mut t1 = TurnInput::text("turn-1");
@@ -5779,10 +5677,7 @@ pub mod tests {
         let initial_handle = session1.resume_handle().cloned().expect("initial handle");
         let mut rx1 = session1.take_events().unwrap();
 
-        adapter1
-            .send_turn(&session1, TurnInput::text("Remember this turn"))
-            .await
-            .unwrap();
+        send_text(&adapter1, &session1, "Remember this turn").await;
 
         let mut start_handle = None;
         let mut finish_handle = None;
@@ -5901,10 +5796,7 @@ pub mod tests {
             .unwrap();
         let handle_a = session_a.resume_handle().cloned().unwrap();
         let mut rx_a = session_a.take_events().unwrap();
-        adapter1
-            .send_turn(&session_a, TurnInput::text("Private prompt A"))
-            .await
-            .unwrap();
+        send_text(&adapter1, &session_a, "Private prompt A").await;
         while let Some(ev) = rx_a.recv().await {
             if matches!(ev, AgentEvent::TurnFinished { .. }) {
                 break;
@@ -6254,8 +6146,7 @@ pub mod tests {
             max_output_tokens: None,
             max_tool_rounds: Some(1),
         });
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
+        let (session, mut events) = start_session(&adapter, spec).await;
         let mut input = TurnInput::text("start");
         input.turn_gen = Some(9);
         adapter.send_turn(&session, input).await.unwrap();
@@ -6346,15 +6237,9 @@ pub mod tests {
         let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
             .with_api_key("test")
             .with_transport(transport.clone());
-        let mut session = adapter
-            .start(SessionSpec::new("tab-stalled", "/repo"))
-            .await
-            .unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("start"))
-            .await
-            .unwrap();
+        let (session, mut events) =
+            start_session(&adapter, SessionSpec::new("tab-stalled", "/repo")).await;
+        send_text(&adapter, &session, "start").await;
         loop {
             let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
                 .await
@@ -6402,11 +6287,8 @@ pub mod tests {
         let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
             .with_api_key("test")
             .with_transport(transport.clone());
-        let mut session = adapter
-            .start(SessionSpec::new("tab-tool-steer", "/repo"))
-            .await
-            .unwrap();
-        let mut events = session.take_events().unwrap();
+        let (session, mut events) =
+            start_session(&adapter, SessionSpec::new("tab-tool-steer", "/repo")).await;
         let mut input = TurnInput::text("read");
         input.turn_gen = Some(5);
         input.effort = Some("low".into());
@@ -6483,15 +6365,9 @@ pub mod tests {
             .with_api_key("sk-ant-stop-test")
             .with_journal_dir(journal_dir.path())
             .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
-        let mut session = adapter
-            .start(SessionSpec::new("tab-stop", ws.path()))
-            .await
-            .unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("read it"))
-            .await
-            .unwrap();
+        let (mut session, mut events) =
+            start_session(&adapter, SessionSpec::new("tab-stop", ws.path())).await;
+        send_text(&adapter, &session, "read it").await;
         loop {
             let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
                 .await
@@ -6512,10 +6388,7 @@ pub mod tests {
             })
         ));
 
-        adapter
-            .send_turn(&session, TurnInput::text("next"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "next").await;
         until_finished(&mut events).await;
         let requests = transport.captured();
         assert_eq!(requests.len(), 2);
@@ -6554,15 +6427,9 @@ pub mod tests {
         let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
             .with_api_key("sk-ant-steer-test")
             .with_transport(Arc::clone(&transport) as Arc<dyn SseTransport>);
-        let mut session = adapter
-            .start(SessionSpec::new("tab-steer", ws.path()))
-            .await
-            .unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("read it"))
-            .await
-            .unwrap();
+        let (session, mut events) =
+            start_session(&adapter, SessionSpec::new("tab-steer", ws.path())).await;
+        send_text(&adapter, &session, "read it").await;
         loop {
             let ev = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
                 .await
@@ -6579,10 +6446,7 @@ pub mod tests {
             .unwrap();
         adapter.interrupt(&session).await.unwrap();
         until_finished(&mut events).await;
-        adapter
-            .send_turn(&session, TurnInput::text("next"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "next").await;
         until_finished(&mut events).await;
 
         let requests = transport.captured();
@@ -6626,12 +6490,8 @@ pub mod tests {
             max_output_tokens: None,
             max_tool_rounds: Some(1),
         });
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
-        adapter
-            .send_turn(&session, TurnInput::text("loop"))
-            .await
-            .unwrap();
+        let (session, mut events) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "loop").await;
         let capped = until_finished(&mut events).await;
         assert!(
             capped.iter().any(
@@ -6644,10 +6504,7 @@ pub mod tests {
                 .any(|ev| matches!(ev, AgentEvent::ToolCallFinished { .. })),
             "the capped call never ran"
         );
-        adapter
-            .send_turn(&session, TurnInput::text("go on"))
-            .await
-            .unwrap();
+        send_text(&adapter, &session, "go on").await;
         until_finished(&mut events).await;
         let requests = transport.captured();
         let (uses, results) = tool_pairs(&requests[1].body);

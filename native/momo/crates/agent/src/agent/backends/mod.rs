@@ -193,6 +193,52 @@ impl CliJournal {
     }
 }
 
+/// The steps every backend's tests repeat around an adapter.
+#[cfg(test)]
+mod test_steps {
+    use std::time::{Duration, Instant};
+
+    use crate::agent::adapter::{AgentAdapter, AgentEventStream, AgentSession};
+    use crate::agent::types::{SessionSpec, TurnInput};
+
+    /// Starts a session from `spec` and takes its event stream.
+    pub(super) async fn start_session(
+        adapter: &impl AgentAdapter,
+        spec: SessionSpec,
+    ) -> (AgentSession, AgentEventStream) {
+        let mut session = adapter.start(spec).await.unwrap();
+        let events = session.take_events().unwrap();
+        (session, events)
+    }
+
+    /// Sends a turn of `text` alone, which the adapter must accept.
+    pub(super) async fn send_text(
+        adapter: &impl AgentAdapter,
+        session: &AgentSession,
+        text: impl Into<String>,
+    ) {
+        adapter
+            .send_turn(session, TurnInput::text(text))
+            .await
+            .unwrap();
+    }
+
+    /// Whether a shared server pool's `(active, draining)` count, read by `stats`, comes to `want` within 5 s.
+    pub(super) async fn pool_reaches(
+        stats: impl Fn() -> (usize, usize),
+        want: (usize, usize),
+    ) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while stats() != want {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
