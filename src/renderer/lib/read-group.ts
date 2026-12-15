@@ -15,7 +15,7 @@
 
 import type { AgentMessage, MessageContent, ReadGroupTarget } from "../../shared/rpc-types";
 import { toolEntryKey } from "../stores/tools";
-import { isRenderableMessageText } from "./messages";
+import { isVisibleMessageBlock } from "./messages";
 
 /** One read call inside a group. Result/status resolution happens in the card. */
 export interface ReadGroupEntry {
@@ -47,6 +47,18 @@ export interface ReadGroupUsage {
 	timestamp?: string | number;
 }
 
+export function usageSlice(message: AgentMessage): ReadGroupUsage | undefined {
+	if (message.usage == null || typeof message.usage !== "object") return undefined;
+	return {
+		role: "assistant",
+		usage: message.usage,
+		model: typeof message.model === "string" ? message.model : undefined,
+		duration: typeof message.duration === "number" ? message.duration : undefined,
+		ttft: typeof message.ttft === "number" ? message.ttft : undefined,
+		timestamp: message.timestamp,
+	};
+}
+
 /**
  * Stock pi-coding-agent session/transcript/read-tool-group and tools/read attach this metadata in the
  * bridge. Missing metadata renders a full card; no renderer scheme policy.
@@ -58,20 +70,6 @@ export function collapsibleReadTarget(args: unknown): { path: string; selector?:
 	const record = target as Record<string, unknown>;
 	if (typeof record.path !== "string") return null;
 	return { path: record.path, ...(typeof record.selector === "string" ? { selector: record.selector } : {}) };
-}
-
-/** A visible non-read block seals the run; empty thinking/invisible filler does not. */
-function isVisibleBlock(block: MessageContent): boolean {
-	switch (block.type) {
-		case "text":
-			return isRenderableMessageText(block.text);
-		case "thinking":
-			return isRenderableMessageText(block.thinking);
-		case "toolCall":
-		case "image":
-			return true;
-	}
-	return false;
 }
 
 interface ReadGroupableRow {
@@ -132,23 +130,15 @@ export function groupReadRows<R extends ReadGroupableRow>(
 					continue;
 				}
 			}
-			if (isVisibleBlock(block)) flush();
+			if (isVisibleMessageBlock(block)) flush();
 			kept.push(block);
 		}
-		if (kept.some(isVisibleBlock)) {
+		if (kept.some(isVisibleMessageBlock)) {
 			out.push({ kind: "message", message: { ...message, content: kept } } as R);
-		} else if (message.usage != null && typeof message.usage === "object") {
-			// The message was fully consumed into the run (no visible content
-			// left to render a bubble) — keep its usage so a pure-read turn
-			// still shows tokens/cost/duration on the group card.
-			runUsage.push({
-				role: "assistant",
-				usage: message.usage,
-				model: typeof message.model === "string" ? message.model : undefined,
-				duration: typeof message.duration === "number" ? message.duration : undefined,
-				ttft: typeof message.ttft === "number" ? message.ttft : undefined,
-				timestamp: message.timestamp,
-			});
+		} else {
+			// A fully consumed message still shows its usage on the read group.
+			const usage = usageSlice(message);
+			if (usage) runUsage.push(usage);
 		}
 	}
 	flush();

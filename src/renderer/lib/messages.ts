@@ -4,6 +4,7 @@ import { anthropicSpendRefusal, isBillingCap } from "../../shared/quota-reset";
 import type {
 	AgentMessage,
 	ImageContent,
+	MessageContent,
 	RpcAbortAndRestoreQueueResult,
 	RpcForkFromResult,
 	RpcResponse,
@@ -40,6 +41,21 @@ import type { TabRpc } from "./tab-rpc";
 const MESSAGE_TEXT_CONTENT_CHAR = /[\p{L}\p{N}\p{Extended_Pictographic}]/u;
 export function isRenderableMessageText(text: string): boolean {
 	return MESSAGE_TEXT_CONTENT_CHAR.test(text);
+}
+
+/** Block visibility after message-level filtering such as NO_REPLY. */
+export function isVisibleMessageBlock(block: MessageContent): boolean {
+	switch (block?.type) {
+		case "text":
+			return isRenderableMessageText(block.text);
+		case "thinking":
+			return isRenderableMessageText(block.thinking);
+		case "toolCall":
+		case "image":
+			return true;
+		default:
+			return false;
+	}
 }
 
 const REACTION_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });

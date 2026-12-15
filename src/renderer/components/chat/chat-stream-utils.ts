@@ -9,7 +9,7 @@ import { a2uiToolArgs } from "../../../../resources/gui-bridge/modes/a2ui-contra
 import { asyncResultJobs } from "../../../shared/async-results";
 import type { AgentMessage, MessageContent } from "../../../shared/rpc-types";
 import { messageIdentity } from "../../lib/message-identity";
-import { isRenderableMessageText, messageText, splitReaction } from "../../lib/messages";
+import { isRenderableMessageText, isVisibleMessageBlock, messageText, splitReaction } from "../../lib/messages";
 import { promptSkills, skillNames } from "../../lib/prompt-text";
 import type { ReadGroupEntry, ReadGroupUsage } from "../../lib/read-group";
 import { asRecord } from "../../lib/wire-value";
@@ -316,7 +316,7 @@ export function replyMarkdownTail(messages: readonly AgentMessage[], limit: numb
 		if (message?.role !== "assistant") continue;
 		// A reply's text renders as its own row, also beside tool calls (`buildHistoryRows`).
 		const texts = messageContent(splitMessageReaction(message).message).flatMap(block =>
-			block.type === "text" && isRenderableMessageText(block.text) ? [block.text] : [],
+			block.type === "text" && isVisibleMessageBlock(block) ? [block.text] : [],
 		);
 		if (texts.length === 0) continue;
 		replies++;
@@ -333,11 +333,9 @@ function messageToolIds(message: AgentMessage): string[] {
 
 /** A real narration/reasoning block starts a new visual execution phase. */
 function hasProcessNarration(message: AgentMessage): boolean {
-	return messageContent(message).some(block => {
-		if (block.type === "text") return isRenderableMessageText(block.text);
-		if (block.type === "thinking") return isRenderableMessageText(block.thinking);
-		return false;
-	});
+	return messageContent(message).some(
+		block => (block.type === "text" || block.type === "thinking") && isVisibleMessageBlock(block),
+	);
 }
 
 /**
@@ -370,18 +368,7 @@ export function isVisibleTranscriptMessage(message: AgentMessage): boolean {
 	if (message.errorMessage || message.steering) return true;
 	// A failed end says so even without an error message: the turn's card reads it as failed.
 	if (message.role === "assistant" && message.stopReason === "error") return true;
-	return messageContent(message).some(block => {
-		switch (block.type) {
-			case "text":
-				return isRenderableMessageText(block.text);
-			case "thinking":
-				return isRenderableMessageText(block.thinking);
-			case "toolCall":
-			case "image":
-				return true;
-		}
-		return false;
-	});
+	return messageContent(message).some(isVisibleMessageBlock);
 }
 
 /** A live message owns a row when it has visible content besides its quiet markers. */
@@ -416,7 +403,7 @@ function summarizeProcess(messages: AgentMessage[]): ProcessMeta {
 	for (const message of messages) {
 		failedEvents += completionFailureCount(message);
 		for (const block of messageContent(message)) {
-			if (block.type === "thinking" && isRenderableMessageText(block.thinking)) thinkingCount++;
+			if (block.type === "thinking" && isVisibleMessageBlock(block)) thinkingCount++;
 			if (block.type !== "toolCall") continue;
 			toolCallIds.push(toolEntryKey(block));
 			toolNames.push(block.name);
@@ -546,8 +533,7 @@ export function buildTranscriptHistory(
 			message.role === "assistant" &&
 			!processMessages.length &&
 			!messageContent(message).some(
-				block =>
-					block.type === "toolCall" || (block.type === "thinking" && isRenderableMessageText(block.thinking)),
+				block => block.type === "toolCall" || (block.type === "thinking" && isVisibleMessageBlock(block)),
 			)
 		) {
 			processMessages.push({
@@ -593,14 +579,14 @@ export function buildTranscriptHistory(
 				const work = message.content.filter(block => block.type !== "text" && !views.includes(block));
 				if (work.length > 0 || routedSkills.length) processMessages.push({ ...message, content: work });
 				flushProcess();
-				if (text.some(block => isRenderableMessageText(block.text))) {
+				if (text.some(isVisibleMessageBlock)) {
 					rows.push({ kind: "message", message: { ...message, content: text }, inRun: true });
 				}
 				rows.push({ kind: "message", message: { ...message, content: views }, inRun: true });
 				inRun = true;
 				continue;
 			}
-			if (text.some(block => isRenderableMessageText(block.text))) {
+			if (text.some(isVisibleMessageBlock)) {
 				const work = { ...message, content: message.content.filter(block => block.type !== "text") };
 				if (
 					processMessages.length === 0 &&
@@ -625,9 +611,7 @@ export function buildTranscriptHistory(
 			continue;
 		}
 
-		const thinking = message.content.filter(
-			block => block.type === "thinking" && isRenderableMessageText(block.thinking),
-		);
+		const thinking = message.content.filter(block => block.type === "thinking" && isVisibleMessageBlock(block));
 		if (thinking.length > 0) {
 			processMessages.push({ ...message, content: thinking });
 			const coreMessage: AgentMessage = {
@@ -692,9 +676,7 @@ function isEmptyAbort(message: AgentMessage): boolean {
 		message.role === "assistant" &&
 		message.stopReason === "aborted" &&
 		messageContent(message).every(
-			block =>
-				(block.type === "text" && !isRenderableMessageText(block.text)) ||
-				(block.type === "thinking" && !isRenderableMessageText(block.thinking)),
+			block => (block.type === "text" || block.type === "thinking") && !isVisibleMessageBlock(block),
 		)
 	);
 }

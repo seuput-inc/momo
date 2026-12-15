@@ -12,8 +12,8 @@
  */
 import type { AgentMessage, MessageContent, ReadGroupTarget, ToolCallContent } from "../../../../shared/rpc-types";
 import { learningActivity, readSkill } from "../../../lib/learning-activity";
-import { isRenderableMessageText } from "../../../lib/messages";
-import { collapsibleReadTarget, type ReadGroupEntry, type ReadGroupUsage } from "../../../lib/read-group";
+import { isVisibleMessageBlock } from "../../../lib/messages";
+import { collapsibleReadTarget, type ReadGroupEntry, type ReadGroupUsage, usageSlice } from "../../../lib/read-group";
 import { toolEntryKey } from "../../../stores/tools";
 import { GENERIC_INTENT } from "./work-view";
 
@@ -56,31 +56,6 @@ export function stepIntent(call: Pick<ToolCallContent, "intent" | "arguments">):
 	return undefined;
 }
 
-function isVisible(block: MessageContent): boolean {
-	switch (block.type) {
-		case "text":
-			return isRenderableMessageText(block.text);
-		case "thinking":
-			return isRenderableMessageText(block.thinking);
-		case "toolCall":
-		case "image":
-			return true;
-	}
-	return false;
-}
-
-function usageSlice(message: AgentMessage): ReadGroupUsage | undefined {
-	if (message.usage == null || typeof message.usage !== "object") return undefined;
-	return {
-		role: "assistant",
-		usage: message.usage,
-		model: typeof message.model === "string" ? message.model : undefined,
-		duration: typeof message.duration === "number" ? message.duration : undefined,
-		ttft: typeof message.ttft === "number" ? message.ttft : undefined,
-		timestamp: message.timestamp,
-	};
-}
-
 /** The card's messages as one flat line of text pieces and calls, in order. */
 function splitSteps(messages: readonly AgentMessage[]): StepItem[] {
 	const items: StepItem[] = [];
@@ -94,12 +69,12 @@ function splitSteps(messages: readonly AgentMessage[]): StepItem[] {
 		const pieces: StepItem[] = [];
 		let kept: MessageContent[] = [];
 		const flush = () => {
-			if (kept.some(isVisible)) {
+			if (kept.some(isVisibleMessageBlock)) {
 				pieces.push({
 					kind: "message",
 					key: `${key}#${pieces.length}`,
 					message: { ...message, content: kept, usage: undefined },
-					thinkingOnly: kept.every(block => block.type === "thinking" || !isVisible(block)),
+					thinkingOnly: kept.every(block => block.type === "thinking" || !isVisibleMessageBlock(block)),
 				});
 			}
 			kept = [];
@@ -179,7 +154,7 @@ function mergeThoughts(thoughts: readonly MessageItem[]): MessageItem | undefine
 	if (thoughts.length < 2 || !first) return first;
 	const thinking = thoughts
 		.flatMap(({ message }) => (Array.isArray(message.content) ? message.content : []))
-		.flatMap(block => (block.type === "thinking" && isVisible(block) ? [block.thinking] : []))
+		.flatMap(block => (block.type === "thinking" && isVisibleMessageBlock(block) ? [block.thinking] : []))
 		.join("\n\n");
 	const usage = thoughts.reduce<unknown>((sum, { message }) => addUsage(sum, message.usage), undefined);
 	// The usage row's rate is tokens over this time, so both add up together.
