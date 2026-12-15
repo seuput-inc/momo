@@ -12,12 +12,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSessionRpcClient } from "../../../shared/rpc-client";
 import type { RpcCommand, RpcResponse, WorktreeWaitFrame } from "../../../shared/rpc-types";
 import { WORKTREE_BRANCH_PREFIX_PREF } from "../../../shared/worktree-branch";
-import { I18nProvider, translate } from "../../lib/i18n";
+import { translate } from "../../lib/i18n";
 import { retryNewTask, startNewTask, stepsFor, useNewTasksStore } from "../../stores/new-tasks";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { type NewTaskSheetContext, useUiStore } from "../../stores/ui";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
 import { announcePreparation, WorktreeDialog } from "./WorktreeDialog";
 
 const { document, window, Event, CustomEvent, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -40,14 +42,6 @@ const waitListeners = new Set<(frame: WorktreeWaitFrame) => void>();
 function onWorktreeWait(listener: (frame: WorktreeWaitFrame) => void) {
 	waitListeners.add(listener);
 	return () => waitListeners.delete(listener);
-}
-
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
 }
 
 afterEach(async () => {
@@ -106,18 +100,8 @@ async function mount(prefix: unknown, context?: NewTaskSheetContext) {
 	});
 	useSessionStore.setState({ status: "ready", cwd: "/home/u/app" });
 	useUiStore.getState().openWorktreeDialog(context);
-	container = document.createElement("div");
-	document.body.appendChild(container);
-	const mounted = createRoot(container);
-	root = mounted;
-	await act(async () => {
-		mounted.render(
-			<I18nProvider>
-				<WorktreeDialog />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+	({ root, container } = createDomRoot(document, createRoot));
+	await mountWithI18n(root, <WorktreeDialog />);
 	return { commands, openTab };
 }
 

@@ -10,6 +10,7 @@ import { createSessionRpcClient } from "../../../shared/rpc-client";
 import type { RpcCommand, RpcResponse, SettingEntry } from "../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { useTabsStore } from "../../stores/tabs";
+import { flushTimeout as settle } from "../../test-support/clock";
 import { humanizeSettingPath, SchemaSettingRow } from "./SchemaSettingRow";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -124,14 +125,6 @@ async function key(name: string): Promise<{ prevented: boolean; stopped: boolean
 
 async function blur(): Promise<void> {
 	await act(async () => handlers().onBlur?.({ currentTarget: field() }));
-}
-
-async function settle(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
 }
 
 describe("SchemaSettingRow", () => {

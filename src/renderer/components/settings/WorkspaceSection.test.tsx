@@ -11,9 +11,10 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { RpcResponse } from "../../../shared/rpc-types";
-import { I18nProvider } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
 import { useToastStore } from "../../stores/toast";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import { routeCommands } from "../../test-support/route-commands";
 import { WorkspaceSection } from "./WorkspaceSection";
 
@@ -102,29 +103,16 @@ function installMockOmp(overrides: { rpc?: Partial<MockRpc>; pickedPath?: string
 	return omp;
 }
 
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 
 beforeEach(() => {
 	useSessionStore.setState({ status: "ready" });
 });
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(element: ReactElement): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+function mount(element: ReactElement): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, element);
 }
 
 function queryAll(selector: string): TestElement[] {
@@ -146,14 +134,6 @@ function findButton(text: string): TestElement {
 	const match = buttons().find(button => button.textContent?.includes(text));
 	if (!match) throw new Error(`button not found: ${text}`);
 	return match;
-}
-
-/** Dispatch an event inside act(); linkedom's Event has a getter-only eventPhase React writes to. */
-async function dispatch(target: TestElement, event: InstanceType<typeof Event>): Promise<void> {
-	Object.defineProperty(event, "eventPhase", { value: 0, writable: true, configurable: true });
-	await act(async () => {
-		target.dispatchEvent(event);
-	});
 }
 
 async function click(element: TestElement): Promise<void> {

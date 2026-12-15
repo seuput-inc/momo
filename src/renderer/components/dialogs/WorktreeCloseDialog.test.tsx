@@ -9,11 +9,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcCommand, RpcResponse } from "../../../shared/rpc-types";
 import { unsavedSessionKey } from "../../../shared/session-summary";
-import { I18nProvider, translate } from "../../lib/i18n";
+import { translate } from "../../lib/i18n";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import { WorktreeCloseDialog } from "./WorktreeCloseDialog";
 
 const { document, window, Event, CustomEvent, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -35,14 +37,6 @@ const MAIN_CHECKOUT = "/home/u/projects/app";
 
 let container: HTMLElement | undefined;
 let root: Root | undefined;
-
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 afterEach(async () => {
 	if (root) await act(async () => root?.unmount());
@@ -108,19 +102,9 @@ function stubTabs(
 	useUiStore.setState({ worktreeClosePrompt: { tabId: "a" } });
 }
 
-async function mountDialog(): Promise<void> {
-	container = document.createElement("div");
-	document.body.appendChild(container);
-	const mounted = createRoot(container);
-	root = mounted;
-	await act(async () => {
-		mounted.render(
-			<I18nProvider>
-				<WorktreeCloseDialog />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+function mountDialog(): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, <WorktreeCloseDialog />);
 }
 
 async function clickButton(label: string): Promise<void> {
@@ -129,11 +113,7 @@ async function clickButton(label: string): Promise<void> {
 	);
 	expect(button, label).toBeDefined();
 	const click = new Event("click", { bubbles: true, cancelable: true });
-	// linkedom's Event has a getter-only eventPhase React writes to.
-	Object.defineProperty(click, "eventPhase", { value: 0, writable: true, configurable: true });
-	await act(async () => {
-		button?.dispatchEvent(click);
-	});
+	if (button) await dispatch(button, click);
 	await flush();
 }
 

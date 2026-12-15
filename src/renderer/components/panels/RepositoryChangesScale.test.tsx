@@ -11,6 +11,8 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcGitChanges } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { dispatch } from "../../test-support/dom-fixture";
 import { RepositoryChanges } from "./RepositoryChanges";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -35,14 +37,6 @@ const FILES = 1000;
 const DIFF_LINES = 5000;
 
 let root: Root | undefined;
-
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
 
 afterEach(async () => {
 	if (root) {
@@ -102,10 +96,7 @@ describe("RepositoryChanges at scale", () => {
 		if (!first)
 			throw new Error(`first file row not mounted: ${[...rows].map(row => row.getAttribute("title")).join(",")}`);
 		const click = new Event("click", { bubbles: true, cancelable: true });
-		Object.defineProperty(click, "eventPhase", { value: 0, writable: true, configurable: true });
-		await act(async () => {
-			first.dispatchEvent(click);
-		});
+		await dispatch(first, click);
 		await flush();
 		await flush();
 

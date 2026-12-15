@@ -12,10 +12,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { SessionKind } from "../../../shared/ipc-types";
 import type { AvailableCommand } from "../../../shared/rpc-types";
-import { I18nProvider, translate } from "../../lib/i18n";
+import { translate } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { createDomRoot, dispatch as dispatchInAct, mountWithI18n } from "../../test-support/dom-fixture";
 import { CommandPalette } from "./CommandPalette";
 
 const { document, window, Event, CustomEvent, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -60,7 +62,7 @@ const DEPLOY: AvailableCommand = {
 /** No argument, so the palette dispatches it. */
 const HELLO: AvailableCommand = { name: "hello", description: "Say hello", textModeExecutable: true };
 
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 let rpc: Record<string, Mock>;
 let sidecarCommands: AvailableCommand[];
@@ -70,20 +72,8 @@ function onFillComposer(event: unknown): void {
 	prefills.push((event as { detail: { text: string } }).detail.text);
 }
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-/** Dispatch inside act(); linkedom's Event has a getter-only eventPhase React writes to. */
-async function dispatch(target: TestElement, event: object): Promise<void> {
-	Object.defineProperty(event, "eventPhase", { value: 0, writable: true, configurable: true });
-	await act(async () => {
-		target.dispatchEvent(event);
-	});
+async function dispatch(target: TestElement, event: Event): Promise<void> {
+	await dispatchInAct(target, event);
 	await flush();
 }
 
@@ -132,19 +122,10 @@ function seedTab(kind: SessionKind): void {
 	});
 }
 
-async function mount(): Promise<void> {
+function mount(): Promise<void> {
 	useUiStore.setState({ commandPaletteOpen: true });
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as unknown as Node);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<CommandPalette />
-			</I18nProvider>,
-		);
-	});
-	await flush();
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, <CommandPalette />);
 }
 
 /** The palette renders through the modal portal into document.body, not into the mount container. */

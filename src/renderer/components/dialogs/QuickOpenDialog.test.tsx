@@ -9,10 +9,12 @@ import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IpcFsListResult } from "../../../shared/ipc-types";
-import { I18nProvider, translate } from "../../lib/i18n";
+import { translate } from "../../lib/i18n";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
+import { flushTimeout as settle } from "../../test-support/clock";
+import { mountWithI18n } from "../../test-support/dom-fixture";
 import { QuickOpenDialog } from "./QuickOpenDialog";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -54,15 +56,7 @@ if (typeof elementPrototype.scrollIntoView !== "function") elementPrototype.scro
 
 let root: Root | null = null;
 
-async function settle(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(onCommit?: () => void): Promise<void> {
+function mount(onCommit?: () => void): Promise<void> {
 	useTabsStore.setState({
 		tabs: [{ id: "t1", cwd: "/work/app", status: "ready", kind: "agent", unreadDone: false }],
 		activeTabId: "t1",
@@ -70,16 +64,12 @@ async function mount(onCommit?: () => void): Promise<void> {
 	setFocusedSessionRuntime("t1");
 	useUiStore.getState().openQuickOpen();
 	root = createRoot(document.body as unknown as globalThis.Element);
-	await act(async () => {
-		root?.render(
-			<I18nProvider>
-				<Profiler id="quick-open" onRender={() => onCommit?.()}>
-					<QuickOpenDialog />
-				</Profiler>
-			</I18nProvider>,
-		);
-	});
-	await settle();
+	return mountWithI18n(
+		root,
+		<Profiler id="quick-open" onRender={() => onCommit?.()}>
+			<QuickOpenDialog />
+		</Profiler>,
+	);
 }
 
 function reactProps(element: unknown): Record<string, (event: object) => void> {

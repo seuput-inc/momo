@@ -10,9 +10,10 @@ import { act, type ReactElement } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { AgentProgress, SubagentSnapshot } from "../../../shared/rpc-types";
-import { I18nProvider, translate } from "../../lib/i18n";
+import { translate } from "../../lib/i18n";
 import { useSessionStore } from "../../stores/session";
 import { useSubagentsStore } from "../../stores/subagents";
+import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import { routeCommands } from "../../test-support/route-commands";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -109,22 +110,9 @@ function seedHub(): void {
 let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(element: ReactElement): Promise<void> {
-	container = document.createElement("div") as unknown as HTMLElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+function mount(element: ReactElement): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, element);
 }
 
 afterEach(async () => {
@@ -145,14 +133,6 @@ interface TestElement {
 
 function queryAll(selector: string): TestElement[] {
 	return Array.from(document.querySelectorAll(selector)) as unknown as TestElement[];
-}
-
-/** Dispatch inside act(); linkedom's Event has a getter-only eventPhase React writes to. */
-async function dispatch(target: TestElement, event: InstanceType<typeof Event>): Promise<void> {
-	Object.defineProperty(event, "eventPhase", { value: 0, writable: true, configurable: true });
-	await act(async () => {
-		target.dispatchEvent(event);
-	});
 }
 
 async function click(element: TestElement): Promise<void> {

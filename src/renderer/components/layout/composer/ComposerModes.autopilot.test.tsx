@@ -14,12 +14,14 @@ import type {
 	AutopilotStatus,
 } from "../../../../../resources/gui-bridge/modes/autopilot-contracts";
 import type { RpcResponse } from "../../../../shared/rpc-types";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { translate } from "../../../lib/i18n";
 import { useAutopilotStore } from "../../../stores/autopilot";
 import { useSessionStore } from "../../../stores/session";
 import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
+import { flushTimeout as flush } from "../../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../../test-support/dom-fixture";
 import { ComposerModeExtras } from "./ComposerModes";
 import { RunChip } from "./RunChip";
 
@@ -78,25 +80,12 @@ function installMockOmp(): void {
 	};
 }
 
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(element: ReactElement): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+function mount(element: ReactElement): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, element);
 }
 
 afterEach(async () => {

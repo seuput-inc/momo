@@ -13,10 +13,12 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { RpcResponse } from "../../../../shared/rpc-types";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { translate } from "../../../lib/i18n";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { useTabsStore } from "../../../stores/tabs";
+import { flushTimeout as flush } from "../../../test-support/clock";
+import { createDomRoot, mountWithI18n } from "../../../test-support/dom-fixture";
 import { ThinkingLevelField, useThinkingLabel } from "./ThinkingControl";
 
 /** The model chip's level name. */
@@ -35,14 +37,6 @@ globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
 
-interface TestElement {
-	textContent: string | null;
-	value: string;
-	remove: () => void;
-	appendChild: (child: TestElement) => void;
-	querySelectorAll: (selector: string) => TestElement[];
-}
-
 let setThinkingLevelMock: Mock<(level: string) => Promise<RpcResponse>>;
 
 function installMockOmp(): void {
@@ -59,25 +53,12 @@ function installMockOmp(): void {
 	ompWindow.omp = { rpc: { setThinkingLevel: setThinkingLevelMock } };
 }
 
-let container: TestElement;
+let container: HTMLElement;
 let root: Root;
 
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount(element: ReactElement): Promise<void> {
-	container = document.createElement("div") as unknown as TestElement;
-	document.body.appendChild(container as never);
-	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(<I18nProvider>{element}</I18nProvider>);
-	});
-	await flush();
+function mount(element: ReactElement): Promise<void> {
+	({ root, container } = createDomRoot(document, createRoot));
+	return mountWithI18n(root, element);
 }
 
 /** The step slider of a ladder, or the one segment of a single fixed level. */

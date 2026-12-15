@@ -13,7 +13,7 @@ import { createStore } from "zustand/vanilla";
 import type { SavedWorktree } from "../../../../shared/disk-care";
 import type { RpcCommand, RpcOrphanWorktrees, RpcResponse, SubagentSnapshot } from "../../../../shared/rpc-types";
 import type { SummaryAgent } from "../../../../shared/session-summary";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { translate } from "../../../lib/i18n";
 import { resetLastReadForTest } from "../../../lib/last-read";
 import { useAgentReviewStore } from "../../../stores/agent-review";
 import { useClosedChildrenStore } from "../../../stores/closed-children";
@@ -25,6 +25,8 @@ import {
 	setFocusedSessionRuntime,
 } from "../../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../../stores/tabs";
+import { flushTimeout as settle } from "../../../test-support/clock";
+import { mountWithI18n } from "../../../test-support/dom-fixture";
 import { WorkTreePanel } from "./WorkTreePanel";
 
 const { document, window, Event, HTMLElement, Element, Node, MouseEvent } = parseHTML("<html><body></body></html>");
@@ -111,26 +113,11 @@ const tabs = [
 	},
 ] as SessionTab[];
 
-async function settle() {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-
-async function mount() {
+function mount() {
 	container = document.createElement("div") as unknown as TestElement;
 	document.body.appendChild(container as never);
 	root = createRoot(container as unknown as Element);
-	await act(async () => {
-		root.render(
-			<I18nProvider>
-				<WorkTreePanel />
-			</I18nProvider>,
-		);
-	});
-	await settle();
+	return mountWithI18n(root, <WorkTreePanel />);
 }
 
 beforeEach(() => {

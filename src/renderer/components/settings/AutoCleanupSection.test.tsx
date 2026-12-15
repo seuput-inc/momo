@@ -9,7 +9,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResourcesAction } from "../../../shared/ipc-types";
 import { autoCleanupFixture } from "../../dev-harness/fixture-resources";
-import { I18nProvider } from "../../lib/i18n";
+import { flushTimeout as flush } from "../../test-support/clock";
+import { mountWithI18n } from "../../test-support/dom-fixture";
 import { AutoCleanupSection } from "./AutoCleanupSection";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -32,23 +33,9 @@ const sessions = { use: vi.fn(async () => autoCleanupFixture(seen)), act: act$ }
 Object.assign(window as unknown as Record<string, unknown>, { omp: { sessions } });
 
 let root: Root | null = null;
-async function flush(): Promise<void> {
-	await act(async () => {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		setTimeout(resolve, 0);
-		await promise;
-	});
-}
-async function mount(): Promise<void> {
+function mount(): Promise<void> {
 	root = createRoot(document.body as unknown as Element);
-	await act(async () =>
-		root?.render(
-			<I18nProvider>
-				<AutoCleanupSection />
-			</I18nProvider>,
-		),
-	);
-	await flush();
+	return mountWithI18n(root, <AutoCleanupSection />);
 }
 const all = (selector: string) => [...document.body.querySelectorAll(selector)] as unknown as HTMLElement[];
 const one = (selector: string) => all(selector)[0];
