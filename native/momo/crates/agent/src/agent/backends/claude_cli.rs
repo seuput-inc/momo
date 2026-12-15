@@ -6,7 +6,6 @@
 //! `interrupt`, `hibernate`, or `stop`.
 
 use crate::relock::Relock;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -21,10 +20,10 @@ use super::detect::{
     CliBinary, CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command, finish_cli_child,
     format_nonzero_exit, resolve_effective_cli_env, spawn_bounded_stderr, spawn_cli_child,
 };
+use super::{CliJournal, Sessions, lookup_session};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{
-    CliTranscriptJournal, JournalStore, TurnCheckpointOutcome, is_pending_native_id,
-    new_pending_handle,
+    JournalStore, TurnCheckpointOutcome, is_pending_native_id, new_pending_handle,
 };
 use crate::agent::parsers::claude_stream::ClaudeStreamParser;
 use crate::agent::types::{
@@ -648,8 +647,7 @@ struct ClaudeSessionRuntime {
     _cli_hold: Option<crate::agent::cli_manager::ActiveUse>,
     is_windows: bool,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
-    resume_handle: StdMutex<Option<ResumeHandle>>,
-    transcript: StdMutex<CliTranscriptJournal>,
+    journal: CliJournal,
     active_cancel: TurnCancelSlot,
     active_input: Mutex<Option<ClaudeInput>>,
     active_turn_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
@@ -692,29 +690,8 @@ impl ClaudeSessionRuntime {
             .is_some_and(|input| input.steered)
     }
 
-    fn current_resume_handle(&self) -> Option<ResumeHandle> {
-        self.resume_handle.relock().clone()
-    }
-
-    fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
-        if let Some(acct) = &self.spec.account_id {
-            handle.set_account_id(acct.clone());
-        }
-        *self.resume_handle.relock() = Some(handle.clone());
-        self.transcript.relock().bind_native_id(&handle.native_id)
-    }
-
-    fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
-        self.transcript
-            .relock()
-            .flush_checkpoint(&handle.native_id)?;
-        *self.resume_handle.relock() = Some(handle.clone());
-        Ok(())
-    }
-
-    /// Records the turn's input: the message, and the record that the turn began (crash recovery).
-    fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript.relock().record_input(input)
+    fn set_resume_handle(&self, handle: ResumeHandle) -> Result<(), AgentError> {
+        self.journal.bind_resume_handle(&self.spec, handle)
     }
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
@@ -722,23 +699,7 @@ impl ClaudeSessionRuntime {
         if let AgentEvent::TurnFinished { reason, .. } = event {
             self.instructions.settle(reason.delivered());
         }
-        self.transcript.relock().observe_event(event, turn_gen)
-    }
-
-    /// Ends the turn of generation `turn_gen` whose message Claude Code never got, with `notice` saying why.
-    fn record_not_sent(
-        &self,
-        notice: &str,
-        outcome: TurnCheckpointOutcome,
-        turn_gen: Option<u64>,
-    ) -> Result<(), AgentError> {
-        self.transcript
-            .relock()
-            .record_not_sent(notice, outcome, turn_gen)
-    }
-
-    fn transcript_messages(&self) -> Vec<Value> {
-        self.transcript.relock().omp_messages()
+        self.journal.observe_event(event, turn_gen)
     }
 }
 
@@ -746,7 +707,7 @@ impl ClaudeSessionRuntime {
 pub struct ClaudeCliAdapter {
     binary: CliBinary,
     journal_store: Option<Arc<JournalStore>>,
-    sessions: Arc<StdMutex<HashMap<u64, Arc<ClaudeSessionRuntime>>>>,
+    sessions: Sessions<ClaudeSessionRuntime>,
     stream_idle_timeout: Duration,
     tool_idle_timeout: Duration,
     background_idle_timeout: Duration,
@@ -764,7 +725,7 @@ impl ClaudeCliAdapter {
         Self {
             binary: CliBinary::Host,
             journal_store: None,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            sessions: Sessions::default(),
             stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
             tool_idle_timeout: DEFAULT_TOOL_IDLE_TIMEOUT,
             background_idle_timeout: DEFAULT_BACKGROUND_IDLE_TIMEOUT,
@@ -806,16 +767,6 @@ impl ClaudeCliAdapter {
         self.background_idle_timeout = tool_idle;
         self.post_eof_exit_grace = post_eof_grace;
         self
-    }
-
-    fn lookup_session(&self, instance_id: u64) -> Result<Arc<ClaudeSessionRuntime>, AgentError> {
-        self.sessions
-            .relock()
-            .get(&instance_id)
-            .cloned()
-            .ok_or(AgentError::SessionNotReady {
-                state: SessionLifecycleState::Stopped,
-            })
     }
 }
 
@@ -900,8 +851,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 _cli_hold: cli_hold,
                 is_windows,
                 event_tx: tx.clone(),
-                resume_handle: StdMutex::new(initial_resume.clone()),
-                transcript: StdMutex::new(transcript),
+                journal: CliJournal::new(initial_resume.clone(), transcript),
                 active_cancel: TurnCancelSlot::new(),
                 active_input: Mutex::new(None),
                 active_turn_task: StdMutex::new(None),
@@ -935,7 +885,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         let backend = self.id();
         Box::pin(async move {
             crate::agent::attachments::validate(backend, &input.attachments)?;
@@ -944,9 +894,10 @@ impl AgentAdapter for ClaudeCliAdapter {
             runtime.launching.store(true, Ordering::Relaxed);
             let launching = LaunchMark(&runtime.launching);
             let my_gen = input.turn_gen;
-            runtime.record_user(&input)?;
+            runtime.journal.record_user(&input)?;
             // A Momo-named conversation is not Claude Code's: its first turn starts a new Claude Code session.
             let resume_id = runtime
+                .journal
                 .current_resume_handle()
                 .map(|handle| handle.native_id)
                 .filter(|id| !is_pending_native_id(id));
@@ -1057,7 +1008,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     Err(error) => {
                         // The turn ends here, as failed: a restart never revives it as one Momo was running. A
                         // failed write of that end is the next open's to close (interrupted).
-                        let _ = runtime.record_not_sent(
+                        let _ = runtime.journal.record_not_sent(
                             &format!("Claude Code could not start this turn: {error}"),
                             TurnCheckpointOutcome::Error,
                             my_gen,
@@ -1223,7 +1174,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     let ev = AgentEvent::TurnFinished {
                         turn_id: input.turn_id,
                         reason: TurnFinishReason::Interrupted,
-                        resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                        resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
                     };
                     if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
                         let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
@@ -1246,7 +1197,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                         let ev = AgentEvent::TurnFinished {
                             turn_id: input.turn_id,
                             reason: TurnFinishReason::Error,
-                            resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                            resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
                         };
                         if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
                             let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
@@ -1278,7 +1229,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     let ev = AgentEvent::TurnFinished {
                         turn_id: input.turn_id,
                         reason: TurnFinishReason::Error,
-                        resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                        resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
                     };
                     if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
                         let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
@@ -1300,7 +1251,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         let backend = self.id();
         Box::pin(async move {
             crate::agent::attachments::validate(backend, &input.attachments)?;
@@ -1336,7 +1287,7 @@ impl AgentAdapter for ClaudeCliAdapter {
             pipe.steered = true;
             *active = Some(pipe);
             // The child already took this message. A journal error cannot safely prompt a retry.
-            if let Err(error) = runtime.transcript.relock().record_steer(&input) {
+            if let Err(error) = runtime.journal.record_steer(&input) {
                 let _ = runtime
                     .event_tx
                     .try_send((input.turn_gen, AgentEvent::failed(&error)));
@@ -1363,7 +1314,7 @@ impl AgentAdapter for ClaudeCliAdapter {
     }
 
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         Box::pin(async move {
             let runtime = runtime?;
             let _ = runtime.cancel_active_turn();
@@ -1376,7 +1327,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         session: &'a AgentSession,
         mode: ApprovalMode,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         Box::pin(async move {
             let runtime = runtime?;
             let prev_mode = runtime.current_approval_mode();
@@ -1404,6 +1355,7 @@ impl AgentAdapter for ClaudeCliAdapter {
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
                 let found = rt
+                    .journal
                     .current_resume_handle()
                     .or_else(|| session.resume_handle().cloned())
                     .or_else(|| rt.spec.resume.clone());
@@ -1413,7 +1365,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                             .to_owned(),
                     });
                 };
-                rt.flush_checkpoint(&handle)?;
+                rt.journal.flush_checkpoint(&handle)?;
                 let _ = rt.cancel_active_turn();
                 sessions.relock().remove(&instance_id);
                 let _ = rt
@@ -1443,9 +1395,8 @@ impl AgentAdapter for ClaudeCliAdapter {
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
-        let messages = self
-            .lookup_session(session.instance_id())
-            .map(|rt| rt.transcript_messages())
+        let messages = lookup_session(&self.sessions, session)
+            .map(|rt| rt.journal.transcript_messages())
             .unwrap_or_default();
         Box::pin(async move { messages })
     }
@@ -2694,7 +2645,7 @@ cat >/dev/null
         // Live session must remain intact and registered (never falsely marked Hibernated).
         assert_ne!(session.state(), SessionLifecycleState::Hibernated);
         assert!(
-            adapter.lookup_session(session.instance_id()).is_ok(),
+            lookup_session(&adapter.sessions, &session).is_ok(),
             "live runtime must stay registered after failed hibernate checkpoint"
         );
     }
@@ -2709,14 +2660,16 @@ cat >/dev/null
             _cli_hold: None,
             is_windows: false,
             event_tx: tx.clone(),
-            resume_handle: StdMutex::new(None),
-            transcript: StdMutex::new(CliTranscriptJournal::new(
-                BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
-                PathBuf::from("/repo"),
+            journal: CliJournal::new(
                 None,
-                None,
-                None,
-            )),
+                crate::agent::journal::CliTranscriptJournal::new(
+                    BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+                    PathBuf::from("/repo"),
+                    None,
+                    None,
+                    None,
+                ),
+            ),
             active_cancel: TurnCancelSlot::new(),
             active_input: Mutex::new(None),
             active_turn_task: StdMutex::new(None),
@@ -2769,10 +2722,10 @@ cat >/dev/null
             }
         }
 
-        // `runtime.current_resume_handle()` MUST already be populated BEFORE stdout EOF so an
+        // `runtime.journal.current_resume_handle()` MUST already be populated BEFORE stdout EOF so an
         // immediate `hibernate()` right after `TurnFinished` never fails on Linux/macOS.
         assert_eq!(
-            runtime.current_resume_handle(),
+            runtime.journal.current_resume_handle(),
             Some(ResumeHandle::new(
                 BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
                 "cl-before-eof-1",

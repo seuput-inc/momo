@@ -32,6 +32,7 @@ use super::detect::{
     format_nonzero_exit, resolve_effective_cli_env, run_version_probe, spawn_bounded_stderr,
     spawn_cli_child,
 };
+use super::{CliJournal, Sessions, lookup_session};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore, TurnCheckpointOutcome};
 use crate::agent::parsers::codex_stream::{
@@ -1479,7 +1480,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
             {
                 *handle = parser
                     .resume_handle()
-                    .or_else(|| runtime.current_resume_handle())
+                    .or_else(|| runtime.journal.current_resume_handle())
                     .map(Box::new);
             }
             if matches!(event, AgentEvent::TurnFinished { .. }) {
@@ -1552,8 +1553,7 @@ struct CodexSessionRuntime {
     /// The installed CLI's version, read when the session started (`None` when unreadable).
     cli_version: Option<String>,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
-    resume_handle: StdMutex<Option<ResumeHandle>>,
-    transcript: StdMutex<CliTranscriptJournal>,
+    journal: CliJournal,
     active_cancel: TurnCancelSlot,
     app_server_gen: AtomicU64,
     app_server_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1626,8 +1626,7 @@ impl CodexSessionRuntime {
             thread_instructions: StdMutex::new(None),
             thread_user_mcp: StdMutex::new(None),
             inline_instructions: StdMutex::new(None),
-            resume_handle: StdMutex::new(resume),
-            transcript: StdMutex::new(transcript),
+            journal: CliJournal::new(resume, transcript),
             active_cancel: TurnCancelSlot::new(),
             app_server_gen: AtomicU64::new(0),
             app_server_task: StdMutex::new(None),
@@ -1936,7 +1935,9 @@ impl CodexSessionRuntime {
                 .is_some_and(|order| order.is_ge())
         });
         let drain_server = drain_server
-            || (exclusive && self.thread_id().is_some() && self.current_resume_handle().is_some());
+            || (exclusive
+                && self.thread_id().is_some()
+                && self.journal.current_resume_handle().is_some());
         self.forget_app_server_pid();
         let my_gen = self.app_server_gen.load(Ordering::SeqCst);
         let aborted_turns = if abort_as_interrupted {
@@ -1967,7 +1968,7 @@ impl CodexSessionRuntime {
             let ev = AgentEvent::TurnFinished {
                 turn_id: aborted_turn_id,
                 reason: TurnFinishReason::Interrupted,
-                resume_handle: self.current_resume_handle().map(Box::new),
+                resume_handle: self.journal.current_resume_handle().map(Box::new),
             };
             if let Err(error) = self.observe_event(&ev, aborted_gen) {
                 let _ = self
@@ -2074,6 +2075,7 @@ impl CodexSessionRuntime {
             .as_deref()
             .filter(|text| !text.is_empty());
         let existing_resume = self
+            .journal
             .current_resume_handle()
             .or_else(|| self.spec.resume.clone());
         let thread = AppServerThread {
@@ -2129,7 +2131,7 @@ impl CodexSessionRuntime {
         if self.thread_instructions.relock().as_deref() == Some(text) {
             return Ok(None);
         }
-        if self.current_resume_handle().is_some() {
+        if self.journal.current_resume_handle().is_some() {
             return Ok(Some(text.to_owned()));
         }
         let lease = self.current_lease().ok_or(AgentError::SessionNotReady {
@@ -2277,41 +2279,8 @@ impl CodexSessionRuntime {
         lease.send_frame(frame)
     }
 
-    fn current_resume_handle(&self) -> Option<ResumeHandle> {
-        self.resume_handle.relock().clone()
-    }
-
-    fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
-        if let Some(acct) = &self.spec.account_id {
-            handle.set_account_id(acct.clone());
-        }
-        *self.resume_handle.relock() = Some(handle.clone());
-        self.transcript.relock().bind_native_id(&handle.native_id)
-    }
-
-    fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
-        self.transcript
-            .relock()
-            .flush_checkpoint(&handle.native_id)?;
-        *self.resume_handle.relock() = Some(handle.clone());
-        Ok(())
-    }
-
-    /// Records the turn's input: the message, and the record that the turn began (crash recovery).
-    fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript.relock().record_input(input)
-    }
-
-    /// Ends the turn of generation `turn_gen` whose message Codex never got, with `notice` saying why.
-    fn record_not_sent(
-        &self,
-        notice: &str,
-        outcome: TurnCheckpointOutcome,
-        turn_gen: Option<u64>,
-    ) -> Result<(), AgentError> {
-        self.transcript
-            .relock()
-            .record_not_sent(notice, outcome, turn_gen)
+    fn set_resume_handle(&self, handle: ResumeHandle) -> Result<(), AgentError> {
+        self.journal.bind_resume_handle(&self.spec, handle)
     }
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
@@ -2322,11 +2291,7 @@ impl CodexSessionRuntime {
                 *self.thread_instructions.relock() = Some(text);
             }
         }
-        self.transcript.relock().observe_event(event, turn_gen)
-    }
-
-    fn transcript_messages(&self) -> Vec<Value> {
-        self.transcript.relock().omp_messages()
+        self.journal.observe_event(event, turn_gen)
     }
 
     /// The error event for a CLI that exited non-zero (see [`describe_codex_exit`]).
@@ -2373,7 +2338,7 @@ pub struct CodexCliAdapter {
     journal_store: Option<Arc<JournalStore>>,
     app_server_io: CodexAppServerIo,
     shared_pool: Arc<CodexSharedServerPool>,
-    sessions: Arc<StdMutex<HashMap<u64, Arc<CodexSessionRuntime>>>>,
+    sessions: Sessions<CodexSessionRuntime>,
 }
 
 impl Default for CodexCliAdapter {
@@ -2393,7 +2358,7 @@ impl CodexCliAdapter {
             journal_store: None,
             app_server_io,
             shared_pool,
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            sessions: Sessions::default(),
         }
     }
 
@@ -2421,7 +2386,7 @@ impl CodexCliAdapter {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn session_server_id(&self, session: &AgentSession) -> Option<u64> {
-        self.lookup_session(session.instance_id())
+        lookup_session(&self.sessions, session)
             .ok()
             .and_then(|rt| rt.current_lease())
             .map(|lease| lease.server_id())
@@ -2495,16 +2460,6 @@ impl CodexCliAdapter {
         }
         caps
     }
-
-    fn lookup_session(&self, instance_id: u64) -> Result<Arc<CodexSessionRuntime>, AgentError> {
-        self.sessions
-            .relock()
-            .get(&instance_id)
-            .cloned()
-            .ok_or(AgentError::SessionNotReady {
-                state: SessionLifecycleState::Stopped,
-            })
-    }
 }
 
 /// Acquires a lease from `pool` for `runtime` and starts its isolated per-session delivery task.
@@ -2576,7 +2531,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                         {
                             *handle = parser
                                 .resume_handle()
-                                .or_else(|| runtime_bg.current_resume_handle())
+                                .or_else(|| runtime_bg.journal.current_resume_handle())
                                 .map(Box::new);
                         }
                         if let Err(error) = runtime_bg.observe_event(&event, event_gen) {
@@ -2639,7 +2594,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                         let ev = AgentEvent::TurnFinished {
                             turn_id: aborted_turn_id,
                             reason: TurnFinishReason::Error,
-                            resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                            resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
                         };
                         if let Err(error) = runtime_bg.observe_event(&ev, aborted_gen) {
                             let _ = tx_bg.send((aborted_gen, AgentEvent::failed(&error))).await;
@@ -2800,7 +2755,7 @@ impl AgentAdapter for CodexCliAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         let backend = self.id();
         let shared_pool = Arc::clone(&self.shared_pool);
         Box::pin(async move {
@@ -2854,7 +2809,7 @@ impl AgentAdapter for CodexCliAdapter {
                 _ => None,
             };
             let my_gen = input.turn_gen;
-            runtime.record_user(&input)?;
+            runtime.journal.record_user(&input)?;
             let launched = async {
                 let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
                 let effective_prompt =
@@ -2905,6 +2860,7 @@ impl AgentAdapter for CodexCliAdapter {
                 }
 
                 let resume_id = runtime
+                    .journal
                     .current_resume_handle()
                     .map(|handle| handle.native_id);
                 let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
@@ -3100,7 +3056,10 @@ impl AgentAdapter for CodexCliAdapter {
                                 } else {
                                     TurnFinishReason::Error
                                 },
-                                resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                                resume_handle: runtime_bg
+                                    .journal
+                                    .current_resume_handle()
+                                    .map(Box::new),
                             },
                         };
                         if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
@@ -3118,7 +3077,7 @@ impl AgentAdapter for CodexCliAdapter {
             if let Err(error) = &launched {
                 // The turn ends here, as failed: a restart never revives it as one Momo was running. A failed
                 // write of that end is the next open's to close (interrupted).
-                let _ = runtime.record_not_sent(
+                let _ = runtime.journal.record_not_sent(
                     &format!("Codex could not start this turn: {error}"),
                     TurnCheckpointOutcome::Error,
                     my_gen,
@@ -3133,7 +3092,7 @@ impl AgentAdapter for CodexCliAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         let backend = self.id();
         Box::pin(async move {
             let runtime = runtime?;
@@ -3194,7 +3153,7 @@ impl AgentAdapter for CodexCliAdapter {
             }
             // Codex already accepted the message. Report a failed local save separately
             // so the sender cannot accidentally submit it a second time.
-            if let Err(error) = runtime.transcript.relock().record_steer(&input) {
+            if let Err(error) = runtime.journal.record_steer(&input) {
                 let _ = runtime
                     .event_tx
                     .try_send((input.turn_gen, AgentEvent::failed(&error)));
@@ -3204,7 +3163,7 @@ impl AgentAdapter for CodexCliAdapter {
     }
 
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         Box::pin(async move {
             let runtime = runtime?;
             if runtime.current_lease().is_some() {
@@ -3254,7 +3213,7 @@ impl AgentAdapter for CodexCliAdapter {
         decision: ApprovalDecision,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         // A session that is gone has no process left to run the action.
-        let runtime = self.lookup_session(session.instance_id()).ok();
+        let runtime = lookup_session(&self.sessions, session).ok();
         Box::pin(async move {
             match runtime {
                 Some(runtime) => runtime.answer_server_request(request_id, &decision),
@@ -3277,7 +3236,7 @@ impl AgentAdapter for CodexCliAdapter {
         mode: ApprovalMode,
         allow_session_grants: bool,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
 
         let shared_pool = Arc::clone(&self.shared_pool);
         Box::pin(async move {
@@ -3360,6 +3319,7 @@ impl AgentAdapter for CodexCliAdapter {
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
                 let found = rt
+                    .journal
                     .current_resume_handle()
                     .or_else(|| session.resume_handle().cloned())
                     .or_else(|| rt.spec.resume.clone());
@@ -3369,7 +3329,7 @@ impl AgentAdapter for CodexCliAdapter {
                             .to_owned(),
                     });
                 };
-                rt.flush_checkpoint(&handle)?;
+                rt.journal.flush_checkpoint(&handle)?;
                 rt.detach_app_server_and_wait(false, false).await;
                 let _ = rt.cancel_active_process();
                 sessions.relock().remove(&instance_id);
@@ -3400,9 +3360,8 @@ impl AgentAdapter for CodexCliAdapter {
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
-        let messages = self
-            .lookup_session(session.instance_id())
-            .map(|rt| rt.transcript_messages())
+        let messages = lookup_session(&self.sessions, session)
+            .map(|rt| rt.journal.transcript_messages())
             .unwrap_or_default();
         Box::pin(async move { messages })
     }
@@ -4927,7 +4886,7 @@ url = "http://127.0.0.1:9/mcp"
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut session = adapter.start(spec).await.unwrap();
         assert!(session.capabilities().mid_turn_steer);
-        let runtime = adapter.lookup_session(session.instance_id()).unwrap();
+        let runtime = lookup_session(&adapter.sessions, &session).unwrap();
         assert_eq!(runtime.current_approval_mode(), ApprovalMode::AutoApprove);
         assert!(!runtime.allows_session_grants());
         let opened = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
@@ -5945,7 +5904,7 @@ after restart"
                 spec.resume = Some(ResumeHandle::new(adapter.id(), "existing"));
             }
             let mut session = adapter.start(spec).await.unwrap();
-            let runtime = adapter.lookup_session(session.instance_id()).unwrap();
+            let runtime = lookup_session(&adapter.sessions, &session).unwrap();
             assert_eq!(runtime.current_approval_mode(), ApprovalMode::AutoApprove);
             let initial = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
             assert!(initial["params"]["config"]["windows"].is_null());

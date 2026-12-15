@@ -37,10 +37,10 @@ use super::detect::{
     CliBinary, CliCommandSpec, DiscoveryEnv, TurnCancelSlot, build_tokio_command,
     resolve_effective_cli_env, spawn_managed_child,
 };
+use super::{CliJournal, Sessions, lookup_session};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{
-    CliTranscriptJournal, JournalStore, TurnCheckpointOutcome, is_pending_native_id,
-    new_pending_handle,
+    JournalStore, TurnCheckpointOutcome, is_pending_native_id, new_pending_handle,
 };
 use crate::agent::parsers::{
     error_fields, extract_text_content, non_empty_str, value_as_u32, value_as_u64,
@@ -2079,7 +2079,7 @@ async fn send_tagged(
     {
         *runtime.guard_refusals.relock() = BotRefusals::default();
     }
-    if let Err(error) = runtime.observe_event(&event, my_gen) {
+    if let Err(error) = runtime.journal.observe_event(&event, my_gen) {
         let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
     }
     tx.send((my_gen, event)).await.is_ok()
@@ -2608,8 +2608,7 @@ struct AntigravitySessionRuntime {
     _cli_hold: Option<crate::agent::cli_manager::ActiveUse>,
     is_windows: bool,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
-    resume_handle: StdMutex<Option<ResumeHandle>>,
-    transcript: StdMutex<CliTranscriptJournal>,
+    journal: CliJournal,
     active_cancel: TurnCancelSlot,
     /// Serializes ACP turns so a replacement turn waits for the prior turn's cancel/kill barrier
     /// before issuing a new `session/prompt` or mutating `active_turn_gen` (#8).
@@ -2777,16 +2776,12 @@ impl AntigravitySessionRuntime {
         }
     }
 
-    fn current_resume_handle(&self) -> Option<ResumeHandle> {
-        self.resume_handle.relock().clone()
-    }
-
     fn set_resume_handle(&self, mut handle: ResumeHandle) -> Result<(), AgentError> {
         if let Some(acct) = &self.spec.account_id {
             handle.set_account_id(acct.clone());
         }
-        let previous = self.resume_handle.relock().replace(handle.clone());
-        let mut transcript = self.transcript.relock();
+        let previous = self.journal.resume_handle.relock().replace(handle.clone());
+        let mut transcript = self.journal.transcript.relock();
         transcript.bind_native_id(&handle.native_id)?;
         // The tab's Momo id served until agy named the conversation: its journal was just copied to agy's id.
         if let Some(previous) = previous
@@ -2796,41 +2791,6 @@ impl AntigravitySessionRuntime {
             transcript.forget_native_id(&previous.native_id)?;
         }
         Ok(())
-    }
-
-    /// Ends the turn of generation `turn_gen` whose message agy never got, with `notice` saying why: `Aborted` when
-    /// the person stopped it, `Error` when agy could not take it.
-    fn record_not_sent(
-        &self,
-        notice: &str,
-        outcome: TurnCheckpointOutcome,
-        turn_gen: Option<u64>,
-    ) -> Result<(), AgentError> {
-        self.transcript
-            .relock()
-            .record_not_sent(notice, outcome, turn_gen)
-    }
-
-    fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
-        self.transcript
-            .relock()
-            .flush_checkpoint(&handle.native_id)?;
-        *self.resume_handle.relock() = Some(handle.clone());
-        Ok(())
-    }
-
-    /// Records the turn's input: the message, and the record that the turn began (crash recovery).
-    fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript.relock().record_input(input)
-    }
-
-    /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
-    fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
-        self.transcript.relock().observe_event(event, turn_gen)
-    }
-
-    fn transcript_messages(&self) -> Vec<Value> {
-        self.transcript.relock().omp_messages()
     }
 }
 
@@ -3508,6 +3468,7 @@ async fn ensure_acp_session(
         // replace a missing conversation with a blank `session/new`) or `session/new`.
         let handshake: Result<(String, Value), AgentError> = async {
             let existing_resume = runtime
+                .journal
                 .current_resume_handle()
                 .map(|h| h.native_id)
                 .filter(|id| !id.is_empty() && !is_pending_conversation(id));
@@ -3770,7 +3731,7 @@ pub struct AntigravityCliAdapter {
     binary: CliBinary,
     journal_store: Option<Arc<JournalStore>>,
     shared_pool: Arc<AcpSharedServerPool>,
-    sessions: Arc<StdMutex<HashMap<u64, Arc<AntigravitySessionRuntime>>>>,
+    sessions: Sessions<AntigravitySessionRuntime>,
     /// How long `interrupt` waits for `agy acp` to confirm a cancel ([`AGY_ACP_CANCEL_GRACE`]).
     cancel_grace: Duration,
 }
@@ -3788,7 +3749,7 @@ impl AntigravityCliAdapter {
             binary: CliBinary::Host,
             journal_store: None,
             shared_pool: AcpSharedServerPool::new(idle_timeout),
-            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            sessions: Sessions::default(),
             cancel_grace: AGY_ACP_CANCEL_GRACE,
         }
     }
@@ -3824,7 +3785,7 @@ impl AntigravityCliAdapter {
 
     #[cfg(any(test, feature = "test-support"))]
     pub async fn session_server_id(&self, session: &AgentSession) -> Option<u64> {
-        let rt = self.lookup_session(session.instance_id()).ok()?;
+        let rt = lookup_session(&self.sessions, session).ok()?;
         let guard = rt.acp.lock().await;
         guard.as_ref().map(|handle| handle.lease.server_id())
     }
@@ -3849,19 +3810,6 @@ impl AntigravityCliAdapter {
     pub fn with_journal_store(mut self, store: Arc<JournalStore>) -> Self {
         self.journal_store = Some(store);
         self
-    }
-
-    fn lookup_session(
-        &self,
-        instance_id: u64,
-    ) -> Result<Arc<AntigravitySessionRuntime>, AgentError> {
-        self.sessions
-            .relock()
-            .get(&instance_id)
-            .cloned()
-            .ok_or(AgentError::SessionNotReady {
-                state: SessionLifecycleState::Stopped,
-            })
     }
 }
 
@@ -3946,8 +3894,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 _cli_hold: cli_hold,
                 is_windows,
                 event_tx: tx.clone(),
-                resume_handle: StdMutex::new(Some(journal_handle.clone())),
-                transcript: StdMutex::new(transcript),
+                journal: CliJournal::new(Some(journal_handle.clone()), transcript),
                 active_cancel: TurnCancelSlot::new(),
                 turn_gate: Arc::new(tokio::sync::Mutex::new(())),
                 approval_mode: StdMutex::new(initial_mode),
@@ -3983,7 +3930,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         session: &'a AgentSession,
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         let backend = self.id();
         let shared_pool = Arc::clone(&self.shared_pool);
         let cancel_grace = self.cancel_grace;
@@ -3991,7 +3938,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
             let my_gen = input.turn_gen;
-            runtime.record_user(&input)?;
+            runtime.journal.record_user(&input)?;
 
             let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
             let effective_prompt =
@@ -4010,7 +3957,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 let finish = |reason| AgentEvent::TurnFinished {
                     turn_id: input.turn_id.clone(),
                     reason,
-                    resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                    resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
                 };
                 let failure = |code: &str, message: String| AgentEvent::Error {
                     code: code.to_owned(),
@@ -4021,9 +3968,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                 if cancel_rx.try_recv().is_ok() {
                     let notice =
                         "Stopped before Antigravity received this message, so it was not sent.";
-                    if let Err(rec_err) =
-                        runtime_bg.record_not_sent(notice, TurnCheckpointOutcome::Aborted, my_gen)
-                    {
+                    if let Err(rec_err) = runtime_bg.journal.record_not_sent(
+                        notice,
+                        TurnCheckpointOutcome::Aborted,
+                        my_gen,
+                    ) {
                         let _ = send_tagged(
                             &tx,
                             my_gen,
@@ -4060,9 +4009,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                     Some(Ok(triple)) => triple,
                     Some(Err(err)) => {
                         let msg = err.to_string();
-                        if let Err(rec_err) =
-                            runtime_bg.record_not_sent(&msg, TurnCheckpointOutcome::Error, my_gen)
-                        {
+                        if let Err(rec_err) = runtime_bg.journal.record_not_sent(
+                            &msg,
+                            TurnCheckpointOutcome::Error,
+                            my_gen,
+                        ) {
                             let _ = send_tagged(
                                 &tx,
                                 my_gen,
@@ -4084,7 +4035,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                     None => {
                         let notice =
                             "Stopped before Antigravity received this message, so it was not sent.";
-                        if let Err(rec_err) = runtime_bg.record_not_sent(
+                        if let Err(rec_err) = runtime_bg.journal.record_not_sent(
                             notice,
                             TurnCheckpointOutcome::Aborted,
                             my_gen,
@@ -4129,7 +4080,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                             .spec
                             .effective_model(input.model_override.as_deref())
                             .map(str::to_owned),
-                        resume_handle: runtime_bg.current_resume_handle().map(Box::new),
+                        resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
                     };
                     let _ = send_tagged(&tx, my_gen, &runtime_bg, started).await;
                 }
@@ -4273,7 +4224,7 @@ impl AgentAdapter for AntigravityCliAdapter {
     }
 
     fn interrupt_for_steer(&self, session: &AgentSession, turn_gen: u64) -> bool {
-        let Ok(runtime) = self.lookup_session(session.instance_id()) else {
+        let Ok(runtime) = lookup_session(&self.sessions, session) else {
             return false;
         };
         // A permission may already be on its way to the lane. Unlike Stop,
@@ -4286,7 +4237,7 @@ impl AgentAdapter for AntigravityCliAdapter {
     }
 
     fn interrupt<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         Box::pin(async move {
             let runtime = runtime?;
             let _ = runtime.cancel_active_turn();
@@ -4325,7 +4276,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         request_id: &'a str,
         decision: ApprovalDecision,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id()).ok();
+        let runtime = lookup_session(&self.sessions, session).ok();
         Box::pin(async move {
             match runtime {
                 Some(runtime) => runtime.answer_permission(request_id, &decision),
@@ -4348,7 +4299,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         mode: ApprovalMode,
         allow_session_grants: bool,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
-        let runtime = self.lookup_session(session.instance_id());
+        let runtime = lookup_session(&self.sessions, session);
         let backend = self.id();
         Box::pin(async move {
             let runtime = runtime?;
@@ -4424,6 +4375,7 @@ impl AgentAdapter for AntigravityCliAdapter {
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
                 let found = rt
+                    .journal
                     .current_resume_handle()
                     .or_else(|| session.resume_handle().cloned())
                     .or_else(|| rt.spec.resume.clone())
@@ -4431,7 +4383,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                         // A reserved journal id alone gives a never-started tab nothing to hibernate.
                         !is_pending_conversation(&handle.native_id)
                             || rt.spec.resume.is_some()
-                            || rt.transcript.relock().has_messages()
+                            || rt.journal.transcript.relock().has_messages()
                     });
                 let Some(handle) = found else {
                     return Err(AgentError::InvalidSpec {
@@ -4439,7 +4391,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                             .to_owned(),
                     });
                 };
-                rt.flush_checkpoint(&handle)?;
+                rt.journal.flush_checkpoint(&handle)?;
                 let _ = rt.cancel_active_turn();
                 rt.detach_acp(true, false).await;
                 sessions.relock().remove(&instance_id);
@@ -4475,8 +4427,8 @@ impl AgentAdapter for AntigravityCliAdapter {
         turn_gen: u64,
         events: &[AgentEvent],
     ) -> Result<(), AgentError> {
-        let runtime = self.lookup_session(session.instance_id())?;
-        let mut journal = runtime.transcript.relock();
+        let runtime = lookup_session(&self.sessions, session)?;
+        let mut journal = runtime.journal.transcript.relock();
         if *runtime.active_turn_gen.relock() != Some(turn_gen) {
             return Err(AgentError::Cancelled);
         }
@@ -4487,9 +4439,8 @@ impl AgentAdapter for AntigravityCliAdapter {
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
-        let messages = self
-            .lookup_session(session.instance_id())
-            .map(|rt| rt.transcript_messages())
+        let messages = lookup_session(&self.sessions, session)
+            .map(|rt| rt.journal.transcript_messages())
             .unwrap_or_default();
         Box::pin(async move { messages })
     }
