@@ -293,6 +293,17 @@ impl Default for Options {
     }
 }
 
+/// `options!(field: value, …)`: the default options with those fields set, each named as in [`Options`]; a bare
+/// `field` takes the local of that name.
+macro_rules! options {
+    ($($field:ident $(: $value:expr)?),* $(,)?) => {
+        Options {
+            $($field $(: $value)?,)*
+            ..Options::default()
+        }
+    };
+}
+
 struct H {
     tools: Rc<Tools>,
     main: Rc<FakeMain>,
@@ -925,12 +936,11 @@ fn puts_the_compiled_omp_back_when_the_package_install_fails() {
             let h = harness(
                 &dir,
                 machine(&[("omp", broken(COMPILED, None))]),
-                Options {
+                options!(
                     platform,
                     bun_install: root.to_string_lossy().into_owned(),
                     exits: exits(&[("omp", 1)]),
-                    ..Options::default()
-                },
+                ),
             );
             h.start().await;
             assert_eq!(h.phase("omp"), "failed");
@@ -956,12 +966,11 @@ fn installs_bun_with_its_installer_when_bun_upgrade_fails_then_omp() {
                     ("bun", outdated("1.4.2", "1.4.4", "/x")),
                     ("omp", broken(COMPILED, None)),
                 ]),
-                Options {
+                options!(
                     platform,
                     method_exits: [("bun bun-upgrade", 1)].into(),
                     installed: [("bun", "1.4.4".to_owned())].into(),
-                    ..Options::default()
-                },
+                ),
             );
             h.start().await;
             assert_eq!(
@@ -992,10 +1001,7 @@ fn reinstalls_a_missing_bun_then_omp() {
                     ("bun", Presence::Missing),
                     ("omp", broken("bun not found", None)),
                 ]),
-                Options {
-                    platform,
-                    ..Options::default()
-                },
+                options!(platform),
             );
             h.start().await;
             assert_eq!(h.args(), [["bun", "bun-script"], ["omp", "bun-global"]]);
@@ -1015,10 +1021,7 @@ fn tries_again_at_once_after_an_momo_update() {
         let old = harness(
             &dir,
             machine(&[("bun", Presence::Missing), ("omp", Presence::Missing)]),
-            Options {
-                now: Some(now),
-                ..Options::default()
-            },
+            options!(now: Some(now)),
         );
         old.start().await;
         assert!(old.items().is_empty());
@@ -1026,12 +1029,7 @@ fn tries_again_at_once_after_an_momo_update() {
         let updated = harness(
             &dir,
             machine(&[("bun", Presence::Missing), ("omp", Presence::Missing)]),
-            Options {
-                now: Some(now),
-                app_version: "0.83.0".into(),
-                exits: exits(&[("omp", 1)]),
-                ..Options::default()
-            },
+            options!(now: Some(now), app_version: "0.83.0".into(), exits: exits(&[("omp", 1)])),
         );
         updated.start().await;
         assert_eq!(updated.items(), ["bun", "omp"]);
@@ -1049,10 +1047,7 @@ fn runs_the_real_plans_process_without_a_test_installer() {
         let h = harness(
             &dir,
             machine(&[("omp", outdated("18.0.0", "18.8.7", "/x"))]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
+            options!(test_installer: None),
         );
         h.start().await;
         assert_eq!(
@@ -1078,10 +1073,7 @@ fn installs_nothing_when_automatic_setup_is_off() {
         let h = harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                automatic: false,
-                ..Options::default()
-            },
+            options!(automatic: false),
         );
         h.start().await;
         assert!(h.items().is_empty());
@@ -1127,10 +1119,7 @@ fn installs_agent_desktop_on_its_own_on_macos_and_windows() {
         let windows = harness(
             &sub(&dir, "win"),
             machine(&[("agent-desktop", Presence::Missing)]),
-            Options {
-                platform: "win32",
-                ..Options::default()
-            },
+            options!(platform: "win32"),
         );
         windows.start().await;
         assert_eq!(windows.args(), [["agent-desktop", "agent-desktop-archive"]]);
@@ -1163,10 +1152,7 @@ fn holds_the_optional_installs_until_the_first_tab() {
         let h = harness(
             &dir,
             machine(&[("omp", Presence::Missing), ("git", Presence::Missing)]),
-            Options {
-                first_tab: Some(Rc::clone(&gate)),
-                ..Options::default()
-            },
+            options!(first_tab: Some(Rc::clone(&gate))),
         );
         let tools = Rc::clone(&h.tools);
         let started = tokio::task::spawn_local(async move { start(&tools).await });
@@ -1189,10 +1175,7 @@ fn leaves_the_xcode_tools_to_macos_dialog() {
         let h = harness(
             &dir,
             machine(&[("git", Presence::Missing)]),
-            Options {
-                still_missing: vec!["git"],
-                ..Options::default()
-            },
+            options!(still_missing: vec!["git"]),
         );
         h.start().await;
         assert_eq!(h.phase("git"), "requested");
@@ -1209,14 +1192,7 @@ fn reports_a_failure_and_does_not_retry_on_its_own() {
             ("omp", Presence::Missing),
             ("gh", Presence::Missing),
         ]);
-        let h = harness(
-            &dir,
-            found,
-            Options {
-                exits: exits(&[("bun", 6)]),
-                ..Options::default()
-            },
-        );
+        let h = harness(&dir, found, options!(exits: exits(&[("bun", 6)])));
         h.start().await;
         assert_eq!(h.items(), ["bun"]);
         let bun = h.item("bun");
@@ -1253,10 +1229,7 @@ fn calls_an_install_that_ends_without_the_item_a_failure() {
         let h = harness(
             &dir,
             machine(&[("omp", Presence::Missing)]),
-            Options {
-                still_missing: vec!["omp"],
-                ..Options::default()
-            },
+            options!(still_missing: vec!["omp"]),
         );
         h.start().await;
         assert_eq!(h.item("omp")["failure"], json!({"reason": "not-detected"}));
@@ -1270,10 +1243,7 @@ fn cancels_the_running_install_and_the_rest_of_its_pipeline() {
         let h = Rc::new(harness(
             &dir,
             machine(&[("bun", Presence::Missing), ("omp", Presence::Missing)]),
-            Options {
-                hold: Some("bun"),
-                ..Options::default()
-            },
+            options!(hold: Some("bun")),
         ));
         let tools = Rc::clone(&h.tools);
         let run = tokio::task::spawn_local(async move { start(&tools).await });
@@ -1297,10 +1267,7 @@ fn github_sign_in_cancels_only_a_running_gh_installer() {
             let h = Rc::new(harness(
                 &dir,
                 machine(&[(item, Presence::Missing)]),
-                Options {
-                    hold: Some(item),
-                    ..Options::default()
-                },
+                options!(hold: Some(item)),
             ));
             let owner = Rc::clone(&h);
             let run = tokio::task::spawn_local(async move { owner.retry(item).await });
@@ -1322,10 +1289,7 @@ fn the_close_ends_the_running_install_and_starts_nothing_after_it() {
         let h = harness(
             &dir,
             machine(&[("bun", Presence::Missing), ("omp", Presence::Missing)]),
-            Options {
-                hold: Some("bun"),
-                ..Options::default()
-            },
+            options!(hold: Some("bun")),
         );
         let tools = Rc::clone(&h.tools);
         let run = tokio::task::spawn_local(async move { start(&tools).await });
@@ -1347,10 +1311,7 @@ fn a_cancel_or_a_quit_mid_install_is_not_a_miss() {
         )
         .unwrap();
         let found = || machine(&[("bun", Presence::Missing), ("omp", Presence::Missing)]);
-        let hold = || Options {
-            hold: Some("bun"),
-            ..Options::default()
-        };
+        let hold = || options!(hold: Some("bun"));
         let cancelled = harness(&dir, found(), hold());
         let tools = Rc::clone(&cancelled.tools);
         let first = tokio::task::spawn_local(async move { start(&tools).await });
@@ -1390,11 +1351,10 @@ fn says_an_offline_installer_failed_on_the_network() {
         let offline = harness(
             &sub(&dir, "a"),
             machine(&[("bun", Presence::Missing), ("omp", Presence::Missing)]),
-            Options {
+            options!(
                 exits: exits(&[("bun", 6)]),
                 output: [("bun", "curl: (6) Could not resolve host: bun.sh")].into(),
-                ..Options::default()
-            },
+            ),
         );
         offline.start().await;
         assert_eq!(offline.item("bun")["failure"]["reason"], "network");
@@ -1402,22 +1362,20 @@ fn says_an_offline_installer_failed_on_the_network() {
         let refused = harness(
             &sub(&dir, "b"),
             machine(&[("omp", Presence::Missing)]),
-            Options { exits: exits(&[("omp", 1)]), output: [("omp", "error: ConnectionRefused downloading package manifest @oh-my-pi/pi-coding-agent")].into(), ..Options::default() },
+            options!(
+                exits: exits(&[("omp", 1)]),
+                output: [("omp", "error: ConnectionRefused downloading package manifest @oh-my-pi/pi-coding-agent")].into(),
+            ),
         );
         refused.start().await;
         assert_eq!(refused.item("omp")["failure"]["reason"], "network");
         let unavailable = harness(
             &sub(&dir, "c"),
             machine(&[("omp", Presence::Missing)]),
-            Options {
+            options!(
                 exits: exits(&[("omp", 1)]),
-                output: [(
-                    "omp",
-                    "error: GET https://registry.npmjs.org/@oh-my-pi%2fpi-coding-agent - 503",
-                )]
-                .into(),
-                ..Options::default()
-            },
+                output: [("omp", "error: GET https://registry.npmjs.org/@oh-my-pi%2fpi-coding-agent - 503")].into(),
+            ),
         );
         unavailable.start().await;
         assert_eq!(unavailable.item("omp")["failure"]["reason"], "exit");
@@ -1437,10 +1395,7 @@ fn backs_off_after_three_misses_for_a_day_but_a_retry_runs() {
         let h = harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                now: Some(now),
-                ..Options::default()
-            },
+            options!(now: Some(now)),
         );
         h.start().await;
         assert!(h.items().is_empty());
@@ -1449,11 +1404,7 @@ fn backs_off_after_three_misses_for_a_day_but_a_retry_runs() {
         let later = harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                now: Some(later_now),
-                exits: exits(&[("gh", 1)]),
-                ..Options::default()
-            },
+            options!(now: Some(later_now), exits: exits(&[("gh", 1)])),
         );
         later.start().await;
         assert_eq!(later.items(), ["gh"]);
@@ -1479,11 +1430,7 @@ fn a_connection_installs_past_the_back_off_and_answers_once_it_ended() {
         let h = harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                now: Some(now),
-                exits: exits(&[("gh", 1)]),
-                ..Options::default()
-            },
+            options!(now: Some(now), exits: exits(&[("gh", 1)])),
         );
         h.start().await;
         assert_eq!(h.phase("gh"), "backoff");
@@ -1504,10 +1451,7 @@ fn a_connection_installs_past_the_back_off_and_answers_once_it_ended() {
         let later = harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                now: Some(now),
-                ..Options::default()
-            },
+            options!(now: Some(now)),
         );
         later.start().await;
         assert_eq!(later.phase("gh"), "backoff");
@@ -1579,10 +1523,7 @@ fn a_connection_only_detects_without_automatic_setup_and_refuses_other_items() {
         let h = harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                automatic: false,
-                ..Options::default()
-            },
+            options!(automatic: false),
         );
         assert_eq!(h.connect("gh").await.unwrap()["phase"], "idle");
         assert!(h.items().is_empty());
@@ -1625,14 +1566,7 @@ fn requires_git_on_windows_and_marks_optional_items_without_winget_unavailable()
             ("node", Presence::Missing),
         ]);
         found.brew = None;
-        let h = harness(
-            &dir,
-            found,
-            Options {
-                platform: "win32",
-                ..Options::default()
-            },
-        );
+        let h = harness(&dir, found, options!(platform: "win32"));
         h.start().await;
         assert_eq!(h.items(), ["bun", "git", "omp"]);
         assert_eq!(h.args()[1], ["git", "portable-git"]);
@@ -1661,11 +1595,7 @@ fn starts_windows_installers_without_an_inherited_psmodulepath() {
         let h = harness(
             &dir,
             machine(&[("bun", Presence::Missing)]),
-            Options {
-                platform: "win32",
-                spawn_env: Some(env),
-                ..Options::default()
-            },
+            options!(platform: "win32", spawn_env: Some(env)),
         );
         h.start().await;
         assert_eq!(h.items(), ["bun"]);
@@ -1692,15 +1622,7 @@ fn installs_gh_from_a_verified_archive_on_a_mac_without_homebrew() {
         let mirror = Mirror::start().await;
         let mut found = machine(&[("gh", Presence::Missing)]);
         found.brew = None;
-        let h = harness_in(
-            &dir,
-            found,
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
-            Some(&mirror),
-        );
+        let h = harness_in(&dir, found, options!(test_installer: None), Some(&mirror));
         h.start().await;
         // The release lookup failed (the mirror knows nothing): a download failure, nothing spawned.
         assert!(h.items().is_empty());
@@ -1727,10 +1649,7 @@ fn numbers_each_install_in_its_run_and_stamps_when_it_started() {
                 ("gh", Presence::Missing),
                 ("node", Presence::Missing),
             ]),
-            Options {
-                now: Some(5000),
-                ..Options::default()
-            },
+            options!(now: Some(5000)),
         );
         h.start().await;
         let running = |at: usize| {
@@ -1785,11 +1704,10 @@ fn downloads_a_plans_file_with_byte_progress_then_removes_it() {
         let h = harness_in(
             &dir,
             machine(&[("omp", Presence::Missing)]),
-            Options {
+            options!(
                 test_download: Some(("https://example.test/omp.bin".into(), sha)),
                 hold: Some("omp"),
-                ..Options::default()
-            },
+            ),
             Some(&mirror),
         );
         let tools = Rc::clone(&h.tools);
@@ -1823,10 +1741,7 @@ fn fails_a_download_that_answers_an_error_or_another_hash() {
         let refused = harness_in(
             &sub(&dir, "a"),
             machine(&[("omp", Presence::Missing)]),
-            Options {
-                test_download: download(),
-                ..Options::default()
-            },
+            options!(test_download: download()),
             Some(&mirror),
         );
         refused.start().await;
@@ -1844,10 +1759,7 @@ fn fails_a_download_that_answers_an_error_or_another_hash() {
         let tampered = harness_in(
             &sub(&dir, "b"),
             machine(&[("omp", Presence::Missing)]),
-            Options {
-                test_download: download(),
-                ..Options::default()
-            },
+            options!(test_download: download()),
             Some(&mirror),
         );
         tampered.start().await;
@@ -1877,10 +1789,7 @@ fn cancels_a_running_download_as_cancelled() {
         let h = Rc::new(harness_in(
             &dir,
             machine(&[("bun", Presence::Missing), ("omp", Presence::Missing)]),
-            Options {
-                test_download: Some(("https://example.test/x".into(), "0".repeat(64))),
-                ..Options::default()
-            },
+            options!(test_download: Some(("https://example.test/x".into(), "0".repeat(64)))),
             Some(&mirror),
         ));
         let tools = Rc::clone(&h.tools);
@@ -1963,10 +1872,7 @@ fn installs_the_tested_omp_for_a_missing_omp() {
         let h = harness(
             &dir,
             machine(&[("omp", Presence::Missing)]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
+            options!(test_installer: None),
         );
         h.start().await;
         assert_eq!(
@@ -1992,12 +1898,7 @@ fn brings_a_too_old_bun_omp_to_the_tested_omp_with_its_natives() {
         let h = harness(
             &dir,
             machine(&[("omp", outdated("18.0.0", "18.18.9", &omp))]),
-            Options {
-                test_installer: None,
-                bun_install: root,
-                omp_bin: omp,
-                ..Options::default()
-            },
+            options!(test_installer: None, bun_install: root, omp_bin: omp),
         );
         h.start().await;
         let v = TESTED_OMP_VERSION;
@@ -2025,11 +1926,7 @@ fn updates_a_bun_omp_to_exactly_the_target_in_its_own_root() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.22.0"))]),
-            Options {
-                test_installer: None,
-                omp_bin: omp,
-                ..Options::default()
-            },
+            options!(test_installer: None, omp_bin: omp),
         );
         let hook: Rc<RefCell<Vec<usize>>> = Rc::default();
         h.update_omp("18.22.2", true, Rc::clone(&hook)).await;
@@ -2056,11 +1953,7 @@ fn reports_the_version_a_package_update_left() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.22.0"))]),
-            Options {
-                omp_bin: omp,
-                installed_version: "18.22.2",
-                ..Options::default()
-            },
+            options!(omp_bin: omp, installed_version: "18.22.2"),
         );
         assert_eq!(
             h.update_omp("18.22.2", false, Rc::default()).await,
@@ -2139,11 +2032,7 @@ fn updates_an_npm_omp_to_exactly_the_target_through_that_npm() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.22.0"))]),
-            Options {
-                test_installer: None,
-                omp_bin: omp.clone(),
-                ..Options::default()
-            },
+            options!(test_installer: None, omp_bin: omp.clone()),
         );
         let hook: Rc<RefCell<Vec<usize>>> = Rc::default();
         h.update_omp("18.22.2", true, Rc::clone(&hook)).await;
@@ -2181,11 +2070,7 @@ fn brings_a_too_old_npm_omp_to_the_tested_omp_through_that_npm() {
         let h = harness(
             &dir,
             machine(&[("omp", outdated("18.0.0", "18.18.9", &omp))]),
-            Options {
-                test_installer: None,
-                omp_bin: omp,
-                ..Options::default()
-            },
+            options!(test_installer: None, omp_bin: omp),
         );
         h.start().await;
         assert_eq!(
@@ -2228,12 +2113,7 @@ fn finds_the_newest_release_of_one_major() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.22.0"))]),
-            Options {
-                automatic: false,
-                omp_bin: omp,
-                omp_release: Some(release),
-                ..Options::default()
-            },
+            options!(automatic: false, omp_bin: omp, omp_release: Some(release)),
         );
         h.start().await;
         assert_eq!(
@@ -2275,11 +2155,7 @@ fn names_no_release_for_an_unmanaged_omp() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.22.0"))]),
-            Options {
-                automatic: false,
-                omp_release: Some(release),
-                ..Options::default()
-            },
+            options!(automatic: false, omp_release: Some(release)),
         );
         h.start().await;
         assert_eq!(newest_omp_in(&h.tools, 18).await, Ok(None));
@@ -2296,10 +2172,7 @@ fn writes_a_line_when_its_own_omp_install_starts_and_ends() {
         let ok = harness(
             &sub(&dir, "a"),
             machine(&[("omp", Presence::Missing)]),
-            Options {
-                installed: [("omp", "18.22.2".to_owned())].into(),
-                ..Options::default()
-            },
+            options!(installed: [("omp", "18.22.2".to_owned())].into()),
         );
         ok.start().await;
         assert_eq!(
@@ -2318,10 +2191,7 @@ fn writes_a_line_when_its_own_omp_install_starts_and_ends() {
         let failed = harness(
             &sub(&dir, "b"),
             machine(&[("omp", Presence::Missing)]),
-            Options {
-                exits: exits(&[("omp", 1)]),
-                ..Options::default()
-            },
+            options!(exits: exits(&[("omp", 1)])),
         );
         failed.start().await;
         assert_eq!(
@@ -2364,11 +2234,7 @@ fn a_too_old_unowned_omp_gets_the_tested_omp_with_bun_never_stocks_update() {
         let real = harness(
             &sub(&dir, "a"),
             machine(&[("omp", npm_omp.clone())]),
-            Options {
-                test_installer: None,
-                omp_bin: "/usr/local/bin/omp".into(),
-                ..Options::default()
-            },
+            options!(test_installer: None, omp_bin: "/usr/local/bin/omp".into()),
         );
         real.start().await;
         real.retry("omp").await.unwrap();
@@ -2376,11 +2242,10 @@ fn a_too_old_unowned_omp_gets_the_tested_omp_with_bun_never_stocks_update() {
         let h = harness(
             &sub(&dir, "b"),
             machine(&[("omp", npm_omp)]),
-            Options {
+            options!(
                 omp_bin: "/usr/local/bin/omp".into(),
                 installed: [("omp", TESTED_OMP_VERSION.to_owned())].into(),
-                ..Options::default()
-            },
+            ),
         );
         h.start().await;
         assert_eq!(h.args(), [["omp", "bun-global"]]);
@@ -2423,11 +2288,7 @@ fn holds_a_too_old_omp_while_bun_cannot_be_installed() {
                 ("bun", Presence::Missing),
                 ("omp", outdated("18.0.0", "18.18.9", "/usr/local/bin/omp")),
             ]),
-            Options {
-                exits: exits(&[("bun", 6)]),
-                omp_bin: "/usr/local/bin/omp".into(),
-                ..Options::default()
-            },
+            options!(exits: exits(&[("bun", 6)]), omp_bin: "/usr/local/bin/omp".into()),
         );
         h.start().await;
         assert_eq!(h.items(), ["bun"]);
@@ -2465,10 +2326,7 @@ fn update_omp_runs_after_the_hook_without_the_ledger_or_omp_ready() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.8.7"))]),
-            Options {
-                installed_version: "18.9.0",
-                ..Options::default()
-            },
+            options!(installed_version: "18.9.0"),
         );
         let hook: Rc<RefCell<Vec<usize>>> = Rc::default();
         assert_eq!(
@@ -2510,10 +2368,7 @@ fn update_omp_counts_a_canary_targets_core_as_updated() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.8.7"))]),
-            Options {
-                installed_version: "18.9.0",
-                ..Options::default()
-            },
+            options!(installed_version: "18.9.0"),
         );
         assert_eq!(
             h.update_omp("18.9.0-canary.3", false, Rc::default()).await,
@@ -2529,10 +2384,7 @@ fn update_omp_runs_stocks_update_on_the_detected_omp() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.8.7"))]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
+            options!(test_installer: None),
         );
         let outcome = h.update_omp("18.9.0", false, Rc::default()).await;
         assert_eq!(
@@ -2555,10 +2407,7 @@ fn update_omp_reports_a_failing_installer() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.8.7"))]),
-            Options {
-                exits: exits(&[("omp", 1)]),
-                ..Options::default()
-            },
+            options!(exits: exits(&[("omp", 1)])),
         );
         assert_eq!(
             h.update_omp("18.9.0", false, Rc::default()).await,
@@ -2576,10 +2425,7 @@ fn update_omp_calls_an_omp_left_older_not_updated() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.8.7"))]),
-            Options {
-                still_missing: vec!["omp"],
-                ..Options::default()
-            },
+            options!(still_missing: vec!["omp"]),
         );
         assert_eq!(
             h.update_omp("18.9.0", false, Rc::default()).await["failure"]["reason"],
@@ -2607,10 +2453,7 @@ fn update_omp_skips_a_missing_omp_and_a_platform_without_setup() {
         let other = harness(
             &sub(&dir, "b"),
             machine(&[("omp", present("18.8.7"))]),
-            Options {
-                platform: "other",
-                ..Options::default()
-            },
+            options!(platform: "other"),
         );
         assert_eq!(
             other.update_omp("18.9.0", false, Rc::default()).await,
@@ -2627,10 +2470,7 @@ fn update_omp_ends_as_cancelled_on_a_cancel() {
         let h = Rc::new(harness(
             &dir,
             machine(&[("omp", present("18.8.7"))]),
-            Options {
-                hold: Some("omp"),
-                ..Options::default()
-            },
+            options!(hold: Some("omp")),
         ));
         let run = {
             let h = Rc::clone(&h);
@@ -2659,12 +2499,11 @@ fn update_omp_puts_the_omps_folder_first_on_one_path_key() {
         let h = harness(
             &sub(&dir, "a"),
             machine(&[("omp", present("18.8.7"))]),
-            Options {
+            options!(
                 installed_version: "18.9.0",
                 omp_bin: omp_bin.clone(),
                 spawn_env: Some([("PATH".to_owned(), path)].into()),
-                ..Options::default()
-            },
+            ),
         );
         h.update_omp("18.9.0", false, Rc::default()).await;
         let entries: Vec<String> = h.env(0)["PATH"]
@@ -2737,11 +2576,10 @@ fn update_omp_upgrades_a_too_old_bun_first() {
         let h = harness(
             &dir,
             machine(&[("bun", present("1.4.2")), ("omp", present("18.12.6"))]),
-            Options {
+            options!(
                 installed: [("bun", "1.4.4".to_owned()), ("omp", "18.13.3".to_owned())].into(),
                 omp_release: Some(omp_release),
-                ..Options::default()
-            },
+            ),
         );
         let hook: Rc<RefCell<Vec<usize>>> = Rc::default();
         assert_eq!(
@@ -2769,11 +2607,10 @@ fn update_omp_runs_no_bun_upgrade_when_bun_meets_it() {
         let h = harness(
             &dir,
             machine(&[("bun", present("1.4.4")), ("omp", present("18.12.6"))]),
-            Options {
+            options!(
                 installed: [("omp", "18.13.3".to_owned())].into(),
                 omp_release: release(|_| Ok(json!({"engines": {"bun": ">=1.4.4"}}))),
-                ..Options::default()
-            },
+            ),
         );
         assert_eq!(
             h.update_omp("18.13.3", false, Rc::default()).await,
@@ -2790,12 +2627,11 @@ fn update_omp_leaves_omp_alone_when_bun_cannot_be_upgraded_or_the_requirements_r
         let stuck = harness(
             &sub(&dir, "a"),
             machine(&[("bun", present("1.4.2")), ("omp", present("18.12.6"))]),
-            Options {
+            options!(
                 exits: exits(&[("bun", 1)]),
                 output: [("bun", "error: bun was installed with Homebrew")].into(),
                 omp_release: release(|_| Ok(json!({"engines": {"bun": ">=1.4.4"}}))),
-                ..Options::default()
-            },
+            ),
         );
         let hook: Rc<RefCell<Vec<usize>>> = Rc::default();
         assert_eq!(
@@ -2811,10 +2647,7 @@ fn update_omp_leaves_omp_alone_when_bun_cannot_be_upgraded_or_the_requirements_r
         let offline = harness(
             &sub(&dir, "b"),
             machine(&[("omp", present("18.12.6"))]),
-            Options {
-                omp_release: release(|_| Err("ConnectionRefused".into())),
-                ..Options::default()
-            },
+            options!(omp_release: release(|_| Err("ConnectionRefused".into()))),
         );
         assert_eq!(
             offline.update_omp("18.13.3", false, Rc::default()).await,
@@ -2831,10 +2664,7 @@ fn update_omp_never_installs_a_standalone_only_release() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.12.6"))]),
-            Options {
-                omp_release: release(|_| Ok(json!({"omp": {"dist": "binary"}}))),
-                ..Options::default()
-            },
+            options!(omp_release: release(|_| Ok(json!({"omp": {"dist": "binary"}})))),
         );
         let outcome = h.update_omp("19.0.0", false, Rc::default()).await;
         assert_eq!(
@@ -2856,11 +2686,10 @@ fn update_omp_puts_the_package_back_over_a_compiled_omp() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.12.6"))]),
-            Options {
+            options!(
                 installed: [("omp", "18.13.3".to_owned())].into(),
                 leaves: [("omp omp-update", compiled)].into(),
-                ..Options::default()
-            },
+            ),
         );
         assert_eq!(
             h.update_omp("18.13.3", false, Rc::default()).await,
@@ -2886,14 +2715,9 @@ fn update_omp_calls_an_omp_the_repair_could_not_bring_back_unusable() {
         let h = harness(
             &dir,
             machine(&[("omp", present("18.12.6"))]),
-            Options {
-                leaves: [
-                    ("omp omp-update", compiled.clone()),
-                    ("omp bun-global", compiled),
-                ]
-                .into(),
-                ..Options::default()
-            },
+            options!(
+                leaves: [("omp omp-update", compiled.clone()), ("omp bun-global", compiled)].into(),
+            ),
         );
         assert_eq!(
             h.update_omp("18.13.3", false, Rc::default()).await,
@@ -2910,12 +2734,11 @@ fn update_omp_falls_back_to_buns_installer_then_updates() {
         let h = harness(
             &dir,
             machine(&[("bun", present("1.4.2")), ("omp", present("18.12.6"))]),
-            Options {
+            options!(
                 method_exits: [("bun bun-upgrade", 1)].into(),
                 installed: [("bun", "1.4.4".to_owned()), ("omp", "18.13.3".to_owned())].into(),
                 omp_release: release(|_| Ok(json!({"engines": {"bun": ">=1.4.4"}}))),
-                ..Options::default()
-            },
+            ),
         );
         assert_eq!(
             h.update_omp("18.13.3", false, Rc::default()).await,
@@ -2979,13 +2802,12 @@ async fn checking(dir: &Path, lines: &[&str], code: i32) -> (H, String, PathBuf)
     let h = harness(
         dir,
         machine(&[("omp", present("18.8.7"))]),
-        Options {
+        options!(
             platform: if cfg!(windows) { "win32" } else { "darwin" },
             automatic: false,
             omp_bin: omp.clone(),
             spawn_env: Some(env),
-            ..Options::default()
-        },
+        ),
     );
     h.start().await;
     (h, omp, log)
@@ -3056,10 +2878,7 @@ fn latest_omp_rejects_with_stocks_reason_and_while_omp_is_missing() {
         let none = harness(
             &sub(&dir, "b"),
             machine(&[("omp", Presence::Missing)]),
-            Options {
-                automatic: false,
-                ..Options::default()
-            },
+            options!(automatic: false),
         );
         none.start().await;
         assert_eq!(
@@ -3121,14 +2940,7 @@ fn run_tool_update_runs_the_test_installer_and_leaves_the_items_alone() {
 #[test]
 fn run_tool_update_runs_the_owners_command() {
     local(|dir| async move {
-        let h = harness(
-            &dir,
-            machine(&[]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
-        );
+        let h = harness(&dir, machine(&[]), options!(test_installer: None));
         let spawn = json!({"file": "/opt/homebrew/bin/brew", "args": ["cli-upgrade", "gh"], "shell": false});
         let outcome = h.tool_update(json!({"tool": "gh", "method": "brew", "spawn": spawn, "env": {"HOMEBREW_NO_AUTO_UPDATE": "1"}})).await;
         assert_eq!(outcome, Ok(json!({"kind": "succeeded"})));
@@ -3154,11 +2966,7 @@ fn run_tool_update_reports_the_exit_code_and_last_output() {
         let h = harness(
             &dir,
             machine(&[]),
-            Options {
-                tool_exit: 1,
-                tool_output: "EACCES: permission denied",
-                ..Options::default()
-            },
+            options!(tool_exit: 1, tool_output: "EACCES: permission denied"),
         );
         let outcome = h.tool_update(codex()).await.unwrap();
         assert_eq!(outcome["kind"], "failed");
@@ -3177,10 +2985,7 @@ fn run_tool_update_waits_behind_a_running_install() {
         let h = Rc::new(harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                hold: Some("gh"),
-                ..Options::default()
-            },
+            options!(hold: Some("gh")),
         ));
         let connect = {
             let h = Rc::clone(&h);
@@ -3204,14 +3009,7 @@ fn run_tool_update_waits_behind_a_running_install() {
 #[test]
 fn run_tool_update_ends_as_cancelled_on_a_cancel() {
     local(|dir| async move {
-        let h = Rc::new(harness(
-            &dir,
-            machine(&[]),
-            Options {
-                hold_tool: true,
-                ..Options::default()
-            },
-        ));
+        let h = Rc::new(harness(&dir, machine(&[]), options!(hold_tool: true)));
         let run = {
             let h = Rc::clone(&h);
             tokio::task::spawn_local(async move { h.tool_update(codex()).await })
@@ -3229,11 +3027,7 @@ fn a_step_that_never_ends_is_stopped_and_the_next_call_runs() {
         let h = Rc::new(harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                hold_tool: true,
-                bound_ms: 300,
-                ..Options::default()
-            },
+            options!(hold_tool: true, bound_ms: 300),
         ));
         let hung = {
             let h = Rc::clone(&h);
@@ -3275,11 +3069,7 @@ fn a_stopped_step_starts_no_installer_and_writes_no_state_after() {
         let h = harness_in(
             &dir,
             machine(&[]),
-            Options {
-                test_installer: None,
-                bound_ms: 300,
-                ..Options::default()
-            },
+            options!(test_installer: None, bound_ms: 300),
             Some(&mirror),
         );
         let stale = h.tool_update(json!({"tool": "gh", "method": "managed", "spawn": null, "managed": "gh", "env": {}})).await;
@@ -3305,11 +3095,7 @@ fn an_updater_step_stopped_by_its_bound_cancels_its_update_and_the_next_install_
         let h = Rc::new(harness(
             &dir,
             machine(&[("gh", Presence::Missing)]),
-            Options {
-                hold_tool: true,
-                bound_ms: 500,
-                ..Options::default()
-            },
+            options!(hold_tool: true, bound_ms: 500),
         ));
         let pass = {
             let h = Rc::clone(&h);
@@ -3348,14 +3134,7 @@ fn run_tool_update_skips_after_the_close_and_where_setup_cannot_run() {
             run_tool_update(&quit.tools, &ctx, request.clone()).await,
             ToolUpdateOutcome::Skipped
         );
-        let other = harness(
-            &sub(&dir, "b"),
-            machine(&[]),
-            Options {
-                platform: "other",
-                ..Options::default()
-            },
-        );
+        let other = harness(&sub(&dir, "b"), machine(&[]), options!(platform: "other"));
         assert_eq!(
             other.tool_update(codex()).await,
             Ok(json!({"kind": "skipped"}))
@@ -3372,10 +3151,7 @@ fn run_tool_update_fails_readably_when_the_managed_lookup_fails() {
         let h = harness_in(
             &dir,
             machine(&[]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
+            options!(test_installer: None),
             Some(&mirror),
         );
         let outcome = h.tool_update(json!({"tool": "gh", "method": "managed", "spawn": null, "managed": "gh", "env": {}})).await.unwrap();
@@ -3410,10 +3186,7 @@ fn run_tool_update_installs_the_managed_agent_desktop_from_its_release() {
         let h = harness_in(
             &dir,
             machine(&[]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
+            options!(test_installer: None),
             Some(&mirror),
         );
         let outcome = h.tool_update(json!({"tool": "agent-desktop", "method": "managed", "spawn": null, "managed": "agent-desktop", "env": {}})).await;
@@ -3476,10 +3249,7 @@ fn latest_managed_is_the_verified_archive_release() {
         let other = harness_in(
             &sub(&dir, "b"),
             machine(&[]),
-            Options {
-                platform: "other",
-                ..Options::default()
-            },
+            options!(platform: "other"),
             Some(&mirror),
         );
         assert!(
@@ -3538,10 +3308,7 @@ fn tailscale_installs_on_a_connection_and_on_a_retry() {
         let again = harness(
             &sub(&dir, "b"),
             machine(&[("tailscale", Presence::Missing)]),
-            Options {
-                exits: exits(&[("tailscale", 1)]),
-                ..Options::default()
-            },
+            options!(exits: exits(&[("tailscale", 1)])),
         );
         again.start().await;
         again.connect("tailscale").await.unwrap();
@@ -3558,10 +3325,7 @@ fn tailscale_keeps_no_attempt_record() {
         let h = harness(
             &dir,
             machine(&[("tailscale", Presence::Missing)]),
-            Options {
-                exits: exits(&[("tailscale", 1)]),
-                ..Options::default()
-            },
+            options!(exits: exits(&[("tailscale", 1)])),
         );
         h.start().await;
         for _ in 0..4 {
@@ -3587,24 +3351,14 @@ fn tailscale_plans_winget_or_the_msi_on_windows() {
     local(|dir| async move {
         let mut found = machine(&[("tailscale", Presence::Missing)]);
         found.winget = Some("C:\\winget.exe".into());
-        let winget = harness(
-            &sub(&dir, "a"),
-            found,
-            Options {
-                platform: "win32",
-                ..Options::default()
-            },
-        );
+        let winget = harness(&sub(&dir, "a"), found, options!(platform: "win32"));
         winget.start().await;
         winget.connect("tailscale").await.unwrap();
         assert_eq!(winget.args()[0], ["tailscale", "winget"]);
         let msi = harness(
             &sub(&dir, "b"),
             machine(&[("tailscale", Presence::Missing)]),
-            Options {
-                platform: "win32",
-                ..Options::default()
-            },
+            options!(platform: "win32"),
         );
         msi.start().await;
         msi.connect("tailscale").await.unwrap();
@@ -3612,10 +3366,7 @@ fn tailscale_plans_winget_or_the_msi_on_windows() {
         let manual = harness(
             &sub(&dir, "c"),
             machine(&[("tailscale", Presence::Missing)]),
-            Options {
-                automatic: false,
-                ..Options::default()
-            },
+            options!(automatic: false),
         );
         manual.start().await;
         manual.connect("tailscale").await.unwrap();
@@ -3644,10 +3395,7 @@ fn tailscale_refuses_a_download_with_another_hash() {
         let h = harness_in(
             &dir,
             machine(&[("tailscale", Presence::Missing)]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
+            options!(test_installer: None),
             Some(&mirror),
         );
         h.start().await;
@@ -3678,10 +3426,7 @@ fn tailscale_fails_as_a_download_problem_without_its_index() {
         let h = harness_in(
             &dir,
             machine(&[("tailscale", Presence::Missing)]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
+            options!(test_installer: None),
             Some(&mirror),
         );
         h.start().await;
@@ -3713,10 +3458,7 @@ fn tailscale_runs_the_real_macos_plan_after_a_verified_download() {
         let h = harness_in(
             &dir,
             machine(&[("tailscale", Presence::Missing)]),
-            Options {
-                test_installer: None,
-                ..Options::default()
-            },
+            options!(test_installer: None),
             Some(&mirror),
         );
         h.start().await;
@@ -3754,14 +3496,7 @@ fn git_aslr_refuses_without_git_for_windows_or_a_record() {
                 git_aslr_undoable: None,
             },
         );
-        let win = harness(
-            &sub(&dir, "b"),
-            found,
-            Options {
-                platform: "win32",
-                ..Options::default()
-            },
-        );
+        let win = harness(&sub(&dir, "b"), found, options!(platform: "win32"));
         win.start().await;
         assert_eq!(
             win.later("setup.gitAslr", json!({"action": "undo"})).await,
@@ -3789,14 +3524,7 @@ fn git_aslr_fix_records_what_it_changed_and_undo_puts_it_back() {
                 git_aslr_undoable: None,
             },
         );
-        let h = harness(
-            &dir,
-            found,
-            Options {
-                platform: "win32",
-                ..Options::default()
-            },
-        );
+        let h = harness(&dir, found, options!(platform: "win32"));
         let out = dir.join("git-aslr-out.json");
         let sh = format!("{root}\\usr\\bin\\sh.exe");
         let written = json!([{"path": sh, "prior": 1}]).to_string();
@@ -3888,15 +3616,7 @@ fn git_aslr_detects_missing_grep_override_despite_stale_record_and_verifies_fix(
                 git_aslr_undoable: None,
             },
         );
-        let h = harness(
-            &dir,
-            found,
-            Options {
-                platform: "win32",
-                automatic: false,
-                ..Options::default()
-            },
-        );
+        let h = harness(&dir, found, options!(platform: "win32", automatic: false));
         // Wire detection seam to include the live OS state snapshot (matching detect_git on Windows).
         {
             let machine = Rc::clone(&h.machine);
@@ -4037,15 +3757,7 @@ fn git_aslr_ignores_stale_record_when_system_aslr_off_and_ifeo_empty() {
                 git_aslr_undoable: None,
             },
         );
-        let h = harness(
-            &dir,
-            found,
-            Options {
-                platform: "win32",
-                automatic: false,
-                ..Options::default()
-            },
-        );
+        let h = harness(&dir, found, options!(platform: "win32", automatic: false));
         let machine = Rc::clone(&h.machine);
         let images = vec![sh, grep];
         h.tools.setup.borrow_mut().seams.detect = Some(Rc::new(move || {
@@ -4091,14 +3803,13 @@ fn a_stopped_package_install_restores_the_launcher_before_the_next_step() {
         let h = harness(
             &dir,
             machine(&[("omp", broken(COMPILED, None))]),
-            Options {
+            options!(
                 platform,
                 bun_install: root.to_string_lossy().into_owned(),
                 hold: Some("omp"),
                 bound_ms: 300,
                 automatic: false,
-                ..Options::default()
-            },
+            ),
         );
         h.start().await;
         let retry = h.retry("omp").await;
