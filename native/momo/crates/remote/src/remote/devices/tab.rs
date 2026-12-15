@@ -2354,30 +2354,11 @@ impl RemoteTab {
     }
 }
 
-/// A stock blob reference for an image's bytes (`blob:sha256:<64 hex>`).
-fn is_blob_ref(text: &str) -> bool {
-    text.strip_prefix("blob:sha256:").is_some_and(|hash| {
-        hash.len() == 64
-            && hash
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
-}
+fn image_reference<'a>(record: &'a Map<String, Value>, key: Option<&str>) -> Option<&'a str> {
+    use crate::remotebytes::blobs::{is_blob_ref, is_image_position};
 
-/// Only these journal positions carry pictures (`isImagePosition`, image-payloads.ts).
-fn is_image_position(record: &Map<String, Value>, key: Option<&str>) -> bool {
-    let image = record.get("type").and_then(Value::as_str) == Some("image");
-    match key {
-        Some("content") => image,
-        Some("images") => {
-            image
-                || record
-                    .get("mimeType")
-                    .and_then(Value::as_str)
-                    .is_some_and(|m| m.starts_with("image/"))
-        }
-        _ => false,
-    }
+    let data = record.get("data")?.as_str()?;
+    (is_blob_ref(data) && is_image_position(record, key)).then_some(data)
 }
 
 /// Every image whose bytes stock left as a blob reference, in order (`imageBlobSites`, image-blobs.ts).
@@ -2385,10 +2366,7 @@ fn blob_refs(value: &Value, key: Option<&str>, out: &mut Vec<String>) {
     match value {
         Value::Array(items) => items.iter().for_each(|item| blob_refs(item, key, out)),
         Value::Object(record) => {
-            if let Some(data) = record.get("data").and_then(Value::as_str)
-                && is_blob_ref(data)
-                && is_image_position(record, key)
-            {
+            if let Some(data) = image_reference(record, key) {
                 out.push(data.to_owned());
                 return;
             }
@@ -2407,18 +2385,8 @@ fn put_blobs(value: &mut Value, key: Option<&str>, found: &HashMap<String, Strin
             .iter_mut()
             .for_each(|item| put_blobs(item, key, found)),
         Value::Object(record) => {
-            let site = record
-                .get("data")
-                .and_then(Value::as_str)
-                .filter(|data| is_blob_ref(data))
-                .is_some()
-                && is_image_position(record, key);
-            if site {
-                if let Some(data) = record
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .and_then(|d| found.get(d))
-                {
+            if let Some(reference) = image_reference(record, key) {
+                if let Some(data) = found.get(reference) {
                     record.insert("data".into(), Value::String(data.clone()));
                 }
                 return;

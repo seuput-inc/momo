@@ -12,17 +12,46 @@ use momo_base::relock::Relock;
 use std::sync::Arc;
 
 use base64::Engine;
+use serde_json::{Map, Value};
 
 use super::blocking;
 use super::folder::{self, Folder};
 
 const BLOB_REF_PREFIX: &str = "blob:sha256:";
 
-fn is_hash(hash: &str) -> bool {
-    hash.len() == 64
-        && hash
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+fn blob_hash(reference: &str) -> Option<&str> {
+    reference.strip_prefix(BLOB_REF_PREFIX).filter(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// A stock blob reference for an image's bytes (`blob:sha256:<64 hex>`).
+pub fn is_blob_ref(text: &str) -> bool {
+    blob_hash(text).is_some()
+}
+
+/// Mint the address the receiving device checks against the decoded bytes.
+pub fn blob_ref_for_base64(data: &str) -> String {
+    format!("{BLOB_REF_PREFIX}{}", crate::sha256_hex(&node_base64(data)))
+}
+
+/// Only these journal positions carry pictures (`isImagePosition`, image-payloads.ts).
+pub fn is_image_position(record: &Map<String, Value>, key: Option<&str>) -> bool {
+    let image = record.get("type").and_then(Value::as_str) == Some("image");
+    match key {
+        Some("content") => image,
+        Some("images") => {
+            image
+                || record
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|mime| mime.starts_with("image/"))
+        }
+        _ => false,
+    }
 }
 
 /// `Buffer.from(text, "base64")` as node decodes it: both alphabets, any other character skipped, the first `=` the
@@ -77,10 +106,7 @@ where
     F: FnOnce() -> R,
     R: Future<Output = Option<String>>,
 {
-    let hash = reference.strip_prefix(BLOB_REF_PREFIX)?.to_owned();
-    if !is_hash(&hash) {
-        return None;
-    }
+    let hash = blob_hash(reference)?.to_owned();
     // A caller that already found the folder without it checks again only that the file exists, at once: another read
     // may have kept it meanwhile, and the check never waits, so the host is still asked in the caller's order.
     if !unkept || folder.dir.join(&hash).exists() {
@@ -180,14 +206,7 @@ where
     let on_disk: Vec<Option<String>> = blocking(move || {
         wanted
             .iter()
-            .map(|reference| {
-                let hash = reference.strip_prefix(BLOB_REF_PREFIX)?;
-                if is_hash(hash) {
-                    kept(&reading, hash)
-                } else {
-                    None
-                }
-            })
+            .map(|reference| kept(&reading, blob_hash(reference)?))
             .collect()
     })
     .await
@@ -203,4 +222,24 @@ where
         }
     });
     futures_util::future::join_all(reads).await
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn rejects_invalid_references_before_fetch_and_wrong_bytes_before_caching() {
+    let dir = super::tests::temp_dir("invalid-blobs");
+    let reference = blob_ref_for_base64("+/8=");
+    let refs = vec![
+        format!("blob:sha256:{}", "A".repeat(64)),
+        reference[..reference.len() - 1].to_owned(),
+        reference.clone(),
+    ];
+    let result = resolve_refs(&dir, 1 << 20, refs, |requested| {
+        assert_eq!(requested, reference);
+        async { Some("AAAA".into()) }
+    })
+    .await;
+    assert_eq!(result, [None, None, None]);
+    assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+    std::fs::remove_dir(dir).unwrap();
 }
