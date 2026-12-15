@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import {
 	buildWrapper,
+	compressorUsage,
 	crateFilterCoverage,
 	discoverTestBinaries,
 	includesCrate,
@@ -21,7 +22,8 @@ import {
 } from "../.github/actions/native-check/unit-shard.mjs";
 import { cargoPath, rustcPath } from "./cargo";
 
-// #638: macOS arm64 runs momo-core's unit tests on the integration leg, every other lib crate's on the unit leg.
+// #638: macOS arm64 runs momo-core's unit tests on the integration leg. #706: momo-agentctl's on a unit leg of their
+// own, every other lib crate's on a third, and clippy (targets) on a runner `tauri` gives back (native-mac-targets).
 
 const ROOT = join(import.meta.dirname, "..");
 const ACTION_DIR = join(ROOT, ".github/actions/native-check");
@@ -46,8 +48,17 @@ interface MatrixEntry {
 	"unit-crates"?: string;
 }
 
+interface Job {
+	name?: string;
+	needs?: string | string[];
+	if?: string;
+	"runs-on"?: string;
+	steps?: Step[];
+	strategy?: { matrix?: { include?: MatrixEntry[] } };
+}
+
 const releaseWorkflow = parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as {
-	jobs: Record<string, { steps?: Step[]; strategy?: { matrix?: { include?: MatrixEntry[] } } }>;
+	jobs: Record<string, Job>;
 };
 const action = parse(readFileSync(join(ACTION_DIR, "action.yml"), "utf8")) as {
 	inputs: Record<string, { default?: string }>;
@@ -60,13 +71,14 @@ const step = (name: string) => steps.find(item => item.name === name);
 const stepIndex = (name: string) => steps.findIndex(item => item.name === name);
 const INTEGRATION_UNIT_STEP = `cargo test (unit ${expr("inputs.unit-crates")}, beside bins and integration)`;
 
-describe("release.yml native unit tests split across the macOS legs (#638)", () => {
-	it("pins momo_core's unit tests to the macOS integration leg and every other lib crate's to the unit leg", () => {
+describe("release.yml native unit tests split across the macOS legs (#638, #706)", () => {
+	it("pins momo_core's unit tests to the integration leg, momo_agentctl's to a leg of their own and the rest to a third", () => {
 		const mac = nativeMatrix.filter(entry => String(entry.os).startsWith("macos"));
+		// One unit leg built all nine crates' tests and linked momo-agentctl's last, 367-468 s in (9m08s, run 49635843880).
 		expect(mac.map(entry => [entry.name, entry.checks, entry["unit-crates"]])).toEqual([
 			["macos arm64 clippy (tests)", "clippy-lib-test", undefined],
-			["macos arm64 clippy (targets)", "clippy-targets", undefined],
-			["macos arm64 unit", "unit", "!momo_core"],
+			["macos arm64 unit (remaining crates)", "unit", "!momo_core,momo_agentctl"],
+			["macos arm64 unit (agentctl)", "unit", "momo_agentctl"],
 			["macos arm64 integration", "integration", "momo_core"],
 		]);
 		// Linux remains unsplit. ci-workflow.test.ts pins the Windows partition.
@@ -96,7 +108,69 @@ describe("release.yml native unit tests split across the macOS legs (#638)", () 
 			expect(crateFilterCoverage(unitTestLegs(legs)), os).toEqual([]);
 		}
 	});
+
+	it("runs macOS clippy (targets) on a runner `tauri` gives back, gated by publish like every native leg", () => {
+		const late = releaseWorkflow.jobs["native-mac-targets"];
+		expect(late?.name).toBe("native (macos arm64 clippy (targets))");
+		expect(late?.["runs-on"]).toBe("macos-latest");
+		expect(late?.needs).toEqual(["prepare", "tauri"]);
+		// The lint needs nothing `tauri` makes: it waits for its runner, not for its verdict.
+		for (const condition of [
+			"!cancelled()",
+			"needs.prepare.result == 'success'",
+			"needs.prepare.outputs.release == 'true'",
+			"needs.prepare.outputs.ci_verified != 'true'",
+		])
+			expect(late?.if).toContain(condition);
+		expect(late?.steps?.find(item => item.uses === "./.github/actions/native-check")?.with).toEqual({
+			checks: "clippy-targets",
+		});
+		expect(nativeMatrix.some(entry => entry.checks === "clippy-targets")).toBe(false);
+		const publish = releaseWorkflow.jobs.publish;
+		expect(publish?.needs).toContain("native-mac-targets");
+		expect(publish?.if).toContain("needs.native.result == 'skipped' && needs.native-mac-targets.result == 'skipped'");
+		expect(publish?.if).toContain("needs.native.result == 'success' && needs.native-mac-targets.result == 'success'");
+	});
+
+	it("leaves each macOS unit leg only the libs its own tests link (the workspace's real crate graph)", () => {
+		const graph = workspaceGraph();
+		const plan = (name: string) => {
+			const filter = parseCrateFilter(nativeMatrix.find(entry => entry.name === name)?.["unit-crates"]);
+			if (!filter) throw new Error(`${name} has no unit-crates`);
+			return standInPlan(graph, filter, { libs: true });
+		};
+		const names = (libs: { name: string }[]) => libs.map(lib => lib.name).sort();
+		const agentctl = plan("macos arm64 unit (agentctl)");
+		expect(names(agentctl.run)).toEqual(["momo_agentctl"]);
+		expect(names(agentctl.stubLibs)).toEqual(["momo_agentctl"]);
+		const rest = plan("macos arm64 unit (remaining crates)");
+		expect(names(rest.stubTests)).toEqual(["momo_agentctl", "momo_core"]);
+		// Once a remaining crate's tests link momo-agent, that leg builds its 117k-line lib again: rebalance the legs.
+		expect(names(rest.stubLibs)).toEqual(["momo_agent", "momo_agentctl"]);
+	});
 });
+
+/** `cargo metadata` of native/momo with its workspace edges as `resolve` (from `--no-deps`, offline: no registry). */
+function workspaceGraph() {
+	const metadata = JSON.parse(
+		execFileSync(
+			cargoPath() ?? "cargo",
+			["metadata", "--no-deps", "--format-version", "1", "--manifest-path", join(ROOT, "native/momo/Cargo.toml")],
+			{ encoding: "utf8" },
+		),
+	) as {
+		packages: { id: string; name: string; dependencies: { name: string; kind: string | null }[] }[];
+	};
+	const ids = new Map(metadata.packages.map(pkg => [pkg.name, pkg.id]));
+	const nodes = metadata.packages.map(pkg => ({
+		id: pkg.id,
+		// Every platform's dependencies: more edges only keep more libs real.
+		deps: pkg.dependencies
+			.filter(dep => ids.has(dep.name))
+			.map(dep => ({ pkg: ids.get(dep.name), dep_kinds: [{ kind: dep.kind }] })),
+	}));
+	return JSON.stringify({ ...metadata, resolve: { nodes } });
+}
 
 describe("native-check action: unit-crates (#638)", () => {
 	it("defaults unit-crates to every lib crate and forwards it to both unit steps", () => {
@@ -338,6 +412,23 @@ describe("unit-shard.mjs stand-in plan (#638)", () => {
 			["momo_core", ["lib"]],
 			["smoke", ["test"]],
 		]);
+	});
+});
+
+describe("unit-shard.mjs memory readout (#706)", () => {
+	it("reads the compressor from macOS vm_stat, since hosted macOS runners have no swap", () => {
+		const vmStat = [
+			"Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+			"Pages free:                                3712.",
+			"Pages occupied by compressor:            131072.",
+			"Decompressions:                          912345.",
+			"Compressions:                           1234567.",
+			"Swapins:                                      0.",
+			"Swapouts:                                     0.",
+		].join("\n");
+		expect(compressorUsage(vmStat)).toEqual({ bytes: 2 * 2 ** 30, compressions: 1234567, decompressions: 912345 });
+		expect(compressorUsage(vmStat.replace("Decompressions", "Other"))).toBeNull();
+		expect(compressorUsage("")).toBeNull();
 	});
 });
 
