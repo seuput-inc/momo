@@ -1,5 +1,5 @@
 import type { ContextUsage, RpcContextUsageBreakdown, RpcPromptCacheStatus } from "../../shared/rpc-types";
-import { formatClock, formatSpan, formatTokens } from "./format";
+import { formatClock, formatSpan } from "./format";
 
 /**
  * Context numbers as a display surface should read them.
@@ -30,13 +30,6 @@ export function contextUsageView(
 		remainingTokens: capacityKnown ? Math.max(0, contextWindow - usedTokens) : 0,
 		usedTokens,
 	};
-}
-
-/** `161.9k/1.0M`, or the bare reading when there is no capacity to compare against. */
-export function formatContextUsage(view: ContextUsageView): string {
-	return view.capacityKnown
-		? `${formatTokens(view.usedTokens)}/${formatTokens(view.contextWindow)}`
-		: formatTokens(view.usedTokens);
 }
 
 /** The ring turns warning from this share of the compaction point on: one more long turn may compact. */

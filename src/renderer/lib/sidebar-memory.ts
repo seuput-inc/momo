@@ -193,11 +193,6 @@ export function parseSidebarFamilies(value: unknown): SidebarFamilies {
 	return { expanded: parsePaths(record.expanded), hidden: parsePaths(record.hidden) };
 }
 
-/** `true`/`false` as saved; anything else (never saved, malformed) is null: the sidebar shows. */
-export function parseSidebarVisible(value: unknown): boolean | null {
-	return typeof value === "boolean" ? value : null;
-}
-
 function readMirror(key: string): unknown {
 	try {
 		const raw = localStorage.getItem(key);

@@ -131,10 +131,6 @@ export interface ThemeSetChoice {
 	mode: ThemeMode;
 }
 
-export function getSystemThemePair(): SystemThemePair {
-	return systemPair;
-}
-
 /** The id a selection shows right now ("system" resolves via the OS scheme and the System pair). */
 export function resolveThemeName(selection: ThemeSelection): ThemeName {
 	return selection === "system" ? systemPair[resolveTheme("system")] : selection;

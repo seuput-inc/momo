@@ -442,8 +442,3 @@ export function botOfSession(
 		? bots.find(bot => bot.device === device && isRegisteredBotSession(bot, session, options))
 		: undefined;
 }
-
-/** Every bot the views list: this computer's, then each paired host's (`device` set). */
-export function useBots(): readonly Bot[] {
-	return useBotsStore(s => s.state.bots);
-}
