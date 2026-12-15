@@ -15,6 +15,7 @@
  *   replaced and inline image bytes are not kept; nothing here ever holds a login, a key or a pairing secret.
  * - Never authoritative: a reader treats a snapshot as the guess to paint, and the live read replaces it.
  */
+import { localStore } from "./browser-storage";
 
 export const SNAPSHOT_VERSION = 1;
 export const SNAPSHOT_KINDS = ["shell", "tabs", "sessions", "transcript", "usage", "models", "panel"] as const;
@@ -300,20 +301,11 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 	};
 }
 
-function browserStorage(): SnapshotStorage | null {
-	try {
-		// Safari private mode and a locked-down profile throw on access.
-		return typeof localStorage === "undefined" ? null : localStorage;
-	} catch {
-		return null;
-	}
-}
-
 let shared: SnapshotCache | null = null;
 
 /** The page's one cache over localStorage (null storage: every read misses and every write is refused). */
 export function snapshots(): SnapshotCache {
-	shared ??= createSnapshotCache({ storage: browserStorage() });
+	shared ??= createSnapshotCache({ storage: localStore() });
 	return shared;
 }
 

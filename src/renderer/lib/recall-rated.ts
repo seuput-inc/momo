@@ -6,6 +6,7 @@
  * click never sends the feedback twice. A failed send is not kept: the button offers it again.
  */
 import { useSyncExternalStore } from "react";
+import { readEntries, saveSessionHistory, sessionStore } from "./browser-storage";
 
 const STORAGE_KEY = "omp.recallRated";
 export const RECALL_RATED_LIMIT = 300;
@@ -16,24 +17,8 @@ let cache: Set<string> | null = null;
 const live = new Map<string, "saving" | "failed">();
 const listeners = new Set<() => void>();
 
-function storage(): Storage | undefined {
-	try {
-		return globalThis.sessionStorage;
-	} catch {
-		return undefined;
-	}
-}
-
 function load(): Set<string> {
-	if (cache) return cache;
-	cache = new Set();
-	try {
-		const raw = storage()?.getItem(STORAGE_KEY);
-		const entries: unknown = raw ? JSON.parse(raw) : [];
-		if (Array.isArray(entries)) for (const entry of entries) if (typeof entry === "string") cache.add(entry);
-	} catch {
-		// A damaged entry only costs the remembered ratings.
-	}
+	cache ??= new Set(readEntries(sessionStore(), STORAGE_KEY, entry => typeof entry === "string"));
 	return cache;
 }
 
@@ -41,16 +26,7 @@ function keep(key: string): void {
 	const done = load();
 	done.delete(key);
 	done.add(key);
-	while (done.size > RECALL_RATED_LIMIT) {
-		const oldest = done.values().next().value;
-		if (oldest === undefined) break;
-		done.delete(oldest);
-	}
-	try {
-		storage()?.setItem(STORAGE_KEY, JSON.stringify([...done]));
-	} catch {
-		// Full or unavailable storage: memory still holds it for this page.
-	}
+	saveSessionHistory(STORAGE_KEY, done, RECALL_RATED_LIMIT);
 }
 
 function changed(): void {
