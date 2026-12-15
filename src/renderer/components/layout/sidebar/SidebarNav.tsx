@@ -82,6 +82,30 @@ export function useOfferedNavRows(): SidebarNavRow[] {
 	return SIDEBAR_NAV.filter(row => row !== "phone" || !onPhonePage);
 }
 
+export function useSidebarNavMenu() {
+	const t = useT();
+	const [target, setTarget] = useState<{ row: SidebarNavRow; anchor: ContextMenuAnchor } | null>(null);
+	const menu = target && (
+		<ContextMenu
+			ariaLabel={t("sidebar.pin.menu", { name: t(SIDEBAR_NAV_ROWS[target.row].labelKey) })}
+			items={[
+				{
+					id: "nav-hide",
+					label: t("sidebar.nav.hide"),
+					onSelect: () => {
+						setTarget(null);
+						useSidebarFolds.getState().setNavHidden(target.row, true);
+					},
+				},
+			]}
+			onClose={() => setTarget(null)}
+			x={target.anchor.x}
+			y={target.anchor.y}
+		/>
+	);
+	return { menu, openMenu: (row: SidebarNavRow, anchor: ContextMenuAnchor) => setTarget({ row, anchor }) };
+}
+
 export function SidebarNav() {
 	const t = useT();
 	const destination = useUiStore(s => s.destination);
@@ -90,13 +114,13 @@ export function SidebarNav() {
 	const hidden = useSidebarFolds(s => s.navHidden);
 	const touch = useShellInput() === "touch";
 	const rows = useOfferedNavRows().filter(row => hidden[row] !== true);
-	const [menu, setMenu] = useState<{ row: SidebarNavRow; anchor: ContextMenuAnchor } | null>(null);
+	const { menu, openMenu } = useSidebarNavMenu();
 	if (rows.length === 0) return null;
 	const onKeyDown = (row: SidebarNavRow) => (event: ReactKeyboardEvent<HTMLElement>) => {
 		if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
 		event.preventDefault();
 		const rect = event.currentTarget.getBoundingClientRect();
-		setMenu({ row, anchor: { x: rect.left || 8, y: rect.bottom || 8 } });
+		openMenu(row, { x: rect.left || 8, y: rect.bottom || 8 });
 	};
 	return (
 		<nav aria-label={t("sidebar.nav.label")} className="omp-sidebar-nav" data-sidebar-nav>
@@ -120,7 +144,7 @@ export function SidebarNav() {
 						icon={<Icon />}
 						key={row}
 						onClick={open}
-						onContextMenu={event => setMenu({ row, anchor: anchorFromEvent(event) })}
+						onContextMenu={event => openMenu(row, anchorFromEvent(event))}
 						onKeyDown={onKeyDown(row)}
 						size="sm"
 						variant="ghost"
@@ -148,24 +172,7 @@ export function SidebarNav() {
 					cell
 				);
 			})}
-			{menu && (
-				<ContextMenu
-					ariaLabel={t("sidebar.pin.menu", { name: t(SIDEBAR_NAV_ROWS[menu.row].labelKey) })}
-					items={[
-						{
-							id: "nav-hide",
-							label: t("sidebar.nav.hide"),
-							onSelect: () => {
-								setMenu(null);
-								useSidebarFolds.getState().setNavHidden(menu.row, true);
-							},
-						},
-					]}
-					onClose={() => setMenu(null)}
-					x={menu.anchor.x}
-					y={menu.anchor.y}
-				/>
-			)}
+			{menu}
 		</nav>
 	);
 }
