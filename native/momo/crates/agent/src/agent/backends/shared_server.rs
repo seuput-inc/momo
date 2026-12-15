@@ -15,7 +15,7 @@ use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::Hash;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
@@ -370,22 +370,86 @@ impl Lifecycle {
     }
 }
 
+/// Process identity, pipes and lifecycle shared by both protocol adapters.
+pub struct ServerState<S: PooledServer> {
+    server_id: u64,
+    key: S::Key,
+    pub(super) pid: StdMutex<Option<u32>>,
+    next_rpc_id: AtomicU64,
+    stdin_tx: StdMutex<Option<mpsc::UnboundedSender<String>>>,
+    lifecycle: StdMutex<Lifecycle>,
+    pub(super) handshake: ServerHandshake<S::Caps>,
+    pub(super) exited_tx: watch::Sender<bool>,
+    exited_rx: watch::Receiver<bool>,
+}
+
+impl<S: PooledServer> ServerState<S> {
+    pub(super) fn new(key: S::Key, ids: &AtomicU64) -> Self {
+        let (exited_tx, exited_rx) = watch::channel(false);
+        Self {
+            server_id: ids.fetch_add(1, Ordering::Relaxed),
+            key,
+            pid: StdMutex::new(None),
+            next_rpc_id: AtomicU64::new(1),
+            stdin_tx: StdMutex::new(None),
+            lifecycle: Lifecycle::new(),
+            handshake: ServerHandshake::new(),
+            exited_tx,
+            exited_rx,
+        }
+    }
+}
+
 /// One multiplexed CLI process a [`SharedPool`] hands out leases on (`codex app-server`, `agy acp`).
 pub trait PooledServer: Send + Sync + Sized + 'static {
     type Key: Eq + Hash + Clone + Send + Sync + 'static;
+    type Caps: Clone + Default + Send + Sync + 'static;
+    type Event: Send + 'static;
     /// What the pool keeps for opening new servers.
     type Io: Send + Sync + 'static;
-    /// The account a server's credentials belong to.
+    const NAME: &'static str;
+
+    fn state(&self) -> &ServerState<Self>;
     fn account_of(key: &Self::Key) -> Option<&str>;
-    fn key(&self) -> &Self::Key;
-    fn id(&self) -> u64;
-    fn lifecycle(&self) -> &StdMutex<Lifecycle>;
-    fn stdin(&self) -> &StdMutex<Option<mpsc::UnboundedSender<String>>>;
-    fn exited(&self) -> &watch::Receiver<bool>;
-    /// The `initialize` handshake has not settled yet.
-    fn initializing(&self) -> bool;
-    /// Fails every waiter on the handshake and reports the process gone.
-    fn fail_init(&self, err: AgentError);
+    fn register_lease(&self, lease_id: u64, queue: Arc<LeaseQueue<Self::Event>>);
+    fn unregister_lease(&self, lease_id: u64);
+
+    fn key(&self) -> &Self::Key {
+        &self.state().key
+    }
+
+    fn id(&self) -> u64 {
+        self.state().server_id
+    }
+
+    fn pid(&self) -> Option<u32> {
+        *self.state().pid.relock()
+    }
+
+    fn next_id(&self) -> u64 {
+        self.state().next_rpc_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn lifecycle(&self) -> &StdMutex<Lifecycle> {
+        &self.state().lifecycle
+    }
+
+    fn stdin(&self) -> &StdMutex<Option<mpsc::UnboundedSender<String>>> {
+        &self.state().stdin_tx
+    }
+
+    fn exited(&self) -> &watch::Receiver<bool> {
+        &self.state().exited_rx
+    }
+
+    fn initializing(&self) -> bool {
+        self.state().handshake.pending()
+    }
+
+    fn fail_init(&self, err: AgentError) {
+        self.state().handshake.finish(Err(err));
+        let _ = self.state().exited_tx.send(true);
+    }
 
     fn is_alive(&self) -> bool {
         let lc = self.lifecycle().relock();
@@ -456,6 +520,91 @@ pub trait PooledServer: Send + Sync + Sized + 'static {
     }
 }
 
+/// A registered route owns one lease from checkout through the end of delivery.
+/// Dropping a pending acquisition releases it just like dropping a ready lease.
+pub struct ServerLease<S: PooledServer> {
+    pub(super) lease_id: u64,
+    pool: Weak<SharedPool<S>>,
+    pub(super) server: Arc<S>,
+    pub(super) caps: S::Caps,
+    pub(super) queue: Arc<LeaseQueue<S::Event>>,
+    released: AtomicBool,
+}
+
+impl<S: PooledServer> ServerLease<S> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn server_id(&self) -> u64 {
+        self.server.id()
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.server.pid()
+    }
+
+    pub fn next_id(&self) -> u64 {
+        self.server.next_id()
+    }
+
+    pub fn is_alive(&self) -> bool {
+        !self.released.load(Ordering::SeqCst) && self.server.is_alive()
+    }
+
+    pub(super) fn check_active(&self) -> Result<(), AgentError> {
+        if self.released.load(Ordering::SeqCst) {
+            return Err(AgentError::Transport {
+                message: format!("{} lease already released", S::NAME),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn queue(&self) -> Arc<LeaseQueue<S::Event>> {
+        Arc::clone(&self.queue)
+    }
+
+    /// Retire the server while allowing sibling leases to finish.
+    pub fn drain_server(&self) {
+        if let Some(pool) = self.pool.upgrade() {
+            pool.drain_server(&self.server);
+        } else if self.server.mark_draining() {
+            self.server.initiate_shutdown();
+        }
+    }
+
+    /// Unregister this route exactly once, before returning the lease to the pool.
+    pub fn release(&self) -> bool {
+        if self.released.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        self.server.unregister_lease(self.lease_id);
+        if let Some(pool) = self.pool.upgrade() {
+            return pool.release_server_lease(&self.server);
+        }
+        // The pool is gone. Only its last lease can stop this server.
+        let mut lc = self.server.lifecycle().relock();
+        lc.active_leases = lc.active_leases.saturating_sub(1);
+        let should_shutdown = lc.active_leases == 0;
+        drop(lc);
+        if should_shutdown {
+            self.server.initiate_shutdown();
+        }
+        should_shutdown
+    }
+
+    /// Only the last lease that triggered immediate shutdown waits for process reaping.
+    pub async fn release_and_wait_if_shutting_down(&self) {
+        if self.release() {
+            self.server.wait_exited().await;
+        }
+    }
+}
+
+impl<S: PooledServer> Drop for ServerLease<S> {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
 struct PoolState<S: PooledServer> {
     active: HashMap<S::Key, Arc<S>>,
     draining: Vec<Arc<S>>,
@@ -497,11 +646,7 @@ impl<S: PooledServer> SharedPool<S> {
     }
 
     /// Leases the live server for `key`, or places a new one from `create` (`true`: the caller opens it).
-    pub(super) fn checkout(
-        &self,
-        key: S::Key,
-        create: impl FnOnce(S::Key) -> Arc<S>,
-    ) -> (Arc<S>, bool) {
+    fn checkout(&self, key: S::Key, create: impl FnOnce(S::Key) -> Arc<S>) -> (Arc<S>, bool) {
         let mut state = self.state.relock();
         if let Some(existing) = state.active.get(&key).cloned() {
             if existing.try_add_lease() {
@@ -517,6 +662,34 @@ impl<S: PooledServer> SharedPool<S> {
         let created = create(key.clone());
         state.active.insert(key, Arc::clone(&created));
         (created, true)
+    }
+
+    /// Register before launching so cancellation during the handshake always drops a lease.
+    /// Only the last cancelled waiter can shut down a still-initializing server.
+    pub(super) async fn acquire_lease(
+        self: &Arc<Self>,
+        key: S::Key,
+        create: impl FnOnce(S::Key) -> Arc<S>,
+        ids: &AtomicU64,
+        launch: impl FnOnce(&Arc<S>) -> Result<(), AgentError>,
+    ) -> Result<Arc<ServerLease<S>>, AgentError> {
+        let (server, is_creator) = self.checkout(key, create);
+        let lease_id = ids.fetch_add(1, Ordering::Relaxed);
+        let queue = LeaseQueue::new();
+        server.register_lease(lease_id, Arc::clone(&queue));
+        let mut lease = ServerLease {
+            lease_id,
+            pool: Arc::downgrade(self),
+            server,
+            caps: S::Caps::default(),
+            queue,
+            released: AtomicBool::new(false),
+        };
+        if is_creator {
+            launch(&lease.server)?;
+        }
+        lease.caps = lease.server.state().handshake.wait(S::NAME).await?;
+        Ok(Arc::new(lease))
     }
 
     /// Runs `initialize` on a server just opened (`opened`), retiring it when either fails.
@@ -554,7 +727,7 @@ impl<S: PooledServer> SharedPool<S> {
     }
 
     /// Gives back one lease on `server`; `true` when that made it shut down now.
-    pub(super) fn release_server_lease(self: &Arc<Self>, server: &Arc<S>) -> bool {
+    fn release_server_lease(self: &Arc<Self>, server: &Arc<S>) -> bool {
         let still_initializing = server.initializing();
         let (shut_down_now, idle_arm) = {
             let mut lc = server.lifecycle().relock();
@@ -603,30 +776,6 @@ impl<S: PooledServer> SharedPool<S> {
             });
         }
         false
-    }
-
-    /// Gives back a lease of `pool` (or of a server whose pool is gone); `true` when the server shut down now.
-    pub(super) fn release_lease(pool: &Weak<Self>, server: &Arc<S>) -> bool {
-        if let Some(pool) = pool.upgrade() {
-            return pool.release_server_lease(server);
-        }
-        let mut lc = server.lifecycle().relock();
-        lc.active_leases = lc.active_leases.saturating_sub(1);
-        let should_shutdown = lc.active_leases == 0;
-        drop(lc);
-        if should_shutdown {
-            server.initiate_shutdown();
-        }
-        should_shutdown
-    }
-
-    /// Retires `server` from `pool` (or alone when the pool is gone); idle, it stops at once.
-    pub(super) fn drain_lease(pool: &Weak<Self>, server: &Arc<S>) {
-        if let Some(pool) = pool.upgrade() {
-            pool.drain_server(server);
-        } else if server.mark_draining() {
-            server.initiate_shutdown();
-        }
     }
 
     pub fn drain_server(&self, server: &Arc<S>) {

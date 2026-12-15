@@ -22,13 +22,13 @@
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 
 use super::antigravity::{
     AGY_ACP_HANDSHAKE_TIMEOUT, AcpRpcFailure, AcpRpcWaiter, EphemeralAntigravityAuth,
@@ -41,7 +41,7 @@ use super::detect::{
     spawn_cli_child,
 };
 use super::shared_server::{
-    LeaseQueue, Lifecycle, PooledServer, ServerHandshake, SharedPool, account_revision,
+    LeaseQueue, PooledServer, ServerLease, ServerState, SharedPool, account_revision,
     register_profile_evict_hook, sanitize_shared_env, session_lease_fingerprint,
 };
 use crate::agent::parsers::non_empty_str;
@@ -147,82 +147,72 @@ struct AcpRoutes {
 
 /// One shared `agy acp` process serving 0..N concurrent leased ACP sessions.
 pub struct AcpSharedServer {
-    server_id: u64,
-    key: AcpServerKey,
-    pid: StdMutex<Option<u32>>,
-    next_rpc_id: AtomicU64,
-    stdin_tx: StdMutex<Option<mpsc::UnboundedSender<String>>>,
+    state: ServerState<Self>,
     rpc_waiters: StdMutex<HashMap<u64, AcpRpcWaiter>>,
     routes: StdMutex<AcpRoutes>,
-    lifecycle: StdMutex<Lifecycle>,
-    handshake: ServerHandshake<AcpServerCaps>,
-    exited_tx: watch::Sender<bool>,
-    exited_rx: watch::Receiver<bool>,
 }
 
 impl PooledServer for AcpSharedServer {
     type Key = AcpServerKey;
     type Io = ();
+    type Caps = AcpServerCaps;
+    type Event = AcpLeaseEvent;
+    const NAME: &'static str = "agy acp";
+
+    fn state(&self) -> &ServerState<Self> {
+        &self.state
+    }
+
     fn account_of(key: &Self::Key) -> Option<&str> {
         key.account_id.as_deref()
     }
-    fn key(&self) -> &Self::Key {
-        &self.key
+
+    fn register_lease(&self, lease_id: u64, queue: Arc<LeaseQueue<AcpLeaseEvent>>) {
+        self.routes.relock().leases.insert(lease_id, queue);
     }
-    fn id(&self) -> u64 {
-        self.server_id
-    }
-    fn lifecycle(&self) -> &StdMutex<Lifecycle> {
-        &self.lifecycle
-    }
-    fn stdin(&self) -> &StdMutex<Option<mpsc::UnboundedSender<String>>> {
-        &self.stdin_tx
-    }
-    fn exited(&self) -> &watch::Receiver<bool> {
-        &self.exited_rx
-    }
-    fn initializing(&self) -> bool {
-        self.handshake.pending()
-    }
-    fn fail_init(&self, err: AgentError) {
-        self.handshake.finish(Err(err));
-        let _ = self.exited_tx.send(true);
+
+    fn unregister_lease(&self, lease_id: u64) {
+        let (queue, orphaned_perms) = {
+            let mut routes = self.routes.relock();
+            routes
+                .by_session_id
+                .retain(|_, &mut owner| owner != lease_id);
+            let mut orphaned = Vec::new();
+            routes.by_perm_req.retain(|_, held| {
+                if held.lease_id == lease_id {
+                    orphaned.push((held.id.clone(), held.params.clone()));
+                    false
+                } else {
+                    true
+                }
+            });
+            (routes.leases.remove(&lease_id), orphaned)
+        };
+        for (id, params) in orphaned_perms {
+            let _ = self.send_frame(&acp_permission_response_frame(
+                id,
+                &params,
+                &ApprovalDecision::Cancelled,
+            ));
+        }
+        if let Some(queue) = queue {
+            queue.close(true);
+        }
     }
 }
 
 impl AcpSharedServer {
     fn new(key: AcpServerKey) -> Arc<Self> {
-        let (exited_tx, exited_rx) = watch::channel(false);
         Arc::new(Self {
-            server_id: NEXT_ACP_SERVER_ID.fetch_add(1, Ordering::Relaxed),
-            key,
-            pid: StdMutex::new(None),
-            next_rpc_id: AtomicU64::new(1),
-            stdin_tx: StdMutex::new(None),
+            state: ServerState::new(key, &NEXT_ACP_SERVER_ID),
             rpc_waiters: StdMutex::new(HashMap::new()),
             routes: StdMutex::new(AcpRoutes::default()),
-            lifecycle: Lifecycle::new(),
-            handshake: ServerHandshake::new(),
-            exited_tx,
-            exited_rx,
         })
-    }
-
-    pub fn server_id(&self) -> u64 {
-        self.server_id
-    }
-
-    pub fn pid(&self) -> Option<u32> {
-        *self.pid.relock()
-    }
-
-    pub fn next_id(&self) -> u64 {
-        self.next_rpc_id.fetch_add(1, Ordering::Relaxed)
     }
 
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
         let tx = self
-            .stdin_tx
+            .stdin()
             .relock()
             .clone()
             .ok_or_else(|| AgentError::Transport {
@@ -274,39 +264,6 @@ impl AcpSharedServer {
         }
     }
 
-    fn register_lease(&self, lease_id: u64, queue: Arc<LeaseQueue<AcpLeaseEvent>>) {
-        self.routes.relock().leases.insert(lease_id, queue);
-    }
-
-    fn unregister_lease(&self, lease_id: u64) {
-        let (queue, orphaned_perms) = {
-            let mut routes = self.routes.relock();
-            routes
-                .by_session_id
-                .retain(|_, &mut owner| owner != lease_id);
-            let mut orphaned = Vec::new();
-            routes.by_perm_req.retain(|_, held| {
-                if held.lease_id == lease_id {
-                    orphaned.push((held.id.clone(), held.params.clone()));
-                    false
-                } else {
-                    true
-                }
-            });
-            (routes.leases.remove(&lease_id), orphaned)
-        };
-        for (id, params) in orphaned_perms {
-            let _ = self.send_frame(&acp_permission_response_frame(
-                id,
-                &params,
-                &ApprovalDecision::Cancelled,
-            ));
-        }
-        if let Some(queue) = queue {
-            queue.close(true);
-        }
-    }
-
     fn bind_session(&self, lease_id: u64, session_id: &str) {
         self.routes
             .relock()
@@ -334,39 +291,39 @@ impl AcpSharedServer {
     }
 
     fn spawn_process(self: &Arc<Self>, pool: Weak<AcpSharedServerPool>) -> Result<(), AgentError> {
-        let ephemeral_auth: Option<EphemeralAntigravityAuth> = match self.key.account_id.as_deref()
-        {
-            Some(account_id) => Some(materialize_antigravity_auth(
-                crate::accounts::shared_registry(),
-                account_id,
-                &self.key.env,
-            )?),
-            None => None,
-        };
+        let ephemeral_auth: Option<EphemeralAntigravityAuth> =
+            match self.key().account_id.as_deref() {
+                Some(account_id) => Some(materialize_antigravity_auth(
+                    crate::accounts::shared_registry(),
+                    account_id,
+                    &self.key().env,
+                )?),
+                None => None,
+            };
         let mut dummy_spec = SessionSpec::new("acp-shared", std::env::temp_dir());
-        dummy_spec.extra_args.clone_from(&self.key.extra_args);
-        let launch_mode = if self.key.full_access {
+        dummy_spec.extra_args.clone_from(&self.key().extra_args);
+        let launch_mode = if self.key().full_access {
             ApprovalMode::FullAccess
         } else {
             ApprovalMode::Ask
         };
         let mut cmd_spec = build_antigravity_acp_command(
-            self.key.binary.clone(),
+            self.key().binary.clone(),
             &dummy_spec,
             launch_mode,
-            self.key.is_windows,
+            self.key().is_windows,
         );
-        pin_acp_profile(&mut cmd_spec, &self.key.env);
+        pin_acp_profile(&mut cmd_spec, &self.key().env);
         let neutral_cwd = std::env::temp_dir();
-        let mut cmd = build_tokio_command(&cmd_spec, Some(&neutral_cwd), &self.key.env, &[]);
-        self.key.restart.apply(&mut cmd);
+        let mut cmd = build_tokio_command(&cmd_spec, Some(&neutral_cwd), &self.key().env, &[]);
+        self.key().restart.apply(&mut cmd);
         let (mut child, mut process_tree) = spawn_cli_child(
             &mut cmd,
             "agy acp",
             ProviderCliKind::Antigravity,
-            &self.key.binary,
+            &self.key().binary,
         )?;
-        *self.pid.relock() = child.id();
+        *self.state.pid.relock() = child.id();
 
         let mut child_stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
             message: "agy acp child stdin pipe unavailable".to_owned(),
@@ -377,7 +334,7 @@ impl AcpSharedServer {
         let stderr_task = spawn_shared_agy_stderr(child.stderr.take(), Arc::downgrade(self));
 
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        *self.stdin_tx.relock() = Some(stdin_tx);
+        *self.stdin().relock() = Some(stdin_tx);
 
         let writer_task = tokio::spawn(async move {
             while let Some(line) = stdin_rx.recv().await {
@@ -392,7 +349,7 @@ impl AcpSharedServer {
         });
 
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
-        self.lifecycle.relock().shutdown_tx = Some(shutdown_tx);
+        self.lifecycle().relock().shutdown_tx = Some(shutdown_tx);
 
         let server = Arc::clone(self);
         tokio::spawn(async move {
@@ -432,7 +389,7 @@ impl AcpSharedServer {
             server.mark_exited();
 
             if let Some(pool) = pool.upgrade() {
-                pool.evict_server(server.server_id);
+                pool.evict_server(server.id());
             }
 
             let exit_msg = match exit_status {
@@ -445,7 +402,7 @@ impl AcpSharedServer {
             let err = AgentError::Transport {
                 message: exit_msg.clone(),
             };
-            server.handshake.fail_if_pending(&err);
+            server.state.handshake.fail_if_pending(&err);
 
             let waiters: Vec<AcpRpcWaiter> = server
                 .rpc_waiters
@@ -469,7 +426,7 @@ impl AcpSharedServer {
                 let _ = queue.push_control_now(AcpLeaseEvent::ServerExited);
                 queue.close(false);
             }
-            let _ = server.exited_tx.send(true);
+            let _ = server.state.exited_tx.send(true);
         });
 
         Ok(())
@@ -496,11 +453,11 @@ impl AcpSharedServer {
                     mcp_sse: result.pointer("/agentCapabilities/mcpCapabilities/sse")
                         == Some(&Value::Bool(true)),
                 };
-                self.handshake.finish(Ok(caps));
+                self.state.handshake.finish(Ok(caps));
                 Ok(caps)
             }
             Err(err) => {
-                self.handshake.finish(Err(err.clone()));
+                self.state.handshake.finish(Err(err.clone()));
                 Err(err)
             }
         }
@@ -690,21 +647,9 @@ fn forward_warning_line(server: &Weak<AcpSharedServer>, line: &[u8]) {
 }
 
 /// Active lease held by one `AntigravitySessionRuntime` on an [`AcpSharedServer`].
-pub struct AcpServerLease {
-    lease_id: u64,
-    pool: Weak<AcpSharedServerPool>,
-    server: Arc<AcpSharedServer>,
-    caps: AcpServerCaps,
-    queue: Arc<LeaseQueue<AcpLeaseEvent>>,
-    released: AtomicBool,
-}
+pub type AcpServerLease = ServerLease<AcpSharedServer>;
 
-impl AcpServerLease {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn server_id(&self) -> u64 {
-        self.server.server_id()
-    }
-
+impl ServerLease<AcpSharedServer> {
     /// Waits until this lease's delivery task has processed every event queued before this call.
     pub async fn flush_delivery(&self) {
         let (tx, rx) = oneshot::channel();
@@ -713,28 +658,12 @@ impl AcpServerLease {
         }
     }
 
-    pub fn pid(&self) -> Option<u32> {
-        self.server.pid()
-    }
-
     pub fn caps(&self) -> AcpServerCaps {
         self.caps
     }
 
-    pub fn is_alive(&self) -> bool {
-        !self.released.load(Ordering::SeqCst) && self.server.is_alive()
-    }
-
-    pub fn next_id(&self) -> u64 {
-        self.server.next_id()
-    }
-
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
-        if self.released.load(Ordering::SeqCst) {
-            return Err(AgentError::Transport {
-                message: "agy acp lease already released".to_owned(),
-            });
-        }
+        self.check_active()?;
         self.server.send_frame(frame)
     }
 
@@ -742,11 +671,7 @@ impl AcpServerLease {
         &self,
         frame: &Value,
     ) -> Result<(u64, oneshot::Receiver<Result<Value, AcpRpcFailure>>), AcpRpcFailure> {
-        if self.released.load(Ordering::SeqCst) {
-            return Err(AcpRpcFailure::Agent(AgentError::Transport {
-                message: "agy acp lease already released".to_owned(),
-            }));
-        }
+        self.check_active().map_err(AcpRpcFailure::Agent)?;
         self.server.start_rpc_call(frame)
     }
 
@@ -759,11 +684,7 @@ impl AcpServerLease {
         frame: Value,
         timeout: Duration,
     ) -> Result<Value, AcpRpcFailure> {
-        if self.released.load(Ordering::SeqCst) {
-            return Err(AcpRpcFailure::Agent(AgentError::Transport {
-                message: "agy acp lease already released".to_owned(),
-            }));
-        }
+        self.check_active().map_err(AcpRpcFailure::Agent)?;
         self.server.rpc_call_timed(frame, timeout).await
     }
 
@@ -777,34 +698,6 @@ impl AcpServerLease {
 
     pub fn clear_perm_req(&self, key: &str) {
         self.server.clear_perm_req(key);
-    }
-
-    pub fn queue(&self) -> Arc<LeaseQueue<AcpLeaseEvent>> {
-        Arc::clone(&self.queue)
-    }
-
-    pub fn drain_server(&self) {
-        SharedPool::drain_lease(&self.pool, &self.server);
-    }
-
-    pub fn release(&self) -> bool {
-        if self.released.swap(true, Ordering::SeqCst) {
-            return false;
-        }
-        self.server.unregister_lease(self.lease_id);
-        SharedPool::release_lease(&self.pool, &self.server)
-    }
-
-    pub async fn release_and_wait_if_shutting_down(&self) {
-        if self.release() {
-            self.server.wait_exited().await;
-        }
-    }
-}
-
-impl Drop for AcpServerLease {
-    fn drop(&mut self) {
-        let _ = self.release();
     }
 }
 
@@ -828,52 +721,64 @@ impl SharedPool<AcpSharedServer> {
         self: &Arc<Self>,
         key: AcpServerKey,
     ) -> Result<Arc<AcpServerLease>, AgentError> {
-        let (server, is_creator) = self.checkout(key, AcpSharedServer::new);
-
-        let lease_id = NEXT_ACP_LEASE_ID.fetch_add(1, Ordering::Relaxed);
-        let queue = LeaseQueue::new();
-        server.register_lease(lease_id, Arc::clone(&queue));
-
-        // Cancel-safe guard: if `acquire` is dropped mid-handshake (e.g. via `tokio::select!` on
-        // turn cancellation), the pre-lease is released immediately and an abandoned initializing
-        // server is evicted & terminated so a replacement turn starts clean.
-        struct AcquireGuard {
-            pool: Arc<AcpSharedServerPool>,
-            server: Arc<AcpSharedServer>,
-            lease_id: u64,
-            armed: bool,
-        }
-        impl Drop for AcquireGuard {
-            fn drop(&mut self) {
-                if self.armed {
-                    self.server.unregister_lease(self.lease_id);
-                    let _ = self.pool.release_server_lease(&self.server);
-                }
-            }
-        }
-        let mut guard = AcquireGuard {
-            pool: Arc::clone(self),
-            server: Arc::clone(&server),
-            lease_id,
-            armed: true,
-        };
-
-        if is_creator {
+        self.acquire_lease(key, AcpSharedServer::new, &NEXT_ACP_LEASE_ID, |server| {
             let opened = server.spawn_process(Arc::downgrade(self));
-            self.launch(&server, opened, |server| async move {
+            self.launch(server, opened, |server| async move {
                 server.run_initialize().await.map(drop)
-            })?;
-        }
-
-        let caps = server.handshake.wait("agy acp").await?;
-        guard.armed = false;
-        Ok(Arc::new(AcpServerLease {
-            lease_id,
-            pool: Arc::downgrade(self),
-            server,
-            caps,
-            queue,
-            released: AtomicBool::new(false),
-        }))
+            })
+        })
+        .await
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn shared_server_cancellation_and_repeated_release_preserve_the_sibling() {
+    let pool = AcpSharedServerPool::new(super::shared_server::DEFAULT_SHARED_SERVER_IDLE_TIMEOUT);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut spec = SessionSpec::new("lease-test", ".");
+    spec.account_id = Some("lease-test-account".into());
+    let key = AcpServerKey::from_spec("agy".into(), false, &spec, &spec.env, false, 0);
+    let server = AcpSharedServer::new(key.clone());
+
+    // Hold the handshake open without spawning a child, then cancel the creator.
+    let mut creator = Box::pin(pool.acquire_lease(
+        key.clone(),
+        |_| Arc::clone(&server),
+        &NEXT_ACP_LEASE_ID,
+        |_| Ok(()),
+    ));
+    assert!(creator.as_mut().poll(&mut cx).is_pending());
+    let mut sibling = Box::pin(pool.acquire(key.clone()));
+    assert!(sibling.as_mut().poll(&mut cx).is_pending());
+    drop(creator);
+    assert_eq!(server.active_leases(), 1);
+    assert_eq!(server.routes.relock().leases.len(), 1);
+    server.state.handshake.finish(Ok(AcpServerCaps {
+        image_prompts: true,
+        ..Default::default()
+    }));
+    let sibling = sibling.await.unwrap();
+    assert!(sibling.caps().image_prompts);
+
+    let other = pool.acquire(key).await.unwrap();
+    pool.drain_account("lease-test-account");
+    assert!(!other.release());
+    assert!(!other.release());
+    drop(other);
+    assert_eq!(server.active_leases(), 1);
+    assert_eq!(pool.stats(), (0, 1));
+    assert!(
+        server
+            .routes
+            .relock()
+            .leases
+            .contains_key(&sibling.lease_id)
+    );
+
+    let mut shutdown = std::pin::pin!(sibling.release_and_wait_if_shutting_down());
+    assert!(shutdown.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(pool.stats(), (0, 0));
+    server.state.exited_tx.send(true).unwrap();
+    assert!(shutdown.as_mut().poll(&mut cx).is_ready());
 }
