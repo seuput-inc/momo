@@ -12,7 +12,7 @@ The terminals worker holds every open shell: ended wrongly, every terminal of ev
 
 ## Why tests miss it
 
-The lane hears everything late and in any order: main's answer to a start, a caller's timeout, a worker's answer and its exit, the grace and idle timers of a worker that may already be gone. `stock-helper.test.ts` drives the orders someone wrote down, each against real processes with real timers; the model takes every order of those messages within the bounds. The port made the orders new: in the TypeScript the state lived on main's one thread and a late callback compared `this.#child`; here each late message carries the worker it was armed for.
+The lane hears everything late and in any order: a launch result, a caller's timeout, a worker's answer and its exit, the grace and idle timers of a worker that may already be gone. `stock-helper.test.ts` drives the orders someone wrote down, each against real processes with real timers; the model takes every order of those messages within the bounds. The port made the orders new: in the TypeScript the state lived on main's one thread and a late callback compared `this.#child`; here each late message carries the worker it was armed for.
 
 ## Bounds
 
@@ -32,4 +32,4 @@ The current matrix has 2 requests, 3 workers, and 3 starts for each lane kind. A
 - The table of lanes and its lock (`LANES`, `end_lanes`): one lane only. That a request never lands behind a stop in a lane's inbox is by the lock both hold.
 - That a stop waits for the workers' exits (`STOP_WAIT`), and the workers ending with the core (the job object on Windows, the process group and the stdin pipe elsewhere): pinned on real processes by `stock-helper.test.ts` "ends its workers with the core, however the core ends" and "rejects pending requests on stop()".
 - Liveness: every request ends by its own timer, armed in its handler before anything else; not checked here.
-- Main's side of `stock.launch` (`src/main/stock-helper.ts`): the model lets main answer any start late, with a start or a failure, or never.
+- Launch preparation by the desktop or the host answering `stock.launch`. The model allows a late success, a late failure, or no result.

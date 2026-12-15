@@ -4,8 +4,8 @@
  * kind of worker, the worker the lane talks to, and the reasons the lane ends it.
  *
  * The lane is one task that takes one message at a time, so each lane action below is one message handled whole.
- * What reaches it late is modelled as a set it is taken from at any later moment: main's answer to a start it was
- * asked for (`answers`), a caller's timeout (`gaveups`), a worker's answer line (`lines`) and exit (`exits`), the
+ * Each set holds messages that can arrive at any later moment. These include the result of a launch request
+ * (`answers`), a caller's timeout (`gaveups`), a worker's answer line (`lines`) and exit (`exits`), the
  * grace timer of a timed-out request (`graces`) and the idle timer (`idles`). A worker answers what it was sent, or
  * never does (a hang), and exits at any moment. `probes` holds create IDs until their blocking tasks answer.
  *)
@@ -24,9 +24,9 @@ VARIABLES
     waiting,     \* unsent live requests, in the order the lane received them
     probes,      \* terminal.create tasks whose ShellReady message has not been handled, including dropped requests
     writes,      \* ghost: terminal request IDs in stdin send order; terminal IDs name arrival ranks
-    launching,   \* the start main was asked for and has not answered, or None
+    launching,   \* the launch ID the lane is waiting for, or None
     launches,    \* starts asked for so far (their numbers never repeat)
-    answers,     \* starts main has yet to answer
+    answers,     \* launch IDs whose results may still arrive
     running,     \* the lane's worker, or None
     made,        \* workers started so far
     life,        \* g -> "none" | "up" | "closing" (its stdin closed) | "killed" | "dead"
@@ -108,20 +108,20 @@ Init ==
     /\ stopAt = 0
 
 \* Which kinds each rule applies to.
-\* @code native/momo/crates/services/src/stock/mod.rs:894-907 Lane::outlived_its_omp the terminals worker is never let go for a changed omp
+\* @code native/momo/crates/services/src/stock/mod.rs:892-905 Lane::outlived_its_omp the terminals worker is never let go for a changed omp
 Retires == Kind # "terminals"
-\* @code native/momo/crates/services/src/stock/mod.rs:1088-1118 Lane::gave_up only the stock worker is replaced when its lane stays silent
+\* @code native/momo/crates/services/src/stock/mod.rs:1086-1116 Lane::gave_up only the stock worker is replaced when its lane stays silent
 Recycles == Kind = "stock"
-\* @code native/momo/crates/services/src/stock/mod.rs:1152-1170 Lane::arm_idle_exit only the extensions worker has an idle exit
+\* @code native/momo/crates/services/src/stock/mod.rs:1150-1168 Lane::arm_idle_exit only the extensions worker has an idle exit
 IdleExits == Kind = "extensions"
 
 \* omp was reinstalled while the lane's worker ran, and nothing is in flight on it: no request it was sent is
 \* unanswered and none but the asking one waits.
-\* @code native/momo/crates/services/src/stock/mod.rs:894-907 Lane::outlived_its_omp
+\* @code native/momo/crates/services/src/stock/mod.rs:892-905 Lane::outlived_its_omp
 Outlived == running # None /\ Retires /\ changed /\ unanswered = {} /\ pending = {}
 
-\* The lane asks main how to start a worker.
-\* @code native/momo/crates/services/src/stock/mod.rs:857-889 Lane::request the `stock.launch` event, named by a number never used before
+\* The lane allocates a fresh launch ID before choosing how to prepare the worker.
+\* @code native/momo/crates/services/src/stock/mod.rs:855-887 Lane::request uses `start_desktop` or sends `stock.launch`
 Ask ==
     /\ launches < MaxLaunches
     /\ launches' = launches + 1
@@ -129,7 +129,7 @@ Ask ==
     /\ answers' = answers \cup {launches + 1}
 
 \* The lane ends its worker: closes its stdin (`closing`), or kills it when it hung.
-\* @code native/momo/crates/services/src/stock/mod.rs:910-916 Lane::let_go
+\* @code native/momo/crates/services/src/stock/mod.rs:908-914 Lane::let_go
 LetGo(why) ==
     /\ life' = [life EXCEPT ![running] = IF why = "recycle" THEN "killed" ELSE "closing"]
     /\ endedBy' = [endedBy EXCEPT ![running] = why]
@@ -139,7 +139,7 @@ LetGo(why) ==
     /\ overdue' = {}
 
 \* Everything the lane still owes an answer fails.
-\* @code native/momo/crates/services/src/stock/mod.rs:935-940 Lane::fail_pending
+\* @code native/momo/crates/services/src/stock/mod.rs:933-938 Lane::fail_pending
 Fail ==
     /\ caller' = [r \in Reqs |-> IF r \in pending /\ caller[r] = "waiting" THEN "failed" ELSE caller[r]]
     /\ pending' = {}
@@ -154,7 +154,7 @@ ReadyPrefix(q, outstanding) ==
     ELSE <<Head(q)>> \o ReadyPrefix(Tail(q), outstanding)
 
 \* q omits IDs no longer in pending: flush skips those entries without writing them.
-\* @code native/momo/crates/services/src/stock/mod.rs:919-933 Lane::flush
+\* @code native/momo/crates/services/src/stock/mod.rs:917-931 Lane::flush
 Flush(g, q, outstanding) ==
     LET batch == IF g = None THEN <<>> ELSE ReadyPrefix(q, outstanding)
         sending == Ids(batch)
@@ -164,7 +164,7 @@ Flush(g, q, outstanding) ==
        /\ writes' = IF Kind = "terminals" THEN writes \o batch ELSE writes
 
 \* A request reaches the lane.
-\* @code native/momo/crates/services/src/stock/mod.rs:857-889 Lane::request
+\* @code native/momo/crates/services/src/stock/mod.rs:855-887 Lane::request
 Request(r, probe) ==
     /\ caller[r] = "new"
     /\ IF Kind = "terminals" THEN r = 1 + Cardinality({x \in Reqs : caller[x] # "new"}) ELSE TRUE
@@ -184,7 +184,7 @@ Request(r, probe) ==
               /\ UNCHANGED <<sent, writes, running, life, unanswered, overdue, endedBy, cut>>
     /\ UNCHANGED <<made, graces, idles, lines, wrote, gaveups, exits, changed, read, recycledFor, staleStart, stopAt>>
 
-\* @code native/momo/crates/services/src/stock/mod.rs:765-855 Lane::start handles the blocking task's ShellReady(id, result)
+\* @code native/momo/crates/services/src/stock/mod.rs:763-853 Lane::start handles the blocking task's ShellReady(id, result)
 ShellReady(r, ok) ==
     /\ r \in probes
     /\ probes' = probes \ {r}
@@ -197,8 +197,8 @@ ShellReady(r, ok) ==
     /\ UNCHANGED <<running, made, life, overdue, graces, idles, lines, wrote, gaveups, exits, changed, endedBy,
                    read, cut, recycledFor, staleStart, stopAt>>
 
-\* Main's answer to a start reaches the lane: how to start the worker (`ok`), or why none can start.
-\* @code native/momo/crates/services/src/stock/mod.rs:950-976 Lane::launched
+\* The lane handles the final launch result. A desktop retry keeps the same ID and leaves lane state unchanged.
+\* @code native/momo/crates/services/src/stock/mod.rs:948-974 Lane::launched
 Launched(l, ok) ==
     /\ l \in answers
     /\ answers' = answers \ {l}
@@ -221,7 +221,7 @@ Launched(l, ok) ==
     /\ UNCHANGED <<probes, launches, overdue, graces, lines, wrote, gaveups, exits, endedBy, read, cut, recycledFor, stopAt>>
 
 \* A request's timeout passes in its handler before the lane answered it: the caller is told at once.
-\* @code native/momo/crates/services/src/stock/mod.rs:488-516 wait the select over the answer, the timer and the cancel
+\* @code native/momo/crates/services/src/stock/mod.rs:486-514 wait the select over the answer, the timer and the cancel
 TimerFires(r) ==
     /\ caller[r] = "waiting"
     /\ caller' = [caller EXCEPT ![r] = "timedout"]
@@ -230,7 +230,7 @@ TimerFires(r) ==
                    graces, idles, lines, wrote, exits, changed, endedBy, read, cut, recycledFor, staleStart, stopAt>>
 
 \* The lane hears that a request's caller gave up: the worker is told to skip it, and a stock worker gets a grace.
-\* @code native/momo/crates/services/src/stock/mod.rs:1088-1118 Lane::gave_up
+\* @code native/momo/crates/services/src/stock/mod.rs:1086-1116 Lane::gave_up
 GaveUp(r) ==
     /\ r \in gaveups
     /\ gaveups' = gaveups \ {r}
@@ -258,7 +258,7 @@ WorkerAnswers(g, r) ==
                    overdue, graces, idles, gaveups, exits, changed, endedBy, read, cut, recycledFor, staleStart, stopAt>>
 
 \* The lane reads a worker's answer; one from a worker that is no longer its own is dropped.
-\* @code native/momo/crates/services/src/stock/mod.rs:1066-1083 Lane::line
+\* @code native/momo/crates/services/src/stock/mod.rs:1064-1081 Lane::line
 ReadLine(g, r) ==
     /\ <<g, r>> \in lines
     /\ lines' = lines \ {<<g, r>>}
@@ -276,7 +276,7 @@ ReadLine(g, r) ==
                    changed, endedBy, cut, recycledFor, staleStart, stopAt>>
 
 \* The grace of a timed-out request passes: the worker it was armed for, still silent on it, is ended as hung.
-\* @code native/momo/crates/services/src/stock/mod.rs:1122-1140 Lane::overdue
+\* @code native/momo/crates/services/src/stock/mod.rs:1120-1138 Lane::overdue
 Grace(g, r) ==
     /\ <<g, r>> \in graces
     /\ graces' = graces \ {<<g, r>>}
@@ -289,7 +289,7 @@ Grace(g, r) ==
                    staleStart, stopAt>>
 
 \* The idle timer is due: the worker it was armed for, with nothing unanswered, is let go.
-\* @code native/momo/crates/services/src/stock/mod.rs:1172-1182 Lane::idle
+\* @code native/momo/crates/services/src/stock/mod.rs:1170-1180 Lane::idle
 Idle(g) ==
     /\ g \in idles
     /\ idles' = idles \ {g}
@@ -308,7 +308,7 @@ WorkerExits(g) ==
                    graces, idles, lines, wrote, gaveups, changed, endedBy, read, cut, recycledFor, staleStart, stopAt>>
 
 \* The lane hears of an exit; that of its own worker fails what waited on it.
-\* @code native/momo/crates/services/src/stock/mod.rs:1142-1149 Lane::exited
+\* @code native/momo/crates/services/src/stock/mod.rs:1140-1147 Lane::exited
 ReadExit(g) ==
     /\ g \in exits
     /\ exits' = exits \ {g}
@@ -331,7 +331,7 @@ OmpChanges ==
 
 \* `stock.stop`: what waits fails, the worker is let go, and a start asked for is forgotten. A later request finds a
 \* lane with nothing in it.
-\* @code native/momo/crates/services/src/stock/mod.rs:1185-1191 Lane::stop
+\* @code native/momo/crates/services/src/stock/mod.rs:1183-1189 Lane::stop
 Stop ==
     /\ Fail
     /\ launching' = None
