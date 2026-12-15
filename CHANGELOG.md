@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.6] - 2026-12-16
+
+이미지가 많이 쌓인 Antigravity 대화가 24 MiB 미디어 한도에 걸려도 새 대화로 옮겨 계속 이어갑니다.
+
+- **Antigravity 이미지 한도** — Antigravity가 요청 미디어 24 MiB 한도를 넘었다며 턴을 거절하면, 이전 메시지를 텍스트로 넘겨받은 새 대화에서 그 턴을 한 번 더 이어갑니다. 넘겨준 이전 내용은 대화창에 보이지 않고 보낸 메시지는 입력한 그대로 남으며, 새 대화에서도 거절되면 오류 하나로 턴을 마칩니다. 보내기 전에도 이미지 크기를 확인해, 메시지 하나의 이미지가 24 MiB를 넘으면 보내지 않고 대화에 보낸 이미지가 16 MiB를 넘게 되면 먼저 새 대화로 옮깁니다. 새 대화의 설정이나 첫 메시지가 실패해도 이전 내용을 잃지 않으며, 옮기는 중에 추가 지시를 보내도 봇 홈, 작업 항목, 탭 세션이 새 대화를 따라갑니다. (#693)
+- **코드 정리** — 쓰이지 않는 IPC 페이로드 타입과 브리지 코드를 제거했습니다. Rust 크레이트 네 곳의 ECMAScript 공백 판정과 JSON 서로게이트 처리, 화면의 브라우저 저장소 접근과 최근 기록 한도를 각각 하나로 합쳤습니다. Direct API는 세 가지 요청 형식의 사용자 메시지 첨부를 하나의 빌더로 만들며, 요청 본문은 이전과 바이트 단위로 같습니다. (#694, #695, #696, #703)
+- **테스트 정리** — 화면 테스트의 DOM 준비, E2E의 루프백 포트 탐색, omp 턴 복원 테스트와 원격 재개 E2E 시나리오의 준비 코드, 코어 설치 테스트의 옵션, 에이전트 제어 서비스 테스트의 테스트 호스트와 포트 기록, Rust 백엔드 테스트의 턴·세션·서버 풀 대기를 공용 도우미로 통합했습니다. 이번 정리로 기존 기능을 유지하면서 코드 2,744줄(제품 코드 314줄, 테스트 2,430줄)을 순감축했습니다. (#697, #698, #699, #700, #701, #702, #703)
+
+<!-- en -->
+
+Antigravity chats that have collected many images now move to a new conversation and keep going instead of stopping at the 24 MiB media limit.
+
+- **Antigravity image limit** — When Antigravity refuses a turn because the request's media exceeds 24 MiB, Momo continues that turn once in a new conversation that receives the earlier messages as text. The carried-over history stays out of the chat, your message is saved as you typed it, and if the new conversation refuses too, the turn ends with a single error. Momo also checks image sizes before sending: a message whose own images exceed 24 MiB is not sent, and one that would take the conversation's images past 16 MiB moves to a new conversation first. A failed setup or first message in the new conversation no longer loses the earlier context, and steering during the move keeps the bot's home, work items and tab session with the new conversation. (#693)
+- **Code cleanup** — We removed unused IPC payload types and bridge code, and consolidated ECMAScript whitespace and JSON surrogate handling across four Rust crates as well as browser storage access and recent history limits in the UI. Direct API now builds user message attachments for its three request formats with one builder, and request bodies are byte-for-byte unchanged. (#694, #695, #696, #703)
+- **Test cleanup** — Shared helpers now cover DOM setup in UI tests, the E2E loopback port probe, setup for omp turn restore tests and remote resume E2E scenarios, options in the core's setup tests, the test host and port recording in agent control service tests, and turn, session and server pool waits in Rust backend tests. The cleanup reduced the codebase by a net 2,744 lines (314 in product code, 2,430 in tests) without changing app behavior. (#697, #698, #699, #700, #701, #702, #703)
+
 ## [0.18.5] - 2026-12-15
 
 macOS 배포 대기 시간을 줄이고, 빌드를 다시 실행할 때 이전 검증 결과로 배포되지 않도록 했습니다.
