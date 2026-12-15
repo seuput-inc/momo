@@ -163,7 +163,9 @@ interface MockOmp {
 	};
 }
 
-function installMockOmp(sessionList: SessionInfo[]): MockOmp {
+type StudioSessions = (device: string) => SessionInfo[];
+
+function installMockOmp(sessionList: SessionInfo[], studioSessions?: StudioSessions): MockOmp {
 	const omp: MockOmp = {
 		remote: { setDeviceSectionOrder: vi.fn<OmpApi["remote"]["setDeviceSectionOrder"]>(async () => {}) },
 		sidecar: {
@@ -261,6 +263,11 @@ function installMockOmp(sessionList: SessionInfo[]): MockOmp {
 			onState: vi.fn(() => () => {}),
 		},
 	};
+	if (studioSessions) {
+		omp.sessions.list.mockImplementation(async (_scope, device) =>
+			device === "dev-studio" ? studioSessions(device) : sessionList,
+		);
+	}
 	(window as unknown as { omp: MockOmp }).omp = omp;
 	return omp;
 }
@@ -593,6 +600,29 @@ function seedStores(): void {
 		activeTabId: "t0",
 		bundles: new Map(),
 	});
+}
+
+function applyHosts(hosts: HostView[]): void {
+	useRemoteStore.getState().apply({
+		tailnet: "ready",
+		host: {
+			enabled: false,
+			name: "laptop",
+			port: null,
+			addresses: [],
+			listenError: null,
+			peers: [],
+			keepAwake: true,
+			keepingAwake: false,
+			usedBy: [],
+		},
+		hosts,
+		forgotten: [],
+	});
+}
+
+function pairHost(state: HostView["state"], ...others: HostView[]): void {
+	applyHosts([{ deviceId: "dev-studio", name: "studio", state }, ...others]);
 }
 
 function SidebarWithWorkspaceRecency() {
@@ -3220,39 +3250,33 @@ describe("Sidebar families: the sessions an agent opened", () => {
 		expect(container.textContent).not.toContain("Plain helper");
 	});
 
+	const WINDOWS_PATH = "C:\\s\\remote.jsonl";
+	const WINDOWS_CWD = "C:\\work\\app";
+
+	function windowsChild(status: "running" | "ready" = "running") {
+		return {
+			id: "tw",
+			cwd: WINDOWS_CWD,
+			status,
+			kind: "agent",
+			unreadDone: false,
+			sessionPath: WINDOWS_PATH,
+			device: "dev-studio",
+			task: "Build it on Windows",
+			openedBy: "t1",
+		};
+	}
+
+	function seedWindowsChild(status: "running" | "ready") {
+		return mountFamily({
+			hosted: { "dev-studio": [summary(WINDOWS_PATH, { cwd: WINDOWS_CWD, status })] },
+			tabsExtra: [windowsChild(status)],
+		});
+	}
+
 	it("nests a session it opened on a paired device under the opener, named by that device, and in the device's own project", async () => {
-		mountFamily({
-			hosted: { "dev-studio": [summary("C:\\s\\remote.jsonl", { cwd: "C:\\work\\app", status: "running" })] },
-			tabsExtra: [
-				{
-					id: "tw",
-					cwd: "C:\\work\\app",
-					status: "running",
-					kind: "agent",
-					unreadDone: false,
-					sessionPath: "C:\\s\\remote.jsonl",
-					device: "dev-studio",
-					task: "Build it on Windows",
-					openedBy: "t1",
-				},
-			],
-		});
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-			forgotten: [],
-		});
+		seedWindowsChild("running");
+		pairHost("online");
 		await mount(<Sidebar />);
 
 		const remote = familyRows().find(row => row.textContent?.includes("Build it on Windows"));
@@ -3275,38 +3299,8 @@ describe("Sidebar families: the sessions an agent opened", () => {
 	});
 
 	it("a session it opened on a paired device opens that device's menu on a right click and the menu key", async () => {
-		const omp = mountFamily({
-			hosted: { "dev-studio": [summary("C:\\s\\remote.jsonl", { cwd: "C:\\work\\app", status: "running" })] },
-			tabsExtra: [
-				{
-					id: "tw",
-					cwd: "C:\\work\\app",
-					status: "running",
-					kind: "agent",
-					unreadDone: false,
-					sessionPath: "C:\\s\\remote.jsonl",
-					device: "dev-studio",
-					task: "Build it on Windows",
-					openedBy: "t1",
-				},
-			],
-		});
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-			forgotten: [],
-		});
+		const omp = seedWindowsChild("running");
+		pairHost("online");
 		const writeText = stubClipboard();
 		await mount(<Sidebar />);
 		const remote = () => familyRows().find(row => row.textContent?.includes("Build it on Windows"));
@@ -3332,45 +3326,9 @@ describe("Sidebar families: the sessions an agent opened", () => {
 		);
 	});
 
-	/** Pairs this computer with "studio" (online), as the remote store reads it. */
-	const pairStudio = () =>
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-			forgotten: [],
-		});
-
 	it("a remote child's open menu follows its run: Close session disables once it starts, and its close is refused if busy", async () => {
-		const PATH = "C:\\s\\remote.jsonl";
-		const CWD = "C:\\work\\app";
-		const omp = mountFamily({
-			hosted: { "dev-studio": [summary(PATH, { cwd: CWD })] },
-			tabsExtra: [
-				{
-					id: "tw",
-					cwd: CWD,
-					status: "ready",
-					kind: "agent",
-					unreadDone: false,
-					sessionPath: PATH,
-					device: "dev-studio",
-					task: "Build it on Windows",
-					openedBy: "t1",
-				},
-			],
-		});
-		pairStudio();
+		const omp = seedWindowsChild("ready");
+		pairHost("online");
 		await mount(<Sidebar />);
 		const remote = () => familyRows().find(row => row.textContent?.includes("Build it on Windows"));
 		const close = () => menuItem("Close session");
@@ -3378,7 +3336,7 @@ describe("Sidebar families: the sessions an agent opened", () => {
 		await rightClick(remote(), 70, 80);
 		expect(close().getAttribute("aria-disabled")).toBeNull();
 		// Another view starts a turn on it while the menu stays open.
-		act(() => setSummaries([summary(PATH, { cwd: CWD, status: "running" })], "dev-studio"));
+		act(() => setSummaries([summary(WINDOWS_PATH, { cwd: WINDOWS_CWD, status: "running" })], "dev-studio"));
 		await flush();
 		expect(remote()?.getAttribute("data-signal")).toBe("running");
 		expect(close().getAttribute("aria-disabled")).toBe("true");
@@ -3386,7 +3344,7 @@ describe("Sidebar families: the sessions an agent opened", () => {
 		expect(omp.tabs.close).not.toHaveBeenCalled();
 
 		// Idle again: the close goes, and main still refuses it if a run started in between.
-		act(() => setSummaries([summary(PATH, { cwd: CWD })], "dev-studio"));
+		act(() => setSummaries([summary(WINDOWS_PATH, { cwd: WINDOWS_CWD })], "dev-studio"));
 		await flush();
 		expect(close().getAttribute("aria-disabled")).toBeNull();
 		await fire(close(), "onClick");
@@ -3408,7 +3366,7 @@ describe("Sidebar families: the sessions an agent opened", () => {
 				},
 			],
 		});
-		pairStudio();
+		pairHost("online");
 		const writeText = stubClipboard();
 		await mount(<Sidebar />);
 		const unsaved = familyRows().find(row => row.textContent?.includes("Draft it on Windows"));
@@ -3450,22 +3408,7 @@ describe("Sidebar families: the sessions an agent opened", () => {
 			],
 		});
 		ensureTabRuntime("th");
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-			forgotten: [],
-		});
+		pairHost("online");
 		// Opened before (remembered): it stays open across the mount and this computer's own list read.
 		const HOST_KEY = `device:dev-studio:${HOST_BOSS}`;
 		useSidebarSubagentsStore.setState({ expanded: new Set([BOSS, HOST_KEY]) });
@@ -3488,22 +3431,7 @@ describe("Sidebar families: the sessions an agent opened", () => {
 	});
 
 	it("keeps the working arc on the idle boss while only a session it opened on a paired device runs", async () => {
-		mountFamily({
-			hosted: { "dev-studio": [summary("C:\\s\\remote.jsonl", { cwd: "C:\\work\\app", status: "running" })] },
-			tabsExtra: [
-				{
-					id: "tw",
-					cwd: "C:\\work\\app",
-					status: "running",
-					kind: "agent",
-					unreadDone: false,
-					sessionPath: "C:\\s\\remote.jsonl",
-					device: "dev-studio",
-					task: "Build it on Windows",
-					openedBy: "t1",
-				},
-			],
-		});
+		seedWindowsChild("running");
 		const setTab = async (id: string, change: Record<string, unknown>) => {
 			await act(async () => {
 				useTabsStore.setState(state => ({
@@ -3526,21 +3454,7 @@ describe("Sidebar families: the sessions an agent opened", () => {
 	});
 
 	it("leaves another device's session at the same path in that device's list", async () => {
-		const omp = mountFamily({
-			tabsExtra: [
-				{
-					id: "tw",
-					cwd: "C:\\work\\app",
-					status: "running",
-					kind: "agent",
-					unreadDone: false,
-					sessionPath: "C:\\s\\remote.jsonl",
-					device: "dev-studio",
-					task: "Build it on Windows",
-					openedBy: "t1",
-				},
-			],
-		});
+		const omp = mountFamily({ tabsExtra: [windowsChild()] });
 		// Two Windows PCs keep sessions under the same user path.
 		const local = omp.sessions.list.getMockImplementation();
 		omp.sessions.list.mockImplementation(async (scope, device) =>
@@ -3550,25 +3464,7 @@ describe("Sidebar families: the sessions an agent opened", () => {
 					? local(scope, device)
 					: [],
 		);
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [
-				{ deviceId: "dev-studio", name: "studio", state: "online" },
-				{ deviceId: "dev-other", name: "other", state: "online" },
-			],
-			forgotten: [],
-		});
+		pairHost("online", { deviceId: "dev-other", name: "other", state: "online" });
 		await mount(<Sidebar />);
 
 		const other = container.querySelector('[data-sidebar-device="dev-other"]');
@@ -3576,39 +3472,13 @@ describe("Sidebar families: the sessions an agent opened", () => {
 	});
 
 	it("nests two children at the same path on two devices as two rows, each with its own key", async () => {
-		const child = (id: string, device: string, task: string) => ({
-			id,
-			cwd: "C:\\work\\app",
-			status: "running",
-			kind: "agent",
-			unreadDone: false,
-			sessionPath: "C:\\s\\remote.jsonl",
-			device,
-			task,
-			openedBy: "t1",
-		});
 		mountFamily({
-			tabsExtra: [child("tw", "dev-studio", "Build on studio"), child("tx", "dev-other", "Build on other")],
-		});
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [
-				{ deviceId: "dev-studio", name: "studio", state: "online" },
-				{ deviceId: "dev-other", name: "other", state: "online" },
+			tabsExtra: [
+				{ ...windowsChild(), task: "Build on studio" },
+				{ ...windowsChild(), id: "tx", device: "dev-other", task: "Build on other" },
 			],
-			forgotten: [],
 		});
+		pairHost("online", { deviceId: "dev-other", name: "other", state: "online" });
 		await mount(<Sidebar />);
 
 		const remote = familyRows().filter(row => row.getAttribute("data-session-path") === "C:\\s\\remote.jsonl");
@@ -4292,31 +4162,22 @@ describe("Sidebar across local profiles", () => {
 });
 
 describe("Sidebar device sections", () => {
+	const remotePath = "/Users/kim/.omp/agent/sessions/app/one.jsonl";
+	const hostTab = (status: "asleep" | "running" | "ready") => ({
+		id: "tr",
+		cwd: "/Users/kim/code/app",
+		status,
+		kind: "agent" as const,
+		unreadDone: false,
+		device: "dev-studio",
+		sessionPath: remotePath,
+	});
 	const REMOTE = [
-		session("/Users/kim/.omp/agent/sessions/app/one.jsonl", "/Users/kim/code/app", {
+		session(remotePath, "/Users/kim/code/app", {
 			title: "Remote fix",
 			device: "dev-studio",
 		}),
 	];
-
-	function pairHost(state: HostView["state"]): void {
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [{ deviceId: "dev-studio", name: "studio", state }],
-			forgotten: [],
-		});
-	}
 
 	it.each([false, true])("hides a person-closed child until it needs a look or reopens (paired=%s)", async paired => {
 		const device = paired ? "dev-studio" : undefined;
@@ -4726,22 +4587,7 @@ describe("Sidebar device sections", () => {
 			seedStores();
 			useTabsStore.setState(({ tabs }) => ({ tabs: [...tabs, ...w.tabs] }));
 			if (device) {
-				useRemoteStore.getState().apply({
-					tailnet: "ready",
-					host: {
-						enabled: false,
-						name: "laptop",
-						port: null,
-						addresses: [],
-						listenError: null,
-						peers: [],
-						keepAwake: true,
-						keepingAwake: false,
-						usedBy: [],
-					},
-					hosts: [{ deviceId: device, name: "studio", state: "online", platform }],
-					forgotten: [],
-				});
+				applyHosts([{ deviceId: device, name: "studio", state: "online", platform }]);
 			}
 			const { available } = useBotsFeature.getState();
 			onTestFinished(() => useBotsFeature.setState({ available }));
@@ -5177,11 +5023,16 @@ describe("Sidebar device sections", () => {
 		groupOrder: [],
 		sessionOrder: {},
 	};
-	function installWithRemote(): MockOmp {
-		const omp = installMockOmp(LIST);
+	function installWithRemote(rows: StudioSessions = () => REMOTE): MockOmp {
+		const omp = installMockOmp(LIST, rows);
 		omp.sidebarProjects.lists["dev-studio"] = { projects: [], worktrees: {}, removed: [], layout: emptyLayout };
-		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? REMOTE : LIST));
 		return omp;
+	}
+
+	function mountOnlineHost() {
+		seedStores();
+		pairHost("online");
+		return mount(<Sidebar />);
 	}
 
 	// Main's sidebar-projects.test.ts verifies how the core builds these lists. Deliver them over the page's API.
@@ -5207,9 +5058,7 @@ describe("Sidebar device sections", () => {
 
 	it("puts the project folder button on this device's header, not beside the search, once a host is paired", async () => {
 		const omp = installWithRemote();
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 
 		// Every device header ends in its own button; the search row's would be a second one for this device.
 		expect(container.querySelector("[data-sidebar-open-project]")).toBeNull();
@@ -5238,9 +5087,7 @@ describe("Sidebar device sections", () => {
 
 	it("colors a paired host's header by itself, leaves this device's plain, and its gear changes or clears the color", async () => {
 		installWithRemote();
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 		const host = () =>
 			container.querySelector('[data-sidebar-device="dev-studio"] .omp-device-header') as unknown as Element | null;
 		const local = () => container.querySelector('[data-sidebar-device-header="local"]') as unknown as Element | null;
@@ -5266,9 +5113,7 @@ describe("Sidebar device sections", () => {
 
 	it("gives every device its own Chats section after its projects, its New chat starting the chat on that device", async () => {
 		const omp = installWithRemote();
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 
 		// Every device header ends in its project button; a new chat is each device's Chats section's.
 		expect(container.querySelector('[data-sidebar-device-add="local"]')).not.toBeNull();
@@ -5342,9 +5187,7 @@ describe("Sidebar device sections", () => {
 
 	it("lights a host's session that no tab here holds while the host works on it, before anyone opens it", async () => {
 		installWithRemote();
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 		const row = () =>
 			container.querySelector(
 				'[data-device-session="/Users/kim/.omp/agent/sessions/app/one.jsonl"]',
@@ -5376,16 +5219,6 @@ describe("Sidebar device sections", () => {
 	it("lights a host's session at work by the host's summary alone, whatever the tab here says", async () => {
 		installWithRemote();
 		seedStores();
-		const remotePath = "/Users/kim/.omp/agent/sessions/app/one.jsonl";
-		const hostTab = (status: "asleep" | "running") => ({
-			id: "tr",
-			cwd: "/Users/kim/code/app",
-			status,
-			kind: "agent" as const,
-			unreadDone: false,
-			device: "dev-studio",
-			sessionPath: remotePath,
-		});
 		useTabsStore.setState({
 			tabs: [{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false }, hostTab("asleep")],
 			activeTabId: "t0",
@@ -5436,9 +5269,8 @@ describe("Sidebar device sections", () => {
 				}),
 			),
 		];
-		function mountHost(rows: SessionInfo[]) {
-			const omp = installMockOmp(LIST);
-			omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? rows : LIST));
+		function mountHostFamily(rows = hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS }))) {
+			installMockOmp(LIST, () => rows);
 			seedStores();
 			pairHost("online");
 			// The host works on two of them in its own windows; no tab of this computer holds any.
@@ -5463,7 +5295,7 @@ describe("Sidebar device sections", () => {
 
 		it("nests the children the host names under their opener's row, folded, the waiting one surfaced alone", async () => {
 			// The host says who opened each (its windows' tabs, its closed records); the opener says none.
-			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
+			await mountHostFamily();
 
 			expect(listed()).toEqual([BOSS]);
 			const boss = device()?.querySelector(`[data-device-session="${BOSS}"]`);
@@ -5490,36 +5322,36 @@ describe("Sidebar device sections", () => {
 			);
 		});
 
-		it("names no device on the host's own children, and names the third computer a host's session opened one on", async () => {
-			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
-			act(() => {
-				const remote = useRemoteStore.getState().state;
-				if (!remote) throw new Error("no remote state");
-				useRemoteStore.getState().apply({
-					...remote,
-					hosts: [
+		function expandFamilyWithDeskChild({ paired = true, chatId }: { paired?: boolean; chatId?: string } = {}) {
+			const remote = useRemoteStore.getState().state;
+			if (!remote) throw new Error("no remote state");
+			const hosts: HostView[] = [
+				{
+					deviceId: "dev-studio",
+					name: "studio",
+					state: "online",
+					remoteOpened: [
 						{
-							deviceId: "dev-studio",
-							name: "studio",
-							state: "online",
-							remoteOpened: [
-								{
-									tabId: "tz",
-									device: "dev-desk",
-									sessionPath: "C:\\s\\on-desk.jsonl",
-									cwd: "C:\\work",
-									kind: "agent",
-									openedBySession: BOSS,
-									status: "running",
-									task: "Build on the desk",
-								},
-							],
+							tabId: "tz",
+							device: "dev-desk",
+							sessionPath: chatId ?? "C:\\s\\on-desk.jsonl",
+							cwd: "C:\\work",
+							kind: chatId ? "chat" : "agent",
+							openedBySession: BOSS,
+							status: "running",
+							task: "Build on the desk",
 						},
-						{ deviceId: "dev-desk", name: "desk", state: "online" },
 					],
-				});
-				useSidebarSubagentsStore.setState({ expanded: new Set([BOSS_KEY]) });
-			});
+				},
+			];
+			if (paired) hosts.push({ deviceId: "dev-desk", name: "desk", state: "online" });
+			useRemoteStore.getState().apply({ ...remote, hosts });
+			useSidebarSubagentsStore.setState({ expanded: new Set([BOSS_KEY]) });
+		}
+
+		it("names no device on the host's own children, and names the third computer a host's session opened one on", async () => {
+			await mountHostFamily();
+			act(() => expandFamilyWithDeskChild());
 			await flush();
 			const family = device()?.querySelector(`[data-sidebar-family="${BOSS_KEY}"]`);
 			const atWork = family?.querySelector(`[data-session-path="${AT_WORK}"]`);
@@ -5530,36 +5362,9 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("a host's child opens the host's row menu, and a child on a third computer opens that computer's", async () => {
-			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
+			await mountHostFamily();
 			const writeText = stubClipboard();
-			act(() => {
-				const remote = useRemoteStore.getState().state;
-				if (!remote) throw new Error("no remote state");
-				useRemoteStore.getState().apply({
-					...remote,
-					hosts: [
-						{
-							deviceId: "dev-studio",
-							name: "studio",
-							state: "online",
-							remoteOpened: [
-								{
-									tabId: "tz",
-									device: "dev-desk",
-									sessionPath: "C:\\s\\on-desk.jsonl",
-									cwd: "C:\\work",
-									kind: "agent",
-									openedBySession: BOSS,
-									status: "running",
-									task: "Build on the desk",
-								},
-							],
-						},
-						{ deviceId: "dev-desk", name: "desk", state: "online" },
-					],
-				});
-				useSidebarSubagentsStore.setState({ expanded: new Set([BOSS_KEY]) });
-			});
+			act(() => expandFamilyWithDeskChild());
 			await flush();
 			const family = () => device()?.querySelector(`[data-sidebar-family="${BOSS_KEY}"]`);
 			const atWork = () => family()?.querySelector(`[data-session-path="${AT_WORK}"]`);
@@ -5589,38 +5394,11 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("opens a third computer's child on another backend in a new window by its session id and kind", async () => {
-			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
+			await mountHostFamily();
 			const omp = window.omp as unknown as MockOmp;
 			// A Claude Code chat the host's session opened on the desk: its row names it by its session id, not a file.
 			const claudeId = "6f1c2a9e-8b7d-4c6e-9a51-0d2e4f6b8c13";
-			act(() => {
-				const remote = useRemoteStore.getState().state;
-				if (!remote) throw new Error("no remote state");
-				useRemoteStore.getState().apply({
-					...remote,
-					hosts: [
-						{
-							deviceId: "dev-studio",
-							name: "studio",
-							state: "online",
-							remoteOpened: [
-								{
-									tabId: "tz",
-									device: "dev-desk",
-									sessionPath: claudeId,
-									cwd: "C:\\work",
-									kind: "chat",
-									openedBySession: BOSS,
-									status: "running",
-									task: "Build on the desk",
-								},
-							],
-						},
-						{ deviceId: "dev-desk", name: "desk", state: "online" },
-					],
-				});
-				useSidebarSubagentsStore.setState({ expanded: new Set([BOSS_KEY]) });
-			});
+			act(() => expandFamilyWithDeskChild({ chatId: claudeId }));
 			await flush();
 			const onDesk = device()?.querySelector(
 				`[data-sidebar-family="${BOSS_KEY}"] [data-session-path="${claudeId}"]`,
@@ -5638,7 +5416,7 @@ describe("Sidebar device sections", () => {
 
 		it("a host's child menu follows its run while open: Close session disables once it starts, and its close is refused if busy", async () => {
 			// An unmerged child stays listed idle; a tab here holds it.
-			await mountHost(
+			await mountHostFamily(
 				hostRows(path => ({
 					openedBySession: path === BOSS ? null : BOSS,
 					...(path === AT_WORK ? { childProblem: "unmerged" as const } : {}),
@@ -5691,34 +5469,8 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("a host's child on a third computer this one is not paired with copies its path but opens in no window", async () => {
-			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
-			act(() => {
-				const remote = useRemoteStore.getState().state;
-				if (!remote) throw new Error("no remote state");
-				useRemoteStore.getState().apply({
-					...remote,
-					hosts: [
-						{
-							deviceId: "dev-studio",
-							name: "studio",
-							state: "online",
-							remoteOpened: [
-								{
-									tabId: "tz",
-									device: "dev-desk",
-									sessionPath: "C:\\s\\on-desk.jsonl",
-									cwd: "C:\\work",
-									kind: "agent",
-									openedBySession: BOSS,
-									status: "running",
-									task: "Build on the desk",
-								},
-							],
-						},
-					],
-				});
-				useSidebarSubagentsStore.setState({ expanded: new Set([BOSS_KEY]) });
-			});
+			await mountHostFamily();
+			act(() => expandFamilyWithDeskChild({ paired: false }));
 			await flush();
 			const onDesk = device()?.querySelector(
 				`[data-sidebar-family="${BOSS_KEY}"] [data-session-path="C:\\\\s\\\\on-desk.jsonl"]`,
@@ -5732,7 +5484,7 @@ describe("Sidebar device sections", () => {
 		// Only the host's live summary says the child failed (its omp is in error; no review item, no childProblem, an
 		// index row that reads complete): it stays a failed row, and stays one once a tab here holds it and it is selected.
 		it("keeps a child the host's summary says failed as a failed row, held by a tab here or not", async () => {
-			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
+			await mountHostFamily();
 			act(() => {
 				setSummaries(
 					[
@@ -5772,7 +5524,7 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("does not attach a host child to a session with the same title as its sender", async () => {
-			await mountHost(hostRows(() => ({ openedBySession: null })));
+			await mountHostFamily(hostRows(() => ({ openedBySession: null })));
 			expect(listed()).toEqual([BOSS]);
 			expect(device()?.querySelector(`[data-sidebar-family="${BOSS_KEY}"]`)).toBeNull();
 			expect(
@@ -5786,7 +5538,7 @@ describe("Sidebar device sections", () => {
 		// opener. The host folds such a closed agent-opened session into its project, listing it only while it needs a
 		// look; a session the host still works on keeps its row.
 		it("folds a closed child whose opener the host does not know, as the host's own sidebar does", async () => {
-			await mountHost(
+			await mountHostFamily(
 				hostRows(path =>
 					path === BOSS ? { openedBySession: null, title: "Renamed since" } : { openedBySession: null },
 				),
@@ -5802,7 +5554,7 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("lists a folded child that left work unlanded under its project, as the host's loose children", async () => {
-			await mountHost(
+			await mountHostFamily(
 				hostRows(path =>
 					path === BOSS
 						? { openedBySession: null, title: "Renamed since" }
@@ -5818,7 +5570,7 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("keeps listing a child a tab on the host holds open, in its place among the loose children", async () => {
-			await mountHost(
+			await mountHostFamily(
 				hostRows(path =>
 					path === BOSS
 						? { openedBySession: null, title: "Renamed since" }
@@ -5836,7 +5588,7 @@ describe("Sidebar device sections", () => {
 		it("keeps a finished child that failed or left work unlanded in the family, as the host does", async () => {
 			// Neither is at work on the host and no tab here holds them: the indexed failure and the host's own
 			// review verdict are all that say they need a look.
-			await mountHost(
+			await mountHostFamily(
 				hostRows(path =>
 					path === BOSS
 						? { openedBySession: null }
@@ -5869,7 +5621,7 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("says a child at work on the host is running when its tab here is asleep since this computer relaunched", async () => {
-			await mountHost(hostRows(path => ({ openedBySession: path === BOSS ? null : BOSS })));
+			await mountHostFamily();
 			await act(async () =>
 				useTabsStore.setState(state => ({
 					tabs: [
@@ -5896,14 +5648,13 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("lists an older host's rows, which name no opener, as before", async () => {
-			await mountHost(hostRows(() => ({})));
+			await mountHostFamily(hostRows(() => ({})));
 			expect(listed().toSorted()).toEqual([AT_WORK, ASKING, BOSS, LANDED].toSorted());
 			expect(device()?.querySelector("[data-sidebar-opened-session]")).toBeNull();
 		});
 	});
 
-	it("moves sessions and projects on the host without changing this computer's order", async () => {
-		const omp = installWithRemote();
+	async function mountHost(setup?: (omp: MockOmp) => void) {
 		const host = [
 			session("/s/app/one.jsonl", "/code/app", {
 				title: "App one",
@@ -5921,11 +5672,17 @@ describe("Sidebar device sections", () => {
 				created: "2026-01-01T00:00:00Z",
 			}),
 		];
-		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? host : LIST));
+		const omp = installWithRemote(() => host);
+		setup?.(omp);
 		seedStores();
 		useSidebarPrefs.setState({ hydrated: true });
 		pairHost("online");
 		await mount(<Sidebar />);
+		return omp;
+	}
+
+	it("moves sessions and projects on the host without changing this computer's order", async () => {
+		const omp = await mountHost();
 		const section = () => container.querySelector('[data-sidebar-device="dev-studio"]');
 		const groups = () =>
 			[...(section()?.querySelectorAll("[data-device-group]") ?? [])].map(group =>
@@ -5979,33 +5736,6 @@ describe("Sidebar device sections", () => {
 			[...container.querySelectorAll('[data-sidebar-device="dev-studio"] [data-device-session]')].map(row =>
 				row.getAttribute("data-device-session"),
 			);
-		async function mountHost(setup?: (omp: MockOmp) => void) {
-			const omp = installWithRemote();
-			setup?.(omp);
-			const host = [
-				session("/s/app/one.jsonl", "/code/app", {
-					title: "App one",
-					device: "dev-studio",
-					created: "2026-01-02T00:00:00Z",
-				}),
-				session("/s/app/two.jsonl", "/code/app", {
-					title: "App two",
-					device: "dev-studio",
-					created: "2026-01-03T00:00:00Z",
-				}),
-				session("/s/web/one.jsonl", "/code/web", {
-					title: "Web one",
-					device: "dev-studio",
-					created: "2026-01-01T00:00:00Z",
-				}),
-			];
-			omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? host : LIST));
-			seedStores();
-			useSidebarPrefs.setState({ hydrated: true });
-			pairHost("online");
-			await mount(<Sidebar />);
-			return omp;
-		}
 
 		it("is the one menu this computer's rows have, less what only this computer can do (show in folder, hide from agents, mute)", async () => {
 			await mountHost();
@@ -6255,9 +5985,7 @@ describe("Sidebar device sections", () => {
 	it("leaves layout actions out when an older host returns projects without layout", async () => {
 		const omp = installWithRemote();
 		omp.sidebarProjects.lists["dev-studio"] = { projects: [], removed: [], worktrees: {} };
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 		await fire(container.querySelector("[data-device-session]"), "onContextMenu");
 		expect(menuItemLabels()).toContain("Rename session");
 		for (const action of ["Pin to top", "Move up", "Archive"]) expect(menuItemLabels()).not.toContain(action);
@@ -6265,29 +5993,7 @@ describe("Sidebar device sections", () => {
 	});
 
 	it("saves a host session drag in the host's list", async () => {
-		const omp = installWithRemote();
-		const host = [
-			session("/s/app/one.jsonl", "/code/app", {
-				title: "App one",
-				device: "dev-studio",
-				created: "2026-01-02T00:00:00Z",
-			}),
-			session("/s/app/two.jsonl", "/code/app", {
-				title: "App two",
-				device: "dev-studio",
-				created: "2026-01-03T00:00:00Z",
-			}),
-			session("/s/web/one.jsonl", "/code/web", {
-				title: "Web one",
-				device: "dev-studio",
-				created: "2026-01-01T00:00:00Z",
-			}),
-		];
-		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? host : LIST));
-		seedStores();
-		useSidebarPrefs.setState({ hydrated: true });
-		pairHost("online");
-		await mount(<Sidebar />);
+		const omp = await mountHost();
 		const section = () => container.querySelector('[data-sidebar-device="dev-studio"]');
 		const row = (path: string) => section()?.querySelector(`[data-device-session="${path}"]`) ?? null;
 		const rows = () =>
@@ -6318,13 +6024,8 @@ describe("Sidebar device sections", () => {
 	});
 
 	it("shows a host's renamed session with the automatic title its list carries", async () => {
-		const omp = installMockOmp(LIST);
-		omp.sessions.list.mockImplementation(async (_scope, device) =>
-			device === "dev-studio" ? [{ ...REMOTE[0], autoTitle: "Fix the host login" } as SessionInfo] : LIST,
-		);
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		installMockOmp(LIST, () => [{ ...REMOTE[0]!, autoTitle: "Fix the host login" }]);
+		await mountOnlineHost();
 
 		const row = container.querySelector('[data-sidebar-device="dev-studio"] [data-device-session]');
 		expect(row?.querySelector("[data-title-name]")?.textContent).toBe("Remote fix");
@@ -6333,9 +6034,7 @@ describe("Sidebar device sections", () => {
 
 	it("lists an online host's projects and sessions under its own header and opens them remotely", async () => {
 		const omp = installWithRemote();
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 
 		expect(container.querySelector('[data-sidebar-device-toggle="local"]')?.textContent).toBe(
 			translate("remote.sidebar.thisDevice"),
@@ -6368,9 +6067,7 @@ describe("Sidebar device sections", () => {
 
 	it("takes Enter in Find sessions to a host's session when the filter matches only that", async () => {
 		installWithRemote();
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 		const field = container.querySelector('input[aria-label="Filter sessions"]') as unknown as Element;
 		const props = reactProps<{
 			onChange: (event: { target: { value: string } }) => void;
@@ -6391,7 +6088,6 @@ describe("Sidebar device sections", () => {
 	});
 
 	it("groups native history and live agent worktrees under the paired host's project with an empty stock index", async () => {
-		const omp = installWithRemote();
 		const project = "/Users/kim/code/momo";
 		const worktree = (name: string) => `/Users/kim/momo/workspaces/momo/agent-${name}`;
 		const history = session("momo-journal:codex:saved", worktree("aaaa1111"), {
@@ -6410,6 +6106,7 @@ describe("Sidebar device sections", () => {
 			restoredFamily: null,
 		});
 		const rows = [history, live];
+		const omp = installWithRemote(() => rows);
 		const branch = "momo/agent/agent-bbbb2222";
 		Object.assign(omp.sessions, {
 			targets: async () => ({
@@ -6421,12 +6118,9 @@ describe("Sidebar device sections", () => {
 			}),
 		});
 		onTestFinished(resetSessionTargetsForTest);
-		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? rows : LIST));
 		const initial = { projects: [{ path: project, addedAt: 1 }], removed: [], worktrees: {} };
 		omp.sidebarProjects.lists["dev-studio"] = initial;
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 
 		// The project list was read first. Publishing the catalog brings its folder facts to this open view.
 		expect(container.querySelector('[data-sidebar-device="dev-studio"]')?.textContent).not.toContain("Saved work");
@@ -6447,21 +6141,17 @@ describe("Sidebar device sections", () => {
 	});
 
 	it("puts a host worktree's session under its project, as the host's git says, and removes them together", async () => {
-		const omp = installWithRemote();
 		const WT = "/Users/kim/.omp/wt/gui-agent-a1b2c3-0a1b2c3";
-		omp.sessions.list.mockImplementation(async (_scope, device) =>
-			device === "dev-studio"
-				? [...REMOTE, session("/Users/kim/.omp/agent/sessions/wt/two.jsonl", WT, { title: "Worktree fix", device })]
-				: LIST,
-		);
+		const omp = installWithRemote(device => [
+			...REMOTE,
+			session("/Users/kim/.omp/agent/sessions/wt/two.jsonl", WT, { title: "Worktree fix", device }),
+		]);
 		omp.sidebarProjects.lists["dev-studio"] = {
 			projects: [{ path: "/Users/kim/code/app", addedAt: 1 }],
 			removed: [],
 			worktrees: { [WT]: "/Users/kim/code/app" },
 		};
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 
 		const section = container.querySelector('[data-sidebar-device="dev-studio"]');
 		expect(section?.querySelector(`[data-device-group="${WT}"]`)).toBeNull();
@@ -6478,25 +6168,18 @@ describe("Sidebar device sections", () => {
 	});
 
 	it("hides a host session whose folder is gone there (a removed worktree), as this computer's own sidebar does", async () => {
-		const omp = installWithRemote();
 		const WT = "/Users/kim/.omp/wt/gui-agent-m41hj7-5a1b2c3";
-		omp.sessions.list.mockImplementation(async (_scope, device) =>
-			device === "dev-studio"
-				? [
-						...REMOTE,
-						session("/Users/kim/.omp/agent/sessions/wt/old.jsonl", WT, { title: "Old agent work", device }),
-					]
-				: LIST,
-		);
+		const omp = installWithRemote(device => [
+			...REMOTE,
+			session("/Users/kim/.omp/agent/sessions/wt/old.jsonl", WT, { title: "Old agent work", device }),
+		]);
 		omp.sidebarProjects.lists["dev-studio"] = {
 			projects: [{ path: "/Users/kim/code/app", addedAt: 1 }],
 			removed: [],
 			worktrees: {},
 			gone: [WT],
 		};
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 		const section = container.querySelector('[data-sidebar-device="dev-studio"]');
 		expect(section?.querySelector(`[data-device-group="${WT}"]`)).toBeNull();
 		expect(section?.textContent).not.toContain("Old agent work");
@@ -6506,24 +6189,17 @@ describe("Sidebar device sections", () => {
 	// #182: the host's list had dropped a landed worker's removed worktree (neither `worktrees` nor `gone` named it)
 	// while the device still listed a session there: it stood as a top-level folder of the host's section.
 	it("makes no project of a removed Momo worktree the host's list no longer names", async () => {
-		const omp = installWithRemote();
 		const WT = "/Users/kim/momo/workspaces/app/agent-32822818";
-		omp.sessions.list.mockImplementation(async (_scope, device) =>
-			device === "dev-studio"
-				? [
-						...REMOTE,
-						session("/Users/kim/.omp/agent/sessions/wt/merged.jsonl", WT, { title: "Merged worker", device }),
-					]
-				: LIST,
-		);
+		const omp = installWithRemote(device => [
+			...REMOTE,
+			session("/Users/kim/.omp/agent/sessions/wt/merged.jsonl", WT, { title: "Merged worker", device }),
+		]);
 		omp.sidebarProjects.lists["dev-studio"] = {
 			projects: [{ path: "/Users/kim/code/app", addedAt: 1 }],
 			removed: [],
 			worktrees: {},
 		};
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 		const section = container.querySelector('[data-sidebar-device="dev-studio"]');
 		expect(section?.querySelector(`[data-device-group="${WT}"]`)).toBeNull();
 		expect(section?.textContent).not.toContain("agent-32822818");
@@ -6540,9 +6216,7 @@ describe("Sidebar device sections", () => {
 			worktrees: {},
 			gone: [APP],
 		};
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 		const section = container.querySelector('[data-sidebar-device="dev-studio"]');
 		const row = section?.querySelector("[data-device-session]");
 		expect(row?.getAttribute("data-folder-missing")).toBe("true");
@@ -6565,7 +6239,6 @@ describe("Sidebar device sections", () => {
 	])(
 		"never shows a host's removed worktree as a project, whose worktrees %s: its sessions hide, or sit under its project while a tab in use holds one",
 		async (_history, seenAlive) => {
-			const omp = installWithRemote();
 			const APP = "/Users/kim/code/app";
 			const wt = (name: string) => `/Users/kim/momo/workspaces/app/${name}`;
 			const row = (name: string, title: string, extra: Partial<SessionInfo> = {}) =>
@@ -6582,9 +6255,7 @@ describe("Sidebar device sections", () => {
 				row("f-06-payslips", "급여명세서 잠김 수정"),
 				row("f-04-feedback", "피드백 화면"),
 			];
-			omp.sessions.list.mockImplementation(async (_scope, device) =>
-				device === "dev-studio" ? [...REMOTE, ...worktreeSessions] : LIST,
-			);
+			const omp = installWithRemote(() => [...REMOTE, ...worktreeSessions]);
 			const gone = worktreeSessions.map(row => row.cwd);
 			const before: SidebarProjectsState = {
 				projects: [{ path: APP, addedAt: 1 }],
@@ -6887,9 +6558,7 @@ describe("Sidebar device sections", () => {
 			removed: [],
 			worktrees: {},
 		};
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 
 		const section = container.querySelector('[data-sidebar-device="dev-studio"]');
 		// The host's list, read over the link: an empty project there keeps its header here.
@@ -6968,14 +6637,12 @@ describe("Sidebar device sections", () => {
 	});
 
 	it("a host project's Delete leaves the host's list with its sessions kept, or deletes them on the host when the box is ticked", async () => {
-		const omp = installWithRemote();
 		const APP = "/Users/kim/code/app";
 		const ONE = "/Users/kim/.omp/agent/sessions/app/one.jsonl";
-		omp.sessions.list.mockImplementation(async (_scope, device) =>
-			device === "dev-studio"
-				? [...REMOTE, session("/Users/kim/.omp/agent/sessions/app/two.jsonl", APP, { title: "Second fix", device })]
-				: LIST,
-		);
+		const omp = installWithRemote(device => [
+			...REMOTE,
+			session("/Users/kim/.omp/agent/sessions/app/two.jsonl", APP, { title: "Second fix", device }),
+		]);
 		omp.sidebarProjects.lists["dev-studio"] = {
 			projects: [
 				{ path: APP, addedAt: 2 },
@@ -6984,9 +6651,7 @@ describe("Sidebar device sections", () => {
 			removed: [],
 			worktrees: {},
 		};
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 
 		const section = () => container.querySelector('[data-sidebar-device="dev-studio"]');
 		const openDelete = async (path: string) => {
@@ -7064,20 +6729,15 @@ describe("Sidebar device sections", () => {
 	});
 
 	it("puts the host's no-project sessions in its Chats section, by the host's own workspace, as the host does", async () => {
-		const omp = installWithRemote();
 		const work = session("/Users/kim/.omp/agent/sessions/-.omp-work/two.jsonl", "/Users/kim/.omp/work", {
 			title: "Opened in the host's workspace",
 			device: "dev-studio",
 		});
-		omp.sessions.list.mockImplementation(async (_scope, device) =>
-			device === "dev-studio" ? [...REMOTE, work] : LIST,
-		);
+		const omp = installWithRemote(() => [...REMOTE, work]);
 		omp.sidecar.defaultWorkspace.mockImplementation(async (device?: string) =>
 			device === "dev-studio" ? "/Users/kim/.omp/work" : "/default/work",
 		);
-		seedStores();
-		pairHost("online");
-		await mount(<Sidebar />);
+		await mountOnlineHost();
 
 		const chats = () => container.querySelector('[data-sidebar-chats="dev-studio"]');
 		expect(omp.sidecar.defaultWorkspace).toHaveBeenCalledWith("dev-studio");
@@ -7392,22 +7052,7 @@ describe("Sidebar device sections", () => {
 		async function drawnByDevice() {
 			install("dev-studio");
 			useTabsStore.setState({ tabs: tabs("dev-studio"), activeTabId: null, bundles: new Map() });
-			useRemoteStore.getState().apply({
-				tailnet: "ready",
-				host: {
-					enabled: false,
-					name: "laptop",
-					port: null,
-					addresses: [],
-					listenError: null,
-					peers: [],
-					keepAwake: true,
-					keepingAwake: false,
-					usedBy: [],
-				},
-				hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-				forgotten: [],
-			});
+			pairHost("online");
 			setSummaries(worldSummaries, "dev-studio");
 			await mount(<Sidebar />);
 			act(() => useSidebarSubagentsStore.setState({ expanded: new Set([`device:dev-studio:${BOSS}`]) }));
@@ -7521,22 +7166,7 @@ describe("Sidebar device sections", () => {
 			remote.sessions.list.mockImplementation(async (_scope, asked) =>
 				asked === "dev-studio" ? sessionsFor("dev-studio") : [],
 			);
-			useRemoteStore.getState().apply({
-				tailnet: "ready",
-				host: {
-					enabled: false,
-					name: "laptop",
-					port: null,
-					addresses: [],
-					listenError: null,
-					peers: [],
-					keepAwake: true,
-					keepingAwake: false,
-					usedBy: [],
-				},
-				hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-				forgotten: [],
-			});
+			pairHost("online");
 			await mount(<Sidebar />);
 			act(() => useSidebarSubagentsStore.setState({ expanded: new Set([`device:dev-studio:${BOSS}`]) }));
 			await flush();
@@ -7615,22 +7245,7 @@ describe("Sidebar device sections", () => {
 				asked === "dev-studio" ? rowsFor("dev-studio") : [],
 			);
 			remote.sidebarProjects.lists["dev-studio"] = list;
-			useRemoteStore.getState().apply({
-				tailnet: "ready",
-				host: {
-					enabled: false,
-					name: "laptop",
-					port: null,
-					addresses: [],
-					listenError: null,
-					peers: [],
-					keepAwake: true,
-					keepingAwake: false,
-					usedBy: [],
-				},
-				hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-				forgotten: [],
-			});
+			pairHost("online");
 			await mount(<Sidebar />);
 			const device = paths(
 				container.querySelector(
@@ -7721,22 +7336,7 @@ describe("Sidebar device sections", () => {
 				asked === "dev-studio" ? rowsFor("dev-studio") : [],
 			);
 			remote.sidebarProjects.lists["dev-studio"] = list;
-			useRemoteStore.getState().apply({
-				tailnet: "ready",
-				host: {
-					enabled: false,
-					name: "laptop",
-					port: null,
-					addresses: [],
-					listenError: null,
-					peers: [],
-					keepAwake: true,
-					keepingAwake: false,
-					usedBy: [],
-				},
-				hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-				forgotten: [],
-			});
+			pairHost("online");
 			await mount(<Sidebar />);
 			await typed();
 			const section = container.querySelector('[data-sidebar-device="dev-studio"]') as unknown as Element | null;
@@ -8022,20 +7622,8 @@ describe("Sidebar device sections", () => {
 	it("marks a host's session that is a pane of the split on screen, and drags it into a split", async () => {
 		installWithRemote();
 		seedStores();
-		const remotePath = "/Users/kim/.omp/agent/sessions/app/one.jsonl";
 		useTabsStore.setState({
-			tabs: [
-				{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false },
-				{
-					id: "tr",
-					cwd: "/Users/kim/code/app",
-					status: "ready",
-					kind: "agent",
-					unreadDone: false,
-					device: "dev-studio",
-					sessionPath: remotePath,
-				},
-			],
+			tabs: [{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false }, hostTab("ready")],
 			activeTabId: "t0",
 			split: { axis: "columns", ratio: 0.5, first: { tabId: "t0" }, second: { tabId: "tr" } },
 		});
@@ -8080,20 +7668,8 @@ describe("Sidebar device sections", () => {
 	it("closes and deletes a host's session from its row, naming the host and deleting it there", async () => {
 		const omp = installWithRemote();
 		seedStores();
-		const remotePath = "/Users/kim/.omp/agent/sessions/app/one.jsonl";
 		useTabsStore.setState({
-			tabs: [
-				{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false },
-				{
-					id: "tr",
-					cwd: "/Users/kim/code/app",
-					status: "ready",
-					kind: "agent",
-					unreadDone: false,
-					device: "dev-studio",
-					sessionPath: remotePath,
-				},
-			],
+			tabs: [{ id: "t0", cwd: "/work/alpha", status: "ready", kind: "agent", unreadDone: false }, hostTab("ready")],
 			activeTabId: "t0",
 		});
 		pairHost("online");
@@ -8987,22 +8563,7 @@ describe("Sidebar remembered folds", () => {
 	it("saves a folded project, the Archived section and a host fold, and a relaunch reads them back", async () => {
 		const omp = installMockOmp(LIST);
 		seedStores();
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-			forgotten: [],
-		});
+		pairHost("online");
 		await mount(<Sidebar />);
 		expect(container.querySelector('[data-session-group="/work/alpha"]')).not.toBeNull();
 
@@ -9035,22 +8596,7 @@ describe("Sidebar remembered folds", () => {
 		seedStores();
 		// Main's tab list is in: only then does a folder no tab names count as gone.
 		useTabsStore.setState({ listed: true });
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [],
-			forgotten: [],
-		});
+		applyHosts([]);
 		const folds = useSidebarFolds.getState();
 		folds.setGroupFolded("/work/alpha", false);
 		folds.setGroupFolded("/work/removed", true);
@@ -9154,25 +8700,6 @@ describe("Sidebar folded headers say what works inside", () => {
 			bundles: new Map(),
 		});
 		setSummaries(workSummaries());
-	}
-
-	function pairStudio(): void {
-		useRemoteStore.getState().apply({
-			tailnet: "ready",
-			host: {
-				enabled: false,
-				name: "laptop",
-				port: null,
-				addresses: [],
-				listenError: null,
-				peers: [],
-				keepAwake: true,
-				keepingAwake: false,
-				usedBy: [],
-			},
-			hosts: [{ deviceId: "dev-studio", name: "studio", state: "online" }],
-			forgotten: [],
-		});
 	}
 
 	const summaryIn = (selector: string) => container.querySelector(`${selector} [data-fold-summary]`);
@@ -9303,9 +8830,8 @@ describe("Sidebar folded headers say what works inside", () => {
 		expect(summaryIn("[data-sidebar-archived]")).toBeNull();
 	});
 
-	it("a folded device section sums its sessions: this device's and a paired host's, whose list is not read", async () => {
-		const omp = installMockOmp(FOLD_LIST);
-		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? REMOTE : FOLD_LIST));
+	function seedWorkWithHostApproval() {
+		installMockOmp(FOLD_LIST, () => REMOTE);
 		seedWork();
 		useTabsStore.setState({
 			tabs: [
@@ -9322,6 +8848,10 @@ describe("Sidebar folded headers say what works inside", () => {
 				},
 			],
 		});
+	}
+
+	it("a folded device section sums its sessions: this device's and a paired host's, whose list is not read", async () => {
+		seedWorkWithHostApproval();
 		// The host also works on a session no tab here holds.
 		setSummaries(
 			[
@@ -9333,7 +8863,7 @@ describe("Sidebar folded headers say what works inside", () => {
 			],
 			"dev-studio",
 		);
-		pairStudio();
+		pairHost("online");
 		await mount(<Sidebar />);
 		expect(summaryIn('[data-sidebar-device-header="local"]')).toBeNull();
 
@@ -9354,24 +8884,7 @@ describe("Sidebar folded headers say what works inside", () => {
 	});
 
 	it("a paired host's folded project and Chats count their rows by the host rows' rule", async () => {
-		const omp = installMockOmp(FOLD_LIST);
-		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? REMOTE : FOLD_LIST));
-		seedWork();
-		useTabsStore.setState({
-			tabs: [
-				...useTabsStore.getState().tabs,
-				{
-					id: "r1",
-					cwd: "/Users/kim/code/app",
-					status: "running",
-					kind: "agent",
-					device: "dev-studio",
-					sessionPath: REMOTE_PATH,
-					awaitingInput: "approval",
-					unreadDone: false,
-				},
-			],
-		});
+		seedWorkWithHostApproval();
 		setSummaries(
 			[
 				summary(REMOTE_PATH, { cwd: "/Users/kim/code/app", status: "running", ask: "approval" }),
@@ -9384,7 +8897,7 @@ describe("Sidebar folded headers say what works inside", () => {
 			],
 			"dev-studio",
 		);
-		pairStudio();
+		pairHost("online");
 		await mount(<Sidebar />);
 		await flush();
 		const hostGroup = '[data-sidebar-device="dev-studio"] [data-device-group="/Users/kim/code/app"]';
@@ -9399,8 +8912,7 @@ describe("Sidebar folded headers say what works inside", () => {
 	});
 
 	it("says a host's turn on a row whose tab here missed its start, and counts it folded", async () => {
-		const omp = installMockOmp(FOLD_LIST);
-		omp.sessions.list.mockImplementation(async (_scope, device) => (device === "dev-studio" ? REMOTE : FOLD_LIST));
+		installMockOmp(FOLD_LIST, () => REMOTE);
 		useSessionStore.setState({ sessionId: "attached-id", cwd: "/work/gamma", isStreaming: false });
 		useTabsStore.setState({
 			tabs: [
@@ -9419,7 +8931,7 @@ describe("Sidebar folded headers say what works inside", () => {
 			bundles: new Map(),
 		});
 		setSummaries([summary(REMOTE_PATH, { cwd: "/Users/kim/code/app", status: "running" })], "dev-studio");
-		pairStudio();
+		pairHost("online");
 		await mount(<Sidebar />);
 		await flush();
 
