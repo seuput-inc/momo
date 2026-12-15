@@ -680,7 +680,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # The two macOS tauri runners give way to smoke and update. In run 49465992333 the
+  # The two macOS tauri runners give way to this smoke and native-mac-targets. In run 49465992333 the
   # test host took 147 s and waiting for its cache after DMG extraction cost 101 s.
   # Stage it here during the core build. Join this run's upload and require a green mac
   # before opening the DMG, just as the installed-update gate does.
@@ -916,10 +916,15 @@ jobs:
   # to split just their execution. Build each once. Base (106/117 s per half) can start early while its group
   # links. Keep agentctl off the agent test runner and put core on integration, already building agentctl's lib.
   # The negated group picks up new crates. All groups keep the workspace feature graph and test cache.
-  # macOS arm64 runs momo-core's unit tests on the integration leg and every other lib crate's on the unit leg
-  # (`unit-crates`, each the other's complement, one workspace build each): on one 3-vCPU, 7 GB runner the unit leg's
-  # 19 units (all ten crates' tests beside nine libs) starved the lib chain they wait on, 192-811 s of build against
-  # 85-208 s for the same chain on the integration leg of the same runs (v0.18.1 run 49294402528: 718 s vs 153 s).
+  # macOS arm64 runs momo-core's unit tests on the integration leg, momo-agentctl's on a leg of their own and every
+  # other lib crate's on a third (`unit-crates`, together each crate once, one workspace build each): on one 3-vCPU,
+  # 7 GB runner a single unit leg's 19 units (all ten crates' tests beside nine libs) starved the lib chain they wait
+  # on, 192-811 s of build against 85-208 s for the same chain on the integration leg of the same runs (v0.18.1 run
+  # 49294402528: 718 s vs 153 s). With momo-core's tests moved, momo-agentctl's lib test (209k lines, the workspace's
+  # largest unit, built only after momo-agent's rlib) still linked last beside eight crates' tests, 367-468 s into the
+  # build (v0.18.3-v0.18.6); in run 49635843880 that leg took 9m08s and held publish 67 s. Alone it follows the lib
+  # chain only, and the remaining crates' leg no longer builds momo-agent's lib, which none of its tests links.
+  # macOS clippy (targets) runs in native-mac-targets, so `native` starts four macOS legs and wave 1 stays at eight.
   native:
     name: native (${{ matrix.name }})
     needs: prepare
@@ -966,12 +971,13 @@ jobs:
             name: macos arm64 clippy (tests)
             checks: clippy-lib-test
           - os: macos-latest
-            name: macos arm64 clippy (targets)
-            checks: clippy-targets
-          - os: macos-latest
-            name: macos arm64 unit
+            name: macos arm64 unit (remaining crates)
             checks: unit
-            unit-crates: "!momo_core"
+            unit-crates: "!momo_core,momo_agentctl"
+          - os: macos-latest
+            name: macos arm64 unit (agentctl)
+            checks: unit
+            unit-crates: momo_agentctl
           - os: macos-latest
             name: macos arm64 integration
             checks: integration
@@ -982,6 +988,30 @@ jobs:
         with:
           checks: ${{ matrix.checks }}
           unit-crates: ${{ matrix.unit-crates }}
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # `native`'s macOS arm64 clippy (targets) leg (--lib --bins --test '*'), its shortest (89-304 s in v0.18.0-v0.18.6),
+  # on one of the two macOS runners `tauri` gives back (160-210 s in), so `native` can start three macOS test legs
+  # while wave 1 stays at eight macOS jobs: mac-smoke takes `tauri`'s other runner, release-update-mac bins-mac's.
+  # It uses nothing `tauri` makes and runs whatever `tauri` concluded.
+  native-mac-targets:
+    name: native (macos arm64 clippy (targets))
+    needs: [prepare, tauri]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read # the failure report reads this run's jobs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/native-check
+        with:
+          checks: clippy-targets
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
@@ -1224,9 +1254,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # The Tauri matrix frees two macOS slots before we start staging the previous release.
+  # bins-mac's macOS runner gives way to the installed-update gate (`tauri`'s two go to mac-smoke and
+  # native-mac-targets). Its own setup and the previous release's staging take about 25 s, and then it waits for a
+  # green `mac`, which packages only after bins-mac's binaries: `mac` ended 31-82 s after bins-mac in v0.18.3-v0.18.6,
+  # so the later start costs it next to nothing (mac-smoke's 147 s test-host setup is why it keeps a `tauri` runner).
   release-update-mac:
-    needs: [prepare, tauri]
+    needs: [prepare, bins-mac]
     if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'
     runs-on: macos-15
     timeout-minutes: 90
@@ -1286,7 +1319,7 @@ jobs:
   # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
-    needs: [prepare, build, bins-win, static, check, readers, mac, mac-smoke, native, tauri, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
+    needs: [prepare, build, bins-win, static, check, readers, mac, mac-smoke, native, native-mac-targets, tauri, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
     if: >-
       always() &&
       !cancelled() &&
@@ -1301,8 +1334,8 @@ jobs:
       needs.win-smoke.result == 'success' &&
       needs.windows-app-set.result == 'success' &&
       (
-        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.native.result == 'skipped') ||
-        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.native.result == 'success')
+        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-targets.result == 'skipped') ||
+        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.native.result == 'success' && needs.native-mac-targets.result == 'success')
       ) &&
       (
         (needs.prepare.outputs.has_prior_release == 'true' && needs.release-update-mac.result == 'success' && needs.win-update-real.result == 'success') ||

@@ -47,6 +47,21 @@ interface CompositeAction {
 }
 
 const releaseWorkflow = parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as ReleaseWorkflow;
+
+const needsOf = (job: WorkflowJob) => (typeof job.needs === "string" ? [job.needs] : (job.needs ?? []));
+/** A job that starts with the run's first wave: it waits for `prepare` alone. */
+const isWave1 = (job: WorkflowJob) => needsOf(job).every(dep => dep === "prepare");
+/** How many macOS runners a job starts (each matrix entry one). */
+function macRunners(job: WorkflowJob | undefined): number {
+	const runsOn = String(job?.["runs-on"] ?? "");
+	const shards = job?.strategy?.matrix?.shard;
+	const include = job?.strategy?.matrix?.include;
+	if (runsOn.startsWith("macos"))
+		return Array.isArray(shards) ? shards.length : Array.isArray(include) ? include.length : 1;
+	if (runsOn.includes("matrix.os") && Array.isArray(include))
+		return include.filter(entry => String(entry.os ?? "").startsWith("macos")).length;
+	return 0;
+}
 const nativeCheckAction = parse(
 	readFileSync(join(ROOT, ".github/actions/native-check/action.yml"), "utf8"),
 ) as CompositeAction;
@@ -89,24 +104,33 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		}
 	});
 
-	it("keeps Wave-1 macOS burst <= 8 and starts both package consumers as the two macOS Tauri runners finish", () => {
+	it("keeps Wave-1 macOS burst <= 8 and starts the smoke where the two macOS Tauri runners finish", () => {
 		let macWave1 = 0;
-		for (const job of Object.values(releaseWorkflow.jobs)) {
-			const needs = typeof job.needs === "string" ? [job.needs] : (job.needs ?? []);
-			const isWave1 = needs.length === 0 || needs.every(dep => dep === "prepare");
-			if (!isWave1) continue;
-			const runsOn = String(job["runs-on"] ?? "");
-			if (runsOn.startsWith("macos")) {
-				const shards = job.strategy?.matrix?.shard;
-				const include = job.strategy?.matrix?.include;
-				macWave1 += Array.isArray(shards) ? shards.length : Array.isArray(include) ? include.length : 1;
-			} else if (runsOn.includes("matrix.os") && Array.isArray(job.strategy?.matrix?.include)) {
-				macWave1 += job.strategy.matrix.include.filter(entry => String(entry.os ?? "").startsWith("macos")).length;
-			}
-		}
+		for (const job of Object.values(releaseWorkflow.jobs)) if (isWave1(job)) macWave1 += macRunners(job);
 		expect(macWave1).toBeLessThanOrEqual(8);
 		expect(releaseWorkflow.jobs["mac-smoke"]?.needs).toEqual(["prepare", "tauri"]);
-		expect(releaseWorkflow.jobs["release-update-mac"]?.needs).toEqual(["prepare", "tauri"]);
+	});
+
+	it("starts every later macOS job on a runner a macOS job it needs gives back, so no burst passes wave 1's (#706)", () => {
+		const jobs = releaseWorkflow.jobs;
+		const takers = new Map<string, string[]>();
+		for (const [name, job] of Object.entries(jobs)) {
+			if (isWave1(job) || macRunners(job) === 0) continue;
+			const donors = needsOf(job).filter(dep => macRunners(jobs[dep]) > 0);
+			expect(donors, `${name} needs no macOS job to free its runner`).not.toEqual([]);
+			for (const donor of donors) takers.set(donor, [...(takers.get(donor) ?? []), name]);
+		}
+		for (const [donor, names] of takers)
+			expect(
+				names.reduce((sum, name) => sum + macRunners(jobs[name]), 0),
+				donor,
+			).toBeLessThanOrEqual(macRunners(jobs[donor]));
+		// `tauri`'s two macOS runners go to the smoke (147 s of test-host setup) and the native lint; the update gate,
+		// whose 25 s of setup ends long before `mac` (which needs bins-mac's binaries) can pass, takes bins-mac's.
+		expect(Object.fromEntries(takers)).toEqual({
+			tauri: ["mac-smoke", "native-mac-targets"],
+			"bins-mac": ["release-update-mac"],
+		});
 	});
 
 	it("stages the test host once during packaging and only smokes the verified DMG (#668)", () => {

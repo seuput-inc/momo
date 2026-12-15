@@ -36,6 +36,9 @@ export declare function standInPlan(
 	filter: CrateFilter,
 	options: { libs: boolean },
 ): { run: WorkspaceLib[]; stubTests: WorkspaceLib[]; stubLibs: WorkspaceLib[] };
+export declare function compressorUsage(
+	vmStat: string,
+): { bytes: number; compressions: number; decompressions: number } | null;
 export declare function buildWrapper(dir: string, compiler?: string): string;
 export declare function standInList(libs: Pick<WorkspaceLib, "srcPath">[]): string;
 export declare function missingLibBinaries(libManifests: string[], targets: TestBinary[]): string[];

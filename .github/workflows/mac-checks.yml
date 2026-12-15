@@ -59,7 +59,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # release.yml's `native` on macOS arm64 (Linux and Windows run in ci.yml): split into parallel clippy (tests),
-  # clippy (targets), unit and integration/doc legs (matching release.yml), plus the message box layout test of
+  # clippy (targets), unit and integration/doc legs (release.yml also splits the unit tests by crate across three legs;
+  # the job names here are release-ci-verify.mjs's REQUIRED_MAC_CI_JOBS), plus the message box layout test of
   # crates/shell on integration (with its own rust-cache).
   native:
     name: native (${{ matrix.name }})

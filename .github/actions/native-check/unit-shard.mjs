@@ -13,12 +13,14 @@
 // can never be skipped silently.
 //
 // Crate split (NATIVE_UNIT_CRATES, native-check's `unit-crates`): a leg may run only some lib crates' unit tests, the
-// other leg of the same OS running the rest ("momo_core" here, "!momo_core" there). It still builds with the one
-// `cargo test --workspace` command, so every unit it compiles has the workspace's features; rustc-stub.rs compiles an
-// empty stand-in for the lib-test units it leaves out, and in a `--lib` build for the libs only those units link. On
-// macOS arm64 one leg compiling all ten crates' tests beside their libs took 192-811 s (median ~590 s) while the
-// integration leg built the same lib chain in 85-208 s (release runs 49245146629, 49294402528 and 24 more): momo-core's
-// tests and the momo-agentctl lib only they link move to the integration leg, which builds every lib anyway.
+// other legs of the same OS running the rest ("momo_core" on one, "momo_agentctl" on another, "!momo_core,momo_agentctl"
+// on a third). It still builds with the one `cargo test --workspace` command, so every unit it compiles has the
+// workspace's features; rustc-stub.rs compiles an empty stand-in for the lib-test units it leaves out, and in a `--lib`
+// build for the libs only those units link. On macOS arm64 one leg compiling all ten crates' tests beside their libs
+// took 192-811 s (median ~590 s) while the integration leg built the same lib chain in 85-208 s (release runs
+// 49245146629, 49294402528 and 24 more): momo-core's tests and the momo-agentctl lib only they link move to the
+// integration leg, which builds every lib anyway, and momo-agentctl's tests (the largest lib-test unit, which links
+// last) to a leg of their own; the remaining crates' leg then stands in for the momo-agent lib too.
 // NATIVE_UNIT_WITH_INTEGRATION=1 builds `--lib --bins --test '*'` in that one graph, so the integration step after it
 // finds its bins and integration tests built.
 //
@@ -376,15 +378,36 @@ async function execute(plan, tag) {
 	return failed;
 }
 
-/** The runner's swap use at the end, so a slow build shows whether it paged (7 GB on the macOS arm64 runner). */
-function swapUsage() {
+/** What macOS `vm_stat` says of its memory compressor: the bytes it holds now and its compressions and decompressions
+ * since boot (the job's, on a hosted runner), or null when the output lacks them. */
+export function compressorUsage(vmStat) {
+	const pageSize = Number(/page size of (\d+) bytes/.exec(vmStat)?.[1]);
+	const count = label => Number(new RegExp(`^${label}:\\s+(\\d+)\\.?\\s*$`, "m").exec(vmStat)?.[1]);
+	const usage = {
+		bytes: pageSize * count("Pages occupied by compressor"),
+		compressions: count("Compressions"),
+		decompressions: count("Decompressions"),
+	};
+	return Object.values(usage).every(Number.isFinite) ? usage : null;
+}
+
+const gib = bytes => (bytes / 2 ** 30).toFixed(1);
+
+/** The runner's memory pressure at the end, so a slow build shows whether it ran short (7 GB on the macOS arm64
+ * runner). Hosted macOS runners have no swap (`vm.swapusage` read 0 in every macOS leg of v0.18.2-v0.18.6, whose unit
+ * builds took 367-587 s), so there the compressor is the measure. */
+function memoryPressure() {
 	try {
-		if (process.platform === "darwin")
-			return spawnSync("sysctl", ["-n", "vm.swapusage"], { encoding: "utf8" }).stdout?.trim() ?? "";
+		if (process.platform === "darwin") {
+			const usage = compressorUsage(spawnSync("vm_stat", { encoding: "utf8" }).stdout ?? "");
+			return usage
+				? `compressor holds ${gib(usage.bytes)} GiB after ${usage.compressions} compressions and ${usage.decompressions} decompressions`
+				: "";
+		}
 		if (process.platform === "linux") {
 			const info = fs.readFileSync("/proc/meminfo", "utf8");
 			const mib = key => Math.round(Number(new RegExp(`^${key}:\\s+(\\d+)`, "m").exec(info)?.[1] ?? 0) / 1024);
-			return `used = ${mib("SwapTotal") - mib("SwapFree")}M of ${mib("SwapTotal")}M`;
+			return `swap used = ${mib("SwapTotal") - mib("SwapFree")}M of ${mib("SwapTotal")}M`;
 		}
 	} catch {
 		return "";
@@ -434,6 +457,8 @@ async function main() {
 	const withIntegration = process.env.NATIVE_UNIT_WITH_INTEGRATION === "1";
 
 	const started = Date.now();
+	// The same image built all ten crates' unit tests in 192 s (v0.18.0) and 587 s (v0.18.2): name each leg's machine.
+	console.log(`${tag}: runner has ${os.cpus().length} CPUs and ${gib(os.totalmem())} GiB of memory`);
 	// The split needs dependency edges, but fetching other platforms' registry crates on each runner is wasted work.
 	const resolve = filter
 		? ["--filter-platform", execFileSync("rustc", ["--print", "host-tuple"], { encoding: "utf8" }).trim()]
@@ -502,8 +527,8 @@ async function main() {
 	console.log(
 		`${tag}: completed ${shardTotal}/${discoveredTotal} workspace unit tests in ${Math.round((Date.now() - started) / 1000)}s`,
 	);
-	const swap = swapUsage();
-	if (swap) console.log(`${tag}: swap at the end: ${swap}`);
+	const pressure = memoryPressure();
+	if (pressure) console.log(`${tag}: memory at the end: ${pressure}`);
 	if (results.some(Boolean)) process.exit(1);
 }
 

@@ -102,7 +102,8 @@ describe("release-ci-verify", () => {
 		expect(verified.run).toContain("--require-success");
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
 		for (const [os, gate, updater, prerequisite] of [
-			["mac", "release-update-mac", "mac-update-candidate", "tauri"],
+			// bins-mac's runner: `tauri`'s two go to mac-smoke and native-mac-targets (release-macos-critical-path.test.ts).
+			["mac", "release-update-mac", "mac-update-candidate", "bins-mac"],
 			["win", "win-update-real", "win-update-real", "build"],
 		]) {
 			expect(jobs[gate].needs).toEqual(["prepare", prerequisite]);
