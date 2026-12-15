@@ -9,51 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
-import { buildCommandMenu, type CommandAffordance, type CommandRegistryContext } from "./command-registry";
+import { commandAffordance, commandContext, ok } from "../test-support/command-context";
+import { buildCommandMenu, type CommandRegistryContext } from "./command-registry";
 import { translate } from "./i18n";
-
-const ok = (data?: unknown) => ({ type: "response" as const, command: "x", success: true as const, data });
-
-const baseCtx: CommandRegistryContext = {
-	t: translate,
-	isStreaming: false,
-	fastModeEnabled: false,
-	autoCompaction: false,
-	autoRetry: false,
-	prewalkArmed: false,
-	availableCommands: [],
-	openModelPicker: () => {},
-	openSettings: () => {},
-	openProviders: () => {},
-	openFeedback: () => {},
-	openRenameDialog: () => {},
-	openSessionPicker: () => {},
-	openBranchPicker: () => {},
-	openSessionTree: () => {},
-	openBenchmark: () => {},
-	openHandoffDialog: () => {},
-	openThemePicker: () => {},
-	openModes: () => {},
-	openAgents: () => {},
-	openInsights: () => {},
-	openImportDialog: () => {},
-	openProviderConfig: () => {},
-	focusDockCard: () => {},
-	retryTurn: async () => {},
-	retryLastTurn: async () => {},
-	forkSession: async () => {},
-	hydrateSession: async () => {},
-	rpc: {
-		setFastMode: async () => ok(),
-		setAutoCompaction: async () => ok(),
-		setAutoRetry: async () => ok(),
-		compact: async () => ok(),
-		newSession: async () => {},
-		setPrewalk: async () => ok({ enabled: true }),
-		cycleModel: async () => {},
-		cycleThinkingLevel: async () => {},
-	},
-};
 
 const lastToast = () => useToastStore.getState().toasts.at(-1);
 
@@ -80,7 +38,9 @@ beforeEach(() => {
 		dispatchEvent: dispatchMock,
 	};
 	hydrateSession = vi.fn(async () => {});
-	ctx = { ...baseCtx, hydrateSession, rpc: { ...baseCtx.rpc, setPrewalk: rpc.setPrewalk } };
+	ctx = commandContext(() => ok());
+	ctx.hydrateSession = hydrateSession;
+	ctx.rpc.setPrewalk = rpc.setPrewalk;
 	useToastStore.setState({ toasts: [] });
 	useSessionStore.setState({ isStreaming: false, isCompacting: false, prewalkArmed: false });
 	useUiStore.setState({ forceToolOpen: false, projectPickerIntent: null });
@@ -90,17 +50,7 @@ afterEach(() => {
 	delete (globalThis as Record<string, unknown>).window;
 });
 
-const wired = (name: string): CommandAffordance => {
-	const items = buildCommandMenu(ctx);
-	const [top, sub] = name.split(" ");
-	const topItem = items.find(item => item.name === top);
-	if (!topItem) throw new Error(`missing menu item: ${top}`);
-	if (sub === undefined) return topItem.affordance;
-	if (topItem.affordance.kind !== "submenu") throw new Error(`${top} is not a submenu`);
-	const item = topItem.affordance.items.find(candidate => candidate.name === name);
-	if (!item) throw new Error(`missing submenu item: ${name}`);
-	return item.affordance;
-};
+const wired = (name: string) => commandAffordance(ctx, name);
 
 describe("one-shot action wiring", () => {
 	it("opens the compare row under Orchestration", () => {

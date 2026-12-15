@@ -7,66 +7,12 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { useToastStore } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
-import {
-	buildCommandMenu,
-	type CommandAffordance,
-	type CommandMenuItem,
-	type CommandRegistryContext,
-} from "./command-registry";
+import { commandAffordance, commandContext, ok } from "../test-support/command-context";
+import type { CommandRegistryContext } from "./command-registry";
 import { translate } from "./i18n";
 
-const ctx: CommandRegistryContext = {
-	t: translate,
-	isStreaming: false,
-	fastModeEnabled: false,
-	autoCompaction: false,
-	autoRetry: false,
-	prewalkArmed: false,
-	availableCommands: [],
-	openModelPicker: () => {},
-	openSettings: () => {},
-	openProviders: () => {},
-	openFeedback: () => {},
-	openRenameDialog: () => {},
-	openSessionPicker: () => {},
-	openBranchPicker: () => {},
-	openSessionTree: () => {},
-	openBenchmark: () => {},
-	openHandoffDialog: () => {},
-	openThemePicker: () => {},
-	openModes: () => {},
-	openAgents: () => {},
-	openInsights: () => {},
-	openImportDialog: () => {},
-	openProviderConfig: () => {},
-	focusDockCard: () => {},
-	retryTurn: async () => {},
-	retryLastTurn: async () => {},
-	forkSession: async () => {},
-	hydrateSession: async () => {},
-	rpc: {
-		setFastMode: async () => ({ type: "response", command: "set_fast_mode", success: true }),
-		setAutoCompaction: async () => ({ type: "response", command: "set_auto_compaction", success: true }),
-		setAutoRetry: async () => ({ type: "response", command: "set_auto_retry", success: true }),
-		compact: async () => ({ type: "response", command: "compact", success: true }),
-		newSession: async () => {},
-		setPrewalk: async () => ({ type: "response", command: "set_prewalk", success: true }),
-		cycleModel: async () => {},
-		cycleThinkingLevel: async () => {},
-	},
-};
-
-function affordanceOf(name: string): CommandAffordance {
-	const items = buildCommandMenu(ctx);
-	const [top, sub] = name.split(" ");
-	const topItem = items.find(item => item.name === top);
-	if (!topItem) throw new Error(`missing menu item: ${top}`);
-	if (sub === undefined) return topItem.affordance;
-	if (topItem.affordance.kind !== "submenu") throw new Error(`${top} is not a submenu`);
-	const subItem = topItem.affordance.items.find((item: CommandMenuItem) => item.name === name);
-	if (!subItem) throw new Error(`missing submenu item: ${name}`);
-	return subItem.affordance;
-}
+const ctx = commandContext();
+const affordanceOf = (name: string) => commandAffordance(ctx, name);
 
 describe("nativized command affordances", () => {
 	it.each([
@@ -130,22 +76,12 @@ describe("nativized command affordances", () => {
 });
 
 describe("nativized action wiring", () => {
-	const ok = (data?: unknown) => ({ type: "response" as const, command: "x", success: true as const, data });
 	let rpc: Record<string, Mock>;
 	let openSettings: Mock;
 	let hydrateSession: Mock;
 	let wiredCtx: CommandRegistryContext;
 
-	const wired = (name: string): CommandAffordance => {
-		const [top, sub] = name.split(" ");
-		const topItem = buildCommandMenu(wiredCtx).find(item => item.name === top);
-		if (!topItem) throw new Error(`missing menu item: ${top}`);
-		if (sub === undefined) return topItem.affordance;
-		if (topItem.affordance.kind !== "submenu") throw new Error(`${top} is not a submenu`);
-		const item = topItem.affordance.items.find((candidate: CommandMenuItem) => candidate.name === name);
-		if (!item) throw new Error(`missing submenu item: ${name}`);
-		return item.affordance;
-	};
+	const wired = (name: string) => commandAffordance(wiredCtx, name);
 
 	const lastToast = () => useToastStore.getState().toasts.at(-1);
 
