@@ -6,6 +6,8 @@
  * the next load a marked tab is still marked, and a tab that was running and no longer is finished unseen.
  * The desktop keeps its marks in memory only, as before.
  */
+import { localStore } from "./browser-storage";
+
 export const UNREAD_MARKS_KEY = "omp.web.unread";
 
 export interface UnreadMarks {
@@ -21,7 +23,7 @@ function ids(value: unknown): string[] {
 	return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
-export function readUnreadMarks(storage: MarkStorage | null = browserStorage()): UnreadMarks {
+export function readUnreadMarks(storage: MarkStorage | null = localStore()): UnreadMarks {
 	try {
 		const raw = storage?.getItem(UNREAD_MARKS_KEY);
 		const parsed: unknown = raw ? JSON.parse(raw) : null;
@@ -33,7 +35,7 @@ export function readUnreadMarks(storage: MarkStorage | null = browserStorage()):
 	}
 }
 
-export function writeUnreadMarks(marks: UnreadMarks, storage: MarkStorage | null = browserStorage()): void {
+export function writeUnreadMarks(marks: UnreadMarks, storage: MarkStorage | null = localStore()): void {
 	try {
 		storage?.setItem(UNREAD_MARKS_KEY, JSON.stringify(marks));
 	} catch {
@@ -44,12 +46,4 @@ export function writeUnreadMarks(marks: UnreadMarks, storage: MarkStorage | null
 /** Whether a tab the page has just learned of is marked: it was marked, or it ran and is idle now. */
 export function restoredUnread(marks: UnreadMarks, tabId: string, running: boolean): boolean {
 	return marks.unread.includes(tabId) || (marks.running.includes(tabId) && !running);
-}
-
-function browserStorage(): MarkStorage | null {
-	try {
-		return typeof localStorage === "undefined" ? null : localStorage;
-	} catch {
-		return null;
-	}
 }
