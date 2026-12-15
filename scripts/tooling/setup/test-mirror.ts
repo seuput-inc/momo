@@ -61,11 +61,3 @@ export async function startMirror(
 	const url = await listen(server);
 	return { url, asked, headers, close: () => shut(server) };
 }
-
-/** An address nothing listens on: the mirror of a machine that is offline. */
-export async function deadMirror(): Promise<string> {
-	const server = createServer();
-	const url = await listen(server);
-	await shut(server);
-	return url;
-}
