@@ -1,91 +1,18 @@
-import { parseHTML } from "linkedom";
 import { act } from "react";
-import type { Root } from "react-dom/client";
 import { afterEach } from "vitest";
 import type { Bot } from "../../../shared/bots";
-import type { AgentMessage, AgentSessionEvent, RpcCommand, RpcResponse } from "../../../shared/rpc-types";
-import { I18nProvider } from "../../lib/i18n";
+import type { AgentMessage, AgentSessionEvent } from "../../../shared/rpc-types";
 import { useBotsStore } from "../../stores/bots";
-import { useMessagesStore } from "../../stores/messages";
-import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
-import { useTodoStore } from "../../stores/todo";
-import { useToolsStore } from "../../stores/tools";
+import { deliver, hydrateSession, installOmp, mount, resetStream, stream, unmount } from "./ChatStream.stream-fixture";
 
-const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
-const browser = {
-	matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-	requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0),
-	cancelAnimationFrame: (handle: number) => clearTimeout(handle),
-	ResizeObserver: class {
-		observe() {}
-		unobserve() {}
-		disconnect() {}
-	},
-};
-Object.assign(globalThis as Record<string, unknown>, {
-	document,
-	window,
-	Event,
-	HTMLElement,
-	Element,
-	Node,
-	IS_REACT_ACT_ENVIRONMENT: true,
-	...browser,
-});
-Object.assign(window, browser);
+export { host } from "./ChatStream.stream-fixture";
 
-const { createRoot } = await import("react-dom/client");
-const { ChatStream } = await import("./ChatStream");
-const { useRpcEvents } = await import("../../hooks/use-rpc-events");
-const { hydrateSession } = await import("../../hooks/session-hydration");
 // A bot chat draws each mail row through `lazyChunk(() => import("./BotCards"))`: loaded here, before anything renders,
 // so the live screen and the reloaded one both draw it. Left to the first render, how soon the import lands is the
 // machine's: the live text was read before it did and the reload after it (CI, Run 48214403867).
 await import("./bots/BotCards");
-
-type Batch = (events: AgentSessionEvent[], tabId: string) => void;
-let deliver: Batch = () => {};
-/** The host's transcript a reload reads (`get_transcript_page`). */
-let served: AgentMessage[] = [];
-let root: Root | undefined;
-export let host: HTMLElement;
-
-function respond(command: RpcCommand): RpcResponse {
-	const data =
-		command.type === "get_state"
-			? { sessionId: "s1", cwd: "/bot", isStreaming: false, isCompacting: false, messageCount: 0, todoPhases: [] }
-			: command.type === "get_transcript_page"
-				? { messages: served, totalMessages: served.length, startIndex: 0, version: `v${served.length}` }
-				: {};
-	return { type: "response", command: command.type, success: true, data };
-}
-
-function installOmp(): void {
-	const events = new Proxy(
-		{},
-		{
-			get: (_target, key) =>
-				key === "onTabBatch"
-					? (callback: Batch) => {
-							deliver = callback;
-							return () => {};
-						}
-					: () => () => {},
-		},
-	);
-	Object.assign(window, {
-		omp: {
-			events,
-			rpc: { command: async (command: RpcCommand) => respond(command) },
-			sidecar: { getStatus: async () => ({ status: "ready", cwd: "/bot" }) },
-			sessions: { consumePendingOpen: async () => null },
-			system: { notify: () => {} },
-			prefs: { get: async () => null, set: async () => {} },
-		},
-	});
-}
 
 const bot = {
 	id: "yuyu",
@@ -102,15 +29,10 @@ const bot = {
 	createdAt: "2026-12-01T00:00:00Z",
 } as unknown as Bot;
 
-function Window() {
-	useRpcEvents();
-	return <ChatStream />;
-}
-
 /** A bot chat when `botChat` (`useBotChat`: its tab's folder is a bot's), else a plain chat. */
 export async function open(botChat: boolean, transcript: AgentMessage[] = []): Promise<void> {
-	served = transcript;
-	installOmp();
+	stream.served = transcript;
+	installOmp("/bot");
 	if (botChat) {
 		useBotsStore.setState({ state: { ...useBotsStore.getState().state, bots: [bot], items: [], remote: [] } });
 		const tab = {
@@ -125,21 +47,12 @@ export async function open(botChat: boolean, transcript: AgentMessage[] = []): P
 		// The transcript reads the focused tab's bot (`useBotChat`); its stores stay the window's own here.
 		setFocusedSessionRuntime(tab.id);
 	}
-	host = document.createElement("div") as unknown as HTMLElement;
-	document.body.append(host as never);
-	root = createRoot(host as unknown as Element);
-	await act(async () =>
-		root?.render(
-			<I18nProvider>
-				<Window />
-			</I18nProvider>,
-		),
-	);
+	await mount();
 	await act(async () => hydrateSession());
 }
 
 export async function reload(transcript: AgentMessage[]): Promise<void> {
-	served = transcript;
+	stream.served = transcript;
 	await act(async () => hydrateSession());
 }
 
@@ -148,17 +61,9 @@ export async function play(events: AgentSessionEvent[]): Promise<void> {
 }
 
 afterEach(async () => {
-	await act(async () => root?.unmount());
-	root = undefined;
+	await unmount();
 	setFocusedSessionRuntime(null);
-	document.body.innerHTML = "";
-	served = [];
-	deliver = () => {};
-	useMessagesStore.getState().reset();
-	useSessionStore.getState().reset();
-	useToolsStore.getState().reset();
-	useTodoStore.getState().reset();
-	useTabsStore.getState().reset();
+	resetStream();
 	useBotsStore.setState({ state: { ...useBotsStore.getState().state, bots: [], items: [], remote: [] } });
 });
 
