@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.4] - 2026-12-15
+
+봇이 여러 도구를 한 번에 실행할 수 있고, 대화를 다시 불러올 때 첨부 이미지가 사라지거나 메시지가 중복되던 문제를 고쳤습니다.
+
+- **도구 실행** — OMP, Claude Code, Codex, Antigravity, Direct API에서 `momo_ptc`로 여러 단계를 하나의 계획으로 묶으면 Momo가 권한을 확인하고 직접 실행합니다. 봇 코디네이터와 오케스트레이션 스킬에 세션과 작업 상태를 동시에 조회하고, 결과에 따라 워커를 여는 방법을 추가했습니다. (#662, #663)
+- **Antigravity 사용량** — 하단 상태바에 Gemini 풀 사용량을 우선 표시합니다. 사용량 팝오버와 Insights에서는 계속 Gemini와 Claude/GPT 두 풀을 모두 확인할 수 있습니다. (#664)
+- **이미지 첨부** — 페어링한 기기에서 대화를 다시 열 때 보낸 메시지 상단에 이미지가 표시되지 않던 문제를 고쳤습니다. 이미지를 다시 받지 못하면 원본과 일치하는 사본만 복원합니다. 답변 아래에 같은 메시지가 한 번 더 나타나던 문제도 고쳤습니다. (#665)
+
+<!-- en -->
+
+Bots can now run several tools in one request, and reloading a conversation no longer hides attached images or duplicates messages.
+
+- **Tool execution** — With `momo_ptc`, bots can group several steps into one plan across OMP, Claude Code, Codex, Antigravity and Direct API. Momo checks permissions and runs the plan directly. The bot coordinator and orchestration guides now show how to check sessions and task status in parallel and start a worker based on the results. (#662, #663)
+- **Antigravity usage** — The bottom status bar now prioritizes usage from the Gemini pool. The usage popover and Insights still show both the Gemini and Claude/GPT pools. (#664)
+- **Image attachments** — Fixed missing images at the top of sent messages when reopening a conversation on a paired device. If an image can’t be fetched again, Momo restores a copy only if it matches the original. Fixed the same message appearing again below the reply. (#665)
+
 ## [0.18.3] - 2026-12-15
 
 봇 채팅에서 끊긴 MCP 도구 연결을 복구하고, 워커가 한 공급자의 사용 한도를 모두 쓰면 같은 역할에 지정된 다른 공급자로 작업을 이어갑니다.
