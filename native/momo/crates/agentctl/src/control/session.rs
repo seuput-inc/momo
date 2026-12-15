@@ -16,6 +16,8 @@ pub use crate::agent::lease::{ENV, RESTART_ENV, is_proof};
 static LEASES: LazyLock<Mutex<HashMap<String, Arc<Lease>>>> = LazyLock::new(Default::default);
 
 pub struct Lease {
+    /// Distinguishes separate adapter starts even when their lane and generation numbers match.
+    key: String,
     lane: String,
     backend: BackendId,
     epoch: Weak<Epoch>,
@@ -71,6 +73,28 @@ impl Drop for Binding {
 }
 
 impl Lease {
+    pub(super) fn ptc_parent(&self, owner: &ControlTab, invocation: &str) -> String {
+        let scope = serde_json::json!([
+            "momo.ptc.mcp.v1",
+            self.key,
+            owner.tab_id,
+            owner.session_path,
+            invocation
+        ]);
+        crate::sha256_hex(scope.to_string().as_bytes())
+    }
+
+    pub(super) fn permits_ptc(&self, tab: &ControlTab) -> bool {
+        !self.restart_only
+            && self.valid()
+            && self.attached.load(Ordering::Acquire)
+            && tab.lane_tab.as_deref() == Some(self.lane())
+            && tab.backend.unwrap_or(BackendId::Omp) == self.backend
+            && !tab.viewing
+            && tab.device.is_none()
+            && tab.status.is_up()
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.epoch
             .upgrade()
@@ -189,6 +213,7 @@ pub fn issue_for_lane(
         }
         let proof = crate::hex(secret);
         let lease = Lease {
+            key: crate::sha256_hex(proof.as_bytes()),
             lane: lane.to_owned(),
             backend,
             epoch: Arc::downgrade(epoch),
@@ -196,7 +221,7 @@ pub fn issue_for_lane(
             restart_only: key == RESTART_ENV,
             attached: Arc::clone(&attached),
         };
-        leases.insert(crate::sha256_hex(proof.as_bytes()), Arc::new(lease));
+        leases.insert(lease.key.clone(), Arc::new(lease));
         env.insert(key.into(), proof);
     }
     Ok(attached)
@@ -241,6 +266,7 @@ mod tests {
         for frame in [
             r#"{"method":"hostTools"}"#,
             r#"{"method":"tool","tool":"momo_sessions","args":{}}"#,
+            r#"{"method":"tool","tool":"momo_ptc","args":{}}"#,
             r#"{"method":"tool","tool":"momo_bot","args":{"action":"list"}}"#,
             r#"{"method":"tool","tool":"momo_bot","args":{"action":"restart_self","bot":"other"}}"#,
         ] {

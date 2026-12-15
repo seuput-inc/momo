@@ -15,6 +15,7 @@ use crate::agentctl::resources::HostWorkerBudget;
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::js::one_line;
+use crate::agentctl::service::ptc::{self, VerifiedCaller};
 use crate::agentctl::service::types::{ControlTab, OpenOne};
 
 /// How often a waiting queue looks at the host again when nothing woke it sooner (a worker settling wakes it at once).
@@ -55,6 +56,8 @@ pub fn kick() {
 struct Queued {
     control: AgentControl,
     caller_tab: String,
+    /// A fresh queue task loses task locals. It must not inherit a replacement chat's authority.
+    plan: Option<VerifiedCaller>,
     open: OpenOne,
     light: bool,
 }
@@ -338,6 +341,7 @@ impl AgentControl {
                     Queued {
                         control: self.clone(),
                         caller_tab: caller.tab_id.clone(),
+                        plan: ptc::queued_caller(),
                         open: open.clone(),
                         light,
                     },
@@ -453,16 +457,25 @@ impl AgentControl {
         else {
             return;
         };
+        if queued
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.check(&self).is_err())
+        {
+            return;
+        }
         let what = what(&queued.open, &self);
-        let results = self
-            .open_many(
-                &caller,
-                &tabs,
-                std::slice::from_ref(&queued.open),
-                None,
-                None,
-            )
-            .await;
+        let open = self.open_many(
+            &caller,
+            &tabs,
+            std::slice::from_ref(&queued.open),
+            None,
+            None,
+        );
+        let results = match &queued.plan {
+            Some(plan) => ptc::resume_queued(plan, open).await,
+            None => open.await,
+        };
         drop(slot);
         let text = match results {
             Ok(results) => {

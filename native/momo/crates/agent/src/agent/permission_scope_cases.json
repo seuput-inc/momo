@@ -796,6 +796,13 @@
 		"allowed": false
 	},
 	{
+		"tool": "momo_ptc",
+		"input": {
+			"steps": [{ "id": "list", "tool": "momo_sessions", "args": {} }]
+		},
+		"allowed": false
+	},
+	{
 		"tool": "momo_session_open",
 		"input": {
 			"message": "go"

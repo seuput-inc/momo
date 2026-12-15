@@ -59,8 +59,8 @@ export async function botWriteRefusal(
 		}
 	} else if (tool === "bash" || tool === "run_command") {
 		const command = (input as { command?: unknown } | undefined)?.command;
-		// Momo's control tools as stock mounts them: a line that runs no program and only them. Each command reaches this
-		// guard again as its own call. Stock's embedded shell dispatches it on every platform, never cmd.exe.
+		// Each mounted command reaches this guard again as its own call. A momo_ptc plan is JSON input to the
+		// registered host tool. Only the core validates its steps. No shell program may run alongside it.
 		if (tool === "bash" && (await toolCommandLine(input, session))?.every(name => momoControlTool(name, session)))
 			return undefined;
 		const refusal =

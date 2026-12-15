@@ -180,6 +180,15 @@ async fn tool(
         }
         return open_once(link, connection, request, tool.to_owned(), id).await;
     }
+    // A plan always belongs to a live lease. Outside callers cannot route
+    // a lookalike via the generic host-tool or GUI fallback.
+    if request.text("tool").as_deref() == Some("momo_ptc") && super::desktop::ptc_lease().is_none()
+    {
+        return Err(failure(
+            "unauthorized",
+            "momo_ptc requires an authenticated Momo session.",
+        ));
+    }
     // The GUI tools (`gui_terminal_read`, `gui_visualize`) of a non-OMP tab's MCP server run for that tab in the core.
     if let Some(name) = request.text("tool") {
         let args = request

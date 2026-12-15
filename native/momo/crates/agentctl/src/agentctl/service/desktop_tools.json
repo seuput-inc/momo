@@ -1,6 +1,117 @@
 {
   "hostTools": [
     {
+      "name": "momo_ptc",
+      "label": "Momo plan",
+      "description": "Run a bounded plan of session and work item tools in one call.\nUse unique step ids. Reference earlier structured results with {\"$from\":\"step/path\"} in args, or test {\"at\":\"step/path\",\"eq\":true} or {\"in\":\"step/ids\",\"value\":\"id\"} in when. Group adjacent independent reads to run together. Compare and writes run in order. Open one session per step. Select paths such as list/ids, item/worker, check/mergeReady, land/status, land/sha, next/status or next/session. Supply a stable request_id for writes. Inspect status, ops and completedWrites. Only retryable step ids are candidates for a new call. Never replay completed writes. No rollback.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 48
+                },
+                "tool": {
+                  "type": "string",
+                  "enum": [
+                    "momo_sessions",
+                    "momo_item",
+                    "momo_compare",
+                    "momo_merge",
+                    "momo_session_open",
+                    "momo_session_stop"
+                  ]
+                },
+                "args": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "group": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 48
+                },
+                "when": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "eq": {}
+                      },
+                      "required": [
+                        "at",
+                        "eq"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "in": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "value": {}
+                      },
+                      "required": [
+                        "in",
+                        "value"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "tool",
+                "args"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 16
+          },
+          "select": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "maxItems": 16
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 120000,
+            "default": 30000
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
       "name": "momo_sessions",
       "label": "Momo sessions",
       "description": "List your open sessions, saved sessions and paired devices.\nList sessions: those open in this Momo window (default), in every window of this app (scope app, which includes sessions running on paired devices), or the saved sessions on this computer or a paired device (scope stored: closed ones too, with text search). Each with id, title, folder, device, state (running with its current step, waiting for the user's answer, idle), subagents, todos and the start of its last answer; also the paired devices. An open session's first id is its tab id, this app's own: it differs on another computer and changes when Momo relaunches. Its `saved id` is the session's id everywhere and for good: give that one to another session, and answer a message by the `session` it carries. Sessions the user hid from agents show as private. See skill://momo.",
@@ -1606,6 +1717,112 @@
     }
   ],
   "arguments": {
+    "momo_ptc": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 48
+              },
+              "tool": {
+                "type": "string",
+                "enum": [
+                  "momo_sessions",
+                  "momo_item",
+                  "momo_compare",
+                  "momo_merge",
+                  "momo_session_open",
+                  "momo_session_stop"
+                ]
+              },
+              "args": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 48
+              },
+              "when": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "at": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "eq": {}
+                    },
+                    "required": [
+                      "at",
+                      "eq"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "in": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "value": {}
+                    },
+                    "required": [
+                      "in",
+                      "value"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "tool",
+              "args"
+            ],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 16
+        },
+        "select": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxItems": 16
+        },
+        "request_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120000,
+          "default": 30000
+        }
+      },
+      "required": [
+        "steps"
+      ],
+      "additionalProperties": false
+    },
     "momo_sessions": {
       "type": "object",
       "properties": {

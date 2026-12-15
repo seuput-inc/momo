@@ -190,16 +190,36 @@ async fn tool(path: &str, hello: Frame, req: &Value) -> Result<Value, String> {
         let tools = exchange(&mut stream, 2, json!({"method":"hostTools"})).await?;
         return Ok(json!({"tools":tools}));
     }
+    let result = exchange(&mut stream, 2, tool_frame(req)?).await?;
+    Ok(
+        json!({"content":[{"type":"text","text":result["text"].as_str().unwrap_or_default()}],"isError":result["isError"].as_bool().unwrap_or(false)}),
+    )
+}
+
+fn tool_frame(req: &Value) -> Result<Value, String> {
     let params = &req["params"];
-    let query = json!({
+    let mut query = json!({
         "method": "tool",
         "tool": params["name"],
         "args": params.get("arguments").cloned().unwrap_or_else(|| json!({})),
     });
-    let result = exchange(&mut stream, 2, query).await?;
-    Ok(
-        json!({"content":[{"type":"text","text":result["text"].as_str().unwrap_or_default()}],"isError":result["isError"].as_bool().unwrap_or(false)}),
-    )
+    if params["name"] == "momo_ptc" {
+        // Every tool connection uses socket request 2. Preserve the distinct JSON-RPC
+        // id across retries, and separate fresh stdio clients that restart numbering.
+        static CLIENT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let start = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            format!("{}-{start}", std::process::id())
+        });
+        let id = &req["id"];
+        if !id.is_string() && !id.is_number() {
+            return Err("A plan needs a numeric or string MCP request id.".into());
+        }
+        query["mcpInvocation"] = Value::String(format!("{}:{id}", *CLIENT));
+    }
+    Ok(query)
 }
 
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
@@ -239,4 +259,35 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             .into());
     }
     Ok(result["result"].take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ptc_transport_id_tracks_typed_rpc_id_and_stays_out_of_the_plan() {
+        let plan = json!({"steps":[],"request_id":"business"});
+        let request = |id: Value| {
+            json!({"id":id,"params":{
+                "name":"momo_ptc","arguments":plan,"mcpInvocation":"forged"
+            }})
+        };
+        let frame = tool_frame(&request(json!(1))).unwrap();
+        assert_eq!(frame["args"], plan);
+        assert_ne!(frame["mcpInvocation"], "forged");
+        assert_eq!(frame, tool_frame(&request(json!(1))).unwrap());
+        for id in [json!(2), json!("1")] {
+            assert_ne!(
+                frame["mcpInvocation"],
+                tool_frame(&request(id)).unwrap()["mcpInvocation"]
+            );
+        }
+        assert!(tool_frame(&request(Value::Null)).is_err());
+        let plain = tool_frame(&json!({"id":1,"params":{"name":"momo_sessions"}})).unwrap();
+        assert_eq!(
+            plain,
+            json!({"method":"tool","tool":"momo_sessions","args":{}})
+        );
+    }
 }

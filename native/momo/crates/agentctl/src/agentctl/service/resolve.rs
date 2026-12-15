@@ -972,6 +972,9 @@ impl AgentControl {
     }
 
     pub(super) fn remember_joined(&self, caller: &ControlTab, joined: &ControlTab) {
+        if super::ptc::remember_joined(&joined.tab_id) {
+            return;
+        }
         self.mem()
             .joined
             .entry(caller.tab_id.clone())

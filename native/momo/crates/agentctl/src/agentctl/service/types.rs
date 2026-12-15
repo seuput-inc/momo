@@ -1958,6 +1958,7 @@ pub struct RoomArgs {
 /// The control tools' names (`AGENT_CONTROL_TOOLS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    Ptc,
     List,
     Open,
     Send,
@@ -1984,7 +1985,8 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 23] = [
+    pub const ALL: [Tool; 24] = [
+        Tool::Ptc,
         Tool::List,
         Tool::Open,
         Tool::Send,
@@ -2012,6 +2014,7 @@ impl Tool {
 
     pub fn name(self) -> &'static str {
         match self {
+            Tool::Ptc => "momo_ptc",
             Tool::List => "momo_sessions",
             Tool::Open => "momo_session_open",
             Tool::Send => "momo_session_send",

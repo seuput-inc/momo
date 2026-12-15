@@ -28,6 +28,7 @@ pub mod messages;
 pub mod pace;
 pub mod paired_artifacts;
 pub mod paired_item;
+mod ptc;
 mod recall;
 pub mod resolve;
 pub mod route;
@@ -127,6 +128,7 @@ pub struct SettleOwed {
 
 #[derive(Default)]
 pub struct Mem {
+    ptc_running: HashSet<String>,
     pub role_slots: HashMap<(Option<String>, String), u32>,
     /// Tabs each calling tab opened, for the "opened by you" marks (`#opened`).
     pub opened: HashMap<String, Vec<String>>,
@@ -271,6 +273,7 @@ pub struct Inner {
     fates: Mutex<SessionFates>,
     cleanups: Mutex<PendingCleanups>,
     calls: Option<Mutex<CallJournal>>,
+    plans: Mutex<crate::agentctl::journal::ptc::Journal>,
     /// Take `bots` before the items store when both are held.
     bots: Mutex<Bots>,
     /// The owner's rename and a bot pass may try to move the same directory concurrently.
@@ -475,6 +478,9 @@ impl AgentControl {
             tuning,
             fates: Mutex::new(SessionFates::with_clock(files.fates.clone(), clock.clone())),
             cleanups: Mutex::new(PendingCleanups::new(files.cleanups.clone())),
+            plans: Mutex::new(crate::agentctl::journal::ptc::Journal::new(
+                files.calls.as_ref().and_then(|j| j.file.as_deref()),
+            )),
             calls: files.calls.as_ref().map(|journal| {
                 Mutex::new(CallJournal::with_clock(journal.file.clone(), clock.clone()))
             }),
@@ -924,6 +930,9 @@ impl AgentControl {
                 is_error: true,
             };
         }
+        if known_tool == Tool::Ptc {
+            return ptc::run(self, caller_tab_id, args, call).await;
+        }
         if known_tool == Tool::A2ui {
             return self.run_a2ui(caller_tab_id, &tabs, args, call).await;
         }
@@ -1028,7 +1037,16 @@ impl AgentControl {
         }
         let flight = Flight::new();
         let guard = flight.guard();
+        // A deadline can drop this future while a confirmation is outstanding.
+        // Only the owner may remove its flight, never a caller joining it.
+        struct Calling<'a>(&'a AgentControl, &'a str);
+        impl Drop for Calling<'_> {
+            fn drop(&mut self) {
+                self.0.mem().calling.remove(self.1);
+            }
+        }
         self.mem().calling.insert(key.clone(), flight.clone());
+        let _calling = Calling(self, &key);
         let outcome = match record {
             Some(record) => self.reconcile(&record, &caller, &tabs).await,
             None => {
@@ -1054,7 +1072,6 @@ impl AgentControl {
         }
         flight.settle(outcome.clone());
         drop(guard);
-        self.mem().calling.remove(&key);
         outcome
     }
 
@@ -1082,7 +1099,9 @@ impl AgentControl {
             },
             Err(error) => outcome_of(tool.name(), &error),
         };
-        self.let_go_joined(caller_tab_id).await;
+        if !ptc::active() {
+            self.let_go_joined(caller_tab_id).await;
+        }
         outcome
     }
 
@@ -1090,6 +1109,10 @@ impl AgentControl {
     /// session's own tab keeps its omp, and a view nobody asked to see would otherwise stay in the caller's window.
     async fn let_go_joined(&self, caller_tab_id: &str) {
         let joined = self.mem().joined.remove(caller_tab_id).unwrap_or_default();
+        self.release_views(caller_tab_id, joined).await;
+    }
+
+    async fn release_views(&self, caller_tab_id: &str, joined: Vec<String>) {
         for tab_id in joined {
             let how = sessions::CloseHow {
                 auto: true,
@@ -1330,7 +1353,8 @@ impl AgentControl {
         tool: Tool,
         given: Value,
     ) -> R<String> {
-        let parsed = self.host.parse_args(tool, &given, true).await?;
+        let parsed = self.host.parse_args(tool, &given, !ptc::active()).await?;
+        ptc::check_write(self)?;
         let state = self.host.state();
         let Some(caller) = self.caller_of(&state, caller_tab_id, tabs) else {
             return fail(TAB_GONE);
@@ -1351,6 +1375,7 @@ impl AgentControl {
             })
         }
         match tool {
+            Tool::Ptc => fail("PTC plans require a verified parent call"),
             Tool::List => self.list(&caller, tabs, typed(parsed, tool)?).await,
             Tool::Open => self.open_tool(&caller, tabs, typed(parsed, tool)?).await,
             Tool::Send => {
@@ -1458,6 +1483,12 @@ impl AgentControl {
                     Ok(target) => target,
                     // A second delete of what is already gone: nothing to do, and no error for the agent to read.
                     Err(Fail::Deleted { fate, .. }) if args.delete == Some(true) => {
+                        if ptc::active() {
+                            ptc::emit(
+                                json!({"status":"deleted","session":args.session,"deleted":true,"closed":true,"stopped":true}),
+                                ptc::OpStatus::Succeeded,
+                            );
+                        }
                         return Ok(format!(
                             "\"{}\" is already deleted{}: nothing to do.",
                             text::unquoted(&args.session),

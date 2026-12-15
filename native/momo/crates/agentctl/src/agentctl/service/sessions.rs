@@ -21,7 +21,7 @@ pub mod worktrees;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 pub use open::OpenResult;
@@ -33,6 +33,7 @@ use super::fail::{R, fail};
 use super::host::Deadline;
 use super::js::{cut, number, one_line};
 use super::pace::{Pace, pace_short};
+use super::ptc::{self, OpStatus};
 use super::resolve::DeviceScope;
 use super::text::{
     LIST_DEFAULT_ROWS, SUMMARY_CHARS, current_step, label, open_elsewhere_text, open_in_text,
@@ -44,6 +45,7 @@ use super::types::{
     Target, running_agent_count,
 };
 use super::util::join;
+use crate::control::SessionState;
 
 /// `RESULT_WAIT_DEFAULT_SECONDS`, `RESULT_MAX_CHARS`, `RESULT_TABLE_ANSWER_CHARS`, `READ_DEFAULT_MESSAGES`
 /// (`tools.ts`).
@@ -63,8 +65,39 @@ pub struct Summary {
 
 /// One row of a list: how it is sorted by `status`, and its text.
 struct Row {
+    // A hidden tab has a placeholder line but supplies no address to a later operation.
+    id: Option<String>,
     kind: &'static str,
     text: String,
+}
+
+/// A listing and a comparison expose the same address list. Charge each projection
+/// as it is built, before accumulating another row or copying a session id.
+pub(super) fn emit_session_rows(rows: impl Iterator<Item = Value>, mut data: Value) -> R<()> {
+    let mut sessions = Vec::new();
+    let mut ids = Vec::new();
+    for row in rows {
+        ptc::bounded(&row)?;
+        ptc::bounded(&row["id"])?;
+        ids.push(row["id"].clone());
+        sessions.push(row);
+    }
+    data["count"] = Value::from(sessions.len());
+    data["sessions"] = Value::Array(sessions);
+    data["ids"] = Value::Array(ids);
+    ptc::emit(data, OpStatus::Succeeded);
+    Ok(())
+}
+
+/// Project only verified addresses and states. Never let titles or answers become tool arguments.
+fn emit_sessions<'a>(rows: impl Iterator<Item = (&'a str, &'a str)>) -> R<()> {
+    if !ptc::active() {
+        return Ok(());
+    }
+    let rows = rows
+        .filter(|(id, _)| !id.is_empty())
+        .map(|(id, status)| json!({"id":id, "status":status}));
+    emit_session_rows(rows, json!({}))
 }
 
 impl AgentControl {
@@ -232,6 +265,7 @@ impl AgentControl {
                     .filter(|id| !id.is_empty())
                     .map_or_else(String::new, |id| format!(" (saved id {id})"));
                 rows.push(Row {
+                    id: summary.session_id,
                     kind: if waiting {
                         "waiting"
                     } else if running {
@@ -297,6 +331,11 @@ impl AgentControl {
                 }
             )
         };
+        emit_sessions(
+            kept.iter()
+                .take(limit)
+                .filter_map(|row| Some((row.id.as_deref()?, row.kind))),
+        )?;
         let shown = kept
             .iter()
             .take(limit)
@@ -336,6 +375,7 @@ impl AgentControl {
         };
         if tab.hidden && tab.tab_id != caller.tab_id {
             return Row {
+                id: None,
                 kind: "idle",
                 text: format!("- {} (hidden from agents by the user){marked}", tab.tab_id),
             };
@@ -397,14 +437,30 @@ impl AgentControl {
             .map_or_else(String::new, |last| {
                 format!("\n  last answer: {}", one_line(last, SUMMARY_CHARS))
             });
-        let kind = if waits(tab) || tab.host_work() == Some(StoredWork::Waiting) {
-            "waiting"
-        } else if line.starts_with("running") || line.starts_with("starting") {
-            "running"
-        } else {
-            "idle"
+        let working = tab.setup_pending
+            || match tab.status {
+                TabStatus::Asleep => matches!(
+                    tab.host_work(),
+                    Some(StoredWork::Turn | StoredWork::Background)
+                ),
+                _ => {
+                    tab.busy
+                        || session.state.as_ref().is_some_and(|state| {
+                            state.is_streaming || state.is_settled == Some(false)
+                        })
+                }
+            };
+        let kind = match SessionState::of(
+            tab.status,
+            working,
+            waits(tab) || tab.host_work() == Some(StoredWork::Waiting),
+        ) {
+            SessionState::Blocked => "waiting",
+            SessionState::Starting | SessionState::Working => "running",
+            SessionState::Stopped | SessionState::Idle => "idle",
         };
         Row {
+            id: Some(tab.tab_id.clone()),
             kind,
             text: format!("{head}\n  {}{answer}", parts.join("; ")),
         }
@@ -536,6 +592,12 @@ impl AgentControl {
                 .collect(),
         )
         .await;
+        emit_sessions(
+            shown
+                .iter()
+                .filter(|row| !row.hidden)
+                .map(|row| (row.id.as_str(), row.status.as_str())),
+        )?;
         let where_ = match device {
             Some(Some(device)) => format!("saved on {}", device.name),
             _ => "saved on this computer".to_owned(),

@@ -3187,16 +3187,19 @@ impl AgentAdapter for DirectApiAdapter {
                             })
                             .or_else(|| {
                                 input.autopilot_guard.as_ref().and_then(|guard| {
-                                    guard
-                                        .tool_refusal(&call.name, &call.arguments)
-                                        .map(|message| {
-                                            policy_denied_tool_result(
-                                                "autopilot",
-                                                "policy_denied",
-                                                &call.name,
-                                                message,
-                                            )
-                                        })
+                                    crate::agent::permission_scope::autopilot_refusal(
+                                        guard,
+                                        &call.name,
+                                        &call.arguments,
+                                    )
+                                    .map(|message| {
+                                        policy_denied_tool_result(
+                                            "autopilot",
+                                            "policy_denied",
+                                            &call.name,
+                                            message,
+                                        )
+                                    })
                                 })
                             });
                         let scope_denial = scope_denial.or_else(|| {
@@ -5245,6 +5248,11 @@ pub mod tests {
         let transport = Arc::new(ScriptedSseTransport::new(vec![
             scripted_round(&[
                 ("w1", "write_file", r#"{"path":"owned.txt","content":"x"}"#),
+                (
+                    "p1",
+                    "momo_ptc",
+                    r#"{"steps":[{"id":"list","tool":"momo_sessions","args":{}}]}"#,
+                ),
                 ("c1", "run_command", r#"{"command":"touch pwned.txt"}"#),
                 (
                     "c2",
@@ -5285,7 +5293,7 @@ pub mod tests {
                 _ => None,
             })
             .collect();
-        for denied in ["w1", "c1", "c2"] {
+        for denied in ["w1", "p1", "c1", "c2"] {
             assert!(
                 finished
                     .iter()

@@ -21,6 +21,7 @@ use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::fail::{R, fail};
 use crate::agentctl::service::host::Deadline;
 use crate::agentctl::service::js::{number, one_line};
+use crate::agentctl::service::ptc::{self, OpStatus};
 use crate::agentctl::service::text::{
     StopFlags, by_caller, cleanup_of, ids_of, label, stored_title, waits,
 };
@@ -29,6 +30,27 @@ use crate::agentctl::service::types::{
     WorktreeRemoval,
 };
 use crate::agentctl::service::util::join;
+
+fn emit_stop(id: &str, status: OpStatus, closed: bool, deleted: bool) {
+    if ptc::active() {
+        let stopped = match status {
+            OpStatus::Unknown => None,
+            OpStatus::Succeeded => Some(true),
+            _ => Some(false),
+        };
+        let effect = match status {
+            OpStatus::Declined => "refused",
+            OpStatus::Succeeded if deleted => "deleted",
+            OpStatus::Succeeded if closed => "closed",
+            OpStatus::Succeeded => "stopped",
+            _ => "failed",
+        };
+        ptc::emit(
+            json!({"session":id, "status":effect,"stopped":stopped,"closed":closed,"deleted":deleted}),
+            status,
+        );
+    }
+}
 
 /// How a close of one tab ended (`TabClose`): `Kept`: the tab is still open (main kept a page's tab it was asked to
 /// release, or a window let go of it and main still lists it); `Dirty`: not touched, its paired page's unsaved Files
@@ -450,6 +472,8 @@ impl AgentControl {
         let deadline =
             tokio::time::Instant::now() + Duration::from_millis(self.tuning.stop_wait_ms);
         loop {
+            ptc::check_write(self)?;
+            ptc::check_target(self, caller, target)?;
             match self
                 .host
                 .delete_session(&caller.tab_id, &target.tab_id)
@@ -672,6 +696,7 @@ impl AgentControl {
         let params = [("caller", caller_name), ("target", target_name)];
         let mut by_person: Option<bool> = None;
         if !self.allowed(caller, target, own, &mut by_person).await {
+            emit_stop(&target.tab_id, OpStatus::Declined, false, false);
             return self.refuse_in_use(caller, tabs, target, flags);
         }
         // Closing the tab of a session that rests (no turn, no question, the person neither looks at it nor typed
@@ -701,12 +726,24 @@ impl AgentControl {
                 )
                 .await?;
             if !approved {
+                emit_stop(&target.tab_id, OpStatus::Declined, false, false);
                 return Ok(format!(
                     "The user declined: {} keeps running. Do not ask again unless they tell you to.",
                     label(target)
                 ));
             }
         }
+        if ptc::active() {
+            // A person may have started using the target while the confirmation was open.
+            if let Some(now) = self.live(&caller.tab_id, &target.tab_id)
+                && !self.allowed(caller, &now, own, &mut by_person).await
+            {
+                emit_stop(&target.tab_id, OpStatus::Declined, false, false);
+                return self.refuse_in_use(caller, tabs, target, flags);
+            }
+            ptc::check_target(self, caller, target)?;
+        }
+        ptc::writing(self)?;
         // The opener's board reads Stopping on the child's row (its review item's `stopping`) until this ends.
         let opener = if own {
             Some(caller.tab_id.clone())
@@ -751,6 +788,8 @@ impl AgentControl {
                 {
                     return self.refuse_in_use::<()>(caller, tabs, target, flags);
                 }
+                ptc::check_write(self)?;
+                ptc::check_target(self, caller, target)?;
                 // Checked just above: the in-use rule lets this close go.
                 let outcome = self
                     .close_tab(
@@ -789,11 +828,17 @@ impl AgentControl {
         if let Some(opener) = &opener {
             self.host.review_changed(opener);
         }
-        carried?;
+        if let Err(error) = carried {
+            if running || error.unanswered() {
+                emit_stop(&target.tab_id, OpStatus::Unknown, false, false);
+            }
+            return Err(error);
+        }
         // What was asked is done: nothing of it waits for the caller's next turn of the person's.
         self.cleanups()
             .drop_cleanup(&cleanup_of(caller, target, flags, self.now()));
         if flags.delete {
+            emit_stop(&target.tab_id, OpStatus::Succeeded, true, true);
             let done = format!("Stopped, closed and deleted {}.", label(target));
             return Ok(match (&target.worktree, own) {
                 (Some(worktree), true) => format!(
@@ -809,12 +854,14 @@ impl AgentControl {
             });
         }
         if flags.close {
+            emit_stop(&target.tab_id, OpStatus::Succeeded, true, false);
             return Ok(format!(
                 "Closed {} (its session stays saved).",
                 label(target)
             ));
         }
         if !running {
+            emit_stop(&target.tab_id, OpStatus::Succeeded, false, false);
             return Ok(format!(
                 "{} was not running; nothing to stop.",
                 label(target)
@@ -825,8 +872,10 @@ impl AgentControl {
                 .live(&caller.tab_id, &target.tab_id)
                 .is_some_and(|tab| tab.busy)
         {
+            emit_stop(&target.tab_id, OpStatus::Succeeded, false, false);
             return Ok(format!("Stopped {}.", label(target)));
         }
+        emit_stop(&target.tab_id, OpStatus::Unknown, false, false);
         Ok(format!(
             "Asked {} to stop; it has not confirmed after {} s (a tool or subagent is still unwinding) and stops once that ends. Check it with momo_session_result {{\"session\":\"{}\"}}, or end it now with momo_session_stop {{\"session\":\"{}\",\"close\": true}} (closing ends its omp; the session stays saved).",
             label(target),
@@ -867,6 +916,7 @@ impl AgentControl {
                 .map_or_else(String::new, |name| format!(" on {name}"))
         );
         if args.delete != Some(true) {
+            emit_stop(&row.id, OpStatus::Succeeded, true, false);
             return Ok(format!(
                 "{name} is not open in any tab: nothing to stop or close."
             ));
@@ -891,12 +941,25 @@ impl AgentControl {
                 )
                 .await?;
             if !approved {
+                emit_stop(&row.id, OpStatus::Declined, true, false);
                 return Ok(format!(
                     "The user declined: {name} stays saved. Do not ask again unless they tell you to."
                 ));
             }
         }
-        self.host.delete_stored(row, false).await?;
+        if ptc::active() {
+            self.stored_shows(row).await?;
+        }
+        ptc::writing(self)?;
+        self.host
+            .delete_stored(row, false)
+            .await
+            .inspect_err(|error| {
+                if error.unanswered() {
+                    emit_stop(&row.id, OpStatus::Unknown, true, false);
+                }
+            })?;
+        emit_stop(&row.id, OpStatus::Succeeded, true, true);
         {
             let mut mem = self.mem();
             mem.stored.delete(&row.id);
