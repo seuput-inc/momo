@@ -7084,6 +7084,7 @@ impl AgentBackend {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex as StdMutex;
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::agent::{
@@ -11834,156 +11835,162 @@ the task"
         );
     }
 
-    #[tokio::test]
-    async fn concurrent_steer_fallback_never_inverts_turn_gen_or_drops_newer_prompt_responses() {
-        use tokio::sync::Notify;
+    type TaggedEventTx = mpsc::Sender<(Option<u64>, AgentEvent)>;
 
-        type DispatchedTurns = Arc<StdMutex<Vec<(String, Option<u64>)>>>;
-        type TaggedEventTx = Arc<StdMutex<Option<mpsc::Sender<(Option<u64>, AgentEvent)>>>>;
+    enum SteerWait {
+        EveryCall,
+        FirstOnly,
+    }
 
-        struct RacingSteerAdapter {
-            steer_entered: Arc<Notify>,
-            release_steer: Arc<Notify>,
-            dispatched_turns: DispatchedTurns,
-            emit_tx: TaggedEventTx,
+    struct SteerFallbackAdapter {
+        wait: SteerWait,
+        steer_calls: std::sync::atomic::AtomicUsize,
+        steer_entered: Notify,
+        release_steer: Notify,
+        dispatched_turns: StdMutex<Vec<(String, Option<u64>)>>,
+        emit_tx: StdMutex<Option<TaggedEventTx>>,
+    }
+
+    impl AgentAdapter for SteerFallbackAdapter {
+        fn id(&self) -> BackendId {
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
         }
-
-        impl AgentAdapter for RacingSteerAdapter {
-            fn id(&self) -> BackendId {
-                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
-            }
-            fn capabilities(&self) -> AgentCapabilities {
-                let mut caps =
-                    AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex);
-                caps.mid_turn_steer = true;
-                caps
-            }
-            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-                Box::pin(async {
-                    InstalledBackend::available(self.id(), DiscoverySource::UserInstall)
-                })
-            }
-            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-                let id = self.id();
-                let caps = self.capabilities();
-                let emit_tx = Arc::clone(&self.emit_tx);
-                Box::pin(async move {
-                    let (tx, rx) = mpsc::channel(32);
-                    *emit_tx.lock().unwrap() = Some(tx);
-                    Ok(AgentSession::new_tagged(spec.session_id, id, caps, rx))
-                })
-            }
-            fn send_turn<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let dispatched = Arc::clone(&self.dispatched_turns);
-                let emit_tx = Arc::clone(&self.emit_tx);
-                Box::pin(async move {
-                    dispatched
-                        .lock()
-                        .unwrap()
-                        .push((input.prompt.clone(), input.turn_gen));
-                    let tx = emit_tx.lock().unwrap().clone();
-                    if let Some(tx) = tx {
-                        let _ = tx
-                            .send((
-                                input.turn_gen,
-                                AgentEvent::TurnStarted {
-                                    turn_id: input.turn_id.clone(),
-                                    model: None,
-                                    resume_handle: None,
-                                },
-                            ))
-                            .await;
-                        let _ = tx
-                            .send((
-                                input.turn_gen,
-                                AgentEvent::TextDelta {
-                                    text: format!("reply: {}", input.prompt),
-                                    block_index: Some(0),
-                                },
-                            ))
-                            .await;
-                        let _ = tx
-                            .send((
-                                input.turn_gen,
-                                AgentEvent::TurnFinished {
-                                    turn_id: input.turn_id,
-                                    reason: TurnFinishReason::Completed,
-                                    resume_handle: None,
-                                },
-                            ))
-                            .await;
-                    }
-                    Ok(())
-                })
-            }
-            fn steer<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                _input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let id = self.id();
-                let entered = Arc::clone(&self.steer_entered);
-                let release = Arc::clone(&self.release_steer);
-                Box::pin(async move {
-                    entered.notify_one();
-                    release.notified().await;
-                    Err(AgentError::UnsupportedCapability {
-                        backend: id,
-                        capability: "mid_turn_steer".to_owned(),
-                    })
-                })
-            }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
+        fn capabilities(&self) -> AgentCapabilities {
+            let mut caps = AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex);
+            caps.mid_turn_steer = true;
+            caps
         }
+        fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
+            Box::pin(async { InstalledBackend::available(self.id(), DiscoverySource::UserInstall) })
+        }
+        fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+            Box::pin(async move {
+                let (tx, rx) = mpsc::channel(32);
+                *self.emit_tx.lock().unwrap() = Some(tx);
+                Ok(AgentSession::new_tagged(
+                    spec.session_id,
+                    self.id(),
+                    self.capabilities(),
+                    rx,
+                ))
+            })
+        }
+        fn send_turn<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async move {
+                self.dispatched_turns
+                    .lock()
+                    .unwrap()
+                    .push((input.prompt.clone(), input.turn_gen));
+                let tx = self.emit_tx.lock().unwrap().clone();
+                if let Some(tx) = tx {
+                    let _ = tx
+                        .send((
+                            input.turn_gen,
+                            AgentEvent::TurnStarted {
+                                turn_id: input.turn_id.clone(),
+                                model: None,
+                                resume_handle: None,
+                            },
+                        ))
+                        .await;
+                    let _ = tx
+                        .send((
+                            input.turn_gen,
+                            AgentEvent::TextDelta {
+                                text: format!("reply: {}", input.prompt),
+                                block_index: Some(0),
+                            },
+                        ))
+                        .await;
+                    let _ = tx
+                        .send((
+                            input.turn_gen,
+                            AgentEvent::TurnFinished {
+                                turn_id: input.turn_id,
+                                reason: TurnFinishReason::Completed,
+                                resume_handle: None,
+                            },
+                        ))
+                        .await;
+                }
+                Ok(())
+            })
+        }
+        fn steer<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+            _input: TurnInput,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            let wait = match self.wait {
+                SteerWait::EveryCall => true,
+                SteerWait::FirstOnly => self.steer_calls.fetch_add(1, Ordering::Relaxed) == 0,
+            };
+            Box::pin(async move {
+                if wait {
+                    self.steer_entered.notify_one();
+                    self.release_steer.notified().await;
+                }
+                Err(AgentError::UnsupportedCapability {
+                    backend: self.id(),
+                    capability: "mid_turn_steer".to_owned(),
+                })
+            })
+        }
+        fn interrupt<'a>(
+            &'a self,
+            _session: &'a AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop<'a>(
+            &'a self,
+            session: &'a mut AgentSession,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async move {
+                session.set_state(SessionLifecycleState::Stopped);
+                Ok(())
+            })
+        }
+    }
 
-        let steer_entered = Arc::new(Notify::new());
-        let release_steer = Arc::new(Notify::new());
-        let dispatched_turns = Arc::new(StdMutex::new(Vec::new()));
-        let adapter: Arc<dyn AgentAdapter> = Arc::new(RacingSteerAdapter {
-            steer_entered: Arc::clone(&steer_entered),
-            release_steer: Arc::clone(&release_steer),
-            dispatched_turns: Arc::clone(&dispatched_turns),
-            emit_tx: Arc::new(StdMutex::new(None)),
+    async fn steer_fallback_backend(
+        tab_id: &str,
+        wait: SteerWait,
+    ) -> (AgentBackend, AgentEventStream, Arc<SteerFallbackAdapter>) {
+        let adapter = Arc::new(SteerFallbackAdapter {
+            wait,
+            steer_calls: std::sync::atomic::AtomicUsize::new(0),
+            steer_entered: Notify::new(),
+            release_steer: Notify::new(),
+            dispatched_turns: StdMutex::new(Vec::new()),
+            emit_tx: StdMutex::new(None),
         });
         let mut session = adapter
-            .start(SessionSpec::new("tab-steer-race", "/repo"))
+            .start(SessionSpec::new(tab_id, "/repo"))
             .await
             .unwrap();
-        let mut events = session.take_events().expect("event receiver");
+        let events = session.take_events().expect("event receiver");
 
-        let mut backend = AgentBackend::new(
-            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
-            None,
-            None,
-            None,
-        );
+        let mut backend = AgentBackend::new(adapter.id(), None, None, None);
         backend.active = Some(ActiveAgent {
             session_id: String::new(),
-            adapter: Arc::clone(&adapter),
+            adapter: adapter.clone(),
             session: Arc::new(AsyncMutex::new(session)),
             pid: None,
             capabilities: adapter.capabilities(),
             streaming: Arc::new(AtomicBool::new(false)),
         });
+        (backend, events, adapter)
+    }
 
+    #[tokio::test]
+    async fn concurrent_steer_fallback_never_inverts_turn_gen_or_drops_newer_prompt_responses() {
+        let (mut backend, mut events, adapter) =
+            steer_fallback_backend("tab-steer-race", SteerWait::EveryCall).await;
         let (inbox, mut rx) = mpsc::unbounded_channel();
 
         // 1. Prompt 1 starts with turn_gen = 1.
@@ -12028,7 +12035,7 @@ the task"
                 &mut r_steer,
             )
             .unwrap();
-        steer_entered.notified().await;
+        adapter.steer_entered.notified().await;
 
         // 3. Before steer resolves its UnsupportedCapability fallback, a newer Prompt 2 starts (turn_gen = 2).
         let mut r2 = None;
@@ -12047,7 +12054,7 @@ the task"
         assert_eq!(backend.current_turn_gen(), 2);
 
         // 4. Release the suspended steer so it returns UnsupportedCapability concurrently with Prompt 2.
-        release_steer.notify_one();
+        adapter.release_steer.notify_one();
 
         let mut results_by_seq = std::collections::HashMap::new();
         for _ in 0..2 {
@@ -12071,7 +12078,7 @@ the task"
         // Generation must remain 2 (steer fallback must NOT have inverted it to 3).
         assert_eq!(backend.current_turn_gen(), 2);
         assert_eq!(
-            *dispatched_turns.lock().unwrap(),
+            *adapter.dispatched_turns.lock().unwrap(),
             vec![
                 ("first".to_owned(), Some(1)),
                 ("newer prompt".to_owned(), Some(2)),
@@ -12098,159 +12105,8 @@ the task"
     #[tokio::test]
     async fn concurrent_steer_fallbacks_in_same_generation_never_silently_succeed_without_sending()
     {
-        use tokio::sync::Notify;
-
-        type DispatchedTurns = Arc<StdMutex<Vec<(String, Option<u64>)>>>;
-        type TaggedEventTx = Arc<StdMutex<Option<mpsc::Sender<(Option<u64>, AgentEvent)>>>>;
-
-        struct ConcurrentSteerFallbackAdapter {
-            first_steer_entered: Arc<Notify>,
-            release_first_steer: Arc<Notify>,
-            steer_calls: std::sync::atomic::AtomicUsize,
-            dispatched_turns: DispatchedTurns,
-            emit_tx: TaggedEventTx,
-        }
-
-        impl AgentAdapter for ConcurrentSteerFallbackAdapter {
-            fn id(&self) -> BackendId {
-                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
-            }
-            fn capabilities(&self) -> AgentCapabilities {
-                let mut caps =
-                    AgentCapabilities::provider_cli(crate::agent::ProviderCliKind::Codex);
-                caps.mid_turn_steer = true;
-                caps
-            }
-            fn detect_installed(&self) -> BoxFuture<'_, InstalledBackend> {
-                Box::pin(async {
-                    InstalledBackend::available(self.id(), DiscoverySource::UserInstall)
-                })
-            }
-            fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
-                let id = self.id();
-                let caps = self.capabilities();
-                let emit_tx = Arc::clone(&self.emit_tx);
-                Box::pin(async move {
-                    let (tx, rx) = mpsc::channel(32);
-                    *emit_tx.lock().unwrap() = Some(tx);
-                    Ok(AgentSession::new_tagged(spec.session_id, id, caps, rx))
-                })
-            }
-            fn send_turn<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let dispatched = Arc::clone(&self.dispatched_turns);
-                let emit_tx = Arc::clone(&self.emit_tx);
-                Box::pin(async move {
-                    dispatched
-                        .lock()
-                        .unwrap()
-                        .push((input.prompt.clone(), input.turn_gen));
-                    let tx = emit_tx.lock().unwrap().clone();
-                    if let Some(tx) = tx {
-                        let _ = tx
-                            .send((
-                                input.turn_gen,
-                                AgentEvent::TurnStarted {
-                                    turn_id: input.turn_id.clone(),
-                                    model: None,
-                                    resume_handle: None,
-                                },
-                            ))
-                            .await;
-                        let _ = tx
-                            .send((
-                                input.turn_gen,
-                                AgentEvent::TextDelta {
-                                    text: format!("reply: {}", input.prompt),
-                                    block_index: Some(0),
-                                },
-                            ))
-                            .await;
-                        let _ = tx
-                            .send((
-                                input.turn_gen,
-                                AgentEvent::TurnFinished {
-                                    turn_id: input.turn_id,
-                                    reason: TurnFinishReason::Completed,
-                                    resume_handle: None,
-                                },
-                            ))
-                            .await;
-                    }
-                    Ok(())
-                })
-            }
-            fn steer<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-                _input: TurnInput,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                let id = self.id();
-                let call_idx = self.steer_calls.fetch_add(1, Ordering::Relaxed);
-                let entered = Arc::clone(&self.first_steer_entered);
-                let release = Arc::clone(&self.release_first_steer);
-                Box::pin(async move {
-                    if call_idx == 0 {
-                        entered.notify_one();
-                        release.notified().await;
-                    }
-                    Err(AgentError::UnsupportedCapability {
-                        backend: id,
-                        capability: "mid_turn_steer".to_owned(),
-                    })
-                })
-            }
-            fn interrupt<'a>(
-                &'a self,
-                _session: &'a AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async { Ok(()) })
-            }
-            fn stop<'a>(
-                &'a self,
-                session: &'a mut AgentSession,
-            ) -> BoxFuture<'a, Result<(), AgentError>> {
-                Box::pin(async move {
-                    session.set_state(SessionLifecycleState::Stopped);
-                    Ok(())
-                })
-            }
-        }
-
-        let first_steer_entered = Arc::new(Notify::new());
-        let release_first_steer = Arc::new(Notify::new());
-        let dispatched_turns = Arc::new(StdMutex::new(Vec::new()));
-        let adapter: Arc<dyn AgentAdapter> = Arc::new(ConcurrentSteerFallbackAdapter {
-            first_steer_entered: Arc::clone(&first_steer_entered),
-            release_first_steer: Arc::clone(&release_first_steer),
-            steer_calls: std::sync::atomic::AtomicUsize::new(0),
-            dispatched_turns: Arc::clone(&dispatched_turns),
-            emit_tx: Arc::new(StdMutex::new(None)),
-        });
-        let mut session = adapter
-            .start(SessionSpec::new("tab-two-steers", "/repo"))
-            .await
-            .unwrap();
-        let mut events = session.take_events().expect("event receiver");
-
-        let mut backend = AgentBackend::new(
-            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
-            None,
-            None,
-            None,
-        );
-        backend.active = Some(ActiveAgent {
-            session_id: String::new(),
-            adapter: Arc::clone(&adapter),
-            session: Arc::new(AsyncMutex::new(session)),
-            pid: None,
-            capabilities: adapter.capabilities(),
-            streaming: Arc::new(AtomicBool::new(false)),
-        });
-
+        let (mut backend, mut events, adapter) =
+            steer_fallback_backend("tab-two-steers", SteerWait::FirstOnly).await;
         let (inbox, mut rx) = mpsc::unbounded_channel();
 
         // Prompt 1 establishes turn_gen = 1.
@@ -12299,7 +12155,7 @@ the task"
                 &mut rs1,
             )
             .unwrap();
-        first_steer_entered.notified().await;
+        adapter.steer_entered.notified().await;
 
         let mut rs2 = None;
         backend
@@ -12317,7 +12173,7 @@ the task"
 
         // Release the first steer: it falls back to turn_gen = 2; the second steer sees
         // turn_gen advanced to 2 and MUST return an explicit error instead of silent Ok.
-        release_first_steer.notify_one();
+        adapter.release_steer.notify_one();
 
         // The lane applies each steer's note of its prompt to the transcript (`Lane::handle`).
         let mut results_by_seq = std::collections::HashMap::new();
@@ -12351,7 +12207,7 @@ the task"
 
         assert_eq!(backend.current_turn_gen(), 2);
         assert_eq!(
-            *dispatched_turns.lock().unwrap(),
+            *adapter.dispatched_turns.lock().unwrap(),
             vec![
                 ("initial".to_owned(), Some(1)),
                 ("first steer".to_owned(), Some(2)),
