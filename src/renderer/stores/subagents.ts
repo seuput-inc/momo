@@ -2,7 +2,14 @@ import type { StoreApi } from "zustand/vanilla";
 import { createStore } from "zustand/vanilla";
 import { assignmentTitle, unwrapStockPrompt } from "../../../resources/gui-bridge/modes/subagent-title-contracts";
 import { markCut, type RestartCut, unmarkCut } from "../../shared/restart-cuts";
-import type { AgentMessage, SubagentFrame, SubagentSnapshot } from "../../shared/rpc-types";
+import type {
+	AgentMessage,
+	AgentSessionEvent,
+	SubagentFrame,
+	SubagentLifecycleFrame,
+	SubagentProgressFrame,
+	SubagentSnapshot,
+} from "../../shared/rpc-types";
 import { messageText } from "../lib/messages";
 import { reportedOutputTokens } from "../lib/turn-meter";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
@@ -28,6 +35,7 @@ export interface SubagentsStore {
 	    roster plus an error is "couldn't load", never "nothing spawned". */
 	error: string | null;
 	applyFrame: (frame: SubagentFrame) => void;
+	applyFrames: (frames: readonly SubagentFrame[]) => void;
 	/**
 	 * The agents a restart ended (`restartCuts` of this tab's transcript, handed over by `bindRestartCuts`, with the
 	 * delivery that ended each). The cut belongs to the run the restart ended: it is bound to the run the row shows when
@@ -164,6 +172,57 @@ function withRun(node: SubagentNode, prev: SubagentNode | undefined): SubagentNo
 	return node.run === run ? node : { ...node, run };
 }
 
+function rosterNode(
+	rows: ReadonlyMap<string, SubagentNode>,
+	frame: SubagentLifecycleFrame | SubagentProgressFrame,
+): SubagentNode | undefined {
+	// Progress can be the first frame after a late subscription. Attribute it by
+	// stable id, never the per-batch index, and ignore progress without an id.
+	const progressFrame = frame.type === "subagent_progress" ? frame.payload : undefined;
+	const update = frame.type === "subagent_lifecycle" ? frame.payload : progressFrame?.progress;
+	if (!update?.id) return;
+	const { id } = update;
+	const previous = rows.get(id);
+	const assignment = progressFrame?.assignment ?? previous?.assignment ?? unwrapStockPrompt(progressFrame?.task);
+	return withRun(
+		{
+			id,
+			index: frame.payload.index,
+			agent: frame.payload.agent,
+			agentSource: frame.payload.agentSource,
+			description: assignmentTitle(assignment) ?? update.description ?? previous?.description,
+			status: update.status === "started" ? "running" : update.status,
+			task: progressFrame ? progressFrame.task : previous?.task,
+			assignment,
+			sessionFile: frame.payload.sessionFile ?? previous?.sessionFile,
+			lastUpdate: Date.now(),
+			parentToolCallId: frame.payload.parentToolCallId ?? previous?.parentToolCallId,
+			parentSubagentId: frame.payload.parentSubagentId ?? previous?.parentSubagentId,
+			progress: progressFrame?.progress ?? previous?.progress,
+			kind: previous?.kind ?? "sub",
+		},
+		previous,
+	);
+}
+
+/** New surfaces and token totals stay private until the next roster transition or the end of this push. */
+type SurfacePatch = Partial<Pick<SubagentsStore, "surfaces" | "observedTokens">>;
+
+function surfaceFor(state: SubagentsStore, patch: SurfacePatch, id: string) {
+	const existing = (patch.surfaces ?? state.surfaces).get(id);
+	if (existing) return existing;
+	const store = createToolsStore();
+	patch.surfaces ??= new Map(state.surfaces);
+	patch.surfaces.set(id, store);
+	return store;
+}
+
+function addTokens(state: SubagentsStore, patch: SurfacePatch, id: string, tokens: number) {
+	if (!tokens) return;
+	patch.observedTokens ??= new Map(state.observedTokens);
+	patch.observedTokens.set(id, (patch.observedTokens.get(id) ?? 0) + tokens);
+}
+
 export const createSubagentsStore = (command: TabCommand = activeTabCommand) => {
 	const transcripts = createSubagentTranscripts(command);
 	let refreshVersion = 0;
@@ -203,14 +262,6 @@ export const createSubagentsStore = (command: TabCommand = activeTabCommand) => 
 		usage.set(message.timestamp, tokens);
 		return tokens - previous;
 	};
-	function surfaceUpdate(state: SubagentsStore, id: string, tokens: number) {
-		return {
-			surfaceVersion: state.surfaceVersion + 1,
-			observedTokens: tokens
-				? new Map(state.observedTokens).set(id, (state.observedTokens.get(id) ?? 0) + tokens)
-				: state.observedTokens,
-		};
-	}
 	return createStore<SubagentsStore>()((set, get) => ({
 		subagents: new Map(),
 		transcripts,
@@ -219,10 +270,9 @@ export const createSubagentsStore = (command: TabCommand = activeTabCommand) => 
 		surfaceVersion: 0,
 		observedTokens: new Map(),
 		surface: id => {
-			const existing = get().surfaces.get(id);
-			if (existing) return existing;
-			const store = createToolsStore();
-			set({ surfaces: new Map(get().surfaces).set(id, store) });
+			const patch: SurfacePatch = {};
+			const store = surfaceFor(get(), patch, id);
+			if (patch.surfaces) set(patch);
 			return store;
 		},
 		hydrateSurface: id => {
@@ -252,7 +302,9 @@ export const createSubagentsStore = (command: TabCommand = activeTabCommand) => 
 						turnIsLive: status === "running" || status === "pending",
 					});
 					const tokens = read.messages.reduce((total, message) => total + captureOutput(id, message), 0);
-					set(state => surfaceUpdate(state, id, tokens));
+					const patch: SurfacePatch = {};
+					addTokens(get(), patch, id, tokens);
+					set({ ...patch, surfaceVersion: get().surfaceVersion + 1 });
 				})
 				.then(() => {
 					hydration.pending = false;
@@ -276,97 +328,57 @@ export const createSubagentsStore = (command: TabCommand = activeTabCommand) => 
 			return load;
 		},
 		error: null,
-		applyFrame: frame => {
-			// Copy-on-first-write: a progress frame without an id leaves the map
-			// untouched and must not trigger a re-render.
-			let subagents: Map<string, SubagentNode> | null = null;
-			let touched: string | undefined;
+		applyFrame: frame => get().applyFrames([frame]),
+		applyFrames: frames => {
+			let pending: Map<string, AgentSessionEvent[]> | undefined;
+			let patch: SurfacePatch = {};
+			let changed = false;
+			const flush = () => {
+				if (!pending?.size) return;
+				for (const [id, events] of pending) {
+					const surface = surfaceFor(get(), patch, id);
+					const { revision, applyEvents } = surface.getState();
+					applyEvents(events);
+					let tokens = 0;
+					for (const event of events) {
+						if (event.type === "message_update" || event.type === "message_end")
+							tokens += captureOutput(id, event.message);
+					}
+					addTokens(get(), patch, id, tokens);
+					if (surface.getState().revision !== revision || tokens) changed = true;
+				}
+				pending.clear();
+			};
 
-			switch (frame.type) {
-				case "subagent_event": {
-					const surface = get().surface(frame.payload.id);
-					const version = surface.getState().revision;
-					surface.getState().applyEvents([frame.payload.event]);
-					const event = frame.payload.event;
-					const tokens =
-						event.type === "message_update" || event.type === "message_end"
-							? captureOutput(frame.payload.id, event.message)
-							: 0;
-					if (surface.getState().revision !== version || tokens)
-						set(state => surfaceUpdate(state, frame.payload.id, tokens));
-					break;
+			for (const frame of frames) {
+				if (frame.type === "subagent_event") {
+					const { id, event } = frame.payload;
+					pending ??= new Map();
+					// Only independent stream deltas can pass another agent's events. A tool or
+					// turn transition must follow all earlier agents, even in an interleaved push.
+					if (
+						event.type !== "message_update" &&
+						event.type !== "tool_execution_update" &&
+						(pending.size > 1 || !pending.has(id))
+					)
+						flush();
+					const events = pending.get(id);
+					if (events) events.push(event);
+					else pending.set(id, [event]);
+					continue;
 				}
-				case "subagent_lifecycle": {
-					const p = frame.payload;
-					subagents = new Map(get().subagents);
-					const existing = subagents.get(p.id);
-					subagents.set(
-						p.id,
-						markNode(
-							withRun(
-								{
-									id: p.id,
-									index: p.index,
-									agent: p.agent,
-									agentSource: p.agentSource,
-									description: assignmentTitle(existing?.assignment) ?? p.description ?? existing?.description,
-									status: p.status === "started" ? "running" : p.status,
-									task: existing?.task,
-									assignment: existing?.assignment,
-									sessionFile: p.sessionFile ?? existing?.sessionFile,
-									lastUpdate: Date.now(),
-									parentToolCallId: p.parentToolCallId ?? existing?.parentToolCallId,
-									parentSubagentId: p.parentSubagentId ?? existing?.parentSubagentId,
-									progress: existing?.progress,
-									kind: existing?.kind ?? "sub",
-								},
-								existing,
-							),
-						),
-					);
-					break;
-				}
-				case "subagent_progress": {
-					// Attribute by stable id, not the per-batch index. A progress
-					// frame can be the first frame observed after a late subscription,
-					// so materialize the row instead of silently dropping it.
-					const progress = frame.payload.progress;
-					if (!progress?.id) break;
-					const existing = get().subagents.get(progress.id);
-					const assignment =
-						frame.payload.assignment ?? existing?.assignment ?? unwrapStockPrompt(frame.payload.task);
-					subagents = new Map(get().subagents);
-					subagents.set(
-						progress.id,
-						markNode(
-							withRun(
-								{
-									id: progress.id,
-									index: frame.payload.index,
-									agent: frame.payload.agent,
-									agentSource: frame.payload.agentSource,
-									description: assignmentTitle(assignment) ?? progress.description ?? existing?.description,
-									status: progress.status,
-									task: frame.payload.task,
-									assignment,
-									sessionFile: frame.payload.sessionFile ?? existing?.sessionFile,
-									lastUpdate: Date.now(),
-									parentToolCallId: frame.payload.parentToolCallId ?? existing?.parentToolCallId,
-									parentSubagentId: frame.payload.parentSubagentId ?? existing?.parentSubagentId,
-									kind: existing?.kind ?? "sub",
-									progress,
-								},
-								existing,
-							),
-						),
-					);
-					touched = progress.id;
-					break;
-				}
+				// A roster subscriber must see exactly the tools and usage preceding the new status.
+				flush();
+				const rows = get().subagents;
+				const node = rosterNode(rows, frame);
+				if (!node) continue;
+				set({ ...patch, subagents: new Map(rows).set(node.id, markNode(node)) });
+				patch = {};
+				if (frame.type === "subagent_progress") void get().recoverAssignment(node.id);
 			}
-
-			if (subagents) set({ subagents });
-			if (touched) void get().recoverAssignment(touched);
+			flush();
+			if (changed) set({ ...patch, surfaceVersion: get().surfaceVersion + 1 });
+			else if (patch.surfaces) set(patch);
 		},
 		setRestartCuts: (next, nextBy = NO_DELIVERIES) => {
 			if (sameCuts(cuts, deliveredBy, next, nextBy)) return;

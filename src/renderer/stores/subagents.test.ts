@@ -5,9 +5,9 @@
  * agents from the UI mid-poll. Live rows absent from the fetch are released.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RpcResponse, SubagentSnapshot } from "../../shared/rpc-types";
+import type { AgentSessionEvent, RpcResponse, SubagentFrame, SubagentSnapshot } from "../../shared/rpc-types";
 import { routeCommands } from "../test-support/route-commands";
-import { useSubagentsStore } from "./subagents";
+import { createSubagentsStore, useSubagentsStore } from "./subagents";
 
 const getSubagents = vi.fn();
 (globalThis as Record<string, unknown>).window = { omp: { rpc: routeCommands({ getSubagents }) } };
@@ -21,8 +21,126 @@ function ok(subagents: SubagentSnapshot[]) {
 }
 
 afterEach(() => {
+	vi.useRealTimers();
 	getSubagents.mockReset();
 	useSubagentsStore.getState().reset();
+});
+
+describe("subagent frame batches", () => {
+	const event = (id: string, event: AgentSessionEvent): SubagentFrame => ({
+		type: "subagent_event",
+		payload: { id, event },
+	});
+	const usage = (timestamp: number, output: number) =>
+		event("a", { type: "message_end", message: { role: "assistant", timestamp, usage: { output } } });
+
+	it("counts only new output per message and leaves the store alone on replay", () => {
+		const store = createSubagentsStore();
+		const frames = [usage(1, 4), usage(1, 7), usage(2, 3), usage(1, 6)];
+		const notify = vi.fn();
+		store.subscribe(notify);
+		store.getState().applyFrames(frames);
+		const state = store.getState();
+		expect(notify).toHaveBeenCalledTimes(1);
+		expect(state.observedTokens.get("a")).toBe(10);
+		expect(state.surfaceVersion).toBe(1);
+		store.getState().applyFrames(frames);
+		store.getState().applyFrames([]);
+		expect(store.getState()).toBe(state);
+	});
+
+	it("keeps cross-agent tool transitions ordered with one surface version for the push", () => {
+		const store = createSubagentsStore();
+		const tool = { toolCallId: "call", toolName: "ask" };
+		const order: string[] = [];
+		for (const id of ["a", "b"]) {
+			store
+				.getState()
+				.surface(id)
+				.subscribe(state => {
+					const entry = state.liveTools.get("call") ?? state.finishedTools.get("call");
+					order.push(`${id} ${entry?.status}`);
+				});
+		}
+		const notify = vi.fn();
+		store.subscribe(notify);
+		store
+			.getState()
+			.applyFrames([
+				event("a", { type: "tool_execution_start", ...tool, args: {} }),
+				event("b", { type: "tool_execution_start", ...tool, args: {} }),
+				event("a", { type: "tool_execution_end", ...tool, result: "declined", isError: true }),
+				event("b", { type: "tool_execution_end", ...tool, result: "accepted" }),
+			]);
+		expect(order).toEqual(["a running", "b running", "a error", "b done"]);
+		expect(store.getState().surfaceVersion).toBe(1);
+		expect(notify).toHaveBeenCalledTimes(1);
+	});
+
+	it("preserves the same progress, tool outcomes and run transitions as individual frames", () => {
+		vi.useFakeTimers();
+		const agent = { index: 0, agent: "task", agentSource: "bundled", id: "a" } as const;
+		const tool = { toolCallId: "ask", toolName: "ask" };
+		const frames: SubagentFrame[] = [
+			{ type: "subagent_lifecycle", payload: { ...agent, status: "started" } },
+			usage(1, 5),
+			event("a", { type: "tool_execution_start", ...tool, args: {} }),
+			{
+				type: "subagent_progress",
+				payload: {
+					...agent,
+					task: "check",
+					assignment: "check",
+					progress: {
+						...agent,
+						task: "check",
+						status: "running",
+						currentTool: "ask",
+						recentTools: [],
+						recentOutput: [],
+						toolCount: 1,
+						requests: 1,
+						tokens: 0,
+						cost: 0,
+						durationMs: 100,
+					},
+				},
+			},
+			event("a", { type: "tool_execution_end", ...tool, result: "declined", isError: true }),
+			event("a", { type: "agent_end" }),
+			{ type: "subagent_lifecycle", payload: { ...agent, status: "failed" } },
+			{ type: "subagent_lifecycle", payload: { ...agent, status: "started" } },
+			usage(2, 3),
+			{ type: "subagent_lifecycle", payload: { ...agent, status: "completed" } },
+		];
+		function run(batched: boolean) {
+			const store = createSubagentsStore();
+			const surface = store.getState().surface("a");
+			const changes: unknown[] = [];
+			store.subscribe((state, before) => {
+				if (state.subagents === before.subagents) return;
+				const tools = surface.getState();
+				changes.push({
+					row: state.subagents.get("a"),
+					tokens: state.observedTokens.get("a"),
+					tool: tools.liveTools.get("ask") ?? tools.finishedTools.get("ask"),
+				});
+			});
+			if (batched) store.getState().applyFrames(frames);
+			else for (const frame of frames) store.getState().applyFrame(frame);
+			if (batched) expect(store.getState().surfaceVersion).toBe(1);
+			return changes;
+		}
+		const changes = run(true);
+		expect(changes).toEqual(run(false));
+		expect(changes).toMatchObject([
+			{ row: { status: "running", run: 1 }, tokens: undefined, tool: undefined },
+			{ row: { progress: { currentTool: "ask" } }, tokens: 5, tool: { status: "running" } },
+			{ row: { status: "failed", run: 1 }, tokens: 5, tool: { status: "error", result: "declined" } },
+			{ row: { status: "running", run: 2 } },
+			{ row: { status: "completed", run: 2, assignment: "check" }, tokens: 8 },
+		]);
+	});
 });
 
 describe("subagents store refresh", () => {

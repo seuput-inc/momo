@@ -12,8 +12,9 @@ import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { IpcSidecarStatusPayload } from "../../shared/ipc-types";
+import { afterEach, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
+import { IPC_EVENTS, type IpcSidecarStatusPayload } from "../../shared/ipc-types";
+import { createOmpApi } from "../../shared/omp-api";
 import type {
 	AgentMessage,
 	AgentSessionEvent,
@@ -33,6 +34,8 @@ import { MessageBubble } from "../components/chat/MessageBubble";
 import { ThinkingLevelField } from "../components/layout/composer/ThinkingControl";
 import { formatClock } from "../lib/format";
 import { I18nProvider, translate } from "../lib/i18n";
+import { installTabDehydration } from "../lib/tab-dehydration";
+import { backgroundThrottle } from "../lib/tab-dehydration-state";
 import { useAccountsStore } from "../stores/accounts";
 import { useAutopilotStore } from "../stores/autopilot";
 import { type MessagesStore, transcriptRows, useMessagesStore } from "../stores/messages";
@@ -3237,6 +3240,23 @@ describe("useRpcEvents tab-scoped routing guards", () => {
 });
 
 describe("useRpcEvents background tabs", () => {
+	async function mountSubagentTransport() {
+		installTabRoutedMockOmp();
+		let push: (data: unknown) => void = () => {};
+		window.omp.events = createOmpApi({
+			invoke: vi.fn(),
+			send: vi.fn(),
+			on(channel, listener) {
+				if (channel === IPC_EVENTS.SUBAGENT_FRAMES) push = listener;
+				return () => {};
+			},
+		}).events;
+		seedTabs();
+		await mount(<RpcEventsProbe />);
+		onTestFinished(installTabDehydration());
+		return (tabId: string, payload: SubagentFrame[]) => push({ tabId, payload });
+	}
+
 	function seedTabs(): void {
 		useTabsStore.setState({
 			tabs: [
@@ -3250,6 +3270,86 @@ describe("useRpcEvents background tabs", () => {
 		setFocusedSessionRuntime("t-front");
 		sessionRuntimeStore<SessionStore>("t-front", "session")?.setState({ sessionName: "Front task" });
 	}
+
+	it.each(["t-front", "t-back"])("applies 60 interleaved subagent deltas in one batch on %s", async tabId => {
+		const emit = await mountSubagentTransport();
+		const store = sessionRuntimeStore<SubagentsStore>(tabId, "subagents")!;
+		store.setState({ eventConsumers: 1 });
+		const ids = ["a", "b", "c"];
+		const surfaces = ids.map(id => store.getState().surface(id));
+		const calls = surfaces.map(surface => vi.spyOn(surface.getState(), "applyEvents"));
+		const notify = vi.fn();
+		const unsubscribe = store.subscribe(notify);
+		const frames: SubagentFrame[] = [];
+		for (let output = 1; output <= 20; output++) {
+			for (const id of ids) {
+				const message: AgentMessage = {
+					role: "assistant",
+					timestamp: 1,
+					usage: { output },
+					content: [{ type: "toolCall", id: "call", name: "read", arguments: {} }],
+				};
+				const event: AgentSessionEvent = {
+					type: "message_update",
+					message,
+					assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: id + output, partial: message },
+				};
+				frames.push({ type: "subagent_event", payload: { id, event } });
+			}
+		}
+		await act(async () => emit(tabId, frames));
+		unsubscribe();
+		expect(store.getState().surfaceVersion).toBe(1);
+		expect(notify).toHaveBeenCalledTimes(1);
+		expect(store.getState().observedTokens).toEqual(new Map(ids.map(id => [id, 20])));
+		for (const [index, surface] of surfaces.entries()) {
+			expect(calls[index]).toHaveBeenCalledTimes(1);
+			expect(surface.getState().liveTools.get("call")?.streamingArgs).toBe(
+				Array.from({ length: 20 }, (_, i) => ids[index] + (i + 1)).join(""),
+			);
+		}
+	});
+
+	it("keeps hidden progress deferred and skips unobserved tools and a replaced runtime", async () => {
+		vi.useFakeTimers();
+		const emit = await mountSubagentTransport();
+		const tabId = "t-back";
+		const store = sessionRuntimeStore<SubagentsStore>(tabId, "subagents")!;
+		const agent = { index: 0, agent: "task", agentSource: "bundled", task: "check", assignment: "check" } as const;
+		const progress = (tokens: number): SubagentFrame => ({
+			type: "subagent_progress",
+			payload: {
+				...agent,
+				progress: {
+					...agent,
+					id: "a",
+					status: "running",
+					tokens,
+					recentTools: [],
+					recentOutput: [],
+					toolCount: 0,
+					requests: 1,
+					cost: 0,
+					durationMs: 100,
+				},
+			},
+		});
+		emit(tabId, [
+			progress(1),
+			{ type: "subagent_event", payload: { id: "a", event: { type: "turn_start" } } },
+			progress(2),
+		]);
+		const tokens = () => store.getState().subagents.get("a")?.progress?.tokens;
+		expect(tokens()).toBe(1);
+		expect(store.getState().surfaces.size).toBe(0);
+		backgroundThrottle()?.flushTab(tabId);
+		expect(tokens()).toBe(2);
+		emit(tabId, [progress(3)]);
+		replaceTabRuntime(tabId);
+		backgroundThrottle()?.flushTab(tabId);
+		expect(tokens()).toBe(2);
+		expect(sessionRuntimeStore<SubagentsStore>(tabId, "subagents")?.getState().subagents.size).toBe(0);
+	});
 
 	it("settles tool cards whose end events were missed even while live events flow during the fetch", async () => {
 		const { emitTabBatch, commandForTab } = installTabRoutedMockOmp();
