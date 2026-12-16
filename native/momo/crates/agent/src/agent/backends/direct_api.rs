@@ -11,12 +11,14 @@ mod toolset;
 
 use self::toolset::{Stage, Toolset};
 use crate::relock::Relock;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::net::IpAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
@@ -26,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc, oneshot, watch};
 use tokio_rustls::TlsConnector;
 use url::{Host, Position, Url};
 
@@ -35,9 +37,9 @@ use super::{Sessions, lookup_session};
 use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::effort::Adaptive;
 use crate::agent::journal::{
-    JournalEntry, JournalHeader, JournalStore, TurnCheckpoint, TurnCheckpointOutcome,
-    accumulate_usage, format_direct_resume_id, now_unix_ms, parse_direct_journal_id,
-    sanitize_journal_id,
+    JournalEntry, JournalHeader, JournalStore, JournalWriter, TurnCheckpoint,
+    TurnCheckpointOutcome, accumulate_usage, format_direct_resume_id, journal_io, now_unix_ms,
+    parse_direct_journal_id, sanitize_journal_id,
 };
 use crate::agent::parsers::direct_sse::DirectSseParser;
 use crate::agent::speed::SpeedMode;
@@ -1925,7 +1927,38 @@ impl ContextProjection {
     }
 }
 
-async fn report_compaction(tx: &mpsc::Sender<(Option<u64>, AgentEvent)>, turn_gen: Option<u64>) {
+type TaggedEvent = (Option<u64>, AgentEvent);
+
+#[derive(Clone)]
+struct DirectEvents {
+    tx: mpsc::Sender<TaggedEvent>,
+    draining: watch::Sender<bool>,
+}
+
+impl DirectEvents {
+    /// Preserve backpressure during a live turn. A retiring lane can already have stopped
+    /// reading, so a full queue must release the producer before shutdown joins the turn.
+    async fn reserve(&self) -> Result<mpsc::Permit<'_, TaggedEvent>, ()> {
+        match self.tx.try_reserve() {
+            Ok(slot) => return Ok(slot),
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {}
+        }
+        let mut draining = self.draining.subscribe();
+        tokio::select! {
+            biased;
+            result = self.tx.reserve() => result.map_err(|_| ()),
+            _ = draining.wait_for(|draining| *draining) => Err(()),
+        }
+    }
+
+    async fn send(&self, event: TaggedEvent) -> Result<(), ()> {
+        self.reserve().await?.send(event);
+        Ok(())
+    }
+}
+
+async fn report_compaction(tx: &DirectEvents, turn_gen: Option<u64>) {
     use crate::agent::turn_state::{DETAIL_COMPACTED, DETAIL_COMPACTING};
     for detail in [DETAIL_COMPACTING, DETAIL_COMPACTED] {
         let _ = tx
@@ -1965,17 +1998,109 @@ struct Steering {
     pending_effort: Option<RoundEffort>,
 }
 
+/// Serialize allocation of sequence numbers with the write. Keep output the
+/// viewer has already seen until a successful write, including a failed end.
+/// The next input must drain it before allocating its own sequence numbers.
+struct DirectWriter {
+    file: JournalWriter,
+    next_seq: u64,
+    pending: Vec<JournalEntry>,
+}
+
+impl DirectWriter {
+    fn seq(&self) -> u64 {
+        self.next_seq + self.pending.len() as u64
+    }
+
+    fn message(&mut self, message: &ConversationMessage) {
+        self.pending.push(JournalEntry::Message {
+            seq: self.seq(),
+            timestamp_ms: now_unix_ms(),
+            message: message.clone(),
+        });
+    }
+
+    fn checkpoint(
+        &mut self,
+        message_count: usize,
+        turn: Option<TurnCheckpoint>,
+        total_usage: TokenUsage,
+    ) {
+        self.pending.push(JournalEntry::Checkpoint {
+            seq: self.seq(),
+            timestamp_ms: now_unix_ms(),
+            message_count,
+            total_usage,
+            turn,
+        });
+    }
+
+    fn write(&mut self, store: &JournalStore, id: &str, durable: bool) -> Result<(), AgentError> {
+        self.file.append(store, id, &self.pending, durable)?;
+        self.next_seq = self.seq();
+        self.pending.clear();
+        Ok(())
+    }
+
+    fn retry(&mut self, store: &JournalStore, id: &str) -> Result<(), AgentError> {
+        if !self.pending.is_empty() {
+            self.write(store, id, true)?;
+        }
+        Ok(())
+    }
+}
+
+// Different lanes and adapter registries can reopen the same file before the old
+// AgentStarted is handled or its stop has joined. Only the file's owner may recover it.
+struct JournalGate(PathBuf);
+
+static JOURNAL_GATES: StdMutex<BTreeMap<PathBuf, Weak<AsyncMutex<JournalGate>>>> =
+    StdMutex::new(BTreeMap::new());
+
+impl JournalGate {
+    async fn acquire(path: PathBuf) -> OwnedMutexGuard<Self> {
+        let gate = {
+            let mut gates = JOURNAL_GATES.relock();
+            gates.get(&path).and_then(Weak::upgrade).unwrap_or_else(|| {
+                let gate = Arc::new(AsyncMutex::new(Self(path.clone())));
+                gates.insert(path, Arc::downgrade(&gate));
+                gate
+            })
+        };
+        gate.lock_owned().await
+    }
+}
+
+impl Drop for JournalGate {
+    fn drop(&mut self) {
+        // A new owner may have registered this path since the last strong reference fell.
+        let mut gates = JOURNAL_GATES.relock();
+        if gates
+            .get(&self.0)
+            .is_some_and(|gate| gate.strong_count() == 0)
+        {
+            gates.remove(&self.0);
+        }
+    }
+}
+
 struct DirectSessionRuntime {
     spec: SessionSpec,
     loaded_tools: toolset::SessionTools,
-    event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
+    event_tx: DirectEvents,
+    // A slow event consumer must still see TurnFinished before Stopped or Hibernated.
+    turn_end: StdMutex<Option<mpsc::OwnedPermit<TaggedEvent>>>,
+    session_end: StdMutex<Option<mpsc::OwnedPermit<TaggedEvent>>>,
+    // The turn owns all its background journal writes. Admission and teardown join it
+    // under this lock. The turn itself only takes the independent steering lock.
+    turn_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     history: StdMutex<Vec<ConversationMessage>>,
     projection: StdMutex<ContextProjection>,
     total_usage: StdMutex<TokenUsage>,
     resume_handle: StdMutex<ResumeHandle>,
     active_cancel: TurnCancelSlot,
     /// Serializes a lane's steer with the last check for input before the turn closes.
-    steering: StdMutex<Steering>,
+    steering: tokio::sync::Mutex<Steering>,
     /// History length through the latest steer. A request already containing it must not be restarted.
     steered_through: watch::Sender<usize>,
     approval_mode: StdMutex<ApprovalMode>,
@@ -1985,10 +2110,177 @@ struct DirectSessionRuntime {
     pending_approvals: StdMutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>,
     journal_store: Option<Arc<JournalStore>>,
     journal_id: String,
-    next_seq: AtomicU64,
+    writer: StdMutex<DirectWriter>,
+    // Released after the writer and every outstanding journal task.
+    _journal_gate: Option<OwnedMutexGuard<JournalGate>>,
+}
+
+/// A Direct API turn can await disk I/O. Keep ephemeral sessions on the calling task.
+async fn journal_task<T: Send + 'static>(
+    enabled: bool,
+    work: impl FnOnce() -> Result<T, AgentError> + Send + 'static,
+) -> Result<T, AgentError> {
+    if !enabled {
+        return work();
+    }
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| AgentError::Transport {
+            message: format!("Journal task failed: {error}"),
+        })?
 }
 
 impl DirectSessionRuntime {
+    fn open(
+        mut spec: SessionSpec,
+        backend: BackendId,
+        event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
+        journal_store: Option<Arc<JournalStore>>,
+        journal_id: String,
+        journal_gate: Option<OwnedMutexGuard<JournalGate>>,
+    ) -> Result<Self, AgentError> {
+        let explicit_resume = spec.resume.is_some();
+        let mut handle = spec.resume.clone().unwrap_or_else(|| {
+            let mut fresh = ResumeHandle::new(backend, format_direct_resume_id(&journal_id));
+            fresh.cwd = Some(spec.cwd.clone());
+            fresh
+        });
+
+        let mut initial_history = Vec::new();
+        let mut projection = ContextProjection::default();
+        let mut initial_usage = TokenUsage::default();
+        let mut next_seq: u64 = 1;
+
+        if let Some(store) = &journal_store {
+            if explicit_resume && store.exists(&journal_id)? {
+                let mut snapshot = store.load_and_repair(&journal_id)?;
+                if let Some(recorded_backend) = snapshot.backend
+                    && recorded_backend != backend
+                {
+                    return Err(AgentError::InvalidResumeHandle {
+                        expected: backend,
+                        found: recorded_backend,
+                    });
+                }
+                // A turn a crash left open closes as interrupted: an executed call's confirmed result stays, a
+                // started one without a result is marked unconfirmed, and nothing runs or is sent again.
+                store.close_interrupted_turn(&mut snapshot)?;
+                if spec.effective_model(None).is_none() {
+                    spec.model = snapshot.last_model().map(str::to_owned);
+                }
+                initial_history = snapshot.messages;
+                // Only persist positions in the private journal, never the summary
+                // or file excerpts in a resume handle.
+                if let Some(cursor) = snapshot.metadata.remove(MANUAL_CURSOR)
+                    && let Ok((end, pruned)) = serde_json::from_str::<(usize, usize)>(&cursor)
+                {
+                    let paired = paired_tool_history(&initial_history);
+                    let history = paired.as_deref().unwrap_or(&initial_history);
+                    if end > 0
+                        && end <= history.len()
+                        && history
+                            .get(end)
+                            .is_none_or(|m| m.role != ConversationRole::Tool)
+                    {
+                        projection.summarize(history, end, 12000);
+                    }
+                    projection.pruned = pruned.min(history.len());
+                }
+                initial_usage = snapshot.total_usage;
+                next_seq = snapshot.last_seq.saturating_add(1);
+                handle.checkpoint_cursor = Some(initial_history.len().to_string());
+                for (k, v) in snapshot.metadata {
+                    handle.metadata.entry(k).or_insert(v);
+                }
+            } else {
+                let mut header = JournalHeader::new(&journal_id, backend);
+                header.cwd = Some(spec.cwd.clone());
+                header.model = spec.effective_model(None).map(str::to_owned);
+                header.system_prompt = spec.system_prompt.clone();
+                header.metadata = handle.metadata.clone();
+                if let Some(account) = &spec.account_id {
+                    header.metadata.insert("accountId".into(), account.clone());
+                }
+                store.create_new(&header)?;
+            }
+        }
+        // R8 P1-6: Seed prior profile-neutral conversation turns when switching accounts/backends
+        // into a fresh Direct API session with no persisted journal history yet.
+        if initial_history.is_empty() && !spec.initial_history.is_empty() {
+            for msg in &spec.initial_history {
+                if msg.content.trim().is_empty() {
+                    continue;
+                }
+                match msg.role.as_str() {
+                    "user" => initial_history.push(ConversationMessage::user(msg.content.clone())),
+                    "assistant" => {
+                        initial_history.push(ConversationMessage::assistant(msg.content.clone()))
+                    }
+                    _ => {}
+                }
+            }
+            // R15: Journaled like the session's own turns, so the session resumed from its journal (a restart,
+            // a relaunch) still has the conversation from before the switch.
+            if let Some(store) = &journal_store {
+                let entries = initial_history
+                    .iter()
+                    .map(|message| {
+                        let seq = next_seq;
+                        next_seq += 1;
+                        JournalEntry::Message {
+                            seq,
+                            timestamp_ms: now_unix_ms(),
+                            message: message.clone(),
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                JournalWriter::default().append(store, &journal_id, &entries, true)?;
+            }
+        }
+
+        let initial_mode = spec.approval_mode;
+        let initial_allow_session =
+            spec.allow_session_grants && initial_mode != ApprovalMode::ReadOnly;
+        Ok(Self {
+            spec,
+            loaded_tools: Default::default(),
+            session_end: StdMutex::new(event_tx.clone().try_reserve_owned().ok()),
+            turn_end: StdMutex::default(),
+            turn_task: Default::default(),
+            event_tx: DirectEvents {
+                tx: event_tx,
+                draining: watch::Sender::new(false),
+            },
+            history: StdMutex::new(initial_history),
+            projection: StdMutex::new(projection),
+            total_usage: StdMutex::new(initial_usage),
+            resume_handle: StdMutex::new(handle),
+            active_cancel: TurnCancelSlot::new(),
+            steering: tokio::sync::Mutex::default(),
+            steered_through: watch::Sender::new(0),
+            approval_mode: StdMutex::new(initial_mode),
+            allow_session_grants: AtomicBool::new(initial_allow_session),
+            session_approved: AtomicBool::new(false),
+            pending_approvals: StdMutex::new(HashMap::new()),
+            journal_store,
+            journal_id,
+            _journal_gate: journal_gate,
+            writer: StdMutex::new(DirectWriter {
+                file: JournalWriter::default(),
+                next_seq,
+                pending: Vec::new(),
+            }),
+        })
+    }
+
+    async fn journal<T: Send + 'static>(
+        self: &Arc<Self>,
+        work: impl FnOnce(&Self) -> Result<T, AgentError> + Send + 'static,
+    ) -> Result<T, AgentError> {
+        let runtime = Arc::clone(self);
+        journal_task(self.journal_store.is_some(), move || work(&runtime)).await
+    }
+
     fn current_approval_mode(&self) -> ApprovalMode {
         *self.approval_mode.relock()
     }
@@ -2032,19 +2324,40 @@ impl DirectSessionRuntime {
         self.pending_approvals.relock().remove(request_id);
     }
 
-    fn next_journal_seq(&self) -> u64 {
-        self.next_seq.fetch_add(1, Ordering::Relaxed)
+    async fn cancel_active_turn(&self) -> bool {
+        let cancelled = self.active_cancel.cancel();
+        self.event_tx.draining.send_replace(true);
+        *self.steering.lock().await = Steering::default();
+        cancelled
     }
 
-    fn cancel_active_turn(&self) -> bool {
-        *self.steering.relock() = Steering::default();
-        self.active_cancel.cancel()
+    async fn settle_turn(
+        &self,
+    ) -> Result<tokio::sync::MutexGuard<'_, Option<tokio::task::JoinHandle<()>>>, AgentError> {
+        let mut task = self.turn_task.lock().await;
+        if let Some(previous) = task.as_mut() {
+            self.cancel_active_turn().await;
+            // Keep the handle in place while waiting. If this caller is dropped, the next
+            // shutdown or replacement still has to wait for the journal boundary.
+            let result = previous.await;
+            *task = None;
+            result.map_err(|error| AgentError::Transport {
+                message: format!("Direct API turn failed: {error}"),
+            })?;
+        }
+        Ok(task)
+    }
+
+    fn finish_session(&self, state: SessionLifecycleState) {
+        if let Some(slot) = self.session_end.relock().take() {
+            slot.send((None, AgentEvent::state(state)));
+        }
     }
 
     /// A completed HTTP request cannot have seen messages written after its snapshot. Either take
     /// another round or close admission while still holding the same lock as `steer`.
-    fn continue_after_reply(&self, turn_gen: Option<u64>, sent: usize) -> bool {
-        let mut steering = self.steering.relock();
+    async fn continue_after_reply(&self, turn_gen: Option<u64>, sent: usize) -> bool {
+        let mut steering = self.steering.lock().await;
         if steering.active != turn_gen {
             return false;
         }
@@ -2058,144 +2371,172 @@ impl DirectSessionRuntime {
         false
     }
 
-    fn record_message(&self, message: ConversationMessage) -> Result<usize, AgentError> {
-        // A steer can race the provider's reply. Keep the journal and memory in the same order.
-        let mut history = self.history.relock();
+    /// A user message is accepted only after its write succeeds. A provider
+    /// reply or a tool result is already visible and must survive a failed write.
+    fn record_step(
+        &self,
+        message: Option<ConversationMessage>,
+        usage: &[TokenUsage],
+        durable: bool,
+        checkpoint: Option<TurnCheckpoint>,
+    ) -> Result<usize, AgentError> {
+        let mut writer = self.writer.relock();
+        let index = self.history.relock().len();
+        let mut written = Ok(());
         if let Some(store) = &self.journal_store {
-            let entry = JournalEntry::Message {
-                seq: self.next_journal_seq(),
-                timestamp_ms: now_unix_ms(),
-                message: message.clone(),
-            };
-            store.append_entry(&self.journal_id, &entry)?;
-        }
-        let index = history.len();
-        history.push(message);
-        Ok(index)
-    }
-
-    fn record_usage(&self, usage_records: &[TokenUsage]) -> Result<(), AgentError> {
-        if usage_records.is_empty() {
-            return Ok(());
-        }
-        if let Some(store) = &self.journal_store {
-            for usage in usage_records {
-                let entry = JournalEntry::Usage {
-                    seq: self.next_journal_seq(),
+            let input = message
+                .as_ref()
+                .is_some_and(|m| m.role == ConversationRole::User);
+            if input {
+                writer.retry(store, &self.journal_id)?;
+            }
+            for reading in usage {
+                let seq = writer.seq();
+                writer.pending.push(JournalEntry::Usage {
+                    seq,
                     timestamp_ms: now_unix_ms(),
-                    usage: usage.clone(),
-                };
-                store.append_entry(&self.journal_id, &entry)?;
+                    usage: reading.clone(),
+                });
+            }
+            if let Some(message) = &message {
+                writer.message(message);
+            }
+            if let Some(turn) = checkpoint {
+                writer.checkpoint(
+                    index + usize::from(message.is_some()),
+                    Some(turn),
+                    TokenUsage::default(),
+                );
+            }
+            written = writer.write(store, &self.journal_id, durable);
+            if input && let Err(error) = written {
+                // The caller will retry rejected input. Never replay it for them.
+                writer.pending.clear();
+                return Err(error);
             }
         }
-        let mut total = self.total_usage.relock();
-        for usage in usage_records {
-            accumulate_usage(&mut total, usage);
+        if !usage.is_empty() {
+            let mut total = self.total_usage.relock();
+            for reading in usage {
+                accumulate_usage(&mut total, reading);
+            }
         }
-        Ok(())
+        self.history.relock().extend(message);
+        written.map(|()| index)
     }
 
     fn flush_checkpoint(&self) -> Result<(), AgentError> {
         let Some(store) = &self.journal_store else {
             return Ok(());
         };
-        let message_count = self.history.relock().len();
-        let total_usage = self.total_usage.relock().clone();
-        let entry = JournalEntry::Checkpoint {
-            seq: self.next_journal_seq(),
-            timestamp_ms: now_unix_ms(),
-            message_count,
-            total_usage,
-            turn: None,
+        let mut writer = self.writer.relock();
+        writer.retry(store, &self.journal_id)?;
+        writer.checkpoint(
+            self.history.relock().len(),
+            None,
+            self.total_usage.relock().clone(),
+        );
+        writer.write(store, &self.journal_id, true)
+    }
+
+    /// Complete every open tool card in the same durable batch as the terminal
+    /// checkpoint so a failed save can be retried as a unit.
+    fn record_end(&self, outcome: TurnCheckpointOutcome) -> Result<(), AgentError> {
+        let text = if outcome == TurnCheckpointOutcome::Aborted {
+            CANCELLED_TOOL_RESULT
+        } else {
+            UNANSWERED_TOOL_RESULT
         };
-        store.append_entry(&self.journal_id, &entry)
-    }
-
-    /// Answers every tool call of the conversation that has no result with `text` (an error result), in the history
-    /// and the journal (the message and its `ToolResult` record).
-    fn close_unanswered_tool_calls(&self, text: &str) -> Result<(), AgentError> {
-        let unanswered = unanswered_tool_calls(&self.history.relock());
-        for (call_id, name) in unanswered {
-            self.record_message(ConversationMessage::tool_result(
-                call_id.clone(),
-                name.clone(),
-                text,
-                true,
-            ))?;
-            self.checkpoint_turn(TurnCheckpoint::tool_result(
-                &call_id,
-                Some(&name),
-                text,
-                true,
-            ))?;
+        let mut writer = self.writer.relock();
+        let mut history = self.history.relock();
+        for (call_id, name) in unanswered_tool_calls(&history) {
+            let message =
+                ConversationMessage::tool_result(call_id.clone(), name.clone(), text, true);
+            if self.journal_store.is_some() {
+                writer.message(&message);
+                writer.checkpoint(
+                    history.len() + 1,
+                    Some(TurnCheckpoint::tool_result(
+                        &call_id,
+                        Some(&name),
+                        text,
+                        true,
+                    )),
+                    TokenUsage::default(),
+                );
+            }
+            history.push(message);
         }
-        Ok(())
+        let count = history.len();
+        drop(history);
+        let Some(store) = &self.journal_store else {
+            return Ok(());
+        };
+        writer.checkpoint(
+            count,
+            Some(TurnCheckpoint::Finished {
+                outcome,
+                recovered: false,
+            }),
+            TokenUsage::default(),
+        );
+        writer.write(store, &self.journal_id, true)
     }
 
-    /// Writes one lifecycle record of the running turn (crash recovery, `journal::TurnCheckpoint`).
     fn checkpoint_turn(&self, turn: TurnCheckpoint) -> Result<(), AgentError> {
         let Some(store) = &self.journal_store else {
             return Ok(());
         };
-        let message_count = self.history.relock().len();
-        let entry = JournalEntry::Checkpoint {
-            seq: self.next_journal_seq(),
-            timestamp_ms: now_unix_ms(),
-            message_count,
-            total_usage: TokenUsage::default(),
-            turn: Some(turn),
-        };
-        store.append_entry(&self.journal_id, &entry)
+        let mut writer = self.writer.relock();
+        writer.checkpoint(
+            self.history.relock().len(),
+            Some(turn),
+            TokenUsage::default(),
+        );
+        // The tool must not run if its start could not be recorded.
+        let result = writer.write(store, &self.journal_id, false);
+        if result.is_err() {
+            writer.pending.pop();
+        }
+        result
     }
 
-    /// Ends the running turn: its end is recorded first, then the lane hears it, so a crash in between replays an
-    /// ended turn (nothing to recover, nothing twice). A record that cannot be written is reported, and the turn still
-    /// ends; the next open closes it as interrupted.
-    async fn finish_interrupted(&self, input: &TurnInput) {
+    async fn finish_interrupted(self: &Arc<Self>, input: &TurnInput) {
         self.finish_turn(
-            &self.event_tx,
             input.turn_gen,
-            AgentEvent::TurnFinished {
-                turn_id: input.turn_id.clone(),
-                reason: TurnFinishReason::Interrupted,
-                resume_handle: Some(Box::new(self.snapshot_resume_handle())),
-            },
+            input.turn_id.clone(),
+            TurnFinishReason::Interrupted,
         )
         .await;
     }
 
+    /// Record the end before the lane hears it. A crash in between replays an ended turn.
+    /// A failed write stays queued and must succeed before another input is accepted.
     async fn finish_turn(
-        &self,
-        tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+        self: &Arc<Self>,
         turn_gen: Option<u64>,
-        event: AgentEvent,
+        turn_id: Option<String>,
+        reason: TurnFinishReason,
     ) {
-        let _ = self
-            .steering
-            .relock()
-            .active
-            .take_if(|active| Some(*active) == turn_gen);
-        // A call the turn made and never answered (a stop mid-tool, the round limit, an error) gets its result now:
-        // the next request never carries a `tool_use` without its `tool_result`.
-        if let AgentEvent::TurnFinished { reason, .. } = &event {
-            let text = if *reason == TurnFinishReason::Interrupted {
-                CANCELLED_TOOL_RESULT
-            } else {
-                UNANSWERED_TOOL_RESULT
-            };
-            if let Err(error) = self.close_unanswered_tool_calls(text) {
-                let _ = tx.send((turn_gen, AgentEvent::failed(&error))).await;
-            }
+        let mut steering = self.steering.lock().await;
+        steering.active = None;
+        let outcome = TurnCheckpointOutcome::from_finish(reason);
+        let recorded = self.journal(move |rt| rt.record_end(outcome)).await;
+        let event = AgentEvent::TurnFinished {
+            turn_id,
+            reason,
+            resume_handle: Some(Box::new(self.snapshot_resume_handle())),
+        };
+        drop(steering);
+        if let Err(error) = recorded {
+            let _ = self
+                .event_tx
+                .send((turn_gen, AgentEvent::failed(&error)))
+                .await;
         }
-        if let AgentEvent::TurnFinished { reason, .. } = &event
-            && let Err(error) = self.checkpoint_turn(TurnCheckpoint::Finished {
-                outcome: TurnCheckpointOutcome::from_finish(*reason),
-                recovered: false,
-            })
-        {
-            let _ = tx.send((turn_gen, AgentEvent::failed(&error))).await;
+        if let Some(slot) = self.turn_end.relock().take() {
+            slot.send((turn_gen, event));
         }
-        let _ = tx.send((turn_gen, event)).await;
     }
 
     fn record_provider_response_id(&self, response_id: &str) {
@@ -2389,26 +2730,33 @@ impl AgentAdapter for DirectApiAdapter {
     /// Returns false if there is no earlier context to shorten.
     fn compact(&self, session: &AgentSession) -> Result<bool, AgentError> {
         let runtime = lookup_session(&self.sessions, session)?;
-        let history = runtime.history.relock();
-        let mut current = runtime.projection.relock();
-        let mut projected = current.clone();
-        let (_, changed) =
-            projected.project(&history, context_budget(&runtime.spec, None, &[]), true);
-        if changed {
+        journal_io(|| {
+            let mut writer = runtime.writer.relock();
             if let Some(store) = &runtime.journal_store {
-                store.append_entry(
-                    &runtime.journal_id,
-                    &JournalEntry::Metadata {
-                        seq: runtime.next_journal_seq(),
-                        timestamp_ms: now_unix_ms(),
-                        key: MANUAL_CURSOR.into(),
-                        value: json!([projected.summarized, projected.pruned]).to_string(),
-                    },
-                )?;
+                writer.retry(store, &runtime.journal_id)?;
             }
-            *current = projected;
-        }
-        Ok(changed)
+            let history = runtime.history.relock();
+            let mut current = runtime.projection.relock();
+            let mut projected = current.clone();
+            let (_, changed) =
+                projected.project(&history, context_budget(&runtime.spec, None, &[]), true);
+            if changed {
+                if let Some(store) = &runtime.journal_store {
+                    store.append_entry(
+                        &runtime.journal_id,
+                        &JournalEntry::Metadata {
+                            seq: writer.seq(),
+                            timestamp_ms: now_unix_ms(),
+                            key: MANUAL_CURSOR.into(),
+                            value: json!([projected.summarized, projected.pruned]).to_string(),
+                        },
+                    )?;
+                    writer.next_seq += 1;
+                }
+                *current = projected;
+            }
+            Ok(changed)
+        })
     }
 
     fn id(&self) -> BackendId {
@@ -2440,7 +2788,7 @@ impl AgentAdapter for DirectApiAdapter {
         Box::pin(async move { report })
     }
 
-    fn start(&self, mut spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
+    fn start(&self, spec: SessionSpec) -> BoxFuture<'_, Result<AgentSession, AgentError>> {
         let backend = self.id();
         let caps = self.capabilities();
         let sessions = Arc::clone(&self.sessions);
@@ -2455,135 +2803,35 @@ impl AgentAdapter for DirectApiAdapter {
                     found: resume.backend,
                 });
             }
-            let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+            let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY + 2);
             let session_id = spec.session_id.clone();
 
-            let (mut handle, journal_id, explicit_resume) = match spec.resume.clone() {
-                Some(resume) => {
-                    let jid = parse_direct_journal_id(&resume.native_id).to_owned();
-                    (resume, jid, true)
-                }
-                None => {
-                    let jid = new_journal_uuid_v4()?;
-                    let mut fresh = ResumeHandle::new(backend, format_direct_resume_id(&jid));
-                    fresh.cwd = Some(spec.cwd.clone());
-                    (fresh, jid, false)
-                }
+            let journal_id = match &spec.resume {
+                Some(handle) => parse_direct_journal_id(&handle.native_id).to_owned(),
+                None => new_journal_uuid_v4()?,
             };
-
-            let mut initial_history = Vec::new();
-            let mut projection = ContextProjection::default();
-            let mut initial_usage = TokenUsage::default();
-            let mut next_seq: u64 = 1;
-
-            if let Some(store) = &journal_store {
-                if explicit_resume && store.exists(&journal_id)? {
-                    let mut snapshot = store.load_and_repair(&journal_id)?;
-                    if let Some(recorded_backend) = snapshot.backend
-                        && recorded_backend != backend
-                    {
-                        return Err(AgentError::InvalidResumeHandle {
-                            expected: backend,
-                            found: recorded_backend,
-                        });
-                    }
-                    // A turn a crash left open closes as interrupted: an executed call's confirmed result stays, a
-                    // started one without a result is marked unconfirmed, and nothing runs or is sent again.
-                    store.close_interrupted_turn(&mut snapshot)?;
-                    if spec.effective_model(None).is_none() {
-                        spec.model = snapshot.last_model().map(str::to_owned);
-                    }
-                    initial_history = snapshot.messages;
-                    // Only persist positions in the private journal, never the summary
-                    // or file excerpts in a resume handle.
-                    if let Some(cursor) = snapshot.metadata.remove(MANUAL_CURSOR)
-                        && let Ok((end, pruned)) = serde_json::from_str::<(usize, usize)>(&cursor)
-                    {
-                        let paired = paired_tool_history(&initial_history);
-                        let history = paired.as_deref().unwrap_or(&initial_history);
-                        if end > 0
-                            && end <= history.len()
-                            && history
-                                .get(end)
-                                .is_none_or(|m| m.role != ConversationRole::Tool)
-                        {
-                            projection.summarize(history, end, 12000);
-                        }
-                        projection.pruned = pruned.min(history.len());
-                    }
-                    initial_usage = snapshot.total_usage;
-                    next_seq = snapshot.last_seq.saturating_add(1);
-                    handle.checkpoint_cursor = Some(initial_history.len().to_string());
-                    for (k, v) in snapshot.metadata {
-                        handle.metadata.entry(k).or_insert(v);
-                    }
-                } else {
-                    let mut header = JournalHeader::new(&journal_id, backend);
-                    header.cwd = Some(spec.cwd.clone());
-                    header.model = spec.effective_model(None).map(str::to_owned);
-                    header.system_prompt = spec.system_prompt.clone();
-                    header.metadata = handle.metadata.clone();
-                    if let Some(account) = &spec.account_id {
-                        header.metadata.insert("accountId".into(), account.clone());
-                    }
-                    store.create_new(&header)?;
+            let gate = match &journal_store {
+                Some(store) => {
+                    let path = std::path::absolute(store.path_for(&journal_id)?)?;
+                    Some(JournalGate::acquire(path).await)
                 }
-            }
-            // R8 P1-6: Seed prior profile-neutral conversation turns when switching accounts/backends
-            // into a fresh Direct API session with no persisted journal history yet.
-            if initial_history.is_empty() && !spec.initial_history.is_empty() {
-                for msg in &spec.initial_history {
-                    if msg.content.trim().is_empty() {
-                        continue;
-                    }
-                    match msg.role.as_str() {
-                        "user" => {
-                            initial_history.push(ConversationMessage::user(msg.content.clone()))
-                        }
-                        "assistant" => initial_history
-                            .push(ConversationMessage::assistant(msg.content.clone())),
-                        _ => {}
-                    }
-                }
-                // R15: Journaled like the session's own turns, so the session resumed from its journal (a restart,
-                // a relaunch) still has the conversation from before the switch.
-                if let Some(store) = &journal_store {
-                    for message in &initial_history {
-                        store.append_entry(
-                            &journal_id,
-                            &JournalEntry::Message {
-                                seq: next_seq,
-                                timestamp_ms: now_unix_ms(),
-                                message: message.clone(),
-                            },
-                        )?;
-                        next_seq += 1;
-                    }
-                }
-            }
-
-            let initial_mode = spec.approval_mode;
-            let initial_allow_session =
-                spec.allow_session_grants && initial_mode != ApprovalMode::ReadOnly;
-            let runtime = Arc::new(DirectSessionRuntime {
-                spec,
-                loaded_tools: Default::default(),
-                event_tx: tx.clone(),
-                history: StdMutex::new(initial_history),
-                projection: StdMutex::new(projection),
-                total_usage: StdMutex::new(initial_usage),
-                resume_handle: StdMutex::new(handle.clone()),
-                active_cancel: TurnCancelSlot::new(),
-                steering: StdMutex::default(),
-                steered_through: watch::Sender::new(0),
-                approval_mode: StdMutex::new(initial_mode),
-                allow_session_grants: AtomicBool::new(initial_allow_session),
-                session_approved: AtomicBool::new(false),
-                pending_approvals: StdMutex::new(HashMap::new()),
-                journal_store,
-                journal_id,
-                next_seq: AtomicU64::new(next_seq),
-            });
+                None => None,
+            };
+            let event_tx = tx.clone();
+            let runtime = Arc::new(
+                journal_task(journal_store.is_some(), move || {
+                    DirectSessionRuntime::open(
+                        spec,
+                        backend,
+                        event_tx,
+                        journal_store,
+                        journal_id,
+                        gate,
+                    )
+                })
+                .await?,
+            );
+            let handle = runtime.resume_handle.relock().clone();
             let mut session =
                 AgentSession::new_tagged(session_id, backend, caps, rx).with_resume_handle(handle);
             session.track_runtime(&runtime);
@@ -2655,77 +2903,129 @@ impl AgentAdapter for DirectApiAdapter {
                 BackendId::DirectApi(provider),
                 &input.attachments,
             )?;
-            let message_index =
-                runtime.record_message(ConversationMessage::user_with_attachments(
-                    input.prompt.clone(),
-                    input.attachments.clone(),
-                ))?;
-            runtime.checkpoint_turn(TurnCheckpoint::InputAccepted {
-                message_index,
-                turn_id: input.turn_id.clone(),
-                turn_gen: input.turn_gen,
-            })?;
-
-            let effective_sub_provider = match &input.sub_provider_override {
-                Some(explicit) => explicit.clone(),
-                None => input
-                    .sub_provider
-                    .as_deref()
-                    .or(runtime.spec.sub_provider.as_deref())
-                    .map(str::to_owned),
-            };
-            // This turn's standing instructions go in the request's own system field, never into the history.
-            let mut turn_spec = Box::new({
-                let mut spec = runtime.spec.clone();
-                if let Some(system) = input.system_prompt.as_deref() {
-                    spec.system_prompt = Some(system.to_owned());
-                }
-                spec.approval_mode = runtime.current_approval_mode();
-                spec.speed = runtime.spec.effective_speed(Some(&input));
-                spec.effort.clone_from(&input.effort);
-                spec
-            });
-            let mut messages = runtime.history.relock().clone();
-            let mut stage = Stage::Start;
-            let mut toolset = Toolset::new(runtime.loaded_tools.clone());
-            toolset.refresh(&tools, &turn_spec, &input, stage);
-            let mut byte_budget = context_budget(
-                &turn_spec,
-                input.model_override.as_deref(),
-                &toolset.schemas,
+            let message = ConversationMessage::user_with_attachments(
+                input.prompt.clone(),
+                input.attachments.clone(),
             );
-            let (wire, compacted) =
-                runtime
-                    .projection
-                    .relock()
-                    .project(&messages, byte_budget, false);
-            let initial_req = build_http_request_with_sub_provider(
-                provider,
-                &turn_spec,
-                &wire,
-                &toolset.schemas,
-                api_key.as_deref(),
-                input.model_override.as_deref(),
-                effective_sub_provider.as_deref(),
-            )?;
-            let mut budget = RoundBudget::new(
-                runtime
-                    .spec
-                    .api_config
-                    .as_ref()
-                    .and_then(|cfg| cfg.max_tool_rounds),
-            );
-
+            let turn_id = input.turn_id.clone();
             let my_gen = input.turn_gen;
-            let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
-            let mut steers = runtime.steered_through.subscribe();
-            *runtime.steering.relock() = Steering {
-                active: my_gen,
-                pending_effort: None,
+            let mut task = runtime.settle_turn().await?;
+            // A previous TurnFinished can still occupy its reserved slot. Do not wait
+            // for the consumer while the lane is holding the session lock.
+            let end = match runtime.event_tx.tx.clone().try_reserve_owned() {
+                Ok(slot) => Some(slot),
+                Err(mpsc::error::TrySendError::Closed(_)) => None,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    return Err(AgentError::SessionNotReady {
+                        state: SessionLifecycleState::Running,
+                    });
+                }
             };
-
+            runtime.event_tx.draining.send_replace(false);
+            let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
+            let (started, ready) = oneshot::channel();
             let runtime_bg = Arc::clone(&runtime);
-            tokio::spawn(async move {
+            // Own the input write from the outset. Even if this caller goes away during
+            // spawn_blocking, shutdown must join the write and its matching checkpoint.
+            *task = Some(tokio::spawn(async move {
+                let runtime = &runtime_bg;
+                if let Err(error) = runtime
+                    .journal(move |rt| {
+                        let message_index = rt.history.relock().len();
+                        rt.record_step(
+                            Some(message),
+                            &[],
+                            true,
+                            Some(TurnCheckpoint::InputAccepted {
+                                message_index,
+                                turn_id,
+                                turn_gen: my_gen,
+                            }),
+                        )
+                    })
+                    .await
+                {
+                    runtime.active_cancel.finish(turn_gen);
+                    let _ = started.send(Err(error));
+                    return;
+                }
+
+                let effective_sub_provider = match &input.sub_provider_override {
+                    Some(explicit) => explicit.clone(),
+                    None => input
+                        .sub_provider
+                        .as_deref()
+                        .or(runtime.spec.sub_provider.as_deref())
+                        .map(str::to_owned),
+                };
+                // This turn's standing instructions go in the request's own system field, never into the history.
+                let mut turn_spec = Box::new({
+                    let mut spec = runtime.spec.clone();
+                    if let Some(system) = input.system_prompt.as_deref() {
+                        spec.system_prompt = Some(system.to_owned());
+                    }
+                    spec.approval_mode = runtime.current_approval_mode();
+                    spec.speed = runtime.spec.effective_speed(Some(&input));
+                    spec.effort.clone_from(&input.effort);
+                    spec
+                });
+                let mut messages = runtime.history.relock().clone();
+                let mut stage = Stage::Start;
+                let mut toolset = Toolset::new(runtime.loaded_tools.clone());
+                toolset.refresh(&tools, &turn_spec, &input, stage);
+                let mut byte_budget = context_budget(
+                    &turn_spec,
+                    input.model_override.as_deref(),
+                    &toolset.schemas,
+                );
+                let (wire, compacted) =
+                    runtime
+                        .projection
+                        .relock()
+                        .project(&messages, byte_budget, false);
+                let initial_req = match build_http_request_with_sub_provider(
+                    provider,
+                    &turn_spec,
+                    &wire,
+                    &toolset.schemas,
+                    api_key.as_deref(),
+                    input.model_override.as_deref(),
+                    effective_sub_provider.as_deref(),
+                ) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        // Report request errors to the caller after closing the accepted input.
+                        let recorded = runtime
+                            .journal(|rt| rt.record_end(TurnCheckpointOutcome::Error))
+                            .await;
+                        runtime.active_cancel.finish(turn_gen);
+                        let _ = started.send(Err(recorded.err().unwrap_or(error)));
+                        return;
+                    }
+                };
+                drop(wire);
+                let mut budget = RoundBudget::new(
+                    runtime
+                        .spec
+                        .api_config
+                        .as_ref()
+                        .and_then(|cfg| cfg.max_tool_rounds),
+                );
+
+                *runtime.turn_end.relock() = end;
+                let mut steers = runtime.steered_through.subscribe();
+                *runtime.steering.lock().await = Steering {
+                    active: my_gen,
+                    pending_effort: None,
+                };
+                // Sending readiness alone does not prove the caller received it. Only
+                // begin HTTP after send_turn has acknowledged the accepted input.
+                let (admit, admitted) = oneshot::channel();
+                if started.send(Ok(admit)).is_err() || admitted.await.is_err() {
+                    runtime.finish_interrupted(&input).await;
+                    runtime.active_cancel.finish(turn_gen);
+                    return;
+                }
                 let tx = runtime_bg.event_tx.clone();
                 if compacted {
                     report_compaction(&tx, my_gen).await;
@@ -2768,7 +3068,7 @@ impl AgentAdapter for DirectApiAdapter {
                             {
                                 // Take the latest steer and its effort in the same snapshot. It
                                 // supersedes the interrupted batch, including its cancelled tools.
-                                let mut steering = runtime_bg.steering.relock();
+                                let mut steering = runtime_bg.steering.lock().await;
                                 messages.extend_from_slice(&runtime_bg.history.relock()[sent..]);
                                 if let Some(reset) = steering.pending_effort.take() {
                                     effort = reset;
@@ -2847,6 +3147,11 @@ impl AgentAdapter for DirectApiAdapter {
                         let mut emitted = false;
                         while let Some(mut event) = round_rx.recv().await {
                             emitted = true;
+                            // Stop may release a blocked send. Accumulate only deltas with
+                            // a reserved place in the consumer's queue.
+                            let Ok(slot) = forward_tx.reserve().await else {
+                                break;
+                            };
                             match &mut event {
                                 AgentEvent::TurnStarted {
                                     turn_id,
@@ -2880,9 +3185,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 }
                                 _ => {}
                             }
-                            if forward_tx.send((my_gen, event)).await.is_err() {
-                                break;
-                            }
+                            slot.send((my_gen, event));
                         }
                         (started, text, usage, calls, emitted, reported_model)
                     });
@@ -2934,59 +3237,47 @@ impl AgentAdapter for DirectApiAdapter {
                         round += 1;
                     }
 
-                    let round_result = if redirected {
-                        for (call_id, name) in calls {
-                            let _ = tx
-                                .send((
-                                    my_gen,
-                                    AgentEvent::ToolCallFinished {
-                                        call_id,
-                                        name: Some(name),
-                                        output: Some(STEERED_TOOL_RESULT.to_owned()),
-                                        is_error: true,
-                                    },
-                                ))
-                                .await;
-                        }
-                        Ok(RoundOutcome {
-                            assistant_text: text,
-                            usage,
-                            tool_calls: Vec::new(),
-                            finish_reason: TurnFinishReason::Interrupted,
-                            terminal_event: None,
-                        })
-                    } else if let Some(result) = round_result {
-                        result
-                    } else {
-                        runtime_bg.finish_interrupted(&input).await;
-                        break;
-                    };
-
+                    // The transport has no RoundOutcome when cancelled or when its
+                    // body fails. Use the forwarded text and usage in that case only.
+                    // Never execute tool arguments from an incomplete stream.
+                    let mut stream_error = None;
+                    let cancelled = !redirected && round_result.is_none();
                     let outcome = match round_result {
-                        Ok(outcome) => outcome,
-                        Err(error) => {
-                            emit_turn_error(
-                                &tx,
-                                my_gen,
-                                &error,
-                                input.turn_id.clone(),
-                                &runtime_bg,
-                            )
-                            .await;
-                            break;
+                        Some(Ok(outcome)) if !redirected => outcome,
+                        other => {
+                            if redirected {
+                                for (call_id, name) in calls {
+                                    let _ = tx
+                                        .send((
+                                            my_gen,
+                                            AgentEvent::ToolCallFinished {
+                                                call_id,
+                                                name: Some(name),
+                                                output: Some(STEERED_TOOL_RESULT.to_owned()),
+                                                is_error: true,
+                                            },
+                                        ))
+                                        .await;
+                                }
+                            } else {
+                                stream_error = other.and_then(Result::err);
+                            }
+                            RoundOutcome {
+                                assistant_text: text,
+                                usage,
+                                tool_calls: Vec::new(),
+                                finish_reason: TurnFinishReason::Interrupted,
+                                terminal_event: None,
+                            }
                         }
                     };
-
-                    if let Err(error) = runtime_bg.record_usage(&outcome.usage) {
-                        emit_turn_error(&tx, my_gen, &error, input.turn_id.clone(), &runtime_bg)
-                            .await;
-                        break;
-                    }
 
                     if reported_model.is_some() {
                         reply_model = reported_model;
                     }
-                    if !outcome.assistant_text.is_empty() || !outcome.tool_calls.is_empty() {
+                    let reply = if !outcome.assistant_text.is_empty()
+                        || !outcome.tool_calls.is_empty()
+                    {
                         let mut message = ConversationMessage::assistant_with_tools(
                             outcome.assistant_text,
                             outcome.tool_calls.clone(),
@@ -3005,17 +3296,27 @@ impl AgentAdapter for DirectApiAdapter {
                             }
                         }
                         message.reply = Some(Box::new(meta));
-                        if let Err(error) = runtime_bg.record_message(message) {
-                            emit_turn_error(
-                                &tx,
-                                my_gen,
-                                &error,
-                                input.turn_id.clone(),
-                                &runtime_bg,
-                            )
+                        Some(message)
+                    } else {
+                        None
+                    };
+                    let usage = outcome.usage;
+                    let written = if reply.is_some() || !usage.is_empty() {
+                        runtime_bg
+                            .journal(move |rt| rt.record_step(reply, &usage, false, None))
+                            .await
+                    } else {
+                        Ok(0)
+                    };
+                    if cancelled {
+                        // record_end retries any unwritten response in its durable batch.
+                        runtime_bg.finish_interrupted(&input).await;
+                        break;
+                    }
+                    if let Some(error) = stream_error.or_else(|| written.err()) {
+                        emit_turn_error(&tx, my_gen, &error, input.turn_id.clone(), &runtime_bg)
                             .await;
-                            break;
-                        }
+                        break;
                     }
 
                     if redirected {
@@ -3034,16 +3335,19 @@ impl AgentAdapter for DirectApiAdapter {
                         }
                         if terminal_reason.delivered()
                             && outcome.tool_calls.is_empty()
-                            && runtime_bg.continue_after_reply(my_gen, messages.len())
+                            && runtime_bg
+                                .continue_after_reply(my_gen, messages.len())
+                                .await
                         {
                             continue;
                         }
-                        let final_event = AgentEvent::TurnFinished {
-                            turn_id: terminal_turn_id.or_else(|| input.turn_id.clone()),
-                            reason: terminal_reason,
-                            resume_handle: Some(Box::new(runtime_bg.snapshot_resume_handle())),
-                        };
-                        runtime_bg.finish_turn(&tx, my_gen, final_event).await;
+                        runtime_bg
+                            .finish_turn(
+                                my_gen,
+                                terminal_turn_id.or_else(|| input.turn_id.clone()),
+                                terminal_reason,
+                            )
+                            .await;
                         break;
                     }
 
@@ -3063,17 +3367,7 @@ impl AgentAdapter for DirectApiAdapter {
                             ))
                             .await;
                         runtime_bg
-                            .finish_turn(
-                                &tx,
-                                my_gen,
-                                AgentEvent::TurnFinished {
-                                    turn_id: input.turn_id.clone(),
-                                    reason: TurnFinishReason::MaxTokens,
-                                    resume_handle: Some(Box::new(
-                                        runtime_bg.snapshot_resume_handle(),
-                                    )),
-                                },
-                            )
+                            .finish_turn(my_gen, input.turn_id.clone(), TurnFinishReason::MaxTokens)
                             .await;
                         break;
                     }
@@ -3313,12 +3607,14 @@ impl AgentAdapter for DirectApiAdapter {
                             })
                         } else {
                             // Recorded before it runs: a crash while it runs shows it interrupted, never runs it again.
-                            if let Err(error) =
-                                runtime_bg.checkpoint_turn(TurnCheckpoint::tool_started(
-                                    &call.call_id,
-                                    &call.name,
-                                    &call.arguments,
-                                ))
+                            let started = TurnCheckpoint::tool_started(
+                                &call.call_id,
+                                &call.name,
+                                &call.arguments,
+                            );
+                            if let Err(error) = runtime_bg
+                                .journal(move |rt| rt.checkpoint_turn(started))
+                                .await
                             {
                                 emit_turn_error(
                                     &tx,
@@ -3479,14 +3775,17 @@ impl AgentAdapter for DirectApiAdapter {
                                 &output,
                                 is_error,
                             );
+                            let message = ConversationMessage::tool_result(
+                                call.call_id,
+                                call.name,
+                                output,
+                                is_error,
+                            );
                             if let Err(error) = runtime_bg
-                                .record_message(ConversationMessage::tool_result(
-                                    call.call_id,
-                                    call.name,
-                                    output,
-                                    is_error,
-                                ))
-                                .and_then(|_| runtime_bg.checkpoint_turn(confirmed))
+                                .journal(move |rt| {
+                                    rt.record_step(Some(message), &[], false, Some(confirmed))
+                                })
+                                .await
                             {
                                 emit_turn_error(
                                     &tx,
@@ -3521,17 +3820,7 @@ impl AgentAdapter for DirectApiAdapter {
                             ))
                             .await;
                         runtime_bg
-                            .finish_turn(
-                                &tx,
-                                my_gen,
-                                AgentEvent::TurnFinished {
-                                    turn_id: input.turn_id.clone(),
-                                    reason: TurnFinishReason::Error,
-                                    resume_handle: Some(Box::new(
-                                        runtime_bg.snapshot_resume_handle(),
-                                    )),
-                                },
-                            )
+                            .finish_turn(my_gen, input.turn_id.clone(), TurnFinishReason::Error)
                             .await;
                         break;
                     }
@@ -3543,8 +3832,12 @@ impl AgentAdapter for DirectApiAdapter {
                 }
 
                 runtime_bg.active_cancel.finish(turn_gen);
-            });
+            }));
 
+            let admit = ready.await.map_err(|error| AgentError::Transport {
+                message: format!("Direct API turn startup failed: {error}"),
+            })??;
+            let _ = admit.send(());
             Ok(())
         })
     }
@@ -3559,7 +3852,8 @@ impl AgentAdapter for DirectApiAdapter {
         Box::pin(async move {
             let runtime = runtime?;
             crate::agent::attachments::validate(backend, &input.attachments)?;
-            let mut steering = runtime.steering.relock();
+            let _task = runtime.turn_task.lock().await;
+            let mut steering = runtime.steering.lock().await;
             // Untagged callers also use this method to seed a session's history while idle.
             if input.turn_gen.is_some() && input.turn_gen != steering.active {
                 return Err(AgentError::UnsupportedCapability {
@@ -3568,10 +3862,12 @@ impl AgentAdapter for DirectApiAdapter {
                 });
             }
             let effort = RoundEffort::new(&input);
-            let index = runtime.record_message(ConversationMessage::user_with_attachments(
-                input.prompt,
-                input.attachments,
-            ))?;
+            let idle = steering.active.is_none();
+            let message =
+                ConversationMessage::user_with_attachments(input.prompt, input.attachments);
+            let index = runtime
+                .journal(move |rt| rt.record_step(Some(message), &[], idle, None))
+                .await?;
             steering.pending_effort = Some(effort);
             runtime.steered_through.send_replace(index + 1);
             Ok(())
@@ -3582,7 +3878,8 @@ impl AgentAdapter for DirectApiAdapter {
         let runtime = lookup_session(&self.sessions, session);
         Box::pin(async move {
             let runtime = runtime?;
-            let _ = runtime.cancel_active_turn();
+            let _task = runtime.turn_task.lock().await;
+            let _ = runtime.cancel_active_turn().await;
             Ok(())
         })
     }
@@ -3633,12 +3930,10 @@ impl AgentAdapter for DirectApiAdapter {
         let runtime = sessions.relock().get(&instance_id).cloned();
         Box::pin(async move {
             let handle = if let Some(rt) = runtime {
-                let _ = rt.cancel_active_turn();
-                rt.flush_checkpoint()?;
+                let _task = rt.settle_turn().await?;
+                rt.journal(DirectSessionRuntime::flush_checkpoint).await?;
                 sessions.relock().remove(&instance_id);
-                let _ = rt
-                    .event_tx
-                    .try_send((None, AgentEvent::state(SessionLifecycleState::Hibernated)));
+                rt.finish_session(SessionLifecycleState::Hibernated);
                 rt.snapshot_resume_handle()
             } else {
                 session.resume_handle().cloned().unwrap_or_else(|| {
@@ -3683,21 +3978,25 @@ impl AgentAdapter for DirectApiAdapter {
     }
 
     fn session_messages<'a>(&'a self, session: &'a AgentSession) -> BoxFuture<'a, Vec<Value>> {
-        let (history, timestamps) = lookup_session(&self.sessions, session)
-            .ok()
-            .map(|rt| {
-                let history = rt.history.relock().clone();
-                let timestamps = rt
-                    .journal_store
-                    .as_ref()
-                    .and_then(|store| store.load(&rt.journal_id).ok())
-                    .map(|snap| snap.message_timestamps)
-                    .filter(|ts| ts.len() == history.len())
-                    .unwrap_or_default();
-                (history, timestamps)
-            })
-            .unwrap_or_default();
+        let runtime = lookup_session(&self.sessions, session);
         Box::pin(async move {
+            let Ok(runtime) = runtime else {
+                return Vec::new();
+            };
+            let history = runtime.history.relock().clone();
+            let count = history.len();
+            let timestamps = runtime
+                .journal(move |rt| {
+                    Ok(rt
+                        .journal_store
+                        .as_ref()
+                        .and_then(|store| store.load(&rt.journal_id).ok())
+                        .map(|snap| snap.message_timestamps)
+                        .filter(|ts| ts.len() == count)
+                        .unwrap_or_default())
+                })
+                .await
+                .unwrap_or_default();
             crate::agent::journal::conversation_messages_to_omp_transcript_with_timestamps(
                 history,
                 &timestamps,
@@ -3707,16 +4006,28 @@ impl AgentAdapter for DirectApiAdapter {
 
     fn stop<'a>(&'a self, session: &'a mut AgentSession) -> BoxFuture<'a, Result<(), AgentError>> {
         let instance_id = session.instance_id();
-        let runtime = self.sessions.relock().remove(&instance_id);
+        let sessions = Arc::clone(&self.sessions);
+        let runtime = sessions.relock().get(&instance_id).cloned();
         Box::pin(async move {
-            if let Some(rt) = runtime {
-                let _ = rt.cancel_active_turn();
-                let _ = rt
-                    .event_tx
-                    .try_send((None, AgentEvent::state(SessionLifecycleState::Stopped)));
-            }
+            let result = if let Some(rt) = runtime {
+                let task = rt.settle_turn().await;
+                let sync = rt
+                    .journal(|rt| {
+                        let mut writer = rt.writer.relock();
+                        if let Some(store) = &rt.journal_store {
+                            writer.retry(store, &rt.journal_id)?;
+                        }
+                        writer.file.sync()
+                    })
+                    .await;
+                sessions.relock().remove(&instance_id);
+                rt.finish_session(SessionLifecycleState::Stopped);
+                task.and(sync)
+            } else {
+                Ok(())
+            };
             session.mark_stopped();
-            Ok(())
+            result
         })
     }
 }
@@ -3747,11 +4058,11 @@ pub fn direct_turn_error_code(error: &AgentError) -> &'static str {
 }
 
 async fn emit_turn_error(
-    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+    tx: &DirectEvents,
     turn_gen: Option<u64>,
     error: &AgentError,
     turn_id: Option<String>,
-    runtime: &DirectSessionRuntime,
+    runtime: &Arc<DirectSessionRuntime>,
 ) {
     let _ = tx
         .send((
@@ -3764,15 +4075,7 @@ async fn emit_turn_error(
         ))
         .await;
     runtime
-        .finish_turn(
-            tx,
-            turn_gen,
-            AgentEvent::TurnFinished {
-                turn_id,
-                reason: TurnFinishReason::Error,
-                resume_handle: Some(Box::new(runtime.snapshot_resume_handle())),
-            },
-        )
+        .finish_turn(turn_gen, turn_id, TurnFinishReason::Error)
         .await;
 }
 
@@ -3782,6 +4085,40 @@ pub mod test_support {
     use std::collections::VecDeque;
 
     use super::*;
+
+    /// An SSE body that stops after usage and a text delta, before message_stop.
+    pub struct PartialStream {
+        pub fail: bool,
+    }
+
+    impl SseTransport for PartialStream {
+        fn stream_round<'a>(
+            &'a self,
+            provider: DirectApiProvider,
+            _: &'a DirectApiHttpRequest,
+            round: u32,
+            tx: &'a mpsc::Sender<AgentEvent>,
+        ) -> BoxFuture<'a, Result<RoundOutcome, AgentError>> {
+            Box::pin(async move {
+                let mut parser = DirectSseParser::new(provider);
+                let mut collector = RoundCollector::new(round);
+                let body = concat!(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"claude-sonnet-4-6\",\"usage\":{\"input_tokens\":9}}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"visible\"}}\n\n",
+                    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":2}}\n\n"
+                );
+                for event in parser.feed_bytes(body.as_bytes())? {
+                    collector.accept(event, tx).await;
+                }
+                if self.fail {
+                    return Err(AgentError::Transport {
+                        message: "incomplete body".into(),
+                    });
+                }
+                std::future::pending().await
+            })
+        }
+    }
 
     pub struct ScriptedSseTransport {
         rounds: StdMutex<VecDeque<String>>,
@@ -4902,7 +5239,7 @@ pub mod tests {
         .with_journal_dir(journal_dir.path())
         .with_transport(Arc::clone(&idle) as Arc<dyn SseTransport>);
         for _ in 0..2 {
-            let session = reopened
+            let mut session = reopened
                 .resume(handle.clone(), SessionSpec::new("tab-ckpt", ws.path()))
                 .await
                 .unwrap();
@@ -4922,6 +5259,7 @@ pub mod tests {
             assert_eq!(results[0]["isError"], true);
             assert_eq!(results[0]["content"][0]["text"], UNCONFIRMED_TOOL_RESULT);
             assert_eq!(messages.last().unwrap()["stopReason"], "error");
+            reopened.stop(&mut session).await.unwrap();
         }
         assert!(
             idle.captured().is_empty(),
@@ -5724,6 +6062,7 @@ pub mod tests {
             Some("resp_transient_999")
         );
 
+        adapter1.stop(&mut session1).await.unwrap();
         // Simulate restart using the handle emitted in TurnFinished: reload must find all turns!
         let adapter2 = DirectApiAdapter::new(DirectApiProvider::OpenAi, Arc::new(NoopToolExecutor))
             .with_api_key("sk-openai-test")
@@ -5763,8 +6102,9 @@ pub mod tests {
                 content: "Stored ORION.".into(),
             },
         ];
-        let session1 = adapter1.start(spec).await.unwrap();
+        let mut session1 = adapter1.start(spec).await.unwrap();
         let handle = session1.resume_handle().cloned().expect("journal handle");
+        adapter1.stop(&mut session1).await.unwrap();
 
         let adapter2 = DirectApiAdapter::new(DirectApiProvider::OpenAi, Arc::new(NoopToolExecutor))
             .with_api_key("sk-openai-test")
@@ -6125,6 +6465,347 @@ pub mod tests {
             .map(|b| b["tool_use_id"].as_str().unwrap().to_owned())
             .collect();
         (uses, results)
+    }
+
+    async fn wait_for_running_tool(events: &mut crate::agent::adapter::AgentEventStream) {
+        while !matches!(
+            events.recv().await.unwrap(),
+            AgentEvent::ToolCallStarted {
+                arguments: Some(_),
+                ..
+            }
+        ) {}
+    }
+
+    #[tokio::test]
+    async fn journal_boundary_preserves_visible_sse_on_abort() {
+        assert_partial_saved(false).await;
+    }
+
+    #[tokio::test]
+    async fn journal_boundary_preserves_visible_sse_on_body_error() {
+        assert_partial_saved(true).await;
+    }
+
+    async fn assert_partial_saved(fail: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_api_key("test")
+                .with_journal_dir(dir.path())
+                .with_transport(Arc::new(test_support::PartialStream { fail }));
+        let (session, mut events) =
+            start_session(&adapter, SessionSpec::new("partial", dir.path())).await;
+        send_text(&adapter, &session, "first").await;
+        let mut usage = TokenUsage::default();
+        let mut visible = String::new();
+        loop {
+            match events.recv().await.unwrap() {
+                AgentEvent::TextDelta { text, .. } => {
+                    visible.push_str(&text);
+                    if !fail {
+                        adapter.interrupt(&session).await.unwrap();
+                    }
+                }
+                AgentEvent::Usage { usage: reading } => accumulate_usage(&mut usage, &reading),
+                AgentEvent::TurnFinished { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(visible, "visible");
+        let store = adapter.journal_store().unwrap();
+        let snap = store
+            .load(&session.resume_handle().unwrap().native_id)
+            .unwrap();
+        assert_eq!(snap.messages.len(), 2);
+        assert_eq!(snap.messages[1].content, visible);
+        assert!(!usage.is_empty());
+        assert_eq!(snap.total_usage, usage);
+        assert_eq!(
+            snap.last_turn_outcome,
+            Some(if fail {
+                TurnCheckpointOutcome::Error
+            } else {
+                TurnCheckpointOutcome::Aborted
+            })
+        );
+        assert!(snap.open_turn.is_none());
+    }
+
+    #[tokio::test]
+    async fn journal_boundary_retries_failed_finish_before_accepting_another_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_api_key("test")
+                .with_journal_dir(dir.path())
+                .with_transport(Arc::new(test_support::PartialStream { fail: false }));
+        let (mut session, mut events) =
+            start_session(&adapter, SessionSpec::new("retry", dir.path())).await;
+        let store = adapter.journal_store().unwrap();
+        let id = &session.resume_handle().unwrap().native_id;
+        let path = store.path_for(id).unwrap();
+        send_text(&adapter, &session, "first").await;
+        while !matches!(events.recv().await.unwrap(), AgentEvent::TextDelta { .. }) {}
+        // A directory in place of the file fails writes even for privileged test users.
+        let backup = path.with_extension("backup");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        adapter.interrupt(&session).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(seen.iter().any(|ev| matches!(ev, AgentEvent::Error { .. })));
+        assert!(
+            adapter
+                .send_turn(&session, TurnInput::text("blocked"))
+                .await
+                .is_err()
+        );
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&backup, &path).unwrap();
+        send_text(&adapter, &session, "second").await;
+        let snap = store.load(id).unwrap();
+        assert_eq!(snap.last_turn_outcome, Some(TurnCheckpointOutcome::Aborted));
+        assert_eq!(
+            snap.messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "visible", "second"]
+        );
+        assert_eq!(snap.open_turn.unwrap().message_index, 2);
+        let raw = fs::read_to_string(path).unwrap();
+        for (i, line) in raw.lines().enumerate().skip(1) {
+            assert_eq!(serde_json::from_str::<Value>(line).unwrap()["seq"], i);
+        }
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_the_interrupted_tool_and_terminal_record() {
+        for hibernate in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let adapter =
+                DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+                    .with_api_key("test")
+                    .with_journal_dir(dir.path())
+                    .with_transport(Arc::new(ScriptedSseTransport::new(vec![tool_use_round(
+                        "slow",
+                    )])));
+            let (mut session, mut events) =
+                start_session(&adapter, SessionSpec::new("shutdown", dir.path())).await;
+            let id = session.resume_handle().unwrap().native_id.clone();
+            send_text(&adapter, &session, "read").await;
+            wait_for_running_tool(&mut events).await;
+
+            let state = if hibernate {
+                let handle = adapter.hibernate(&mut session).await.unwrap();
+                assert_eq!(handle.checkpoint_cursor.as_deref(), Some("3"));
+                SessionLifecycleState::Hibernated
+            } else {
+                adapter.stop(&mut session).await.unwrap();
+                SessionLifecycleState::Stopped
+            };
+            // A replacement can reopen this journal immediately. Do not wait for another event.
+            let snapshot = adapter.journal_store().unwrap().load(&id).unwrap();
+            assert_eq!(
+                snapshot.last_turn_outcome,
+                Some(TurnCheckpointOutcome::Aborted)
+            );
+            assert!(snapshot.open_turn.is_none());
+            assert_eq!(snapshot.messages.len(), 3);
+            assert_eq!(snapshot.messages[2].content, CANCELLED_TOOL_RESULT);
+            assert!(matches!(
+                events.try_recv(),
+                Ok(AgentEvent::TurnFinished {
+                    reason: TurnFinishReason::Interrupted,
+                    ..
+                })
+            ));
+            assert!(
+                matches!(events.try_recv(), Ok(AgentEvent::SessionStateChanged {
+                state: actual, ..
+            }) if actual == state)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn replacement_cannot_accept_input_before_the_previous_turn_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("slow"),
+            text_round("answer"),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(HangingTool))
+            .with_api_key("test")
+            .with_journal_dir(dir.path())
+            .with_transport(transport);
+        let (mut session, mut events) =
+            start_session(&adapter, SessionSpec::new("replace", dir.path())).await;
+        send_text(&adapter, &session, "first").await;
+        wait_for_running_tool(&mut events).await;
+        send_text(&adapter, &session, "second").await;
+        until_finished(&mut events).await;
+        until_finished(&mut events).await;
+        let handle = adapter.hibernate(&mut session).await.unwrap();
+        let snapshot = adapter
+            .journal_store()
+            .unwrap()
+            .load(&handle.native_id)
+            .unwrap();
+        assert_eq!(snapshot.messages[2].content, CANCELLED_TOOL_RESULT);
+        assert_eq!(snapshot.messages[3].content, "second");
+        assert_eq!(snapshot.messages[4].content, "answer");
+        assert_eq!(
+            snapshot.last_turn_outcome,
+            Some(TurnCheckpointOutcome::Completed)
+        );
+    }
+
+    #[tokio::test]
+    async fn full_event_queue_cannot_block_stop_or_displace_the_terminal_events() {
+        struct Flood(tokio::sync::Notify);
+        impl SseTransport for Flood {
+            fn stream_round<'a>(
+                &'a self,
+                _: DirectApiProvider,
+                _: &'a DirectApiHttpRequest,
+                _: u32,
+                tx: &'a mpsc::Sender<AgentEvent>,
+            ) -> BoxFuture<'a, Result<RoundOutcome, AgentError>> {
+                Box::pin(async move {
+                    for _ in 0..EVENT_CHANNEL_CAPACITY + 10 {
+                        tx.send(AgentEvent::TextDelta {
+                            text: "x".into(),
+                            block_index: None,
+                        })
+                        .await
+                        .unwrap();
+                    }
+                    self.0.notify_one();
+                    std::future::pending().await
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let flood = Arc::new(Flood(tokio::sync::Notify::new()));
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_api_key("test")
+                .with_journal_dir(dir.path())
+                .with_transport(flood.clone());
+        let (mut session, mut events) =
+            start_session(&adapter, SessionSpec::new("full", dir.path())).await;
+        let journal = session.resume_handle().unwrap().native_id.clone();
+        send_text(&adapter, &session, "start").await;
+        flood.0.notified().await;
+        adapter.interrupt(&session).await.unwrap();
+        let replacement = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            adapter.send_turn(&session, TurnInput::text("next")),
+        )
+        .await
+        .expect("a replacement must not wait for the previous terminal event to drain");
+        assert!(matches!(
+            replacement,
+            Err(AgentError::SessionNotReady { .. })
+        ));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            adapter.stop(&mut session),
+        )
+        .await
+        .expect("shutdown cannot wait for the event consumer")
+        .unwrap();
+        let mut tail = Vec::new();
+        let mut delivered = String::new();
+        while let Ok(event) = events.try_recv() {
+            if let AgentEvent::TextDelta { text, .. } = event {
+                delivered.push_str(&text);
+            } else {
+                tail.push(event);
+            }
+        }
+        let saved = adapter.journal_store().unwrap().load(&journal).unwrap();
+        assert!(!delivered.is_empty());
+        assert_eq!(saved.messages[1].content.len(), delivered.len());
+        assert_eq!(saved.messages[1].content, delivered);
+        assert!(
+            matches!(
+                tail.as_slice(),
+                [
+                    AgentEvent::SessionStateChanged {
+                        state: SessionLifecycleState::Ready,
+                        ..
+                    },
+                    AgentEvent::TurnFinished {
+                        reason: TurnFinishReason::Interrupted,
+                        ..
+                    },
+                    AgentEvent::SessionStateChanged {
+                        state: SessionLifecycleState::Stopped,
+                        ..
+                    },
+                ]
+            ),
+            "{tail:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn dropped_admission_joins_the_input_write_without_starting_http() {
+        let dir = tempfile::tempdir().unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![text_round("unexpected")]));
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_api_key("test")
+                .with_journal_dir(dir.path())
+                .with_transport(transport.clone());
+        let mut session = adapter
+            .start(SessionSpec::new("drop", dir.path()))
+            .await
+            .unwrap();
+        let id = session.resume_handle().unwrap().native_id.clone();
+        {
+            let runtime = lookup_session(&adapter.sessions, &session).unwrap();
+            let _blocked = runtime.writer.relock();
+            let mut sending = adapter.send_turn(&session, TurnInput::text("first"));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(sending.as_mut().poll(&mut cx).is_pending());
+        }
+        adapter.stop(&mut session).await.unwrap();
+        let snapshot = adapter.journal_store().unwrap().load(&id).unwrap();
+        assert_eq!(snapshot.messages.len(), 1);
+        assert!(snapshot.open_turn.is_none());
+        assert_eq!(
+            snapshot.last_turn_outcome,
+            Some(TurnCheckpointOutcome::Aborted)
+        );
+        assert!(transport.captured().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_request_build_closes_the_accepted_turn_before_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_journal_dir(dir.path());
+        let mut session = adapter
+            .start(SessionSpec::new("error", dir.path()))
+            .await
+            .unwrap();
+        let id = session.resume_handle().unwrap().native_id.clone();
+        assert!(matches!(
+            adapter.send_turn(&session, TurnInput::text("first")).await,
+            Err(AgentError::NotInstalled { .. })
+        ));
+        adapter.stop(&mut session).await.unwrap();
+        let snapshot = adapter.journal_store().unwrap().load(&id).unwrap();
+        assert_eq!(
+            snapshot.last_turn_outcome,
+            Some(TurnCheckpointOutcome::Error)
+        );
+        assert!(snapshot.open_turn.is_none());
     }
 
     async fn until_finished(rx: &mut crate::agent::adapter::AgentEventStream) -> Vec<AgentEvent> {

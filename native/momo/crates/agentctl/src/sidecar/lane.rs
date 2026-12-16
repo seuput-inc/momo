@@ -32,7 +32,7 @@ use super::agent_lane::{
 use super::bot::BotChat;
 use super::bridge::{Bridge, CONNECT_TIMEOUT, Out, Sink, new_address, remove_address};
 use super::chips::{Chips, Lane as ChipLane};
-use super::frames::{Decoder, Frame, head_of, js_trim, strip_vt_control_characters, supports_v2};
+use super::frames::{Decoded, Decoder, head_of, js_trim, strip_vt_control_characters, supports_v2};
 use super::guest_state;
 #[cfg(any(test, feature = "test-support"))]
 use super::guest_state::Probe;
@@ -51,6 +51,7 @@ use super::stream::Stream;
 use super::wsl_lane::{self, Notice, Reason};
 pub use crate::agent::stock_tail::stock_session_tail;
 use crate::agent::{AgentEvent, BackendId, DirectApiConfig, ResumeHandle};
+use crate::relock::Relock;
 use crate::server::{Events, Fault};
 
 /// stderr lines kept per spawn for the crash report.
@@ -405,9 +406,10 @@ pub enum Msg {
         ask: u64,
         free: bool,
     },
+    StreamDrained(oneshot::Sender<()>),
     Frame {
         spawn_id: u64,
-        frame: Frame,
+        frame: Decoded,
         bridge: bool,
     },
     BotChecked {
@@ -630,17 +632,21 @@ impl OmpLiveState {
         self.model = Some(provider.map_or_else(|| id.to_owned(), |p| format!("{p}/{id}")));
     }
 
+    #[cfg(test)]
     fn observe_frame(&mut self, ty: &str, raw: &[u8]) {
         self.observe_frame_at(ty, raw, now_ms());
     }
 
+    #[cfg(test)]
     fn observe_frame_at(&mut self, ty: &str, raw: &[u8], now: u64) {
+        self.observe_value(ty, &serde_json::from_slice(raw).unwrap(), now);
+    }
+
+    fn observe_value(&mut self, ty: &str, v: &Value, now: u64) {
         self.output_rate.boundary(ty, now);
         match ty {
             "token_rate" if self.phase.is_some() => {
-                if let Ok(v) = serde_json::from_slice::<Value>(raw) {
-                    self.output_rate.observe(ty, &v, now);
-                }
+                self.output_rate.observe(ty, v, now);
             }
             "agent_start" => {
                 self.active_tools.clear();
@@ -660,11 +666,10 @@ impl OmpLiveState {
                 }
             }
             "tool_execution_start" => {
-                if let Ok(v) = serde_json::from_slice::<Value>(raw)
-                    && let Some(name) = v
-                        .get("toolName")
-                        .and_then(Value::as_str)
-                        .filter(|n| !n.is_empty())
+                if let Some(name) = v
+                    .get("toolName")
+                    .and_then(Value::as_str)
+                    .filter(|n| !n.is_empty())
                 {
                     let id = v
                         .get("toolCallId")
@@ -679,21 +684,17 @@ impl OmpLiveState {
                 }
             }
             "tool_execution_end" => {
-                if let Ok(v) = serde_json::from_slice::<Value>(raw) {
-                    if let Some(id) = v.get("toolCallId").and_then(Value::as_str) {
-                        self.active_tools.retain(|(existing, _, _)| existing != id);
-                    }
-                    self.phase = Some(if self.active_tools.is_empty() {
-                        "thinking"
-                    } else {
-                        "tool_running"
-                    });
+                if let Some(id) = v.get("toolCallId").and_then(Value::as_str) {
+                    self.active_tools.retain(|(existing, _, _)| existing != id);
                 }
+                self.phase = Some(if self.active_tools.is_empty() {
+                    "thinking"
+                } else {
+                    "tool_running"
+                });
             }
             "message_start" | "message_end" => {
-                if let Ok(v) = serde_json::from_slice::<Value>(raw)
-                    && let Some(msg) = v.get("message")
-                {
+                if let Some(msg) = v.get("message") {
                     self.note_message_model(msg);
                     if ty == "message_end" && msg["role"] == "assistant" {
                         self.output_rate
@@ -702,26 +703,24 @@ impl OmpLiveState {
                 }
             }
             "message_update" => {
-                if let Ok(v) = serde_json::from_slice::<Value>(raw) {
-                    self.output_rate.observe(ty, &v, now);
-                    if let Some(msg) = v.get("message") {
-                        self.note_message_model(msg);
-                    }
-                    if let Some(kind) = v
-                        .pointer("/assistantMessageEvent/type")
-                        .and_then(Value::as_str)
-                    {
-                        match kind {
-                            "thinking_start" | "thinking_delta" if self.active_tools.is_empty() => {
-                                self.phase = Some("thinking");
-                            }
-                            "text_start" | "text_delta" | "toolcall_start" | "toolcall_delta"
-                                if self.active_tools.is_empty() =>
-                            {
-                                self.phase = Some("responding");
-                            }
-                            _ => {}
+                self.output_rate.observe(ty, v, now);
+                if let Some(msg) = v.get("message") {
+                    self.note_message_model(msg);
+                }
+                if let Some(kind) = v
+                    .pointer("/assistantMessageEvent/type")
+                    .and_then(Value::as_str)
+                {
+                    match kind {
+                        "thinking_start" | "thinking_delta" if self.active_tools.is_empty() => {
+                            self.phase = Some("thinking");
                         }
+                        "text_start" | "text_delta" | "toolcall_start" | "toolcall_delta"
+                            if self.active_tools.is_empty() =>
+                        {
+                            self.phase = Some("responding");
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1114,7 +1113,7 @@ pub(super) fn is_droppable_frame_type(ty: Option<&str>) -> bool {
 pub(super) struct Held {
     id: u64,
     event: Value,
-    pub(super) frames: Vec<(Frame, Option<u64>)>,
+    pub(super) frames: Vec<(Decoded, Option<u64>)>,
     bytes: usize,
     pub(super) dropped: u64,
 }
@@ -1130,8 +1129,9 @@ impl Held {
         }
     }
 
-    pub(super) fn push(&mut self, frame: Frame, bot_spawn: Option<u64>) -> bool {
-        let len = frame.raw.len();
+    pub(super) fn push(&mut self, frame: impl Into<Decoded>, bot_spawn: Option<u64>) -> bool {
+        let frame = frame.into();
+        let len = frame.bytes;
         let over_budget = self.frames.len() >= HELD_FRAMES_MAX_COUNT
             || self.bytes.saturating_add(len) > HELD_FRAMES_MAX_BYTES;
         if over_budget && is_droppable_frame_type(frame.ty.as_deref()) {
@@ -1321,6 +1321,143 @@ pub fn exit_reason(exit: &Exit) -> String {
     }
 }
 
+// Commands, timers and shutdown notifications must always be admitted synchronously into
+// the common FIFO. Apply backpressure to its high-volume producers instead, including the
+// jobs they post to the hub. No spawned senders, dropped frames or second ordering queue.
+const STREAM_WINDOW: usize = 4 * 1024 * 1024;
+const STREAM_WINDOW_EVENTS: usize = 128;
+
+struct StreamInput<'a> {
+    inbox: &'a mpsc::UnboundedSender<Msg>,
+    sent: std::sync::atomic::AtomicUsize,
+}
+
+impl<'a> StreamInput<'a> {
+    fn new(inbox: &'a mpsc::UnboundedSender<Msg>) -> Self {
+        Self {
+            inbox,
+            sent: Default::default(),
+        }
+    }
+
+    fn send(&self, message: Msg, bytes: usize) -> bool {
+        self.sent.fetch_add(
+            bytes.max(STREAM_WINDOW / STREAM_WINDOW_EVENTS),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        self.inbox.send(message).is_ok()
+    }
+
+    /// Only the stdout reader may enqueue ChildExit. A child can finish with a full
+    /// window while its last lines are still in the pipe. Its exit releases the
+    /// reader's credit wait, then only the pipe left open by a descendant can time out.
+    async fn stdout(
+        &self,
+        stdout: tokio::process::ChildStdout,
+        spawn_id: u64,
+        mut exited: oneshot::Receiver<Exit>,
+        wait: Duration,
+    ) {
+        use std::collections::VecDeque;
+        use std::sync::{Mutex, atomic::Ordering};
+        use std::task::Poll;
+
+        let decoder = Mutex::new(Decoder::default());
+        let emit = |line: &[u8]| {
+            if let Some(frame) = decoder.relock().line(line) {
+                let bytes = frame.bytes;
+                self.send(
+                    Msg::Frame {
+                        spawn_id,
+                        frame,
+                        bridge: false,
+                    },
+                    bytes,
+                );
+            }
+        };
+        // pump_stdout splits every line from one cooperative I/O poll synchronously.
+        // Once the window fills keep only that poll's excess bytes here, never a
+        // burst of decoded trees in the command queue.
+        let pending = Mutex::new(VecDeque::new());
+        let draining = std::sync::atomic::AtomicBool::new(false);
+        let mut reader = std::pin::pin!(pump_stdout(stdout, |line| {
+            if self.full() && !draining.load(Ordering::Relaxed) {
+                pending.relock().push_back(line.to_vec());
+            } else {
+                emit(line);
+            }
+        }));
+        let mut eof = false;
+        let exit = loop {
+            if self.full() && (!eof || !pending.relock().is_empty()) {
+                tokio::select! {
+                    result = &mut exited => break result,
+                    open = self.resume() => if !open { return },
+                }
+                let mut lines = pending.relock();
+                while !self.full() {
+                    let Some(line) = lines.pop_front() else { break };
+                    emit(&line);
+                }
+            } else if eof {
+                break exited.await;
+            } else {
+                tokio::select! {
+                    result = &mut exited => break result,
+                    done = std::future::poll_fn(|cx| match reader.as_mut().poll(cx) {
+                        Poll::Ready(()) => Poll::Ready(true),
+                        Poll::Pending if self.full() => Poll::Ready(false),
+                        Poll::Pending => Poll::Pending,
+                    }) => eof = done,
+                }
+            }
+        };
+        let Ok(exit) = exit else { return };
+        for line in pending.relock().drain(..) {
+            emit(&line);
+        }
+        if !eof {
+            // The producer has stopped. Bypass hub credit only for this finite
+            // tail. A hung hub must never hold the child-exit notification.
+            draining.store(true, Ordering::Relaxed);
+            let _ = tokio::time::timeout(wait, reader).await;
+        }
+        let _ = self.inbox.send(Msg::ChildExit { spawn_id, exit });
+    }
+
+    fn full(&self) -> bool {
+        self.sent.load(std::sync::atomic::Ordering::Relaxed) >= STREAM_WINDOW
+    }
+
+    async fn resume(&self) -> bool {
+        let (done, drained) = oneshot::channel();
+        if self.inbox.send(Msg::StreamDrained(done)).is_err() || drained.await.is_err() {
+            return false;
+        }
+        self.sent.store(0, std::sync::atomic::Ordering::Relaxed);
+        true
+    }
+
+    // Stderr and native events have no stdout exit edge. Their readers can
+    // simply wait for credit at a cooperative poll boundary.
+    async fn pump(&self, reader: impl Future<Output = ()>) {
+        use std::task::Poll;
+        let mut reader = std::pin::pin!(reader);
+        while std::future::poll_fn(|cx| match reader.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(false),
+            Poll::Pending if self.full() => Poll::Ready(true),
+            Poll::Pending => Poll::Pending,
+        })
+        .await
+        {
+            if !self.resume().await {
+                return;
+            }
+        }
+    }
+}
+
 impl Lane {
     #[allow(clippy::new_ret_no_self)]
     pub(super) fn open(
@@ -1333,6 +1470,7 @@ impl Lane {
         if let Some(path) = &params.session_path {
             crate::agent::ipc::keep_saved_session(path.clone());
         }
+        // StreamInput gates the pumps. A saturated pipe must leave room for AllExited.
         let (inbox, mut messages) = mpsc::unbounded_channel();
         let tuning = params.tuning.clone().unwrap_or_default();
         if let Some(limit) = tuning.starts_at_once.filter(|limit| *limit > 0) {
@@ -1601,28 +1739,30 @@ impl Lane {
         data.insert("cmd".into(), json!(self.applied));
         let data = Value::Object(data);
         super::tap(&self.tab, name, &data, None);
-        self.out(name, data, None, false);
+        self.out(name, data, None);
     }
 
     /// Every event this lane sends main: through the hub once a pool named the lane (`pool/page.rs`), so the pool
     /// takes the tab's frames, in the lane's order, before main does.
-    /// `agent`: the frame is one of the agent events main batches (its event filter).
-    fn out(&self, name: &str, data: Value, bin: Option<Vec<u8>>, agent: bool) {
-        // Request bookkeeping nobody reads leaves every frame and answer here, before the pool or main copies it.
-        let bin = bin.map(super::stream::without_bookkeeping);
+    fn out(&self, name: &str, data: Value, bin: Option<Vec<u8>>) {
         if crate::hooks::routed(&self.tab) {
-            let lane = self.tab.clone();
-            let name = name.to_owned();
-            let events = self.events.clone();
-            crate::hub::post(move || {
-                crate::hooks::lane_event(&lane, &name, data, bin, agent, &events);
-            });
+            self.post(name, data, bin, false);
             return;
         }
         match bin {
             Some(bin) => self.events.send_bin(name, &data, bin),
             None => self.events.send(name, &data),
         }
+    }
+
+    /// `agent`: the frame is one of the events the hub batches (the lane's event filter).
+    fn post(&self, name: &str, data: Value, bin: Option<Vec<u8>>, agent: bool) {
+        let lane = self.tab.clone();
+        let name = name.to_owned();
+        let events = self.events.clone();
+        crate::hub::post(move || {
+            crate::hooks::lane_event(&lane, &name, data, bin, agent, &events);
+        });
     }
 
     /// The answer to the command main numbered `seq`: omp's response line (none for a barrier), sent in order with the
@@ -1643,35 +1783,48 @@ impl Lane {
         // A routed lane's answer is stamped on the hub, after the batch it closes left.
         let data = json!({ "tab": self.tab, "cmd": self.applied, "seq": seq, "pushed": crate::pages::pushed() });
         super::tap(&self.tab, "sidecar.answer", &data, response.as_deref());
-        self.out("sidecar.answer", data, response, false);
+        self.out(
+            "sidecar.answer",
+            data,
+            response.map(super::stream::without_bookkeeping),
+        );
     }
 
-    fn emit_frame(&mut self, frame: Frame, bot_spawn: Option<u64>) {
+    fn emit_frame(&mut self, mut frame: Decoded, bot_spawn: Option<u64>) {
         if bot_spawn.is_none() && frame.ty.as_deref().is_some_and(handoff::is_turn_evidence) {
             self.handoff.evidence();
         }
         // R16 B6: The session's command catalog decides which `/name` input is a command (`handoff::carries`).
-        if bot_spawn.is_none()
-            && frame.ty.as_deref() == Some("available_commands_update")
-            && let Ok(update) = serde_json::from_slice::<Value>(&frame.raw)
-        {
-            self.handoff.observe_commands(&update);
+        if bot_spawn.is_none() && frame.ty.as_deref() == Some("available_commands_update") {
+            self.handoff.observe_commands(&frame.value);
         }
         if self.quiet {
             return;
         }
         if bot_spawn.is_none() && frame.ty.as_deref() == Some("host_uri_request") {
-            self.refuse_host_uri(&frame.raw);
+            self.refuse_host_uri(&frame.value);
         }
-        // A routed lane's frames go whole: the pool reads them, and slims main's copy itself (`pool/page.rs`).
-        let raw = if crate::hooks::routed(&self.tab) {
-            frame.raw
+        frame.prepare();
+        let mut data = json!({ "tab": self.tab, "cmd": self.applied });
+        let agent = frame
+            .ty
+            .as_deref()
+            .is_some_and(|ty| self.event_filter.iter().any(|kind| kind == ty));
+        let routed = crate::hooks::routed(&self.tab);
+        // The hub batches agent events as values. Only a raw receiver needs bytes.
+        let raw = if !routed {
+            Some(self.stream.frame(&mut frame))
+        } else if !agent
+            || (super::TAPPED.load(std::sync::atomic::Ordering::SeqCst) > 0
+                && super::TAPS.relock().contains_key(&self.tab))
+        {
+            Some(frame.wire())
         } else {
-            self.stream.frame(frame.raw, frame.ty.as_deref())
+            None
         };
-        let data = json!({ "tab": self.tab, "cmd": self.applied });
-        super::tap(&self.tab, "sidecar.frame", &data, Some(&raw));
-        let mut data = data;
+        if let Some(raw) = raw.as_deref() {
+            super::tap(&self.tab, "sidecar.frame", &data, Some(raw));
+        }
         if matches!(
             frame.ty.as_deref(),
             Some("host_tool_call" | "extension_ui_request")
@@ -1688,19 +1841,18 @@ impl Lane {
             // This metadata is for main's host-tool receiver only, never a subscriber or the child frame.
             data["botCallSpawn"] = json!(spawn);
         }
-        let agent = frame
-            .ty
-            .as_deref()
-            .is_some_and(|ty| self.event_filter.iter().any(|kind| kind == ty));
-        self.out("sidecar.frame", data, Some(raw), agent);
+        if routed {
+            // This field is consumed by pool/page.rs before the metadata leaves the core.
+            data["frame"] = frame.value;
+            self.post("sidecar.frame", data, if agent { None } else { raw }, agent);
+        } else if let Some(raw) = raw {
+            self.events.send_bin("sidecar.frame", &data, raw);
+        }
     }
 
     /// Momo registers no host URI schemes: the read or write fails at once instead of leaving omp waiting, whether a
     /// window shows the tab or not (was the pool's `hostUriRequest` listener in main).
-    fn refuse_host_uri(&self, raw: &[u8]) {
-        let Ok(request) = serde_json::from_slice::<Value>(raw) else {
-            return;
-        };
+    fn refuse_host_uri(&self, request: &Value) {
         let url = match &request["url"] {
             Value::String(url) => url.clone(),
             Value::Null if request.get("url").is_none() => "undefined".to_owned(),
@@ -1905,6 +2057,15 @@ impl Lane {
     /// One message; true once the lane is over.
     fn handle(&mut self, message: Msg) -> bool {
         match message {
+            Msg::StreamDrained(done) => {
+                if crate::hooks::routed(&self.tab) {
+                    crate::hub::post(move || {
+                        let _ = done.send(());
+                    });
+                } else {
+                    let _ = done.send(());
+                }
+            }
             Msg::Desktop(command) => self.command(command),
             Msg::Seq(seq, command) => {
                 if let Some(pending) = &mut self.after_checkpoint {
@@ -2084,7 +2245,13 @@ impl Lane {
                         if bridge && !self.quiet {
                             let data = json!({"tab": self.tab, "cmd": self.applied, "desktopSpawnId": spawn_id});
                             super::tap(&self.tab, "sidecar.frame", &data, Some(&frame.raw));
-                            self.out("sidecar.frame", data, Some(frame.raw), false);
+                            let mut data = data;
+                            if crate::hooks::routed(&self.tab) {
+                                data["frame"] = frame.value;
+                                self.post("sidecar.frame", data, Some(frame.raw), false);
+                            } else {
+                                self.events.send_bin("sidecar.frame", &data, frame.raw);
+                            }
                         }
                     } else if frame.ty.as_deref() == Some("bot_session_changed") {
                         self.revoke_bot();
@@ -3577,18 +3744,23 @@ impl Lane {
                 if let Some(mut events) = started.events {
                     let inbox = self.inbox.clone();
                     tokio::spawn(async move {
-                        while let Some((turn_gen, event)) = events.recv_tagged().await {
-                            if inbox
-                                .send(Msg::AgentEvent {
-                                    generation,
-                                    turn_gen,
-                                    event: Box::new(event),
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
+                        let input = StreamInput::new(&inbox);
+                        input
+                            .pump(async {
+                                while let Some((turn_gen, event)) = events.recv_tagged().await {
+                                    if !input.send(
+                                        Msg::AgentEvent {
+                                            generation,
+                                            turn_gen,
+                                            event: Box::new(event),
+                                        },
+                                        0,
+                                    ) {
+                                        break;
+                                    }
+                                }
+                            })
+                            .await;
                     });
                 }
                 self.start_stall_ticker();
@@ -3865,6 +4037,25 @@ impl Lane {
     /// Stops the tab's non-OMP session; the approval cards it still held close.
     fn stop_agent(&mut self) {
         self.cancel_rewrite();
+        if matches!(self.agent.backend, BackendId::DirectApi(_)) && self.agent.active.is_some() {
+            // Enqueueing stop and start on the same mutex does not order their first
+            // polls. Reserve the successor's gate here, before scheduling either task.
+            let withdrawn = self.agent.withdraw_approvals();
+            self.emit_agent_frames(&withdrawn);
+            let active = self.agent.active.take().expect("active Direct API session");
+            active
+                .streaming
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            let next = Arc::new(tokio::sync::Mutex::new(()));
+            let fence = next.clone().try_lock_owned().expect("new gate");
+            let previous = std::mem::replace(&mut self.agent.start_gate, next);
+            tokio::spawn(async move {
+                let _guard = previous.lock().await;
+                let mut session = active.session.lock().await;
+                let _ = active.adapter.stop(&mut session).await;
+                drop(fence);
+            });
+        }
         let withdrawn = self.agent.stop();
         self.emit_agent_frames(&withdrawn);
     }
@@ -4841,7 +5032,7 @@ impl Lane {
         }
     }
 
-    fn check_item_tool(&self, frame: &Frame) {
+    fn check_item_tool(&self, frame: &Decoded) {
         #[derive(serde::Deserialize)]
         struct Check {
             request: String,
@@ -4952,19 +5143,11 @@ impl Lane {
             return;
         }
         let inbox = self.inbox.clone();
-        // An exit is told after the frames omp wrote before it were read (its stdout closed), at most `stderr_drain`
-        // later: a shim's grandchild may hold the pipe open. The frames come first, as `readline` delivers them.
-        let (stdout_signal, mut stdout_done) = watch::channel(false);
+        let (exit_tx, exit_rx) = oneshot::channel();
         let wait = self.stderr_drain;
-        let started = process::start(start, self.timing, {
-            let inbox = inbox.clone();
-            move |exit| {
-                drop(policy);
-                tokio::spawn(async move {
-                    let _ = tokio::time::timeout(wait, stdout_done.wait_for(|done| *done)).await;
-                    let _ = inbox.send(Msg::ChildExit { spawn_id, exit });
-                });
-            }
+        let started = process::start(start, self.timing, move |exit| {
+            drop(policy);
+            let _ = exit_tx.send(exit);
         });
         let started = match started {
             Ok(started) => started,
@@ -4981,19 +5164,10 @@ impl Lane {
         // The pipes: stdout's lines become frames in order, stderr's chunks the tail.
         {
             let inbox = inbox.clone();
-            let mut decoder = Decoder::default();
             tokio::spawn(async move {
-                pump_stdout(started.stdout, |line| {
-                    if let Some(frame) = decoder.line(line) {
-                        let _ = inbox.send(Msg::Frame {
-                            spawn_id,
-                            frame,
-                            bridge: false,
-                        });
-                    }
-                })
-                .await;
-                stdout_signal.send_replace(true);
+                StreamInput::new(&inbox)
+                    .stdout(started.stdout, spawn_id, exit_rx, wait)
+                    .await;
             });
         }
         let (drain_signal, drain_wait) = watch::channel(false);
@@ -5001,11 +5175,13 @@ impl Lane {
             let inbox = inbox.clone();
             let proc = Arc::clone(&proc);
             tokio::spawn(async move {
-                let sent = inbox.clone();
-                pump_stderr(started.stderr, proc, move |text| {
-                    let _ = sent.send(Msg::Stderr { spawn_id, text });
-                })
-                .await;
+                let input = StreamInput::new(&inbox);
+                input
+                    .pump(pump_stderr(started.stderr, proc, |text| {
+                        let bytes = text.len();
+                        input.send(Msg::Stderr { spawn_id, text }, bytes);
+                    }))
+                    .await;
                 drain_signal.send_replace(true);
             });
         }
@@ -5028,7 +5204,7 @@ impl Lane {
                 let _ = inbox.send(match out {
                     Out::Event(frame) => Msg::Frame {
                         spawn_id,
-                        frame,
+                        frame: frame.into(),
                         bridge: true,
                     },
                     Out::Lost => Msg::BridgeLost { spawn_id },
@@ -5794,7 +5970,7 @@ impl Lane {
         }
     }
 
-    fn route_frame(&mut self, frame: Frame, bot_spawn: Option<u64>) {
+    fn route_frame(&mut self, mut frame: Decoded, bot_spawn: Option<u64>) {
         // R14: Turn activity is evidence for the handoff owner as soon as omp writes it, also when held back.
         if bot_spawn.is_none() && frame.ty.as_deref().is_some_and(handoff::is_turn_evidence) {
             self.handoff.evidence();
@@ -5805,17 +5981,16 @@ impl Lane {
         }
         let ty = frame.ty.clone().unwrap_or_default();
         if ty != "response" {
-            self.omp_live.observe_frame(ty.as_str(), &frame.raw);
+            self.omp_live.observe_value(&ty, &frame.value, now_ms());
             match ty.as_str() {
                 "agent_start" => {
                     self.omp_turn_active = true;
                 }
                 "message_end" => {
-                    if let Ok(Value::Object(mut map)) = serde_json::from_slice::<Value>(&frame.raw)
-                        && let Some(message) = map.remove("message")
+                    if let Some(message) = frame.value.get("message")
                         && (message.is_object() || message.is_array())
                     {
-                        self.run_messages.push(message, frame.raw.len());
+                        self.run_messages.push(message.clone(), frame.bytes);
                     }
                 }
                 "agent_end" => {
@@ -5823,14 +5998,14 @@ impl Lane {
                     self.omp_live.clear_turn();
                     let delivered = self.run_messages.take_all();
                     if self.running.is_some()
-                        && let Ok(mut event) = serde_json::from_slice::<Value>(&frame.raw)
-                        && let Some(terminal) = event.get("messages").and_then(Value::as_array)
+                        && let Some(terminal) =
+                            frame.value.get("messages").and_then(Value::as_array)
                     {
                         // Stock's agent_end can omit part of the run it already streamed (messages.rs).
                         if let Some(completed) = complete_run_messages(&delivered, terminal) {
-                            event["messages"] = Value::Array(completed);
+                            frame.value["messages"] = Value::Array(completed);
                         }
-                        self.hold_for_entry_ids(event);
+                        self.hold_for_entry_ids(frame.value);
                         return;
                     }
                 }
@@ -5885,7 +6060,7 @@ impl Lane {
         if let Some(messages) = messages {
             event["messages"] = messages;
         }
-        self.dispatch_frame(value_frame(&event), None);
+        self.dispatch_frame(Decoded::from_value(event, Vec::new()), None);
         for (frame, bot_spawn) in held.frames {
             self.route_frame(frame, bot_spawn);
         }
@@ -5903,7 +6078,7 @@ impl Lane {
         let Some(held) = self.held.take() else {
             return;
         };
-        self.dispatch_frame(value_frame(&held.event), None);
+        self.dispatch_frame(Decoded::from_value(held.event, Vec::new()), None);
         for (frame, _) in held.frames {
             if frame.ty.as_deref() != Some("ready") {
                 self.dispatch_frame(frame, None);
@@ -5912,12 +6087,10 @@ impl Lane {
         self.release_barriers();
     }
 
-    fn dispatch_frame(&mut self, mut frame: Frame, bot_spawn: Option<u64>) {
+    fn dispatch_frame(&mut self, mut frame: Decoded, bot_spawn: Option<u64>) {
         match frame.ty.as_deref() {
             Some("ready") => {
-                if let Ok(ready) = serde_json::from_slice::<Value>(&frame.raw) {
-                    self.handle_ready(&ready);
-                }
+                self.handle_ready(&frame.value);
                 return;
             }
             // A response nobody waits for is a frame like any other.
@@ -5928,6 +6101,7 @@ impl Lane {
                     .as_mut()
                     .and_then(|r| r.chips.project(&frame.raw, now_ms()))
                 {
+                    frame.value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
                     frame.raw = raw;
                 }
                 self.note_held_queue();
@@ -5971,9 +6145,9 @@ impl Lane {
 
     /// Routes an omp response to its waiting command; false when nobody waits (it was never asked, timed out or its
     /// caller gave up).
-    fn on_response(&mut self, frame: &Frame) -> bool {
-        let text = frame.text();
-        let Some((_, Some(id))) = head_of(&text) else {
+    fn on_response(&mut self, frame: &Decoded) -> bool {
+        let text = String::from_utf8_lossy(&frame.raw);
+        let Some(id) = frame.value.get("id").and_then(Value::as_str) else {
             return guest_state::unclaimed_reference(&text);
         };
         let Some(running) = self.running.as_mut() else {
@@ -5994,7 +6168,7 @@ impl Lane {
         let owned = self.handoff.owns(&key);
         let mut ask_identity = false;
         if session_change || owned {
-            let ran = serde_json::from_str::<Value>(&text).is_ok_and(|v| handoff::ran(&v));
+            let ran = handoff::ran(&frame.value);
             if session_change && ran {
                 let command = running.pending[at].command.clone();
                 self.session_change_settled(&key, &command);
@@ -6113,20 +6287,15 @@ impl Lane {
                 prev_sub_provider,
                 ..
             } => {
-                let parsed: Option<Value> = serde_json::from_str(&text).ok();
-                let ok = parsed
-                    .as_ref()
-                    .and_then(|v| v.get("success"))
-                    .and_then(Value::as_bool)
-                    == Some(true);
+                let ok = frame.value.get("success").and_then(Value::as_bool) == Some(true);
                 if ok {
                     let _ = reply.send(Ok(()));
                 } else {
                     self.agent.model = prev_model;
                     self.agent.sub_provider = prev_sub_provider;
-                    let msg = parsed
-                        .as_ref()
-                        .and_then(|v| v.get("error"))
+                    let msg = frame
+                        .value
+                        .get("error")
                         .and_then(Value::as_str)
                         .unwrap_or("Stock OMP rejected set_model")
                         .to_owned();
@@ -7076,11 +7245,8 @@ fn resume_handle_event(handle: &crate::agent::ResumeHandle, moved_from: Option<S
 }
 
 /// A frame made from a JSON value.
-fn value_frame(value: &Value) -> Frame {
-    Frame {
-        raw: serde_json::to_vec(value).unwrap_or_default(),
-        ty: value.get("type").and_then(Value::as_str).map(str::to_owned),
-    }
+fn value_frame(value: &Value) -> Decoded {
+    Decoded::from_value(value.clone(), Vec::new())
 }
 
 /// Resolves once every exit has come (or its sender is gone).
@@ -8414,6 +8580,160 @@ mod codex_r10_lane_tests {
         assert!(!lane.handoff.held());
     }
 
+    #[tokio::test]
+    async fn journal_boundary_restart_cannot_recover_a_still_running_direct_turn() {
+        reopen_direct_journal(DirectReopen::Restart).await;
+    }
+
+    #[tokio::test]
+    async fn direct_journal_owner_restart_before_agent_started() {
+        reopen_direct_journal(DirectReopen::BeforeStarted).await;
+    }
+
+    #[tokio::test]
+    async fn direct_journal_owner_dispose_then_open_in_another_lane() {
+        reopen_direct_journal(DirectReopen::NewLane).await;
+    }
+
+    enum DirectReopen {
+        Restart,
+        BeforeStarted,
+        NewLane,
+    }
+
+    async fn reopen_direct_journal(case: DirectReopen) {
+        use crate::agent::backends::direct_api::test_support::PartialStream;
+        use crate::agent::journal::{JournalEntry, TurnCheckpoint, TurnCheckpointOutcome};
+        use crate::agent::{
+            AdapterRegistry, DirectApiAdapter, DirectApiProvider, NoopToolExecutor,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = || {
+            Arc::new(
+                DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                    .with_api_key("test")
+                    .with_journal_dir(dir.path())
+                    .with_transport(Arc::new(PartialStream { fail: false })),
+            )
+        };
+        let first = adapter();
+        let mut session = first
+            .start(SessionSpec::new("first", dir.path()))
+            .await
+            .unwrap();
+        let handle = session.resume_handle().unwrap().clone();
+        let (sink, _tx, _frames) = Events::capture();
+        let new_lane = |tab| {
+            let (inbox, rx) = mpsc::unbounded_channel();
+            let mut registry = AdapterRegistry::new();
+            registry.register(adapter());
+            let mut agent = AgentBackend::new(first.id(), None, None, Some(handle.clone()));
+            agent.registry = Some(Arc::new(registry));
+            let mut lane = bare_lane(tab, inbox, sink.clone(), agent);
+            lane.cwd = dir.path().to_string_lossy().into_owned();
+            (lane, rx)
+        };
+        let (mut lane, mut rx) = new_lane("first");
+        let epoch = lane.agent.current_start_epoch();
+        let mut events = session.take_events().unwrap();
+        let mut delayed = None;
+        let mut blocked = None;
+        if matches!(case, DirectReopen::BeforeStarted) {
+            // The first start returned, but its AgentStarted is still in flight.
+            delayed = Some(StartedAgent {
+                adapter: first.clone(),
+                session,
+                events: None,
+                history: vec![],
+                committed_switch: None,
+            });
+        } else {
+            first
+                .send_turn(&session, TurnInput::text("first"))
+                .await
+                .unwrap();
+            while !matches!(events.recv().await.unwrap(), AgentEvent::TextDelta { .. }) {}
+            let session = Arc::new(tokio::sync::Mutex::new(session));
+            // Hold stop until the replacement has tried to resume.
+            blocked = Some(session.clone().lock_owned().await);
+            lane.agent.active = Some(ActiveAgent {
+                adapter: first.clone(),
+                session_id: "first".into(),
+                session,
+                pid: None,
+                capabilities: first.capabilities(),
+                streaming: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            });
+            if matches!(case, DirectReopen::NewLane) {
+                lane.dispose(Duration::ZERO);
+                (lane, rx) = new_lane("second");
+            }
+        }
+        lane.start_agent_backend();
+        if matches!(case, DirectReopen::Restart) {
+            // Even a replacement that polls first must find its start gate held.
+            assert!(lane.agent.start_gate.try_lock().is_err());
+        }
+        let next = async {
+            while let Some(message) = rx.recv().await {
+                if let Msg::AgentStarted { result, .. } = message {
+                    return result.unwrap();
+                }
+            }
+            panic!("missing replacement")
+        };
+        tokio::pin!(next);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut next)
+                .await
+                .is_err(),
+            "replacement opened the live journal"
+        );
+        if let Some(stale) = delayed {
+            lane.on_agent_started(1, epoch, Ok(stale), None);
+        }
+        drop(blocked);
+        let mut started = tokio::time::timeout(Duration::from_secs(5), next)
+            .await
+            .unwrap();
+        let store = first.journal_store().unwrap();
+        let snap = store.load(&handle.native_id).unwrap();
+        assert!(snap.open_turn.is_none());
+        if !matches!(case, DirectReopen::BeforeStarted) {
+            while !matches!(
+                events.recv().await.unwrap(),
+                AgentEvent::TurnFinished { .. }
+            ) {}
+            assert_eq!(snap.last_turn_outcome, Some(TurnCheckpointOutcome::Aborted));
+            assert_eq!(snap.messages[1].content, "visible");
+            assert_eq!(started.history.len(), 2);
+            assert_eq!(
+                started
+                    .session
+                    .resume_handle()
+                    .unwrap()
+                    .checkpoint_cursor
+                    .as_deref(),
+                Some("2")
+            );
+            let path = store.path_for(&handle.native_id).unwrap();
+            let raw = std::fs::read_to_string(path).unwrap();
+            let mut ends = Vec::new();
+            for (i, line) in raw.lines().enumerate().skip(1) {
+                assert_eq!(serde_json::from_str::<Value>(line).unwrap()["seq"], i);
+                if let JournalEntry::Checkpoint {
+                    turn: Some(TurnCheckpoint::Finished { outcome, recovered }),
+                    ..
+                } = serde_json::from_str(line).unwrap()
+                {
+                    ends.push((outcome, recovered));
+                }
+            }
+            assert_eq!(ends, [(TurnCheckpointOutcome::Aborted, false)]);
+        }
+        started.adapter.stop(&mut started.session).await.unwrap();
+    }
+
     struct SeededDirectAdapter;
 
     impl AgentAdapter for SeededDirectAdapter {
@@ -8604,4 +8924,131 @@ mod codex_r10_lane_tests {
         assert_eq!(snap.phase, None);
         assert_eq!(snap.tool, None);
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_full_stream_window_pauses_the_reader_and_admits_control_in_fifo_order() {
+    for (size, limit) in [(1, STREAM_WINDOW_EVENTS), (STREAM_WINDOW / 2, 2)] {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let input = StreamInput::new(&tx);
+        let pump = input.pump(async {
+            for index in 0..=limit {
+                assert!(input.send(
+                    Msg::Stderr {
+                        spawn_id: 1,
+                        text: index.to_string()
+                    },
+                    size
+                ));
+                tokio::task::yield_now().await;
+            }
+        });
+        tokio::pin!(pump);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        for i in 0..limit {
+            assert!(pump.as_mut().poll(&mut cx).is_pending());
+            assert!(matches!(rx.try_recv(), Ok(Msg::Stderr { text, .. }) if text == i.to_string()));
+        }
+        let Ok(Msg::StreamDrained(done)) = rx.try_recv() else {
+            panic!("missing stream fence")
+        };
+        assert!(pump.as_mut().poll(&mut cx).is_pending());
+        assert!(tx.send(Msg::AllExited).is_ok());
+        assert!(matches!(rx.try_recv(), Ok(Msg::AllExited)));
+        done.send(()).unwrap();
+        pump.await;
+        assert!(matches!(rx.try_recv(), Ok(Msg::Stderr { text, .. }) if text == limit.to_string()));
+        assert!(rx.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn pipe_burst_delivers_terminal_frames_before_exit_with_the_hub_paused() {
+    const CHILD: &str = "MOMO_PIPE_BURST_FIXTURE";
+    const COUNT: usize = STREAM_WINDOW_EVENTS + 16;
+    if std::env::var_os(CHILD).is_some() {
+        use std::io::{Read, Write};
+        let mut burst = String::from("\n");
+        for i in 0..COUNT {
+            burst.push_str(&format!("{{\"n\":{i}}}\n"));
+        }
+        let mut stdout = std::io::stdout().lock();
+        stdout.write_all(burst.as_bytes()).unwrap();
+        stdout.flush().unwrap();
+        // The parent has now held back the first hub acknowledgement.
+        std::io::stdin().read_exact(&mut [0]).unwrap();
+        stdout.write_all(b"{\"type\":\"tool_execution_end\"}\n{\"type\":\"turn_end\"}\n{\"type\":\"agent_end\"}").unwrap();
+        stdout.flush().unwrap();
+        std::process::exit(0);
+    }
+    let (inbox, mut rx) = mpsc::unbounded_channel();
+    let (events, _tx, _frames) = Events::capture();
+    let mut lane = codex_r10_lane_tests::bare_lane(
+        "pipe-exit",
+        inbox,
+        events,
+        AgentBackend::new(BackendId::Omp, None, None, None),
+    );
+    let mut start = Start {
+        bin: std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        args: vec![
+            "--exact".into(),
+            "sidecar::lane::pipe_burst_delivers_terminal_frames_before_exit_with_the_hub_paused"
+                .into(),
+            "--nocapture".into(),
+        ],
+        env: std::env::vars()
+            .chain([(CHILD.into(), "1".into())])
+            .collect(),
+        cwd: std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        shell: false,
+    };
+    lane.start_process(1, &mut start, None, None, None);
+    let run = lane.running.as_ref().unwrap();
+    let mut exited = run.confirmed_exit.clone();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut received = Vec::new();
+        let mut first_window = None;
+        loop {
+            match rx.recv().await.unwrap() {
+                Msg::Frame { frame, .. } => received.push(frame.value),
+                Msg::StreamDrained(ack) => {
+                    if first_window.is_none() {
+                        first_window = Some(received.len());
+                        run.proc
+                            .stdin
+                            .send(StdinMsg::Line(vec![b'x']))
+                            .await
+                            .unwrap();
+                        exited.wait_for(|done| *done).await.unwrap();
+                        tokio::time::sleep(lane.stderr_drain * 3).await;
+                    }
+                    let _ = ack.send(());
+                }
+                Msg::ChildExit { exit, .. } => {
+                    assert_eq!(exit.code, Some(0));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(received.len(), COUNT + 3, "child exit overtook its pipe");
+        for (i, event) in received[..COUNT].iter().enumerate() {
+            assert_eq!(event["n"], i);
+        }
+        assert_eq!(received[COUNT]["type"], "tool_execution_end");
+        assert_eq!(received[COUNT + 1]["type"], "turn_end");
+        assert_eq!(received[COUNT + 2]["type"], "agent_end");
+        assert_eq!(first_window, Some(STREAM_WINDOW_EVENTS));
+    })
+    .await
+    .expect("a stalled pipe blocked exit");
 }

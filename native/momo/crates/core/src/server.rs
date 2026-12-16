@@ -98,12 +98,14 @@ pub fn registry() -> Registry {
             crate::web::store::flush_all().await;
             on_pool(
                 || {
+                    let usage = crate::usage::book::flush();
                     crate::remote::store::flush();
                     crate::prefs::flush(std::time::Duration::from_secs(2));
+                    usage
                 },
                 "Cannot flush desktop stores",
             )
-            .await?;
+            .await??;
             Reply::json(&())
         })
     });

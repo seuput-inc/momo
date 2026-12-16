@@ -5,7 +5,7 @@
 //! `message_update`, twice (`message` and `assistantMessageEvent.partial`): O(reply²) over a run. The renderer reads
 //! `message.role`/`timestamp`, the provider's `message.usage`, the snapshot's text/thinking blocks on the first update of
 //! a message it missed the start of, and for `toolcall_delta` the toolCall block at `partial.content[contentIndex]` (its
-//! id and name). So the first update of each message goes whole and every later one reduced ([`slim_message_update`]).
+//! id, name and intent). So the first update of each message goes whole and every later one reduced ([`slim_message_update`]).
 //! Kept over stock's own delta projection (`modes/rpc/rpc-session-events`), which drops every snapshot: a renderer that
 //! joins mid-stream needs the first one.
 //!
@@ -42,19 +42,33 @@ pub fn slim_message_update(event: &Value) -> Value {
         stream,
         &["partial", "content", "toolCall", "message", "error"],
     );
+    if let Some(partial) = reduced_partial(stream) {
+        js::set(&mut increment, "partial", partial);
+    }
+    Value::Object(js::replaced(
+        base,
+        vec![
+            ("message", Value::Object(message)),
+            ("assistantMessageEvent", Value::Object(increment)),
+        ],
+    ))
+}
+
+/// The two kinds of increment that read a block from the duplicate snapshot.
+fn reduced_partial(stream: &Map<String, Value>) -> Option<Value> {
     let partial = stream.get("partial");
-    let index = js::index_of(increment.get("contentIndex"));
+    let index = js::index_of(stream.get("contentIndex"));
     if js::truthy(partial)
         && let Some(blocks) = js::field(partial, "content").and_then(Value::as_array)
         && let Some(block) = index.and_then(|index| blocks.get(index))
         && let Some(index) = index
     {
-        let kind = increment.get("type").and_then(Value::as_str);
+        let kind = stream.get("type").and_then(Value::as_str);
         let reduced = match (kind, js::type_of(block)) {
             (Some("toolcall_delta"), Some("toolCall")) => {
                 let mut call = Map::new();
                 call.insert("type".into(), json!("toolCall"));
-                for key in ["id", "name"] {
+                for key in ["id", "name", "intent"] {
                     if let Some(value) = block.get(key) {
                         call.insert(key.into(), value.clone());
                     }
@@ -84,16 +98,11 @@ pub fn slim_message_update(event: &Value) -> Value {
                 wire.insert("role".into(), role.clone());
             }
             wire.insert("content".into(), Value::Array(content));
-            js::set(&mut increment, "partial", Value::Object(wire));
+            return Some(Value::Object(wire));
         }
     }
-    Value::Object(js::replaced(
-        base,
-        vec![
-            ("message", Value::Object(message)),
-            ("assistantMessageEvent", Value::Object(increment)),
-        ],
-    ))
+
+    None
 }
 
 /// Where a slimmer stands: no message yet, or the message whose first update it sent whole (`None`: one without a
@@ -488,8 +497,50 @@ fn page_output(event: &Value) -> Option<&str> {
 
 /// Provider request bookkeeping stock keeps on each assistant message (`resources/gui-bridge/transcript-page.ts`
 /// `REQUEST_BOOKKEEPING`): nothing renders it.
-const REQUEST_BOOKKEEPING: [&str; 3] =
+pub const REQUEST_BOOKKEEPING: [&str; 3] =
     ["inputTransformations", "requestControls", "contextSnapshot"];
+
+#[test]
+fn journal_boundary_first_and_later_tool_deltas_retain_intent() {
+    let block = json!({"type":"toolCall","name":"read","id":"c","intent":"Inspect file","arguments":{"path":"large"}});
+    let message = json!({"role":"assistant","timestamp":1,"content":[null,block]});
+    let mut frame = json!({"type":"message_update","message":message,"assistantMessageEvent":{"type":"toolcall_delta","contentIndex":1,"partial":message}});
+    assert!(compact_update(&mut frame));
+    for value in [&frame, &slim_message_update(&frame)] {
+        let reduced = &value["assistantMessageEvent"]["partial"]["content"][1];
+        assert_eq!(reduced["intent"], "Inspect file");
+        assert_eq!(reduced["arguments"], json!({}));
+    }
+}
+
+/// Drop the second copy even on the first update, keeping the complete `message` for a
+/// window that joins mid-stream. Only the tool identity and closed narration need a partial.
+pub fn compact_update(frame: &mut Value) -> bool {
+    let mut changed = false;
+    let needs_snapshot = !frame["message"].is_object();
+    if let Some(stream) = frame
+        .get_mut("assistantMessageEvent")
+        .and_then(Value::as_object_mut)
+        && stream.contains_key("partial")
+    {
+        let reduced = reduced_partial(stream);
+        let full = match reduced {
+            Some(partial) => stream.insert("partial".into(), partial),
+            None => stream.shift_remove("partial"),
+        };
+        // On an increment with no primary message the partial is the only snapshot.
+        if needs_snapshot && let Some(snapshot) = full.filter(Value::is_object) {
+            frame["message"] = snapshot;
+        }
+        changed = true;
+    }
+    if let Some(message) = frame.get_mut("message").and_then(Value::as_object_mut) {
+        for key in REQUEST_BOOKKEEPING {
+            changed |= message.shift_remove(key).is_some();
+        }
+    }
+    changed
+}
 
 /// The message without request bookkeeping; `None` when it carries none.
 fn without_request_bookkeeping(message: &Value) -> Option<Value> {
@@ -573,12 +624,9 @@ pub fn main_copy(full: bool, main: &mut Slimmer, batch: &[Value]) -> Vec<Value> 
     for event in batch {
         match event["type"].as_str() {
             Some("message_update" | "tool_execution_update") if !full => missed = true,
-            Some("message_update") => out.push(
-                main.slim(std::slice::from_ref(event))
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| event.clone()),
-            ),
+            Some("message_update") => {
+                out.push(main.slim_one(event).unwrap_or_else(|| event.clone()))
+            }
             Some("message_end" | "agent_end") => {
                 main.reset();
                 out.push(event.clone());

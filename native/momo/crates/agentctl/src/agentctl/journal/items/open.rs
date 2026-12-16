@@ -28,21 +28,23 @@ fn regular(path: &Path) -> io::Result<bool> {
 fn disk(path: &Path) -> io::Result<Connection> {
     // Never let SQLite create an empty replacement for a database we intended to reopen.
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).map_err(sql)?;
-    // A second writer is refused at once (WouldBlock); it never waits behind the owner's exclusive lock.
-    db.busy_timeout(Duration::ZERO).map_err(sql)?;
-    db.execute_batch(
-        "PRAGMA foreign_keys=ON; PRAGMA locking_mode=EXCLUSIVE; PRAGMA synchronous=EXTRA;
-         PRAGMA fullfsync=ON; BEGIN EXCLUSIVE; COMMIT;",
-    )
-    .map_err(sql)?;
-    // DELETE + EXTRA syncs both the rollback journal and its directory before acknowledging.
-    let journal: String = db
-        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+    // The marker serializes Momo writers. Give SQLite a short retry window for transient file locks.
+    db.busy_timeout(Duration::from_millis(500)).map_err(sql)?;
+    db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA fullfsync=OFF;")
         .map_err(sql)?;
-    if journal != "delete" {
-        return Err(invalid("unexpected items journal mode"));
-    }
     Ok(db)
+}
+
+fn enable_wal(db: &Connection) -> io::Result<()> {
+    // Only switch the verified canonical file. The import must reach its final name as one file.
+    // FULL flushes the WAL on commit, so receipts and pending mail survive an acknowledged write.
+    let journal: String = db
+        .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+        .map_err(sql)?;
+    if journal != "wal" {
+        return Err(invalid("could not enable the items write-ahead log"));
+    }
+    Ok(())
 }
 
 fn initialize(db: &mut Connection, original: Option<&str>) -> io::Result<()> {
@@ -153,6 +155,15 @@ fn verify(db: &Connection, path: &Path) -> io::Result<i64> {
     let version = integer("PRAGMA user_version")?;
     if integer("PRAGMA application_id")? != 0x4f49544d || !matches!(version, 1..=3) {
         return Err(invalid("unrecognized or incomplete items database"));
+    }
+    // After a crash page_count can include committed pages still in the WAL. Finish recovery
+    // before comparing it with the main file length. A pinned reader can delay recovery.
+    let busy = integer("PRAGMA wal_checkpoint(FULL)")?;
+    if busy != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "items recovery is busy",
+        ));
     }
     if integer("PRAGMA page_count")?
         .checked_mul(integer("PRAGMA page_size")?)
@@ -267,7 +278,8 @@ fn load(db: Connection, writer: Option<MarkerLock>) -> io::Result<Items> {
             numbers.last_issued.insert(bot, last);
         }
     }
-    Ok(Items {
+    let loaded = Items {
+        revocations: Default::default(),
         db,
         _writer: writer,
         file: None,
@@ -279,7 +291,9 @@ fn load(db: Connection, writer: Option<MarkerLock>) -> io::Result<Items> {
         mail_cursor: String::new(),
         #[cfg(any(test, feature = "test-support"))]
         full_reads: Default::default(),
-    })
+    };
+    loaded.publish_revocations();
+    Ok(loaded)
 }
 
 /// A previous owner killed before MarkerLock dropped can still leave an inherited flock
@@ -336,13 +350,6 @@ pub(super) fn open(legacy: Option<&Path>) -> io::Result<Items> {
     if fs::metadata(&path)?.len() < 512 {
         return Err(invalid("empty or truncated items database"));
     }
-    let mut db = disk(&path)?;
-    let version = verify(&db, &path)?;
-    if !marked && regular(legacy)? {
-        let mut mode = fs::metadata(legacy)?.permissions();
-        mode.set_readonly(true);
-        fs::set_permissions(legacy, mode)?;
-    }
     let mut marker_options = File::options();
     marker_options
         .read(true)
@@ -354,7 +361,22 @@ pub(super) fn open(legacy: Option<&Path>) -> io::Result<Items> {
         use std::os::unix::fs::OpenOptionsExt;
         marker_options.mode(0o600);
     }
-    let writer = lock_marker(marker_options.open(marker)?, std::thread::sleep)?;
+    // Lock an existing store before recovery. On first use, never leave a commitment marker
+    // for a file that failed validation.
+    let lock = || lock_marker(marker_options.open(&marker)?, std::thread::sleep);
+    let writer = marked.then(lock).transpose()?;
+    let mut db = disk(&path)?;
+    let version = verify(&db, &path)?;
+    if !marked && regular(legacy)? {
+        let mut mode = fs::metadata(legacy)?.permissions();
+        mode.set_readonly(true);
+        fs::set_permissions(legacy, mode)?;
+    }
+    let writer = match writer {
+        Some(held) => held,
+        None => lock()?,
+    };
+    enable_wal(&db)?;
     writer.0.sync_all()?;
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
@@ -369,6 +391,114 @@ pub(super) fn open(legacy: Option<&Path>) -> io::Result<Items> {
     let mut loaded = load(db, Some(writer))?;
     loaded.file = Some(legacy.to_path_buf());
     Ok(loaded)
+}
+
+#[cfg(test)]
+#[test]
+fn items_wal_reopens_with_revocations_while_an_old_reader_retains_its_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("items.json");
+    let mut items = Items::new(Some(file.clone())).unwrap();
+    let old = items.revocations.clone();
+    items
+        .add(
+            serde_json::from_value(serde_json::json!({
+                "id":"i","bot":"b","session":"s","title":"task","status":"working","number":1,
+                "work":{"generation":1,"requestedBy":"s","effectKey":"e","processTag":"tag",
+                        "acceptedTab":"worker","session":"original","revoked":true}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(old.contains(None, "worker", Some("original")));
+    drop(items);
+    let mut reopened = Items::new(Some(file)).unwrap();
+    let view = reopened.revocations.clone();
+    let mut tags = HashSet::new();
+    view.extend_stopping(&mut tags);
+    assert_eq!(tags, HashSet::from(["tag".to_string()]));
+    assert!(view.contains(None, "worker", Some("original")));
+    reopened.remove_bot("b").unwrap();
+    tags.clear();
+    view.extend_stopping(&mut tags);
+    assert!(tags.is_empty());
+    assert!(!view.contains(None, "worker", Some("original")));
+    assert!(old.contains(None, "worker", Some("original")));
+}
+
+#[cfg(test)]
+#[test]
+fn items_wal_does_not_mark_an_invalid_database_as_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("items.json");
+    let path = file.with_extension("sqlite3");
+    fs::write(&file, "[]").unwrap();
+    let mut db = Connection::open(&path).unwrap();
+    initialize(&mut db, None).unwrap();
+    db.execute_batch("DROP TABLE item_mail").unwrap();
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    assert_eq!(
+        Items::new(Some(file.clone())).err().unwrap().kind(),
+        io::ErrorKind::InvalidData,
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!file.with_extension("sqlite3.committed").exists());
+    assert!(!fs::metadata(&file).unwrap().permissions().readonly());
+}
+
+#[cfg(test)]
+#[test]
+fn items_wal_preserves_the_rollback_database_and_replays_uncheckpointed_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("items.json");
+    let path = file.with_extension("sqlite3");
+    let mut legacy = Connection::open(&path).unwrap();
+    legacy.execute_batch("PRAGMA journal_mode=DELETE").unwrap();
+    initialize(
+        &mut legacy,
+        Some(r#"[{"id":"i","bot":"b","number":1,"session":"s","title":"before","status":"working"}]"#),
+    )
+    .unwrap();
+    drop(legacy);
+    let mut items = Items::new(Some(file.clone())).unwrap();
+    let db = &items.db;
+    let text = |q| db.query_row(q, [], |r| r.get::<_, String>(0)).unwrap();
+    let number = |q| db.query_row(q, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(text("PRAGMA journal_mode"), "wal");
+    assert_eq!(text("PRAGMA locking_mode"), "normal");
+    assert_eq!(number("PRAGMA synchronous"), 2);
+    assert_eq!(number("PRAGMA fullfsync"), 0);
+    assert!(number("PRAGMA busy_timeout") > 0);
+    assert_eq!(items.get("i").unwrap().title, "before");
+
+    // An open reader pins the old pages. Even closing the writer cannot checkpoint the new ones.
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let description = || {
+        reader
+            .query_row(
+                "SELECT json_extract(current_json,'$.description') FROM item",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+    };
+    assert!(description().is_none());
+    let initial = fs::metadata(&path).unwrap().len();
+    let payload = "x".repeat(128 * 1024);
+    items
+        .change("i", |row| row.description = Some(payload.clone()))
+        .unwrap();
+    assert!(description().is_none());
+    drop(items);
+    reader.execute_batch("COMMIT").unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), initial);
+    let loaded = Items::new(Some(file)).unwrap();
+    assert_eq!(
+        loaded.get("i").unwrap().description.as_ref(),
+        Some(&payload)
+    );
 }
 
 #[cfg(test)]
