@@ -256,6 +256,8 @@ it("restores the last confirmed worker owner on the first frame without live tab
 			await useBotsStore.getState().command({ action: "get" });
 		}
 
+		// Leaving the page flushes the feed's queued snapshot before the next launch.
+		(await import("../../lib/snapshot-cache")).snapshots().flush();
 		vi.resetModules();
 		const { useBotsStore: restored } = await import("../../stores/bots");
 		const available = new Map([[row.path, row]]);

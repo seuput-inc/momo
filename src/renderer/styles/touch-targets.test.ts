@@ -82,6 +82,14 @@ const outweighs = (a: string, b: string): boolean => {
 };
 
 describe("the touch icon-button floor", () => {
+	it("keeps a bot's status icon and number together when a touch fold or large text leaves less room", () => {
+		const icon = rule(".omp-sidebar-bot-counts .bot-item-mark");
+		expect(icon).toContain("flex-shrink: 0");
+		expect(icon).toContain("min-width: var(--sc-icon-glyph-fill)");
+		expect(rule(".omp-sidebar-bot-counts")).toContain("flex-wrap: wrap");
+		expect(rule(".omp-sidebar-bot-counts > span")).toContain("flex: none");
+	});
+
 	it("weighs less than every touch rule that sizes an icon button in its place, whatever the load order", () => {
 		// mobile.css loads after components.css (main.tsx), so a tie goes to the floor: the composer toolbar's 40 px
 		// and the queue rows' 42 px never applied, and the old Workflow button needed a heavier selector for its 44 (#118).

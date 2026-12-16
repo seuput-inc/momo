@@ -62,6 +62,56 @@ html[data-input="touch"] :is(.omp-session-sidebar, .omp-sidebar-session-rename) 
 	line-height: calc(20 / 13);
 }
 
+/* Keep the fold beside the name, leaving the whole second line for counts at 220px.
+   On touch the fold still owns the full height at the row's edge. */
+.omp-sidebar-bot-row [data-list-row-end] {
+	display: contents;
+}
+
+html:not([data-input="touch"]) .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) [data-bot-row] {
+	padding-inline-end: var(--sc-space-6);
+}
+
+.omp-sidebar-bot-row .omp-sidebar-bot-fold {
+	position: absolute;
+	inset-inline-end: var(--sc-space-1-5);
+}
+
+.omp-sidebar-bot-row:has([data-list-row-secondary]) .omp-sidebar-bot-fold {
+	inset-block-start: var(--sc-space-1-5);
+}
+
+.omp-sidebar-bot-counts {
+	--bot-count-icon: var(--sc-icon-sm);
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	min-width: 0;
+	gap: var(--sc-space-0-5) var(--sc-space-1-5);
+	font-variant-numeric: tabular-nums;
+	line-height: max(var(--sc-icon-md), 1.2em);
+	pointer-events: none;
+}
+
+/* Wrap whole counts when the touch target or larger type leaves less room. */
+.omp-sidebar-bot-counts > span {
+	flex: none;
+}
+
+.omp-sidebar-bot-counts:has(> :nth-child(5)) {
+	--bot-count-icon: var(--sc-icon-glyph-fill);
+	column-gap: var(--sc-space-1);
+	font-size: var(--sc-font-2xs);
+}
+
+.omp-sidebar-bot-counts .bot-item-mark {
+	flex-shrink: 0;
+	min-width: var(--sc-icon-glyph-fill);
+	width: var(--bot-count-icon);
+	height: var(--bot-count-icon);
+	margin-inline-end: 1px;
+}
+
 /* A finger gets the full end of the row, not a hit box extending into its neighbour. */
 html[data-input="touch"] .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) {
 	padding-inline-end: var(--sc-row-action);

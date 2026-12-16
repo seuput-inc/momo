@@ -182,6 +182,42 @@ export function itemWork(item: ListedItem, worker: BotWorker | undefined, live: 
 	return undefined;
 }
 
+/** Count an item once, even with several workers. The feed only lists open items, so a worker
+ * naming an item outside the feed must not bring an archived item back as standalone work. */
+export function botWorkCounts(items: readonly ListedItem[], workers: readonly BotWorker[] = []) {
+	const counts = { needs_you: 0, review: 0, working: 0, waiting: 0, planned: 0 };
+	let reviewOnly = 0;
+	const findWorker = workers.length ? itemWorkerIndex(workers) : undefined;
+	const linked = new Set<string>();
+	for (const item of items) {
+		const refs = findWorker ? itemSessionRefs(item) : [];
+		for (const ref of refs) linked.add(ref);
+		if (item.closedAt || item.status === "done" || item.status === "canceled") continue;
+		if (item.status === "working") {
+			const worker = findWorker?.(item, refs);
+			if (itemWork(item, worker, itemLive(item)) === "review") {
+				counts.review++;
+				if (!worker?.branch) reviewOnly++;
+				continue;
+			}
+		}
+		counts[item.status]++;
+	}
+	for (const worker of workers) {
+		if (
+			worker.itemId ||
+			worker.itemNumber ||
+			linked.has(worker.session) ||
+			(worker.tabId && linked.has(worker.tabId))
+		)
+			continue;
+		const mark = workerMark(worker);
+		if (mark) counts[mark]++;
+	}
+	// A standalone worker gets the review mark only when it has a branch.
+	return { counts, reviewOnly };
+}
+
 /** The bot face includes its chats as well as their workers. Older item feeds may only report a live link. */
 export function botWorkRuns(
 	bot: Bot,
