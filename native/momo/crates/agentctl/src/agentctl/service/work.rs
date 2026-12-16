@@ -33,6 +33,7 @@ mod bot_provenance;
 mod bots;
 pub(crate) use bots::TIDY_PROMPT;
 pub mod bots_share;
+pub mod capabilities;
 mod connectors;
 mod items;
 pub mod items_feed;
