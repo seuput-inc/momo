@@ -1967,6 +1967,7 @@ struct Steering {
 
 struct DirectSessionRuntime {
     spec: SessionSpec,
+    loaded_tools: toolset::SessionTools,
     event_tx: mpsc::Sender<(Option<u64>, AgentEvent)>,
     history: StdMutex<Vec<ConversationMessage>>,
     projection: StdMutex<ContextProjection>,
@@ -2566,6 +2567,7 @@ impl AgentAdapter for DirectApiAdapter {
                 spec.allow_session_grants && initial_mode != ApprovalMode::ReadOnly;
             let runtime = Arc::new(DirectSessionRuntime {
                 spec,
+                loaded_tools: Default::default(),
                 event_tx: tx.clone(),
                 history: StdMutex::new(initial_history),
                 projection: StdMutex::new(projection),
@@ -2685,7 +2687,7 @@ impl AgentAdapter for DirectApiAdapter {
             });
             let mut messages = runtime.history.relock().clone();
             let mut stage = Stage::Start;
-            let mut toolset = Toolset::default();
+            let mut toolset = Toolset::new(runtime.loaded_tools.clone());
             toolset.refresh(&tools, &turn_spec, &input, stage);
             let mut byte_budget = context_budget(
                 &turn_spec,
@@ -2746,6 +2748,7 @@ impl AgentAdapter for DirectApiAdapter {
                         },
                         found = DirectMcp::discover(&turn_spec,BackendId::DirectApi(provider),&mut tools) => mcp = found,
                     }
+                    toolset.finish_discovery(&tools, &mcp);
                     if mcp.has_tools() {
                         next_req = None;
                     }
@@ -3187,6 +3190,17 @@ impl AgentAdapter for DirectApiAdapter {
                             Some(STEERED_TOOL_RESULT.to_owned())
                         } else if scope_denial.is_some() {
                             scope_denial
+                        } else if turn_spec.bot_coordinator
+                            && call.name.starts_with("mcp__")
+                            && !tools.iter().any(|tool| tool.name == call.name)
+                        {
+                            // A stale MCP call must not fall through to a custom executor or an approval card.
+                            Some(policy_denied_tool_result(
+                                "bot_coordinator",
+                                "not_allowed",
+                                &call.name,
+                                "MCP tool is unavailable for this turn.".into(),
+                            ))
                         } else if read || toolset.is_loader(&call.name) {
                             None
                         } else {
@@ -3329,7 +3343,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 ))
                                 .await;
                             if toolset.is_loader(&call.name) {
-                                Some(toolset.load(&call.arguments))
+                                Some(toolset.load(&call.arguments, &mcp))
                             } else if read {
                                 batch.start(Arc::clone(&tool_executor), invocation);
                                 None

@@ -2,30 +2,47 @@
 //! user's entry. Secrets stay on the host and tokens are bound to the exact URL.
 //! Other clients' configuration is available only via explicit Settings imports.
 
+use crate::relock::Relock;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value};
 
-use crate::agent::SessionSpec;
 use crate::agent::backends::{
     detect,
     direct_api::{
         DirectApiHttpRequest, ToolExecutionResult, ToolSchema, mcp_event_stream, post_json,
     },
 };
+use crate::agent::{ApprovalMode, BackendId, SessionSpec};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
-use tokio::time::{Duration, timeout};
+use tokio::time::{Duration, Instant, timeout, timeout_at};
 
 /// Momo's own MCP server's name in every backend's config: a person's server of that name never replaces it.
 pub const RESERVED_NAME: &str = "momo";
 
 /// A token that runs out within this long is treated as already expired: the session would start with it dead.
 const EXPIRY_MARGIN_MS: i64 = 30_000;
+
+// The host owns bot records. Keep its lookup here, never a process-wide copy of a bot's grants.
+// Outer None means this folder has no host record. Some(None) explicitly allows all servers.
+type BotScope = fn(&str) -> Option<Option<Vec<String>>>;
+static BOT_SCOPE: std::sync::OnceLock<BotScope> = std::sync::OnceLock::new();
+
+/// Install the host's live folder lookup before opening hosted sessions.
+pub fn install_bot_scope(lookup: BotScope) {
+    let _ = BOT_SCOPE.set(lookup);
+}
+
+fn bot_scope(cwd: &Path) -> Option<Option<Vec<String>>> {
+    BOT_SCOPE.get()?(cwd.to_str()?)
+}
 
 /// The native store and the host access policy for a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +51,49 @@ pub struct UserMcpSource {
     pub root: PathBuf,
     /// A bot's host MCP scope (`BotRecord::host_mcp`): `None` = every server, a list = only those names.
     pub allowed: Option<Vec<String>>,
+}
+
+impl UserMcpSource {
+    // A live session can outlast an owner's edit. Resolve this before computing
+    // CLI fingerprints or consulting the Direct tool cache.
+    fn hosted(spec: &SessionSpec) -> Option<Self> {
+        if !spec.hosted || spec.disable_tools || spec.ephemeral {
+            return None;
+        }
+        let mut source = spec.user_mcp.clone()?;
+        if spec.bot_coordinator
+            && let Some(allowed) = bot_scope(&spec.cwd)
+        {
+            source.allowed = allowed;
+        }
+        Some(source)
+    }
+
+    /// Apply the same project trust boundary to context and discovery. A Direct API
+    /// checkout cannot start a program or supply headers before an Ask card.
+    pub fn for_backend(
+        &self,
+        cwd: &Path,
+        backend: BackendId,
+        mode: ApprovalMode,
+        now_ms: i64,
+    ) -> UserMcp {
+        let direct = matches!(backend, BackendId::DirectApi(_));
+        let project = (!direct || mode == ApprovalMode::FullAccess).then_some(cwd);
+        let mut mcp = self.reachable(project, backend, now_ms);
+        if direct && mode == ApprovalMode::ReadOnly {
+            for server in mcp.servers.drain(..) {
+                mcp.skipped.push((server.name, UserMcpSkip::NotAllowed));
+            }
+        }
+        mcp
+    }
+
+    fn reachable(&self, project: Option<&Path>, backend: BackendId, now_ms: i64) -> UserMcp {
+        let mut mcp = load_config(self, project, now_ms, &std::env::vars().collect());
+        mcp.keep_reachable(backend);
+        mcp
+    }
 }
 
 /// How a server is reached, with every value resolved.
@@ -109,7 +169,7 @@ pub enum UserMcpSkip {
     SignInNeeded,
     /// Its stored access token has run out.
     SignInExpired,
-    /// Its credential is sealed by stock's credential cipher, which only omp opens.
+    /// Explicit skip from a legacy credential store. The native store has no sealed format.
     CredentialSealed,
     /// A `!command` value, which only omp runs.
     CommandValue,
@@ -136,6 +196,75 @@ impl UserMcpSkip {
     }
 }
 
+/// Shared, provider-independent index entry. The read-only hint is metadata, never an approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capability {
+    pub kind: CapabilityKind,
+    pub name: String,
+    pub when: String,
+    pub status: CapabilityStatus,
+    pub call_hint: String,
+    pub read_only: bool,
+}
+
+impl Capability {
+    /// A single line of at most 96 Unicode characters, even for multi-paragraph server descriptions.
+    pub fn summary(text: &str) -> String {
+        text.split_whitespace()
+            .enumerate()
+            .flat_map(|(i, word)| (i > 0).then_some(' ').into_iter().chain(word.chars()))
+            .filter(|c| !c.is_control())
+            .take(96)
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CapabilityKind {
+    Skill,
+    MomoTool,
+    Mcp { server: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "snake_case")]
+pub enum CapabilityStatus {
+    Ready,
+    Deferred,
+    SignInNeeded,
+    #[serde(rename = "sign_in_expired")]
+    Expired,
+    NotInstalled,
+    NotAllowed,
+    Unsupported {
+        backend: String,
+    },
+    CredentialSealed,
+    Disabled,
+    Reserved,
+    CommandValue,
+    Invalid,
+}
+
+impl UserMcpSkip {
+    pub fn status(self, backend: BackendId) -> CapabilityStatus {
+        match self {
+            Self::Reserved => CapabilityStatus::Reserved,
+            Self::Disabled => CapabilityStatus::Disabled,
+            Self::NotAllowed => CapabilityStatus::NotAllowed,
+            Self::SignInNeeded => CapabilityStatus::SignInNeeded,
+            Self::SignInExpired => CapabilityStatus::Expired,
+            Self::CredentialSealed => CapabilityStatus::CredentialSealed,
+            Self::CommandValue => CapabilityStatus::CommandValue,
+            Self::Invalid => CapabilityStatus::Invalid,
+            Self::Unsupported => CapabilityStatus::Unsupported {
+                backend: backend.to_string(),
+            },
+        }
+    }
+}
+
 /// The servers a session gets and the ones left out (by name, never with a value).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UserMcp {
@@ -147,25 +276,39 @@ impl UserMcp {
     /// The servers of a hosted session that may use tools; nothing for a one-off or tool-less session, a session the
     /// host did not start, or one without a source.
     pub fn for_session(spec: &SessionSpec) -> Self {
-        Self::for_project(spec, Some(&spec.cwd))
-    }
-
-    fn for_project(spec: &SessionSpec, project: Option<&Path>) -> Self {
-        match &spec.user_mcp {
-            Some(source) if spec.hosted && !spec.disable_tools && !spec.ephemeral => load_config(
-                source,
-                project,
-                crate::clock::wall_ms() as i64,
-                &std::env::vars().collect(),
-            ),
-            _ => Self::default(),
-        }
+        UserMcpSource::hosted(spec).map_or_else(Self::default, |source| {
+            Self::load(&source, &spec.cwd, crate::clock::wall_ms() as i64)
+        })
     }
 
     /// Reads `source` for a session in `cwd` at `now_ms`.
     pub fn load(source: &UserMcpSource, cwd: &Path, now_ms: i64) -> Self {
         let env: BTreeMap<String, String> = std::env::vars().collect();
         load_with_env(source, cwd, now_ms, &env)
+    }
+
+    /// No connections or secrets. Configured servers are deferred until their tools are discovered.
+    /// Resolve a missing server as NotInstalled only within the scope of this projection.
+    pub fn server_capabilities(&self, backend: BackendId) -> Vec<Capability> {
+        self.servers
+            .iter()
+            .map(|s| (&s.name, CapabilityStatus::Deferred))
+            .chain(
+                self.skipped
+                    .iter()
+                    .map(|(name, reason)| (name, reason.status(backend))),
+            )
+            .map(|(name, status)| Capability {
+                kind: CapabilityKind::Mcp {
+                    server: name.clone(),
+                },
+                name: name.clone(),
+                when: "MCP server".into(),
+                status,
+                call_hint: String::new(),
+                read_only: false,
+            })
+            .collect()
     }
 
     /// Leaves out every server `keep` refuses, as [`UserMcpSkip::Unsupported`].
@@ -214,12 +357,16 @@ impl UserMcp {
     /// server added, signed in to or refreshed since then reaches the session at its next turn, with no restart
     /// (Mobbin, #186: a sign-in made from an open Antigravity chat never reached it).
     pub fn fingerprint(&self) -> String {
+        Self::fingerprint_of(&self.servers)
+    }
+
+    fn fingerprint_of(servers: &[UserMcpServer]) -> String {
         use std::fmt::Write as _;
         let mut text = String::new();
         let mut field = |value: &str| {
             let _ = write!(text, "{}:{value};", value.len());
         };
-        for server in &self.servers {
+        for server in servers {
             field(&server.name);
             field(server.transport.kind());
             match &server.transport {
@@ -230,8 +377,9 @@ impl UserMcp {
                     cwd,
                 } => {
                     field(command);
+                    field(&args.len().to_string());
                     args.iter().for_each(|arg| field(arg));
-                    field("env");
+                    field(&env.len().to_string());
                     env.iter().for_each(|(k, v)| {
                         field(k);
                         field(v);
@@ -241,6 +389,7 @@ impl UserMcp {
                 UserMcpTransport::Http { url, headers }
                 | UserMcpTransport::Sse { url, headers } => {
                     field(url);
+                    field(&headers.len().to_string());
                     headers.iter().for_each(|(k, v)| {
                         field(k);
                         field(v);
@@ -418,6 +567,8 @@ fn resolve(
                 .keys()
                 .any(|k| k.eq_ignore_ascii_case("authorization"));
             if !has_header || declares_oauth {
+                // Native mcp-auth.json has only URL-keyed access strings. An unrecognized
+                // row cannot establish a sign-in or tell us that a credential was sealed.
                 let credential = &credentials[&url];
                 if let Some(access) = credential["access"].as_str().filter(|a| !a.is_empty()) {
                     if credential["expires"]
@@ -558,7 +709,7 @@ pub async fn test_server(root: &Path, cwd: &Path, config: &Value) -> Option<Vec<
     let mut client = McpClient::connect(transport, cwd).await?;
     Some(
         client
-            .list()
+            .list(Some)
             .await?
             .into_iter()
             .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
@@ -572,7 +723,7 @@ const MCP_RESPONSE_LIMIT: usize = 4 * 1024 * 1024;
 const MCP_VERSION: &str = "2025-06-18";
 enum ConnectionKind {
     Stdio {
-        _tree: detect::ChildProcessTree,
+        tree: detect::ChildProcessTree,
         child: Box<Child>,
         output: BufReader<ChildStdout>,
     },
@@ -695,7 +846,7 @@ impl McpClient {
                 let (mut child, tree) = detect::spawn_managed_child(&mut cmd, "mcp").ok()?;
                 let output = BufReader::new(child.stdout.take()?);
                 ConnectionKind::Stdio {
-                    _tree: tree,
+                    tree,
                     child: Box::new(child),
                     output,
                 }
@@ -769,6 +920,15 @@ impl McpClient {
             .request("notifications/initialized", json!({}))
             .await?;
         Some(client)
+    }
+
+    async fn close(mut self) {
+        if let ConnectionKind::Stdio { tree, child, .. } = &mut self.connection {
+            drop(child.stdin.take());
+            if !tree.terminate_and_wait(child).await {
+                eprintln!("[mcp] discovery process shutdown unconfirmed");
+            }
+        }
     }
 
     async fn request(&mut self, method: &str, params: Value) -> Option<Value> {
@@ -847,37 +1007,239 @@ impl McpClient {
         response.get("result").cloned()
     }
 
-    async fn list(&mut self) -> Option<Vec<Value>> {
+    // Settings probes only need names. Direct discovery validates each page
+    // before sending another request or retaining the connection.
+    async fn list<T>(&mut self, parse: impl Fn(Value) -> Option<T>) -> Option<Vec<T>> {
         let mut tools = Vec::new();
         let mut params = json!({});
         for _ in 0..16 {
-            let page = self.request("tools/list", params).await?;
-            tools.extend(
-                page["tools"]
-                    .as_array()?
-                    .iter()
-                    .take(128 - tools.len())
-                    .cloned(),
-            );
-            let Some(cursor) = page["nextCursor"]
-                .as_str()
-                .filter(|s| !s.is_empty() && tools.len() < 128)
-            else {
+            let mut page = self.request("tools/list", params).await?;
+            for row in page["tools"]
+                .as_array_mut()?
+                .iter_mut()
+                .take(128 - tools.len())
+            {
+                tools.push(parse(row.take())?);
+            }
+            let Some(next) = page.get("nextCursor").filter(|v| !v.is_null()) else {
                 break;
             };
+            let cursor = next.as_str()?;
+            if cursor.is_empty() || tools.len() == 128 {
+                break;
+            }
             params = json!({"cursor":cursor});
         }
         Some(tools)
     }
 }
 
+// Cache only the tool definitions. Neither an initialized connection nor a transport
+// (which may contain credentials) can leave the request that opened it.
+const LIST_TTL: Duration = Duration::from_secs(60);
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+type CacheKey = (String, Option<PathBuf>);
+
+struct ListedTool {
+    original: String,
+    description: String,
+    when: String,
+    read_only: bool,
+    input_schema: Value,
+}
+
+impl ListedTool {
+    fn parse(mut tool: Value) -> Option<Self> {
+        let original = tool["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())?
+            .to_owned();
+        let description = tool["description"].as_str().unwrap_or(&original).to_owned();
+        // MCP tool arguments are an object. Keep accepting an unconstrained
+        // schema, but reject malformed root keywords before caching it.
+        let schema = tool["inputSchema"].as_object()?;
+        if schema.get("type").is_some_and(|kind| kind != "object")
+            || schema.get("properties").is_some_and(|p| !p.is_object())
+            || schema.get("required").is_some_and(|r| {
+                r.as_array()
+                    .is_none_or(|names| !names.iter().all(Value::is_string))
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            original,
+            when: Capability::summary(&description),
+            description,
+            read_only: tool["annotations"]["readOnlyHint"] == true,
+            input_schema: tool["inputSchema"].take(),
+        })
+    }
+}
+
+struct Listing {
+    at: Instant,
+    tools: Arc<[ListedTool]>,
+    bytes: usize,
+}
+
+static LISTINGS: Mutex<BTreeMap<CacheKey, Listing>> = Mutex::new(BTreeMap::new());
+
+struct ServerTools {
+    transport: UserMcpTransport,
+    client: Option<McpClient>,
+    tools: Arc<[ListedTool]>,
+}
+
+impl ServerTools {
+    async fn discover(server: UserMcpServer, root: &Path, keep_client: bool) -> Option<Self> {
+        // Relative stdio commands and servers inspecting their working directory
+        // must never reuse a different project's tools.
+        let key = (
+            UserMcp::fingerprint_of(std::slice::from_ref(&server)),
+            matches!(server.transport, UserMcpTransport::Stdio { .. }).then(|| root.to_owned()),
+        );
+        {
+            let mut entries = LISTINGS.relock();
+            entries.retain(|_, entry| entry.at.elapsed() < LIST_TTL);
+            if let Some(hit) = entries.get(&key) {
+                return Some(Self {
+                    transport: server.transport,
+                    client: None,
+                    tools: hit.tools.clone(),
+                });
+            }
+        }
+        let deadline = Instant::now() + DISCOVERY_TIMEOUT;
+        let mut client = timeout_at(deadline, McpClient::connect(server.transport.clone(), root))
+            .await
+            .ok()??;
+        // A malformed page is a discovery failure. A partial or empty cached success
+        // would hide the server's tools for the entire TTL.
+        let listing = timeout_at(deadline, client.list(ListedTool::parse))
+            .await
+            .ok()
+            .flatten();
+        let client = if keep_client && listing.as_ref().is_some_and(|list| !list.is_empty()) {
+            Some(client)
+        } else {
+            client.close().await;
+            None
+        };
+        let tools: Arc<[ListedTool]> = listing?.into();
+        // The wire limit is per page. A multi-page listing may be larger than
+        // the cache budget and is still usable by the current turn.
+        let bytes: usize = tools
+            .iter()
+            .map(|tool| {
+                tool.original.len()
+                    + tool.description.len()
+                    + tool.when.len()
+                    + tool.input_schema.to_string().len()
+            })
+            .sum();
+        if bytes <= MCP_RESPONSE_LIMIT {
+            let mut entries = LISTINGS.relock();
+            let mut total = entries.values().map(|e| e.bytes).sum::<usize>() + bytes;
+            while total > 2 * MCP_RESPONSE_LIMIT || entries.len() >= 64 {
+                let Some(oldest) = entries
+                    .iter()
+                    .min_by_key(|(_, e)| e.at)
+                    .map(|(key, _)| key.clone())
+                else {
+                    break;
+                };
+                if let Some(old) = entries.remove(&oldest) {
+                    total -= old.bytes;
+                }
+            }
+            entries.insert(
+                key,
+                Listing {
+                    at: Instant::now(),
+                    tools: tools.clone(),
+                    bytes,
+                },
+            );
+        }
+        Some(Self {
+            transport: server.transport,
+            client,
+            tools,
+        })
+    }
+}
+
+struct TurnClient {
+    server: String,
+    bot: bool,
+    transport: UserMcpTransport,
+    root: PathBuf,
+    client: Option<McpClient>,
+}
+
+impl TurnClient {
+    fn allowed(&self) -> bool {
+        !self.bot
+            || !matches!(bot_scope(&self.root), Some(Some(allowed)) if !allowed.contains(&self.server))
+    }
+
+    async fn call(&mut self, original: &str, args: &Value) -> Option<ToolExecutionResult> {
+        let denied = || ToolExecutionResult {
+            is_error: true,
+            output: UserMcpSkip::NotAllowed.code().into(),
+        };
+        // A cached listing starts nothing until the first admitted call.
+        if self.client.is_none() {
+            if !self.allowed() {
+                return Some(denied());
+            }
+            self.client = Some(McpClient::connect(self.transport.clone(), &self.root).await?);
+        }
+        // Both an approval card and the initialize handshake can outlast a grant.
+        if !self.allowed() {
+            if let Some(client) = self.client.take() {
+                client.close().await;
+            }
+            return Some(denied());
+        }
+        let value = self
+            .client
+            .as_mut()?
+            .request("tools/call", json!({"name":original,"arguments":args}))
+            .await?;
+        Some(ToolExecutionResult {
+            is_error: value["isError"].as_bool().unwrap_or(false),
+            output: value.to_string(),
+        })
+    }
+}
+
+/// Discover admitted MCP tools without holding a server open for an eventual call.
+/// Keep this off the session start path. Server states need no network or subprocess.
+pub async fn discover_mcp_tools(spec: &SessionSpec, backend: BackendId) -> Vec<Capability> {
+    let mut tools = vec![];
+    DirectMcp::list(spec, backend, &mut vec![], Some(&mut tools)).await;
+    tools
+}
+
 #[derive(Default)]
 pub(crate) struct DirectMcp {
-    clients: Vec<McpClient>,
+    clients: Vec<TurnClient>,
     routes: BTreeMap<String, (usize, String)>,
+    failed_servers: BTreeSet<String>,
 }
 
 impl DirectMcp {
+    pub(crate) fn server_for(&self, name: &str) -> Option<&str> {
+        let (index, _) = self.routes.get(name)?;
+        Some(&self.clients[*index].server)
+    }
+
+    pub(crate) fn discovery_failed(&self, server: &str) -> bool {
+        self.failed_servers.contains(server)
+    }
+
     pub(crate) fn has_tools(&self) -> bool {
         !self.routes.is_empty()
     }
@@ -887,40 +1249,56 @@ impl DirectMcp {
         backend: crate::agent::BackendId,
         schemas: &mut Vec<ToolSchema>,
     ) -> Self {
+        Self::list(spec, backend, schemas, None).await
+    }
+
+    async fn list(
+        spec: &SessionSpec,
+        backend: BackendId,
+        schemas: &mut Vec<ToolSchema>,
+        mut summaries: Option<&mut Vec<Capability>>,
+    ) -> Self {
+        if spec.approval_mode == ApprovalMode::ReadOnly {
+            return Self::default();
+        }
         // Discovery itself starts processes and can send configured headers.
         // A checkout cannot supply either before an Ask card has even appeared.
-        let project = (spec.approval_mode == crate::agent::ApprovalMode::FullAccess)
-            .then_some(spec.cwd.as_path());
-        let mut mcp = UserMcp::for_project(spec, project);
-        mcp.keep_reachable(backend);
+        let project =
+            (spec.approval_mode == ApprovalMode::FullAccess).then_some(spec.cwd.as_path());
+        let Some(source) = UserMcpSource::hosted(spec) else {
+            return Self::default();
+        };
+        let mcp = source.reachable(project, backend, crate::clock::wall_ms() as i64);
         let mut group = tokio::task::JoinSet::new();
+        let keep_client = summaries.is_none();
+        let mut result = Self::default();
         for server in mcp.servers {
+            // Only an admitted server can be temporarily unavailable. Remove
+            // successes below, including a confirmed empty list.
+            result.failed_servers.insert(server.name.clone());
             let root = spec.cwd.clone();
             group.spawn(async move {
-                timeout(Duration::from_secs(10), async move {
-                    let mut client = McpClient::connect(server.transport, &root).await?;
-                    let tools = client.list().await?;
-                    Some((server.name, client, tools))
-                })
-                .await
-                .ok()
-                .flatten()
+                let name = server.name.clone();
+                let tools = ServerTools::discover(server, &root, keep_client).await;
+                (name, tools)
             });
         }
         let mut found = BTreeMap::new();
-        while let Some(result) = group.join_next().await {
-            if let Ok(Some((name, client, tools))) = result {
-                found.insert(name, (client, tools));
+        while let Some(joined) = group.join_next().await {
+            match joined {
+                Ok((name, Some(tools))) => {
+                    result.failed_servers.remove(&name);
+                    found.insert(name, tools);
+                }
+                Ok((name, None)) => eprintln!("[mcp] discovery failed or timed out for {name:?}"),
+                Err(_) => eprintln!("[mcp] discovery task failed"),
             }
         }
-        let mut result = Self::default();
-        for (server, (client, tools)) in found {
+        for (server, listing) in found {
             let index = result.clients.len();
-            result.clients.push(client);
-            for tool in tools {
-                let Some(original) = tool["name"].as_str().filter(|s| !s.is_empty()) else {
-                    continue;
-                };
+            let before = result.routes.len();
+            for tool in listing.tools.iter() {
+                let original = tool.original.as_str();
                 // A provider-safe alias must not conceal a blocked file writer.
                 if spec.bot_coordinator && crate::agent::bot_guard::file_writer_name(original) {
                     continue;
@@ -935,17 +1313,44 @@ impl DirectMcp {
                     name.push('_');
                     name.push_str(&crate::sha256_hex(wire.as_bytes())[..12]);
                 }
-                if schemas.iter().any(|t| t.name == name) || !tool["inputSchema"].is_object() {
+                if result.routes.contains_key(&name) || schemas.iter().any(|t| t.name == name) {
                     continue;
                 }
                 result
                     .routes
                     .insert(name.clone(), (index, original.to_owned()));
-                schemas.push(ToolSchema {
-                    name,
-                    description: tool["description"].as_str().unwrap_or(original).to_owned(),
-                    input_schema: tool["inputSchema"].clone(),
+                if let Some(summaries) = summaries.as_mut() {
+                    summaries.push(Capability {
+                        kind: CapabilityKind::Mcp {
+                            server: server.clone(),
+                        },
+                        name: name.clone(),
+                        when: tool.when.clone(),
+                        status: CapabilityStatus::Deferred,
+                        call_hint: match backend {
+                            BackendId::DirectApi(_) => format!("load_tools if listed, then {name}"),
+                            _ => format!("Use {original} on {server} via {backend}"),
+                        },
+                        read_only: tool.read_only,
+                    });
+                } else {
+                    schemas.push(ToolSchema {
+                        name,
+                        description: tool.description.clone(),
+                        input_schema: tool.input_schema.clone(),
+                    });
+                }
+            }
+            if result.routes.len() > before {
+                result.clients.push(TurnClient {
+                    server,
+                    bot: spec.bot_coordinator,
+                    transport: listing.transport,
+                    root: spec.cwd.clone(),
+                    client: listing.client,
                 });
+            } else if let Some(client) = listing.client {
+                client.close().await;
             }
         }
         result
@@ -953,24 +1358,18 @@ impl DirectMcp {
 
     pub(crate) async fn call(&mut self, name: &str, args: &Value) -> Option<ToolExecutionResult> {
         let (index, original) = self.routes.get(name)?;
-        let result = timeout(
-            Duration::from_secs(60),
-            self.clients[*index].request("tools/call", json!({"name":original,"arguments":args})),
+        let call = self.clients[*index].call(original, args);
+        Some(
+            timeout(Duration::from_secs(60), call)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| ToolExecutionResult {
+                    is_error: true,
+                    output: "MCP call failed or timed out. Check for side effects before retrying."
+                        .into(),
+                }),
         )
-        .await
-        .ok()
-        .flatten();
-        Some(match result {
-            Some(value) => ToolExecutionResult {
-                is_error: value["isError"].as_bool().unwrap_or(false),
-                output: value.to_string(),
-            },
-            None => ToolExecutionResult {
-                is_error: true,
-                output: "MCP call failed or timed out. Check for side effects before retrying."
-                    .into(),
-            },
-        })
     }
 }
 
@@ -1032,6 +1431,292 @@ pub(crate) mod tests {
         .await
         .expect("the batch shim did not respond");
         assert!(client.is_some());
+    }
+
+    #[test]
+    fn mcp_fingerprint_delimits_stdio_arguments_and_environment() {
+        let fingerprint = |args: &[&str], env: Value| {
+            let dir = agent_dir(
+                &json!({"mcpServers":{"local":{
+                    "command":"server","args":args,"env":env,"envPolicy":"literal"
+                }}}),
+                &[],
+            );
+            let mcp = load_mobbin(dir.path());
+            assert_eq!(mcp.servers.len(), 1);
+            mcp.fingerprint()
+        };
+        assert_ne!(
+            fingerprint(&["env", "K"], json!({})),
+            fingerprint(&[], json!({"K":"env"}))
+        );
+    }
+
+    #[test]
+    fn native_mcp_oauth_requires_an_access_string_and_never_guesses_a_sealed_format() {
+        let url = "https://notes.example/mcp";
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        for value in [
+            json!({"ciphertext":"private"}),
+            json!({"access":{"ciphertext":"private"}}),
+            json!({"access":""}),
+        ] {
+            let dir = agent_dir(
+                &json!({"mcpServers":{"notes":{"type":"http","url":url,"oauth":{}}}}),
+                &[(url, value, None)],
+            );
+            let source = hosted_spec(dir.path()).user_mcp.unwrap();
+            let mcp = source.for_backend(dir.path(), backend, ApprovalMode::Ask, 0);
+            assert_eq!(mcp.skipped, [("notes".into(), UserMcpSkip::SignInNeeded)]);
+            assert_eq!(
+                mcp.server_capabilities(backend)[0].status,
+                CapabilityStatus::SignInNeeded
+            );
+        }
+        assert_eq!(
+            json!(UserMcpSkip::CredentialSealed.status(backend)),
+            json!({"code":"credential_sealed"})
+        );
+    }
+
+    #[test]
+    fn server_capabilities_use_stable_skip_codes_and_exclude_transport_values() {
+        let mut mcp = UserMcp::default();
+        for reason in [
+            UserMcpSkip::Reserved,
+            UserMcpSkip::Disabled,
+            UserMcpSkip::NotAllowed,
+            UserMcpSkip::SignInNeeded,
+            UserMcpSkip::SignInExpired,
+            UserMcpSkip::Invalid,
+            UserMcpSkip::CommandValue,
+            UserMcpSkip::Unsupported,
+        ] {
+            mcp.skipped.push((reason.code().to_owned(), reason));
+        }
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        let caps = mcp.server_capabilities(backend);
+        assert_eq!(caps.len(), mcp.skipped.len());
+        for cap in caps {
+            let encoded = json!(cap);
+            assert_eq!(encoded["status"]["code"], cap.name);
+            if cap.name == "unsupported" {
+                assert_eq!(encoded["status"]["backend"], backend.to_string());
+            }
+            assert_eq!(serde_json::from_value::<Capability>(encoded).unwrap(), cap);
+        }
+    }
+
+    // Each fixture owns its folder. The installed lookup can serve concurrent tests.
+    pub(crate) fn bot_permissions(dir: &Path) -> PathBuf {
+        install_bot_scope(|cwd| {
+            let bytes = fs::read(Path::new(cwd).join("fixture-bot-scope")).ok()?;
+            Some(serde_json::from_slice(&bytes).unwrap())
+        });
+        dir.join("fixture-bot-scope")
+    }
+
+    #[test]
+    fn cli_mcp_projection_and_fingerprint_follow_live_bot_permissions() {
+        use crate::agent::ProviderCliKind::{Antigravity, ClaudeCode, Codex};
+        let dir = agent_dir(&json!({"mcpServers":{"notes":{"command":"notes"}}}), &[]);
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        spec.bot_coordinator = true;
+        let permissions = bot_permissions(dir.path());
+        let initial = session_fingerprint(&spec);
+        for cli in [ClaudeCode, Codex, Antigravity] {
+            let projected = || {
+                let mut mcp = UserMcp::for_session(&spec);
+                mcp.keep_reachable(BackendId::ProviderCli(cli));
+                mcp
+            };
+            fs::write(&permissions, "[]").unwrap();
+            assert_eq!(
+                projected().skipped,
+                [("notes".into(), UserMcpSkip::NotAllowed)]
+            );
+            assert_ne!(session_fingerprint(&spec), initial);
+            fs::write(&permissions, r#"["notes"]"#).unwrap();
+            assert_eq!(projected().servers[0].name, "notes");
+            assert_eq!(session_fingerprint(&spec), initial);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cached_mcp_call_rechecks_revocation_during_initialize_and_reaps_the_client() {
+        let script = LIST_NOTES
+            .replace(
+                "read -r init",
+                r#"read -r init
+            if [ -f primed ]; then echo '[]' > fixture-bot-scope; fi
+            : > primed"#,
+            )
+            .replace("*tools/call*) echo", "*tools/call*) : > called; echo");
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
+            &[],
+        );
+        fs::write(bot_permissions(dir.path()), "null").unwrap();
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        spec.bot_coordinator = true;
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        let tools = discover_mcp_tools(&spec, backend).await;
+        let mut direct = DirectMcp::discover(&spec, backend, &mut vec![]).await;
+        let launches = || fs::read_to_string(dir.path().join("launches")).unwrap();
+        assert_eq!(launches().lines().count(), 1);
+        let reply = direct.call(&tools[0].name, &json!({})).await.unwrap();
+        assert!(!dir.path().join("called").exists());
+        assert!(reply.is_error && reply.output.contains("not_allowed"));
+        assert_eq!(launches().lines().count(), 2);
+        assert!(!crate::sys::alive(
+            launches().lines().last().unwrap().parse().unwrap()
+        ));
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn expire_stdio_listing(root: &Path) {
+        // Do not advance the clock of another fixture sharing the cache.
+        for ((_, cwd), listing) in LISTINGS.relock().iter_mut() {
+            if cwd.as_deref() == Some(root) {
+                listing.at -= LIST_TTL;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) const LIST_NOTES: &str = r#"
+            echo $$ >> launches
+            read -r init
+            echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+            read -r notice
+            read -r list
+            if [ -f bad-list ]; then echo '{"jsonrpc":"2.0","id":3,"result":{"tools":[{}]}}'; exit; fi
+            case "$list" in *tools/call*) echo '{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"ok"}]}}'; exit;; esac
+            printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"find","description":" Find\n  notes ","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}},{"name":"save","inputSchema":{"type":"object"}}]}}'
+            read -r call
+        "#;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn discovery_closes_the_process_and_keeps_only_the_servers_read_only_hint() {
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",LIST_NOTES]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        let launches = || fs::read_to_string(dir.path().join("launches")).unwrap();
+        let tools = discover_mcp_tools(&spec, backend).await;
+        let pid = launches().trim().parse().unwrap();
+        assert!(!crate::sys::alive(pid) && !crate::sys::group_alive(pid));
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0].name, "mcp__local__find");
+        assert_eq!(tools[0].when, "Find notes");
+        assert!(tools[0].read_only);
+        assert!(!tools[1].read_only);
+        assert_eq!(discover_mcp_tools(&spec, backend).await, tools);
+        let mut schemas = vec![];
+        let mut direct = DirectMcp::discover(&spec, backend, &mut schemas).await;
+        assert_eq!(launches().lines().count(), 1);
+        assert_eq!(schemas[0].name, tools[0].name);
+        let reply = direct.call(&tools[0].name, &json!({})).await.unwrap();
+        assert!(!reply.is_error && reply.output.contains("ok"));
+        assert_eq!(launches().lines().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mcp_discovery_reuses_a_listing_until_the_server_changes() {
+        let config = |token| json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",LIST_NOTES],"env":{"KEY":token}}}});
+        let dir = agent_dir(&config("first"), &[]);
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        let backend =
+            crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        let launches = || fs::read_to_string(dir.path().join("launches")).unwrap();
+        for _ in 0..2 {
+            let mut schemas = vec![];
+            let result = DirectMcp::discover(&spec, backend, &mut schemas).await;
+            assert!(result.has_tools());
+            assert_eq!(schemas[0].name, "mcp__local__find");
+        }
+        assert_eq!(launches().lines().count(), 1);
+        fs::write(dir.path().join("mcp.json"), config("rotated").to_string()).unwrap();
+        assert!(
+            DirectMcp::discover(&spec, backend, &mut vec![])
+                .await
+                .has_tools()
+        );
+        assert_eq!(launches().lines().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_listing_reaps_the_process_and_retries_without_caching_the_failure() {
+        check_listing_failure("invalid").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn malformed_mcp_tool_reaps_the_direct_client_and_never_caches_the_listing() {
+        check_listing_failure(r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"find"}]}}"#)
+            .await;
+        check_listing_failure(r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"ok","inputSchema":{}},{"name":"bad","inputSchema":null}]}}"#).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invalid_mcp_input_schema_type_is_never_cached() {
+        for kind in [json!(42), json!("bogus"), json!(null)] {
+            let response = json!({"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"find","inputSchema":{"type":kind}}]}});
+            check_listing_failure(&response.to_string()).await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn invalid_mcp_first_page_stops_before_requesting_the_next_cursor() {
+        check_listing_failure(
+            r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"bad"}],"nextCursor":"more"}}"#,
+        )
+        .await;
+    }
+
+    #[cfg(unix)]
+    async fn check_listing_failure(response: &str) {
+        let script = LIST_NOTES
+            .replace(
+                "read -r list",
+                r#"read -r list
+            if [ ! -f retry ]; then
+                : > retry
+                echo 'RESPONSE'
+                if read -r more; then : > second-page; fi
+                exit
+            fi"#,
+            )
+            .replace("RESPONSE", response);
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        let direct = DirectMcp::discover(&spec, backend, &mut vec![]).await;
+        assert!(!direct.has_tools());
+        let pid = fs::read_to_string(dir.path().join("launches"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(!crate::sys::alive(pid));
+        assert!(!dir.path().join("second-page").exists());
+        assert_eq!(discover_mcp_tools(&spec, backend).await.len(), 2);
     }
 
     #[cfg(unix)]
@@ -1216,22 +1901,18 @@ pub(crate) mod tests {
             &json!({
                 "disabledServers": ["listed-off"],
                 "mcpServers": {
-                    "sealed": {"type": "http", "url": "https://sealed.example/mcp","auth":{"type":"oauth"}},
+                    "missing": {"type": "http", "url": "https://missing.example/mcp","auth":{"type":"oauth"}},
                     "cmd": {"command": "x", "env": {"TOKEN": "!op read secret"}},
                     "off": {"command": "x", "enabled": false},
                     "listed-off": {"command": "x"},
                     "broken": {"type": "http"},
                 }
             }),
-            &[(
-                "mcp_oauth:profile:default:https://sealed.example/mcp",
-                json!({"ciphertext": true}),
-                Some("salt"),
-            )],
+            &[],
         );
         let mcp = load_mobbin(dir.path());
         assert!(mcp.servers.is_empty(), "{mcp:?}");
-        assert_eq!(skipped(&mcp, "sealed"), Some(UserMcpSkip::SignInNeeded));
+        assert_eq!(skipped(&mcp, "missing"), Some(UserMcpSkip::SignInNeeded));
         assert_eq!(skipped(&mcp, "cmd"), Some(UserMcpSkip::CommandValue));
         assert_eq!(skipped(&mcp, "off"), Some(UserMcpSkip::Disabled));
         assert_eq!(skipped(&mcp, "listed-off"), Some(UserMcpSkip::Disabled));
