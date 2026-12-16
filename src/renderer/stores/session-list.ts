@@ -97,14 +97,38 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			? { sessions: seeded, isLoading: false, live: false, error: null }
 			: INITIAL_STATE,
 	);
+	/** The rows this feed last wrote to its snapshot (its first {@link SNAPSHOT_ROWS}, the objects themselves). */
+	let savedRows: readonly SessionInfo[] | null = null;
 	let saveTimer: number | undefined;
-	const remember = () => {
-		window.clearTimeout(saveTimer);
-		saveTimer = window.setTimeout(
-			() => snapshots().write("sessions", ns, scope, store.getState().sessions.slice(0, SNAPSHOT_ROWS)),
-			SNAPSHOT_DELAY_MS,
-		);
+	/** Whether the snapshot lacks `rows`: not the rows this feed last wrote, or that write is no longer what it holds. */
+	const unsaved = (rows: readonly SessionInfo[]): boolean => {
+		const count = Math.min(rows.length, SNAPSHOT_ROWS);
+		if (savedRows === null || savedRows.length !== count) return true;
+		for (let i = 0; i < count; i++) if (savedRows[i] !== rows[i]) return true;
+		return !snapshots().keep("sessions", ns, scope);
 	};
+	/**
+	 * Writes the rows shown once they rest. Only new rows (`changed`) put the write off again; rows the snapshot already
+	 * holds schedule nothing and serialize nothing, and an answer that changed nothing leaves a pending write alone.
+	 */
+	const remember = (changed: boolean) => {
+		if (saveTimer !== undefined && !changed) return;
+		window.clearTimeout(saveTimer);
+		saveTimer = undefined;
+		if (!unsaved(store.getState().sessions)) return;
+		saveTimer = window.setTimeout(() => {
+			saveTimer = undefined;
+			const rows = store.getState().sessions;
+			if (!unsaved(rows)) return;
+			const head = rows.slice(0, SNAPSHOT_ROWS);
+			savedRows = snapshots().write("sessions", ns, scope, head) ? head : null;
+		}, SNAPSHOT_DELAY_MS);
+	};
+	/**
+	 * What the last deletion check of the local list's copy saw: the global rows it held against, and that copy's stored
+	 * text. The same rows against the same text find the same thing, so they are not parsed and compared again.
+	 */
+	let fenced: { rows: readonly SessionInfo[]; text: string | null } | null = null;
 	let holders = 0;
 	/** Bumped on release or deletion: answers taken before either are dropped. */
 	let generation = 0;
@@ -150,19 +174,27 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 				live: verified,
 				error: null,
 			});
-		if (sessions !== state.sessions || !state.error) remember();
+		remember(sessions !== state.sessions);
 		// The global list holds every session, so a row of the local list's last-known copy it lacks was deleted,
-		// possibly on another device: dropped now, before that list next paints it (a phone reload, a mount).
+		// possibly on another device: dropped now, before that list next paints it (a phone reload, a mount). Checked
+		// again whenever either side moved: these rows, or that copy (whoever wrote it).
 		if (verified && scope === "global") {
-			const live = new Set(list.map(session => session.path));
-			const cached = snapshots().read<SessionInfo[]>("sessions", ns, "local")?.value;
-			if (Array.isArray(cached) && cached.some(session => !live.has(session.path)))
-				snapshots().write(
-					"sessions",
-					ns,
-					"local",
-					cached.filter(session => live.has(session.path)),
-				);
+			const text = snapshots().peek("sessions", ns, "local");
+			if (fenced === null || fenced.rows !== sessions || fenced.text !== text) {
+				if (text !== null) {
+					const live = new Set(sessions.map(session => session.path));
+					const cached = snapshots().read<SessionInfo[]>("sessions", ns, "local")?.value;
+					if (Array.isArray(cached) && cached.some(session => !live.has(session.path)))
+						snapshots().write(
+							"sessions",
+							ns,
+							"local",
+							cached.filter(session => live.has(session.path)),
+						);
+				}
+				// What the copy holds after the check (pruned, or dropped by `read` as unreadable or aged out).
+				fenced = { rows: sessions, text: text === null ? null : snapshots().peek("sessions", ns, "local") };
+			}
 		}
 	};
 

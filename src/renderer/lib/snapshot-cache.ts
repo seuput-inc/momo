@@ -40,6 +40,10 @@ export const KIND_LIMITS: Record<SnapshotKind, number> = {
 };
 /** A snapshot older than this is not shown as the last known state (a month-old guess is a lie, not a hint). */
 export const SNAPSHOT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+/** An unchanged value kept (`keep`) is written again once its write is this old, so a value in use never ages out. */
+export const REWRITE_AFTER_MS = 24 * 60 * 60 * 1000;
+/** A stored time further ahead of the clock than this means the clock went back: the value is not trusted. */
+export const CLOCK_AHEAD_MS = 60_000;
 
 export interface SnapshotStorage {
 	readonly length: number;
@@ -126,6 +130,18 @@ export interface SnapshotCache {
 	read<T>(kind: SnapshotKind, ns: string, key: string, maxAgeMs?: number): SnapshotRead<T> | null;
 	/** Scrubs, bounds and stores `value`; false when it was not kept (too big, no storage, storage full twice). */
 	write<T>(kind: SnapshotKind, ns: string, key: string, value: T): boolean;
+	/**
+	 * The entry's stored text as it is now, unparsed (null: none, or no storage). A reader that already acted on this
+	 * text can tell it is unchanged, whoever wrote it (another window of this origin too), without parsing it again.
+	 */
+	peek(kind: SnapshotKind, ns: string, key: string): string | null;
+	/**
+	 * For a writer whose value did not change: keeps the entry this cache last wrote at this key the newest for
+	 * eviction without serializing it again, and says whether it could. False when this cache did not write it, it is
+	 * gone or no longer that write (evicted, or written over by another window), or that write is older than
+	 * {@link REWRITE_AFTER_MS}: the writer then writes it again.
+	 */
+	keep(kind: SnapshotKind, ns: string, key: string): boolean;
 	remove(kind: SnapshotKind, ns: string, key: string): void;
 	/** Forget everything of one namespace (an unpaired or blocked host, a signed-out device). */
 	clearNamespace(ns: string): void;
@@ -138,6 +154,8 @@ export interface SnapshotCache {
 
 export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOptions): SnapshotCache {
 	let index: Index | null = null;
+	/** When this cache last wrote each entry (its stored `at`), until the entry goes. */
+	const written = new Map<string, number>();
 
 	const readIndex = (): Index => {
 		if (index) return index;
@@ -193,6 +211,15 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 			// Nothing to do.
 		}
 		delete readIndex()[storageKey];
+		written.delete(storageKey);
+	};
+
+	const stored = (storageKey: string): string | null => {
+		try {
+			return storage?.getItem(storageKey) ?? null;
+		} catch {
+			return null;
+		}
 	};
 
 	const total = (): number => Object.values(readIndex()).reduce((sum, entry) => sum + entry[1], 0);
@@ -222,7 +249,7 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 				const raw = storage.getItem(storageKey);
 				if (raw === null) return null;
 				const stored = JSON.parse(raw) as Stored<T>;
-				if (stored.v !== SNAPSHOT_VERSION || now() - stored.at > maxAgeMs || stored.at > now() + 60_000) {
+				if (stored.v !== SNAPSHOT_VERSION || now() - stored.at > maxAgeMs || stored.at > now() + CLOCK_AHEAD_MS) {
 					drop(storageKey);
 					saveIndex();
 					return null;
@@ -236,9 +263,10 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 
 		write<T>(kind: SnapshotKind, ns: string, key: string, value: T): boolean {
 			if (!storage) return false;
+			const at = now();
 			let raw: string;
 			try {
-				raw = JSON.stringify({ v: SNAPSHOT_VERSION, at: now(), d: scrub(value) } satisfies Stored<T>);
+				raw = JSON.stringify({ v: SNAPSHOT_VERSION, at, d: scrub(value) } satisfies Stored<T>);
 			} catch {
 				return false;
 			}
@@ -246,11 +274,13 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 			const storageKey = keyOf(kind, ns, key);
 			const entries = readIndex();
 			delete entries[storageKey];
+			written.delete(storageKey);
 			evictTo(kind, KIND_LIMITS[kind] - 1, raw.length);
 			for (let attempt = 0; attempt < 2; attempt++) {
 				try {
 					storage.setItem(storageKey, raw);
 					entries[storageKey] = [now(), raw.length];
+					written.set(storageKey, at);
 					saveIndex();
 					return true;
 				} catch {
@@ -262,6 +292,33 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 			}
 			saveIndex();
 			return false;
+		},
+
+		peek(kind, ns, key) {
+			return stored(keyOf(kind, ns, key));
+		},
+
+		keep(kind, ns, key) {
+			if (!storage) return false;
+			const storageKey = keyOf(kind, ns, key);
+			const at = written.get(storageKey);
+			const entry = readIndex()[storageKey];
+			if (at === undefined || entry === undefined) return false;
+			// Old enough to write again, or written ahead of a clock that went back (`read` would drop it): write again.
+			const current = now();
+			if (current - at > REWRITE_AFTER_MS || at > current + CLOCK_AHEAD_MS) {
+				written.delete(storageKey);
+				return false;
+			}
+			// The stored text opens with this write's own time and has its length: no other write put it there.
+			const raw = stored(storageKey);
+			if (raw === null || raw.length !== entry[1] || !raw.startsWith(`{"v":${SNAPSHOT_VERSION},"at":${at},`)) {
+				written.delete(storageKey);
+				return false;
+			}
+			// Recency only: the index is saved with the next write, and a lost touch costs one early eviction at most.
+			entry[0] = current;
+			return true;
 		},
 
 		remove(kind, ns, key) {

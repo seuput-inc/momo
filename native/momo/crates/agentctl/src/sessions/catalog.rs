@@ -320,10 +320,11 @@ fn native_rows(
     let mut native_ready = true;
     let mut promoted = BTreeMap::new();
     let mut titled = HashSet::new();
-    match store.list_ids() {
-        Ok(ids) => {
-            for id in ids {
-                let (header, modified) = match store.catalog_header(&id) {
+    // Unchanged journals of a watched folder come from the last list's reads; each row below is made anew.
+    match super::catalog_watch::catalog_headers(store) {
+        Ok(listed) => {
+            for (id, read) in listed {
+                let (header, modified) = match read {
                     Ok(Some(meta)) => meta,
                     Ok(None) => continue,
                     Err(_) => {

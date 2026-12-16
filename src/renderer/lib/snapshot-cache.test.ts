@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+	CLOCK_AHEAD_MS,
 	createDeferredWriter,
 	createSnapshotCache,
 	ENTRY_MAX_CHARS,
 	KIND_LIMITS,
+	REWRITE_AFTER_MS,
 	SNAPSHOT_MAX_AGE_MS,
 	SNAPSHOT_VERSION,
 	type SnapshotStorage,
@@ -140,6 +142,84 @@ describe("snapshot cache", () => {
 		const cache = createSnapshotCache({ storage: null });
 		expect(cache.write("tabs", "local", "m", 1)).toBe(false);
 		expect(cache.read("tabs", "local", "m")).toBeNull();
+		expect(cache.peek("tabs", "local", "m")).toBeNull();
+		expect(cache.keep("tabs", "local", "m")).toBe(false);
+	});
+
+	it("peeks at the stored text, whoever wrote it, without parsing it", () => {
+		const { cache, storage } = make();
+		expect(cache.peek("sessions", "local", "local")).toBeNull();
+		cache.write("sessions", "local", "local", [{ path: "/a" }]);
+		const key = `omp.snap.${SNAPSHOT_VERSION}.sessions.local.local`;
+		expect(cache.peek("sessions", "local", "local")).toBe(storage.getItem(key));
+		storage.setItem(key, "another window's text");
+		expect(cache.peek("sessions", "local", "local")).toBe("another window's text");
+	});
+
+	it("keeps an unchanged entry it wrote the newest without writing it, until another write or its age says otherwise", () => {
+		const { cache, clock, storage } = make();
+		const writes: string[] = [];
+		const setItem = storage.setItem.bind(storage);
+		storage.setItem = (key, value) => {
+			writes.push(key);
+			setItem(key, value);
+		};
+		// Nothing written here yet: there is nothing to keep.
+		expect(cache.keep("sessions", "local", "global")).toBe(false);
+		cache.write("sessions", "local", "global", [{ path: "/a" }]);
+		clock.t += 10;
+		cache.write("sessions", "local", "other", "x".repeat(10));
+		clock.t += 10;
+		writes.length = 0;
+		expect(cache.keep("sessions", "local", "global")).toBe(true);
+		expect(writes).toEqual([]);
+		// Kept as the newest: the entry written after it is the oldest and goes first.
+		const limit = KIND_LIMITS.sessions;
+		for (let i = 0; i < limit - 2; i++) {
+			clock.t += 1;
+			cache.write("sessions", "local", `k${i}`, i);
+		}
+		clock.t += 1;
+		cache.write("sessions", "local", "last", 0);
+		expect(cache.read("sessions", "local", "other")).toBeNull();
+		expect(cache.read("sessions", "local", "global")?.value).toEqual([{ path: "/a" }]);
+
+		// Another window wrote over it (its own write, its own time): no longer this write, so the writer writes again.
+		const key = `omp.snap.${SNAPSHOT_VERSION}.sessions.local.global`;
+		storage.setItem(key, JSON.stringify({ v: SNAPSHOT_VERSION, at: clock.t + 3, d: [{ path: "/b" }] }));
+		expect(cache.keep("sessions", "local", "global")).toBe(false);
+		cache.write("sessions", "local", "global", [{ path: "/a" }]);
+		expect(cache.keep("sessions", "local", "global")).toBe(true);
+		// Gone (removed, evicted): nothing to keep.
+		cache.remove("sessions", "local", "global");
+		expect(cache.keep("sessions", "local", "global")).toBe(false);
+		// Written a day ago: written again, so a value in use never ages out.
+		cache.write("sessions", "local", "global", [{ path: "/a" }]);
+		clock.t += REWRITE_AFTER_MS;
+		expect(cache.keep("sessions", "local", "global")).toBe(true);
+		clock.t += 1;
+		expect(cache.keep("sessions", "local", "global")).toBe(false);
+		expect(REWRITE_AFTER_MS).toBeLessThan(SNAPSHOT_MAX_AGE_MS);
+	});
+
+	it("does not keep a write the clock went back past, which a later read would drop, but has it written again", () => {
+		const { cache, clock, storage } = make();
+		cache.write("sessions", "local", "global", [{ path: "/a" }]);
+		// Back by the limit `read` allows: still kept.
+		clock.t -= CLOCK_AHEAD_MS;
+		expect(cache.keep("sessions", "local", "global")).toBe(true);
+		// Back by more: a read (this window after a reload, or any other) would drop it as from the future.
+		clock.t -= 1;
+		expect(cache.keep("sessions", "local", "global")).toBe(false);
+		const reloaded = createSnapshotCache({ storage, now: () => clock.t });
+		expect(reloaded.read("sessions", "local", "global")).toBeNull();
+		// The writer writes again at the clock's time; that write is kept and survives a reload.
+		cache.write("sessions", "local", "global", [{ path: "/a" }]);
+		expect(cache.keep("sessions", "local", "global")).toBe(true);
+		expect(createSnapshotCache({ storage, now: () => clock.t }).read("sessions", "local", "global")).toEqual({
+			value: [{ path: "/a" }],
+			at: clock.t,
+		});
 	});
 });
 
