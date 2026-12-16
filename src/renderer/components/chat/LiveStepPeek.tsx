@@ -34,6 +34,7 @@ import type { TodoSnapshot } from "../../stores/todo";
 import { selectToolEntry, type ToolEntry, type ToolsStore, useToolsStore } from "../../stores/tools";
 import { getToolHeader, getToolRenderer, type ToolHeader } from "../tools/index";
 import { isSilentCommand } from "../tools/renderers/BashRenderer";
+import { lastNonBlankLine } from "../tools/renderers/live-lines";
 import { ToolPathTarget } from "../tools/ToolCard";
 import { ChildrenAtWork, waitsOnChildren } from "./work/ChildrenAtWork";
 import { CoordinationSub } from "./work/CoordinationSub";
@@ -41,7 +42,7 @@ import { isCoordination } from "./work/coordination";
 import { claimDoneMark } from "./work/done-mark";
 import { collapseWaitSteps, selectLiveStep, type WorkStripStep } from "./work/live-step";
 import { durationUnits } from "./work/run-sentence-words";
-import { liveFocusTarget, revealLiveFocus, STAGE_SCROLL_KEYS } from "./work/stage-follow";
+import { revealLiveFocus, STAGE_SCROLL_KEYS, StageFollower } from "./work/stage-follow";
 import { useWorkFrameOutgoing, WorkCrossfade } from "./work/WorkCrossfade";
 import { SubagentSurface, WorkMap } from "./work/WorkMap";
 import { WorkMedia } from "./work/WorkMedia";
@@ -76,12 +77,8 @@ function stepDetail(header: ToolHeader | null, narrative: string, partial: unkno
 	// A code cell's target is its title or language, which its narrative already states.
 	if (target && header?.tool !== "eval" && !narrative.includes(target)) return target;
 	if (header?.activity === "read") return "";
-	return (
-		resultText(partial)
-			.split("\n")
-			.map(line => line.trim())
-			.findLast(Boolean) ?? ""
-	);
+	// Read from the end: a long build log's every line was split and trimmed again on each update for its last one.
+	return lastNonBlankLine(resultText(partial));
 }
 
 /**
@@ -286,19 +283,31 @@ export function LiveStepPeek({
 	const partial = useFrameSelector(tools, s => (surfaceKey ? s.partialResults.get(surfaceKey) : undefined));
 	const reasoning = useFrameSelector(messages, s => (selected === "thinking" ? s.streamingThinking.slice(-600) : ""));
 	const scrollRef = useRef<HTMLDivElement>(null);
+	const stickRef = useRef(true);
+	/** The shown surface marks a focus; programmatic scrolls toward it must not read as the reader's. */
+	const focusFollowRef = useRef(false);
+	// One follower per card: it keeps the stage on its newest output at most once a frame (stage-follow.ts).
+	const followerRef = useRef<StageFollower | null>(null);
+	followerRef.current ??= new StageFollower(() => stickRef.current && !focusFollowRef.current);
+	useEffect(() => () => followerRef.current?.dispose(), []);
+	// The stage's scroller as state: a surface mounted again with nothing else changed (the stage reopened, an agent
+	// lane gave the stage back) still runs the follow below, which binds and places it before its first paint.
+	const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
 	// The fading-out frame repeats the previous surface: following must stay on the incoming one,
 	// and the outgoing frame's unmount must not clear a ref the incoming frame still holds.
 	const attachScroll = useCallback((element: HTMLDivElement | null) => {
 		if (!element || element.closest("[data-outgoing]")) return;
 		scrollRef.current = element;
+		setScrollElement(element);
 		return () => {
-			if (scrollRef.current === element) scrollRef.current = null;
+			if (scrollRef.current !== element) return;
+			scrollRef.current = null;
+			// The stage closed or an agent lane took it: its observers and waiting frame go with it, not at the next follow.
+			followerRef.current?.attach(null);
+			setScrollElement(null);
 		};
 	}, []);
 	const stripRef = useRef<HTMLDivElement>(null);
-	const stickRef = useRef(true);
-	/** The shown surface marks a focus; programmatic scrolls toward it must not read as the reader's. */
-	const focusFollowRef = useRef(false);
 	const previousStep = useRef(selected);
 	const header = entry ? getToolHeader(entry.toolName, entry.args, cwd) : null;
 	// A finished group always states its outcome, also while one agent lane stays open.
@@ -450,19 +459,28 @@ export function LiveStepPeek({
 		document.addEventListener("visibilitychange", visibility);
 		return () => document.removeEventListener("visibilitychange", visibility);
 	}, []);
+	// What the follow below last ran for: a run for the scroller state alone, once that scroller was placed, has nothing new.
+	const followedFor = useRef<readonly unknown[]>([]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: streaming content must repin the nested renderer after layout.
 	useLayoutEffect(() => {
-		if (previousStep.current !== selected) {
-			stickRef.current = true;
-			previousStep.current = selected;
-		}
+		const follower = followerRef.current;
 		const element = scrollRef.current;
-		if (!element) return;
+		const placed = follower?.attach(element) ?? false;
+		const inputs = [entry, partial, latest, selected];
+		const unchanged = inputs.every((input, index) => Object.is(input, followedFor.current[index]));
+		followedFor.current = inputs;
+		if (unchanged && !placed) return;
+		const stepChanged = previousStep.current !== selected;
+		// A stage scroller of its own starts at its newest output: where the reader held the one before is gone with it.
+		if (stepChanged || placed) stickRef.current = true;
+		previousStep.current = selected;
+		if (!element || !follower) return;
 		// A surface that marks its change (an edit's newest hunk, a write's tail, a read's range) is
 		// followed to that mark until the reader scrolls the stage themselves.
-		const focus = liveFocusTarget(element);
+		const focus = follower.focus();
 		focusFollowRef.current = focus !== null;
 		if (focus) {
+			follower.request("focus");
 			if (stickRef.current) revealLiveFocus(element, focus, reducedMotion ? "instant" : "smooth");
 			return;
 		}
@@ -473,17 +491,12 @@ export function LiveStepPeek({
 			shownTool === "write" ||
 			shownTool === "edit" ||
 			shownTool === "ast_edit";
-		if (!latest && !keepNewest) {
-			element.scrollTop = 0;
-			return;
-		}
-		if (stickRef.current) {
-			element.scrollTop = element.scrollHeight;
-			for (const child of element.querySelectorAll<HTMLElement>("pre, .overflow-y-auto, .overflow-auto")) {
-				child.scrollTop = child.scrollHeight;
-			}
-		}
-	}, [entry, partial, latest, selected]);
+		const mode = latest || keepNewest ? "newest" : "top";
+		// A surface that took the stage in this commit is placed before its first paint; streamed output is followed once a
+		// frame, after layout, instead of forcing a layout on every commit.
+		if (placed || stepChanged) follower.settle(mode);
+		else follower.request(mode);
+	}, [entry, partial, latest, selected, scrollElement]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: selected/status changes update chip geometry and aria-pressed after layout.
 	useLayoutEffect(() => {
 		const strip = stripRef.current;
@@ -894,7 +907,11 @@ export function LiveStepPeek({
 					onScroll={event => {
 						if (focusFollowRef.current) return;
 						const element = event.currentTarget;
-						stickRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 8;
+						const atEnd = element.scrollHeight - element.scrollTop - element.clientHeight <= 8;
+						// The follower's own write reports its scroll a frame later, when more output may have grown the stage past
+						// the spot it set: that event is not the reader leaving the end.
+						if (atEnd || !followerRef.current?.ownScroll(element)) stickRef.current = atEnd;
+						followerRef.current?.anchor();
 					}}
 					// A focus follow ends with the reader's own scroll gesture; the next step resumes it.
 					onWheel={event => {
