@@ -446,6 +446,15 @@ html[data-shell="phone"] .omp-prompt-files > .omp-file-card[data-shape="card"] .
 	aspect-ratio: 5 / 2;
 }
 
+/* Keep host thumbnails at their desktop ratio. Tables and file lists need room for all four or five rows. */
+html[data-shell="phone"] .omp-prompt-files > .omp-file-card[data-shape="card"] .omp-file-card-view:has(.omp-file-card-thumbnail) {
+	aspect-ratio: 16 / 10;
+}
+
+html[data-shell="phone"] .omp-file-card-view:is([data-preview="host"], [data-preview="csv"], [data-preview="markdown"]) {
+	min-height: calc(var(--sc-font-xs) * 11);
+}
+
 html[data-shell="phone"] .omp-file-card[data-shape="row"] {
 	max-width: 100%;
 	padding-block: var(--sc-space-1);

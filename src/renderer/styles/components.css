@@ -2641,9 +2641,7 @@ html[data-input="touch"]
 	background: var(--sc-surface-elevated);
 }
 
-.omp-file-card-view[data-preview="pdf"],
-.omp-file-card-view[data-preview="sheet"],
-.omp-file-card-view[data-preview="csv"] {
+.omp-file-card-view[data-preview="pdf"] {
 	align-items: flex-start;
 }
 
@@ -2676,7 +2674,7 @@ html[data-input="touch"]
 	pointer-events: none;
 }
 
-.omp-file-card-drawn:has(> table, > .omp-file-card-slide, > .omp-file-card-frame-box, > canvas:not([hidden]), > button) {
+.omp-file-card-drawn:has(> :not([hidden])) {
 	background: var(--sc-surface-elevated);
 }
 
@@ -2690,11 +2688,22 @@ html[data-input="touch"]
 	height: 100%;
 }
 
-.omp-file-card-image {
+.omp-file-card-drawn :is(.omp-file-card-image, .omp-file-card-thumbnail) {
 	display: block;
+	border: 0;
+	border-radius: 0;
 	width: 100%;
 	height: 100%;
+	object-fit: contain;
+}
+
+.omp-file-card-drawn .omp-file-card-image:not(.omp-file-card-svg) {
 	object-fit: cover;
+}
+
+.omp-file-card-svg {
+	padding: var(--sc-space-3);
+	background: repeating-conic-gradient(var(--sc-hover) 0 25%, transparent 0 50%) 0 / 16px 16px;
 }
 
 .omp-file-card-page {
@@ -2720,34 +2729,173 @@ html[data-input="touch"]
 	transform-origin: 0 0;
 }
 
-.omp-file-card-table {
+/* The surrounding Markdown's scrolling tables must not resize a four-column thumbnail. */
+.omp-file-card-drawn table.omp-file-card-table {
+	display: table;
 	width: 100%;
+	margin: 0;
 	table-layout: fixed;
+	border-spacing: 0;
 	color: var(--sc-text-secondary);
 	font-size: var(--sc-font-xs);
+	font-variant-numeric: tabular-nums;
+	line-height: 1.4;
 }
 
-.omp-file-card-table td {
+.omp-file-card-drawn .omp-file-card-table :is(th, td) {
+	min-width: 0;
 	overflow: hidden;
-	padding: var(--sc-space-0-5) var(--sc-space-1);
+	padding: var(--sc-space-1-5) var(--sc-space-2);
+	border: 0;
 	border-bottom: var(--sc-hairline) solid var(--sc-line);
+	text-align: start;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 
-.omp-file-card-slide {
-	display: -webkit-box;
-	align-self: stretch;
-	align-content: center;
+.omp-file-card-drawn .omp-file-card-table th {
+	background: color-mix(in oklab, var(--sc-success) 10%, var(--sc-surface-elevated));
+	color: var(--sc-text);
+	font-weight: 600;
+}
+
+.omp-file-card-excerpt,
+.omp-file-card-archive {
+	display: flex;
+	flex-direction: column;
+	justify-content: safe center;
+	gap: var(--sc-space-1);
 	width: 100%;
+	height: 100%;
 	overflow: hidden;
-	padding: 0 var(--sc-space-3);
+	padding: var(--sc-space-3) var(--sc-space-4);
 	color: var(--sc-text-secondary);
-	font-size: var(--sc-font-sm);
-	font-weight: 500;
-	text-align: center;
+	font-size: var(--sc-font-xs);
+	line-height: 1.45;
+	text-align: start;
+}
+
+.omp-file-card-excerpt > strong {
+	display: -webkit-box;
+	flex: none;
+	overflow: hidden;
+	margin-bottom: var(--sc-space-1);
+	color: var(--sc-text);
+	font-size: var(--sc-font-md);
+	font-weight: 600;
+	overflow-wrap: anywhere;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.omp-file-card-excerpt > strong:only-child {
+	-webkit-line-clamp: 4;
+}
+
+.omp-file-card-excerpt > span:only-of-type {
+	display: -webkit-box;
+	overflow-wrap: anywhere;
+	white-space: normal;
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 3;
+}
+
+.omp-file-card-excerpt > span,
+.omp-file-card-archive > span > span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.omp-file-card-excerpt > span,
+.omp-file-card-archive > span {
+	flex: none;
+}
+
+.omp-file-card-excerpt[data-slide="true"] {
+	background:
+		radial-gradient(circle at 100% 0, var(--sc-selected) 22%, transparent 22.5%),
+		linear-gradient(135deg, var(--sc-accent-soft), transparent);
+	text-align: center;
+}
+
+.omp-file-card-excerpt[data-slide="true"] > strong {
+	font-size: var(--sc-font-xl);
+	line-height: 1.25;
+}
+
+.omp-file-card-archive > span {
+	display: flex;
+	align-items: center;
+	gap: var(--sc-space-2);
+}
+
+.omp-file-card-archive svg {
+	flex: none;
+	width: var(--sc-icon-sm);
+	height: var(--sc-icon-sm);
+	color: var(--sc-text-muted);
+}
+
+.omp-file-card-video,
+.omp-file-card-model {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 100%;
+	height: 100%;
+}
+
+.omp-file-card-video {
+	background: linear-gradient(135deg, var(--sc-info-soft), var(--sc-accent-soft));
+}
+
+.omp-file-card-video video {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+
+.omp-file-card-video > span {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: var(--sc-space-10);
+	height: var(--sc-space-10);
+	border-radius: 50%;
+	background: var(--sc-surface-popover);
+	color: var(--sc-text);
+}
+
+.omp-file-card-video svg {
+	width: var(--sc-icon-lg);
+	height: var(--sc-icon-lg);
+}
+
+.omp-file-card-view[data-preview="audio"] {
+	height: var(--sc-space-16);
+}
+
+.omp-file-card-wave {
+	width: 84%;
+	height: 75%;
+	color: var(--sc-info);
+}
+
+.omp-file-card-model {
+	flex-direction: column;
+	gap: var(--sc-space-2);
+	background: radial-gradient(var(--sc-line-strong) 0.8px, transparent 1px) center / 12px 12px;
+	color: var(--sc-info);
+}
+
+.omp-file-card-model > svg {
+	width: var(--sc-space-12);
+	height: var(--sc-space-12);
+	fill: var(--sc-info-soft);
+	stroke-width: 1.25;
 }
 
 /* The file's type at a glance: its glyph on a quiet accent wash. */
