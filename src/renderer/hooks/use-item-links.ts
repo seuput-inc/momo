@@ -6,7 +6,7 @@
  * its title.
  */
 import { useEffect, useMemo, useState } from "react";
-import type { Bot, BotWorker } from "../../shared/bots";
+import { type Bot, type BotWorker, linkedWorkerIndex, workerKey } from "../../shared/bots";
 import { ITEMS_LINKED_MAX, type ItemsV2Request } from "../../shared/items-v2";
 import type { OpenedChildRow } from "../components/layout/work-board/opened-children";
 import { type ItemLink, linkedItemTitle, newestItemLink } from "../lib/item-links";
@@ -118,21 +118,28 @@ export function useMailItemNumber(tabId: string | null, sender: string | undefin
 	return number ?? newestItemLink(links, session)?.number;
 }
 
-/** Look up both aliases together, including workers already titled when their archive row is off-page. */
+/**
+ * Look up both aliases together, including workers already titled when their archive row is off-page. Each link comes
+ * back under its worker's `workerKey`: the host's answer names a bare path, so only the worker that path means asks by
+ * it (`linkedWorkerIndex`), and the other computer's session at the same path asks by its tab.
+ */
 export function useWorkerLinks(
 	bot: Bot | undefined,
 	workers: readonly BotWorker[] | undefined,
 	includeTitled: boolean,
 ) {
+	const all = bot?.workers;
 	const sessionKey = useMemo(() => {
 		const aliases = new Map<string, string>();
+		const meant = linkedWorkerIndex([...(all ?? []), ...(workers ?? [])]);
 		for (const worker of workers ?? []) {
 			if (!includeTitled && worker.itemNumber !== undefined) continue;
-			aliases.set(worker.session, worker.session);
-			if (worker.tabId) aliases.set(worker.tabId, worker.session);
+			const key = workerKey(worker);
+			if (meant(worker.session).some(named => workerKey(named) === key)) aliases.set(worker.session, key);
+			if (worker.tabId) aliases.set(worker.tabId, key);
 		}
 		return linkSessionKey(aliases);
-	}, [workers, includeTitled]);
+	}, [all, workers, includeTitled]);
 	return useItemLinks(bot?.id, bot?.device, sessionKey);
 }
 
@@ -142,7 +149,7 @@ export function useWorkerItemTitles(
 	workers: readonly BotWorker[] | undefined,
 ): (worker: BotWorker) => string | undefined {
 	const links = useWorkerLinks(bot, workers, false);
-	return useMemo(() => (worker: BotWorker) => linkedItemTitle(links, worker.session), [links]);
+	return useMemo(() => (worker: BotWorker) => linkedItemTitle(links, workerKey(worker)), [links]);
 }
 
 /**

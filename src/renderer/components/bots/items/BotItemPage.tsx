@@ -182,8 +182,8 @@ export function BotItemPage({
 	const next = at >= 0 ? order[at + 1] : undefined;
 	const now = Date.now();
 	const open = !isClosed(item.status);
-	const worker = item.status === "working" && bot.workers?.length ? itemWorkerIndex(bot.workers)(item) : undefined;
-	const indicator = itemIndicator(item, worker, t);
+	const workers = item.status === "working" && bot.workers?.length ? itemWorkerIndex(bot.workers)(item) : undefined;
+	const indicator = itemIndicator(item, workers, t);
 	const question = item.status === "needs_you" ? item.question : undefined;
 
 	// Reply ↑/↓ shows only while the question's card is off screen.
@@ -272,7 +272,7 @@ export function BotItemPage({
 						>
 							<span className="flex items-center gap-1.5" data-bot-item-status={item.status}>
 								<ItemStatusIcon live={indicator.live} status={indicator.status} />
-								{indicator.status === "review" ? <ItemReviewBadge label={indicator.label} /> : indicator.label}
+								{indicator.badge ? <ItemReviewBadge label={indicator.badge} /> : indicator.label}
 							</span>
 						</MenuButton>
 						{"events" in item &&

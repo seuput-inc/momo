@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import meters from "../../../../native/momo/crates/agentctl/src/sidecar/tests/item-rates.json";
-import type { Bot, BotsRequest, BotsState, Item } from "../../../shared/bots";
+import type { Bot, BotsRequest, BotsState, BotWorker, Item } from "../../../shared/bots";
 import { parseItemsV2Reply, projectLegacyItemsV2 } from "../../../shared/items-v2";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
@@ -322,7 +322,16 @@ describe("the side panel's bot Home", () => {
 			itemId: "d-0",
 			itemNumber: 1,
 		};
-		const owner = { ...bot, workers: [worker] };
+		// Another computer's session at the same path is not that item's, so it keeps its row and its own title.
+		const twin = {
+			...worker,
+			device: "mini",
+			tabId: "t-twin",
+			title: "Unrelated",
+			itemId: undefined,
+			itemNumber: undefined,
+		};
+		const owner = { ...bot, workers: [worker, twin] };
 		const items = Array.from({ length: 101 }, (_, i) =>
 			item(`d-${i}`, i + 1, {
 				status: "done",
@@ -346,7 +355,9 @@ describe("the side panel's bot Home", () => {
 		expect(document.querySelector("[data-inspector-done-more]")?.textContent).toBe("+98 more");
 		expect(reads.filter(action => action === "itemsPage")).toHaveLength(1);
 		expect(reads).toContain("itemsLinked");
-		expect(document.querySelector("[data-bot-worker]")).toBeNull();
+		expect([...document.querySelectorAll("[data-bot-worker] span.font-medium")].map(e => e.textContent)).toEqual([
+			"Unrelated",
+		]);
 	});
 
 	it("shows no fold while three done items or fewer exist, and lists them in the phone's sheet too", async () => {
@@ -1227,6 +1238,382 @@ describe("the bot Home's items in progress (#79)", () => {
 		const row = await show({ ...bot, workers: [reviewer] }, [{ ...linked, usageTotal: 2_400_000 }]);
 		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
 		expect(row(linked.id)?.querySelector("[data-particles]")).toBeNull();
+	});
+
+	it.each(["its item", "only its folder", "a folder of its checkout"] as const)(
+		"draws a cross review in the row of the item it reads, known by %s, and gives the row back when it ends (#762)",
+		async by => {
+			vi.useFakeTimers();
+			const now = Date.parse("2026-12-01T09:00:00Z");
+			vi.setSystemTime(now);
+			useBotsStore.setState({ hostLive: () => true });
+			const built = item("work-755", 755, {
+				title: "Stream the journal",
+				links: [
+					{ kind: "session", ref: runner.session },
+					...(by === "its item" ? [{ kind: "session" as const, ref: "/s/look.jsonl" }] : []),
+				],
+				usageTotal: 2_400_000,
+			});
+			const named = { itemId: built.id, itemNumber: built.number, itemTitle: built.title };
+			const builder = { ...runner, worktree: runner.cwd, state: "idle" as const, ...named };
+			const activity = {
+				tool: "Bash",
+				detail: "cargo test -p momo-agent",
+				model: "openai/gpt-5.4",
+				elapsed: 194_000,
+				usageTotal: 142_300,
+				tokensPerSecond: 63.2,
+			};
+			const reviewer = {
+				session: "/s/look.jsonl",
+				tabId: "t-look",
+				title: "Streaming journal cross review",
+				cwd: by === "a folder of its checkout" ? `${runner.cwd}/native/momo` : runner.cwd,
+				branch: null,
+				since: new Date(now - 194_000).toISOString(),
+				...(by === "its item" && named),
+			};
+			let workers: BotWorker[] = [builder, { ...reviewer, state: "working", live: activity }];
+			window.omp.bots.itemsV2 = async (_host, request) => {
+				if (request.action !== "botHome") throw new Error(`unexpected read ${request.action}`);
+				const working = workers.some(worker => worker.state === "working");
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					bot: bot.id,
+					workers,
+					// The host reads an item's line only from the sessions it links; its total holds the builder's too.
+					live:
+						working && by === "its item"
+							? [{ item: built.id, session: reviewer.session, ...activity, usageTotal: 2_542_300 }]
+							: [],
+					routines: [],
+					identity: { specialty: null, soulExists: true, memoryExists: true },
+				});
+			};
+			const planned = item("plan-760", 760, { title: "Next", status: "planned" });
+			const merge = item("work-900", 900, {
+				title: "Another branch",
+				links: [{ kind: "session", ref: "/s/other.jsonl" }],
+			});
+			const other = {
+				...runner,
+				session: "/s/other.jsonl",
+				tabId: "t-other",
+				cwd: "/w/other",
+				state: "idle" as const,
+			};
+			workers.push(other);
+			const show755 = () => show({ ...bot, workers }, [planned, merge, built]);
+			const row = await show755();
+			const line = row(built.id);
+			const text = (part: string) => line?.querySelector(`[data-inspector-item-${part}]`)?.textContent;
+
+			// One row says it all: no worker row of its own under the planned ones.
+			expect(document.querySelector("[data-bot-worker]")).toBeNull();
+			expect(line?.getAttribute("data-inspector-item-state")).toBe("reviewing");
+			expect(line?.querySelector("[data-item-glyph]")?.getAttribute("data-item-glyph")).toBe("reviewing");
+			expect(line?.querySelector("[data-row-hit]")?.getAttribute("aria-description")).toBe("Reviewing");
+			expect(line?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("Reviewing");
+			// Every figure is the reviewer's: what it does, runs on, has used, writes now and for how long.
+			expect(text("activity")).toBe("Bash · cargo test -p momo-agent");
+			expect(line?.querySelector("[data-inspector-item-side] [title]")?.getAttribute("title")).toContain("gpt-5.4");
+			expect(text("tokens")).toBe("142.3k");
+			expect(text("rate")).toBe("63 tok/s");
+			expect(text("elapsed")).toBe("3m 14s");
+			expect(line?.querySelector("[data-particles]")).not.toBeNull();
+			// Reviewing is a step of the same stage: the row stays among the ones waiting for their merge.
+			const order = () =>
+				[...document.querySelectorAll("[data-inspector-open-item]")].map(entry =>
+					entry.getAttribute("data-inspector-open-item"),
+				);
+			expect(order()).toEqual([built.id, merge.id, planned.id]);
+
+			// Its actions reach the reviewer, not the worker that finished.
+			await act(async () => {
+				line
+					?.querySelector('[data-inspector-item-actions] [aria-label="Stop"]')
+					?.dispatchEvent(new globalThis.Event("click", { bubbles: true, cancelable: true }));
+			});
+			expect(command).toHaveBeenCalledWith({ action: "stopWorker", id: bot.id, session: reviewer.session });
+
+			// It ends: the same row waits for its merge again, whether its tab is still open or gone.
+			for (const state of ["idle", "closed"] as const) {
+				workers = [builder, { ...reviewer, state }, other];
+				await act(async () => vi.advanceTimersByTimeAsync(1_000));
+				await show755();
+				expect(row(built.id)?.getAttribute("data-inspector-item-state")).toBe("review");
+				expect(row(built.id)?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe(
+					"Ready to review and merge",
+				);
+				expect(document.querySelector("[data-inspector-item-elapsed], [data-particles]")).toBeNull();
+				expect(document.querySelector("[data-bot-worker]")).toBeNull();
+				expect(order()).toEqual([built.id, merge.id, planned.id]);
+			}
+		},
+	);
+
+	it.each(["says whose line it is", "does not"] as const)(
+		"shows and stops one session while the worker and its reviewer both work, when the host %s (#762)",
+		async host => {
+			vi.useFakeTimers();
+			const now = Date.parse("2026-12-01T09:00:00Z");
+			vi.setSystemTime(now);
+			useBotsStore.setState({ hostLive: () => true });
+			const built = item("work-755", 755, {
+				title: "Stream the journal",
+				links: [
+					{ kind: "session", ref: runner.session },
+					{ kind: "session", ref: "/s/look.jsonl" },
+				],
+				usageTotal: 2_400_000,
+			});
+			const reading = {
+				tool: "Edit",
+				detail: "journal.rs",
+				model: "anthropic/claude-opus-5-5",
+				elapsed: 65_000,
+				usageTotal: 812_000,
+				tokensPerSecond: 41,
+			};
+			const review = {
+				tool: "Bash",
+				detail: "review-only",
+				model: "openai/gpt-5.4",
+				elapsed: 194_000,
+				usageTotal: 142_300,
+				tokensPerSecond: 63.2,
+			};
+			const named = { itemId: built.id, itemNumber: built.number, itemTitle: built.title };
+			const builder: BotWorker = { ...runner, ...named, holdsItem: true, state: "working", live: reading };
+			const reviewer: BotWorker = {
+				...named,
+				session: "/s/look.jsonl",
+				tabId: "t-look",
+				title: "Cross review",
+				cwd: runner.cwd,
+				branch: null,
+				since: new Date(now - 194_000).toISOString(),
+				state: "working",
+				live: review,
+			};
+			let workers = [builder, reviewer];
+			window.omp.bots.itemsV2 = async (_host, request) => {
+				if (request.action !== "botHome") throw new Error(`unexpected read ${request.action}`);
+				return parseItemsV2Reply(request, {
+					protocol: 2,
+					bot: bot.id,
+					workers,
+					// The newest link's line, with the sums of both.
+					live: [
+						{
+							item: built.id,
+							...(host === "says whose line it is" && { session: reviewer.session }),
+							...review,
+							usageTotal: 3_354_300,
+							tokensPerSecond: 104.2,
+						},
+					],
+					routines: [],
+					identity: { specialty: null, soulExists: true, memoryExists: true },
+				});
+			};
+			const row = await show({ ...bot, workers }, [built]);
+			const text = (part: string) => row(built.id)?.querySelector(`[data-inspector-item-${part}]`)?.textContent;
+			const model = () =>
+				row(built.id)?.querySelector("[data-inspector-item-side] [title]")?.getAttribute("title") ?? "";
+			const stop = () =>
+				act(async () => {
+					row(built.id)
+						?.querySelector('[data-inspector-item-actions] [aria-label="Stop"]')
+						?.dispatchEvent(new globalThis.Event("click", { bubbles: true, cancelable: true }));
+				});
+			// The item is its worker's: everything the row says is what its Stop ends.
+			expect(row(built.id)?.getAttribute("data-inspector-item-state")).toBe("working");
+			expect(row(built.id)?.querySelector("[data-bot-item-worker-done]")).toBeNull();
+			expect(text("activity")).toBe("Edit · journal.rs");
+			expect(model()).toContain("claude-opus-5-5");
+			expect(text("elapsed")).toBe("1m 5s");
+			expect(text("tokens")).toBe("812.0k");
+			expect(text("rate")).toBe("41 tok/s");
+			await stop();
+			expect(command).toHaveBeenLastCalledWith({ action: "stopWorker", id: bot.id, session: builder.session });
+
+			// The worker rests and the review goes on: now all of it is the reviewer's.
+			workers = [{ ...builder, state: "idle", live: undefined }, reviewer];
+			await act(async () => vi.advanceTimersByTimeAsync(1_000));
+			await show({ ...bot, workers }, [built]);
+			expect(row(built.id)?.getAttribute("data-inspector-item-state")).toBe("reviewing");
+			expect(text("activity")).toBe("Bash · review-only");
+			expect(model()).toContain("gpt-5.4");
+			expect(text("tokens")).toBe("142.3k");
+			expect(text("rate")).toBe("63 tok/s");
+			await stop();
+			expect(command).toHaveBeenLastCalledWith({ action: "stopWorker", id: bot.id, session: reviewer.session });
+		},
+	);
+
+	it("offers no action on a resting worker while another session of its item is the one at work (#762)", async () => {
+		useBotsStore.setState({ hostLive: () => true });
+		const builder: BotWorker = { ...runner, itemId: linked.id, holdsItem: true, state: "idle" };
+		window.omp.bots.itemsV2 = async (_host, request) =>
+			parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [builder],
+				live: [{ item: linked.id, session: "/s/by-hand.jsonl", tool: "Bash", detail: "cargo test" }],
+				routines: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		const row = await show({ ...bot, workers: [builder] }, [linked]);
+		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("working");
+		expect(row(linked.id)?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Bash · cargo test");
+		expect(row(linked.id)?.querySelector("[data-inspector-item-actions]")).toBeNull();
+	});
+
+	it("times a reviewer known by its folder from its own turn, and shows no total before it has one (#762)", async () => {
+		vi.useFakeTimers();
+		const now = Date.parse("2026-12-01T09:00:00Z");
+		vi.setSystemTime(now);
+		useBotsStore.setState({ hostLive: () => true });
+		const built = { ...linked, usageTotal: 2_400_000 };
+		const builder: BotWorker = { ...runner, itemId: built.id, holdsItem: true, state: "idle" };
+		const reviewer: BotWorker = {
+			session: "/s/look.jsonl",
+			tabId: "t-look",
+			title: "Cross review",
+			cwd: runner.cwd,
+			branch: null,
+			// Opened an hour ago; its turn runs for three minutes.
+			since: new Date(now - 3_600_000).toISOString(),
+			state: "working",
+			live: { tool: "Read", detail: "journal.rs", elapsed: 194_000 },
+		};
+		window.omp.bots.itemsV2 = async (_host, request) =>
+			parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [builder, { ...reviewer, live: { ...reviewer.live, elapsed: 194_000 + Date.now() - now } }],
+				live: [],
+				routines: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		const row = await show({ ...bot, workers: [builder, reviewer] }, [built]);
+		const text = (part: string) => row(built.id)?.querySelector(`[data-inspector-item-${part}]`)?.textContent;
+		expect(row(built.id)?.getAttribute("data-inspector-item-state")).toBe("reviewing");
+		expect(text("elapsed")).toBe("3m 14s");
+		expect(text("tokens")).toBeUndefined();
+		await act(async () => vi.advanceTimersByTimeAsync(3_000));
+		expect(text("elapsed")).toBe("3m 17s");
+	});
+
+	it("draws a session of another computer in its own row, whatever path it shares with the item's worker (#762)", async () => {
+		const builder: BotWorker = { ...runner, itemId: linked.id, holdsItem: true, state: "idle" };
+		const twin: BotWorker = {
+			...runner,
+			device: "mini",
+			tabId: "t-twin",
+			title: "Unrelated",
+			cwd: "/elsewhere",
+			branch: null,
+			state: "working",
+		};
+		const row = await show({ ...bot, workers: [builder, twin] }, [linked]);
+		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
+		expect([...document.querySelectorAll("[data-bot-worker] span.font-medium")].map(e => e.textContent)).toEqual([
+			"Unrelated",
+		]);
+		// Its Stop names the tab: the path alone would be the worker's here.
+		await act(async () => {
+			document
+				.querySelector('[data-bot-worker] [aria-label="Stop"]')
+				?.dispatchEvent(new globalThis.Event("click", { bubbles: true, cancelable: true }));
+		});
+		expect(command).toHaveBeenCalledWith({ action: "stopWorker", id: bot.id, session: "t-twin" });
+		const openTab = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("t-opened");
+		await act(async () => {
+			document
+				.querySelector('[data-bot-worker] button[aria-label="Open"]')
+				?.dispatchEvent(new globalThis.Event("click", { bubbles: true, cancelable: true }));
+		});
+		expect(openTab.mock.calls.map(([tab]) => tab)).toEqual([
+			expect.objectContaining({ sessionPath: twin.session, device: "mini" }),
+		]);
+		openTab.mockRestore();
+	});
+
+	it("cuts a long title before its number, and keeps the row with the worker that holds the item (#762)", async () => {
+		const built = item("work-755", 755, {
+			title: "Stream the journal",
+			links: [
+				{ kind: "session", ref: runner.session },
+				{ kind: "session", ref: "/s/look.jsonl" },
+			],
+		});
+		const builder = { ...runner, state: "idle" as const, holdsItem: true as const, itemId: built.id };
+		// A review somebody opened on a branch of its own, finished and still open.
+		const branched = {
+			...runner,
+			session: "/s/look.jsonl",
+			tabId: "t-look",
+			cwd: "/w/look",
+			branch: "momo/agent/agent-look",
+			state: "idle" as const,
+			itemId: built.id,
+		};
+		const workers: BotWorker[] = [builder, branched];
+		window.omp.bots.itemsV2 = async (_host, request) =>
+			parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers,
+				live: [],
+				routines: [],
+				identity: { specialty: null, soulExists: true, memoryExists: true },
+			});
+		const planned = item("plan-760", 760, { title: "Next", status: "planned" });
+		const row = await show({ ...bot, workers }, [built, planned]);
+		for (const entry of [row(built.id), row(planned.id)]) {
+			const [number, title] = [...(entry?.querySelectorAll("[data-inspector-item-name] > span") ?? [])];
+			expect(number?.textContent).toMatch(/^#7(55|60)$/);
+			expect(number?.className.split(" ")).toContain("shrink-0");
+			expect(title?.className.split(" ")).toEqual(expect.arrayContaining(["min-w-0", "truncate"]));
+		}
+		// The reservation came through the host's reply: the row acts on the worker that holds the item.
+		const openTab = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("t-opened");
+		await act(async () => {
+			row(built.id)
+				?.querySelector('[data-inspector-item-actions] button[aria-label="Open"]')
+				?.dispatchEvent(new globalThis.Event("click", { bubbles: true, cancelable: true }));
+		});
+		expect(openTab.mock.calls.map(([tab]) => tab?.sessionPath)).toEqual([builder.session]);
+		openTab.mockRestore();
+	});
+
+	it("keeps the item's own worker first while it works, and lists a session in a checkout no open item names", async () => {
+		const guest = (over: Partial<BotWorker>): BotWorker => ({
+			session: "/s/look.jsonl",
+			title: "Cross review",
+			cwd: runner.cwd,
+			branch: null,
+			since: AT,
+			state: "working",
+			...over,
+		});
+		const row = await show({ ...bot, workers: [{ ...runner, state: "working" }, guest({})] }, [linked]);
+		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("working");
+		expect(document.querySelector("[data-bot-worker]")).toBeNull();
+
+		// A neighbour whose name only starts the same, and a checkout whose item closed, keep their own row.
+		for (const [items, cwd] of [
+			[[linked], `${runner.cwd}-2`],
+			[[{ ...linked, status: "done" as const, closedAt: AT }], runner.cwd],
+		] as const) {
+			await show({ ...bot, workers: [{ ...runner, state: "idle" }, guest({ cwd })] }, [...items]);
+			expect(
+				[...document.querySelectorAll("[data-bot-worker] span.font-medium")].map(title => title.textContent),
+			).toEqual(["Cross review"]);
+		}
 	});
 
 	it("hides zero readings and drops a stale rate while keeping the total during a retry", async () => {

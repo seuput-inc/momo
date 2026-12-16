@@ -52,6 +52,18 @@ describe("previous host item projection", () => {
 		expect(expected).toMatchObject({ kind: "seed", bots: [bot], open: [{ status: "needs_you" }] });
 	});
 
+	it("links a worker to its item only on the computer the link means (#762)", () => {
+		const here = { session: "/s/a.jsonl", title: "", cwd: "/w", branch: null, since: at, state: "idle" };
+		const there = { ...here, device: "mini", tabId: "t-there" };
+		const home = (links: { kind: string; ref: string }[]) =>
+			projectLegacyItemsV2(
+				{ protocol: 2, action: "botHome", bot: bot.id },
+				{ version: "old.1", state: { bots: [{ ...bot, workers: [there, here] }], items: [{ ...item(1), links }] } },
+			).workers.map(worker => worker.itemId);
+		expect(home([{ kind: "session", ref: here.session }])).toEqual([undefined, "i1"]);
+		expect(home([{ kind: "session", ref: there.tabId }])).toEqual(["i1", undefined]);
+	});
+
 	it("keeps unseen and ask times from the returned tail but not its bodies in a seed", () => {
 		const ask = { id: 77, kind: "asked", actor: "bot", text: "Should I proceed?", at };
 		const raw = old([

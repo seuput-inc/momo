@@ -21,6 +21,7 @@ pub use mail::{ItemMail, ItemMailState};
 mod memory;
 pub use memory::{MemoryAuthor, MemoryChange, MemoryRow};
 mod queries;
+pub use queries::Holders;
 mod storage;
 
 /// `ITEM_STATUSES`.
@@ -231,6 +232,14 @@ impl ItemWork {
 
     pub fn authorized(&self) -> bool {
         !self.released && !self.revoked
+    }
+
+    /// Whether `name` is its worker's session or tab, on its computer (`device`).
+    pub fn names(&self, name: &str) -> bool {
+        [&self.session, &self.accepted_tab]
+            .into_iter()
+            .flatten()
+            .any(|held| held == name)
     }
 
     pub fn receipt(&self, item: &str) -> String {

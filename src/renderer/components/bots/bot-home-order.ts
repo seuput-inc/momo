@@ -1,8 +1,9 @@
 /**
- * What an open item's worker is at, as far as the order goes: finished with a branch to review and merge, or at work
- * now. An item with neither (no worker, or one queued or idle without a branch) has none.
+ * What an open item's worker is at, as far as the order goes: finished with a branch to review and merge, under review
+ * by another session now, or at work now. An item with none of them (no worker, or one queued or idle without a
+ * branch) has none.
  */
-export type HomeWork = "review" | "running";
+export type HomeWork = "review" | "reviewing" | "running";
 
 /**
  * The groups a bot Home lists its items in (the owner's request, #323, after #234): needs you, ready to review and
@@ -22,7 +23,8 @@ type Ordered = { id: string; number: number; status: string; closedAt?: string; 
 export function homeItemRank(status: string, work?: HomeWork): number {
 	if (status === "done" || status === "canceled") return CLOSED_RANK;
 	if (status === "needs_you") return 0;
-	return GROUP_RANK.get(work ?? status) ?? GROUPS.length;
+	// A review is a step of the same stage: the row keeps its place while one runs.
+	return GROUP_RANK.get(work === "reviewing" ? "review" : (work ?? status)) ?? GROUPS.length;
 }
 
 /** When a closed item closed: its close time, else its last change. */

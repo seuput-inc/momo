@@ -6,7 +6,7 @@
  * Falls back cleanly to `itemsLive` + `bot.workers` when paired with an older host that predates `botHome`.
  */
 import { useEffect, useMemo, useState } from "react";
-import type { Bot, BotWorker, BotWorkerLive } from "../../shared/bots";
+import { type Bot, type BotWorker, type BotWorkerLive, workerKey } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
 import { queryItems } from "../stores/item-query";
 import { LIVE_REVIEW_MS } from "./use-live-review";
@@ -16,19 +16,29 @@ const CLOCK_SLACK_MS = 3_000;
 
 /** One item's second line, as the host said it. */
 export interface ItemLiveLine extends Omit<BotWorkerLive, "elapsed"> {
+	/** The session it speaks for (its file, else its tab); an older host may leave it out. */
+	session?: string;
 	/** When its worker's turn started, on this computer's clock. */
 	since?: number;
 }
 
+/** A worker with its own turn's clock on this computer. */
+export interface HomeWorker extends BotWorker {
+	live?: BotWorkerLive & { since?: number };
+}
+
 type LiveRow = ItemsV2Reply<{ protocol: 2; action: "itemsLive"; bot: string }>["live"][number];
+
+/** When a turn read as `elapsed` long started, by this computer's clock; the one shown (`shown`) while it agrees. */
+function turnStart(elapsed: number | undefined, shown: number | undefined, now: number): number | undefined {
+	const read = elapsed === undefined ? undefined : now - elapsed;
+	return read !== undefined && shown !== undefined && Math.abs(read - shown) < CLOCK_SLACK_MS ? shown : read;
+}
 
 function itemLiveLines(rows: readonly LiveRow[], before: ReadonlyMap<string, ItemLiveLine>, now: number) {
 	const lines = new Map<string, ItemLiveLine>();
 	for (const { item, elapsed, ...activity } of rows) {
-		const shown = before.get(item)?.since;
-		const read = elapsed === undefined ? undefined : now - elapsed;
-		const since = read !== undefined && shown !== undefined && Math.abs(read - shown) < CLOCK_SLACK_MS ? shown : read;
-		lines.set(item, { ...activity, since });
+		lines.set(item, { ...activity, since: turnStart(elapsed, before.get(item)?.since, now) });
 	}
 	return lines;
 }
@@ -45,7 +55,7 @@ export type BotHomeIdentity = BotHomeReply["identity"];
 
 export interface BotHomeModel {
 	fresh: boolean;
-	workers: readonly BotWorker[];
+	workers: readonly HomeWorker[];
 	liveByItem: ReadonlyMap<string, ItemLiveLine>;
 	/** Null while not yet read from a current host (or on a legacy host), letting `Routines` use `useSchedulesOf`. */
 	routines: readonly BotHomeRoutine[] | null;
@@ -60,7 +70,7 @@ const NO_BACKGROUND: readonly BotHomeBackgroundTask[] = [];
 interface SnapshotState {
 	fresh: boolean;
 	key: string;
-	workers: readonly BotWorker[] | null;
+	workers: readonly HomeWorker[] | null;
 	liveByItem: ReadonlyMap<string, ItemLiveLine>;
 	routines: readonly BotHomeRoutine[] | null;
 	backgroundTasks: readonly BotHomeBackgroundTask[];
@@ -68,15 +78,27 @@ interface SnapshotState {
 	authoritative: boolean;
 }
 
+function workerClocks(
+	workers: readonly BotWorker[],
+	previous: readonly HomeWorker[] | null | undefined,
+	now: number,
+): readonly HomeWorker[] {
+	const before = new Map(previous?.map(worker => [workerKey(worker), worker.live?.since]));
+	return workers.map(worker => {
+		const since = turnStart(worker.live?.elapsed, before.get(workerKey(worker)), now);
+		return since === undefined ? worker : { ...worker, live: { ...worker.live, since } };
+	});
+}
+
 // Older hosts may omit the rate while a tool runs. Never carry it across
 // an idle worker, a changed item, or a turn whose elapsed clock restarted.
-function workingRates(workers: readonly BotWorker[], previous: readonly BotWorker[] | null | undefined) {
+function workingRates(workers: readonly HomeWorker[], previous: readonly HomeWorker[] | null | undefined) {
 	if (!previous) return workers;
-	const bySession = new Map(previous.map(worker => [worker.session, worker]));
+	const before = new Map(previous.map(worker => [workerKey(worker), worker]));
 	return workers.map(worker => {
 		const live = worker.live;
 		if (worker.state !== "working" || live?.phase !== "tool_running" || live.tokensPerSecond) return worker;
-		const prior = bySession.get(worker.session);
+		const prior = before.get(workerKey(worker));
 		if (prior?.state !== "working" || prior.itemId !== worker.itemId || !prior.live?.tokensPerSecond) return worker;
 		if (live.elapsed !== undefined && live.elapsed < (prior.live.elapsed ?? 0)) return worker;
 		const { tokensPerSecond, estimatedRate } = prior.live;
@@ -132,16 +154,20 @@ export function useBotHome(
 				const reply = await queryItems(bot.device ?? null, { protocol: 2, action: "botHome", bot: bot.id });
 				if (!alive) return;
 				const now = Date.now();
-				setSnap(prev => ({
-					key,
-					fresh: true,
-					workers: workingRates(reply.workers, prev?.key === key && prev.fresh ? prev.workers : null),
-					liveByItem: itemLiveLines(reply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
-					routines: reply.legacy ? null : reply.routines,
-					backgroundTasks: reply.backgroundTasks ?? NO_BACKGROUND,
-					identity: reply.identity,
-					authoritative: !reply.legacy,
-				}));
+				setSnap(prev => {
+					const shown = prev?.key === key ? prev : undefined;
+					const workers = workerClocks(reply.workers, shown?.workers, now);
+					return {
+						key,
+						fresh: true,
+						workers: workingRates(workers, shown?.fresh ? shown.workers : null),
+						liveByItem: itemLiveLines(reply.live, shown?.liveByItem ?? NO_LIVE, now),
+						routines: reply.legacy ? null : reply.routines,
+						backgroundTasks: reply.backgroundTasks ?? NO_BACKGROUND,
+						identity: reply.identity,
+						authoritative: !reply.legacy,
+					};
+				});
 				const working = reply.live.length > 0 || reply.workers.some(w => w.state === "working");
 				const runningNow = hasRunningWork || working || (reply.backgroundTasks?.length ?? 0) > 0;
 				if (!reply.legacy && runningNow) schedule(working ? METER_MS : LIVE_REVIEW_MS);

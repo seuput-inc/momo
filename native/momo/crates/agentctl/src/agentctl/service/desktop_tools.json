@@ -237,7 +237,7 @@
           },
           "item": {
             "type": "string",
-            "description": "From a bot's chat: the item (its number or id) this session works on; it is linked to the item, and a planned item becomes working. A bot's chat opens with the bot's model unless model names one."
+            "description": "From a bot's chat: the item (its number or id) this session works on; it is linked to the item, and a planned item becomes working. Name it for a review or a throwaway check of a finished worker's item too: that session joins the item beside its worker and reads that worker's checkout when you leave worktree out. A bot's chat opens with the bot's model unless model names one."
           },
           "sessions": {
             "type": "array",

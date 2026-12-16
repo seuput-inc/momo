@@ -1,5 +1,5 @@
 import { z } from "zod/mini";
-import { type BotsState, ITEM_STATUSES, type Item, type RemoteBots } from "./bots";
+import { type BotsState, type BotWorker, ITEM_STATUSES, type Item, linkedWorkerIndex, type RemoteBots } from "./bots";
 import { activityAt, othersLast } from "./item-activity";
 import { APPROVAL_MODES } from "./tool-approval";
 
@@ -220,6 +220,7 @@ const worker = z.object({
 	itemId: optionalText,
 	itemNumber: z.optional(number),
 	itemTitle: optionalText,
+	holdsItem: z.optional(z.literal(true)),
 	live: z.optional(workerLive),
 });
 const bot = z.object({
@@ -519,18 +520,21 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 	} else if (r.action === "botHome") {
 		const found = bots.find(b => b.id === r.bot);
 		if (!found) throw new Error("Bot not found");
-		const bySession = new Map<string, { id: string; number: number; title: string }>();
+		const meant = linkedWorkerIndex(found.workers ?? []);
+		const newest = new Map<BotWorker, { id: string; number: number; title: string }>();
 		for (const row of items) {
 			if (row.bot !== r.bot) continue;
 			for (const l of row.links) {
 				if (l.kind !== "session") continue;
-				const prev = bySession.get(l.ref);
-				if (!prev || row.number > prev.number)
-					bySession.set(l.ref, { id: row.id, number: row.number, title: row.title });
+				for (const worker of meant(l.ref, row.id)) {
+					const prev = newest.get(worker);
+					if (!prev || row.number > prev.number)
+						newest.set(worker, { id: row.id, number: row.number, title: row.title });
+				}
 			}
 		}
 		const workers = (found.workers ?? []).map(w => {
-			const linked = bySession.get(w.session) ?? (w.tabId ? bySession.get(w.tabId) : undefined);
+			const linked = newest.get(w);
 			return linked
 				? {
 						...w,

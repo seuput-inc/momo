@@ -12,12 +12,13 @@ import {
 	botRowOwners,
 	inBotRoot,
 } from "../../../shared/bot-row-owners";
-import type { Bot, BotWorker } from "../../../shared/bots";
+import { type Bot, type BotWorker, type BotWorkerLive, linkedWorkerIndex } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
 import { isNativeSessionId } from "../../../shared/native-session";
 import { isMomoWorktreeFolder } from "../../../shared/project-origin";
 import {
+	isPathWithin,
 	normalizeSessionPathKey,
 	type SessionPathMatchOptions,
 	sameSessionPath,
@@ -139,30 +140,82 @@ export function itemWorkerDone(item: ListedItem): boolean {
 	);
 }
 
-/** One index per bot. A running match wins across the item id, session and tab, then the newest match. */
-export function itemWorkerIndex(workers: readonly BotWorker[]) {
-	const byId = new Map<string, number>();
-	const byRef = new Map<string, number>();
-	function preferred(a: number | undefined, b: number | undefined) {
-		if (a === undefined) return b;
-		if (b === undefined) return a;
-		const working = workers[a].state === "working";
-		if (working !== (workers[b].state === "working")) return working ? a : b;
-		return Math.max(a, b);
+/** Who an item's row speaks for. */
+export interface ItemWorkers<W extends BotWorker = BotWorker> {
+	/** Whose work the item is. */
+	worker?: W;
+	/** A session that looks at that work and has no branch of its own: a cross review, a one-off check (#762). */
+	reviewer?: W;
+	/** Sessions no item names, at work in its worker's checkout: this row stands for them instead of one of their own. */
+	guests: readonly W[];
+	/** More than one of them is at work, so what the host adds up for the item is no single session's. */
+	several?: true;
+}
+
+export const NO_ITEM_WORKERS: ItemWorkers = { guests: [] };
+
+/**
+ * One index per bot. Among an item's matches (its id, a linked session or tab) a running one wins, then the one whose
+ * reservation holds the item (of several running, that one too), then, from a host too old to say who that is, the
+ * newest. A session with no branch of its own that came after the holder (else after the one that made the item's
+ * branch), or that works in that one's checkout, is its reviewer and never takes its place: the branch still waits when
+ * the review ends.
+ */
+export function itemWorkerIndex<W extends BotWorker>(workers: readonly W[]) {
+	const byId = new Map<string, number[]>();
+	const linked = linkedWorkerIndex(workers);
+	const places = new Map<W, number>();
+	// The checkouts workers made for their branches; none for one that works in a folder it was given.
+	const checkouts: { folder: string; device?: string; at: number }[] = [];
+	for (const [at, worker] of workers.entries()) {
+		places.set(worker, at);
+		if (worker.itemId !== undefined) {
+			const known = byId.get(worker.itemId);
+			if (known) known.push(at);
+			else byId.set(worker.itemId, [at]);
+		}
+		const folder = worker.branch && (worker.worktree || worker.cwd);
+		if (folder) checkouts.push({ folder, device: worker.device, at });
 	}
-	function remember(index: Map<string, number>, key: string | undefined, i: number) {
-		if (key !== undefined && preferred(index.get(key), i) === i) index.set(key, i);
+	const guestsOf = new Map<number, number[]>();
+	if (checkouts.length > 0)
+		for (const [at, worker] of workers.entries()) {
+			if (worker.state === "closed" || worker.branch || worker.itemId || !worker.cwd) continue;
+			// The same path on another computer is another folder.
+			const host = checkouts.findLast(
+				({ folder, device }) => device === worker.device && isPathWithin(worker.cwd, folder),
+			);
+			if (!host) continue;
+			const guests = guestsOf.get(host.at);
+			if (guests) guests.push(at);
+			else guestsOf.set(host.at, [at]);
+		}
+	const runs = (at: number) => workers[at].state === "working";
+	function speaker(matches: readonly number[], holder?: number): W | undefined {
+		const open = matches.filter(at => workers[at].state !== "closed");
+		const held = holder !== undefined && open.includes(holder) ? holder : undefined;
+		const at =
+			held !== undefined && runs(held) ? held : (open.findLast(runs) ?? (holder === undefined ? open.at(-1) : held));
+		return at === undefined ? undefined : workers[at];
 	}
-	for (const [i, worker] of workers.entries()) {
-		if (worker.state === "closed") continue;
-		remember(byId, worker.itemId, i);
-		remember(byRef, worker.session, i);
-		remember(byRef, worker.tabId, i);
-	}
-	return (item: ListedItem, links = itemSessionRefs(item)) => {
-		let best = byId.get(item.id);
-		for (const ref of links) best = preferred(best, byRef.get(ref));
-		return best === undefined ? undefined : workers[best];
+	return (item: ListedItem, links = itemSessionRefs(item)): ItemWorkers<W> => {
+		const named = links.flatMap(ref => linked(ref, item.id).map(worker => places.get(worker) ?? -1));
+		const own = [...new Set([...(byId.get(item.id) ?? []), ...named])].sort((a, b) => a - b);
+		if (own.length === 0) return NO_ITEM_WORKERS as ItemWorkers<W>;
+		const holder = own.findLast(at => workers[at].holdsItem && workers[at].itemId === item.id);
+		const made = holder ?? own.find(at => workers[at].branch);
+		const reviews = (at: number) => made !== undefined && at > made && !workers[at].branch;
+		const guests = own.flatMap(at => guestsOf.get(at) ?? []).filter(at => !own.includes(at));
+		const reviewers = [...own.filter(reviews), ...guests].sort((a, b) => a - b);
+		return {
+			worker: speaker(
+				own.filter(at => !reviews(at)),
+				holder,
+			),
+			reviewer: speaker(reviewers),
+			guests: guests.map(at => workers[at]),
+			...([...own, ...guests].filter(runs).length > 1 && { several: true as const }),
+		};
 	};
 }
 
@@ -173,13 +226,55 @@ export function workerMark(worker: BotWorker | undefined) {
 	return undefined;
 }
 
-/** Sort and draw the same state. A live session takes precedence over an earlier worker's result.
- * A branchless worker needs a done report before its idle row can be ready for review. */
-export function itemWork(item: ListedItem, worker: BotWorker | undefined, live: boolean): HomeWork | undefined {
+/** Sort and draw the same state. A live session takes precedence over an earlier worker's result, except one that
+ * reviews it. A branchless worker needs a done report before its idle row can be ready for review. */
+export function itemWork(
+	item: ListedItem,
+	{ worker, reviewer }: Pick<ItemWorkers, "worker" | "reviewer">,
+	live: boolean,
+): HomeWork | undefined {
 	const mark = workerMark(worker);
-	if (live || mark === "working") return "running";
+	if (mark === "working") return "running";
+	if (reviewer?.state === "working") return "reviewing";
+	if (live) return "running";
 	if (mark === "review" || itemWorkerDone(item)) return "review";
 	return undefined;
+}
+
+/** The one session a working row speaks for and what that session does now. */
+export interface ItemRowSession<W extends BotWorker> {
+	worker?: W;
+	live: RowReading;
+	/** Nobody else works on the item, so the host's figures for it are this session's. */
+	alone: boolean;
+}
+
+type RowReading = Omit<BotWorkerLive, "elapsed"> & { since?: number };
+
+/**
+ * Whose row it is: the reviewer's while one reviews, else the worker's. What the row says, its clock and figures, its
+ * Open and its Stop are all that session's (#762). The host's `line` is the item's: it names one session but adds up
+ * every running one, so its figures count only for a session that works alone, and an older host that names none means
+ * the only one there is. While the worker rests and the line is another session's, the row says what that one does and
+ * offers no action, since Stop and Open would reach the wrong one.
+ */
+export function rowSession<W extends BotWorker & { live?: RowReading }>(
+	work: HomeWork | undefined,
+	{ worker, reviewer, several }: ItemWorkers<W>,
+	line: (RowReading & { session?: string }) | undefined,
+): ItemRowSession<W> {
+	const target = work === "reviewing" ? reviewer : worker;
+	const runs = target?.state === "working";
+	const own =
+		line?.session === undefined ? !several : line.session === target?.session || line.session === target?.tabId;
+	if (line && !own && !runs) return { live: line, alone: true };
+	const { usageTotal, tokensPerSecond, estimatedRate, ...said } = line ?? {};
+	const figures = several ? {} : { usageTotal, tokensPerSecond, estimatedRate };
+	return {
+		worker: target,
+		live: { ...(own && { ...figures, ...said }), ...(runs && target.live) },
+		alone: own && !several,
+	};
 }
 
 /** Count an item once, even with several workers. The feed only lists open items, so a worker
@@ -188,29 +283,26 @@ export function botWorkCounts(items: readonly ListedItem[], workers: readonly Bo
 	const counts = { needs_you: 0, review: 0, working: 0, waiting: 0, planned: 0 };
 	let reviewOnly = 0;
 	const findWorker = workers.length ? itemWorkerIndex(workers) : undefined;
-	const linked = new Set<string>();
+	const linkedTo = linkedWorkerIndex(workers);
+	const linked = new Set<BotWorker>();
 	for (const item of items) {
 		const refs = findWorker ? itemSessionRefs(item) : [];
-		for (const ref of refs) linked.add(ref);
+		for (const ref of refs) for (const worker of linkedTo(ref, item.id)) linked.add(worker);
 		if (item.closedAt || item.status === "done" || item.status === "canceled") continue;
+		const found = findWorker?.(item, refs) ?? NO_ITEM_WORKERS;
+		for (const guest of found.guests) linked.add(guest);
 		if (item.status === "working") {
-			const worker = findWorker?.(item, refs);
-			if (itemWork(item, worker, itemLive(item)) === "review") {
+			const work = itemWork(item, found, itemLive(item));
+			if (work === "review" || work === "reviewing") {
 				counts.review++;
-				if (!worker?.branch) reviewOnly++;
+				if (work === "review" && !found.worker?.branch) reviewOnly++;
 				continue;
 			}
 		}
 		counts[item.status]++;
 	}
 	for (const worker of workers) {
-		if (
-			worker.itemId ||
-			worker.itemNumber ||
-			linked.has(worker.session) ||
-			(worker.tabId && linked.has(worker.tabId))
-		)
-			continue;
+		if (worker.itemId || worker.itemNumber || linked.has(worker)) continue;
 		const mark = workerMark(worker);
 		if (mark) counts[mark]++;
 	}
@@ -350,6 +442,8 @@ export function botWorkerChildren<T extends SessionInfo>(
 	const shown = new Set(chats.map(chat => chat.path));
 	const children = new Map<string, T[]>();
 	for (const worker of botWorkersOf(bot)) {
+		// The rows are the bot's computer's: the one at another computer's path is another session.
+		if (worker.device && worker.device !== bot.device) continue;
 		const row = sessions.get(worker.session);
 		const opener = row?.openedBySession ?? worker.openedBySession;
 		if (

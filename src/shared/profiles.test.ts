@@ -57,6 +57,10 @@ describe("local profiles in the sidebar list", () => {
 		// A POSIX folder keeps its case.
 		expect(inForeignProject(state, "/Clients/app")).toBe(false);
 		expect(inForeignProject(state, "/clients/app/")).toBe(true);
+		// A backslash there is a letter of a name, never the end of a folder's.
+		const odd = { ...state, foreign: ["/clients/a\\b"] };
+		expect(inForeignProject(odd, "/clients/a\\b/src")).toBe(true);
+		expect(inForeignProject(odd, "/clients/a\\b\\copy")).toBe(false);
 	});
 
 	it("hides an open tab of another profile's project by its folder or the checkout its worktree was cut from", () => {

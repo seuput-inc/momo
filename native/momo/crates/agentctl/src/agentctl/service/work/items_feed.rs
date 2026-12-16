@@ -22,7 +22,7 @@ use super::super::wrap::AGENT_SCHEDULE_PREFIX;
 use super::bots::{
     BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab,
 };
-use super::items::{item_sessions, item_store_error, read_facts, session_state};
+use super::items::{item_sessions, item_store_error, read_facts, session_state, work_tab};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
 
@@ -368,7 +368,8 @@ fn saved_tokens(item: &ItemRecord) -> u64 {
         .fold(0, u64::saturating_add)
 }
 
-/// Keep the newest worker's activity, but add the meters of all distinct running sessions.
+/// Keep one session's activity, but add the meters of all distinct running sessions: the item's own worker while it
+/// works, whose row it is and whom its Stop ends, else the newest.
 struct WorkingItem {
     id: String,
     saved: u64,
@@ -381,11 +382,18 @@ impl WorkingItem {
             .bot_open(bot)
             .filter(|i| i.status == "working")
             .filter_map(|item| {
-                let sessions: Vec<_> = item_sessions(state, item)
+                let mut sessions: Vec<_> = item_sessions(state, item)
                     .into_iter()
                     .filter(|(tab, _)| tab.busy)
                     .map(|(tab, saved)| (tab.clone(), saved))
                     .collect();
+                if let Some(own) = item.work.as_ref().and_then(|work| work_tab(state, work))
+                    && let Some(at) = sessions
+                        .iter()
+                        .position(|(tab, _)| tab.tab_id == own.tab_id)
+                {
+                    sessions[..=at].rotate_right(1);
+                }
                 (!sessions.is_empty()).then(|| Self {
                     id: item.id.clone(),
                     saved: saved_tokens(item),

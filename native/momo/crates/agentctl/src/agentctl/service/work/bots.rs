@@ -29,7 +29,7 @@ use crate::agentctl::journal::bots::{
     BotRecord, BotWorker, Bots, STALE_DAYS, WORKERS_KEPT, WorkerOrigin, host_mcp_of, slug,
     specialty,
 };
-use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
+use crate::agentctl::journal::items::{Holders, ItemRecord, Items, STATUSES, parse_iso};
 use crate::agentctl::journal::mail_outbox::{
     MailAnswer, OutboxMail, RedeliverDeps, redeliver_mail,
 };
@@ -316,7 +316,7 @@ impl AgentControl {
         bots: Vec<BotRecord>,
         state: &super::super::host::HostState,
         view: BotView,
-        worker_items: &HashMap<String, HashMap<String, (String, u32, String)>>,
+        worker_items: &HashMap<String, WorkerItems>,
     ) -> Value {
         let bots_json: Vec<Value> = bots
             .into_iter()
@@ -2062,10 +2062,7 @@ impl AgentControl {
                     return fail("Name the worker session to stop.");
                 };
                 let state = self.host.state();
-                let Some(worker) = bot.workers.iter().rev().find(|worker| {
-                    worker.session == session
-                        || worker_tab(worker, &state.tabs).is_some_and(|tab| tab.tab_id == session)
-                }) else {
+                let Some(worker) = named_worker(&bot.workers, &state.tabs, session) else {
                     return fail("That worker does not belong to this bot.");
                 };
                 if let Some(tab) = worker_tab(worker, &state.tabs).filter(|tab| tab.busy) {
@@ -2552,33 +2549,106 @@ pub(super) fn worker_tab<'a>(worker: &BotWorker, tabs: &'a [ControlTab]) -> Opti
     })
 }
 
-/// For each bot, map each worker's session/tab references to its newest linked item `(id, number, title)`.
+/// The worker a stop names. A tab is one worker's; a path may be a session on two computers, and is then the one on this
+/// computer, never a guess between two others (`stopBotWorker` in `bot-workers.ts` names those by their tab).
+fn named_worker<'a>(
+    workers: &'a [BotWorker],
+    tabs: &[ControlTab],
+    name: &str,
+) -> Option<&'a BotWorker> {
+    let newest = || workers.iter().rev();
+    if let Some(worker) =
+        newest().find(|worker| worker_tab(worker, tabs).is_some_and(|tab| tab.tab_id == name))
+    {
+        return Some(worker);
+    }
+    let by_path = || newest().filter(|worker| worker.session == name);
+    by_path()
+        .find(|worker| worker.device.is_none())
+        .or_else(|| {
+            let first = by_path().next()?;
+            by_path()
+                .all(|worker| worker.device == first.device)
+                .then_some(first)
+        })
+}
+
+/// The newest item a worker's session or tab is linked to.
+pub(super) struct WorkerItem {
+    id: String,
+    number: u32,
+    title: String,
+    /// The item's reservation is this session's or tab's: the item is its work.
+    held: bool,
+}
+
+/// A bot's linked sessions: for each computer (`None` is this one), the item each session or tab there is linked to.
+pub(super) type WorkerItems = HashMap<Option<String>, HashMap<String, WorkerItem>>;
+
+/// For each bot, map each worker's session/tab references to its newest linked item.
 pub(super) fn collect_worker_items(
     items: &Items,
     bots: &[BotRecord],
     tabs: &[ControlTab],
-) -> HashMap<String, HashMap<String, (String, u32, String)>> {
+) -> HashMap<String, WorkerItems> {
     let mut out = HashMap::new();
     for bot in bots {
-        let mut sessions: Vec<&str> = Vec::new();
+        let mut holders = Holders::new();
         for worker in bot
             .workers
             .iter()
             .skip(bot.workers.len().saturating_sub(WORKERS_KEPT))
         {
-            sessions.push(worker.session.as_str());
-            if let Some(tab) = worker_tab(worker, tabs) {
-                sessions.push(tab.tab_id.as_str());
-                if let Some(path) = tab.session_path.as_deref() {
-                    sessions.push(path);
-                }
+            let tab = worker_tab(worker, tabs);
+            for name in [
+                Some(worker.session.as_str()),
+                tab.map(|tab| tab.tab_id.as_str()),
+                tab.and_then(|tab| tab.session_path.as_deref()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                holders
+                    .entry(name)
+                    .or_default()
+                    .insert(worker.device.as_deref());
             }
         }
-        if !sessions.is_empty() {
-            let links = items.bot_session_items(&bot.id, &sessions);
-            if !links.is_empty() {
-                out.insert(bot.id.clone(), links);
+        if holders.is_empty() {
+            continue;
+        }
+        // A session nobody opened from this bot can be the one a link means.
+        for tab in tabs.iter().filter(|tab| !tab.viewing) {
+            if let Some(on) = tab
+                .session_path
+                .as_deref()
+                .and_then(|path| holders.get_mut(path))
+            {
+                on.insert(tab.device.as_deref());
             }
+        }
+        let links = items.bot_session_items(&bot.id, &holders);
+        if !links.is_empty() {
+            let links = links.into_iter().map(|(device, named)| {
+                let named = named.into_iter().map(|(name, (id, number, title))| {
+                    let held = items
+                        .get(&id)
+                        .and_then(|item| item.work.as_ref())
+                        .is_some_and(|work| {
+                            work.authorized() && work.device == device && work.names(&name)
+                        });
+                    let item = WorkerItem {
+                        id,
+                        number,
+                        title,
+                        held,
+                    };
+                    (name, item)
+                });
+                let named = named.collect();
+                (device, named)
+            });
+            out.insert(bot.id.clone(), links.collect());
         }
     }
     out
@@ -2586,11 +2656,11 @@ pub(super) fn collect_worker_items(
 
 /// One of a bot's workers as the state carries it (`BotWorker` of `src/shared/bots.ts`): the record, what its tab on
 /// this computer does now (`working`, `idle`, or `closed` when no tab holds it), its worktree path, and the newest
-/// bot item linked to it (`itemId`, `itemNumber`, `itemTitle`).
+/// bot item linked to it (`itemId`, `itemNumber`, `itemTitle`, and `holdsItem` when that item is its work).
 pub(super) fn worker_json(
     worker: &BotWorker,
     tabs: &[ControlTab],
-    item_links: Option<&HashMap<String, (String, u32, String)>>,
+    item_links: Option<&WorkerItems>,
 ) -> Value {
     let tab = worker_tab(worker, tabs);
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
@@ -2624,18 +2694,20 @@ pub(super) fn worker_json(
     {
         value["worktree"] = json!(worker.cwd);
     }
-    if let Some(links) = item_links {
-        let linked = links
-            .get(&worker.session)
-            .or_else(|| {
-                tab.and_then(|tab| tab.session_path.as_deref())
-                    .and_then(|path| links.get(path))
-            })
-            .or_else(|| tab.and_then(|tab| links.get(&tab.tab_id)));
-        if let Some((item_id, number, title)) = linked {
-            value["itemId"] = json!(item_id);
-            value["itemNumber"] = json!(number);
-            value["itemTitle"] = json!(title);
+    if let Some(links) = item_links.and_then(|links| links.get(&worker.device)) {
+        let names = [
+            Some(worker.session.as_str()),
+            tab.and_then(|tab| tab.session_path.as_deref()),
+            tab.map(|tab| tab.tab_id.as_str()),
+        ];
+        let known = || names.iter().flatten().filter_map(|name| links.get(*name));
+        if let Some(item) = known().next() {
+            value["itemId"] = json!(item.id);
+            value["itemNumber"] = json!(item.number);
+            value["itemTitle"] = json!(item.title);
+            if known().any(|one| one.id == item.id && one.held) {
+                value["holdsItem"] = json!(true);
+            }
         }
     }
     value

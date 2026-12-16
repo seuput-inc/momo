@@ -18,7 +18,7 @@
 import { Check, Clock, ListChecks, ListFilter, MoreHorizontal, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { Bot, BotWorker, ItemStatus } from "../../../../shared/bots";
+import type { Bot, ItemStatus } from "../../../../shared/bots";
 import { activityAt } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { cx, formatTimeAgo } from "../../../lib/format";
@@ -38,7 +38,7 @@ import {
 } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { botPageKey } from "../bot-page";
-import { itemWorkerIndex } from "../bot-view";
+import { type ItemWorkers, itemWorkerIndex } from "../bot-view";
 import { formatSnooze, presetName, SnoozeDialog, WaitDialog } from "./BotItemDialogs";
 import { ItemReviewBadge, ItemStatusIcon, itemIndicator, statusName } from "./ItemStatusIcon";
 import { ArchiveReader, type ArchiveSlice } from "./item-archive";
@@ -222,7 +222,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 		]),
 	);
 	const sourceOf = (item: ListedItem) => byBot.get(botPageKey(item.bot, item.device));
-	const workerOf = (item: ListedItem) => sourceOf(item)?.find?.(item);
+	const workersOf = (item: ListedItem) => sourceOf(item)?.find?.(item);
 	const botOf = (item: ListedItem) => sourceOf(item)?.bot;
 	const seenOf = (item: ListedItem) =>
 		seen?.get(botPageKey(item.bot, item.device)) ??
@@ -449,7 +449,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 					{ITEM_GROUPS.map(id => (
 						<ItemGroup
 							botOf={group ? botOf : undefined}
-							workerOf={workerOf}
+							workersOf={workersOf}
 							archive={
 								id === "closed"
 									? {
@@ -524,7 +524,7 @@ function ItemGroup({
 	now,
 	moves,
 	botOf,
-	workerOf,
+	workersOf,
 	onOpen,
 	onSelect,
 	onCancelAll,
@@ -536,7 +536,7 @@ function ItemGroup({
 	seenOf: (item: ListedItem) => number;
 	now: number;
 	moves: ItemMoves;
-	workerOf: (item: ListedItem) => BotWorker | undefined;
+	workersOf: (item: ListedItem) => ItemWorkers | undefined;
 	botOf?: (item: ListedItem) => Bot | undefined;
 	onOpen: (item: ListedItem) => void;
 	onSelect: (item: ListedItem, on: boolean, range: boolean) => void;
@@ -582,7 +582,7 @@ function ItemGroup({
 					{drawn.map(item => (
 						<ItemRow
 							face={botOf?.(item)}
-							worker={item.status === "working" ? workerOf(item) : undefined}
+							workers={item.status === "working" ? workersOf(item) : undefined}
 							item={item}
 							key={rowPlace(item)}
 							moves={moves}
@@ -626,7 +626,7 @@ function ItemGroup({
 function ItemRow({
 	item,
 	face,
-	worker,
+	workers,
 	muted,
 	unseen,
 	selected,
@@ -638,7 +638,7 @@ function ItemRow({
 }: {
 	item: ListedItem;
 	face?: Bot;
-	worker?: BotWorker;
+	workers?: ItemWorkers;
 	muted: boolean;
 	unseen: boolean;
 	selected: boolean;
@@ -651,9 +651,10 @@ function ItemRow({
 	const t = useT();
 	const closed = isClosed(item.status);
 	const snoozed = isSnoozed(item, now);
-	const { status, live, label } = itemIndicator(item, worker, t);
-	const review = status === "review" && !snoozed;
-	const tone = !muted && (status === "review" || status === "working" || status === "needs_you") ? status : undefined;
+	const { status, live, label, badge } = itemIndicator(item, workers, t);
+	const review = snoozed ? undefined : badge;
+	const toned = badge !== undefined || status === "working" || status === "needs_you";
+	const tone = toned && !muted ? status : undefined;
 	const tip =
 		!muted && item.status === "needs_you" && item.question
 			? [item.question.text, ...(item.question.decisions ?? []).map(decision => decision.question)]
@@ -755,7 +756,7 @@ function ItemRow({
 							<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">#{item.number}</span>
 							<span className={cx("min-w-0 truncate", tone && "font-medium")}>{item.title}</span>
 						</span>
-						{review && <ItemReviewBadge label={label} />}
+						{review && <ItemReviewBadge label={review} />}
 					</span>
 				}
 				tooltip={tip}

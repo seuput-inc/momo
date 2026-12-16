@@ -144,8 +144,40 @@ export interface BotWorker {
 	itemId?: string;
 	itemNumber?: number;
 	itemTitle?: string;
+	/** That item's reservation is this worker's: the item is its work, whoever else the item links. Absent from older hosts. */
+	holdsItem?: true;
 	/** Live turn activity while running, populated by `botHome`. */
 	live?: BotWorkerLive;
+}
+
+/** One worker among a bot's: the same session path on another computer is another session. */
+export function workerKey(worker: Pick<BotWorker, "session" | "device">): string {
+	return worker.device ? `${worker.device}\0${worker.session}` : worker.session;
+}
+
+/**
+ * The workers an item's session link means. A link names a tab, which is one worker's, or a path and no computer. Of
+ * two computers' sessions at one path it means the one that holds the item (any item, when `item` is left out), else
+ * the one on the bot's own computer; when neither says, it means nobody's, since a guess would give one computer's
+ * work to the other's row. The host reads a link the same way (`bot_session_items`).
+ */
+export function linkedWorkerIndex<W extends BotWorker>(workers: readonly W[]) {
+	const byPath = new Map<string, W[]>();
+	const byTab = new Map<string, W>();
+	for (const worker of workers) {
+		const known = byPath.get(worker.session);
+		if (known) known.push(worker);
+		else byPath.set(worker.session, [worker]);
+		if (worker.tabId) byTab.set(worker.tabId, worker);
+	}
+	return (ref: string, item?: string): readonly W[] => {
+		const tab = byTab.get(ref);
+		if (tab) return [tab];
+		const found = byPath.get(ref) ?? [];
+		if (found.every(worker => worker.device === found[0].device)) return found;
+		const holder = found.find(worker => worker.holdsItem && (item === undefined || worker.itemId === item));
+		return found.filter(worker => worker.device === holder?.device);
+	};
 }
 
 /** The longest purpose a new bot is given (Orca's `BOT_PURPOSE_MAX_LENGTH`; the core refuses a longer one). */

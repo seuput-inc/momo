@@ -28,7 +28,7 @@ const bot: Bot = {
 	staleDays: null,
 	createdAt: at,
 };
-const remote = { ...bot, device: "desk" };
+const remote: Bot = { ...bot, device: "desk" };
 const owner = botPageKey(remote.id, remote.device);
 let root: Root;
 let item: Item;
@@ -101,6 +101,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	await act(async () => root.unmount());
+	remote.workers = undefined;
 	resetBotsForTest();
 	useItemsUi.setState({ open: {}, order: {}, drafts: {} });
 	vi.unstubAllGlobals();
@@ -132,6 +133,39 @@ it("keeps a reported worker in review on the paired list and detail until a sess
 	expect(mark(row)).toBe("working");
 	expect(document.querySelector(`${row} [data-working-arc]`)).not.toBeNull();
 	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)).toBeNull();
+});
+
+it("says a cross review on its item's row and page, then returns both to the merge it waits for (#762)", async () => {
+	const build = {
+		session: "/worker",
+		title: "Build",
+		cwd: "/w/7",
+		branch: "feature",
+		since: at,
+		state: "idle" as const,
+	};
+	const look = { session: "/look", title: "Cross review", cwd: "/w/7", branch: null, since: at };
+	const review = async (state: "working" | "idle") => {
+		remote.workers = [build, { ...look, state }];
+		await mount();
+	};
+	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
+	publish();
+	await review("working");
+	const said = (where: string) => [
+		document.querySelector(`${where} [data-item-glyph]`)?.getAttribute("data-item-glyph"),
+		document.querySelector(`${where} [data-bot-item-worker-done]`)?.textContent,
+	];
+	const row = '[data-bot-item="7"]';
+	expect(said(row)).toEqual(["reviewing", "Reviewing"]);
+	await review("idle");
+	expect(said(row)).toEqual(["review", "Ready to review and merge"]);
+	await review("working");
+	await click('[data-bot-item-open="i"]');
+	const page = '[data-bot-item-status="working"]';
+	expect(said(page)).toEqual(["reviewing", "Reviewing"]);
+	await review("idle");
+	expect(said(page)).toEqual(["review", "Ready to review and merge"]);
 });
 
 it("uses the danger color for a failed session mark", () => {

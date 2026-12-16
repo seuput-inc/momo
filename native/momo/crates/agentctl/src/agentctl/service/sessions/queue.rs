@@ -11,12 +11,13 @@ use std::time::{Duration, Instant};
 
 use momo_checks::heavy::MemoryPressure;
 
+use crate::agentctl::journal::items::OpenRequest;
 use crate::agentctl::resources::HostWorkerBudget;
 use crate::agentctl::rules::mail::{Mail, MailKind};
-use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::ptc::{self, VerifiedCaller};
 use crate::agentctl::service::types::{ControlTab, OpenOne};
+use crate::agentctl::service::{AgentControl, ITEM_OPEN_REQUEST};
 
 /// How often a waiting queue looks at the host again when nothing woke it sooner (a worker settling wakes it at once).
 const RECHECK: Duration = Duration::from_secs(3);
@@ -58,6 +59,9 @@ struct Queued {
     caller_tab: String,
     /// A fresh queue task loses task locals. It must not inherit a replacement chat's authority.
     plan: Option<VerifiedCaller>,
+    /// Which call asked for the item, and whether it was sent again: a task local too, and what keeps a lost answer's
+    /// retry from opening a second session.
+    request: Option<(OpenRequest, bool)>,
     open: OpenOne,
     light: bool,
 }
@@ -342,6 +346,7 @@ impl AgentControl {
                         control: self.clone(),
                         caller_tab: caller.tab_id.clone(),
                         plan: ptc::queued_caller(),
+                        request: ITEM_OPEN_REQUEST.try_with(Clone::clone).ok(),
                         open: open.clone(),
                         light,
                     },
@@ -472,16 +477,22 @@ impl AgentControl {
             None,
             None,
         );
-        let results = match &queued.plan {
-            Some(plan) => ptc::resume_queued(plan, open).await,
+        let open = async {
+            match &queued.plan {
+                Some(plan) => ptc::resume_queued(plan, open).await,
+                None => open.await,
+            }
+        };
+        let results = match queued.request.clone() {
+            Some(request) => ITEM_OPEN_REQUEST.scope(request, open).await,
             None => open.await,
         };
         drop(slot);
         let text = match results {
-            Ok(results) => {
-                if let (Some(key), Some(result)) = (queued.open.item.as_deref(), results.first())
-                    && !result.tab_id.is_empty()
-                    && let Err(error) = self.link_opened(&caller, key, &result.tab_id)
+            Ok(mut results) => {
+                if let Some(result) = results.first_mut()
+                    && let Err(error) =
+                        self.link_result(&caller, queued.open.item.as_deref(), result)
                 {
                     eprintln!("[host-queue] item link failed: {}", error.message());
                 }

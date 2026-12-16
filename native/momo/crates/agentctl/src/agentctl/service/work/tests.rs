@@ -12,6 +12,7 @@ mod hosted_workers;
 #[cfg(target_os = "linux")]
 mod item_cost;
 mod item_mail;
+mod item_review;
 mod items_feed;
 mod owner_replay;
 mod paired_artifacts;
@@ -7303,24 +7304,31 @@ async fn ptc_stop_distinguishes_a_refusal_from_a_completed_stop() {
     }
 }
 
+/// Whether the calling test runs in a process of its own (`mark` in its environment); otherwise it ran there now and
+/// passed. A full process-wide queue would also hold unrelated tests' opens.
+fn isolated(mark: &str) -> bool {
+    if std::env::var_os(mark).is_some() {
+        return true;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            std::thread::current().name().unwrap(),
+            "--nocapture",
+        ])
+        .env(mark, "1")
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{child:?}");
+    false
+}
+
 #[tokio::test(start_paused = true)]
 async fn ptc_queued_open_keeps_its_authority_after_the_synchronous_deadline() {
     use crate::agentctl::service::sessions::queue::{host_budget, kick, set_test_budget};
     use std::time::Duration;
 
-    // A full process-wide queue would also hold unrelated tests' opens.
-    const ISOLATED: &str = "MOMO_TEST_PTC_QUEUE";
-    if std::env::var_os(ISOLATED).is_none() {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                std::thread::current().name().unwrap(),
-                "--nocapture",
-            ])
-            .env(ISOLATED, "1")
-            .output()
-            .unwrap();
-        assert!(child.status.success(), "{child:?}");
+    if !isolated("MOMO_TEST_PTC_QUEUE") {
         return;
     }
     for change in ["session", "lease", "none"] {

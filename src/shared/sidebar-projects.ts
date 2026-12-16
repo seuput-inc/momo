@@ -11,7 +11,7 @@
  */
 
 import { type AutopilotRun, isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
-import { normalizeSessionPathKey } from "./session-path-match";
+import { isPathWithin, normalizeSessionPathKey } from "./session-path-match";
 import { readSidebarPrefs, type SidebarChange, type SidebarEntryField, type SidebarPrefs } from "./sidebar-prefs";
 
 export const SIDEBAR_PROJECTS_COMMAND = "sidebar-projects:command";
@@ -215,22 +215,12 @@ export function sameProjectPath(a: string, b: string): boolean {
 	return a === b || normalizeSessionPathKey(a) === normalizeSessionPathKey(b);
 }
 
-/** Whether `folder` is `root` or lies inside it, by any spelling of either. */
-function within(folder: string, root: string): boolean {
-	if (folder === root) return true;
-	const inside = normalizeSessionPathKey(folder);
-	const base = normalizeSessionPathKey(root);
-	if (inside === base) return true;
-	const separator = base.includes("\\") ? "\\" : "/";
-	return inside.startsWith(base.endsWith(separator) ? base : `${base}${separator}`);
-}
-
 /** Whether a session folder belongs to a project another local profile owns (its own folder, a subfolder, a worktree). */
 export function inForeignProject(state: Pick<SidebarProjectsState, "foreign" | "worktrees">, cwd: string): boolean {
 	const foreign = state.foreign;
 	if (!foreign || foreign.length === 0 || !cwd) return false;
 	const folder = state.worktrees[cwd] ?? cwd;
-	return foreign.some(root => within(folder, root));
+	return foreign.some(root => isPathWithin(folder, root));
 }
 
 /**

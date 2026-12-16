@@ -1,21 +1,25 @@
-/** Review belongs to an open item. It is a display state only, never a status the picker can write. */
+/** Review and reviewing belong to an open item. They are display states only, never a status the picker can write. */
 import { useRef } from "react";
 import type { BotWorker, ItemStatus } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { useNearViewport } from "../../../hooks/use-near-viewport";
 import type { useT } from "../../../lib/i18n";
 import { Badge, StatusDot, useWindowVisible, WorkingArc } from "../../common";
-import { itemLive, itemWork, workerMark } from "../bot-view";
+import { type ItemWorkers, itemLive, itemWork, NO_ITEM_WORKERS, workerMark } from "../bot-view";
 import "./item-status.css";
 
-type Mark = ItemStatus | "review" | "failed";
+type Mark = ItemStatus | "review" | "reviewing" | "failed";
 
 /** The row supplies the accessible name. History, snoozed items and inactive work keep a still pose. */
 export function ItemStatusIcon({ status, live, muted }: { status: Mark; live?: boolean; muted?: boolean }) {
 	if (
 		live &&
 		!muted &&
-		(status === "working" || status === "review" || status === "waiting" || status === "needs_you")
+		(status === "working" ||
+			status === "review" ||
+			status === "reviewing" ||
+			status === "waiting" ||
+			status === "needs_you")
 	)
 		return <LiveMark status={status} />;
 	return (
@@ -39,7 +43,8 @@ function LiveMark({ status }: { status: Mark }) {
 			data-live={(visible && near) || undefined}
 			ref={ref}
 		>
-			{status === "working" ? <WorkingArc state="turn" /> : <Glyph status={status} />}
+			{/* A review under way turns the same arc in its one hue; the row's wash and badge say which work it is. */}
+			{status === "working" || status === "reviewing" ? <WorkingArc state="turn" /> : <Glyph status={status} />}
 		</span>
 	);
 }
@@ -104,7 +109,7 @@ function Glyph({ status }: { status: Mark }) {
 			strokeLinecap="round"
 			strokeLinejoin="round"
 		>
-			{shapes[status]}
+			{shapes[status === "reviewing" ? "review" : status]}
 		</svg>
 	);
 }
@@ -119,14 +124,23 @@ export function reviewName(merge: boolean, t: ReturnType<typeof useT>) {
 	return t(merge ? "bots.inspector.itemReview" : "bots.items.status.workerDone");
 }
 
-/** The grouped list and the detail view retain the item's editable status. Only Working can show its review substate. */
-export function itemIndicator(item: ListedItem, worker: BotWorker | undefined, t: ReturnType<typeof useT>) {
-	const work = item.status === "working" ? itemWork(item, worker, itemLive(item)) : undefined;
-	const status: Mark = work === "review" ? "review" : item.status;
+/** The grouped list and the detail view retain the item's editable status. Only Working can show its review substates;
+ * `badge` is the words of one. */
+export function itemIndicator(
+	item: ListedItem,
+	workers: ItemWorkers | undefined,
+	t: ReturnType<typeof useT>,
+): { status: Mark; live: boolean; label: string; badge?: string } {
+	const found = workers ?? NO_ITEM_WORKERS;
+	const work = item.status === "working" ? itemWork(item, found, itemLive(item)) : undefined;
+	if (work === "review" || work === "reviewing") {
+		const label = work === "review" ? reviewName(!!found.worker?.branch, t) : t("bots.inspector.itemReviewing");
+		return { status: work, live: true, label, badge: label };
+	}
 	return {
-		status,
-		live: status !== "working" || work === "running",
-		label: status === "review" ? reviewName(!!worker?.branch, t) : statusName(status, t),
+		status: item.status,
+		live: item.status !== "working" || work === "running",
+		label: statusName(item.status, t),
 	};
 }
 

@@ -5,8 +5,9 @@
 
 /* Each row keeps its hover, selected and focus surfaces. The narrow inset mark and wash
    use the same ink as the glyph and do not affect the width of the title or actions. */
-[data-item-tone="review"], [data-item-glyph="review"], [data-bot-item-worker-done] {
+[data-item-tone^="review"], [data-item-glyph^="review"], [data-bot-item-worker-done] {
 	--item-ink: var(--bot-review, var(--sc-info));
+	--particle-color: var(--bot-review, var(--sc-info));
 }
 [data-item-tone="working"], [data-item-glyph="working"] {
 	--item-ink: var(--sc-working);

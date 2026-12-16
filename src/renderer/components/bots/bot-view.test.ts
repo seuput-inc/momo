@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { botRowOwners } from "../../../shared/bot-row-owners";
-import type { Bot } from "../../../shared/bots";
+import type { Bot, BotWorker, Item } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
 import type { SessionSummary } from "../../../shared/session-summary";
@@ -15,11 +15,15 @@ import {
 	botOrderKey,
 	botTree,
 	botTreeFacts,
+	botWorkCounts,
 	botWorkerChildren,
 	botWorkRuns,
 	freeBotName,
+	itemWork,
 	itemWorkerDone,
+	itemWorkerIndex,
 	keepUnshownOrder,
+	NO_ITEM_WORKERS,
 	reorderBots,
 	sortBots,
 	withoutBotFolders,
@@ -351,6 +355,26 @@ describe("a paired host's bot's chats", () => {
 		expect(botTree(ada, [stock], { tabs }).chats).toMatchObject([{ liveTabId: "new" }]);
 		const saved = { ...stock, title: "First message" };
 		expect(botTree(ada, [saved], { tabs }).chats).toEqual([saved]);
+	});
+
+	it("nests no row under a chat for a worker that runs on another computer (#762)", () => {
+		const home = "/s/home.jsonl";
+		const twin = row("/s/worker.jsonl", "/repo", { device: undefined, openedBySession: home });
+		const worker: BotWorker = {
+			session: twin.path,
+			title: "Build",
+			cwd: "/repo",
+			branch: null,
+			since: "2026-11-24T09:00:00Z",
+			state: "working",
+			openedBySession: home,
+		};
+		const under = (over: Partial<BotWorker>) => {
+			const ada = bot("a", { home, workers: [{ ...worker, ...over }] });
+			return botWorkerChildren(ada, [{ path: home }], new Map([[twin.path, twin]]), undefined).get(home);
+		};
+		expect(under({})).toEqual([twin]);
+		expect(under({ device: "mini" })).toBeUndefined();
 	});
 
 	it("lists, by the Windows host's spelling rules, every row its section leaves out", () => {
@@ -730,5 +754,206 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 				links: [{ kind: "session", ref: "/s/w1.jsonl", state: "working" }],
 			}),
 		).toBe(false);
+	});
+
+	const row = (over: Partial<Item>): Item => ({
+		id: "i755",
+		bot: "a",
+		number: 755,
+		session: "/s/a-home.jsonl",
+		title: "Stream the journal",
+		status: "working",
+		links: [{ kind: "session", ref: "/s/build.jsonl" }],
+		events: [],
+		version: 1,
+		createdAt: "2026-12-01T00:00:00.000Z",
+		updatedAt: "2026-12-01T00:00:00.000Z",
+		...over,
+	});
+	const worker = (session: string, over: Partial<BotWorker> = {}): BotWorker => ({
+		session,
+		title: session,
+		cwd: "/w/755",
+		branch: null,
+		since: "2026-12-01T00:00:00.000Z",
+		state: "idle",
+		...over,
+	});
+	const built = worker("/s/build.jsonl", { branch: "momo/agent/agent-755", worktree: "/w/755" });
+
+	it("tells the worker an item's branch is from, from the sessions that review it there (#762)", () => {
+		const links: Item["links"] = [
+			{ kind: "session", ref: built.session },
+			{ kind: "session", ref: "/s/look.jsonl" },
+		];
+		const look = worker("/s/look.jsonl", { state: "working" });
+		// Named by the item, wherever it runs, or by the checkout alone.
+		for (const [item, reviewer] of [
+			[row({ links }), { ...look, itemId: "i755" }],
+			[row({ links }), { ...look, cwd: "/elsewhere" }],
+			[row({}), look],
+			[row({}), { ...look, cwd: "/w/755/native/" }],
+		] as const) {
+			const found = itemWorkerIndex([built, reviewer])(item);
+			expect(found).toMatchObject({ worker: built, reviewer });
+			expect(itemWork(item, found, true)).toBe("reviewing");
+			const ended = itemWorkerIndex([built, { ...reviewer, state: "idle" }])(item);
+			expect(ended.worker).toBe(built);
+			expect(itemWork(item, ended, false)).toBe("review");
+		}
+		// The worker's tab closed after its report: its branch still waits, and a review of it still shows.
+		const closed = itemWorkerIndex([{ ...built, state: "closed" }, look])(row({}));
+		expect(closed).toMatchObject({ worker: undefined, reviewer: look });
+		expect(itemWork(row({}), closed, false)).toBe("reviewing");
+		// The worker itself went back to work.
+		const resumed = itemWorkerIndex([{ ...built, state: "working" }, look])(row({}));
+		expect(itemWork(row({}), resumed, true)).toBe("running");
+		// Two of them: the one at work speaks, else the newest; both belong to the row.
+		const second = worker("/s/look-2.jsonl");
+		const two = itemWorkerIndex([built, look, second])(row({}));
+		expect(two.reviewer).toBe(look);
+		expect(two.guests).toEqual([look, second]);
+	});
+
+	it("takes no session for a reviewer that has a checkout, an item or a folder of its own", () => {
+		const other = worker("/s/other.jsonl", { state: "working" });
+		for (const stranger of [
+			{ ...other, cwd: "/w/7551" },
+			{ ...other, cwd: "/w" },
+			{ ...other, itemId: "i760", itemNumber: 760 },
+			{ ...other, cwd: "/w/760", branch: "momo/agent/agent-760", worktree: "/w/760" },
+		])
+			expect(itemWorkerIndex([built, stranger])(row({}))).toEqual({
+				worker: built,
+				reviewer: undefined,
+				guests: [],
+			});
+		// An item whose only worker has no branch is at work, not under review.
+		const alone = itemWorkerIndex([{ ...other, itemId: "i755" }])(row({ links: [] }));
+		expect(itemWork(row({ links: [] }), alone, true)).toBe("running");
+	});
+
+	it("reads a session by its folder only on the worker's computer and only inside its checkout (#762)", () => {
+		const look = worker("/s/look.jsonl", { state: "working" });
+		const strangers = { worker: undefined, reviewer: undefined, guests: [] };
+		// The same path on another computer is another folder.
+		for (const [mine, theirs] of [
+			[undefined, "mini"],
+			["mini", undefined],
+			["mini", "studio"],
+		]) {
+			const maker = { ...built, device: mine };
+			expect(itemWorkerIndex([maker, { ...look, device: theirs }])(row({}))).toEqual({
+				...strangers,
+				worker: maker,
+			});
+		}
+		const paired = { ...look, device: "mini" };
+		expect(itemWorkerIndex([{ ...built, device: "mini" }, paired])(row({})).reviewer).toBe(paired);
+		// Each computer's own worker keeps its own guest, whichever is the newer one.
+		const twin = worker("/s/twin.jsonl", { ...built, session: "/s/twin.jsonl", device: "mini" });
+		expect(itemWorkerIndex([built, twin, look])(row({})).guests).toEqual([look]);
+
+		// A backslash is a letter of a POSIX name and a separator of a Windows one.
+		const inside = (folder: string, cwd: string) =>
+			itemWorkerIndex([
+				{ ...built, cwd: folder, worktree: folder },
+				{ ...look, cwd },
+			])(row({})).reviewer !== undefined;
+		expect(inside("/w/755", "/w/755\\copy")).toBe(false);
+		expect(inside("/w/a\\b", "/w/a\\b\\copy")).toBe(false);
+		expect(inside("/w/a\\b", "/w/a\\b/native")).toBe(true);
+		expect(inside("C:\\w\\755", "c:/w/755/native")).toBe(true);
+		expect(inside("C:\\w\\755", "C:\\w\\7551")).toBe(false);
+		// A spelling that steps out of the checkout names the folder beside it.
+		expect(inside("/w/755", "/w/755/../7551")).toBe(false);
+		expect(inside("\\\\nas\\w\\755", "\\\\NAS\\w\\755\\native")).toBe(true);
+	});
+
+	it("never takes a session for the one with its path on another computer (#762)", () => {
+		const links: Item["links"] = [{ kind: "session", ref: built.session }];
+		const item = row({ links });
+		for (const [mine, theirs] of [
+			[undefined, "mini"],
+			["mini", undefined],
+			["mini", "studio"],
+		]) {
+			const holder = { ...built, device: mine, itemId: item.id, holdsItem: true as const };
+			const twin = worker(built.session, { device: theirs, cwd: "/elsewhere", state: "working", tabId: "t-twin" });
+			for (const workers of [
+				[holder, twin],
+				[twin, holder],
+			]) {
+				const found = itemWorkerIndex(workers)(item);
+				expect(found).toEqual({ worker: holder, reviewer: undefined, guests: [] });
+				expect(itemWork(item, found, false)).toBe("review");
+				// The other one counts by itself, not as this item's.
+				const { counts } = botWorkCounts([item], workers);
+				expect(counts).toMatchObject({ review: 1, working: 1 });
+			}
+		}
+		// Without a word on the reservation (an older host) a link means the bot's own computer.
+		const here = worker(built.session, { branch: "momo/agent/agent-755" });
+		const there = { ...here, device: "mini", state: "working" as const };
+		expect(itemWorkerIndex([here, there])(item).worker).toBe(here);
+		// The only session of that path is the linked one, wherever it runs, and so is one the host named.
+		expect(itemWorkerIndex([there])(item).worker).toBe(there);
+		expect(
+			itemWorkerIndex([here, { ...there, tabId: "t-9" }])(row({ links: [{ kind: "session", ref: "t-9" }] })).worker,
+		).toMatchObject({ device: "mini" });
+		// Two computers have it and nothing says which is meant.
+		expect(itemWorkerIndex([there, { ...there, device: "studio" }])(item)).toBe(NO_ITEM_WORKERS);
+		// A guest of one computer hides no session of the other.
+		const look = worker("/s/look.jsonl", { state: "working" });
+		const far = { ...look, device: "mini", cwd: "/elsewhere" };
+		expect(botWorkCounts([row({})], [built, look, far]).counts).toMatchObject({ review: 1, working: 1 });
+	});
+
+	it("speaks for the worker that holds the item when another of its sessions works beside it (#762)", () => {
+		const item = row({ links: [...row({}).links, { kind: "session", ref: "/s/look.jsonl" }] });
+		const holder = { ...built, itemId: item.id, holdsItem: true as const, state: "working" as const };
+		const branched = worker("/s/look.jsonl", { branch: "momo/agent/agent-800", cwd: "/w/800", state: "working" });
+		expect(itemWorkerIndex([holder, branched])(item).worker).toBe(holder);
+	});
+
+	it("gives the row back to the worker that holds the item, whatever its reviewer made (#762)", () => {
+		const links: Item["links"] = [
+			{ kind: "session", ref: built.session },
+			{ kind: "session", ref: "/s/look.jsonl" },
+		];
+		const item = row({ links });
+		const holder = { ...built, itemId: item.id, holdsItem: true as const };
+		// A review opened on a branch of its own: while it works the item is at work, then the holder's branch waits.
+		const branched = worker("/s/look.jsonl", { branch: "momo/agent/agent-800", worktree: "/w/800", cwd: "/w/800" });
+		const during = itemWorkerIndex([holder, { ...branched, state: "working" }])(item);
+		expect(itemWork(item, during, true)).toBe("running");
+		expect(itemWorkerIndex([holder, branched])(item).worker).toBe(holder);
+		// The holder's tab is gone: the reviewer still does not stand in for it.
+		expect(itemWorkerIndex([{ ...holder, state: "closed" }, branched])(item).worker).toBeUndefined();
+		// It works in a folder it was given, so no branch tells the two apart: only the reservation does.
+		const plain = { ...holder, branch: null, worktree: null };
+		const look = worker("/s/look.jsonl", { state: "working" });
+		const reviewed = itemWorkerIndex([plain, look])(item);
+		expect(reviewed).toMatchObject({ worker: plain, reviewer: look });
+		expect(itemWork(item, reviewed, true)).toBe("reviewing");
+		expect(itemWorkerIndex([plain, { ...look, state: "idle" }])(item).worker).toBe(plain);
+		// It holds another item now; this one's newest session speaks for it again.
+		const moved = { ...plain, itemId: "i760" };
+		expect(itemWorkerIndex([moved, { ...branched, itemId: item.id }])(item).worker?.session).toBe(branched.session);
+		// An earlier worker the item was taken from is no reviewer of the one that holds it now.
+		const first = worker("/s/look.jsonl");
+		expect(itemWorkerIndex([first, plain])(item)).toEqual({ worker: plain, reviewer: undefined, guests: [] });
+	});
+
+	it("counts a reviewed item once, as one waiting for its merge", () => {
+		const look = worker("/s/look.jsonl", { state: "working" });
+		const linked = row({ links: [...row({}).links, { kind: "session", ref: look.session, state: "working" }] });
+		for (const item of [row({}), linked]) {
+			const { counts, reviewOnly } = botWorkCounts([item], [built, look]);
+			expect(counts).toEqual({ needs_you: 0, review: 1, working: 0, waiting: 0, planned: 0 });
+			expect(reviewOnly).toBe(0);
+		}
+		// Its item closed: the session still at work counts by itself.
+		expect(botWorkCounts([row({ status: "done" })], [built, look]).counts.working).toBe(1);
 	});
 });

@@ -47,6 +47,7 @@ describe("a bot Home's item order (#323)", () => {
 		expect(homeItemRank("planned", "running")).toBe(homeItemRank("working", "running"));
 		expect(homeItemRank("waiting", "review")).toBe(homeItemRank("working", "review"));
 		expect(homeItemRank("working", "review")).toBeLessThan(homeItemRank("working", "running"));
+		expect(homeItemRank("working", "reviewing")).toBe(homeItemRank("working", "review"));
 		expect(homeItemRank("working", "running")).toBeLessThan(homeItemRank("working"));
 		expect(homeItemRank("needs_you", "running")).toBe(homeItemRank("needs_you"));
 		expect(homeItemRank("needs_you", "review")).toBeLessThan(homeItemRank("working", "review"));

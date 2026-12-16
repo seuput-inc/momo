@@ -2,7 +2,7 @@
 //! and the public `openSessions`.
 
 use crate::relock::Relock;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use crate::agentctl::journal::items::ItemWork;
 use crate::agentctl::journal::send_outbox::{OutboxSend, receiver_key};
 use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::fail::{Fail, R, fail};
-use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline, HostState};
+use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline, HostState, windows_session_path};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::messages::sent_answer;
 use crate::agentctl::service::ptc::{self, OpStatus};
@@ -24,8 +24,9 @@ use crate::agentctl::service::text::{
     folder_key, label, open_in_text, response_data, start_failure, unreached_text, with_dispatch,
 };
 use crate::agentctl::service::types::{
-    ChildWorktree, ControlDevice, ControlTab, ItemOpen, ModelInfo, OpenArgs, OpenOne, OpenedChild,
-    RpcResponse, SpawnRequest, SpawnWorktree, StoredSession, WorktreeArg, WorktreeRemoval,
+    ChildWorktree, ControlDevice, ControlTab, DeviceState, ItemOpen, ModelInfo, OpenArgs, OpenOne,
+    OpenedChild, RpcResponse, SpawnRequest, SpawnWorktree, StoredSession, WorktreeArg,
+    WorktreeRemoval,
 };
 use crate::agentctl::service::util::Flight;
 use crate::agentctl::service::wrap::{agent_task_title, dispatch_mark, wrap_agent_message};
@@ -404,6 +405,204 @@ impl AgentControl {
             .collect())
     }
 
+    /// `args` as the ordinary session it opens when it only follows up on an item: a review or a one-off check of the
+    /// work of a worker that finished (#762). It is no second worker, so it reserves nothing and the one that holds the
+    /// item keeps it with its branch; it starts in that worker's checkout unless the caller said where, and its opener
+    /// links it to the item beside that worker (`link_result`). None: the open asks for the item itself.
+    fn follow_up(
+        &self,
+        caller: &ControlTab,
+        bot: Option<&str>,
+        args: &OpenOne,
+    ) -> R<Option<OpenOne>> {
+        let Some((id, bot)) = args.item.as_deref().zip(bot) else {
+            return Ok(None);
+        };
+        if !follows_up(args) || !self.item_assigner(caller, bot) {
+            return Ok(None);
+        }
+        let work = {
+            let store = self.items();
+            store
+                .get(id)
+                .filter(|item| item.bot == bot && item.is_open())
+                // A predecessor not done holds every open on the item: the item's own path says which one it is.
+                .filter(|item| crate::agentctl::service::work::waits_for(&store, item).is_none())
+                .and_then(|item| item.work.clone())
+                .filter(ItemWork::authorized)
+        };
+        let Some(work) = work else {
+            return Ok(None);
+        };
+        let state = self.host.state();
+        let Some(session) = work.session.as_deref().filter(|session| {
+            state
+                .deleted_at_path(session, work.device.as_deref())
+                .is_none()
+        }) else {
+            return Ok(None);
+        };
+        let holder = holder_tab(&state, &work);
+        if !self.work_rests(&state, caller, &work, holder) {
+            return Ok(None);
+        }
+        if let Ok((incoming, resent)) =
+            crate::agentctl::service::ITEM_OPEN_REQUEST.try_with(Clone::clone)
+        {
+            // The worker's own open, sent again, gets the worker's receipt.
+            if work
+                .request
+                .as_ref()
+                .is_some_and(|saved| saved.id == incoming.id)
+            {
+                return Ok(None);
+            }
+            // Nothing durable says whether the first try opened it: a second reviewer is worse than a look at the list.
+            if resent {
+                return fail(
+                    "This open may already have run. Look for its session with momo_sessions {\"mine\":true} before you open another.",
+                );
+            }
+        }
+        let mut open = OpenOne {
+            item: None,
+            ..args.clone()
+        };
+        let there = match open.device.as_deref() {
+            Some(name) => self.device(name)?.map(|device| device.id) == work.device,
+            None => true,
+        };
+        let placed = match open.worktree {
+            None => false,
+            // Said with a folder, it means that folder as it is.
+            Some(WorktreeArg::Flag(false)) => open.folder.is_some(),
+            Some(_) => true,
+        };
+        if there && !placed {
+            if let Some(checkout) = self.work_checkout(caller, &work, session, holder)
+                && match open.folder.as_deref() {
+                    None => true,
+                    // A bot names its project in every open. The branch under review is not checked out there.
+                    Some(folder) if work.device.is_none() => {
+                        other_checkout(Path::new(folder), Path::new(&checkout))
+                    }
+                    // That computer's folders cannot be read from here, and the project named may be this one's.
+                    Some(folder) => {
+                        !spelled_inside(folder, &checkout)
+                            && !(open.device.is_some()
+                                && holder
+                                    .and_then(|tab| tab.worktree.as_ref())
+                                    .is_some_and(|tree| !spelled_inside(folder, &tree.base_cwd)))
+                    }
+                }
+            {
+                open.folder = Some(checkout);
+            }
+            open.device = open.device.or_else(|| work.device.clone());
+        }
+        // Left out, it never means a new branch here: that one would hold nothing to review.
+        open.worktree.get_or_insert(WorktreeArg::Flag(false));
+        Ok(Some(open))
+    }
+
+    /// Whether the worker of an item has done what it was last asked. A `done` it reported before changes were asked
+    /// for says nothing about the turn that makes them, so only the running state and the report of the current
+    /// dispatch count: a turn that still closes after that report may be followed up, any other running one may not.
+    fn work_rests(
+        &self,
+        state: &HostState,
+        caller: &ControlTab,
+        work: &ItemWork,
+        holder: Option<&ControlTab>,
+    ) -> bool {
+        let Some(tab) = holder else {
+            // Its tab is closed, unless its computer is out of reach and took its tabs out of the list.
+            return work.device.as_deref().is_none_or(|id| {
+                state
+                    .device(id)
+                    .is_some_and(|device| device.state == DeviceState::Online)
+            });
+        };
+        // Handed more work it has not received, or whose turn the tab does not show yet (it still shows the turn that
+        // ended before): up or not, what it did last is no longer what there is to review.
+        let turn = tab.last_run.as_ref().and_then(|run| run.id);
+        let owed = self.mailbox.awaiting_receipt(&tab.tab_id)
+            || turn.is_some() && self.mem().dispatch_turn.get(&tab.tab_id).copied() == turn;
+        if !tab.busy && !tab.setup_pending && !tab.recovering() && !owed {
+            return true;
+        }
+        let opener = state.parent_of(&tab.tab_id).unwrap_or(&caller.tab_id);
+        !tab.resuming
+            && !tab.setup_pending
+            && self.mailbox.dispatch_finished(&tab.tab_id, opener)
+            // Somebody may have written to it since, in its own tab: that turn is no part of the report.
+            && (!tab.busy
+                || tab.busy_since.is_some()
+                    && self
+                        .mailbox
+                        .state(&tab.tab_id, opener)
+                        .is_some_and(|mail| mail.busy_since == tab.busy_since))
+    }
+
+    /// The folder an item's work is in, on `work.device`, while it is known to be there.
+    fn work_checkout(
+        &self,
+        caller: &ControlTab,
+        work: &ItemWork,
+        session: &str,
+        holder: Option<&ControlTab>,
+    ) -> Option<String> {
+        if let Some(tab) = holder {
+            return Some(
+                tab.worktree
+                    .as_ref()
+                    .map_or_else(|| tab.cwd.clone(), |tree| tree.path.clone()),
+            );
+        }
+        let bots = self.bots();
+        let workers = &bots.of_folder(&caller.cwd)?.workers;
+        let worker = workers.iter().rev().find(|worker| {
+            worker.device == work.device
+                && (worker.session == session
+                    || work.accepted_tab.as_ref() == Some(&worker.session))
+        })?;
+        // Its checkout may have gone with its tab. Only the other computer can say so of one there, when it opens it.
+        (worker.device.is_some() || Path::new(&worker.cwd).is_dir()).then(|| worker.cwd.clone())
+    }
+
+    /// An item that closed while a session was opening to look at its work leaves that session nothing to do.
+    fn still_open(&self, item: Option<&str>) -> R<()> {
+        if item.is_none_or(|id| {
+            self.items()
+                .get(id)
+                .is_some_and(crate::agentctl::journal::items::ItemRecord::is_open)
+        }) {
+            return Ok(());
+        }
+        fail(
+            "The item closed while this session was opening: it was ended before its first message.",
+        )
+    }
+
+    /// Links the session an open made to the item it names. One that closed meanwhile does not take it: the session
+    /// works already, so its opener keeps the address and hears why the item does not list it.
+    pub(in crate::agentctl::service) fn link_result(
+        &self,
+        caller: &ControlTab,
+        item: Option<&str>,
+        result: &mut OpenResult,
+    ) -> R<()> {
+        let Some(item) = item.filter(|_| !result.tab_id.is_empty()) else {
+            return Ok(());
+        };
+        if !self.link_opened(caller, item, &result.tab_id)? {
+            result
+                .notes
+                .push("its item closed while it opened and does not list it".to_owned());
+        }
+        Ok(())
+    }
+
     /// `#openOne`.
     async fn open_one(
         &self,
@@ -425,6 +624,16 @@ impl AgentControl {
         } else {
             None
         };
+        let follow_up = self.follow_up(caller, owner.as_deref(), args)?;
+        let follows = follow_up.as_ref().and(args.item.as_deref());
+        // A review of work nobody holds is the item's own worker, isolated like any other (`open_tool` left it open).
+        let own = follow_up.or_else(|| {
+            (args.item.is_some() && bot_worktree(&caller.cwd, args)).then(|| OpenOne {
+                worktree: Some(WorktreeArg::Flag(true)),
+                ..args.clone()
+            })
+        });
+        let args = own.as_ref().unwrap_or(args);
         let worktree_arg: Option<SpawnWorktree> = match &args.worktree {
             Some(WorktreeArg::Flag(true)) => Some(SpawnWorktree::default()),
             Some(WorktreeArg::Flag(false)) | None => None,
@@ -989,6 +1198,7 @@ impl AgentControl {
                 self.set_up(
                     caller,
                     args,
+                    follows,
                     &tab_id,
                     &spawned.worktree,
                     spawned.prepared.as_deref(),
@@ -1095,6 +1305,8 @@ impl AgentControl {
         &self,
         caller: &ControlTab,
         args: &OpenOne,
+        // The item whose work it looks at (`follow_up`).
+        follows: Option<&str>,
         tab_id: &str,
         worktree: &Option<crate::agentctl::service::types::TabWorktree>,
         prepared: Option<&str>,
@@ -1347,6 +1559,7 @@ impl AgentControl {
                 })
                 .await?;
             ptc::check_write(self)?;
+            self.still_open(follows)?;
             // Before its first message: a quick lookup may end before this call returns.
             if args.throwaway == Some(true) {
                 self.mem().throwaway.insert(tab_id.to_owned());
@@ -1402,6 +1615,7 @@ impl AgentControl {
                 _ => None,
             }
             .unwrap_or_else(|| format!("tab:{tab_id}"));
+            self.still_open(follows)?;
             let answer = send.send(command.clone()).await?;
             if dispatch.is_none() {
                 response_data(&answer, "Setting the goal")?;
@@ -1620,7 +1834,9 @@ impl AgentControl {
             {
                 item.model = bot.as_ref().and_then(|bot| bot.model.clone());
             }
+            // A review of an item is decided where it opens: only there is it known whose checkout it reads (`open_one`).
             if let Some(bot) = &bot
+                && !(item.item.is_some() && follows_up(item))
                 && bot_worktree(&bot.folder, item)
             {
                 item.worktree = Some(WorktreeArg::Flag(true));
@@ -1642,7 +1858,7 @@ impl AgentControl {
                 .await?
         }
         .into_iter();
-        let results: Vec<OpenResult> = admissions
+        let mut results: Vec<OpenResult> = admissions
             .into_iter()
             .map(|admission| match admission {
                 super::queue::Admission::Now { .. } => opened.next().unwrap_or_default(),
@@ -1652,13 +1868,9 @@ impl AgentControl {
                 },
             })
             .collect();
-        for (item, result) in items.iter().zip(&results) {
-            if let Some(key) = item.item.as_deref()
-                && !result.tab_id.is_empty()
-            {
-                self.link_opened(caller, key, &result.tab_id)
-                    .inspect_err(|_| result.emit(true))?;
-            }
+        for (item, result) in items.iter().zip(&mut results) {
+            self.link_result(caller, item.item.as_deref(), result)
+                .inspect_err(|_| result.emit(true))?;
             result.emit(false);
         }
         let text = Self::open_text(&results);
@@ -1843,26 +2055,29 @@ impl OpenCommand<'_> {
     }
 }
 
+/// The open tab of this app that holds an item's worker, if one does.
+fn holder_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
+    let mut tabs = state.tabs.iter().filter(|_| !work.released);
+    tabs.find(|tab| {
+        tab.device == work.device
+            && !tab.viewing
+            && match &work.session {
+                Some(session) => tab.session_path.as_ref() == Some(session),
+                None => work.accepted_tab.as_ref().is_some_and(|accepted| {
+                    tab.tab_id == *accepted || tab.former_ids.contains(accepted)
+                }),
+            }
+    })
+}
+
+/// An item's receipt (`ItemWork::receipt`) naming the tab that holds its worker.
+fn held_receipt(state: &HostState, work: &ItemWork, id: &str) -> String {
+    work.receipt_open_as(id, holder_tab(state, work).map(|tab| tab.tab_id.as_str()))
+}
+
 /// The `set_model` that puts a child on `model`. A row the catalog names an account for carries it, so main switches
 /// the child onto that account's backend (`switchAccountForModel`): `google/…` runs on Antigravity and
 /// `openai-codex/…` on Codex even when the child opened on the default Claude Code, never as `claude_code/<that id>`.
-/// An item's receipt (`ItemWork::receipt`) naming the open tab of this app that holds its worker, if one does.
-fn held_receipt(state: &HostState, work: &ItemWork, id: &str) -> String {
-    let holder = (!work.released).then(|| {
-        state.tabs.iter().find(|tab| {
-            tab.device == work.device
-                && !tab.viewing
-                && match &work.session {
-                    Some(session) => tab.session_path.as_ref() == Some(session),
-                    None => work.accepted_tab.as_ref().is_some_and(|accepted| {
-                        tab.tab_id == *accepted || tab.former_ids.contains(accepted)
-                    }),
-                }
-        })
-    });
-    work.receipt_open_as(id, holder.flatten().map(|tab| tab.tab_id.as_str()))
-}
-
 fn set_model_command(model: &ModelInfo) -> Value {
     let mut command =
         json!({ "type": "set_model", "provider": model.provider, "modelId": model.id });
@@ -2114,6 +2329,59 @@ mod pool_bypass_tests {
     }
 }
 
+/// Whether an open asks for a look at an item's work instead of doing it: a review, or a one-off check.
+fn follows_up(one: &OpenOne) -> bool {
+    one.throwaway == Some(true)
+        || one.model.as_deref().and_then(orchestration_role) == Some("review")
+}
+
+/// The `.git` of the checkout that holds `folder`: a folder in a main one, a file in a linked worktree.
+fn dot_git(folder: &Path) -> Option<PathBuf> {
+    folder
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|dot| std::fs::symlink_metadata(dot).is_ok())
+}
+
+/// Whether `folder` is `root` or lies inside it by their spelling alone, `..` taken: both are another computer's.
+fn spelled_inside(folder: &str, root: &str) -> bool {
+    use crate::fs::path::resolve;
+    let (folder, root, cut) = match windows_session_path(root) {
+        // A spelling with a step up in it has no Windows key, so it is not inside.
+        Some(root) => match windows_session_path(folder) {
+            Some(folder) => (folder.to_lowercase(), root.to_lowercase(), '\\'),
+            None => return false,
+        },
+        None if folder.starts_with('/') && root.starts_with('/') => {
+            (resolve(false, folder, "/"), resolve(false, root, "/"), '/')
+        }
+        None => return false,
+    };
+    folder == root
+        || folder
+            .strip_prefix(root.trim_end_matches(cut))
+            .is_some_and(|rest| rest.starts_with(cut))
+}
+
+/// Whether `folder` is in another checkout of the repository `checkout` belongs to.
+fn other_checkout(folder: &Path, checkout: &Path) -> bool {
+    /// Git's common folder: a linked worktree's `.git` names `<common>/worktrees/<name>`.
+    fn common(dot: &Path) -> Option<PathBuf> {
+        let Ok(link) = std::fs::read_to_string(dot) else {
+            return dot.canonicalize().ok();
+        };
+        let admin = dot.parent()?.join(link.strip_prefix("gitdir:")?.trim());
+        let trees = admin.parent()?;
+        (trees.file_name()? == "worktrees").then(|| trees.parent()?.canonicalize().ok())?
+    }
+    dot_git(folder)
+        .zip(dot_git(checkout))
+        .is_some_and(|(named, held)| {
+            named.canonicalize().ok() != held.canonicalize().ok()
+                && common(&named).is_some_and(|repository| common(&held) == Some(repository))
+        })
+}
+
 /// Whether a bot's open of `one` (from a chat in `bot_folder`) gets a worktree of its own (Orca's `bot-preamble.ts:74`,
 /// `--worktree new-child`): a fresh session on this computer whose folder is a project in a git checkout (it or a
 /// folder above it holds `.git`), unless the bot said `worktree` itself.
@@ -2121,18 +2389,40 @@ fn bot_worktree(bot_folder: &str, one: &OpenOne) -> bool {
     one.worktree.is_none()
         && one.reopen.is_none()
         && one.device.is_none()
-        && one.folder.as_deref().is_some_and(|folder| {
-            folder != bot_folder
-                && Path::new(folder)
-                    .ancestors()
-                    .any(|dir| std::fs::symlink_metadata(dir.join(".git")).is_ok())
-        })
+        && one
+            .folder
+            .as_deref()
+            .is_some_and(|folder| folder != bot_folder && dot_git(Path::new(folder)).is_some())
 }
 
 #[cfg(test)]
 mod bot_worktree_tests {
-    use super::bot_worktree;
+    use super::{bot_worktree, spelled_inside};
     use crate::agentctl::service::types::{OpenOne, WorktreeArg};
+
+    #[test]
+    fn another_computer_s_folder_is_inside_a_checkout_by_its_spelling_alone() {
+        for (folder, root, inside) in [
+            ("/w/7", "/w/7", true),
+            ("/w/7/", "/w/7", true),
+            ("/w/7/native/../docs", "/w/7/", true),
+            ("/w/70", "/w/7", false),
+            ("/w/7/../70", "/w/7", false),
+            ("w/7/native", "/w/7", false),
+            ("native", "/w/7", false),
+            ("/w/7/a", "/", true),
+            (r"c:/W/7/native", r"C:\w\7", true),
+            (r"C:\w\70", r"C:\w\7", false),
+            (r"C:\w\7\..\70", r"C:\w\7", false),
+            (r"D:\w\7\native", r"C:\w\7", false),
+            (r"\\nas\w\7\native", r"\\NAS\w\7", true),
+            (r"\\nas\w\70", r"\\nas\w\7", false),
+            (r"/w/7", r"C:\w\7", false),
+            (r"C:\w\7", r"/w/7", false),
+        ] {
+            assert_eq!(spelled_inside(folder, root), inside, "{folder} in {root}");
+        }
+    }
 
     #[test]
     fn a_bots_code_work_in_a_git_project_opens_in_a_worktree_unless_it_says_otherwise() {

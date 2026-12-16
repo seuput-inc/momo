@@ -1,5 +1,5 @@
 import type { AgentReviewResult } from "../../shared/agent-control";
-import type { Bot, Item } from "../../shared/bots";
+import type { Bot, BotWorker, Item } from "../../shared/bots";
 
 import type { ItemsV2Reply } from "../../shared/items-v2";
 
@@ -7,6 +7,50 @@ export const quietScenario = typeof location !== "undefined" ? new URLSearchPara
 export const isBotItemsScenario = quietScenario === "bot-items" || quietScenario === "bot-items-remote";
 /** `?quiet=bot-ask`, and `?quiet=bot-asks`: the same chat with three questions waiting, long quick replies among them. */
 const isBotAskScenario = quietScenario === "bot-ask" || quietScenario === "bot-asks";
+
+/**
+ * `?quiet=bot-items&review`: another session reviews #755's finished branch in that worker's checkout, opened without
+ * naming the item, so #755's row carries it (#762). `&review=done`: the review is over and the row waits for its merge.
+ */
+const crossReview =
+	isBotItemsScenario && typeof location !== "undefined" ? new URLSearchParams(location.search).get("review") : null;
+const REVIEWER = "/fixture/sessions/look-755.jsonl";
+const CHECKOUT = "/fixture/workspaces/agent-755";
+
+function reviewWorkers(title: string): BotWorker[] {
+	if (crossReview === null) return [];
+	const since = "2026-11-27T00:00:00Z";
+	return [
+		{
+			session: "/fixture/sessions/done-755.jsonl",
+			tabId: "done-755",
+			title: "Before starting, reset to the latest dev",
+			cwd: CHECKOUT,
+			branch: "momo/agent/agent-755",
+			worktree: CHECKOUT,
+			since,
+			state: "idle",
+			itemId: "sorted-755",
+			itemNumber: 755,
+			itemTitle: title,
+			holdsItem: true,
+		},
+		{
+			session: REVIEWER,
+			tabId: "look-755",
+			title:
+				new URLSearchParams(location.search).get("lang") === "ko"
+					? "스트리밍 저널 교차 리뷰"
+					: "Streaming journal cross review",
+			cwd: CHECKOUT,
+			branch: null,
+			since,
+			state: crossReview === "done" ? "idle" : "working",
+		},
+	];
+}
+
+const reviewTitle = (ko: boolean) => (ko ? "스트리밍 저널 저장" : "Store the streaming journal");
 
 export function quietBots(home: string, dockWorkers = false): Bot[] {
 	return quietScenario === "bot" ||
@@ -79,6 +123,7 @@ export function quietBots(home: string, dockWorkers = false): Bot[] {
 										? "진행 중 항목 실시간 표현"
 										: "Show items in progress live",
 							},
+							...reviewWorkers(reviewTitle(new URLSearchParams(location.search).get("lang") === "ko")),
 						],
 					}),
 					// `?workers`: item #52 names `child-1` (transport.ts), so its row reads by the item; the other keeps its
@@ -160,6 +205,14 @@ function sortedItems(bot: string, session: string): Item[] {
 		row(46, "working", ko ? "진행 중 항목 실시간 표현" : "Show items in progress live", {
 			links: [{ kind: "session", ref: "/fixture/sessions/live-46.jsonl" }],
 		}),
+		...(crossReview === null
+			? []
+			: [
+					row(755, "working", reviewTitle(ko), {
+						usageTotal: 2_400_000,
+						links: [{ kind: "session", ref: "/fixture/sessions/done-755.jsonl" }],
+					}),
+				]),
 		...Array.from({ length: 27 }, (_, i) =>
 			row(10 + i, "done", `${done[i % done.length]} ${Math.floor(i / done.length) + 1}`),
 		),
@@ -272,12 +325,27 @@ export function quietBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "bot
 		model: "openai/gpt-5.4",
 		elapsed: 47_000,
 	};
+	const look755 = {
+		usageTotal: 384_000,
+		tokensPerSecond: 48.1,
+		tool: "Bash",
+		detail: "cargo test -p momo-agentctl",
+		model: "openai/gpt-5.4",
+		elapsed: 252_000,
+	};
+	const lives = new Map([
+		["live-42", live42],
+		["live-46", live46],
+		["look-755", look755],
+	]);
 	return {
 		protocol: 2,
 		bot: bot.id,
-		workers: (bot.workers ?? []).map(w =>
-			w.tabId === "live-42" ? { ...w, live: live42 } : w.tabId === "live-46" ? { ...w, live: live46 } : w,
-		),
+		workers: (bot.workers ?? []).map(w => ({
+			...w,
+			...(w.state === "working" && { live: lives.get(w.tabId ?? "") }),
+			...(w.session === REVIEWER && { since: new Date(now - look755.elapsed).toISOString() }),
+		})),
 		live: [
 			{ item: "sorted-42", session: "/fixture/sessions/live-42.jsonl", ...live42 },
 			{ item: "sorted-46", session: "/fixture/sessions/live-46.jsonl", ...live46 },

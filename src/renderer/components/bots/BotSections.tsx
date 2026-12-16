@@ -26,7 +26,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import type { Bot, BotFile, BotMemoryRow } from "../../../shared/bots";
+import { type Bot, type BotFile, type BotMemoryRow, workerKey } from "../../../shared/bots";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
 import { formatClock } from "../../lib/format";
@@ -248,7 +248,7 @@ export function Workers({ bot }: { bot: Bot }) {
 							<span className="truncate">{worker.branch ?? worker.cwd}</span>
 						</span>
 					}
-					key={worker.session}
+					key={workerKey(worker)}
 					leading={<WorkerStatusIcon worker={worker} />}
 					meta={
 						<Badge size="xs" variant={worker.state === "closed" ? "muted" : "default"}>

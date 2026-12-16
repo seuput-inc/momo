@@ -8,7 +8,8 @@
  *   at a time, its quick replies in full and Reply yourself); an item without one opens in place.
  * - Items (`할일목록` in Korean): open items by state, then by number (`homeItemOrder`, #323: ready to review and
  *   merge, a worker at work, in progress without one, waiting, planned), any active unlinked worker
- *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated),
+ *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated;
+ *   so does a session that reviews an item's branch, #762: the row says Reviewing and what the reviewer does),
  *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76), the latest
  *   done first. In-progress
  *   items render in two lines (#79) from the single host-authoritative live snapshot (`useBotHome`: tool/detail, plan
@@ -38,13 +39,14 @@ import {
 } from "lucide-react";
 import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { type Bot, type BotWorker, itemsNeedingYou } from "../../../shared/bots";
+import { type Bot, type BotWorker, itemsNeedingYou, linkedWorkerIndex, workerKey } from "../../../shared/bots";
 import { activityAt } from "../../../shared/item-activity";
 import type { ItemsV2Request, ListedItem } from "../../../shared/items-v2";
 import {
 	type BotHomeBackgroundTask,
 	type BotHomeIdentity,
 	type BotHomeRoutine,
+	type HomeWorker,
 	type ItemLiveLine,
 	useBotHome,
 } from "../../hooks/use-bot-home";
@@ -69,7 +71,15 @@ import { homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
 import { botPageKey, openBotFile, openBotFileInPanel } from "./bot-page";
 import { roundedBotRate } from "./bot-rate";
-import { itemLive, itemWork, itemWorkerIndex, workerMark } from "./bot-view";
+import {
+	type ItemWorkers,
+	itemLive,
+	itemWork,
+	itemWorkerIndex,
+	NO_ITEM_WORKERS,
+	rowSession,
+	workerMark,
+} from "./bot-view";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemParticles } from "./ItemParticles";
 import { ItemInspector } from "./items/ItemInspector";
@@ -408,13 +418,13 @@ function WorkerRow({
 /** A live poll changes workers much more often than the archive. Keep its links between polls. */
 function itemLinks(items: readonly ListedItem[], done: readonly ListedItem[]) {
 	const ids = new Set<string>();
-	const refs = new Set<string>();
+	const refs: [ref: string, item: string][] = [];
 	const open = new Map<ListedItem, readonly string[]>();
 	for (const list of [items, done]) {
 		for (const item of list) {
 			ids.add(item.id);
 			const links = itemSessionRefs(item);
-			for (const ref of links) refs.add(ref);
+			for (const ref of links) refs.push([ref, item.id]);
 			if (!item.closedAt && !isClosed(item.status)) open.set(item, links);
 		}
 	}
@@ -423,21 +433,21 @@ function itemLinks(items: readonly ListedItem[], done: readonly ListedItem[]) {
 
 /** Index the links once for sorting and rendering. An item can name several workers, and a worker
  * may match several rows. Prefer the last working match across all keys, then the last other match. */
-function homeWorkers({ ids, refs, open }: ReturnType<typeof itemLinks>, workers: readonly BotWorker[]) {
+function homeWorkers({ ids, refs, open }: ReturnType<typeof itemLinks>, workers: readonly HomeWorker[]) {
 	const findWorker = itemWorkerIndex(workers);
-	const linked = new Map<ListedItem, BotWorker>();
+	const linkedTo = linkedWorkerIndex(workers);
+	const linked = new Map<ListedItem, ItemWorkers<HomeWorker>>();
+	const drawn = new Set<BotWorker>(refs.flatMap(([ref, item]) => linkedTo(ref, item)));
 	for (const [item, links] of open) {
-		const worker = findWorker(item, links);
-		if (worker) linked.set(item, worker);
+		const found = findWorker(item, links);
+		linked.set(item, found);
+		for (const guest of found.guests) drawn.add(guest);
 	}
 	// Also hide the non-selected matches and those linked only to archived items.
 	const unlinked = workers
 		.filter(
 			worker =>
-				worker.state !== "closed" &&
-				!(worker.itemId !== undefined && ids.has(worker.itemId)) &&
-				!refs.has(worker.session) &&
-				!(worker.tabId !== undefined && refs.has(worker.tabId)),
+				worker.state !== "closed" && !drawn.has(worker) && !(worker.itemId !== undefined && ids.has(worker.itemId)),
 		)
 		.reverse();
 	const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
@@ -543,18 +553,32 @@ function Elapsed({ since }: { since: number }) {
 
 const epochOf = (iso: string): number | undefined => Date.parse(iso) || undefined;
 
+/** An item's number and title on one line. A narrow panel cuts the title; the number is never less than whole. */
+function ItemName({ item }: { item: ListedItem }) {
+	return (
+		// A grid, whose narrowest width is its number's: a flex row would ask for all of the title too.
+		<span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-1" data-inspector-item-name>
+			<span className="shrink-0 font-normal text-(--sc-text-muted) tabular-nums">#{item.number}</span>{" "}
+			<span className="min-w-0 truncate">{item.title}</span>
+		</span>
+	);
+}
+
 /**
  * An item in progress, in two lines (#79, centralized in #140). Over: its mark, number and title, and at the end how
  * long it has run (from the host's live clock, else since the worker/item started); under the pointer that clock gives
  * its place to the worker's Open and Stop. Under: what the worker does now in one line (from the host's live snapshot)
  * and its plan's progress or its model. A worker ready for review shows the merge mark and a badge with no clock.
- * While it is at work its background carries `ItemParticles`, a field
+ * While another session reviews that branch (#762) the row is that session's: a Reviewing badge by the title, then its
+ * own call, model, clock, tokens, Open and Stop; when it ends the row is ready to merge again. The row always speaks for
+ * one session (`rowSession`), however many work on the item: what it says is what its Stop ends.
+ * While one is at work the row's background carries `ItemParticles`, a field
  * that moves by the row's tok/s and fills by its token total; a row ready to merge has none.
  */
 function WorkingItemRow({
 	bot,
 	item,
-	worker,
+	workers,
 	line,
 	fresh,
 	online,
@@ -563,7 +587,7 @@ function WorkingItemRow({
 }: {
 	bot: Bot;
 	item: ListedItem;
-	worker: BotWorker | undefined;
+	workers: ItemWorkers<HomeWorker>;
 	line: ItemLiveLine | undefined;
 	fresh: boolean;
 	online: boolean;
@@ -571,38 +595,41 @@ function WorkingItemRow({
 	onOpen: () => void;
 }) {
 	const t = useT();
-	const workerLive = worker?.live;
-	const mergedLive = {
-		tool: line?.tool ?? workerLive?.tool,
-		detail: line?.tool ? line.detail : (workerLive?.detail ?? line?.detail),
-		phase: line?.phase ?? workerLive?.phase,
-		model: line?.model ?? workerLive?.model,
-		progress: line?.progress ?? workerLive?.progress,
-	};
-	const model = modelRefOf(mergedLive.model ?? "");
+	const work = itemWork(item, workers, Boolean(line));
+	const review = work === "review";
+	const reviewing = work === "reviewing";
+	const { worker, live, alone } = rowSession(work, workers, line);
+	const model = modelRefOf(live.model ?? "");
 	const compactModel = model.id ? <ChatModelLabel {...model} /> : null;
 	const name = `#${item.number} ${item.title}`;
 	const atWork = worker?.state === "working";
-	const review = itemWork(item, worker, Boolean(line)) === "review";
-	const meter = line?.tokensPerSecond ? line : atWork ? workerLive : undefined;
-	const sample = !review && fresh ? meter?.tokensPerSecond : undefined;
+	const sample = !review && fresh ? live.tokensPerSecond : undefined;
 	const rate = roundedBotRate(sample);
 	const since = review
 		? undefined
-		: (line?.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
-	const status = review ? "review" : "working";
-	const label = review ? reviewName(!!worker?.branch, t) : statusName("working", t);
+		: (live.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
+	const status = review || reviewing ? work : "working";
+	const label = review
+		? reviewName(!!worker?.branch, t)
+		: reviewing
+			? t("bots.inspector.itemReviewing")
+			: statusName("working", t);
 	const activity = review
 		? label
-		: (callLine(mergedLive) ??
-			phaseLabel(mergedLive.phase, t) ??
+		: (callLine(live) ??
+			phaseLabel(live.phase, t) ??
 			(worker && !atWork && !line ? t("bots.workers.state.idle") : t("bots.inspector.itemWorking")));
-	const progress = mergedLive.progress ?? null;
-	const side = review ? null : (progress ?? compactModel);
+	const side = review ? null : (live.progress ?? compactModel);
 	const canStop =
 		worker?.state === "working" && (online || !bot.device) && (Boolean(worker.tabId) || Boolean(worker.session));
 	const quick = actions && worker !== undefined && (canOpenWorker(worker, bot) || canStop);
-	const total = Math.max(line?.usageTotal ?? workerLive?.usageTotal ?? 0, item.usageTotal ?? 0);
+	// The item's total is all the work on it, so it is the row's only while one worker has it to itself: a reviewer, or
+	// a worker beside one, counts its own, and none until the host read one.
+	const total = reviewing
+		? worker?.live?.usageTotal
+		: alone || review
+			? Math.max(line?.usageTotal ?? live.usageTotal ?? 0, item.usageTotal ?? 0)
+			: live.usageTotal;
 	return (
 		<li
 			className="@container/item group/row relative isolate grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 rounded-(--sc-radius-sm) px-2 py-1.5 hover:bg-(--sc-hover)"
@@ -613,18 +640,25 @@ function WorkingItemRow({
 			{/* The field and elapsed clock belong only to work in progress. */}
 			{!review && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />}
 			<ItemStatusIcon live={review || atWork || line !== undefined || itemLive(item)} status={status} />
-			<span className="flex min-w-0 items-center gap-2">
+			<span className="flex min-w-0 items-center gap-x-2 gap-y-0.5 @max-[230px]/item:flex-wrap">
 				{/* The row's one click target: its `after` covers both lines; the controls sit above it. */}
 				<LinkButton
 					aria-description={label}
-					className="block min-w-0 flex-1 truncate text-sc-sm font-medium text-(--sc-text)! no-underline! after:absolute after:inset-0 after:rounded-(--sc-radius-sm)"
+					className="min-w-min flex-1 text-sc-sm font-medium text-(--sc-text)! no-underline! after:absolute after:inset-0 after:rounded-(--sc-radius-sm)"
 					data-row-hit=""
 					onClick={onOpen}
 					title={name}
 					tone="inherit"
 				>
-					<span className="font-normal text-(--sc-text-muted) tabular-nums">#{item.number}</span> {item.title}
+					<ItemName item={item} />
 				</LinkButton>
+				{reviewing && (
+					// Beside the title, as in the Items list: the line under it stays whole for what the reviewer does. The
+					// narrowest panel has no room for both, so there it takes a line of its own.
+					<span className="flex shrink-0 @max-[230px]/item:order-last @max-[230px]/item:basis-full">
+						<ItemReviewBadge label={label} />
+					</span>
+				)}
 				{(since !== undefined || quick) && (
 					// One cell for the clock and the actions that take its place: as wide as the wider, so nothing moves.
 					<span className="grid h-lh shrink-0 content-center items-center justify-items-end text-sc-sm">
@@ -673,7 +707,7 @@ function WorkingItemRow({
 						{side}
 					</span>
 				)}
-				<ItemTokens total={total} rate={rate} estimated={meter?.estimatedRate} />
+				<ItemTokens total={total} rate={rate} estimated={live.estimatedRate} />
 			</span>
 		</li>
 	);
@@ -856,7 +890,7 @@ const StaticItemRow = memo(function StaticItemRow({ bot, item }: { bot: Bot; ite
 				size="sm"
 				title={
 					<span className={closed ? "text-(--sc-text-muted)" : undefined}>
-						<span className="font-normal text-(--sc-text-muted) tabular-nums">#{item.number}</span> {item.title}
+						<ItemName item={item} />
 					</span>
 				}
 				titleText={`#${item.number} ${item.title}`}
@@ -938,13 +972,15 @@ export function BotInspectorHome({
 			for (const link of workerLinks) {
 				if (!link.doneId) continue;
 				ids.add(link.doneId);
+				// Under its worker's key (`useWorkerLinks`).
 				sessions.add(link.session);
 			}
 		return { ids, sessions };
 	}, [partial, workerLinks]);
-	const unlinkedWorkers = unlinked.filter(worker => !archived.sessions.has(worker.session));
-	const unlinkedTitle = (worker: BotWorker) => linkedItemTitle(workerLinks, worker.session);
-	const workOf = (item: ListedItem) => itemWork(item, linked.get(item), home.liveByItem.has(item.id));
+	const unlinkedWorkers = unlinked.filter(worker => !archived.sessions.has(workerKey(worker)));
+	const unlinkedTitle = (worker: BotWorker) => linkedItemTitle(workerLinks, workerKey(worker));
+	const workersOf = (item: ListedItem) => linked.get(item) ?? NO_ITEM_WORKERS;
+	const workOf = (item: ListedItem) => itemWork(item, workersOf(item), home.liveByItem.has(item.id));
 	const rest = homeItemOrder(unasked, workOf);
 
 	// If live `botHome` or `itemsPage` contradicts `itemsFeed` (closed items still listed open, or active live items
@@ -1031,7 +1067,7 @@ export function BotInspectorHome({
 				line={line}
 				onOpen={() => openItem(owner, itemPlace(bot.id, bot.device, item.id))}
 				online={online}
-				worker={linked.get(item)}
+				workers={workersOf(item)}
 			/>
 		);
 	};
@@ -1046,7 +1082,7 @@ export function BotInspectorHome({
 						<WorkerRow
 							bot={bot}
 							itemTitle={unlinkedTitle(worker)}
-							key={worker.session}
+							key={workerKey(worker)}
 							online={online}
 							worker={worker}
 						/>
@@ -1105,7 +1141,7 @@ export function BotInspectorHome({
 								<WorkerRow
 									bot={bot}
 									itemTitle={unlinkedTitle(worker)}
-									key={worker.session}
+									key={workerKey(worker)}
 									online={online}
 									worker={worker}
 								/>

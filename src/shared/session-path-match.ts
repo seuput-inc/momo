@@ -54,7 +54,8 @@ const KEY_CACHE_LIMIT = 4096;
 const WINDOWS_KEYS = new Map<string, string>();
 const POSIX_KEYS = new Map<string, string>();
 
-function pathKey(path: string, windowsHost: boolean): string {
+/** `climb`: a `..` takes the folder before it away (never a root, a drive or a share) instead of staying in the key. */
+function pathKey(path: string, windowsHost: boolean, climb = false): string {
 	const normalized =
 		windowsHost && path.startsWith("//") && !path.startsWith("///") ? path.replaceAll("/", "\\") : path;
 	const p = WIN_EXT_UNC.test(normalized)
@@ -85,7 +86,13 @@ function pathKey(path: string, windowsHost: boolean): string {
 	let hasParent = false;
 	for (const part of rest.split(sep)) {
 		if (!part || part === ".") continue;
-		if (part === "..") hasParent = true;
+		if (part === "..") {
+			if (climb) {
+				stack.pop();
+				continue;
+			}
+			hasParent = true;
+		}
 		stack.push(part);
 	}
 	const out = `${prefix}${sep}${stack.join(sep)}`;
@@ -99,6 +106,33 @@ export const sameSessionPath = (
 	options?: SessionPathMatchOptions,
 ): boolean =>
 	Boolean(a && b && (a === b || normalizeSessionPathKey(a, options) === normalizeSessionPathKey(b, options)));
+
+const PARENT = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+
+/**
+ * A folder's key with every `..` taken, unlike a session's own key: `/w/a/../b` starts with `/w/a/` and is not inside
+ * it. Null where nothing says what a `..` climbs from (a URI, a relative path).
+ */
+function folderKey(path: string): string | null {
+	if (!PARENT.test(path)) return normalizeSessionPathKey(path);
+	if (URI.test(path)) return null;
+	const key = pathKey(path, defaultWindowsHost(), true);
+	return key.startsWith("/") || key.startsWith("\\\\") || WIN_DRIVE.test(key) ? key : null;
+}
+
+/**
+ * Whether `folder` is `root` or lies inside it, by any spelling of either. Only a Windows path (a drive's or a share's)
+ * is cut at a backslash: in a POSIX name it is a letter, so `/w/a\b` is a neighbour of `/w/a`.
+ */
+export function isPathWithin(folder: string, root: string): boolean {
+	if (folder === root) return true;
+	const inside = folderKey(folder);
+	const base = folderKey(root);
+	if (inside === null || base === null) return false;
+	if (inside === base) return true;
+	const separator = WIN_DRIVE.test(base) || base.startsWith("\\\\") ? "\\" : "/";
+	return inside.startsWith(base.endsWith(separator) ? base : `${base}${separator}`);
+}
 
 /** The first matching item, like `find` with sameSessionPath, for every row of one listing. */
 export function indexBySessionPath<T>(

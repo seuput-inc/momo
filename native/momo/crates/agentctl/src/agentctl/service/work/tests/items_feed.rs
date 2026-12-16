@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use super::*;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{ItemLink, ItemRecord};
@@ -1388,8 +1390,12 @@ async fn bot_home_keeps_live_activity_after_pending_native_session_promotion_and
         );
         assert_eq!(
             store
-                .bot_session_items("b", &["thread_real_60"])
-                .get("thread_real_60"),
+                .bot_session_items(
+                    "b",
+                    &HashMap::from([("thread_real_60", HashSet::from([None]))])
+                )
+                .get(&None)
+                .and_then(|here| here.get("thread_real_60")),
             Some(&(
                 "item-promote".into(),
                 60,

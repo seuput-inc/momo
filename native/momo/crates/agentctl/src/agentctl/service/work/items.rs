@@ -344,6 +344,13 @@ pub(super) fn work_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a 
     (!work.released).then(|| worker_tab(state, work)).flatten()
 }
 
+/// The session file or native id a tab's links may name: none while it has no session or only a placeholder.
+fn settled_path(tab: &ControlTab) -> Option<&str> {
+    tab.session_path
+        .as_deref()
+        .filter(|path| !path.is_empty() && !crate::agent::journal::is_pending_native_id(path))
+}
+
 fn managed_target(work: &ItemWork, target: &str) -> bool {
     work.session.as_deref() == Some(target)
         || work.accepted_tab.as_deref() == Some(target)
@@ -659,7 +666,9 @@ impl AgentControl {
             .iter()
             .filter(|tab| !tab.viewing && !tab.session_moved)
         {
-            let Some(path) = tab.session_path.as_deref().filter(|s| !s.is_empty()) else {
+            // A placeholder names no session yet: the tab's own id stays until the CLI names one, because a pending link
+            // on a held item reads as its worker's and goes with the heal below (a reviewer's, #762).
+            let Some(path) = settled_path(tab) else {
                 continue;
             };
             for id in &tab.former_ids {
@@ -1086,12 +1095,8 @@ impl AgentControl {
                         .tabs
                         .iter()
                         .find(|tab| tab.tab_id == session || tab.task.as_deref() == Some(session))
-                        .and_then(|tab| {
-                            tab.session_path
-                                .clone()
-                                .or_else(|| Some(tab.tab_id.clone()))
-                        })
-                        .unwrap_or_else(|| session.to_owned()),
+                        .map_or(session, |tab| settled_path(tab).unwrap_or(&tab.tab_id))
+                        .to_owned(),
                 )
             }
             _ => None,
@@ -2146,21 +2151,24 @@ impl AgentControl {
     }
 
     /// `momo_session_open {item}` from a bot's chat: each child it opened is linked to the item, and a planned
-    /// item is now being worked on.
-    pub fn link_opened(&self, caller: &ControlTab, key: &str, child_tab: &str) -> R<()> {
+    /// item is now being worked on. False when the item closed meanwhile: a closed item takes no new session.
+    pub fn link_opened(&self, caller: &ControlTab, key: &str, child_tab: &str) -> R<bool> {
         let Some(bot) = self.bot_of_folder(&caller.cwd) else {
             return fail("item works only from a bot's chat.");
         };
         let now = self.now();
         let mut store = self.items();
-        let Some(id) = store
+        let Some((id, open)) = store
             .find(&bot.id, key)
             .map_err(item_store_error)?
             .filter(|item| item.visible_at(now))
-            .map(|found| found.id.clone())
+            .map(|found| (found.id.clone(), found.is_open()))
         else {
             return fail(format!("No item \"{key}\" of the bot {}.", bot.name));
         };
+        if !open {
+            return Ok(false);
+        }
         let at = iso(now.max(0.0) as u64);
         let changed = store.change(&id, |item| {
             let before = item.status.clone();
@@ -2187,7 +2195,7 @@ impl AgentControl {
         changed.map_err(item_store_error)?;
         drop(store);
         self.items_changed(true);
-        Ok(())
+        Ok(true)
     }
 }
 

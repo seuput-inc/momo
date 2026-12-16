@@ -11,6 +11,11 @@ use serde_json::{Map, Value, json};
 use super::storage::sql;
 use super::{ItemRecord, Items, parse_iso};
 
+/// The computers that have a session or tab of a name; `None` is this one.
+pub type Holders<'a> = HashMap<&'a str, HashSet<Option<&'a str>>>;
+/// For each computer, what each of its sessions is linked to: `(item.id, item.number, item.title)`.
+pub type SessionItems = HashMap<Option<String>, HashMap<String, (String, u32, String)>>;
+
 const PAGE: usize = 50;
 const CHANGE_WINDOW: usize = 512;
 
@@ -347,33 +352,48 @@ impl Items {
         reply
     }
 
-    /// For each session ref in `sessions`, the newest item (highest `number`) of `bot` linked to it:
-    /// `(item.id, item.number, item.title)`. Matches `linkedItemTitle` on the renderer, and also falls back to active
-    /// `item.work` bindings so a worker whose native session id promoted ahead of `item.links` stays paired to its item.
-    pub fn bot_session_items(
-        &self,
-        bot: &str,
-        sessions: &[&str],
-    ) -> HashMap<String, (String, u32, String)> {
-        let mut map: HashMap<String, (String, u32, String)> = HashMap::new();
+    /// For each session name in `holders`, the newest item (highest `number`) of `bot` linked to it, on the computer the
+    /// link means. Matches `linkedItemTitle` on the renderer, and also falls back to active `item.work` bindings so a
+    /// worker whose native session id promoted ahead of `item.links` stays paired to its item.
+    ///
+    /// A link carries no computer, and one path can be a session on two of them. The item's own worker is on the one its
+    /// reservation says; any other name is this computer's when it has one, else the only computer's that has. Two
+    /// others' name nobody (`linkedWorkerIndex` in `src/shared/bots.ts` reads a link the same way).
+    pub fn bot_session_items(&self, bot: &str, holders: &Holders<'_>) -> SessionItems {
+        let mut map = SessionItems::new();
         let Some(index) = self.feed.bots.get(bot) else {
             return map;
         };
-        let wanted: HashSet<_> = sessions.iter().copied().collect();
-        let mut record = |key: &str, item: &ItemRecord| {
-            let replace = map.get(key).is_none_or(|existing| item.number > existing.1);
-            if replace {
-                map.insert(
+        let mut record = |device: Option<&str>, key: &str, item: &ItemRecord| {
+            let named = map.entry(device.map(str::to_owned)).or_default();
+            if named
+                .get(key)
+                .is_none_or(|existing| item.number > existing.1)
+            {
+                named.insert(
                     key.to_owned(),
                     (item.id.clone(), item.number, item.title.clone()),
                 );
             }
         };
+        let wanted: HashSet<_> = holders.keys().copied().collect();
         for at in self.linked_rows(std::iter::once(index), &wanted) {
             let item = &self.items[at];
             for link in &item.links {
-                if link.kind == "session" && wanted.contains(link.target.as_str()) {
-                    record(&link.target, item);
+                let Some(on) = holders
+                    .get(link.target.as_str())
+                    .filter(|_| link.kind == "session")
+                else {
+                    continue;
+                };
+                let held = item.work.as_ref().filter(|work| work.names(&link.target));
+                let device = match held {
+                    Some(work) => Some(work.device.as_deref()).filter(|device| on.contains(device)),
+                    None if on.contains(&None) => Some(None),
+                    None => on.iter().next().copied().filter(|_| on.len() == 1),
+                };
+                if let Some(device) = device {
+                    record(device, &link.target, item);
                 }
             }
         }
@@ -385,8 +405,12 @@ impl Items {
                 .into_iter()
                 .flatten()
             {
-                if wanted.contains(candidate) {
-                    record(candidate, item);
+                let device = work.device.as_deref();
+                if holders
+                    .get(candidate)
+                    .is_some_and(|on| on.contains(&device))
+                {
+                    record(device, candidate, item);
                 }
             }
         }
