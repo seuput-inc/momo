@@ -999,12 +999,12 @@ impl Lane {
             // Stock warnings stay off the answers, and no session data is logged.
             .stderr(Stdio::null());
         runner.environment(&mut command, &[]);
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = command.spawn().map_err(|error| {
+        let child = if self.worker.background() {
+            crate::sys::spawn_background(&mut command)
+        } else {
+            spawn_terminal_worker(&mut command)
+        };
+        let mut child = child.map_err(|error| {
             Fault::new(
                 "stock_launch",
                 format!("spawn {} {}", runner.bin, uv_code(&error)),
@@ -1353,9 +1353,33 @@ pub async fn image_runtime() -> Option<ImageRuntime> {
         .ok()?
 }
 
+impl Worker {
+    fn background(self) -> bool {
+        matches!(self, Self::Stock | Self::Extensions)
+    }
+}
+
+fn spawn_terminal_worker(command: &mut Command) -> std::io::Result<tokio::process::Child> {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const NORMAL_PRIORITY_CLASS: u32 = 0x0020;
+        command.creation_flags(CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS);
+    }
+    command.spawn()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_background_workers_exclude_interactive_shells() {
+        assert!(!Worker::of("terminal.create").background());
+        assert!(!Worker::of("pty.write").background());
+        assert!(Worker::of("sessions.list").background());
+        assert!(Worker::of("extensions.list").background());
+    }
 
     #[test]
     fn image_runtime_uses_the_desktop_path_even_if_the_parent_has_another_bun() {

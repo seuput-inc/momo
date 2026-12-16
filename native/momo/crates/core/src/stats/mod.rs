@@ -252,9 +252,7 @@ async fn child(launch: &Launch, host: &Host, stop: &mut watch::Receiver<bool>) -
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
-    let mut child = cmd.spawn()?;
+    let mut child = crate::sys::spawn_background(&mut cmd)?;
     let input = child.stdin.take().expect("piped stdin");
     let output = child.stdout.take().expect("piped stdout");
     let hung = tokio::select! {

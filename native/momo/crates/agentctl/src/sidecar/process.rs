@@ -172,7 +172,7 @@ pub fn start(
             let pid = child
                 .id()
                 .ok_or_else(|| std::io::Error::other("missing child pid"))?;
-            let tree = crate::sys::ProcessTree::outliving(handle)?;
+            let tree = crate::sys::ProcessTree::session(handle)?;
             crate::procs::track_session_job(tag, Arc::new(tree));
             crate::sys::resume_process(pid)
         })();

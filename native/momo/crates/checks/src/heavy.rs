@@ -119,10 +119,34 @@ impl Claim {
 pub(crate) type Cpu = bool;
 
 #[cfg(windows)]
+pub(crate) type Cpu = WindowsCpu;
+
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy, Default)]
-pub(crate) struct Cpu {
-    pub idle: u64,
-    pub total: u64,
+pub(crate) struct WindowsCpu {
+    idle: u64,
+    total: u64,
+}
+
+#[cfg(any(windows, test))]
+impl WindowsCpu {
+    pub(crate) fn from_times(idle: u64, kernel: u64, user: u64) -> Self {
+        Self {
+            idle,
+            total: kernel.saturating_add(user),
+        }
+    }
+
+    fn busy_since(self, before: Self) -> bool {
+        // GetSystemTimes includes idle in kernel. At least 90% busy means
+        // idle grew by at most a tenth of the kernel + user delta.
+        let total = self.total.saturating_sub(before.total);
+        total != 0
+            && self
+                .idle
+                .checked_sub(before.idle)
+                .is_some_and(|idle| idle <= total / 10)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +221,7 @@ impl Pressure {
         #[cfg(unix)]
         let busy = self.cpu;
         #[cfg(windows)]
-        let busy = self.cpu.total > before.cpu.total && self.cpu.idle == before.cpu.idle;
+        let busy = self.cpu.busy_since(before.cpu);
         if self.critical {
             Some(WaitReason::CriticalMemory)
         } else if self.warning && self.swap > before.swap {
@@ -1454,11 +1478,35 @@ mod tests {
     }
 
     #[test]
+    fn windows_cpu_total_saturates_without_wrapping_or_inventing_new_load() {
+        let before = WindowsCpu::from_times(10, u64::MAX - 1, 1);
+        let after = WindowsCpu::from_times(10, u64::MAX, 1);
+        assert_eq!(after.total, u64::MAX);
+        assert!(!after.busy_since(before));
+    }
+
+    #[test]
+    fn windows_cpu_counts_idle_once_in_kernel_and_holds_at_ninety_percent() {
+        let before = WindowsCpu::from_times(500, 800, 400);
+        // 40 more kernel ticks (including idle) plus 60 user ticks.
+        let busy = |idle: u64| WindowsCpu::from_times(500 + idle, 840, 460).busy_since(before);
+        assert!(!busy(11));
+        assert!(busy(10));
+        assert!(busy(1));
+        assert!(busy(0));
+        assert!(!before.busy_since(before));
+        assert!(!WindowsCpu::from_times(499, 840, 460).busy_since(before));
+        assert!(!WindowsCpu::from_times(500, 790, 400).busy_since(before));
+    }
+
+    #[test]
     fn host_load_only_holds_competing_heavy_work() {
         let (dir, mut pool) = temp_pool(3);
         fn busy(_: bool) -> io::Result<Pressure> {
             #[cfg(windows)]
-            static TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            static SAMPLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            #[cfg(windows)]
+            let ticks = SAMPLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(Pressure {
                 jobs: usize::MAX,
                 available_bytes: 64 * GIB,
@@ -1469,10 +1517,7 @@ mod tests {
                 #[cfg(unix)]
                 cpu: true,
                 #[cfg(windows)]
-                cpu: Cpu {
-                    idle: 0,
-                    total: TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                },
+                cpu: Cpu::from_times(ticks, 4 * ticks, 6 * ticks),
             })
         }
         pool.volumes.pressure = Arc::new(busy);

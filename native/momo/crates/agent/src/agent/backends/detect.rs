@@ -1597,7 +1597,7 @@ fn spawn_tracked_child(
                     message: format!("failed to spawn {cli_name}: {error}"),
                 }
             })?;
-        match attach_and_resume_windows(&child) {
+        match attach_and_resume_windows(&child, tag.as_deref()) {
             Ok(tree) => {
                 let tree = std::sync::Arc::new(tree);
                 if let Some(tag) = tag.as_deref() {
@@ -1657,14 +1657,17 @@ fn spawn_tracked_child(
 }
 
 #[cfg(windows)]
-fn attach_and_resume_windows(child: &Child) -> std::io::Result<crate::sys::ProcessTree> {
+fn attach_and_resume_windows(
+    child: &Child,
+    session_tag: Option<&str>,
+) -> std::io::Result<crate::sys::ProcessTree> {
     let handle = child
         .raw_handle()
         .ok_or_else(|| std::io::Error::other("child process handle unavailable"))?;
     let pid = child
         .id()
         .ok_or_else(|| std::io::Error::other("child process id unavailable"))?;
-    let tree = crate::sys::ProcessTree::of(handle)?;
+    let tree = crate::sys::ProcessTree::provider(handle, session_tag)?;
     if let Err(error) = crate::sys::resume_process(pid) {
         tree.end();
         return Err(error);
