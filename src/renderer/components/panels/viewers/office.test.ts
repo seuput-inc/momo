@@ -224,8 +224,8 @@ describe("pptx", () => {
 				{ text: "First\nline two", level: 0 },
 				{ text: "deep", level: 2 },
 				{ text: "Grouped", level: 0 },
-				{ text: "Q1 | 10", level: 0 },
 			],
+			tables: [{ afterParagraph: 3, header: false, rows: [["Q1", "10"]] }],
 			imageIds: ["rId5"],
 			linkedImages: 1,
 			hidden: true,
@@ -256,6 +256,44 @@ describe("pptx", () => {
 		expect(slides[1].images[0]).toMatchObject({ name: "image1.png", mime: "image/png" });
 		// The PNG signature: real bytes from the package.
 		expect([...slides[1].images[0].data.slice(1, 4)]).toEqual([0x50, 0x4e, 0x47]);
+	});
+
+	it("follows relationship ids even when slide file numbers differ, and uses the thumbnail only for a sparse first slide", async () => {
+		const zip = await JSZip.loadAsync(await tinyPptx());
+		const deck = await zip.file("ppt/presentation.xml")?.async("string");
+		zip.file("docProps/thumbnail.jpeg", new Uint8Array([255, 216, 255]));
+		const read = async () => readPresentation(await zip.generateAsync({ type: "uint8array" }));
+		expect((await read())[0].cover).toBeUndefined();
+		zip.file(
+			"ppt/presentation.xml",
+			deck?.replace("rId7", "next").replace("rId3", "rId7").replace("next", "rId3") ?? "",
+		);
+		zip.file(
+			"ppt/slides/slide2.xml",
+			`<p:sld ${NS}><p:cSld><p:spTree><p:sp><p:spPr/></p:sp></p:spTree></p:cSld></p:sld>`,
+		);
+		const slides = await read();
+		expect(slides.map(slide => slide.title)).toEqual([null, "Roadmap 2025"]);
+		expect(slides[0].cover).toMatchObject({ mime: "image/jpeg", name: "thumbnail.jpeg" });
+		expect(slides[1].cover).toBeUndefined();
+		zip.remove("docProps/thumbnail.jpeg");
+		zip.file("docProps/thumbnail.svg", "<svg><script/></svg>");
+		expect((await read())[0].cover).toBeUndefined();
+	});
+
+	it("uses the rendered cover in place of a plain background but keeps the background without a cover", async () => {
+		const zip = await JSZip.loadAsync(await tinyPptx());
+		zip.remove("ppt/presentation.xml");
+		zip.remove("ppt/slides/slide1.xml");
+		zip.file(
+			"ppt/slides/slide2.xml",
+			`<p:sld ${NS}><p:cSld><p:bg><p:bgPr><a:blipFill><a:blip r:embed="rId2"/></a:blipFill></p:bgPr></p:bg>
+				<p:spTree>${shape("title", "<a:p><a:t>Summary</a:t></a:p>")}</p:spTree></p:cSld></p:sld>`,
+		);
+		const read = async () => (await readPresentation(await zip.generateAsync({ type: "uint8array" })))[0];
+		expect((await read()).images[0].name).toBe("image1.png");
+		zip.file("docProps/thumbnail.jpeg", new Uint8Array([255, 216, 255]));
+		expect(await read()).toMatchObject({ title: "Summary", cover: { name: "thumbnail.jpeg" }, images: [] });
 	});
 
 	it("counts images it cannot show", async () => {

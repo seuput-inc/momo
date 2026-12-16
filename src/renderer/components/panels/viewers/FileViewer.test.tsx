@@ -4,20 +4,28 @@
  * and the script-free HTML sandbox. linkedom harness; `window.omp.fs` is a
  * per-test fake.
  */
+import JSZip from "jszip";
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tinyPptx, tinyXlsx } from "../../../../../e2e/file-viewer-fixtures";
+import { MODEL3D_FORMATS } from "../../../../../resources/gui-bridge/modes/a2ui-model3d-contracts";
 import type {
 	IpcFsMediaStreamResult,
 	IpcFsReadBinaryResult,
 	IpcFsReadResult,
 	RemoteState,
 } from "../../../../shared/ipc-types";
+import { MODEL3D_MAX_BYTES } from "../../../lib/a2ui/model3d/model-files";
 import { loadHljs } from "../../../lib/highlight";
 import { useRemoteStore } from "../../../stores/remote";
-import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
+import {
+	activeTabCommand,
+	deleteSessionRuntime,
+	registerSessionRuntime,
+	setFocusedSessionRuntime,
+} from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import { flushTimeout as flush } from "../../../test-support/clock";
@@ -120,6 +128,11 @@ afterEach(async () => {
 	delete ompWindow.omp;
 });
 
+/** The readers load as lazy chunks and parse asynchronously; flush until the view settles. */
+async function settle(done: () => boolean): Promise<void> {
+	for (let i = 0; i < 100 && !done(); i++) await flush();
+}
+
 describe("viewer dispatch", () => {
 	it("maps extensions to their viewer", () => {
 		expect(
@@ -181,6 +194,59 @@ describe("viewer dispatch", () => {
 		expect(
 			["a.ts", "a.png", "a.mov", "a.flac", "a.pdf", "a.tar", "a.csv", "a.json", "notes.txt"].map(fileIconKind),
 		).toEqual(["code", "image", "video", "audio", "pdf", "archive", "table", "json", "text"]);
+	});
+
+	it("matches the 3D engine formats, gives Hancom documents a text glyph, and ignores inherited keys", () => {
+		expect(viewerKind("보고서.HWPX")).toBe("hwpx");
+		expect(fileIconKind("보고서.hwpx")).toBe("text");
+		for (const format of MODEL3D_FORMATS) {
+			expect(viewerKind(`asset.${format.toUpperCase()}`)).toBe("model3d");
+			expect(fileIconKind(`asset.${format}`)).toBe("model3d");
+		}
+		expect(viewerKind("data.constructor")).toBe("code");
+		expect(fileIconKind("data.__proto__")).toBe("code");
+	});
+
+	it.each(["zip", "JAR", "war"])("opens a .%s directory without the hex fallback", async ext => {
+		const data = await new JSZip().file("entry.txt", "ok").generateAsync({ type: "uint8array" });
+		const fs = installFs({ readBinary: async () => binaryResult(data) });
+		const path = `app.${ext}`;
+		await mount(view(path));
+		await settle(() => !!container.querySelector('[data-viewer="archive"]'));
+		expect(container.querySelector('[data-viewer-kind="archive"] table')?.textContent).toContain("entry.txt");
+		expect(container.querySelector("[data-hex-dump]")).toBeNull();
+		expect(fs.readBinary).toHaveBeenCalledWith(path, undefined);
+	});
+
+	it.each(["tar", "gz", "7z", "rar", "dmg", "iso"])("keeps the hex prefix for .%s", async ext => {
+		const fs = installFs({ readBinary: async () => binaryResult(new Uint8Array([1])) });
+		const path = `data.${ext}`;
+		await mount(view(path));
+		expect(container.querySelector('[data-viewer="hex"]')).not.toBeNull();
+		expect(fs.readBinary).toHaveBeenCalledWith(path, 65_536);
+	});
+
+	it.each(["viewer-host", "other"])("loads a 3D file once on its own tab with %s focused", async focused => {
+		await import("../../../lib/a2ui/A2uiSurfaceBody");
+		await import("../../../lib/a2ui/model3d/Model3DViewer");
+		const canvas = Object.getPrototypeOf(document.createElement("canvas"));
+		const webgl = vi.spyOn(canvas, "getContext").mockImplementation(() => ({ getExtension: () => null }));
+		const path = "models/%20 설계.OBJ";
+		const fs = installFs({});
+		registerSessionRuntime({ tabId: "viewer-host", command: activeTabCommand, stores: new Map() });
+		setFocusedSessionRuntime(focused);
+		try {
+			await mount(<FileViewer path={path} tabId="viewer-host" onInfo={() => {}} />);
+			await settle(() => fs.readBinary.mock.calls.length > 0);
+			expect(container.querySelector('[data-viewer="model3d"] [data-a2ui-model3d-stage]')).not.toBeNull();
+			expect(container.querySelector("[data-pinch-area]")).toBeNull();
+			expect(fs.readBinary).toHaveBeenCalledExactlyOnceWith(path, MODEL3D_MAX_BYTES, "viewer-host");
+			expect(fs.read).not.toHaveBeenCalled();
+		} finally {
+			webgl.mockRestore();
+			setFocusedSessionRuntime(null);
+			deleteSessionRuntime("viewer-host");
+		}
 	});
 
 	it("routes binary kinds to readBinary and text kinds to read", async () => {
@@ -524,11 +590,6 @@ describe("mermaid view", () => {
 });
 
 describe("office views", () => {
-	/** The readers load as lazy chunks and parse asynchronously; flush until the view settles. */
-	async function settle(done: () => boolean): Promise<void> {
-		for (let i = 0; i < 100 && !done(); i++) await flush();
-	}
-
 	it("shows workbook sheets as tabs and switches between them", async () => {
 		const bytes = new Uint8Array(await tinyXlsx());
 		const fs = installFs({ readBinary: async () => binaryResult(bytes) });
@@ -553,21 +614,112 @@ describe("office views", () => {
 		expect(tabs()[1]?.getAttribute("aria-selected")).toBe("true");
 	});
 
-	it("lists slides with their text, notes and images", async () => {
+	it("renders HWPX paragraphs, a table, and a zoomable package picture whose URL is released", async () => {
+		const zip = new JSZip();
+		zip.file(
+			"Contents/section0.xml",
+			`<hs:sec><hp:p><hp:run>
+			<hp:t>첫 문단</hp:t>
+			<hp:tbl><hp:tr><hp:tc><hp:subList><hp:p><hp:run><hp:t>한 셀</hp:t></hp:run></hp:p></hp:subList></hp:tc></hp:tr></hp:tbl>
+			<hp:pic><hc:img binaryItemIDRef="image1"/></hp:pic>
+		</hp:run></hp:p></hs:sec>`,
+		);
+		zip.file("BinData/image1.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]));
+		const data = await zip.generateAsync({ type: "uint8array" });
+		const fs = installFs({ readBinary: async () => binaryResult(data) });
+		const revoke = vi.spyOn(URL, "revokeObjectURL");
+		try {
+			await mount(<FileViewer path="문서.hwpx" tabId="host" onInfo={() => {}} />);
+			await settle(() => !!container.querySelector("[data-zoomable-image] img"));
+			const page = container.querySelector('[data-viewer="hwpx"] article');
+			expect(page?.querySelector("p")?.textContent).toBe("첫 문단");
+			expect(page?.querySelector("table tr td")?.textContent).toBe("한 셀");
+			expect(page?.textContent?.split("한 셀")).toHaveLength(2);
+			const src = page?.querySelector("[data-zoomable-image] img")?.getAttribute("src");
+			expect(src).toMatch(/^blob:/);
+			expect(fs.readBinary).toHaveBeenCalledExactlyOnceWith("문서.hwpx", undefined, "host");
+			await act(async () => root?.unmount());
+			root = null;
+			expect(revoke).toHaveBeenCalledWith(src);
+		} finally {
+			revoke.mockRestore();
+		}
+	});
+
+	it("shows the HWPX plain-text preview as text when a section is invalid", async () => {
+		const zip = new JSZip()
+			.file("Contents/section0.xml", "<hs:sec>")
+			.file("Preview/PrvText.txt", "<script>본문</script>");
+		const data = await zip.generateAsync({ type: "uint8array" });
+		installFs({ readBinary: async () => binaryResult(data) });
+		await mount(view("document.hwpx"));
+		await settle(() => !!container.querySelector('[data-viewer="hwpx"]'));
+		expect(container.querySelector("p")?.textContent).toBe("<script>본문</script>");
+		expect(container.querySelector("script")).toBeNull();
+	});
+
+	it("shows widescreen slides with number badges, folding notes and zoomable images", async () => {
 		const bytes = new Uint8Array(await tinyPptx());
 		installFs({ readBinary: async () => binaryResult(bytes) });
 		await mount(view("deck.pptx"));
-		await settle(() => container.querySelector("[data-slide]") !== null);
-		expect(container.querySelector("[data-slides-simplified]")?.textContent).toContain("Simplified preview");
-		expect(container.querySelectorAll("[data-slide]").map(slide => slide.getAttribute("data-slide"))).toEqual([
-			"1",
-			"2",
+		await settle(() => container.querySelector("[data-slide-image]") !== null);
+		expect(container.textContent).not.toContain("Simplified preview");
+		expect(container.querySelector("select")).toBeNull();
+		expect(
+			container
+				.querySelectorAll("[data-slide-frame]")
+				.map(frame => frame.getAttribute("class")?.includes("aspect-video")),
+		).toEqual([true, true]);
+		expect(container.querySelectorAll("[data-slide-number]").map(slide => slide.textContent)).toEqual([
+			"Slide 1",
+			"Slide 2",
 		]);
 		expect(container.querySelector('[data-slide="1"] h3')?.textContent).toBe("Roadmap 2025");
-		expect(container.querySelector('[data-slide="1"] [data-slide-notes]')?.textContent).toContain(
-			"Mention remote tabs",
+		const notes = container.querySelector('[data-slide="1"] [data-slide-notes]');
+		const toggle = notes?.querySelector("button");
+		expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+		expect(notes?.textContent).not.toContain("Mention remote tabs");
+		await act(async () => {
+			toggle?.dispatchEvent(new Event("click", { bubbles: true }));
+		});
+		expect(notes?.textContent).toContain("Mention remote tabs");
+		expect(container.querySelectorAll('[data-slide="2"] [data-zoomable-image] img[data-slide-image]')).toHaveLength(
+			1,
 		);
-		expect(container.querySelectorAll('[data-slide="2"] img[data-slide-image]')).toHaveLength(1);
+	});
+
+	it("previews the cover, draws table cells and jumps to the requested slide", async () => {
+		const zip = new JSZip();
+		const grid = `<p:graphicFrame><a:graphic><a:graphicData><a:tbl>
+			<a:tblPr firstRow="1"/>
+			<a:tr><a:tc><a:txBody><a:p><a:t>Revenue</a:t></a:p></a:txBody></a:tc></a:tr>
+			<a:tr><a:tc><a:txBody><a:p><a:t>123</a:t></a:p></a:txBody></a:tc></a:tr>
+		</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`;
+		for (let i = 1; i <= 5; i++) {
+			zip.file(
+				`ppt/slides/slide${i}.xml`,
+				`<p:sld><p:cSld><p:spTree>${i === 1 ? "<p:sp><p:spPr/></p:sp>" : grid}</p:spTree></p:cSld></p:sld>`,
+			);
+		}
+		zip.file("docProps/thumbnail.png", new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]));
+		const data = await zip.generateAsync({ type: "uint8array" });
+		installFs({ readBinary: async () => binaryResult(data) });
+		await mount(view("sales.pptx"));
+		await settle(() => !!container.querySelector("[data-slide-cover]"));
+		expect(
+			container.querySelector('[data-slide="1"] [data-zoomable-image] img[data-slide-cover]')?.getAttribute("src"),
+		).toMatch(/^blob:/);
+		expect(container.querySelector('[data-slide="2"] table th')?.textContent).toBe("Revenue");
+		expect(container.querySelector('[data-slide="2"] table td')?.textContent).toBe("123");
+		const select = container.querySelector('select[aria-label="Go to slide"]');
+		expect(select?.querySelectorAll("option")).toHaveLength(6);
+		const scrollIntoView = vi.fn();
+		Object.assign(container.querySelectorAll("ol > li")[4], { scrollIntoView });
+		Object.defineProperty(select, "value", { value: "5" });
+		await act(async () => {
+			select?.dispatchEvent(new Event("change", { bubbles: true }));
+		});
+		expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" });
 	});
 
 	it("ends in the too-large card or an error, never a spinner", async () => {
