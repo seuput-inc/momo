@@ -1,0 +1,131 @@
+/* Only Momo gives blocked a violet of its own. Other palettes reuse the working yellow. */
+:root:is([data-theme-name="light"], [data-theme-name="dark"]) {
+	--bot-review: color-mix(in srgb, var(--sc-info) 45%, var(--sc-blocked));
+}
+
+/* Each row keeps its hover, selected and focus surfaces. The narrow inset mark and wash
+   use the same ink as the glyph and do not affect the width of the title or actions. */
+[data-item-tone="review"], [data-item-glyph="review"], [data-bot-item-worker-done] {
+	--item-ink: var(--bot-review, var(--sc-info));
+}
+[data-item-tone="working"], [data-item-glyph="working"] {
+	--item-ink: var(--sc-working);
+	--particle-color: var(--sc-working);
+}
+[data-item-tone="needs_you"], [data-item-glyph="needs_you"] {
+	--item-ink: var(--sc-attention);
+}
+[data-item-tone] {
+	background-image: linear-gradient(95deg, color-mix(in srgb, var(--item-ink) 8%, transparent), transparent 90%);
+}
+[data-item-tone]::before {
+	content: "";
+	position: absolute;
+	inset: 20% auto 20% 0;
+	width: 2px;
+	border-radius: var(--sc-radius-full);
+	background: var(--item-ink);
+	opacity: 0.75;
+	pointer-events: none;
+}
+[data-bot-item-worker-done] {
+	color: color-mix(in srgb, var(--item-ink) 65%, var(--sc-text));
+	/* Keep a single wash even on selected or hovered rows. */
+	background: color-mix(in srgb, var(--item-ink) 23%, var(--sc-surface-canvas));
+	padding-inline: 6px;
+}
+
+.bot-item-mark {
+	position: relative;
+	display: inline-grid;
+	place-items: center;
+	flex: none;
+	width: var(--sc-icon-md);
+	height: var(--sc-icon-md);
+	color: var(--item-ink, var(--sc-text-subtle));
+	pointer-events: none;
+}
+.bot-item-mark > svg,
+.bot-item-mark > .omp-working-arc {
+	width: 100%;
+	height: 100%;
+}
+.bot-item-mark[data-item-glyph="waiting"] {
+	color: color-mix(in srgb, var(--sc-text-muted) 74%, var(--sc-info));
+}
+.bot-item-mark[data-item-glyph="done"] {
+	color: var(--sc-success);
+	transition: transform var(--sc-duration-fast) var(--sc-ease-spring);
+}
+[data-inspector-done-item]:is(:hover, :focus-within) .bot-item-mark {
+	transform: scale(1.08);
+}
+.bot-item-mark[data-item-glyph="failed"] {
+	color: var(--sc-danger);
+}
+.bot-item-mark[data-muted] {
+	color: var(--sc-text-subtle);
+}
+
+/* Attach the satellite to the end of WorkingArc's 140° head so it shares the sweep's clock,
+   including its still pose. Neither the warm core nor the halo needs a third loop. */
+.bot-item-mark .omp-working-arc::before,
+.bot-item-mark [data-arc="head"]::after {
+	content: "";
+	position: absolute;
+	width: 25%;
+	height: 25%;
+	border-radius: var(--sc-radius-full);
+	background: currentColor;
+	box-shadow: 0 0 5px color-mix(in srgb, currentColor 68%, transparent);
+}
+.bot-item-mark .omp-working-arc::before {
+	inset: 37.5%;
+}
+.bot-item-mark [data-arc="head"]::after {
+	/* Center of the dot at (8,8) + 6 × (cos 140°, sin 140°) on the 16px track. */
+	left: 8.77%;
+	top: 61.6%;
+	background: color-mix(in srgb, currentColor 70%, var(--sc-text));
+}
+.bot-item-mark:not([data-live]) .omp-working-arc-part {
+	animation: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+	.bot-item-mark[data-live]::after {
+		position: absolute;
+		border-radius: var(--sc-radius-full);
+	}
+	.bot-item-mark[data-live][data-item-glyph="needs_you"]::after,
+	.bot-item-mark[data-live][data-item-glyph="review"]::after {
+		content: "";
+		inset: 1px;
+		border: 1px solid currentColor;
+		animation: bot-item-pulse calc(var(--sc-motion-loop) * 7) var(--sc-ease-loop) infinite;
+	}
+	.bot-item-mark[data-live][data-item-glyph="review"]::after {
+		inset: auto 1px 1px auto;
+		width: 6px;
+		height: 6px;
+		background: currentColor;
+		animation-duration: calc(var(--sc-motion-loop) * 10);
+	}
+	.bot-item-mark[data-live][data-item-glyph="waiting"]::after {
+		content: "";
+		width: 2px;
+		height: 2px;
+		background: currentColor;
+		animation: bot-item-sand calc(var(--sc-motion-loop) * 8) var(--sc-ease-loop) infinite;
+	}
+}
+
+@keyframes bot-item-pulse {
+	0% { opacity: 0; transform: scale(1); }
+	18% { opacity: 0.55; }
+	75%, 100% { opacity: 0; transform: scale(1.65); }
+}
+@keyframes bot-item-sand {
+	0%, 20% { opacity: 0; transform: translateY(-2px); }
+	40%, 60% { opacity: 1; }
+	80%, 100% { opacity: 0; transform: translateY(4px); }
+}
