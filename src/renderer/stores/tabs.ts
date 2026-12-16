@@ -95,7 +95,7 @@ import {
 	settleTabRoute,
 } from "../lib/tab-routing";
 import { isSessionHeld } from "../lib/tab-signal";
-import { limitTabs, readTabSnapshot, rememberTabs, tabSnapshotEntry } from "../lib/tab-snapshot";
+import { flushTabSnapshot, limitTabs, readTabSnapshot, rememberTabs, tabSnapshotEntry } from "../lib/tab-snapshot";
 import { readUnreadMarks, restoredUnread, writeUnreadMarks } from "../lib/unread-marks";
 import { webRuntime } from "../web/runtime";
 import {
@@ -214,10 +214,10 @@ export interface SessionTab {
 	/** How many windows besides the owner show this tab; absent when none does. Main's list is the authority. */
 	viewerCount?: number;
 	/**
-	 * An agent-opened background worker (`openedBy` / `openedBySession`) stays hidden from the desktop top tab strip
-	 * until the user explicitly opens/activates it (or it is focused/split via `show: "focus"` / `"split-*"`).
+	 * True after an explicit open, false for a runtime discovered through background activity alone.
+	 * Older layouts have no flag and use the opener recorded by the pool.
 	 */
-	stripVisible?: true;
+	stripVisible?: boolean;
 	/**
 	 * The person took the tab off the top strip with its × while its session keeps running (`hideTabFromStrip`): the
 	 * sidecar stays, the sidebar row opens it again, and any explicit focus or split brings it back to the strip.
@@ -235,29 +235,62 @@ export interface SessionTab {
  * `openedBySession`), or main says an agent or a rule opened it (`agentOpened`: a join's view, a woken or revived
  * session, a paired host's kept tab adopted on link-up), which no opener says (#162).
  */
-export function isAgentOpenedTab(tab: Pick<SessionTab, "openedBy" | "openedBySession" | "agentOpened">): boolean {
+export function isAgentOpenedTab(tab: Pick<IpcTabInfo, "openedBy" | "openedBySession" | "agentOpened">): boolean {
 	return Boolean(tab.openedBy || tab.openedBySession || tab.agentOpened);
 }
 
 /**
- * Whether `tab` should be shown in the desktop top tab strip. Normal user tabs and bot home tabs are always shown;
- * agent-opened background workers stay hidden until explicitly activated, focused, or split.
+ * Membership in the pool alone does not put a tab in this window's strip.
  */
 export function isStripTab(
 	tab: Pick<SessionTab, "id" | "openedBy" | "openedBySession" | "agentOpened" | "stripVisible" | "stripHidden">,
 	state: Pick<TabsStore, "activeTabId" | "split">,
 ): boolean {
+	if (tab.stripHidden || tab.stripVisible === false) return false;
 	if (tab.id === state.activeTabId) return true;
 	if (state.split && splitTabIds(state.split).includes(tab.id)) return true;
-	if (tab.stripHidden) return false;
-	if (!isAgentOpenedTab(tab)) return true;
-	return tab.stripVisible === true;
+	return tab.stripVisible ?? !isAgentOpenedTab(tab);
 }
 
 /** `tab` back on the strip: an explicit focus, split or open of it undoes a × that only hid it. */
 function revealedTab(tab: SessionTab): SessionTab {
 	const { stripHidden: _hidden, ...shown } = tab;
-	return isAgentOpenedTab(tab) ? { ...shown, stripVisible: true } : shown;
+	return { ...shown, stripVisible: true };
+}
+
+/** One chip can represent several live copies. Dismissing it must not expose a copy behind it. */
+function dismissSessionCopies(state: TabsStore, target: SessionTab) {
+	const keys = new Set(tabSessionKeys(target));
+	const inView = visibleTabIds(state);
+	let rememberedSplits = state.rememberedSplits;
+	const tabs = state.tabs.map(entry => {
+		if (entry.id !== target.id && (!keys.size || !tabSessionKeys(entry).some(key => keys.has(key)))) return entry;
+		if (inView.includes(entry.id)) return entry;
+		rememberedSplits = forgetSplitTab(rememberedSplits, entry.id);
+		const { stripVisible: _visible, ...hidden } = entry;
+		return { ...hidden, stripHidden: true as const };
+	});
+	return { tabs, rememberedSplits };
+}
+
+/** Keep the positions of surviving tabs. Only ids new to this window take their order from the list. */
+function inTabOrder<T>(
+	previous: readonly SessionTab[],
+	current: readonly T[],
+	idOf: (tab: T) => string,
+	adopted?: ReadonlyMap<string, string>,
+): T[] {
+	const remaining = new Map(current.map(tab => [idOf(tab), tab]));
+	const result: T[] = [];
+	for (const tabBefore of previous) {
+		const id = adopted?.get(tabBefore.id) ?? tabBefore.id;
+		const tab = remaining.get(id);
+		if (tab !== undefined) {
+			result.push(tab);
+			remaining.delete(id);
+		}
+	}
+	return [...result, ...remaining.values()];
 }
 
 /**
@@ -274,20 +307,27 @@ export function tabSessionKeys(tab: Pick<SessionTab, "sessionPath" | "sessionId"
 
 /**
  * The tabs that show a session another tab of this window shows too, each beside the one that stands for it: the
- * focused or split one first, then a live one over a ghost, then the first in order.
+ * focused or split one first, then one on the strip, then another live one, then a ghost.
  */
 export function duplicateSessionTabs(
 	state: Pick<TabsStore, "tabs" | "activeTabId" | "split">,
 ): Array<{ tab: SessionTab; keeper: SessionTab }> {
 	const inView = new Set(state.split ? splitTabIds(state.split) : []);
 	if (state.activeTabId) inView.add(state.activeTabId);
-	const rank = (tab: SessionTab) => (inView.has(tab.id) ? 0 : tab.ghost ? 2 : 1);
-	const ordered = state.tabs
-		.map((tab, index) => ({ tab, index }))
-		.sort((a, b) => rank(a.tab) - rank(b.tab) || a.index - b.index);
+	// Preference applies only to choosing the representative. Never sort the strip by focus.
+	const visible: SessionTab[] = [];
+	const onStrip: SessionTab[] = [];
+	const background: SessionTab[] = [];
+	const ghosts: SessionTab[] = [];
+	for (const tab of state.tabs) {
+		if (inView.has(tab.id)) visible.push(tab);
+		else if (tab.ghost) ghosts.push(tab);
+		else if (isStripTab(tab, state)) onStrip.push(tab);
+		else background.push(tab);
+	}
 	const keeperOf = new Map<string, SessionTab>();
 	const duplicates: Array<{ tab: SessionTab; keeper: SessionTab }> = [];
-	for (const { tab } of ordered) {
+	for (const tab of [...visible, ...onStrip, ...background, ...ghosts]) {
 		const keys = tabSessionKeys(tab);
 		const keeper = keys.map(key => keeperOf.get(key)).find(found => found !== undefined);
 		if (keeper) {
@@ -304,8 +344,9 @@ export function stripTabsOf(state: Pick<TabsStore, "tabs" | "activeTabId" | "spl
 	const shown = state.tabs.filter(tab => isStripTab(tab, state));
 	const duplicates = duplicateSessionTabs({ ...state, tabs: shown });
 	if (duplicates.length === 0) return shown;
-	const dropped = new Set(duplicates.map(entry => entry.tab.id));
-	return shown.filter(tab => !dropped.has(tab.id));
+	// Focus chooses which copy answers for the session. The first slot for that session stays put.
+	const copies = new Map(duplicates.map(({ tab, keeper }) => [tab, keeper]));
+	return [...new Set(shown.map(tab => copies.get(tab) ?? tab))];
 }
 
 /** The tabs of the last run as ghosts, their first-frame state; null on a first start. */
@@ -318,11 +359,32 @@ function ghostTabs(): { tabs: SessionTab[]; activeTabId: string | null } | null 
 	return { tabs, activeTabId: snapshot.activeTabId };
 }
 
-/** The real tab of `info` among the ghosts: the same session file, or (no file yet) the next blank one in order. */
-function takeGhost(ghosts: SessionTab[], info: IpcTabInfo): SessionTab | undefined {
-	const index = info.sessionPath
-		? ghosts.findIndex(ghost => ghost.sessionPath === info.sessionPath && ghost.device === info.device)
-		: ghosts.findIndex(ghost => !ghost.sessionPath && !ghost.sessionId && ghost.device === info.device);
+/** A push may have the id while only the list has the path. Combine the two just for matching. */
+function takeGhost(ghosts: SessionTab[], listed: IpcTabInfo, pushed?: SessionTab): SessionTab | undefined {
+	if (!ghosts.length) return undefined;
+	const info = {
+		sessionPath: pushed?.sessionPath ?? listed.sessionPath,
+		sessionId: pushed?.sessionId ?? listed.sessionId,
+		device: pushed?.device ?? listed.device,
+		botChatId: pushed?.botChatId ?? listed.botChatId,
+	};
+	let index = ghosts.findIndex(ghost => {
+		if (ghost.device !== info.device) return false;
+		if (info.sessionPath && ghost.sessionPath) return sameSessionPath(ghost.sessionPath, info.sessionPath);
+		return !!info.sessionId && info.sessionId === ghost.sessionId;
+	});
+	// A worker waiting for its first session file must never take a user's blank tab and draft.
+	if (index < 0 && !info.sessionPath && !info.sessionId) {
+		const worker = isAgentOpenedTab(listed) || !!(pushed && isAgentOpenedTab(pushed));
+		index = ghosts.findIndex(
+			ghost =>
+				!ghost.sessionPath &&
+				!ghost.sessionId &&
+				ghost.device === info.device &&
+				isAgentOpenedTab(ghost) === worker &&
+				ghost.botChatId === info.botChatId,
+		);
+	}
 	return index === -1 ? undefined : ghosts.splice(index, 1)[0];
 }
 
@@ -376,7 +438,7 @@ function closeRefusal(
 }
 
 /** Shared view-exit transition when a tab closes or leaves the strip. */
-function leaveTabView(get: () => TabsStore, id: string): Promise<void> | undefined {
+function leaveTabView(get: () => TabsStore, id: string): Promise<void | boolean> | undefined {
 	const current = get();
 	if (current.split && splitTabIds(current.split).includes(id))
 		return get().removePanes(
@@ -385,13 +447,16 @@ function leaveTabView(get: () => TabsStore, id: string): Promise<void> | undefin
 				.map(leafKey),
 		);
 	if (id !== current.activeTabId) return undefined;
-	const stripOpen = new Set(
-		current.tabs.filter(tab => !tab.ghost && tab.id !== id && isStripTab(tab, current)).map(tab => tab.id),
+	const open = new Set(
+		stripTabsOf(current)
+			.filter(tab => !tab.ghost && tab.id !== id)
+			.map(tab => tab.id),
 	);
-	const open =
-		stripOpen.size > 0
-			? stripOpen
-			: new Set(current.tabs.filter(tab => !tab.ghost && tab.id !== id).map(tab => tab.id));
+	// Never promote a hidden runtime through the history fallback when the last visible session closes.
+	if (!open.size)
+		return get()
+			.openTab(START_TAB)
+			.then(opened => opened !== null);
 	const idx = current.tabs.findIndex(tab => tab.id === id);
 	const next =
 		useTabHistoryStore.getState().mru.find(tabId => open.has(tabId)) ??
@@ -432,12 +497,43 @@ async function readTabList(): Promise<TabListSnapshot | null> {
 	return listed && { listed, pushesBefore };
 }
 
+// Keep a second drag behind the first save, including a retry if the pool acquired another tab in between.
+let orderSaves = Promise.resolve();
+function saveTabOrder(tabs: SessionTab[]): Promise<void> {
+	orderSaves = orderSaves
+		.then(async () => {
+			const ids = tabs.map(tab => tab.id);
+			if (await window.omp.tabs.reorder(ids)) return;
+			// Main requires every owned id exactly once. A fresh list supplies membership only, never an older order.
+			const snapshot = await readTabList();
+			if (snapshot) {
+				const current = inTabOrder(tabs, snapshot.listed, info => info.tabId).map(info => info.tabId);
+				if (current.length && (current.length !== ids.length || current.some((id, i) => id !== ids[i]))) {
+					if (await window.omp.tabs.reorder(current)) return;
+				}
+			}
+			throw new Error("tab order refused");
+		})
+		.catch(error => {
+			toastError({ title: translate("tabs.reorderFailed"), error });
+		});
+	return orderSaves;
+}
+
 /** An ordinary reconciliation retains unlisted tabs in case a spawn raced
  * the read. A close needs the actual membership from the host instead. */
-async function confirmTabGone(id: string): Promise<boolean> {
+async function confirmTabGone(id: string, undo?: { tab: SessionTab; index: number }): Promise<boolean> {
 	const snapshot = await readTabList();
 	if (snapshot && !snapshot.listed.some(info => info.tabId === id)) return true;
 	closedTabIds.delete(id);
+	// Undo an optimistic close before reconciling so the still-live tab keeps its slot and draft.
+	if (undo) {
+		useTabsStore.setState(current => {
+			const tabs = [...current.tabs];
+			if (!tabs.some(tab => tab.id === id)) tabs.splice(undo.index, 0, undo.tab);
+			return { tabs, closedTabs: withoutClosedSession(current.closedTabs, undo.tab) };
+		});
+	}
 	if (snapshot) await useTabsStore.getState().reconcileTabs({ snapshot });
 	return false;
 }
@@ -667,7 +763,7 @@ function projectSessionTab(
 				? { botChatId: previous.botChatId }
 				: {}),
 		...(previous?.viewerCount === undefined ? {} : { viewerCount: previous.viewerCount }),
-		...(previous?.stripVisible ? { stripVisible: true as const } : {}),
+		...(previous?.stripVisible === undefined ? {} : { stripVisible: previous.stripVisible }),
 		...(previous?.stripHidden ? { stripHidden: true as const } : {}),
 	};
 }
@@ -983,7 +1079,7 @@ export function useScheduledRetry(): (IpcScheduledRetry & { tabId: string }) | n
 	return tab?.scheduledRetry ? { tabId: tab.id, ...tab.scheduledRetry } : null;
 }
 
-/** A closed tab whose saved session can be opened again (⌥⌘T), and where in the strip it stood. */
+/** A closed tab whose saved session can be opened again (⌥⌘T). */
 export interface ClosedTab {
 	sessionPath: string;
 	cwd: string;
@@ -993,7 +1089,6 @@ export interface ClosedTab {
 	resumeHandle?: unknown;
 	device?: string;
 	title?: string;
-	index?: number;
 }
 
 /** Closed tabs remembered for reopening, oldest dropped first. */
@@ -1169,11 +1264,25 @@ export interface TabsStore {
 	reset: () => void;
 }
 
-function tabsAfterFocus(tabs: SessionTab[], id: string, outgoingStreaming?: string | null): SessionTab[] {
-	return tabs.map(tab => {
+function tabsAfterFocus(before: TabsStore, id: string, outgoingStreaming?: string | null): SessionTab[] {
+	const tabs = before.tabs.map((tab): SessionTab => {
 		if (tab.id === id) return { ...revealedTab(tab), unreadDone: false };
 		return tab.id === outgoingStreaming ? { ...tab, status: "running" } : tab;
 	});
+	// A worker may have started before other tabs opened. Its first showing adds a chip at the right edge.
+	// A running tab hidden with × already had a place and keeps it when the person returns.
+	const index = before.tabs.findIndex(tab => tab.id === id);
+	const target = before.tabs[index];
+	if (
+		target &&
+		!target.stripHidden &&
+		!isStripTab(target, before) &&
+		tabs.slice(index + 1).some(tab => isStripTab(tab, before))
+	) {
+		tabs.push(...tabs.splice(index, 1));
+		void saveTabOrder(tabs);
+	}
+	return tabs;
 }
 
 const restored = ghostTabs();
@@ -1188,6 +1297,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 	listed: false,
 
 	reconcileTabs: async options => {
+		// Keep the first frame's slots across the await. A push with the same id replaces its ghost in place.
+		const initial = get();
+		const firstFrame = initial.listed ? [] : (restored?.tabs ?? initial.tabs.filter(tab => tab.ghost));
 		const before = options?.resync
 			? new Map(
 					get().tabs.map(tab => {
@@ -1285,27 +1397,33 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const priorFailures = new Map<string, TabStatus>();
 		set(state => {
 			const leftovers = new Map(state.tabs.filter(tab => !tab.ghost).map(tab => [tab.id, tab]));
-			const unclaimed = state.tabs.filter(tab => tab.ghost);
+			// A reload can reuse a tab id. Reserve those matches before assigning blanks in list order,
+			// including when a status push has already replaced a ghost with its live tab.
+			const savedTabs = state.listed ? [] : firstFrame;
+			const listedIds = new Set(list.map(info => info.tabId));
+			const exact = new Map(savedTabs.filter(tab => listedIds.has(tab.id)).map(tab => [tab.id, tab]));
+			const unclaimed = ghosts.filter(tab => !exact.has(tab.id));
 			const adopted = new Map<string, string>();
+			const desktop = !webRuntime();
 			const merged: SessionTab[] = list.map(info => {
 				let existing = leftovers.get(info.tabId);
-				if (existing && pushedSince.has(info.tabId)) {
-					leftovers.delete(info.tabId);
-					return { ...existing, ...viewerFields(info) };
-				}
-				// No runtime of this id held a status before (an adopted ghost's runtime is the ghost's, not this one).
-				const newRuntime = existing === undefined;
-				let ghostId: string | undefined;
 				leftovers.delete(info.tabId);
+				const newRuntime = existing === undefined;
+				const ghost = exact.get(info.tabId) ?? takeGhost(unclaimed, info, existing);
+				if (ghost) adopted.set(ghost.id, info.tabId);
 				if (!existing) {
-					// The ghost of this session becomes the real tab: same place in the strip, same selection.
-					const ghost = takeGhost(unclaimed, info);
-					if (ghost) {
-						ghostId = ghost.id;
-						adopted.set(ghost.id, info.tabId);
-						const { ghost: _ghost, ...plain } = ghost;
-						existing = plain;
-					}
+					existing = ghost;
+				} else if (!state.listed && existing.stripVisible === false) {
+					// A push alone is provisional. The first list restores ordinary tabs even when the
+					// snapshot was stale or belonged to a different window in this slot.
+					existing = {
+						...existing,
+						stripVisible: ghost?.stripVisible ?? (isAgentOpenedTab(info) ? false : undefined),
+						stripHidden: ghost?.stripHidden,
+					};
+				}
+				if (existing && pushedSince.has(info.tabId)) {
+					return { ...existing, ...viewerFields(info) };
 				}
 				const sessionChanged = tabSessionChanged(existing, info);
 				if (existing && failureOf(existing)) priorFailures.set(info.tabId, existing.status);
@@ -1322,24 +1440,36 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				)
 					runReadings.push(info);
 				ensureTabRuntime(info.tabId);
-				if (ghostId) carryGhostComposer(ghostId, info.tabId);
 				const tab: SessionTab = {
 					...projectSessionTab(info, existing, sessionChanged, false),
 					...viewerFields(info),
+					// Runtime discovery is not a request to show a tab. An explicit open or show follows separately.
+					...(!existing && desktop && state.listed ? { stripVisible: false } : {}),
 				};
-				const restored =
+				const unread =
 					savedMarks !== null &&
 					existing === undefined &&
 					!info.active &&
 					!info.visible &&
 					restoredUnread(savedMarks, info.tabId, info.status === "running");
-				if (restored) restoredMarks.add(info.tabId);
-				return restored ? { ...tab, unreadDone: true } : tab;
+				if (unread) restoredMarks.add(info.tabId);
+				return unread ? { ...tab, unreadDone: true } : tab;
 			});
-			// Entries the reply doesn't know (a spawn reply raced this reconcile)
-			// survive appended at the end.
-			const tabs = resync ? merged : [...merged, ...leftovers.values()];
-			const mainActiveTabId = list.find(info => info.active)?.tabId;
+			// Both the pushed and the listed paths carry first-frame input into the surviving runtime.
+			for (const [ghostId, tabId] of adopted) {
+				if (ghostId === tabId) continue;
+				ensureTabRuntime(tabId);
+				carryGhostComposer(ghostId, tabId);
+			}
+			// Only matched slots contribute to the initial order. Uncached tabs follow in core order.
+			// Later lists refresh the tabs in place, including when a drag raced an older answer.
+			const current = resync ? merged : [...merged, ...leftovers.values()];
+			const tabs = inTabOrder(state.listed ? state.tabs : savedTabs, current, tab => tab.id, adopted);
+			// A stale active id or split must not undo × or reveal a runtime found by a background refresh.
+			const eligible = new Set(
+				tabs.filter(tab => !tab.stripHidden && tab.stripVisible !== false).map(tab => tab.id),
+			);
+			const mainActiveTabId = list.find(info => info.active && eligible.has(info.tabId))?.tabId;
 			// A ghost's selection is the snapshot's, written after a quiet moment (a quit right after a pick leaves the
 			// one before it): main's restored layout wins; it holds only when main names no active tab.
 			const ghostSelected = state.tabs.find(tab => tab.id === state.activeTabId)?.ghost === true;
@@ -1348,37 +1478,43 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					? mainActiveTabId
 					: (state.activeTabId && adopted.get(state.activeTabId)) || state.activeTabId;
 			let activeTabId =
-				wantedActive && tabs.some(tab => tab.id === wantedActive)
+				wantedActive && eligible.has(wantedActive)
 					? wantedActive
-					: mainActiveTabId && tabs.some(tab => tab.id === mainActiveTabId)
-						? mainActiveTabId
-						: (tabs[0]?.id ?? null);
+					: (mainActiveTabId ??
+						tabs.find(tab => eligible.has(tab.id) && (tab.stripVisible || !isAgentOpenedTab(tab)))?.id ??
+						null);
 			const mainVisible = list.filter(info => info.visible).map(info => info.tabId);
 			// Main's split can still name a tab it is closing; only one whose panes are all known holds.
 			const restoredSplit =
-				list.find(info => info.split && splitTabIds(info.split).every(id => tabs.some(tab => tab.id === id)))
-					?.split ?? null;
+				list.find(info => info.split && splitTabIds(info.split).every(id => eligible.has(id)))?.split ?? null;
 			const split =
 				restoredSplit ??
-				(state.split && splitTabIds(state.split).every(id => mainVisible.includes(id)) ? state.split : null);
+				(state.split && splitTabIds(state.split).every(id => eligible.has(id) && mainVisible.includes(id))
+					? state.split
+					: null);
 			if (split) {
 				const panes = splitTabIds(split);
 				if (!activeTabId || !panes.includes(activeTabId)) {
 					activeTabId = mainActiveTabId && panes.includes(mainActiveTabId) ? mainActiveTabId : (panes[0] ?? null);
 				}
 			}
+			// A start tab may have been pruned while every surviving tab was hidden. Keep one usable
+			// desktop tab, preferring the core's selection even if the snapshot hid that session.
+			if (!activeTabId && desktop && list.length)
+				activeTabId = list.find(info => info.active)?.tabId ?? list[0]!.tabId;
 			// Main's remembered splits win; without any, what this window already
 			// remembers stays (a failed route converges here), minus closed tabs.
 			const claimed = new Set(visibleTabIds({ activeTabId, split }));
-			const tabsWithVisibility = tabs.map(tab =>
-				claimed.has(tab.id) && (tab.stripHidden || (isAgentOpenedTab(tab) && !tab.stripVisible))
-					? revealedTab(tab)
-					: tab,
-			);
+			const tabsWithVisibility = tabs.map(tab => {
+				if (tab.id === activeTabId && !eligible.has(tab.id)) return revealedTab(tab);
+				if (tab.stripHidden || tab.stripVisible !== undefined) return tab;
+				// Pin the restored membership before later pushes can add or omit opener metadata.
+				return { ...tab, stripVisible: claimed.has(tab.id) || !isAgentOpenedTab(tab) };
+			});
 			const fromMain = list.flatMap(info => (info.rememberedSplit ? [info.rememberedSplit] : []));
 			const rememberedSplits = readRememberedSplits(
 				fromMain.length > 0 ? fromMain : state.rememberedSplits,
-				id => (tabsWithVisibility.some(tab => tab.id === id) ? id : null),
+				id => (eligible.has(id) ? id : null),
 				claimed,
 			);
 			mainRemembersSplits = fromMain.length > 0;
@@ -1434,10 +1570,12 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		openingTab(
 			(async () => {
 				const device = args?.device;
+				const state = get();
 				// A session this window already shows gets its tab back, never a second one beside it (one chip per session).
 				const shownTab =
 					args?.sessionPath && args.localBot === undefined && !args.botHome && !args.restoreSaved
-						? findSessionTab(get().tabs, args.sessionPath, device)
+						? (findSessionTab(stripTabsOf(state), args.sessionPath, device) ??
+							findSessionTab(state.tabs, args.sessionPath, device))
 						: undefined;
 				if (shownTab) {
 					if (shownTab.id === get().activeTabId) useUiStore.getState().closeDestination();
@@ -1602,7 +1740,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const before = get();
 		if (id === before.activeTabId && (acceptsActiveTabEvents() || pendingPick?.id === id)) {
 			const current = before.tabs.find(tab => tab.id === id);
-			if (current && (current.stripHidden || (isAgentOpenedTab(current) && !current.stripVisible))) {
+			if (current && (current.stripHidden || !current.stripVisible)) {
 				set(state => ({
 					tabs: state.tabs.map(tab => (tab.id === id ? revealedTab(tab) : tab)),
 				}));
@@ -1629,7 +1767,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				before.activeTabId,
 				id,
 				viewAfterPick({ split: before.split, remembered: before.rememberedSplits }, id),
-				tabsAfterFocus(before.tabs, id, outgoingStreaming ? before.activeTabId : null),
+				tabsAfterFocus(before, id, outgoingStreaming ? before.activeTabId : null),
 				refresh,
 			);
 		} finally {
@@ -1664,7 +1802,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			return;
 		}
 		set({ paneFocus: id });
-		await focusTab(activeTabId, id, { split, remembered }, tabsAfterFocus(state.tabs, id));
+		await focusTab(activeTabId, id, { split, remembered }, tabsAfterFocus(state, id));
 	},
 
 	openPaneView: async (view, placement, tabId, targetKey) => {
@@ -1715,7 +1853,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		set({ paneFocus: key });
 		if (owner !== state.activeTabId) {
 			ensureTabRuntime(owner);
-			await focusTab(state.activeTabId, owner, next, state.tabs);
+			await focusTab(state.activeTabId, owner, next, tabsAfterFocus(state, owner));
 			return;
 		}
 		set({ split, rememberedSplits: next.remembered });
@@ -1935,10 +2073,21 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const rejectIfBusy = options?.rejectIfBusy === true;
 		const leaveView = () => leaveTabView(get, id);
 		const closed = state.tabs.find(tab => tab.id === id);
+		let keptSlot = false;
 		const forget = () => {
 			set(current => {
-				const idx = current.tabs.findIndex(tab => tab.id === id);
-				const target = idx >= 0 ? current.tabs[idx] : closed;
+				const target = current.tabs.find(tab => tab.id === id) ?? closed;
+				const tabs = current.tabs.filter(tab => tab.id !== id);
+				// When cleanup releases the first of two copies, its chip was already showing the keeper here.
+				if (target && isStripTab(target, current) && tabSessionKeys(target).length) {
+					const keeper = duplicateSessionTabs(current).find(entry => entry.tab === target)?.keeper;
+					const index = current.tabs.indexOf(target);
+					if (keeper && isStripTab(keeper, current) && index >= 0 && tabs.indexOf(keeper) > index) {
+						tabs.splice(tabs.indexOf(keeper), 1);
+						tabs.splice(index, 0, keeper);
+						keptSlot = true;
+					}
+				}
 				const closedTabs = target?.sessionPath
 					? [
 							...withoutClosedSession(current.closedTabs, target),
@@ -1950,12 +2099,11 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 								resumeHandle: target.resumeHandle,
 								...(target.device === undefined ? {} : { device: target.device }),
 								...(target.title ? { title: target.title } : {}),
-								index: idx,
 							},
 						].slice(-CLOSED_TAB_LIMIT)
 					: current.closedTabs;
 				return {
-					tabs: current.tabs.filter(tab => tab.id !== id),
+					tabs,
 					rememberedSplits: forgetSplitTab(current.rememberedSplits, id),
 					closedTabs,
 				};
@@ -1965,7 +2113,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		if (!rejectIfBusy) {
 			const held = useUiStore.getState().pendingFileSwitch;
 			const leaving = leaveView();
-			if (leaving) await leaving;
+			if (leaving && (await leaving) === false) return;
 			// Leaving the view waited on the Files editor's unsaved edits (they went unsaved meanwhile): the tab stays,
 			// and "Discard" closes it.
 			const holding = useUiStore.getState().pendingFileSwitch;
@@ -1992,18 +2140,12 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		}
 		if (refused || failure !== null) {
 			if (expectedTurn !== undefined && !rejectIfBusy && failure === null) return;
-			if (!(await confirmTabGone(id))) {
-				if (failure !== null) {
-					if (!rejectIfBusy && expectedTurn === undefined && closed && !isTabClosed(id))
-						set(current => {
-							const tabs = [...current.tabs];
-							// If both the close and the list failed, put the tab and
-							// its still-live draft back where they were.
-							if (!tabs.some(tab => tab.id === id)) tabs.splice(state.tabs.indexOf(closed), 0, closed);
-							return { tabs, closedTabs: withoutClosedSession(current.closedTabs, closed) };
-						});
-					toastError({ title: translate("tabs.closeFailed"), error: failure });
-				}
+			const undo =
+				!rejectIfBusy && expectedTurn === undefined && closed
+					? { tab: closed, index: state.tabs.indexOf(closed) }
+					: undefined;
+			if (!(await confirmTabGone(id, undo))) {
+				if (failure !== null) toastError({ title: translate("tabs.closeFailed"), error: failure });
 				return;
 			}
 			closedTabIds.add(id);
@@ -2013,7 +2155,10 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			if (leaving) await leaving;
 		}
 		if (rejectIfBusy || expectedTurn !== undefined) forget();
+		if (closed && duplicateSessionTabs(state).some(({ keeper }) => keeper === closed))
+			set(current => dismissSessionCopies(current, closed));
 		deleteSessionRuntime(id);
+		if (keptSlot) await saveTabOrder(get().tabs);
 		// A failed removePane left main's split in view; its next list no longer names this tab.
 		const { split } = get();
 		if (split && splitTabIds(split).includes(id)) await get().reconcileTabs();
@@ -2033,13 +2178,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const now = get();
 		if (now.activeTabId === id || (now.split && splitTabIds(now.split).includes(id))) return false;
 		if (!now.tabs.some(entry => entry.id === id)) return true;
-		set(current => ({
-			tabs: current.tabs.map(entry => {
-				if (entry.id !== id) return entry;
-				const { stripVisible: _visible, ...hidden } = entry;
-				return { ...hidden, stripHidden: true as const };
-			}),
-		}));
+		set(current => dismissSessionCopies(current, tab));
 		return true;
 	},
 
@@ -2148,9 +2287,6 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		const tabId = await get().openTab({ ...entry, cwd: entry.cwd || undefined });
 		if (tabId === null) return null;
 		set(current => ({ closedTabs: withoutClosedSession(current.closedTabs, entry) }));
-		// Back where it stood when it closed (Orca's `insertTabAtRecentlyClosedPosition`,
-		// recently-closed-tab-position.ts:110-122); `moveTab` clamps a place past the strip's end.
-		if (entry.index !== undefined) await get().moveTab(tabId, entry.index);
 		return tabId;
 	},
 
@@ -2163,10 +2299,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		tabs.splice(Math.max(0, toIndex), 0, ...moved);
 		if (tabs.every((tab, i) => tab === previous[i])) return;
 		set({ tabs });
-		// Main refuses an order that no longer names exactly this window's tabs
-		// (one opened or closed meanwhile); the next list reconciles either way.
-		const saved = await window.omp.tabs.reorder(tabs.map(tab => tab.id)).catch(() => false);
-		if (!saved) toastError({ title: translate("tabs.reorderFailed"), error: new Error("tab order refused") });
+		await saveTabOrder(tabs);
 	},
 
 	switchTabAt: async position => {
@@ -2204,7 +2337,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const openerNews =
 				(payload.openedBy ?? previous?.openedBy) !== undefined && payload.lastRun?.stopReason !== "error";
 			const next = projectSessionTab(payload, previous, sessionChanged, completedInBackground && !openerNews);
-			if (index === -1) return { tabs: [...current.tabs, next] };
+			if (index === -1) return { tabs: [...current.tabs, webRuntime() ? next : { ...next, stripVisible: false }] };
 			const tabs = [...current.tabs];
 			tabs[index] = next;
 			return { tabs };
@@ -2642,6 +2775,7 @@ export function useSessionTabs(): void {
 			});
 		const subscribe = window.omp.events.onTabStatus;
 		if (typeof subscribe !== "function") return;
+		window.addEventListener("pagehide", flushTabSnapshot);
 		const offList =
 			typeof window.omp.events.onTabListChanged === "function"
 				? window.omp.events.onTabListChanged(
@@ -2680,6 +2814,7 @@ export function useSessionTabs(): void {
 			if (tab?.pendingSessionPath && shown && !wasUp) void attachVisibleTab(tab.id);
 		});
 		return () => {
+			window.removeEventListener("pagehide", flushTabSnapshot);
 			offStatus();
 			offList?.();
 			offView?.();

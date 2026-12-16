@@ -16,6 +16,7 @@ import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-ses
 import { useMessagesStore } from "../../stores/messages";
 import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
+import { sessionListFeed } from "../../stores/session-list";
 import { deleteSessionRuntime, SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
@@ -824,6 +825,10 @@ describe("DesktopSessionTabs", () => {
 	};
 
 	const chip = (id: string) => document.querySelector<HTMLElement>(`[data-session-tab="${id}"]`)!;
+	const tabIds = () =>
+		Array.from(document.querySelectorAll('[role="tab"][data-session-tab]')).map(el =>
+			el.getAttribute("data-session-tab"),
+		);
 	const picked = () =>
 		[...document.querySelectorAll<HTMLElement>("[data-session-tab][data-picked]")].map(
 			node => node.dataset.sessionTab,
@@ -849,6 +854,48 @@ describe("DesktopSessionTabs", () => {
 		});
 		await mount(undefined, <DesktopSessionTabs />);
 	};
+
+	it("keeps the strip in place as C becomes the newest session, finishes and B takes focus", async () => {
+		await strip();
+		const feed = sessionListFeed("global").store;
+		const previous = feed.getState().sessions;
+		onTestFinished(() => feed.setState({ sessions: previous }));
+		const order = ["a", "b", "c", "d"];
+		await click(chip("c"));
+		expect(tabIds()).toEqual(order);
+		await act(async () => {
+			for (const tabId of order)
+				useTabsStore.getState().applyTabStatus({
+					kind: "agent",
+					cwd: "/w",
+					tabId,
+					sessionPath: `/s/${tabId}`,
+					status: tabId === "c" ? "running" : "ready",
+				});
+			feed.setState({
+				sessions: ["mail", "c", "d", "b", "a"].map((id, index) => ({
+					id,
+					path: `/s/${id}`,
+					cwd: "/w",
+					title: `Chat ${id}`,
+					firstMessage: "hello",
+					messageCount: 2,
+					status: "complete",
+					size: 10,
+					created: "2026-01-01T00:00:00Z",
+					modified: `2026-01-01T00:00:0${4 - index}Z`,
+				})),
+			});
+		});
+		expect(tabIds()).toEqual(order);
+		await click(chip("b"));
+		await act(async () => {
+			useTabsStore.getState().applyTabStatus({ tabId: "c", cwd: "/w", kind: "agent", status: "ready" });
+		});
+		expect(chip("b").getAttribute("aria-selected")).toBe("true");
+		expect(tabIds()).toEqual(order);
+		expect(tabsApi.reorder).not.toHaveBeenCalled();
+	});
 
 	it("selects from the active tab or last toggle, and clears on Escape and plain click", async () => {
 		await strip();
@@ -1146,11 +1193,6 @@ describe("DesktopSessionTabs", () => {
 		});
 		useSessionStore.setState({ sessionId: "s-home", sessionName: "유유", status: "ready" });
 		await mount(undefined, <DesktopSessionTabs />);
-
-		const tabIds = () =>
-			Array.from(document.querySelectorAll('[role="tab"][data-session-tab]')).map(el =>
-				el.getAttribute("data-session-tab"),
-			);
 
 		// Normal user tab and bot home tab are shown; background agent workers stay hidden.
 		expect(tabIds()).toEqual(["bot-home", "user-tab"]);

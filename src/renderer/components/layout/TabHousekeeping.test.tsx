@@ -193,6 +193,23 @@ afterEach(async () => {
 omp = installMockOmp();
 
 describe("TabHousekeeping", () => {
+	it("keeps the start tab when its only company is a background worker and a dismissed bot", async () => {
+		omp.sessions.list.mockResolvedValue([]);
+		const base = { cwd: "/work", kind: "chat" as const, status: "ready" as const, unreadDone: false };
+		useTabsStore.setState({
+			tabs: [
+				{ ...base, id: "start", placeholder: true },
+				{ ...base, id: "worker", agentOpened: true },
+				{ ...base, id: "bot", botChatId: "home", stripHidden: true },
+			],
+			activeTabId: "start",
+		});
+		await mount(<TabHousekeeping />);
+		await flush();
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		expect(useTabsStore.getState().activeTabId).toBe("start");
+	});
+
 	it("removes a truly empty startup placeholder after a real session tab exists", async () => {
 		omp.sessions.list.mockResolvedValue([
 			listedSession("s-empty"),
