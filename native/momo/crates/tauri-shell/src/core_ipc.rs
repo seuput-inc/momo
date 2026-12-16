@@ -940,11 +940,11 @@ fn unpack_bin_refs(value: &mut Value, bin: &[u8]) -> Result<(), Value> {
     Ok(())
 }
 
-/// Where the shell answers an ask the core sends on the shell's port: on the UI thread (a window, the OS's shell) or
-/// on a blocking worker (reads that may wait on the disk or a dialog of their own).
+/// OS shell verbs need the shell's STA on Windows or the UI thread on macOS.
 #[derive(Debug, PartialEq, Clone, Copy)]
 enum AskThread {
     Ui,
+    Shell,
     Blocking,
 }
 
@@ -1002,7 +1002,14 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         method if crate::core_shell::update_asks(method) => {
             (AskThread::Blocking, crate::core_shell::update)
         }
-        method if crate::core_shell::asks(method) => (AskThread::Ui, crate::core_shell::run),
+        method if crate::core_shell::asks(method) => {
+            let thread = match method {
+                _ if !cfg!(windows) => AskThread::Ui,
+                "clipboard.writePassword" => AskThread::Blocking,
+                _ => AskThread::Shell,
+            };
+            (thread, crate::core_shell::run)
+        }
         // Waits on the Preview queue (and a folder dialog for `pickExtension`): never the UI thread.
         method if crate::preview::profiles::core_asks(method) => {
             (AskThread::Blocking, crate::preview::profiles::core_ask)
@@ -1102,20 +1109,31 @@ impl CoreIpc {
                 let method = method.to_owned();
                 let params = data["args"].clone();
                 let target = Arc::clone(self);
-                let work = move || {
+                let work = move |ready: Result<(), String>| {
                     if matches!(target.lock().phase, Phase::Ready { generation: active, .. } if active == generation)
                     {
-                        target.port_answer(generation, ask, run(&method, &params));
+                        let answer = match ready {
+                            Ok(()) => run(&method, &params),
+                            Err(error) if method == "shell.openPath" => {
+                                Ok(crate::native_services::shellops::open_answer(Err(error)))
+                            }
+                            Err(error) => Err(crate::failed(error)),
+                        };
+                        target.port_answer(generation, ask, answer);
                     }
                 };
                 match thread {
+                    AskThread::Shell => crate::native_services::shellops::dispatch(work),
                     AskThread::Ui => {
-                        if let Err(error) = crate::runtime().app.run_on_main_thread(work) {
+                        if let Err(error) = crate::runtime()
+                            .app
+                            .run_on_main_thread(move || work(Ok(())))
+                        {
                             self.port_answer(generation, ask, Err(crate::failed(error)));
                         }
                     }
                     AskThread::Blocking => {
-                        tokio::task::spawn_blocking(work);
+                        tokio::task::spawn_blocking(move || work(Ok(())));
                     }
                 }
             }
@@ -1517,10 +1535,21 @@ mod tests {
     fn port_asks_run_on_the_thread_their_work_needs() {
         let thread = |method| port_ask(method).map(|(thread, _)| thread);
         for method in [
-            "win.create",
             "shell.openPath",
             "shell.revealPath",
             "shell.openExternal",
+            "shell.openPageExternal",
+        ] {
+            let expected = if cfg!(windows) {
+                AskThread::Shell
+            } else {
+                AskThread::Ui
+            };
+            assert_eq!(thread(method), Some(expected), "{method}");
+        }
+        for method in [
+            "win.create",
+            #[cfg(not(windows))]
             "clipboard.writePassword",
             "power.blockerStart",
             "power.blockerStop",
@@ -1528,6 +1557,8 @@ mod tests {
             assert_eq!(thread(method), Some(AskThread::Ui), "{method}");
         }
         for method in [
+            #[cfg(windows)]
+            "clipboard.writePassword",
             "shell.trashItem",
             "fs.saveDestination",
             "fs.osThumbnail",

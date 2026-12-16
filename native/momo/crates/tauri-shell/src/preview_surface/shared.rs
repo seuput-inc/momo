@@ -127,6 +127,8 @@ struct State {
     disposed: bool,
     scheduled: bool,
     schedule_ticket: u64,
+    // Windows keeps the receipt here while WIC works on a clone of the encoded bytes.
+    decoding: Option<PendingFrame>,
     pending: Option<PendingFrame>,
     displayed: Option<(FrameMetadata, (u32, u32))>,
     text: Option<Arc<TextInputState>>,
@@ -200,6 +202,7 @@ impl Shared {
                 disposed: false,
                 scheduled: false,
                 schedule_ticket: 0,
+                decoding: None,
                 pending: None,
                 displayed: None,
                 text: None,
@@ -395,12 +398,9 @@ impl Shared {
             s.text = None;
             s.scheduled = false;
             s.schedule_ticket = s.schedule_ticket.wrapping_add(1);
-            s.pending.take()
+            [s.decoding.take(), s.pending.take()]
         };
-        if let Some(pending) = pending {
-            self.finish_frame(pending, FrameDisposition::Disposed)?;
-        }
-        Ok(())
+        self.dispose_frames(pending)
     }
     pub fn set_bounds(&self, bounds: Bounds) -> Result<(), SurfaceError> {
         if !valid_bounds(bounds) {
@@ -418,7 +418,7 @@ impl Shared {
         Ok(())
     }
     pub fn set_visible(&self, visible: bool) -> Result<(), SurfaceError> {
-        let receipt = {
+        let receipts = {
             let mut s = self.state.lock().unwrap();
             if s.disposed {
                 return Err(SurfaceError::Disposed);
@@ -427,22 +427,25 @@ impl Shared {
             if !visible {
                 s.scheduled = false;
                 s.schedule_ticket = s.schedule_ticket.wrapping_add(1);
-                s.pending.as_mut().and_then(|pending| {
-                    if std::mem::replace(&mut pending.receipt_pending, false) {
-                        Some((pending.frame.key, pending.frame.ack))
-                    } else {
-                        None
-                    }
+                // Keep only the newest PNG to show again. A late decode no longer owns a receipt.
+                let mut decoding = s.decoding.take();
+                if s.pending.is_none() {
+                    s.pending = decoding.take();
+                }
+                [decoding.as_mut(), s.pending.as_mut()].map(|frame| {
+                    let pending = frame?;
+                    std::mem::take(&mut pending.receipt_pending)
+                        .then_some((pending.frame.key, pending.frame.ack))
                 })
             } else {
-                None
+                [None, None]
             }
         };
-        if let Some((key, ack)) = receipt {
-            self.consumer
-                .presented(key, ack, FrameDisposition::Hidden)?;
+        let mut result = Ok(());
+        for (key, ack) in receipts.into_iter().flatten() {
+            result = result.and(self.consumer.presented(key, ack, FrameDisposition::Hidden));
         }
-        Ok(())
+        result
     }
     pub fn set_text_input_state(&self, text: TextInputState) -> Result<(), SurfaceError> {
         let length = match &text.content {
@@ -486,6 +489,7 @@ impl Shared {
     pub fn ax_tree(&self) -> Option<Arc<AxTree>> {
         self.state.lock().unwrap().ax.clone()
     }
+    #[cfg(any(target_os = "macos", test))]
     pub fn take_frame(&self) -> Result<Option<PendingFrame>, SurfaceError> {
         let mut s = self.state.lock().unwrap();
         if s.disposed {
@@ -496,6 +500,77 @@ impl Shared {
             return Ok(None);
         }
         Ok(s.pending.take())
+    }
+
+    /// Hold the scheduling slot through decode. Submissions can replace the next
+    /// frame, but only the worker wakes the UI until its pixels are ready.
+    #[cfg(any(windows, test))]
+    pub fn begin_decode(&self) -> Result<Option<(u64, EncodedFrame)>, SurfaceError> {
+        let mut s = self.state.lock().unwrap();
+        if s.disposed {
+            return Err(SurfaceError::Disposed);
+        }
+        if !s.visible || s.decoding.is_some() {
+            return Ok(None);
+        }
+        let Some(pending) = s.pending.take() else {
+            return Ok(None);
+        };
+        s.scheduled = true;
+        s.schedule_ticket = s.schedule_ticket.wrapping_add(1);
+        let frame = pending.frame.clone();
+        s.decoding = Some(pending);
+        Ok(Some((s.schedule_ticket, frame)))
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn take_decoded(&self, ticket: u64) -> Option<PendingFrame> {
+        let mut s = self.state.lock().unwrap();
+        if s.schedule_ticket != ticket || s.decoding.is_none() {
+            return None;
+        }
+        s.scheduled = false;
+        s.decoding.take()
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn wake_decoded(&self, key: SurfaceKey, ticket: u64) {
+        {
+            let s = self.state.lock().unwrap();
+            if s.schedule_ticket != ticket || s.decoding.is_none() {
+                return;
+            }
+        }
+        let mut errors = Vec::new();
+        self.schedule(key, ticket, &mut errors);
+        for error in errors {
+            self.consumer.failed(key, error);
+        }
+    }
+
+    fn schedule(&self, key: SurfaceKey, ticket: u64, errors: &mut Vec<SurfaceError>) {
+        if let Err(error) = self.consumer.schedule_present(key) {
+            errors.push(error);
+            let frames = {
+                let mut s = self.state.lock().unwrap();
+                if s.schedule_ticket != ticket || s.key != key {
+                    return;
+                }
+                s.scheduled = false;
+                [s.decoding.take(), s.pending.take()]
+            };
+            if let Err(error) = self.dispose_frames(frames) {
+                errors.push(error);
+            }
+        }
+    }
+
+    fn dispose_frames(&self, frames: [Option<PendingFrame>; 2]) -> Result<(), SurfaceError> {
+        let mut result = Ok(());
+        for pending in frames.into_iter().flatten() {
+            result = result.and(self.finish_frame(pending, FrameDisposition::Disposed));
+        }
+        result
     }
     pub fn finish_frame(
         &self,
@@ -533,12 +608,9 @@ impl Shared {
             s.scheduled = false;
             s.ax = None;
             s.text = None;
-            s.pending.take()
+            [s.decoding.take(), s.pending.take()]
         };
-        if let Some(pending) = pending {
-            self.finish_frame(pending, FrameDisposition::Disposed)?;
-        }
-        Ok(())
+        self.dispose_frames(pending)
     }
 }
 
@@ -619,24 +691,8 @@ impl FramePublisher {
         {
             errors.push(error);
         }
-        if let Some(ticket) = schedule
-            && let Err(error) = shared.consumer.schedule_present(self.key)
-        {
-            errors.push(error);
-            let pending = {
-                let mut s = shared.state.lock().unwrap();
-                if s.schedule_ticket == ticket && s.key == self.key {
-                    s.scheduled = false;
-                    s.pending.take()
-                } else {
-                    None
-                }
-            };
-            if let Some(pending) = pending
-                && let Err(error) = shared.finish_frame(pending, FrameDisposition::Disposed)
-            {
-                errors.push(error);
-            }
+        if let Some(ticket) = schedule {
+            shared.schedule(self.key, ticket, &mut errors);
         }
         if errors.is_empty() {
             Ok(())

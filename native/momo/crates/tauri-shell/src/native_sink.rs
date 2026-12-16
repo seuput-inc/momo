@@ -402,11 +402,15 @@ fn open_models_config(
     Ok(json!({"path": file, "opened": opened}))
 }
 
-/// `file` in the system's editor on the UI thread (the shell's `shell.openPath`); the file manager shows it instead when
+/// `file` in the system's editor (the shell's `shell.openPath`); the file manager shows it instead when
 /// that fails (`shell.showItemInFolder`). True when the editor took it.
 fn open_or_reveal(file: String) -> bool {
     let (done, opened) = mpsc::channel();
-    crate::ui::run(move || {
+    crate::native_services::shellops::dispatch(move |ready| {
+        if ready.is_err() {
+            let _ = done.send(false);
+            return;
+        }
         #[cfg(windows)]
         use crate::sys::shellops as native;
         #[cfg(target_os = "macos")]
@@ -524,10 +528,13 @@ fn web_link(url: &str) -> bool {
 }
 
 pub(crate) fn desktop_link(url: &str) {
-    if web_link(url)
-        && let Err(error) = crate::external_open::open(url)
-    {
-        log::log("shell.open_external_failed", json!({"error":error}));
+    if web_link(url) {
+        let url = url.to_owned();
+        crate::native_services::shellops::dispatch(move |ready| {
+            if let Err(error) = ready.and_then(|()| crate::external_open::open(&url)) {
+                log::log("shell.open_external_failed", json!({"error":error}));
+            }
+        });
     }
 }
 
@@ -567,8 +574,7 @@ fn window_open(params: Value, answer: Answer) -> RequestRoute {
                     .app_document(wc)
                     .is_some()
             {
-                let url = url.to_owned();
-                crate::ui::run(move || desktop_link(&url));
+                desktop_link(url);
             }
             RequestRoute::Handled
         }

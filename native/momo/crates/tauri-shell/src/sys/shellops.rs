@@ -1,5 +1,5 @@
 //! `shell.*` on Windows: open a URL or a path with the registered handler, reveal an item in Explorer, move an item to
-//! the Recycle Bin, beep. Run these on the UI thread (COM apartment): the shell's verbs expect one.
+//! the Recycle Bin, beep. The open and reveal verbs run on native_services::shellops' dedicated STA.
 
 use std::ffi::c_void;
 use std::path::Path;
@@ -26,12 +26,12 @@ use super::wide;
 
 /// ShellExecuteEx "open" on `target` (a URL, a file or a folder). The error is the system's own text.
 fn execute_open(target: &str) -> Result<(), String> {
-    comthread::init();
     let file = wide(target);
     let verb = wide("open");
     // SAFETY: SHELLEXECUTEINFOW is plain data; zero is "not set" for every field assigned below or left unused.
     let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    // The worker has no UI message loop. Finish the handoff before reporting the handler's result.
     info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     info.lpVerb = verb.as_ptr();
     info.lpFile = file.as_ptr();
@@ -110,7 +110,6 @@ fn select_in_folder(full: &str, folder: &str) -> Result<(), String> {
 
 /// Explorer with the item selected; when that cannot be done (the item is gone), the folder that holds it.
 pub fn show_item_in_folder(path: &str) -> Result<(), String> {
-    comthread::init();
     let full = windows_path(validate_path(path)?);
     let trimmed = full.trim_end_matches('\\');
     let parent = Path::new(trimmed)
@@ -186,4 +185,16 @@ pub fn trash_item(path: &str) -> Result<(), String> {
 pub fn beep() {
     // SAFETY: MessageBeep plays a system sound; it takes no pointers.
     unsafe { MessageBeep(MB_OK) };
+}
+
+#[cfg(test)]
+pub(crate) fn in_sta() -> bool {
+    use windows::Win32::System::Com::{
+        APTTYPE, APTTYPE_MAINSTA, APTTYPE_STA, APTTYPEQUALIFIER, CoGetApartmentType,
+    };
+    let mut kind = APTTYPE::default();
+    let mut qualifier = APTTYPEQUALIFIER::default();
+    // SAFETY: both out-pointers refer to live local values for the duration of the call.
+    unsafe { CoGetApartmentType(&mut kind, &mut qualifier) }.unwrap();
+    matches!(kind, APTTYPE_STA | APTTYPE_MAINSTA)
 }

@@ -6,9 +6,9 @@ use crate::{WireError, failed, log, runtime, window_for_wc};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
-const PRE_READY_LIMIT: usize = 4096;
 const DISK_FULL: &str = "disk-full:state";
 /// Channels accepted from `momo_base::ipc::pages`. Per-window pushes
 /// arrive via the separate numbered stream in `core_pages`.
@@ -84,11 +84,79 @@ impl Push {
     }
 }
 
+/// A missed completion is recoverable once a later page-watch script actually
+/// runs. Time alone must never pile up evaluations behind a hung renderer.
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+enum Drain {
+    #[default]
+    Idle,
+    Scheduled,
+    Executing {
+        since: Instant,
+        recovery_probe: Option<u64>,
+    },
+}
+
 #[derive(Default)]
 pub(super) struct Outbox {
     ready: bool,
-    drain_scheduled: bool,
+    drain: Drain,
+    sequence: u64,
     pending: VecDeque<Push>,
+}
+
+impl Outbox {
+    fn schedule(&mut self) -> bool {
+        if self.ready && matches!(self.drain, Drain::Idle) && !self.pending.is_empty() {
+            self.drain = Drain::Scheduled;
+            return true;
+        }
+        false
+    }
+
+    fn begin(&mut self, now: Instant) -> Option<(u64, coalesce::CoalescedBatch)> {
+        if !matches!(self.drain, Drain::Scheduled) {
+            return None;
+        }
+        let batch = coalesce::take_batch(&mut self.pending)?;
+        self.sequence += 1;
+        self.drain = Drain::Executing {
+            since: now,
+            recovery_probe: None,
+        };
+        Some((self.sequence, batch))
+    }
+
+    fn finish(&mut self, sequence: u64) -> bool {
+        if self.sequence != sequence || !matches!(self.drain, Drain::Executing { .. }) {
+            return false;
+        }
+        self.drain = Drain::Idle;
+        self.schedule()
+    }
+
+    pub(super) fn probe_started(&mut self, probe: u64, now: Instant) {
+        if let Drain::Executing {
+            since,
+            recovery_probe,
+        } = &mut self.drain
+            && now.duration_since(*since) >= COMPLETION_TIMEOUT
+        {
+            *recovery_probe = Some(probe);
+        }
+    }
+
+    fn recovery_sequence(&self, probe: u64) -> Option<u64> {
+        match self.drain {
+            Drain::Executing {
+                recovery_probe: Some(sent),
+                ..
+            } if sent == probe => Some(self.sequence),
+            _ => None,
+        }
+    }
 }
 
 fn gone() -> WireError {
@@ -97,31 +165,15 @@ fn gone() -> WireError {
 
 fn admit(registry: &mut Registry, id: Identity, push: Push) -> Result<bool, WireError> {
     let outbox = registry.outbox(id).ok_or_else(gone)?;
-    let limit = if outbox.ready {
-        coalesce::POST_READY_LIMIT
-    } else {
-        PRE_READY_LIMIT
-    };
-    coalesce::push_bounded(&mut outbox.pending, id, push, limit);
-    Ok(outbox.ready)
+    coalesce::push_bounded(&mut outbox.pending, id, push, coalesce::PENDING_LIMIT);
+    Ok(outbox.schedule())
 }
 
-fn admit_for_drain(registry: &mut Registry, id: Identity, push: Push) -> Result<bool, WireError> {
-    let live = admit(registry, id, push)?;
-    if !live {
-        return Ok(false);
-    }
+/// None means duplicate ready. Keep the retained prefix in this same queue so
+/// pushes arriving during reload cannot overtake it.
+fn ready(registry: &mut Registry, id: Identity) -> Result<Option<bool>, WireError> {
     let outbox = registry.outbox(id).ok_or_else(gone)?;
-    if outbox.drain_scheduled {
-        return Ok(false);
-    }
-    outbox.drain_scheduled = true;
-    Ok(true)
-}
-
-fn ready(registry: &mut Registry, id: Identity) -> Result<Option<VecDeque<Push>>, WireError> {
-    let outbox = registry.outbox(id).ok_or_else(gone)?;
-    Ok((!std::mem::replace(&mut outbox.ready, true)).then(|| std::mem::take(&mut outbox.pending)))
+    Ok((!std::mem::replace(&mut outbox.ready, true)).then(|| outbox.schedule()))
 }
 
 #[cfg(test)]
@@ -132,59 +184,83 @@ fn next(registry: &mut Registry, id: Identity) -> Option<Push> {
 fn take_drain_batch(
     registry: &mut Registry,
     id: Identity,
-) -> (Option<coalesce::CoalescedBatch>, bool) {
-    let Some(outbox) = registry.outbox(id) else {
-        return (None, false);
-    };
-    let batch = coalesce::take_batch(&mut outbox.pending);
-    let more = !outbox.pending.is_empty();
-    if !more {
-        outbox.drain_scheduled = false;
+) -> Option<(u64, coalesce::CoalescedBatch)> {
+    registry.outbox(id)?.begin(Instant::now())
+}
+
+fn complete(id: Identity, sequence: u64) {
+    let again = runtime()
+        .registry
+        .lock()
+        .expect("registry")
+        .outbox(id)
+        .is_some_and(|outbox| outbox.finish(sequence));
+    if again && let Err(error) = schedule_drain(id) {
+        log_failure(id, error);
     }
-    (batch, more)
+}
+
+/// A successful probe dispatched after the deadline fences an abandoned
+/// callback. A late completion can only release its own document and batch.
+pub(super) fn probe_answered(wc: u64, probe: u64) {
+    let recovery = {
+        let mut registry = runtime().registry.lock().expect("registry");
+        registry
+            .app_document(wc)
+            .and_then(|id| Some((id, registry.outbox(id)?.recovery_sequence(probe)?)))
+    };
+    if let Some((id, sequence)) = recovery {
+        log::log(
+            "push.completion_timeout",
+            json!({"wcId":wc, "sequence":sequence}),
+        );
+        complete(id, sequence);
+    }
+}
+
+fn drain_turn(id: Identity) {
+    let batch = take_drain_batch(&mut runtime().registry.lock().expect("registry"), id);
+    let Some((sequence, batch)) = batch else {
+        return;
+    };
+    // Receipts still acknowledge submission before an invoke reply. Only the
+    // engine's completion makes room for another batch.
+    if let Err(error) = batch.submit(|script| {
+        window_for_wc(id.wc)?
+            .eval_with_callback(script, move |_| complete(id, sequence))
+            .map_err(failed)
+    }) {
+        log_failure(id, error);
+        complete(id, sequence);
+    }
 }
 
 fn schedule_drain(id: Identity) -> Result<(), WireError> {
-    let run_turn = move || {
-        let (batch, more) = take_drain_batch(&mut runtime().registry.lock().expect("registry"), id);
-        if let Some(batch) = batch
-            && let Err(error) =
-                batch.submit(|script| window_for_wc(id.wc)?.eval(script).map_err(failed))
-        {
-            log_failure(id, error);
-        }
-        if more && let Err(error) = schedule_drain(id) {
-            if let Some(outbox) = runtime().registry.lock().expect("registry").outbox(id) {
-                outbox.drain_scheduled = false;
-                outbox.pending.clear();
-            }
-            log_failure(id, error);
-        }
-    };
-    // Tauri's `run_on_main_thread` executes synchronously inline when already on the UI thread.
-    // Hop off-thread first so calls from `WM_SIZE` / `WM_NCMOUSEMOVE` / `WindowEvent::Resized`
-    // never call `webview.eval()` synchronously inside a Win32 window procedure, and multi-batch
-    // drains yield back to the OS message pump between batches.
-    if crate::on_main_thread() {
-        tauri::async_runtime::spawn(async move {
-            if let Err(error) = runtime().app.run_on_main_thread(run_turn) {
+    let post = move || {
+        runtime()
+            .app
+            .run_on_main_thread(move || drain_turn(id))
+            .map_err(|error| {
+                // The event loop closed. Release receipts no UI turn can now complete.
                 if let Some(outbox) = runtime().registry.lock().expect("registry").outbox(id) {
-                    outbox.drain_scheduled = false;
+                    outbox.drain = Drain::Idle;
                     outbox.pending.clear();
                 }
-                log_failure(id, failed(error));
+                failed(error)
+            })
+    };
+    // Tauri runs UI-thread dispatch inline. Leave the window procedure or
+    // completion callback and give the message pump a turn before evaluating.
+    if crate::on_main_thread() {
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = post() {
+                log_failure(id, error);
             }
         });
-        return Ok(());
+        Ok(())
+    } else {
+        post()
     }
-    runtime().app.run_on_main_thread(run_turn).map_err(|error| {
-        // The event loop closed. Release receipts that no UI turn can now complete.
-        if let Some(outbox) = runtime().registry.lock().expect("registry").outbox(id) {
-            outbox.drain_scheduled = false;
-            outbox.pending.clear();
-        }
-        failed(error)
-    })
 }
 
 /// A native invoke passes a oneshot sender and awaits its receiver before replying. The UI never waits.
@@ -199,20 +275,19 @@ pub(super) fn enqueue(
     #[cfg(feature = "test-automation")]
     crate::test_driver::count(channel, None);
     let push = Push::new(id, channel, args, submitted);
-    let should_schedule =
-        admit_for_drain(&mut runtime().registry.lock().expect("registry"), id, push)?;
+    let should_schedule = admit(&mut runtime().registry.lock().expect("registry"), id, push)?;
     if should_schedule {
         schedule_drain(id)?;
     }
     Ok(())
 }
 
-pub(super) fn document_ready(id: Identity, webview: &tauri::Webview) -> Result<bool, WireError> {
-    let Some(mut queued) = ready(&mut runtime().registry.lock().expect("registry"), id)? else {
+pub(super) fn document_ready(id: Identity) -> Result<bool, WireError> {
+    let Some(schedule) = ready(&mut runtime().registry.lock().expect("registry"), id)? else {
         return Ok(false);
     };
-    while let Some(batch) = coalesce::take_batch(&mut queued) {
-        batch.submit(|script| webview.eval(script).map_err(failed))?;
+    if schedule {
+        schedule_drain(id)?;
     }
     Ok(true)
 }
@@ -304,17 +379,17 @@ mod tests {
         let (mut registry, id) = document();
         let node = Push::new(id, "node", &[json!(1)], None);
         assert!(!admit(&mut registry, id, node).unwrap());
-        let buffered = ready(&mut registry, id).unwrap().unwrap();
+        assert_eq!(ready(&mut registry, id).unwrap(), Some(true));
         let (ack, mut receipt) = oneshot::channel();
         let native = Push::new(id, "native", &[json!(2)], Some(ack));
-        assert!(admit(&mut registry, id, native).unwrap());
+        assert!(!admit(&mut registry, id, native).unwrap());
         let args = [json!({"files":["settings.json"]})];
-        assert!(admit(&mut registry, id, Push::new(id, DISK_FULL, &args, None)).unwrap());
+        assert!(!admit(&mut registry, id, Push::new(id, DISK_FULL, &args, None)).unwrap());
         assert!(ready(&mut registry, id).unwrap().is_none());
         assert_eq!(receipt.try_recv(), Err(TryRecvError::Empty));
         assert_eq!(
-            buffered.into_iter().map(delivered).collect::<Vec<_>>(),
-            [(1, json!({"channel":"node","args":[1]}))]
+            delivered(next(&mut registry, id).unwrap()),
+            (1, json!({"channel":"node","args":[1]}))
         );
 
         // The disk-full producer's UI turn may run before the native producer's turn.
@@ -349,7 +424,8 @@ mod tests {
         assert!(!admit(&mut registry, new, Push::new(new, "new", &[], None)).unwrap());
         assert!(next(&mut registry, id).is_none());
         assert!(ready(&mut registry, id).is_err());
-        let sent = ready(&mut registry, new).unwrap().unwrap();
+        assert_eq!(ready(&mut registry, new).unwrap(), Some(true));
+        let sent = std::mem::take(&mut registry.outbox(new).unwrap().pending);
         assert_eq!(
             sent.into_iter().map(delivered).collect::<Vec<_>>(),
             [(new.generation, json!({"channel":"new","args":[]}))]
@@ -391,7 +467,7 @@ mod tests {
         let (mut registry, id) = document();
         let (ack, mut receipt) = oneshot::channel();
         admit(&mut registry, id, Push::new(id, "first", &[], Some(ack))).unwrap();
-        for _ in 1..4096 {
+        for _ in 1..coalesce::PENDING_LIMIT {
             admit(&mut registry, id, Push::new(id, "old", &[], None)).unwrap();
         }
         assert_eq!(receipt.try_recv(), Err(TryRecvError::Empty));
@@ -399,7 +475,8 @@ mod tests {
             admit(&mut registry, id, Push::new(id, channel, &[], None)).unwrap();
         }
         assert_eq!(receipt.try_recv(), Err(TryRecvError::Closed));
-        let sent = ready(&mut registry, id).unwrap().unwrap();
+        assert_eq!(ready(&mut registry, id).unwrap(), Some(true));
+        let sent = std::mem::take(&mut registry.outbox(id).unwrap().pending);
         assert_eq!(
             sent.into_iter().map(delivered).collect::<Vec<_>>(),
             [
@@ -421,6 +498,109 @@ mod tests {
     }
 
     #[test]
+    fn arriving_while_the_last_batch_executes_does_not_post_another_ui_turn() {
+        let (mut registry, id) = document();
+        ready(&mut registry, id).unwrap();
+        assert!(admit(&mut registry, id, Push::new(id, "first", &[], None)).unwrap());
+        let (first, _) = take_drain_batch(&mut registry, id).unwrap();
+        assert!(!admit(&mut registry, id, Push::new(id, "later", &[], None)).unwrap());
+        assert!(take_drain_batch(&mut registry, id).is_none());
+        assert!(registry.outbox(id).unwrap().finish(first));
+        let (second, _) = take_drain_batch(&mut registry, id).unwrap();
+        assert!(!registry.outbox(id).unwrap().finish(first));
+        assert!(!registry.outbox(id).unwrap().finish(second));
+    }
+
+    #[test]
+    fn reload_keeps_the_backlog_in_the_document_until_each_turn() {
+        let (mut registry, id) = document();
+        for n in 0..coalesce::PENDING_LIMIT {
+            assert!(!admit(&mut registry, id, Push::new(id, "ch", &[json!(n)], None)).unwrap());
+        }
+        ready(&mut registry, id).unwrap();
+        assert_eq!(
+            registry.outbox(id).unwrap().pending.len(),
+            coalesce::PENDING_LIMIT
+        );
+        let mut remaining = coalesce::PENDING_LIMIT;
+        while remaining > 0 {
+            let (sequence, batch) = take_drain_batch(&mut registry, id).unwrap();
+            assert_eq!(batch.count, coalesce::MAX_COALESCE_ITEMS);
+            remaining -= batch.count;
+            assert!(take_drain_batch(&mut registry, id).is_none());
+            assert_eq!(
+                registry.outbox(id).unwrap().finish(sequence),
+                remaining != 0
+            );
+        }
+    }
+
+    #[test]
+    fn missing_callback_needs_a_successful_later_probe_and_late_callbacks_are_inert() {
+        let (mut registry, id) = document();
+        ready(&mut registry, id).unwrap();
+        assert!(admit(&mut registry, id, Push::new(id, "a", &[], None)).unwrap());
+        let start = Instant::now();
+        let (first, _) = registry.outbox(id).unwrap().begin(start).unwrap();
+        assert!(!admit(&mut registry, id, Push::new(id, "b", &[], None)).unwrap());
+        let queue = registry.outbox(id).unwrap();
+        queue.probe_started(1, start);
+        assert_eq!(queue.recovery_sequence(1), None);
+        queue.probe_started(2, start + COMPLETION_TIMEOUT);
+        assert!(queue.begin(start + 2 * COMPLETION_TIMEOUT).is_none());
+        assert_eq!(queue.recovery_sequence(1), None);
+        assert_eq!(queue.recovery_sequence(2), Some(first));
+        assert!(queue.finish(first));
+        let (second, _) = queue.begin(start + 2 * COMPLETION_TIMEOUT).unwrap();
+        assert_eq!(queue.recovery_sequence(2), None);
+        assert!(!queue.finish(first));
+        assert!(matches!(queue.drain, Drain::Executing { .. }));
+        registry
+            .navigate(id.wc, "app://momo/index.html".into())
+            .unwrap();
+        assert!(registry.outbox(id).is_none_or(|q| !q.finish(second)));
+    }
+
+    #[test]
+    fn a_hung_push_leaves_the_renderer_watch_free_to_detect_loss_and_reload() {
+        use crate::page_watch::Step;
+
+        let (mut registry, id) = document();
+        registry.page_mut(id.wc).unwrap().loading = false;
+        ready(&mut registry, id).unwrap();
+        assert!(admit(&mut registry, id, Push::new(id, "held", &[], None)).unwrap());
+        let (held, _) = take_drain_batch(&mut registry, id).unwrap();
+        let (submitted, mut receipt) = oneshot::channel();
+        assert!(
+            !admit(
+                &mut registry,
+                id,
+                Push::new(id, "queued", &[], Some(submitted))
+            )
+            .unwrap()
+        );
+
+        let steps: Vec<_> = (0..60)
+            .flat_map(|_| registry.watch_turn(Duration::from_secs(1), &Default::default()))
+            .collect();
+        assert_eq!(steps, [(id, Step::Probe(1)), (id, Step::Unresponsive)]);
+        assert!(take_drain_batch(&mut registry, id).is_none());
+        registry.process_gone(id.wc).unwrap();
+        assert_eq!(receipt.try_recv(), Err(TryRecvError::Closed));
+
+        let new = registry
+            .navigate(id.wc, "app://momo/index.html".into())
+            .unwrap();
+        assert!(!admit(&mut registry, new, Push::new(new, "restored", &[], None)).unwrap());
+        assert_eq!(ready(&mut registry, new).unwrap(), Some(true));
+        let (restored, _) = take_drain_batch(&mut registry, new).unwrap();
+        assert_eq!(held, restored);
+        assert!(registry.outbox(id).is_none());
+        assert!(!admit(&mut registry, new, Push::new(new, "later", &[], None)).unwrap());
+        assert!(registry.outbox(new).unwrap().finish(restored));
+    }
+
+    #[test]
     fn post_ready_burst_schedules_one_drain_until_emptied() {
         let (mut registry, id) = document();
         ready(&mut registry, id).unwrap();
@@ -428,7 +608,7 @@ mod tests {
         let (ack1, mut r1) = oneshot::channel();
         let (ack2, mut r2) = oneshot::channel();
         assert!(
-            admit_for_drain(
+            admit(
                 &mut registry,
                 id,
                 Push::new(id, "a", &[json!(1)], Some(ack1))
@@ -436,20 +616,16 @@ mod tests {
             .unwrap()
         );
         assert!(
-            !admit_for_drain(
+            !admit(
                 &mut registry,
                 id,
                 Push::new(id, "b", &[json!(2)], Some(ack2))
             )
             .unwrap()
         );
-        assert!(
-            !admit_for_drain(&mut registry, id, Push::new(id, "c", &[json!(3)], None)).unwrap()
-        );
+        assert!(!admit(&mut registry, id, Push::new(id, "c", &[json!(3)], None)).unwrap());
 
-        let (batch, more) = take_drain_batch(&mut registry, id);
-        assert!(!more);
-        let batch = batch.expect("coalesced batch");
+        let (sequence, batch) = take_drain_batch(&mut registry, id).expect("coalesced batch");
         assert_eq!(batch.count, 3);
         let mut evaluated = String::new();
         batch
@@ -464,8 +640,9 @@ mod tests {
         assert_eq!(r1.try_recv(), Ok(Ok(())));
         assert_eq!(r2.try_recv(), Ok(Ok(())));
 
-        // Drain flag cleared once empty, so the next post-ready push schedules a fresh UI turn.
-        assert!(admit_for_drain(&mut registry, id, Push::new(id, "d", &[json!(4)], None)).unwrap());
+        // The next push schedules a fresh turn only after completion.
+        assert!(!registry.outbox(id).unwrap().finish(sequence));
+        assert!(admit(&mut registry, id, Push::new(id, "d", &[json!(4)], None)).unwrap());
     }
 
     fn assert_broadcast_reaches_page(channel: &str, update: Value) {

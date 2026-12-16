@@ -13,6 +13,8 @@ mod chrome_document;
 #[cfg(any(windows, test))]
 mod chrome_hit;
 mod clipboard_password;
+#[cfg(any(windows, test))]
+mod clipboard_retry;
 mod conn;
 mod core_ipc;
 mod core_pages;
@@ -567,7 +569,9 @@ fn page_load(wc: u64, url: &str, event: PageLoadEvent) {
         windows_chrome::forget(hwnd.0);
     }
     if url == "about:blank" {
-        if event == PageLoadEvent::Finished {
+        if event == PageLoadEvent::Started {
+            runtime().registry.lock().expect("registry").blank(wc);
+        } else {
             show_migration_failure(wc);
         }
         return;
@@ -1550,6 +1554,7 @@ fn end_on_signal(why: &'static str) {
     log::log("signal.forced", json!({"why":why,"previewGroups":groups}));
     cores::end_all();
     log::log("exit", json!({"code":1}));
+    log::flush_on_exit();
     std::process::exit(1);
 }
 async fn profile_ipc(
@@ -1635,7 +1640,8 @@ fn ensure_current(identity: Identity) -> Result<(), Value> {
 ///
 /// Reserves per-webview FIFO ordering on the IPC receive thread before Tokio spawns `omp_ipc` or
 /// `spawn_blocking`, so back-to-back core calls (`prefs:set`, etc.) cannot reorder under async
-/// scheduling jitter while `webview.url()` stays off the UI thread.
+/// scheduling jitter. Bind even unnumbered calls (ready, preload errors) to this document
+/// before dispatch. Querying WebView2 for its URL here would serialize IPC on the UI thread.
 fn handle_omp_ipc(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
     if invoke.message.command() != "omp_ipc" {
         return false;
@@ -1664,13 +1670,25 @@ fn handle_omp_ipc(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             return true;
         }
     };
+    let identity = runtime()
+        .registry
+        .lock()
+        .expect("registry")
+        .trusted_page(webview.label())
+        .map(|page| page.identity);
+    let Some(identity) = identity else {
+        invoke
+            .resolver
+            .reject(json!({"code":"denied","message":"untrusted native caller"}));
+        return true;
+    };
     let order = if kind == "invoke" || kind == "send" {
         Some(core_ipc::reserve_order(webview.label()))
     } else {
         None
     };
     invoke.resolver.respond_async(async move {
-        omp_ipc(webview, kind, payload, order)
+        omp_ipc(webview, identity, kind, payload, order)
             .await
             .map_err(tauri::ipc::InvokeError::from)
     });
@@ -1679,24 +1697,19 @@ fn handle_omp_ipc(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
 
 async fn omp_ipc(
     webview: tauri::Webview,
+    identity: Identity,
     kind: String,
     payload: String,
     order: Option<core_ipc::OrderTicket>,
 ) -> Result<Value, Value> {
-    let url = webview
-        .url()
-        .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
-    if !trusted_url(url.as_str()) {
-        return Err(json!({"code":"denied","message":"untrusted page"}));
-    }
-    let identity = runtime()
+    let bootstrap = runtime()
         .registry
         .lock()
         .expect("registry")
-        .by_label(webview.label())
-        .filter(|p| trusted_url(&p.url))
-        .map(|p| p.identity)
-        .ok_or_else(|| json!({"code":"denied","message":"unregistered native caller"}))?;
+        .trusted_page(webview.label())
+        .filter(|page| page.identity == identity)
+        .map(|page| profile_bootstrap(&page.url))
+        .ok_or_else(|| json!({"code":"gone","message":"original document ended"}))?;
     if kind == "windowControl" && payload.len() > 128 * 1024 {
         return Err(json!({"code":"invalid","message":"window control payload too large"}));
     }
@@ -1713,7 +1726,7 @@ async fn omp_ipc(
         return profile_ipc(webview, identity, kind, value).await;
     }
     if kind != "preloadError"
-        && (profile_bootstrap(url.as_str())
+        && (bootstrap
             || runtime()
                 .migration
                 .lock()
@@ -1732,7 +1745,7 @@ async fn omp_ipc(
                 .app
                 .run_on_main_thread(move || {
                     let result = (|| -> Result<Value, Value> {
-                        if !page_push::document_ready(identity, &webview)
+                        if !page_push::document_ready(identity)
                             .map_err(|e| json!({"code":e.code,"message":e.message}))?
                         {
                             return Ok(json!({"generation":identity.generation}));
@@ -1758,7 +1771,7 @@ async fn omp_ipc(
         }
         "windowControl" => window_control::run(identity, webview, value).await,
         "preloadError" => {
-            if profile_bootstrap(url.as_str()) {
+            if bootstrap {
                 // The page shows its error and Retry; its Retry starts a new round.
                 if let Some((attempt, step)) = runtime()
                     .migration
@@ -1906,15 +1919,28 @@ fn log_start(argv: &[String], relaunched_by: Option<&str>) {
         }),
     );
 }
+fn use_post_message(fetch: Option<&str>) -> bool {
+    fetch != Some("1")
+}
+
+#[test]
+fn desktop_transport_defaults_to_post_message_unless_fetch_is_explicit() {
+    assert!(use_post_message(None));
+    assert!(use_post_message(Some("0")));
+    assert!(!use_post_message(Some("1")));
+}
+
 fn main() {
-    match run() {
-        Ok(code) => std::process::exit(code),
+    let code = match run() {
+        Ok(code) => code,
         Err(error) => {
             log::log("shell.failed", json!({"error":error.to_string()}));
             eprintln!("[tauri-shell] {error}");
-            std::process::exit(1);
+            1
         }
-    }
+    };
+    log::flush_on_exit();
+    std::process::exit(code);
 }
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let argv: Vec<String> = std::env::args().collect();
@@ -2067,15 +2093,12 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     // WebKit reports a page's content process ending here; the shell reloads the page (page_watch).
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(page_watch::content_process_ended);
-    // macOS: IPC calls go through `window.ipc.postMessage`, not Tauri's stock `fetch` to ipc://localhost. WebKit logs
-    // every resource load a page starts over one stream to this process, and a page whose main thread waited on that
-    // stream froze for hours (19 Nov 2026); a script message is no resource load. MOMO_TAURI_IPC_FETCH=1 keeps the
-    // stock transport, for comparison.
-    #[cfg(target_os = "macos")]
-    let builder = if std::env::var("MOMO_TAURI_IPC_FETCH").as_deref() == Ok("1") {
-        builder
-    } else {
+    // Avoid WebView2's WebResourceRequested round trip and WebKit's resource log
+    // stream for every call. Retain stock fetch for transport comparisons.
+    let builder = if use_post_message(std::env::var("MOMO_TAURI_IPC_FETCH").ok().as_deref()) {
         builder.invoke_system(include_str!("ipc_post_message.js"))
+    } else {
+        builder
     };
     #[cfg(feature = "test-automation")]
     let builder = automation::install(builder, &user_data).map_err(std::io::Error::other)?;
@@ -2149,6 +2172,10 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
                     instance_thread: Mutex::new(None),
                 })
                 .map_err(|_| "runtime already initialized")?;
+            #[cfg(windows)]
+            if let Err(error) = sys::prioritize_ui_thread() {
+                log::log("ui.priority_failed", json!({"error": error.to_string()}));
+            }
             system::init();
             shortcut::register();
             sessions::init(runtime().user_data.clone()).map_err(std::io::Error::other)?;

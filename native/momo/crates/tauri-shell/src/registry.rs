@@ -29,6 +29,8 @@ pub struct Page {
     pub identity: Identity,
     pub label: String,
     pub url: String,
+    // The last URL stays available for diagnostics after the renderer exits.
+    document_started: bool,
     pub title: String,
     pub loading: bool,
     pub zoom: f64,
@@ -152,6 +154,7 @@ impl Registry {
                 },
                 label: label.clone(),
                 url: "about:blank".into(),
+                document_started: false,
                 title: String::new(),
                 loading: false,
                 zoom: 1.0,
@@ -179,6 +182,7 @@ impl Registry {
                 },
                 label: label.clone(),
                 url: "about:blank".into(),
+                document_started: false,
                 title: String::new(),
                 loading: false,
                 zoom: 1.0,
@@ -211,6 +215,12 @@ impl Registry {
             .values()
             .find(|p| p.live_app() && p.label == label)
     }
+    /// Use only native navigation events and the WebView label. A new generation cannot
+    /// borrow the previous document's URL between process loss and the next load.
+    pub fn trusted_page(&self, label: &str) -> Option<&Page> {
+        self.by_label(label)
+            .filter(|p| p.document_started && trusted_url(&p.url))
+    }
     pub fn app_document(&self, wc: u64) -> Option<Identity> {
         self.page(wc).filter(|p| p.live_app()).map(|p| p.identity)
     }
@@ -233,6 +243,7 @@ impl Registry {
         let identity = self.invalidate(wc)?;
         let page = self.pages.get_mut(&wc)?;
         page.url = url;
+        page.document_started = true;
         page.loading = true;
         if let Some(watch) = &mut page.watch {
             watch.document_started();
@@ -245,8 +256,21 @@ impl Registry {
             .get_mut(&wc)
             .filter(|page| page.state == PageState::Live)?;
         page.identity.generation = page.identity.generation.checked_add(1)?;
+        page.document_started = false;
         page.outbox = Outbox::default();
         Some(page.identity)
+    }
+
+    /// The initial blank has no generation. A later blank (e.g. migration recovery)
+    /// replaces the previous document even though it starts no app load.
+    pub fn blank(&mut self, wc: u64) {
+        if self.page(wc).is_some_and(|page| page.document_started) {
+            self.invalidate(wc);
+            if let Some(page) = self.page_mut(wc) {
+                page.url = "about:blank".into();
+                page.loading = false;
+            }
+        }
     }
     /// The content process of an app page ended: its document is gone (its callbacks are stale, pushes queue for the
     /// next document's `ready`), nothing loads, and the watch rests until a document starts. The flag says the host
@@ -294,6 +318,9 @@ impl Registry {
                     Activity::Settled
                 };
                 let step = page.watch.as_mut()?.turn(step, activity)?;
+                if let Step::Probe(probe) = step {
+                    page.outbox.probe_started(probe, std::time::Instant::now());
+                }
                 Some((page.identity, step))
             })
             .collect()
@@ -525,6 +552,45 @@ mod tests {
         assert!(registry.create(2, 1).is_err());
         assert!(registry.create(2, 2).is_ok());
     }
+    #[test]
+    fn only_a_live_app_document_can_authorize_ipc_or_media() {
+        let mut registry = Registry::default();
+        let label = registry.create(1, 1).unwrap();
+        assert!(registry.trusted_page(&label).is_none());
+        let preview = registry.create_offscreen(2, 2).unwrap();
+        registry
+            .navigate(2, "app://momo/index.html".into())
+            .unwrap();
+        assert!(registry.trusted_page(&preview).is_none());
+        let original = registry
+            .navigate(1, "app://momo/index.html".into())
+            .unwrap();
+        assert_eq!(registry.trusted_page(&label).unwrap().identity, original);
+        registry.process_gone(1).unwrap();
+        assert!(registry.trusted_page(&label).is_none());
+        for url in [
+            "about:blank",
+            "https://example.invalid/",
+            "app://momo.attacker/",
+        ] {
+            registry.navigate(1, url.into()).unwrap();
+            assert!(registry.trusted_page(&label).is_none());
+        }
+        let next = registry
+            .navigate(1, "app://momo/index.html".into())
+            .unwrap();
+        assert_ne!(original, registry.trusted_page(&label).unwrap().identity);
+        assert_eq!(registry.trusted_page(&label).unwrap().identity, next);
+        registry.blank(1);
+        assert!(!registry.current(next));
+        assert!(registry.trusted_page(&label).is_none());
+        registry
+            .navigate(1, "app://momo/index.html".into())
+            .unwrap();
+        registry.begin_close(1);
+        assert!(registry.trusted_page(&label).is_none());
+    }
+
     #[test]
     fn navigation_invalidates_original_callback_identity() {
         let mut registry = Registry::default();

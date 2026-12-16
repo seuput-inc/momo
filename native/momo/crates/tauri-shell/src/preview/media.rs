@@ -92,11 +92,16 @@ pub(super) fn from_request(uri: &tauri::http::Uri) -> Result<String, WireError> 
 
 #[cfg(windows)]
 pub(crate) fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
-    use tauri::Manager;
     builder.register_asynchronous_uri_scheme_protocol(
         "momo-media",
         |context, request, responder| {
             let label = context.webview_label().to_owned();
+            let caller = crate::runtime()
+                .registry
+                .lock()
+                .expect("registry")
+                .trusted_page(&label)
+                .map(|page| page.identity);
             tauri::async_runtime::spawn(async move {
                 let result = async {
                     if !matches!(
@@ -109,42 +114,20 @@ pub(crate) fn configure(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<t
                         ));
                     }
                     let original = from_request(request.uri())?;
-                    let webview = crate::runtime()
-                        .app
-                        .get_webview(&label)
-                        .ok_or_else(|| WireError::new("denied", "native media caller ended"))?;
-                    if !webview
-                        .url()
-                        .is_ok_and(|url| crate::trusted_url(url.as_str()))
-                    {
-                        return Err(WireError::new(
-                            "denied",
-                            "native media caller is not an app page",
-                        ));
-                    }
-                    let identity = crate::runtime()
-                        .registry
-                        .lock()
-                        .expect("registry")
-                        .by_label(&label)
-                        .filter(|page| crate::trusted_url(&page.url))
-                        .map(|page| page.identity)
-                        .ok_or_else(|| {
-                            WireError::new("denied", "native media caller is not registered")
-                        })?;
+                    let identity = caller.ok_or_else(|| {
+                        WireError::new("denied", "native media caller is not a registered app page")
+                    })?;
                     let destination = crate::runtime()
                         .gateway
                         .app_media_url("app", &original)
                         .await
                         .map_err(|error| WireError::new("denied", error))?;
-                    if !crate::runtime()
+                    if crate::runtime()
                         .registry
                         .lock()
                         .expect("registry")
-                        .current(identity)
-                        || !webview
-                            .url()
-                            .is_ok_and(|url| crate::trusted_url(url.as_str()))
+                        .trusted_page(&label)
+                        .is_none_or(|page| page.identity != identity)
                     {
                         return Err(WireError::new("gone", "original native media caller ended"));
                     }

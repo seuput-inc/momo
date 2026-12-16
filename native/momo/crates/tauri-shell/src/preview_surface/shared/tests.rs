@@ -397,3 +397,127 @@ fn coordinates_follow_only_successfully_presented_frames_and_resize() {
     assert_eq!(publisher.geometry(), Err(SurfaceError::StaleGeneration));
     assert_eq!(shared.publisher().geometry().unwrap(), None);
 }
+
+#[test]
+fn decoding_holds_one_receipt_and_coalesces_the_next_frame_until_paint() {
+    let (shared, sink) = shared();
+    let publisher = shared.publisher();
+    publisher.submit(frame(key(1), 1)).unwrap();
+    let (ticket, first) = shared.begin_decode().unwrap().unwrap();
+    assert_eq!(first.ack, 1);
+    publisher.submit(frame(key(1), 2)).unwrap();
+    publisher.submit(frame(key(1), 3)).unwrap();
+    assert!(shared.begin_decode().unwrap().is_none());
+    assert_eq!(*sink.schedules.lock().unwrap(), vec![key(1)]);
+    assert!(publisher.geometry().unwrap().is_none());
+
+    shared.wake_decoded(key(1), ticket);
+    assert_eq!(*sink.schedules.lock().unwrap(), vec![key(1), key(1)]);
+    let decoded = shared.take_decoded(ticket).unwrap();
+    shared
+        .finish_frame(decoded, FrameDisposition::Presented)
+        .unwrap();
+    assert!(publisher.geometry().unwrap().is_some());
+    let (next, newest) = shared.begin_decode().unwrap().unwrap();
+    assert_eq!(newest.ack, 3);
+    shared.wake_decoded(key(1), ticket);
+    assert_eq!(sink.schedules.lock().unwrap().len(), 2);
+    assert!(shared.take_decoded(ticket).is_none());
+    let decoded = shared.take_decoded(next).unwrap();
+    shared
+        .finish_frame(decoded, FrameDisposition::DecodeFailed)
+        .unwrap();
+    assert_eq!(
+        *sink.receipts.lock().unwrap(),
+        vec![
+            (key(1), 2, FrameDisposition::Superseded),
+            (key(1), 1, FrameDisposition::Presented),
+            (key(1), 3, FrameDisposition::DecodeFailed),
+        ]
+    );
+}
+
+#[test]
+fn late_decode_cannot_paint_or_release_a_replacement_frame() {
+    let (shared, sink) = shared();
+    let publisher = shared.publisher();
+    publisher.submit(frame(key(1), 1)).unwrap();
+    let (first, _) = shared.begin_decode().unwrap().unwrap();
+    shared.set_visible(false).unwrap();
+    shared.set_visible(true).unwrap();
+    let (second, retained) = shared.begin_decode().unwrap().unwrap();
+    assert_eq!(retained.ack, 1);
+    assert!(shared.take_decoded(first).is_none());
+    publisher.submit(frame(key(1), 2)).unwrap();
+    shared.set_document(key(2)).unwrap();
+    let publisher = shared.publisher();
+    publisher.submit(frame(key(2), 1)).unwrap();
+    let (third, _) = shared.begin_decode().unwrap().unwrap();
+    assert!(shared.take_decoded(second).is_none());
+    publisher.submit(frame(key(2), 2)).unwrap();
+    shared.close().unwrap();
+    assert!(shared.take_decoded(third).is_none());
+    assert_eq!(
+        *sink.receipts.lock().unwrap(),
+        vec![
+            (key(1), 1, FrameDisposition::Hidden),
+            (key(1), 2, FrameDisposition::Disposed),
+            (key(2), 1, FrameDisposition::Disposed),
+            (key(2), 2, FrameDisposition::Disposed),
+        ]
+    );
+}
+
+#[test]
+fn hide_during_decode_releases_both_receipts_and_retains_only_latest_png() {
+    let (shared, sink) = shared();
+    let publisher = shared.publisher();
+    publisher.submit(frame(key(1), 1)).unwrap();
+    let (ticket, _) = shared.begin_decode().unwrap().unwrap();
+    publisher.submit(frame(key(1), 2)).unwrap();
+    sink.failed_receipts.lock().unwrap().push(1);
+    assert!(shared.set_visible(false).is_err());
+    shared.wake_decoded(key(1), ticket);
+    assert_eq!(sink.schedules.lock().unwrap().len(), 1);
+    assert!(shared.begin_decode().unwrap().is_none());
+    shared.set_visible(true).unwrap();
+    let (next, newest) = shared.begin_decode().unwrap().unwrap();
+    assert_eq!(newest.ack, 2);
+    let pending = shared.take_decoded(next).unwrap();
+    shared
+        .finish_frame(pending, FrameDisposition::Presented)
+        .unwrap();
+    assert_eq!(
+        *sink.receipts.lock().unwrap(),
+        vec![
+            (key(1), 1, FrameDisposition::Hidden),
+            (key(1), 2, FrameDisposition::Hidden),
+        ]
+    );
+}
+
+#[test]
+fn failed_decode_wakeup_releases_both_frames_and_accepts_more() {
+    let (shared, sink) = shared();
+    let publisher = shared.publisher();
+    publisher.submit(frame(key(1), 1)).unwrap();
+    let (ticket, _) = shared.begin_decode().unwrap().unwrap();
+    publisher.submit(frame(key(1), 2)).unwrap();
+    *sink.fail_schedule.lock().unwrap() = true;
+    sink.failed_receipts.lock().unwrap().push(1);
+    let mut errors = Vec::new();
+    shared.schedule(key(1), ticket, &mut errors);
+    assert_eq!(errors.len(), 2);
+    assert!(shared.take_decoded(ticket).is_none());
+    assert_eq!(
+        *sink.receipts.lock().unwrap(),
+        vec![
+            (key(1), 1, FrameDisposition::Disposed),
+            (key(1), 2, FrameDisposition::Disposed),
+        ]
+    );
+    *sink.fail_schedule.lock().unwrap() = false;
+    publisher.submit(frame(key(1), 3)).unwrap();
+    assert_eq!(shared.begin_decode().unwrap().unwrap().1.ack, 3);
+    shared.close().unwrap();
+}

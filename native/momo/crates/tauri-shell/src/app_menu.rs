@@ -441,14 +441,8 @@ fn perform(action: Action) {
         Action::NewWindow => entry::new_window(),
         Action::CloseWindow => entry::close_target(),
         Action::Quit => quit_chain::ask("app-menu"),
-        Action::Documentation => open_documentation(),
+        Action::Documentation => crate::native_sink::desktop_link(DOCUMENTATION),
         Action::Role(role) => focused_role(role),
-    }
-}
-
-fn open_documentation() {
-    if let Err(error) = crate::external_open::open(DOCUMENTATION) {
-        log::log("shell.open_external_failed", json!({"error":error}));
     }
 }
 
