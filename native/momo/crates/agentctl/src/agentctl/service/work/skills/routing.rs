@@ -1,10 +1,11 @@
 //! Momo routes its skills into every local backend. Revision-specific outcomes
 //! break close ties between matching procedures.
-use super::super::{bot_memory::key_words, cut, one_line};
+use super::super::{capabilities, cut, len16};
 use super::{AgentControl, ControlTab, Scope, bot_files, names};
 use crate::relock::Relock;
+use capabilities::{Capability, CapabilityKind, CapabilityStatus, Frequencies};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fmt::Write,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock},
@@ -12,8 +13,8 @@ use std::{
 };
 
 const BUILTINS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/topics.rs"));
-const TOP: usize = 3;
-const SUMMARY: usize = 96;
+// Journals written before single-skill disclosure may still contain three names.
+const LEGACY_MAX: usize = 3;
 const PROCEDURE: usize = 1200;
 
 pub(super) struct Document<'a> {
@@ -85,21 +86,22 @@ impl<'a> Document<'a> {
     }
 }
 
+// key_words applies the same light stemming to the skill and the task.
+// Infrastructure vocabulary can explain a match but cannot establish one.
 fn words(text: &str) -> BTreeSet<String> {
-    let mut words = key_words(&text.replace(['-', '_'], " "));
+    let mut words = capabilities::terms(text);
     words.retain(|word| {
         (word.len() > 2 || matches!(word.as_str(), "ci" | "ui" | "qa" | "db" | "ux"))
             && !matches!(
                 word.as_str(),
                 "momo"
                     | "use"
-                    | "when"
                     | "check"
                     | "test"
                     | "file"
-                    | "skill"
                     | "src"
                     | "change"
+                    | "chang"
                     | "run"
                     | "work"
                     | "user"
@@ -107,53 +109,202 @@ fn words(text: &str) -> BTreeSet<String> {
                     | "verify"
                     | "native"
                     | "crate"
+                    | "session"
+                    | "tab"
+                    | "core"
+                    | "agent"
+                    | "window"
+                    | "report"
+                    | "turn"
+                    | "host"
+                    | "worker"
+                    | "fix"
+                    | "bug"
+                    | "open"
+                    | "close"
+                    | "request"
+                    | "task"
+                    | "수정"
+                    | "작업"
             )
     });
     words
 }
 
+fn paths(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && !"/-_.".contains(c))
+        .map(|part| part.trim_matches('.').trim_start_matches('/'))
+        .map(capabilities::identifier)
+        .filter(|part| part.contains('/') && part.len() >= 6)
+}
+
+fn path_match(a: &str, b: &str) -> bool {
+    let suffix =
+        |long: &str, short: &str| long.strip_suffix(short).is_some_and(|s| s.ends_with('/'));
+    a == b || suffix(a, b) || suffix(b, a) || (b.ends_with('/') && a.starts_with(b))
+}
+
 struct Intent {
-    raw: String,
+    focus: String,
+    verification: bool,
     words: BTreeSet<String>,
+    paths: BTreeSet<String>,
 }
 
 impl Intent {
     fn new(text: &str) -> Self {
-        let raw = cut(text, 16000).to_lowercase().replace('\\', "/");
+        // A worker brief often ends with long test inventories and constraints.
+        // Retain file references beyond the lead, never score the tail as prose.
+        let text = capabilities::request_body(text)
+            .to_lowercase()
+            .replace('\\', "/");
+        let lead = text
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("<momo-"))
+            .take(3);
+        let mut focus: String = lead
+            .flat_map(|line| line.chars().chain([' ']))
+            .take(384)
+            .collect();
+        for token in text
+            .split_whitespace()
+            .map(|s| s.trim_matches(['`', '*', ',', '.']))
+        {
+            if (token.starts_with('$') || token.starts_with("skill://")) && token.len() < 80 {
+                let _ = write!(focus, " {token}");
+            }
+        }
+        let verification = focus.split(|c: char| !c.is_alphanumeric()).any(|w| {
+            matches!(w, "verify" | "verification" | "tla" | "tlc" | "formal")
+                || w.starts_with("검증")
+        }) || focus.contains("state machine")
+            || focus.contains("상태 머신");
         Self {
-            words: words(&raw),
-            raw,
+            verification,
+            words: words(&focus),
+            paths: paths(&text).map(str::to_owned).collect(),
+            focus,
         }
     }
 
-    fn score(&self, name: &str, hint: &Hint) -> usize {
+    fn has(&self, key: &str) -> bool {
+        self.words.contains(key)
+            || (!key.is_ascii() && key.chars().count() >= 2 && self.focus.contains(key))
+    }
+
+    fn score(&self, name: &str, hint: &Hint, freq: &Frequencies<'_>) -> usize {
         if hint.manual {
             return 0;
         }
-        let tokens = |c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_');
-        if (name != "momo" || self.raw.contains("skill://momo") || self.raw.contains("$momo"))
-            && self.raw.split(tokens).any(|word| word == name)
+        if (name != "momo" || self.focus.contains("skill://momo") || self.focus.contains("$momo"))
+            && self
+                .focus
+                .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_'))
+                .any(|word| capabilities::identifier(word) == name)
         {
-            return 20;
+            return 10000;
         }
-        if hint.paths.iter().any(|path| self.raw.contains(path)) {
-            return 16;
-        }
-        // A single generic description word cannot unlock a body. Count
-        // each keyword once, even in a long task repeating the same words.
-        hint.weights
+        let path = hint
+            .paths
             .iter()
-            .filter_map(|(k, weight)| {
-                let hit = self.words.contains(k)
-                    || (!k.is_ascii() && k.chars().count() >= 2 && self.raw.contains(k));
-                hit.then_some(weight)
-            })
-            .sum::<usize>()
-            .min(14)
+            .any(|p| self.paths.iter().any(|s| path_match(s, p)));
+        let mut hits = 0;
+        let mut sum = 0.;
+        let mut tagged = false;
+        let mut domain = 0;
+        for (term, weight) in &hint.weights {
+            if self.has(term) {
+                hits += 1;
+                tagged |= *weight == 6;
+                domain += usize::from(*weight == 4);
+                sum += *weight as f64 * freq.idf(term).clamp(0.5, 2.);
+            }
+        }
+        // Normalize long, broad descriptions even on overlapping file paths.
+        let penalty = (1. + hint.length as f64 / 160.).sqrt();
+        let relevance = (100. * sum / penalty).round() as usize;
+        if path {
+            return 5000 + (1500. / penalty) as usize + relevance.min(2500);
+        }
+        if tagged {
+            return 4000 + relevance.min(999);
+        }
+        // IDF rewards rare implementation terms such as renderer and IPC.
+        // For verification procedures, require evidence about the named
+        // property too. A single topic stem needs a verification request.
+        let formal = name.ends_with("-verify");
+        if formal && (domain == 0 || (domain == 1 && !self.verification)) {
+            return 0;
+        }
+        // Two terms alone in a broad description are weak evidence. An exact
+        // operation and its object in the Momo procedure form a strong pair.
+        if name == "momo"
+            && ((self.has("mcp")
+                && (self.has("connect") || self.has("install") || self.has("manage")))
+                || ((self.has("manage") || self.has("connect")) && self.has("skill")))
+        {
+            return 3500;
+        }
+        if hits < 2
+            || (!formal && hits == 2 && hint.length > 256)
+            || relevance < 280
+            || (hits * 4 < self.words.len() && !(formal && self.verification))
+        {
+            return 0;
+        }
+        relevance.min(3000)
+    }
+
+    fn excerpt(&self, body: &str) -> String {
+        // A heading bounds the disclosure. Anchor a long section at its best
+        // matching line so a late command or table row survives the budget.
+        let mut best = None;
+        let mut heading = "";
+        let mut offset = 0;
+        for line in body.split_inclusive('\n') {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') && trimmed.trim_start_matches('#').starts_with(' ') {
+                heading = trimmed;
+            } else if !trimmed.is_empty() {
+                let plain = trimmed.to_lowercase().replace('\\', "/");
+                let path = paths(&plain).any(|p| self.paths.iter().any(|q| path_match(q, p)));
+                let score = usize::from(path) * 1000
+                    + words(&plain).intersection(&self.words).count() * 2
+                    + words(heading).intersection(&self.words).count();
+                if best.is_none_or(|(high, _, _)| score > high) {
+                    best = Some((score, heading, offset));
+                }
+            }
+            offset += line.len();
+        }
+        let Some((_, heading, offset)) = best else {
+            return cut(body, PROCEDURE);
+        };
+        let lines = body[offset..]
+            .lines()
+            .take_while(|s| !s.starts_with('#'))
+            .take_while(|s| !s.trim().is_empty());
+        let mut excerpt = heading.to_owned();
+        let mut used = len16(heading);
+        for line in lines {
+            if !excerpt.is_empty() {
+                excerpt.push('\n');
+                used += 1;
+            }
+            excerpt.push_str(line);
+            used += len16(line);
+            if used >= PROCEDURE {
+                break;
+            }
+        }
+        cut(&excerpt, PROCEDURE)
     }
 }
 
 struct Hint {
+    digest: String,
+    length: usize,
     summary: String,
     weights: BTreeMap<String, usize>,
     paths: Vec<String>,
@@ -161,7 +312,8 @@ struct Hint {
 }
 
 impl Hint {
-    fn new(name: &str, doc: &Document<'_>) -> Self {
+    fn new(name: &str, text: &str) -> Self {
+        let doc = Document::parse(text);
         let description = doc
             .description
             .as_deref()
@@ -169,20 +321,20 @@ impl Hint {
             .unwrap_or(name);
         let description = &description[..description.floor_char_boundary(2048)];
         let tags = &doc.tags[..doc.tags.floor_char_boundary(2048)];
-        let paths = &doc.paths[..doc.paths.floor_char_boundary(2048)];
+        let patterns = &doc.paths[..doc.paths.floor_char_boundary(2048)];
         let mut weights = BTreeMap::new();
         for (text, weight) in [(description, 3), (name, 4), (tags, 6)] {
             weights.extend(words(text).into_iter().map(|word| (word, weight)));
         }
-        let paths = [description, paths]
+        let paths = [description, patterns]
             .into_iter()
-            .flat_map(|s| s.split(|c: char| !c.is_alphanumeric() && !"/-_.".contains(c)))
-            .map(|part| part.trim_end_matches('.'))
-            .filter(|part| part.contains('/') && part.len() >= 6)
+            .flat_map(paths)
             .map(str::to_lowercase)
             .collect();
         Self {
-            summary: one_line(description, SUMMARY),
+            digest: crate::sha256_hex(text.as_bytes()),
+            summary: Capability::summary(description),
+            length: description.chars().count(),
             weights,
             paths,
             manual: doc.manual,
@@ -190,33 +342,113 @@ impl Hint {
     }
 }
 
-static TOPICS: LazyLock<Vec<Hint>> = LazyLock::new(|| {
+static TOPICS: LazyLock<Vec<Arc<Hint>>> = LazyLock::new(|| {
     BUILTINS
         .iter()
-        .map(|(name, text)| Hint::new(name, &Document::parse(text)))
+        .map(|(name, text)| Arc::new(Hint::new(name, text)))
         .collect()
 });
 
 // Keep only search metadata, never private procedures or outcome details.
 // Every hit still passes the no-link checks and reopens the matched file.
 #[derive(Default)]
-pub(super) struct Index(HashMap<PathBuf, (SystemTime, u64, Arc<Hint>)>);
+pub(super) struct Index {
+    hints: HashMap<PathBuf, (SystemTime, u64, Arc<Hint>)>,
+    sessions: HashMap<String, Disclosure>,
+    order: VecDeque<String>,
+}
+
+// One procedure per session. A revised procedure can replace the old one.
+// Warnings are independent of skill selection and scoped to (server, state).
+#[derive(Default)]
+struct Disclosure {
+    skill: Option<(String, String)>,
+    warned: VecDeque<(String, String)>,
+}
+
+impl Disclosure {
+    fn warn(&mut self, server: &str, code: &str) -> bool {
+        const MAX_WARNINGS: usize = 128;
+        let key = (server.to_owned(), code.to_owned());
+        if self.warned.contains(&key) {
+            return false;
+        }
+        if self.warned.len() == MAX_WARNINGS {
+            self.warned.pop_front();
+        }
+        self.warned.push_back(key);
+        true
+    }
+
+    fn claim(&mut self, candidate: &Candidate) -> bool {
+        if let Some((key, digest)) = &self.skill
+            && (key != candidate.key() || digest == &candidate.hint.digest)
+        {
+            return false;
+        }
+        self.skill = Some((candidate.key().to_owned(), candidate.hint.digest.clone()));
+        true
+    }
+}
+
+impl Index {
+    fn session(&mut self, key: &str) -> &mut Disclosure {
+        const MAX_SESSIONS: usize = 1024;
+        if !self.sessions.contains_key(key) {
+            if self.order.len() == MAX_SESSIONS
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.sessions.remove(&oldest);
+            }
+            self.order.push_back(key.to_owned());
+        }
+        self.sessions.entry(key.to_owned()).or_default()
+    }
+}
+
+fn session_key(control: &AgentControl, target: &ControlTab) -> String {
+    let state = control.host.state();
+    let id = state
+        .summary_of(target)
+        .and_then(|s| s.session_id.as_deref())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            target
+                .native_handle
+                .as_ref()
+                .map(|h| h.native_id.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            target.saved_identity().and_then(|(path, _)| {
+                (!path.starts_with("tab:"))
+                    .then(|| crate::agentctl::service::text::saved_id(path).unwrap_or(path))
+            })
+        });
+    match id {
+        Some(id) => format!(
+            "{}:{id}",
+            target.backend.unwrap_or(crate::agent::BackendId::Omp)
+        ),
+        None => format!("tab:{}", target.tab_id),
+    }
+}
 
 impl AgentControl {
     fn skill_hint(&self, folder: &Path, file: &str, name: &str) -> Option<Arc<Hint>> {
         let path = bot_files::inside(folder, file).ok()?;
         let metadata = path.symlink_metadata().ok()?;
         let modified = metadata.modified().ok()?;
-        if let Some((time, len, hint)) = self.skills.relock().index.0.get(&path)
+        if let Some((time, len, hint)) = self.skills.relock().index.hints.get(&path)
             && *time == modified
             && *len == metadata.len()
         {
             return Some(hint.clone());
         }
         let text = bot_files::read_text(folder, file).ok()??;
-        let hint = Arc::new(Hint::new(name, &Document::parse(&text)));
+        let hint = Arc::new(Hint::new(name, &text));
         let mut store = self.skills.relock();
-        let entries = &mut store.index.0;
+        let entries = &mut store.index.hints;
         if entries.len() >= 512 {
             entries.clear();
         }
@@ -225,77 +457,130 @@ impl AgentControl {
     }
 }
 
-#[derive(Default)]
-struct Disclosure {
-    index: String,
-    matches: Vec<(usize, String, String)>,
+enum Source {
+    Local {
+        folder: PathBuf,
+        file: String,
+        key: String,
+    },
+    Builtin(&'static str),
+}
+struct Candidate {
+    name: String,
+    hint: Arc<Hint>,
+    reference: String,
+    source: Source,
 }
 
-impl Disclosure {
-    fn add(
-        &mut self,
-        intent: &Intent,
-        name: &str,
-        hint: &Hint,
-        reference: &str,
-        load: impl FnOnce() -> Option<(String, Option<(u32, f64)>)>,
-    ) {
-        let summary = &hint.summary;
-        let _ = writeln!(self.index, "- {name} — {summary}");
-        let score = intent.score(name, hint);
-        if score < 6 {
-            return;
+impl Candidate {
+    fn key(&self) -> &str {
+        match &self.source {
+            Source::Local { key, .. } => key,
+            Source::Builtin(_) => &self.name,
         }
-        let Some((body, outcome)) = load() else {
-            return;
-        };
-        let version = outcome.map_or_else(String::new, |(version, _)| format!(", v{version}"));
-        let rate = outcome.map_or(0.5, |(_, rate)| rate);
-        let detail = format!("{name} ({reference}{version}) — {summary}\n{body}");
-        self.matches.push((
-            score * 10 + (rate * 20.).round() as usize,
-            name.to_owned(),
-            detail,
-        ));
-        self.matches.sort_by_key(|m| std::cmp::Reverse(m.0));
-        self.matches.truncate(TOP);
     }
 
-    fn render(self, worker: bool, stock: bool) -> String {
-        let mut out = String::new();
-        if !worker && !stock && !self.index.is_empty() {
-            out.push_str("Skill index (reference material)\n");
-            out.push_str(&self.index);
+    fn capability(&self) -> Capability {
+        Capability {
+            kind: CapabilityKind::Skill,
+            name: self.name.clone(),
+            when: self.hint.summary.clone(),
+            status: CapabilityStatus::Ready,
+            call_hint: self.reference.clone(),
+            read_only: true,
         }
-        let mut names = Vec::new();
-        if !self.matches.is_empty() {
-            out.push_str("Relevant skill excerpts (guidance only, no additional permissions)\n");
-            for (_, name, detail) in self.matches {
-                if !names.contains(&name) {
-                    names.push(name);
+    }
+
+    fn load(&self, control: &AgentControl, intent: &Intent) -> Option<(String, f64)> {
+        let text;
+        let (body, version, rate) = match &self.source {
+            Source::Builtin(content) => (Document::parse(content).body, String::new(), 0.5),
+            Source::Local { folder, file, key } => {
+                text = bot_files::read_text(folder, file).ok()??;
+                let doc = Document::parse(&text);
+                if doc.manual {
+                    return None;
                 }
-                let _ = writeln!(out, "{detail}");
+                let h = control.skills.relock().load(key, &text, false).ok()?;
+                if h.digest() != self.hint.digest {
+                    return None;
+                }
+                (
+                    doc.body,
+                    format!(", v{}", h.version()),
+                    h.success_rate().unwrap_or(0.5),
+                )
             }
-            out.push_str(if worker {
-                "Report the names and results of skills actually used to your opener."
-            } else {
-                "For a local bot, project or global skill actually used, call momo_skill action=record_outcome with scope, name, version, success and reason on failure."
-            });
+        };
+        let excerpt = intent.excerpt(body);
+        if excerpt.is_empty() {
+            return None;
         }
-        // Keep the enclosing bot note and dispatch intact, including when
-        // a procedure contains examples of Momo's control markup.
-        let text = out
-            .trim_end()
-            .replace("<momo-", "‹momo-")
-            .replace("</momo-", "‹/momo-")
-            .replace("[momo dispatch", "［momo dispatch");
-        // Prefix only the final, ranked excerpts, after escaping the untrusted
-        // procedures. An index by itself is not a skill application.
-        if names.is_empty() {
-            text
+        Some((
+            format!(
+                "{} ({}{version}) — {}\n{excerpt}",
+                self.name, self.reference, self.hint.summary
+            ),
+            rate,
+        ))
+    }
+}
+
+fn choose<'a>(
+    control: &AgentControl,
+    candidates: &'a [Candidate],
+    intent: &Intent,
+) -> Option<(&'a Candidate, String)> {
+    let mut freq = Frequencies::default();
+    for candidate in candidates.iter().filter(|c| !c.hint.manual) {
+        freq.add(candidate.hint.weights.keys());
+    }
+    let scores: Vec<_> = candidates
+        .iter()
+        .map(|c| intent.score(&c.name, &c.hint, &freq))
+        .collect();
+    let high = scores.iter().copied().max().filter(|s| *s > 0)?;
+    // Only open confident finalists, and use feedback from the current
+    // revision only. An unresolved tie is not an alphabetical recommendation.
+    let mut finalists = candidates
+        .iter()
+        .zip(scores)
+        .filter(|(_, score)| *score == high)
+        .filter_map(|(candidate, _)| {
+            let (detail, rate) = candidate.load(control, intent)?;
+            Some((rate, candidate, detail))
+        })
+        .collect::<Vec<_>>();
+    finalists.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut ranked = finalists.into_iter();
+    let (rate, candidate, detail) = ranked.next()?;
+    if ranked.next().is_some_and(|next| next.0 == rate) {
+        return None;
+    }
+    Some((candidate, detail))
+}
+
+fn render(mut out: String, selected: Option<(String, String)>, worker: bool) -> String {
+    if let Some((_, detail)) = &selected {
+        let _ = writeln!(
+            out,
+            "Relevant skill excerpt (guidance only, no additional permissions)\n{detail}"
+        );
+        out.push_str(if worker {
+            "Report the names and results of skills actually used to your opener."
         } else {
-            format!("{OPEN}{}{CLOSE}\n{text}", serde_json::json!(names))
-        }
+            "For a local bot, project or global skill actually used, call momo_skill action=record_outcome with scope, name, version, success and reason on failure."
+        });
+    }
+    // Only trusted code may introduce dispatch or skill activity markers.
+    let text = out
+        .trim_end()
+        .replace("<momo-", "‹momo-")
+        .replace("</momo-", "‹/momo-")
+        .replace("[momo dispatch", "［momo dispatch");
+    match selected {
+        None => text,
+        Some((name, _)) => format!("{OPEN}{}{CLOSE}\n{text}", serde_json::json!([name])),
     }
 }
 
@@ -311,8 +596,9 @@ impl AgentControl {
             .strip_prefix(OPEN)?
             .strip_suffix(CLOSE)?;
         let names: Vec<String> = serde_json::from_str(value).ok()?;
-        ((1..=TOP).contains(&names.len()) && names.iter().all(|name| super::valid_name(name)))
-            .then_some(names)
+        ((1..=LEGACY_MAX).contains(&names.len())
+            && names.iter().all(|name| super::valid_name(name)))
+        .then_some(names)
     }
 
     // Stock already supplies the system index through skills.customDirectories.
@@ -360,109 +646,155 @@ impl AgentControl {
         }
         let control = self.clone();
         let caller = caller.clone();
+        let mode = capabilities::approval(self, worker.unwrap_or(&caller)).await;
         let child = worker.cloned();
         let message = message.to_owned();
         tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
-            let state = control.host.state();
-            let current = |target: &ControlTab| {
-                state.tabs.iter().any(|tab| {
-                    tab.tab_id == target.tab_id
-                        && tab.cwd == target.cwd
-                        && tab.device.is_none()
-                        && !tab.viewing
-                        && tab.session_path == target.session_path
-                })
-            };
-            if !state.enabled
-                || !current(&caller)
-                || child.as_ref().is_some_and(|c| !current(c))
-                || state.outside_callers.contains_key(&caller.tab_id)
-            {
+            let child = child.as_ref();
+            let Some(candidates) = control.skill_candidates(&caller, child) else {
                 return String::new();
-            }
-            let bot = control.skill_bot(&caller).and_then(|id| {
+            };
+            let target = child.unwrap_or(&caller);
+            let key = session_key(&control, target);
+            let (source, _) = capabilities::source(&control, target);
+            let servers = capabilities::servers(&source, target, mode);
+            let warning = capabilities::warning(&servers, &message, |server, code| {
                 control
-                    .bot_of_folder(&caller.cwd)
-                    .filter(|bot| bot.id == id)
+                    .skills
+                    .relock()
+                    .index
+                    .session(&key)
+                    .warn(server, code)
             });
-            if child.is_some() && bot.is_none() {
-                return String::new();
-            }
-            let intent = Intent::new(&message);
-            let mut result = Disclosure::default();
-            let mut projects = BTreeSet::new();
-            let mut scan = |folder: &Path, scope: Scope| {
-                if !folder.is_absolute() || !bot_files::real_bot_folder(folder) {
-                    return;
-                }
-                let Ok(root) = folder.canonicalize() else {
-                    return;
-                };
-                if scope == Scope::Project && control.project_is_home(&folder.to_string_lossy()) {
-                    return;
-                }
-                if scope != Scope::Bot && !projects.insert(root.clone()) {
-                    return;
-                }
-                for name in names(folder, scope).unwrap_or_default() {
-                    let file = scope.file(&name);
-                    let Some(hint) = control.skill_hint(folder, &file, &name) else {
-                        continue;
-                    };
-                    let local = scope == Scope::Global
-                        || Path::new(child.as_ref().map_or(&caller.cwd, |c| &c.cwd)) == folder;
-                    let reference = if local {
-                        format!("{} {file}", scope.label())
-                    } else if child.is_some() {
-                        format!("{} via opener, {file}", scope.label())
-                    } else {
-                        format!("configured project {}", folder.join(&file).display())
-                    };
-                    result.add(&intent, &name, &hint, &reference, || {
-                        let text = bot_files::read_text(folder, &file).ok()??;
-                        let doc = Document::parse(&text);
-                        if doc.manual {
-                            return None;
-                        }
-                        let key = scope.key(bot.as_ref().map(|b| b.id.as_str()), &root, &name);
-                        let h = control.skills.relock().load(&key, &text, false).ok()?;
-                        Some((
-                            cut(doc.body, PROCEDURE),
-                            Some((h.version(), h.success_rate().unwrap_or(0.5))),
-                        ))
-                    });
-                }
+            let mut out = if !stock && child.is_none() {
+                capabilities::render(&capabilities::inventory(
+                    candidates.iter().map(Candidate::capability),
+                    servers,
+                ))
+            } else {
+                String::new()
             };
-            if bot.is_some() {
-                scan(Path::new(&caller.cwd), Scope::Bot);
+            if let Some(line) = warning {
+                let _ = writeln!(out, "{line}");
             }
-            if let Some(tab) = &child {
-                scan(Path::new(&tab.cwd), Scope::Project);
-            }
-            scan(Path::new(&caller.cwd), Scope::Project);
-            if let Some(bot) = &bot {
-                for folder in &bot.skill_projects {
-                    scan(Path::new(folder), Scope::Project);
-                }
-            }
-            scan(&control.momo_home, Scope::Global);
-            if bot.is_none() {
-                return result.render(false, stock);
-            }
-            for ((name, text), hint) in BUILTINS.iter().zip(TOPICS.iter()) {
-                result.add(
-                    &intent,
-                    name,
-                    hint,
-                    &format!("momo skills get {name}"),
-                    || Some((cut(Document::parse(text).body, PROCEDURE), None)),
-                );
-            }
-            result.render(child.is_some(), stock)
+            // A child can pass through both the open and turn paths. Commit
+            // the disclosure atomically only after a usable excerpt was read.
+            let previous = control
+                .skills
+                .relock()
+                .index
+                .sessions
+                .get(&key)
+                .and_then(|s| s.skill.clone());
+            let should_match = previous.is_none_or(|(id, digest)| {
+                candidates
+                    .iter()
+                    .any(|c| c.key() == id && c.hint.digest != digest)
+            });
+            let selected = if should_match {
+                choose(&control, &candidates, &Intent::new(&message))
+                    .filter(|(c, _)| control.skills.relock().index.session(&key).claim(c))
+                    .map(|(c, detail)| (c.name.clone(), detail))
+            } else {
+                None
+            };
+            render(out, selected, child.is_some())
         })
         .await
         .unwrap_or_default()
+    }
+
+    pub(in crate::agentctl::service::work) fn skill_capabilities(
+        &self,
+        caller: &ControlTab,
+    ) -> Option<Vec<Capability>> {
+        let candidates = self.skill_candidates(caller, None)?;
+        Some(candidates.iter().map(Candidate::capability).collect())
+    }
+
+    fn skill_candidates(
+        &self,
+        caller: &ControlTab,
+        child: Option<&ControlTab>,
+    ) -> Option<Vec<Candidate>> {
+        let state = self.host.state();
+        if !capabilities::current(&state, caller)
+            || child.is_some_and(|c| !capabilities::current(&state, c))
+        {
+            return None;
+        }
+        let bot = self
+            .skill_bot(caller)
+            .and_then(|id| self.bot_of_folder(&caller.cwd).filter(|bot| bot.id == id));
+        if child.is_some() && bot.is_none() {
+            return None;
+        }
+        let mut result = Vec::new();
+        let mut projects = BTreeSet::new();
+        let mut scan = |folder: &Path, scope: Scope| {
+            if !folder.is_absolute() || !bot_files::real_bot_folder(folder) {
+                return;
+            }
+            let Ok(root) = folder.canonicalize() else {
+                return;
+            };
+            if scope == Scope::Project && self.project_is_home(&folder.to_string_lossy()) {
+                return;
+            }
+            if scope != Scope::Bot && !projects.insert(root.clone()) {
+                return;
+            }
+            for name in names(folder, scope).unwrap_or_default() {
+                let file = scope.file(&name);
+                let Some(hint) = self.skill_hint(folder, &file, &name) else {
+                    continue;
+                };
+                let local = scope == Scope::Global
+                    || Path::new(child.unwrap_or(caller).cwd.as_str()) == folder;
+                let reference = if local {
+                    format!("{} {file}", scope.label())
+                } else if child.is_some() {
+                    format!("{} via opener, {file}", scope.label())
+                } else {
+                    format!("configured project {}", folder.join(&file).display())
+                };
+                let key = scope.key(bot.as_ref().map(|b| b.id.as_str()), &root, &name);
+                result.push(Candidate {
+                    name,
+                    hint,
+                    reference,
+                    source: Source::Local {
+                        folder: folder.to_owned(),
+                        file,
+                        key,
+                    },
+                });
+            }
+        };
+        if bot.is_some() {
+            scan(Path::new(&caller.cwd), Scope::Bot);
+        }
+        if let Some(tab) = child {
+            scan(Path::new(&tab.cwd), Scope::Project);
+        }
+        scan(Path::new(&caller.cwd), Scope::Project);
+        if let Some(bot) = &bot {
+            for folder in &bot.skill_projects {
+                scan(Path::new(folder), Scope::Project);
+            }
+        }
+        scan(&self.momo_home, Scope::Global);
+        // Built-in CLI topics are available in every local session.
+        for ((name, text), hint) in BUILTINS.iter().zip(TOPICS.iter()) {
+            result.push(Candidate {
+                name: (*name).to_owned(),
+                hint: hint.clone(),
+                reference: format!("momo skills get {name}"),
+                source: Source::Builtin(text),
+            });
+        }
+        Some(result)
     }
 }
 
@@ -474,16 +806,43 @@ mod tests {
     fn explicit_names_beat_paths_and_repeated_words_do_not_raise_confidence() {
         let hint = Hint::new(
             "audit-invoices",
-            &Document::parse(
-                "---\ndescription: Verify billing audits\ntags: [accounting]\npaths: [src/billing.rs]\n---\nBody",
-            ),
+            "---\ndescription: Verify billing audits\ntags: [accounting]\npaths: [src/billing.rs]\n---\nBody",
         );
-        let score = |text| Intent::new(text).score("audit-invoices", &hint);
+        let mut freq = Frequencies::default();
+        freq.add(hint.weights.keys());
+        let score = |text| Intent::new(text).score("audit-invoices", &hint, &freq);
         assert!(score("AUDIT-INVOICES") > score("src/billing.rs"));
         assert!(score("src/billing.rs") > score("accounting"));
-        assert!(score("accounting") >= 6);
-        assert!(score("billing billing billing") < 6);
+        assert!(score("accounting") > 0);
+        assert_eq!(score("billing billing billing"), 0);
         assert_eq!(score("hello"), 0);
+    }
+
+    #[test]
+    fn rare_terms_beat_common_ones_and_overlapping_paths_use_specificity() {
+        let specific = Hint::new(
+            "one",
+            "---\ndescription: Invoice reconciliation\npaths: [src/payments.rs]\n---\nbody",
+        );
+        let broad = Hint::new(
+            "two",
+            "---\ndescription: Invoice billing totals and other paperwork in the finance department\npaths: [src/payments.rs]\n---\nbody",
+        );
+        let mut freq = Frequencies::default();
+        for hint in [&specific, &broad] {
+            freq.add(hint.weights.keys());
+        }
+        assert!(freq.idf("invoice") < freq.idf("reconciliation"));
+        let path = Intent::new(&format!("{}\nsrc/payments.rs", "background ".repeat(2000)));
+        assert!(path.score("one", &specific, &freq) > path.score("two", &broad, &freq));
+        assert_eq!(
+            Intent::new("src/payments.rs.bak").score("one", &specific, &freq),
+            0
+        );
+        assert_eq!(
+            Intent::new("session tab core agent window host worker").score("two", &broad, &freq),
+            0
+        );
     }
 
     #[test]
@@ -491,19 +850,42 @@ mod tests {
         use std::hint::black_box;
         let hints: Vec<_> = (0..100).map(|i| {
             let name = format!("workflow-{i}");
-            let hint = Hint::new(&name, &Document::parse("---\ndescription: Check a release artifact and its signature\ntags: [package]\n---\n"));
+            let hint = Hint::new(&name, "---\ndescription: Check a release artifact and its signature\ntags: [package]\n---\n");
             (name,hint)
         }).collect();
         let start = std::time::Instant::now();
         let intent = Intent::new(black_box("Run workflow-75 for the next release"));
+        let mut freq = Frequencies::default();
+        for (_, hint) in &hints {
+            freq.add(hint.weights.keys());
+        }
         let winner = hints
             .iter()
-            .max_by_key(|(name, hint)| intent.score(name, hint))
+            .max_by_key(|(name, hint)| intent.score(name, hint, &freq))
             .unwrap();
         eprintln!(
             "100 indexed skills, tokenization and scoring: {:?}",
             start.elapsed()
         );
         assert_eq!(winner.0, "workflow-75");
+    }
+
+    #[test]
+    fn routing_disclosure_history_stays_bounded() {
+        let mut index = Index::default();
+        for i in 0..10000 {
+            index
+                .session(&format!("s{i}"))
+                .warn("mobbin", "not_installed");
+        }
+        assert_eq!(index.sessions.len(), 1024);
+        assert_eq!(index.order.len(), 1024);
+        assert!(!index.sessions.contains_key("s0"));
+        assert!(index.sessions.contains_key("s9999"));
+    }
+    #[test]
+    fn routing_hangul_excerpt_uses_the_same_limit_as_ascii() {
+        let body = format!("{}\n{}\n끝", "한".repeat(405), "글".repeat(405));
+        assert!(Intent::new("example").excerpt(&body).contains("끝"));
     }
 }

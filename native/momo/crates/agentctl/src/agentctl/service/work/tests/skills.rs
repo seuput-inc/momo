@@ -1,3 +1,4 @@
+use super::super::ControlTab;
 use super::*;
 use crate::agentctl::service::{CallId, JournalFile};
 use std::fs;
@@ -276,6 +277,14 @@ async fn skill_candidates_use_completed_steps_owner_corrections_and_repeated_wor
     assert!(!root.0.join("ada/skills").exists());
 }
 
+fn next_session(control: &AgentControl, revision: u64) -> ControlTab {
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    world["tabs"][1]["sessionPath"] = json!(format!("/s/bot-{revision}.jsonl"));
+    crate::ports::apply_state(control.host.port(), revision, &world.to_string()).unwrap();
+    control.observe_bots();
+    control.host.state().tabs[1].clone()
+}
+
 #[tokio::test]
 async fn routing_keeps_the_index_small_and_uses_only_current_outcomes() {
     let root = Scratch::new();
@@ -288,18 +297,17 @@ async fn routing_keeps_the_index_small_and_uses_only_current_outcomes() {
     let idle = control.bot_skill_context(owner, "hello", None).await;
     assert!(idle.contains("alpha — Audit invoice totals") && idle.contains("momo-mobile-emulator"));
     assert!(AgentControl::routed_skill_names(&idle).is_none());
-    assert!(!idle.contains("Procedure") && idle.len() < 1000, "{idle}");
+    assert!(
+        !idle.contains("Procedure") && idle.lines().all(|line| line.chars().count() <= 96),
+        "{idle}"
+    );
     let task = "Audit invoice totals";
     let stock =
         |text| control.stock_skill_note("bot1", &owner.cwd, owner.session_path.as_deref(), text);
     assert!(stock("hello").await.is_none());
-    let note = stock(task).await.unwrap();
     assert!(
-        note.starts_with("Audit invoice totals\n\n<momo-bot-note>")
-            && note
-                .contains(r#"<momo-routed-skills>["alpha","beta","delta"]</momo-routed-skills>"#)
-            && note.contains("Procedure")
-            && !note.contains("Skill index")
+        stock(task).await.is_none(),
+        "an unresolved tie has no winner"
     );
     for (name, success) in [("alpha", false), ("gamma", true)] {
         call(&control, json!({"action":"record_outcome","name":name,"success":success,"reason":"private feedback"})).await;
@@ -307,11 +315,12 @@ async fn routing_keeps_the_index_small_and_uses_only_current_outcomes() {
     let routed = control.bot_skill_context(owner, task, None).await;
     assert_eq!(
         AgentControl::routed_skill_names(&routed).unwrap(),
-        ["gamma", "beta", "delta"]
+        ["gamma"]
     );
-    assert_eq!(routed.matches("Procedure").count(), 3);
+    assert_eq!(routed.matches("Procedure").count(), 1);
     assert!(!routed.contains("Procedure alpha") && !routed.contains("private feedback"));
-    assert!(routed.find("Procedure gamma").unwrap() < routed.find("Procedure beta").unwrap());
+    assert!(routed.contains("Procedure gamma"));
+    assert!(stock(task).await.is_none());
     assert!(routed.contains("record_outcome") && routed.len() < 5000);
     assert!(
         control
@@ -320,17 +329,27 @@ async fn routing_keeps_the_index_small_and_uses_only_current_outcomes() {
             .is_empty()
     );
     assert!(
-        control
+        !control
             .bot_skill_context(&state.tabs[0], task, None)
             .await
-            .is_empty()
+            .contains("Procedure")
     );
     call(
         &control,
         json!({"action":"patch","name":"alpha","reason":"stale","workaround":"Retry once"}),
     )
     .await;
-    let fresh = control.bot_skill_context(owner, task, None).await;
+    let new_owner = next_session(&control, 1);
+    let fresh = control
+        .stock_skill_note(
+            "bot1",
+            &new_owner.cwd,
+            new_owner.session_path.as_deref(),
+            "alpha",
+        )
+        .await
+        .unwrap();
+    assert!(fresh.starts_with("alpha\n\n<momo-bot-note>") && !fresh.contains("Capabilities ("));
     assert!(fresh.contains("Procedure alpha") && fresh.contains("v2"));
     let mut peer = state.tabs[3].clone();
     peer.device = Some("other".into());
@@ -354,10 +373,12 @@ async fn project_paths_tags_manual_skills_and_builtins_route_without_model_calls
     control.bots().change(&id, |bot| {
         bot.skill_projects = vec![project.to_string_lossy().into_owned()]
     });
-    let state = control.host.state();
-    let owner = &state.tabs[1];
-    for task in ["배포를 도와줘", r"fix src\widget.rs", "verify-widget"] {
-        let routed = control.bot_skill_context(owner, task, None).await;
+    for (i, task) in ["배포를 도와줘", r"fix src\widget.rs", "verify-widget"]
+        .into_iter()
+        .enumerate()
+    {
+        let owner = next_session(&control, i as u64 + 1);
+        let routed = control.bot_skill_context(&owner, task, None).await;
         assert!(routed.contains("Check fixture."), "{task} {routed}");
     }
     fs::write(
@@ -365,6 +386,7 @@ async fn project_paths_tags_manual_skills_and_builtins_route_without_model_calls
         "---\ndescription: Widget checks\ndisable-model-invocation: true\n---\nManual only",
     )
     .unwrap();
+    let owner = &next_session(&control, 4);
     let routed = control
         .bot_skill_context(owner, "verify-widget", None)
         .await;
@@ -482,7 +504,14 @@ async fn learning_manages_only_local_bot_skills_with_revision_and_path_checks() 
     assert_eq!(preview["patches"][0]["reason"], "cache");
     assert!(preview["content"].as_str().unwrap().contains("rebuild"));
     toggle(true).await.unwrap();
-    assert!(context().await.contains("1. Check logs."));
+    let enabled = context().await;
+    assert!(enabled.contains(NAME) && !enabled.contains("1. Check logs."));
+    assert!(
+        control
+            .bot_skill_context(&next_session(&control, 1), NAME, None)
+            .await
+            .contains("1. Check logs.")
+    );
     assert_eq!(
         call(&control, json!({"action":"view","name":NAME})).await["uses"],
         1
@@ -712,6 +741,7 @@ async fn global_hub_and_chat_share_native_skills_and_never_write_legacy_files() 
         routed.contains("1. Check logs.") && routed.contains("global"),
         "{routed}"
     );
+    let owner = next_session(&control, 1);
     let note = control
         .stock_skill_note("bot1", &owner.cwd, owner.session_path.as_deref(), NAME)
         .await
@@ -821,4 +851,611 @@ async fn home_folder_skills_have_one_global_scope_and_history() {
     let list = call(&control, json!({"action":"list"})).await;
     assert_eq!(list["skills"].as_array().unwrap().len(), 1);
     assert_eq!(list["skills"][0]["scope"], "global");
+}
+
+#[tokio::test]
+async fn routing_golden_project_skills_and_session_disclosure() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    let state = control.host.state();
+    let owner = &state.tabs[1];
+    let project = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../.momo/skills");
+    for name in [
+        "repo-lock-core-verify",
+        "session-listing-verify",
+        "session-processes-verify",
+        "web-close-reports-verify",
+        "checkout-claims-verify",
+        "shell-stream-recovery-verify",
+        "turn-resume-verify",
+        "tab-session-verify",
+        "stock-lane-verify",
+    ] {
+        let folder = root.0.join("ada/.momo/skills").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::copy(project.join(name).join("SKILL.md"), folder.join("SKILL.md")).unwrap();
+    }
+    let caps = control.capabilities(owner).await;
+    assert_eq!(
+        caps.0
+            .iter()
+            .filter(|c| c.kind == crate::agent::user_mcp::CapabilityKind::Skill)
+            .count(),
+        11
+    );
+    let long = format!("Improve tabs.ts performance\n{}", "Each session tab on the host window should report to the core agent worker after every turn. ".repeat(200));
+    for task in [
+        "Fix Composer Esc bug in the active tab when the session is busy",
+        "Fix Composer Esc when streaming in the renderer",
+        "Improve tabs.ts performance on renderer IPC updates",
+        "일반 UI 수정. session window tab layout",
+        &long,
+    ] {
+        let response = control.bot_skill_context(owner, task, None).await;
+        assert_eq!(AgentControl::routed_skill_names(&response), None, "{task}");
+    }
+    for (i, task) in [
+        "Verify CEF stream loss recovery",
+        "Check the shell stream recovery state machine with TLA+",
+        "셸 스트림 복구 상태 머신 검증",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let other = next_session(&control, i as u64 + 1);
+        let response = control.bot_skill_context(&other, task, None).await;
+        assert_eq!(
+            AgentControl::routed_skill_names(&response).unwrap(),
+            ["shell-stream-recovery-verify"],
+            "{task}"
+        );
+    }
+    let owner = &next_session(&control, 4);
+    let task = "pool/windows.rs 수정";
+    let (a, b) = tokio::join!(
+        control.bot_skill_context(owner, task, None),
+        control.bot_skill_context(owner, task, None)
+    );
+    let (response, other) = if AgentControl::routed_skill_names(&a).is_some() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert!(AgentControl::routed_skill_names(&other).is_none());
+    assert_eq!(
+        AgentControl::routed_skill_names(&response).unwrap(),
+        ["session-processes-verify"]
+    );
+    assert!(response.contains("pool/windows.rs") && !response.contains("The promise and the harm"));
+    let next = control.bot_skill_context(owner, task, None).await;
+    assert!(AgentControl::routed_skill_names(&next).is_none());
+    assert_eq!(other, next);
+    assert_eq!(
+        control
+            .bot_skill_context(owner, "checkout-claims-verify", None)
+            .await,
+        next
+    );
+    let fresh = next_session(&control, 5);
+    let repeated = control
+        .bot_skill_context(&fresh, "checkout-claims-verify", None)
+        .await;
+    assert_eq!(
+        AgentControl::routed_skill_names(&repeated).unwrap(),
+        ["checkout-claims-verify"]
+    );
+}
+
+#[tokio::test]
+async fn routing_golden_momo_connect_in_korean_and_english() {
+    for task in [
+        "모모 MCP 연결과 스킬 관리",
+        "MCP를 연결해 줘",
+        "Connect MCP servers in Momo",
+    ] {
+        let root = Scratch::new();
+        let (control, _, _) = ada(&root, Mails::default(), approve).await;
+        let response = control
+            .bot_skill_context(&control.host.state().tabs[1], task, None)
+            .await;
+        assert_eq!(
+            AgentControl::routed_skill_names(&response).unwrap(),
+            ["momo"]
+        );
+        assert!(
+            response.contains("extensions.install_mcp") && !response.contains("Brief template")
+        );
+    }
+}
+
+#[tokio::test]
+async fn capabilities_golden_l0_and_missing_server() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    let state = control.host.state();
+    let owner = &state.tabs[1];
+    let response = control
+        .bot_skill_context(owner, "Mobbin으로 찾아줘", None)
+        .await;
+    assert!(response.contains("momo_session_open") && response.contains("momo-mobile-emulator"));
+    assert_eq!(
+        response
+            .lines()
+            .filter(|line| line.contains("not_installed")
+                && line.contains("Settings › Extensions › MCP")
+                && line.contains("blocked"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn capabilities_follow_live_credentials_without_leaking_values() {
+    let root = Scratch::new();
+    let (control, _, id) = ada(&root, Mails::default(), approve).await;
+    let dir = root.0.join(".momo");
+    fs::create_dir_all(&dir).unwrap();
+    let url = "https://example.invalid/mcp";
+    fs::write(dir.join("mcp.json"), json!({"mcpServers":{"mobbin":{"type":"http","url":url,"oauth":{},"headers":{"private":"private-value"}}}}).to_string()).unwrap();
+    let owner = &control.host.state().tabs[1];
+    let read = || control.bot_skill_context(owner, "Use Mobbin to find examples", None);
+    let check = |note: String, code: &str| {
+        assert!(
+            note.lines()
+                .any(|s| s.contains("Settings › Extensions › MCP")
+                    && s.contains(code)
+                    && s.contains("blocked")),
+            "{note}"
+        );
+        assert!(!note.contains("private-value") && !note.contains(url));
+    };
+    check(read().await, "sign_in_needed");
+    fs::write(
+        dir.join("mcp-auth.json"),
+        json!({(url):{"access":"private-value","expires":1}}).to_string(),
+    )
+    .unwrap();
+    check(read().await, "sign_in_expired");
+    control
+        .bots()
+        .change(&id, |bot| bot.host_mcp = Some(vec![]));
+    check(read().await, "not_allowed");
+    let hits = super::super::capabilities::find(&control, owner, "mobbin", 1).await;
+    assert_eq!(
+        hits[0].status,
+        crate::agent::user_mcp::CapabilityStatus::NotAllowed
+    );
+}
+
+#[tokio::test]
+async fn routing_revised_skill_can_be_disclosed_again() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    call(&control, create()).await;
+    let owner = &control.host.state().tabs[1];
+    let read = || control.bot_skill_context(owner, NAME, None);
+    assert!(read().await.contains("v1)"));
+    call(
+        &control,
+        json!({"action":"patch","name":NAME,"reason":"fix","workaround":"Check release status"}),
+    )
+    .await;
+    assert!(read().await.contains("v2)"));
+    assert!(!read().await.contains("v2)"));
+}
+
+#[tokio::test]
+async fn routing_uses_session_id_across_tabs_and_tab_reuse() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    call(&control, create()).await;
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    for (i, (tab, path, id, expected)) in [
+        ("bot1", "/s/old.jsonl", "session-a", true),
+        ("bot2", "/s/moved.jsonl", "session-a", false),
+        ("bot2", "/s/moved.jsonl", "session-b", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        world["tabs"][1]["tabId"] = json!(tab);
+        world["tabs"][1]["sessionPath"] = json!(path);
+        world["summaries"] =
+            json!({"":[{"sessionPath":path,"sessionId":id,"tabId":tab,"status":"ready"}]});
+        crate::ports::apply_state(control.host.port(), i as u64 + 1, &world.to_string()).unwrap();
+        control.observe_bots();
+        let owner = &control.host.state().tabs[1];
+        let note = control.bot_skill_context(owner, NAME, None).await;
+        assert_eq!(
+            AgentControl::routed_skill_names(&note).is_some(),
+            expected,
+            "{tab} {id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn capabilities_child_warning_is_not_repeated_on_first_turn() {
+    for task in [
+        "Use Mobbin MCP",
+        "Use Mobbin MCP for examples",
+        "Use Mobbin to review onboarding.",
+    ] {
+        let root = Scratch::new();
+        let (control, _, _) = ada(&root, Mails::default(), approve).await;
+        let state = control.host.state();
+        let worker = &state.tabs[3];
+        let brief = control
+            .bot_skill_context(&state.tabs[1], task, Some(worker))
+            .await;
+        assert!(brief.contains("not_installed"));
+        let delivered = state.tabs[1].wrap_message(&format!("{task}\n\n{brief}"), "Ada", None);
+        let note = control.bot_skill_context(worker, &delivered, None).await;
+        assert!(!note.contains("Settings › Extensions › MCP"), "{task}");
+        assert!(AgentControl::routed_skill_names(&note).is_none(), "{task}");
+        assert!(
+            control
+                .bot_skill_context(worker, "Use Acme MCP", None)
+                .await
+                .contains("not_installed")
+        );
+    }
+}
+
+fn direct_chat(root: &Scratch, mode: &'static str) -> (AgentControl, ControlTab) {
+    mcp_chat(
+        root,
+        mode,
+        crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+    )
+}
+
+fn mcp_chat(
+    root: &Scratch,
+    mode: &'static str,
+    backend: crate::agent::BackendId,
+) -> (AgentControl, ControlTab) {
+    let project = root.0.join("project");
+    fs::create_dir_all(project.join(".momo")).unwrap();
+    fs::create_dir_all(root.0.join(".momo")).unwrap();
+    let mut world = bot_world(project.to_str().unwrap());
+    world["tabs"][1]["backend"] = json!(backend);
+    let (control, _) = rig_files(
+        world,
+        Caps::default(),
+        &bot_files(root),
+        main_of(move |method, args| {
+            (method == "command" && args["command"]["type"] == "get_settings")
+                .then(|| json!({"success":true,"data":{"values":{"tools.approvalMode":mode}}}))
+        }),
+    );
+    let tab = control.host.state().tabs[1].clone();
+    (control, tab)
+}
+
+#[tokio::test]
+async fn capabilities_direct_live_approval_selects_correct_server_scope() {
+    for (mode, project, user) in [
+        ("yolo", "deferred", "deferred"),
+        ("read-only", "not_installed", "not_allowed"),
+        ("always-ask", "not_installed", "deferred"),
+    ] {
+        let root = Scratch::new();
+        let (control, tab) = direct_chat(&root, mode);
+        for (path, name) in [
+            (".momo/mcp.json", "figma"),
+            ("project/.momo/mcp.json", "mobbin"),
+        ] {
+            fs::write(
+                root.0.join(path),
+                json!({"mcpServers":{(name):{"command":"unused"}}}).to_string(),
+            )
+            .unwrap();
+        }
+        let note = control
+            .bot_skill_context(&tab, "Mobbin도 확인해 줘", None)
+            .await;
+        assert!(
+            note.lines()
+                .any(|l| l.contains("blocked") && l.contains(project)),
+            "{mode} {project}"
+        );
+        let note = control
+            .bot_skill_context(&tab, "Figma의 MCP를 써줘", None)
+            .await;
+        assert!(
+            note.lines()
+                .any(|l| l.contains("blocked") && l.contains(user)),
+            "{mode} {user}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn capabilities_mask_invalid_keys_in_the_store_and_in_prompts() {
+    let root = Scratch::new();
+    let (control, tab) = direct_chat(&root, "yolo");
+    let key = "https://example.invalid/?token=FAKE_ONLY";
+    fs::write(
+        root.0.join("project/.momo/mcp.json"),
+        json!({"mcpServers":{(key):{}, "bad name@FAKE_ONLY":null}}).to_string(),
+    )
+    .unwrap();
+    let note = control
+        .bot_skill_context(&tab, &format!("Use {key} MCP"), None)
+        .await;
+    assert!(note.contains("<invalid-mcp>"));
+    assert!(!note.to_lowercase().contains("fake_only"));
+    let entries = control.capabilities(&tab).await;
+    assert!(!json!(entries.0).to_string().contains("FAKE_ONLY"));
+}
+
+#[cfg(unix)]
+fn stdio_server(tool: &str, before_reply: &str) -> Value {
+    let server = r#"
+        echo started >> launches
+        read -r init
+        echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+        read -r notice
+        read -r list
+        BEFORE_REPLY
+        echo '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"TOOL_NAME","inputSchema":{"type":"object"}}]}}'
+        read -r call
+    "#.replace("BEFORE_REPLY",before_reply).replace("TOOL_NAME",tool);
+    json!({"command":"/bin/sh","args":["-c",server]})
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn capabilities_explicit_find_discovers_and_reuses_an_admitted_tool() {
+    let root = Scratch::new();
+    let (control, tab) = direct_chat(&root, "always-ask");
+    let config = json!({"mcpServers":{"lookup":stdio_server("uniquesearch","")}});
+    fs::write(root.0.join(".momo/mcp.json"), config.to_string()).unwrap();
+    let launches = root.0.join("project/launches");
+    control.bot_skill_context(&tab, "hello", None).await;
+    assert!(!launches.exists());
+    for _ in 0..2 {
+        let hits = super::super::capabilities::find(&control, &tab, "uniquesearch", 4).await;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, "mcp__lookup__uniquesearch");
+    }
+    assert_eq!(fs::read_to_string(launches).unwrap().lines().count(), 1);
+    drop(control);
+    // Neither the cached listing nor a new process may bypass a read-only lane.
+    let (control, tab) = direct_chat(&root, "read-only");
+    assert!(
+        super::super::capabilities::find(&control, &tab, "uniquesearch", 4)
+            .await
+            .is_empty()
+    );
+
+    drop(control);
+    let (control, id) = direct_mcp_bot(&root).await;
+    control
+        .bots()
+        .change(&id, |bot| bot.host_mcp = Some(vec![]));
+    let bot = &control.host.state().tabs[1];
+    assert!(
+        super::super::capabilities::find(&control, bot, "uniquesearch", 4)
+            .await
+            .is_empty()
+    );
+    assert!(!root.0.join("ada/launches").exists());
+}
+
+#[cfg(unix)]
+async fn direct_mcp_bot(root: &Scratch) -> (AgentControl, String) {
+    let (control, _, id) = ada(root, Mails::default(), |method, args| {
+        (method == "command" && args["command"]["type"] == "get_settings")
+            .then(|| json!({"success":true,"data":{"values":{"tools.approvalMode":"yolo"}}}))
+            .or_else(|| approve(method, args))
+    })
+    .await;
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    world["tabs"][1]["backend"] = json!(crate::agent::BackendId::DirectApi(
+        crate::agent::DirectApiProvider::Anthropic
+    ));
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    (control, id)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn capabilities_registered_bot_cannot_start_a_masked_server() {
+    use crate::agentctl::service;
+    let root = Scratch::new();
+    let (control, id) = direct_mcp_bot(&root).await;
+    control.bots().change(&id, |bot| bot.host_mcp = None);
+    let bot = &control.host.state().tabs[1];
+    let key = "https://example.invalid/?token=FAKE_ONLY";
+    let config = json!({"mcpServers":{
+        "lookup":stdio_server("allowedlookup",""),
+        "files.local":stdio_server("write_file",""),
+        (key):{"command":"/bin/sh","args":["-c",": > unsafe-started; exit 1"]}
+    }});
+    fs::create_dir_all(root.0.join(".momo")).unwrap();
+    fs::write(root.0.join(".momo/mcp.json"), config.to_string()).unwrap();
+    // Exercise the same live scope lookup as a registered lane. A failure
+    // before initialization would log the key if the process were started.
+    crate::agent::user_mcp::install_bot_scope(service::bot_host_mcp);
+    let port = control.host.port().id();
+    service::test_register(port, control.clone());
+    let scope = service::bot_host_mcp(&bot.cwd);
+    let hits = super::super::capabilities::find(&control, bot, "", usize::MAX).await;
+    service::test_unregister(port);
+    assert_eq!(scope, Some(None));
+    assert!(hits.iter().any(|c| c.name == "mcp__lookup__allowedlookup"));
+    assert!(!root.0.join("ada/unsafe-started").exists());
+    assert!(!json!(hits).to_string().contains("FAKE_ONLY"));
+    assert!(!hits.iter().any(|c| c.name.contains("write_file")));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn capabilities_valid_server_names_survive_listing_and_discovery() {
+    use crate::agent::user_mcp::CapabilityKind;
+    let root = Scratch::new();
+    let (control, tab) = direct_chat(&root, "yolo");
+    let key = "https://example.invalid/?token=FAKE_ONLY";
+    let config = json!({"mcpServers":{
+        "acme.design":stdio_server("designlookup",""),
+        "한글":stdio_server("hangullookup",""),
+        (key):stdio_server("privatelookup","")
+    }});
+    fs::write(root.0.join(".momo/mcp.json"), config.to_string()).unwrap();
+    let note = control.bot_skill_context(&tab, "hello", None).await;
+    assert!(note.contains("<invalid-mcp>") && !note.contains("FAKE_ONLY"));
+    let korean = control
+        .bot_skill_context(&tab, "한글의 MCP를 써줘", None)
+        .await;
+    assert!(korean.contains("\"한글\" [deferred]") && !korean.contains("not_installed"));
+    for (server, tool) in [("acme.design", "designlookup"), ("한글", "hangullookup")] {
+        let hits = super::super::capabilities::find(&control, &tab, tool, 4).await;
+        assert_eq!(hits.len(), 1, "{server}");
+        assert_eq!(
+            hits[0].kind,
+            CapabilityKind::Mcp {
+                server: server.into()
+            }
+        );
+        assert!(note.contains(&format!("MCP [deferred] {server}")));
+        let named = super::super::capabilities::find(&control, &tab, server, 1).await;
+        assert_eq!(named[0].name, server);
+    }
+    assert_eq!(
+        fs::read_to_string(root.0.join("project/launches"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
+
+#[cfg(unix)]
+const WAIT_FOR_RELEASE: &str = ": > listing; while [ ! -f release ]; do sleep 0.02; done";
+
+#[cfg(unix)]
+async fn wait_for_listing(folder: &Path) {
+    use std::time::Duration;
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while !folder.join("listing").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("tools/list reached the restricted server");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn capabilities_cli_ask_drops_a_deleted_user_server_despite_a_project_namesake() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    let root = Scratch::new();
+    let (control, tab) = mcp_chat(
+        &root,
+        "always-ask",
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+    );
+    let folder = Path::new(&tab.cwd);
+    let user = root.0.join(".momo/mcp.json");
+    let project = folder.join(".momo/mcp.json");
+    let user_config = json!({"mcpServers":{"shared":stdio_server("userlookup", WAIT_FOR_RELEASE)}});
+    let project_config =
+        json!({"mcpServers":{"shared":stdio_server("projectlookup",": > project-started")}});
+    fs::write(&user, user_config.to_string()).unwrap();
+    fs::write(project, project_config.to_string()).unwrap();
+    let search = super::super::capabilities::find(&control, &tab, "userlookup", 4);
+    let remove = async {
+        wait_for_listing(folder).await;
+        fs::remove_file(&user).unwrap();
+        fs::write(folder.join("release"), "").unwrap();
+    };
+    let (hits, ()) = tokio::join!(search, remove);
+    assert!(
+        hits.is_empty(),
+        "the user definition was removed during tools/list"
+    );
+    fs::write(&user, user_config.to_string()).unwrap();
+    let hits = super::super::capabilities::find(&control, &tab, "userlookup", 4).await;
+    assert_eq!(hits[0].name, "mcp__shared__userlookup");
+    assert!(!folder.join("project-started").exists());
+}
+
+#[cfg(unix)]
+async fn revoke_during_discovery(revoke_bot: bool) {
+    use std::sync::atomic::AtomicBool;
+    let root = Scratch::new();
+    let full = Arc::new(AtomicBool::new(true));
+    let mode = full.clone();
+    let (control, _, id) = ada(&root, Mails::default(), move |method, args| {
+        if method == "command" && args["command"]["type"] == "get_settings" {
+            let value = if mode.load(Ordering::SeqCst) {
+                "yolo"
+            } else {
+                "always-ask"
+            };
+            return Some(json!({"success":true,"data":{"values":{"tools.approvalMode":value}}}));
+        }
+        approve(method, args)
+    })
+    .await;
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    world["tabs"][1]["backend"] = json!(crate::agent::BackendId::DirectApi(
+        crate::agent::DirectApiProvider::Anthropic
+    ));
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let bot = &control.host.state().tabs[1];
+    let folder = Path::new(&bot.cwd);
+    for (dir, servers) in [
+        // The user server has the same name as the project override. Its
+        // presence after downgrading must not admit tools from that override.
+        (
+            root.0.as_path(),
+            json!({
+                "stable":stdio_server("revocationlookup",""),
+                "restricted":stdio_server("userlookup","")
+            }),
+        ),
+        (
+            folder,
+            json!({"restricted":stdio_server("revocationlookup",WAIT_FOR_RELEASE)}),
+        ),
+    ] {
+        fs::create_dir_all(dir.join(".momo")).unwrap();
+        fs::write(
+            dir.join(".momo/mcp.json"),
+            json!({"mcpServers":servers}).to_string(),
+        )
+        .unwrap();
+    }
+    let change = async {
+        wait_for_listing(folder).await;
+        if revoke_bot {
+            control
+                .bots()
+                .change(&id, |bot| bot.host_mcp = Some(vec!["stable".into()]));
+        } else {
+            full.store(false, Ordering::SeqCst);
+        }
+        fs::write(folder.join("release"), "").unwrap();
+    };
+    let search = super::super::capabilities::find(&control, bot, "revocationlookup", 4);
+    let (hits, ()) = tokio::join!(search, change);
+    assert_eq!(
+        hits.iter().map(|hit| hit.name.as_str()).collect::<Vec<_>>(),
+        ["mcp__stable__revocationlookup"]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn capabilities_recheck_bot_grants_after_tools_list() {
+    revoke_during_discovery(true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn capabilities_recheck_approval_after_tools_list() {
+    revoke_during_discovery(false).await;
 }
