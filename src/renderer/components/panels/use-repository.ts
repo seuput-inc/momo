@@ -19,6 +19,24 @@ export async function readFingerprint(rpc: TabRpc, root: string | null): Promise
 	}
 }
 
+/** Poll reads in flight, per tab connection and root. */
+const polls = new WeakMap<TabRpc, Map<string, Promise<string | null>>>();
+
+/**
+ * `readFingerprint` for a poll: the hooks of one tab that tick together (work rail, work summary, Changes list)
+ * share one request. An explicit read stays `readFingerprint`, so a read right after a change starts after it.
+ */
+export function pollFingerprint(rpc: TabRpc, root: string | null): Promise<string | null> {
+	const reads = polls.get(rpc) ?? new Map<string, Promise<string | null>>();
+	polls.set(rpc, reads);
+	const key = root ?? "";
+	const running = reads.get(key);
+	if (running) return running;
+	const read = readFingerprint(rpc, root).finally(() => reads.delete(key));
+	reads.set(key, read);
+	return read;
+}
+
 /**
  * Polls `getGitFingerprint` while the window is visible: clears its timer while `document.hidden`
  * and checks immediately when visibility returns.
@@ -41,7 +59,7 @@ export function useFingerprintWatch(
 			if (document.hidden || reading) return;
 			reading = true;
 			try {
-				const fp = await readFingerprint(rpc, refs.current.getRoot());
+				const fp = await pollFingerprint(rpc, refs.current.getRoot());
 				if (active) await refs.current.onFingerprint(fp);
 			} finally {
 				reading = false;

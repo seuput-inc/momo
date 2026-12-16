@@ -21,7 +21,8 @@ pub(super) fn method(kind: &str) -> Option<&'static str> {
         "get_git_changes" => "git.changes",
         "get_git_compare" => "git.compare",
         "get_git_diff" => "git.diff",
-        "get_git_fingerprint" => "git.fingerprint",
+        // The watched read: an unchanged checkout answers from memory, with no git (`force` reads git now).
+        "get_git_fingerprint" => "git.watchedFingerprint",
         "get_git_status" => "git.status",
         "get_git_submodule" => "git.submodule",
         "get_git_submodule_diff" => "git.submoduleDiff",
@@ -152,7 +153,39 @@ async fn call(events: &Events, method: &'static str, p: Value) -> R<Value> {
     Ok(data)
 }
 
+/// Commands that change a checkout's status (its files, index, HEAD, refs or stash). Once one ends, failed or not, the
+/// watched fingerprint forgets the checkout, so no read after it answers from before it while its file events are on
+/// their way.
+fn changes_checkout(kind: &str) -> bool {
+    matches!(
+        kind,
+        "git_stage"
+            | "git_unstage"
+            | "git_discard"
+            | "git_commit"
+            | "git_undo_commit"
+            | "git_remote"
+            | "git_stash"
+            | "git_operation"
+            | "git_rebase_onto"
+            | "git_resolve_conflict"
+            | "git_branch"
+            | "git_history_action"
+            | "worktree_rename_branch"
+            | "pr_checkout"
+            | "pr_merge"
+    )
+}
+
 pub(super) async fn run(events: &Events, method: &'static str, cwd: &str, cmd: &Value) -> R<Value> {
+    let result = command(events, method, cwd, cmd).await;
+    if changes_checkout(cmd["type"].as_str().unwrap_or_default()) {
+        crate::git::forget_fingerprints(cwd);
+    }
+    result
+}
+
+async fn command(events: &Events, method: &'static str, cwd: &str, cmd: &Value) -> R<Value> {
     let runner = default_git_runner().await;
     if method.starts_with("gh.") || method == "glab.request" {
         let mut p = forge_args(cmd)?;
@@ -992,6 +1025,52 @@ mod tests {
         );
         assert!(method("git.worktreeRemove").is_none());
         assert!(method("gh.run").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_fingerprint_reads_the_watch_and_a_change_made_here_moves_it_at_once() {
+        assert_eq!(
+            method("get_git_fingerprint"),
+            Some("git.watchedFingerprint")
+        );
+        for kind in [
+            "git_stage",
+            "git_commit",
+            "git_stash",
+            "git_branch",
+            "pr_checkout",
+        ] {
+            assert!(changes_checkout(kind), "{kind}");
+        }
+        for kind in [
+            "get_git_fingerprint",
+            "get_git_changes",
+            "git_log",
+            "pr_list",
+        ] {
+            assert!(!changes_checkout(kind), "{kind}");
+        }
+        let (events, _keep, _rx) = Events::capture();
+        let dir = repo();
+        let cwd = dir.path().to_str().unwrap();
+        let read = async |force: bool| {
+            let cmd = json!({"type":"get_git_fingerprint","force":force});
+            let data = run(&events, method("get_git_fingerprint").unwrap(), cwd, &cmd).await;
+            data.unwrap()["fingerprint"].as_str().unwrap().to_owned()
+        };
+        let first = read(false).await;
+        assert_eq!(read(false).await, first);
+        std::fs::write(dir.path().join("test.txt"), "test").unwrap();
+        let untracked = read(true).await;
+        assert_ne!(untracked, first);
+        // The stage forgets what the watch kept, whether or not its events arrived yet.
+        let cmd = json!({"type":"git_stage","paths":["test.txt"]});
+        run(&events, method("git_stage").unwrap(), cwd, &cmd)
+            .await
+            .unwrap();
+        let staged = read(false).await;
+        assert_ne!(staged, untracked);
+        assert_eq!(read(true).await, staged);
     }
 
     #[cfg(unix)]
