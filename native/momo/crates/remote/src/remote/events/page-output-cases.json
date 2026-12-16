@@ -1,0 +1,2024 @@
+{
+  "streams": [
+    {
+      "name": "grows",
+      "batches": [
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_start",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              }
+            },
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_start",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              }
+            },
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1000
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1000,
+                    "from": 0,
+                    "add": "[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1001
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            },
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1001,
+                    "from": 0,
+                    "add": "[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1002
+            },
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1002,
+                    "from": 0,
+                    "add": "[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1003
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1003,
+                    "from": 0,
+                    "add": ""
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1004
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n[ 11] Compiling crate-11 v0.11.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            },
+            {
+              "type": "tool_execution_end",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "result": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n[ 11] Compiling crate-11 v0.11.0\n"
+                  }
+                ]
+              },
+              "isError": false
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1004,
+                    "from": 0,
+                    "add": "[ 11] Compiling crate-11 v0.11.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1005
+            },
+            {
+              "type": "tool_execution_end",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "result": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n[ 11] Compiling crate-11 v0.11.0\n"
+                  }
+                ]
+              },
+              "isError": false
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "head dropped",
+      "batches": [
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "iling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "iling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1000
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "ing crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1000,
+                    "from": 33,
+                    "add": "[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1001
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "g crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n[ 11] Compiling crate-11 v0.11.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1001,
+                    "from": 33,
+                    "add": "[ 11] Compiling crate-11 v0.11.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1002
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n[ 11] Compiling crate-11 v0.11.0\n[ 12] Compiling crate-12 v0.12.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1002,
+                    "from": 33,
+                    "add": "[ 12] Compiling crate-12 v0.12.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1003
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "ate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n[ 11] Compiling crate-11 v0.11.0\n[ 12] Compiling crate-12 v0.12.0\n[ 13] Compiling crate-13 v0.13.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1003,
+                    "from": 33,
+                    "add": "[ 13] Compiling crate-13 v0.13.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1004
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "replaced and cut",
+      "batches": [
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1000
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1000,
+                    "from": 0,
+                    "add": "[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1001
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "other output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "other output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1002
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "other output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "other output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\nother output\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1003
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1004
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "pieces",
+      "batches": [
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "chunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "chunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1000
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "chunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "chunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1001
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "chunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\nchunk of output that an agent backend sends on its own, never the whole so far\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1001,
+                    "from": 316,
+                    "add": ""
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1002
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "another piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "another piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\nanother piece of the stream\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1003
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a window joins",
+      "batches": [
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1000
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1000,
+                    "from": 0,
+                    "add": "[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1001
+            }
+          ]
+        },
+        {
+          "joined": 2,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1002
+            }
+          ]
+        },
+        {
+          "joined": 2,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1002,
+                    "from": 0,
+                    "add": "[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1003
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wide characters",
+      "batches": [
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1000
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n빌드 8단계 완료 🦀 crate-8 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n빌드 8단계 완료 🦀 crate-8 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1001
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n빌드 8단계 완료 🦀 crate-8 ✅\n빌드 9단계 완료 🦀 crate-9 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n빌드 8단계 완료 🦀 crate-8 ✅\n빌드 9단계 완료 🦀 crate-9 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1002
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n빌드 8단계 완료 🦀 crate-8 ✅\n빌드 9단계 완료 🦀 crate-9 ✅\n빌드 10단계 완료 🦀 crate-10 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n빌드 8단계 완료 🦀 crate-8 ✅\n빌드 9단계 완료 🦀 crate-9 ✅\n빌드 10단계 완료 🦀 crate-10 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1003
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n빌드 8단계 완료 🦀 crate-8 ✅\n빌드 9단계 완료 🦀 crate-9 ✅\n빌드 10단계 완료 🦀 crate-10 ✅\n빌드 11단계 완료 🦀 crate-11 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1003,
+                    "from": 0,
+                    "add": "빌드 11단계 완료 🦀 crate-11 ✅\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1004
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "빌드 0단계 완료 🦀 crate-0 ✅\n빌드 1단계 완료 🦀 crate-1 ✅\n빌드 2단계 완료 🦀 crate-2 ✅\n빌드 3단계 완료 🦀 crate-3 ✅\n빌드 4단계 완료 🦀 crate-4 ✅\n빌드 5단계 완료 🦀 crate-5 ✅\n빌드 6단계 완료 🦀 crate-6 ✅\n빌드 7단계 완료 🦀 crate-7 ✅\n빌드 8단계 완료 🦀 crate-8 ✅\n빌드 9단계 완료 🦀 crate-9 ✅\n빌드 10단계 완료 🦀 crate-10 ✅\n빌드 11단계 완료 🦀 crate-11 ✅\n빌드 12단계 완료 🦀 crate-12 ✅\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1004,
+                    "from": 0,
+                    "add": "빌드 12단계 완료 🦀 crate-12 ✅\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1005
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "two calls and the run's end",
+      "batches": [
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            },
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c2",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1000
+            },
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c2",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1001
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c2",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            },
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c2",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1001,
+                    "from": 0,
+                    "add": "[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1002
+            },
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1000,
+                    "from": 0,
+                    "add": "[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1003
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "agent_end",
+              "isTerminal": false,
+              "messages": []
+            }
+          ],
+          "out": [
+            {
+              "type": "agent_end",
+              "isTerminal": false,
+              "messages": []
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": {
+                  "~output": {
+                    "base": 1003,
+                    "from": 0,
+                    "add": "[  9] Compiling crate-9 v0.9.0\n"
+                  }
+                },
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1004
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "agent_end",
+              "messages": []
+            }
+          ],
+          "out": [
+            {
+              "type": "agent_end",
+              "messages": []
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1005
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "not text",
+      "batches": [
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1000
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "task",
+              "args": {},
+              "partialResult": {
+                "content": [],
+                "details": {
+                  "progress": 0.5
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "task",
+              "args": {},
+              "partialResult": {
+                "content": [],
+                "details": {
+                  "progress": 0.5
+                }
+              }
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1001
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {},
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n",
+                    "cached": true
+                  }
+                ]
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {},
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n",
+                    "cached": true
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {
+                "command": "make"
+              },
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n"
+                  }
+                ],
+                "details": {
+                  "terminalId": "t1"
+                }
+              },
+              "~seq": 1002
+            }
+          ]
+        },
+        {
+          "joined": 0,
+          "in": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {},
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n[ 11] Compiling crate-11 v0.11.0\n"
+                  },
+                  {
+                    "type": "image",
+                    "data": "AA==",
+                    "mimeType": "image/png"
+                  }
+                ]
+              }
+            }
+          ],
+          "out": [
+            {
+              "type": "tool_execution_update",
+              "toolCallId": "c1",
+              "toolName": "bash",
+              "args": {},
+              "partialResult": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "[  0] Compiling crate-0 v0.0.0\n[  1] Compiling crate-1 v0.1.0\n[  2] Compiling crate-2 v0.2.0\n[  3] Compiling crate-3 v0.3.0\n[  4] Compiling crate-4 v0.4.0\n[  5] Compiling crate-5 v0.5.0\n[  6] Compiling crate-6 v0.6.0\n[  7] Compiling crate-7 v0.7.0\n[  8] Compiling crate-8 v0.8.0\n[  9] Compiling crate-9 v0.9.0\n[ 10] Compiling crate-10 v0.10.0\n[ 11] Compiling crate-11 v0.11.0\n"
+                  },
+                  {
+                    "type": "image",
+                    "data": "AA==",
+                    "mimeType": "image/png"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -8,13 +8,20 @@
 //! id and name). So the first update of each message goes whole and every later one reduced ([`slim_message_update`]).
 //! Kept over stock's own delta projection (`modes/rpc/rpc-session-events`), which drops every snapshot: a renderer that
 //! joins mid-stream needs the first one.
+//!
+//! A running call's `tool_execution_update` has the same shape: stock's bash, eval and task tools send the call's whole
+//! output so far on each update, so a minute of build log is O(log²) on the way to the windows. [`PageOutputs`] sends a
+//! tab's windows what follows the output they already hold instead (`src/shared/tool-output-delta.ts` rebuilds it).
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use serde_json::{Map, Value, json};
 
 use super::js;
+use super::refs::{OUTPUT, continuation_of, is_terminal_end, output_text};
 
 /// Reduce one `message_update` to the fields the renderer reads after the first update of its message.
 pub fn slim_message_update(event: &Value) -> Value {
@@ -151,22 +158,36 @@ impl Slimmer {
         &self.full
     }
 
+    /// One event as this receiver gets it; `None` when it goes as it is.
+    fn slim_one(&mut self, event: &Value) -> Option<Value> {
+        if !is_update(event) {
+            return None;
+        }
+        let timestamp =
+            js::field(Some(event), "message").and_then(|message| message.get("timestamp"));
+        if self.full.is(timestamp) {
+            Some(slim_message_update(event))
+        } else {
+            self.full = Mark::At(timestamp.cloned());
+            None
+        }
+    }
+
+    /// [`Slimmer::slim`] of a batch only this receiver gets: each update it slims is replaced where it stands, and no
+    /// other event is copied.
+    pub fn slim_owned(&mut self, events: &mut [Value]) {
+        for event in events {
+            if let Some(slimmed) = self.slim_one(event) {
+                *event = slimmed;
+            }
+        }
+    }
+
     /// The batch as this receiver gets it; borrowed when nothing changed.
     pub fn slim<'a>(&mut self, events: &'a [Value]) -> Cow<'a, [Value]> {
         let mut out: Option<Vec<Value>> = None;
         for (index, event) in events.iter().enumerate() {
-            let slimmed = is_update(event)
-                .then(|| {
-                    js::field(Some(event), "message").and_then(|message| message.get("timestamp"))
-                })
-                .and_then(|timestamp| {
-                    if self.full.is(timestamp) {
-                        Some(slim_message_update(event))
-                    } else {
-                        self.full = Mark::At(timestamp.cloned());
-                        None
-                    }
-                });
+            let slimmed = self.slim_one(event);
             match (slimmed, &mut out) {
                 (Some(slimmed), None) => {
                     let mut copy = Vec::with_capacity(events.len());
@@ -184,12 +205,13 @@ impl Slimmer {
 
     /// [`Slimmer::slim`] of a batch several receivers slim one after another: those that stand at the same message get
     /// the very result the first made (`None`: the batch goes as it is), so what is made of it downstream can be made
-    /// once too.
+    /// once too. Once the [`SharedBatch`] is dropped, a result only one group holds is that group's alone
+    /// (`Arc::try_unwrap` takes it back without a copy).
     pub fn slim_shared(
         &mut self,
         events: &[Value],
         shared: &mut SharedBatch,
-    ) -> Option<Arc<[Value]>> {
+    ) -> Option<Arc<Vec<Value>>> {
         if let Some(known) = shared.kept.iter().find(|batch| batch.from.same(&self.full)) {
             self.full = known.to.clone();
             return known.out.clone();
@@ -197,7 +219,7 @@ impl Slimmer {
         let from = self.full.clone();
         let out = match self.slim(events) {
             Cow::Borrowed(_) => None,
-            Cow::Owned(out) => Some(Arc::from(out)),
+            Cow::Owned(out) => Some(Arc::new(out)),
         };
         if shared.kept.len() < BATCH_STARTS_KEPT {
             shared.kept.push(SlimmedBatch {
@@ -217,13 +239,251 @@ const BATCH_STARTS_KEPT: usize = 4;
 struct SlimmedBatch {
     from: Mark,
     to: Mark,
-    out: Option<Arc<[Value]>>,
+    out: Option<Arc<Vec<Value>>>,
 }
 
 /// What one batch became from each starting point; kept beside the batch while its receivers slim it.
 #[derive(Debug, Default)]
 pub struct SharedBatch {
     kept: Vec<SlimmedBatch>,
+}
+
+/// The key of a `tool_execution_update` that numbers its output for a page (`OUTPUT_SEQ` in
+/// `src/shared/tool-output-delta.ts`).
+pub const OUTPUT_SEQ: &str = "~seq";
+
+/// An output shorter than this (UTF-16 units) always goes whole: its delta would save next to nothing.
+const OUTPUT_DELTA_MIN: usize = 256;
+
+/// The running calls one tab's windows are known to hold; past it all are forgotten and their next updates go whole.
+const OUTPUT_CALLS_KEPT: usize = 256;
+
+/// A call goes whole again at the latest this many batches after its last whole update (about 16 s of a streaming
+/// tab's 32 ms batches): a desktop page that lost pushes without the core knowing (its reload, a lost shell stream)
+/// shows the output again in that time even when the output grows slowly.
+const OUTPUT_WHOLE_AFTER: u64 = 512;
+
+/// The number of every update a page gets: one counter for the process, started at the clock in microseconds (about
+/// 2^51, inside JavaScript's exact integers), so a core that restarts never numbers an update as one before it did.
+static OUTPUT_SEQS: LazyLock<AtomicU64> = LazyLock::new(|| {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64);
+    AtomicU64::new(now.saturating_mul(1000).max(1))
+});
+
+/// What a tab's windows last got of one running call's output.
+#[derive(Debug)]
+struct PageCall {
+    /// The number it went with.
+    seq: u64,
+    text: Vec<u16>,
+    /// The batch the call's last whole update went in, and that update's length.
+    whole_batch: u64,
+    whole_len: usize,
+    /// What the deltas since that whole update added.
+    added: usize,
+}
+
+/// What a tab's windows get of its running calls' output. The first update of a call that a window may not hold goes
+/// whole; a later one whose output continues the last ([`continuation_of`]: the same start, or the last's end after a
+/// dropped head) goes as `partialResult.content = {"~output": {base, from, add}}`: `base` the number of the update it
+/// continues, `from` where in that update's output the new one picks up, `add` what follows (UTF-16 units, as the
+/// link's [`super::refs::OutputEncoder`] counts them). Every encoded update carries its own number (`"~seq"`), so a
+/// page that missed one (a reload, a lost stream) sees the gap and waits for the next whole update instead of building
+/// on output it does not hold. That one comes at the latest once the deltas added as much as the last whole update
+/// held, so the whole updates of a call at most double what was added (O(output) over the call), or
+/// [`OUTPUT_WHOLE_AFTER`] batches after the last.
+///
+/// The encoding depends only on the text sent and never on what the text means, so an output that grows by deltas of
+/// its own (an agent lane's) is rebuilt exactly too. The windows of a tab share one encoding: a call goes whole while any
+/// of them joined after its last whole update (`joined`, read from [`PageOutputs::batch`] when the window was wired or
+/// asked to start over).
+#[derive(Debug, Default)]
+pub struct PageOutputs {
+    calls: HashMap<String, PageCall>,
+    /// The batches encoded so far.
+    batches: u64,
+    /// A test's own numbering, instead of the process's counter.
+    seqs: Option<u64>,
+}
+
+impl PageOutputs {
+    /// Numbers its updates from `first` instead of the process's counter (a test's stable output).
+    pub fn numbered_from(first: u64) -> PageOutputs {
+        PageOutputs {
+            seqs: Some(first),
+            ..PageOutputs::default()
+        }
+    }
+
+    /// The batch the next encoding is: a window that joins now holds the output of no call yet.
+    pub fn batch(&self) -> u64 {
+        self.batches
+    }
+
+    /// One batch for windows of which the last joined at batch `joined`, encoded in place.
+    pub fn encode(&mut self, events: &mut [Value], joined: u64) {
+        let batch = self.batches;
+        self.batches += 1;
+        for event in events {
+            match js::type_of(event) {
+                Some("tool_execution_update") => self.update(event, joined, batch),
+                Some("tool_execution_end") => {
+                    if let Some(call) = event.get("toolCallId").and_then(Value::as_str) {
+                        self.calls.remove(call);
+                    }
+                }
+                _ if is_terminal_end(event) => self.calls.clear(),
+                _ => {}
+            }
+        }
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        match &mut self.seqs {
+            Some(next) => {
+                let seq = *next;
+                *next += 1;
+                seq
+            }
+            None => OUTPUT_SEQS.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    fn update(&mut self, event: &mut Value, joined: u64, batch: u64) {
+        let Some(call) = event.get("toolCallId").and_then(Value::as_str) else {
+            return;
+        };
+        let call = call.to_owned();
+        let Some(text) = page_output(event) else {
+            // An output a page could not rebuild from text: the call's next text goes whole.
+            self.calls.remove(&call);
+            return;
+        };
+        let text: Vec<u16> = text.encode_utf16().collect();
+        let seq = self.next_seq();
+        let continued = self
+            .calls
+            .get(&call)
+            .filter(|sent| sent.whole_batch >= joined)
+            .and_then(|sent| {
+                let from = continuation_of(&sent.text, &text)?;
+                let kept = sent.text.len() - from;
+                let added = text.len() - kept;
+                (text.len() >= OUTPUT_DELTA_MIN
+                    && added * 2 <= text.len()
+                    && sent.added + added < sent.whole_len
+                    && batch - sent.whole_batch < OUTPUT_WHOLE_AFTER)
+                    .then_some((sent.seq, from, kept, sent))
+            });
+        let sent = match continued {
+            Some((base, from, kept, sent)) => {
+                let (whole_batch, whole_len) = (sent.whole_batch, sent.whole_len);
+                let added = sent.added + (text.len() - kept);
+                let add = String::from_utf16_lossy(&text[kept..]);
+                if let Some(partial) = event
+                    .get_mut("partialResult")
+                    .and_then(Value::as_object_mut)
+                {
+                    partial.insert(
+                        "content".into(),
+                        json!({ OUTPUT: { "base": base, "from": from, "add": add } }),
+                    );
+                }
+                PageCall {
+                    seq,
+                    text,
+                    whole_batch,
+                    whole_len,
+                    added,
+                }
+            }
+            None => PageCall {
+                seq,
+                whole_batch: batch,
+                whole_len: text.len(),
+                added: 0,
+                text,
+            },
+        };
+        if !self.calls.contains_key(&call) && self.calls.len() >= OUTPUT_CALLS_KEPT {
+            self.calls.clear();
+        }
+        self.calls.insert(call, sent);
+        event[OUTPUT_SEQ] = json!(seq);
+    }
+}
+
+/// The page's side of [`PageOutputs`] as `src/shared/tool-output-delta.ts` reads it, for tests of what a page rebuilds:
+/// an update it cannot rebuild (one it missed the base of) is left out.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct PageOutputsReader {
+    held: HashMap<String, (u64, Vec<u16>)>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl PageOutputsReader {
+    /// The batch as the page rebuilds it.
+    pub fn read(&mut self, events: &[Value]) -> Vec<Value> {
+        let mut out = Vec::with_capacity(events.len());
+        for event in events {
+            let call = event.get("toolCallId").and_then(Value::as_str);
+            if js::type_of(event) == Some("tool_execution_end") {
+                if let Some(call) = call {
+                    self.held.remove(call);
+                }
+            } else if is_terminal_end(event) {
+                self.held.clear();
+            }
+            let seq = event.get(OUTPUT_SEQ).and_then(Value::as_u64);
+            let (Some(seq), Some(call), Some("tool_execution_update")) =
+                (seq, call, js::type_of(event))
+            else {
+                out.push(event.clone());
+                continue;
+            };
+            let call = call.to_owned();
+            let mut event = event.clone();
+            if let Some(map) = event.as_object_mut() {
+                js::delete(map, OUTPUT_SEQ);
+            }
+            let Some(delta) = event["partialResult"]["content"].get(OUTPUT).cloned() else {
+                if let Some(text) = output_text(&event) {
+                    self.held.insert(call, (seq, text.encode_utf16().collect()));
+                }
+                out.push(event);
+                continue;
+            };
+            let base = delta["base"].as_u64();
+            let text = match self.held.get(&call) {
+                Some((held, text)) if *held == seq => text.clone(),
+                Some((held, text)) if Some(*held) == base => {
+                    let from = (delta["from"].as_u64().unwrap_or(0) as usize).min(text.len());
+                    let mut text = text[from..].to_vec();
+                    text.extend(delta["add"].as_str().unwrap_or_default().encode_utf16());
+                    text
+                }
+                _ => continue,
+            };
+            event["partialResult"]["content"] =
+                json!([{"type": "text", "text": String::from_utf16_lossy(&text)}]);
+            self.held.insert(call, (seq, text));
+            out.push(event);
+        }
+        out
+    }
+}
+
+/// The output of an update a page can rebuild from its text alone: one `{type: "text", text}` block, nothing else on it.
+fn page_output(event: &Value) -> Option<&str> {
+    let text = output_text(event)?;
+    let block = js::field(event.get("partialResult"), "content")?
+        .as_array()?
+        .first()?
+        .as_object()?;
+    block.keys().eq(["type", "text"]).then_some(text)
 }
 
 /// Provider request bookkeeping stock keeps on each assistant message (`resources/gui-bridge/transcript-page.ts`
@@ -330,4 +590,305 @@ pub fn main_copy(full: bool, main: &mut Slimmer, batch: &[Value]) -> Vec<Value> 
         main.reset();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn update(call: &str, text: &str) -> Value {
+        json!({"type": "tool_execution_update", "toolCallId": call, "toolName": "bash", "args": {"command": "make"},
+            "partialResult": {"content": [{"type": "text", "text": text}], "details": {"terminalId": "t1"}}})
+    }
+
+    fn start(call: &str) -> Value {
+        json!({"type": "tool_execution_start", "toolCallId": call, "toolName": "bash", "args": {"command": "make"}})
+    }
+
+    fn end(call: &str, text: &str) -> Value {
+        json!({"type": "tool_execution_end", "toolCallId": call, "toolName": "bash",
+            "result": {"content": [{"type": "text", "text": text}]}, "isError": false})
+    }
+
+    /// `lines` lines of a build log.
+    fn log(lines: usize) -> String {
+        (0..lines)
+            .map(|line| format!("[{line:>3}] Compiling crate-{line} v0.{line}.0\n"))
+            .collect()
+    }
+
+    /// The last `units` UTF-16 units of `text` (a tool that keeps only the tail of its output).
+    fn tail(text: &str, units: usize) -> String {
+        let all: Vec<u16> = text.encode_utf16().collect();
+        String::from_utf16(&all[all.len().saturating_sub(units)..]).unwrap()
+    }
+
+    /// A batch with the batch its last window joined at.
+    type Joined = (u64, Vec<Value>);
+
+    /// The streams of the page fixture.
+    fn cases() -> Vec<(&'static str, Vec<Joined>)> {
+        let wide: Vec<String> = (8..14)
+            .map(|lines| {
+                (0..lines)
+                    .map(|line| format!("빌드 {line}단계 완료 🦀 crate-{line} ✅\n"))
+                    .collect()
+            })
+            .collect();
+        let piece =
+            "chunk of output that an agent backend sends on its own, never the whole so far\n"
+                .repeat(4);
+        vec![
+            (
+                "grows",
+                vec![
+                    (0, vec![start("c1"), update("c1", &log(8))]),
+                    (0, vec![update("c1", &log(9))]),
+                    (0, vec![update("c1", &log(10)), update("c1", &log(11))]),
+                    (0, vec![update("c1", &log(11))]),
+                    (0, vec![update("c1", &log(12)), end("c1", &log(12))]),
+                ],
+            ),
+            (
+                "head dropped",
+                (10..15)
+                    .map(|lines| (0, vec![update("c1", &tail(&log(lines), 300))]))
+                    .collect(),
+            ),
+            (
+                "replaced and cut",
+                vec![
+                    (0, vec![update("c1", &log(10))]),
+                    (0, vec![update("c1", &log(11))]),
+                    (0, vec![update("c1", &"other output\n".repeat(30))]),
+                    (0, vec![update("c1", &"other output\n".repeat(25))]),
+                    (0, vec![update("c1", &log(3))]),
+                ],
+            ),
+            (
+                "pieces",
+                vec![
+                    (0, vec![update("c1", &piece)]),
+                    (0, vec![update("c1", &format!("{piece}{piece}"))]),
+                    (0, vec![update("c1", &piece)]),
+                    (
+                        0,
+                        vec![update("c1", &"another piece of the stream\n".repeat(12))],
+                    ),
+                ],
+            ),
+            (
+                "a window joins",
+                vec![
+                    (0, vec![update("c1", &log(8))]),
+                    (0, vec![update("c1", &log(9))]),
+                    (2, vec![update("c1", &log(10))]),
+                    (2, vec![update("c1", &log(11))]),
+                ],
+            ),
+            (
+                "wide characters",
+                wide.iter()
+                    .map(|text| (0, vec![update("c1", text)]))
+                    .collect(),
+            ),
+            (
+                "two calls and the run's end",
+                vec![
+                    (0, vec![update("c1", &log(8)), update("c2", &log(9))]),
+                    (0, vec![update("c2", &log(10)), update("c1", &log(9))]),
+                    (
+                        0,
+                        vec![json!({"type": "agent_end", "isTerminal": false, "messages": []})],
+                    ),
+                    (0, vec![update("c1", &log(10))]),
+                    (0, vec![json!({"type": "agent_end", "messages": []})]),
+                    (0, vec![update("c1", &log(11))]),
+                ],
+            ),
+            (
+                "not text",
+                vec![
+                    (0, vec![update("c1", &log(8))]),
+                    (
+                        0,
+                        vec![
+                            json!({"type": "tool_execution_update", "toolCallId": "c1", "toolName": "task", "args": {},
+                            "partialResult": {"content": [], "details": {"progress": 0.5}}}),
+                        ],
+                    ),
+                    (0, vec![update("c1", &log(9))]),
+                    (
+                        0,
+                        vec![
+                            json!({"type": "tool_execution_update", "toolCallId": "c1", "toolName": "bash", "args": {},
+                            "partialResult": {"content": [{"type": "text", "text": log(10), "cached": true}]}}),
+                        ],
+                    ),
+                    (0, vec![update("c1", &log(11))]),
+                    (
+                        0,
+                        vec![
+                            json!({"type": "tool_execution_update", "toolCallId": "c1", "toolName": "bash", "args": {},
+                            "partialResult": {"content": [{"type": "text", "text": log(12)}, {"type": "image", "data": "AA==", "mimeType": "image/png"}]}}),
+                        ],
+                    ),
+                ],
+            ),
+        ]
+    }
+
+    const CASES: &str = "src/remote/events/page-output-cases.json";
+
+    /// The fixture `src/shared/tool-output-delta.test.ts` rebuilds: what the encoder sends for each case, numbered from
+    /// 1000. `MOMO_WRITE_PAGE_OUTPUT_CASES=1` writes it again.
+    #[test]
+    fn the_page_fixture_is_what_the_encoder_sends_and_the_page_rebuilds_every_update() {
+        let mut streams = Vec::new();
+        for (name, batches) in cases() {
+            let mut outputs = PageOutputs::numbered_from(1000);
+            let mut page = PageOutputsReader::default();
+            let mut rows = Vec::new();
+            for (joined, events) in batches {
+                let mut sent = events.clone();
+                outputs.encode(&mut sent, joined);
+                assert_eq!(
+                    js::stringify(&Value::Array(page.read(&sent))),
+                    js::stringify(&Value::Array(events.clone())),
+                    "{name}"
+                );
+                rows.push(json!({"joined": joined, "in": events, "out": sent}));
+            }
+            streams.push(json!({"name": name, "batches": rows}));
+        }
+        let fixture = json!({"streams": streams});
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(CASES);
+        if std::env::var_os("MOMO_WRITE_PAGE_OUTPUT_CASES").is_some() {
+            std::fs::write(
+                &path,
+                serde_json::to_string_pretty(&fixture).unwrap() + "\n",
+            )
+            .unwrap();
+        }
+        let kept: Value = serde_json::from_str(include_str!("page-output-cases.json")).unwrap();
+        assert_eq!(
+            kept, fixture,
+            "{CASES} is stale: MOMO_WRITE_PAGE_OUTPUT_CASES=1 writes it"
+        );
+        // Each kind of update the fixture holds.
+        let sent: Vec<&Value> = fixture["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|stream| stream["batches"].as_array().unwrap())
+            .flat_map(|batch| batch["out"].as_array().unwrap())
+            .collect();
+        let delta = |event: &&Value| event["partialResult"]["content"].get(OUTPUT).is_some();
+        assert!(sent.iter().any(delta));
+        assert!(sent.iter().any(|event| delta(event) && event["partialResult"]["content"][OUTPUT]["from"] != 0));
+        assert!(
+            sent.iter()
+                .any(|event| event.get(OUTPUT_SEQ).is_some() && !delta(event))
+        );
+        assert!(sent.iter().any(
+            |event| event["type"] == "tool_execution_update" && event.get(OUTPUT_SEQ).is_none()
+        ));
+    }
+
+    #[test]
+    fn a_window_that_joins_or_starts_over_gets_the_whole_output_first() {
+        let mut outputs = PageOutputs::numbered_from(1);
+        let mut first = vec![update("c1", &log(10))];
+        outputs.encode(&mut first, 0);
+        let mut second = vec![update("c1", &log(11))];
+        outputs.encode(&mut second, 0);
+        assert!(second[0]["partialResult"]["content"].get(OUTPUT).is_some());
+        let joined = outputs.batch();
+        let mut third = vec![update("c1", &log(12))];
+        outputs.encode(&mut third, joined);
+        assert_eq!(output_text(&third[0]), Some(log(12).as_str()));
+        let mut fourth = vec![update("c1", &log(13))];
+        outputs.encode(&mut fourth, joined);
+        assert_eq!(
+            fourth[0]["partialResult"]["content"][OUTPUT]["base"],
+            third[0][OUTPUT_SEQ]
+        );
+    }
+
+    /// A page that missed updates (a lost stream, a reload the core never heard of) shows no output it cannot rebuild,
+    /// and the whole output again once it comes whole: after the deltas added as much as the last whole update held.
+    #[test]
+    fn a_page_that_missed_an_update_waits_for_the_next_whole_one() {
+        let mut outputs = PageOutputs::numbered_from(1);
+        let mut page = PageOutputsReader::default();
+        let mut shown = Vec::new();
+        let mut wholes = 0;
+        for lines in 10..60 {
+            let mut batch = vec![update("c1", &log(lines))];
+            outputs.encode(&mut batch, 0);
+            if batch[0]["partialResult"]["content"].is_array() {
+                wholes += 1;
+            }
+            // The page lost the stream for the second and third update.
+            if lines == 11 || lines == 12 {
+                continue;
+            }
+            for event in page.read(&batch) {
+                assert_eq!(output_text(&event), Some(log(lines).as_str()));
+                shown.push(lines);
+            }
+        }
+        // It went on with the first whole update after the gap: once the deltas had added the first update's length.
+        let resumed = shown[1];
+        assert!(resumed > 12 && resumed <= 21, "{shown:?}");
+        assert_eq!(shown[1..], (resumed..60).collect::<Vec<_>>()[..]);
+        // The whole updates double: 10 lines, 20, 40.
+        assert_eq!(wholes, 3);
+    }
+
+    #[test]
+    fn a_call_goes_whole_again_after_its_batches_run_long() {
+        let mut outputs = PageOutputs::numbered_from(1);
+        let big = log(400);
+        let mut whole_at = Vec::new();
+        for batch in 0..1100 {
+            let text = format!("{big}{}", "x".repeat(batch));
+            let mut events = vec![update("c1", &text)];
+            outputs.encode(&mut events, 0);
+            if events[0]["partialResult"]["content"].is_array() {
+                whole_at.push(batch);
+            }
+        }
+        assert_eq!(
+            whole_at,
+            [
+                0,
+                OUTPUT_WHOLE_AFTER as usize,
+                2 * OUTPUT_WHOLE_AFTER as usize
+            ]
+        );
+    }
+
+    #[test]
+    fn slimming_a_batch_in_place_is_slimming_a_copy() {
+        let update = |timestamp: u64, text: &str| {
+            json!({"type": "message_update",
+                "message": {"role": "assistant", "timestamp": timestamp, "content": [{"type": "text", "text": text}]},
+                "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "x",
+                    "partial": {"role": "assistant", "content": [{"type": "text", "text": text}]}}})
+        };
+        let batch = vec![
+            update(1, "a"),
+            json!({"type": "tool_execution_start", "toolCallId": "c"}),
+            update(1, "ab"),
+            update(2, "b"),
+            update(2, "bc"),
+        ];
+        let (mut copy, mut owned) = (Slimmer::new(), Slimmer::new());
+        let slimmed = copy.slim(&batch).into_owned();
+        let mut in_place = batch.clone();
+        owned.slim_owned(&mut in_place);
+        assert_eq!(in_place, slimmed);
+        assert!(copy.mark().same(owned.mark()));
+    }
 }

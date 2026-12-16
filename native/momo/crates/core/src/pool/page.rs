@@ -33,7 +33,7 @@ use serde_json::{Map, Value, json};
 
 use super::drain::{Batch, EventDrain};
 use super::state::Ctx;
-use crate::remote::events::slim::{SharedBatch, Slimmer, main_copy};
+use crate::remote::events::slim::{PageOutputs, SharedBatch, Slimmer, main_copy};
 use crate::server::Events;
 
 /// The frame tables (were `sidecar.ts`' `FRAME_EVENTS` and the pool's `FORWARDED_TAB_EVENTS`), handed in by main at
@@ -60,10 +60,21 @@ pub(super) struct PageStream {
     pub main_full: bool,
     /// Subagent frames waiting for their batch.
     subagents: EventDrain,
-    /// One per window wired to the tab, in wiring order: its first update of a message stays whole.
-    slim: Vec<(i64, Slimmer)>,
+    /// One per window wired to the tab, in wiring order.
+    viewers: Vec<Viewer>,
+    /// What the wired windows hold of the running calls' output.
+    outputs: PageOutputs,
     /// The deadline a hub timer waits for.
     armed: Option<Instant>,
+}
+
+/// A window wired to the tab.
+struct Viewer {
+    win: i64,
+    /// Its first update of a message stays whole.
+    slim: Slimmer,
+    /// The output batch it joined at: a call whose last whole update went before it goes whole again.
+    joined: u64,
 }
 
 impl PageStream {
@@ -73,13 +84,17 @@ impl PageStream {
     }
 
     pub(super) fn wired(&mut self, win: i64) {
-        if !self.slim.iter().any(|(id, _)| *id == win) {
-            self.slim.push((win, Slimmer::new()));
+        if !self.viewers.iter().any(|viewer| viewer.win == win) {
+            self.viewers.push(Viewer {
+                win,
+                slim: Slimmer::new(),
+                joined: self.outputs.batch(),
+            });
         }
     }
 
     pub(super) fn unwired(&mut self, win: i64) {
-        self.slim.retain(|(id, _)| *id != win);
+        self.viewers.retain(|viewer| viewer.win != win);
     }
 }
 
@@ -364,6 +379,11 @@ pub(crate) fn lane_event(
             }
             with_stream(lane, |stream| {
                 stream.main.reset();
+                // Only a running stock omp's updates are known to hold a call's whole output; an exited one's
+                // lane keeps every update until the next spawn says what runs there.
+                stream.drain.whole_outputs(
+                    name == "sidecar.spawned" && data["executionHost"].as_str() != Some("agent"),
+                );
                 stream.omp_pid = if name == "sidecar.spawned" && data["executionHost"].is_null() {
                     data["pid"].as_u64().and_then(|pid| pid.try_into().ok())
                 } else {
@@ -793,13 +813,15 @@ impl Ctx {
         })
     }
 
-    /// The window missed pushes: the next update of each message of its tabs goes whole.
+    /// The window missed pushes: the next update of each message and each running call of its tabs goes whole.
     pub(super) fn resnapshot(&self, win: i64) {
         self.with(|pool| {
             for entry in &mut pool.entries {
-                for (id, slim) in &mut entry.page.slim {
-                    if *id == win {
-                        slim.reset();
+                let batch = entry.page.outputs.batch();
+                for viewer in &mut entry.page.viewers {
+                    if viewer.win == win {
+                        viewer.slim.reset();
+                        viewer.joined = batch;
                     }
                 }
             }
@@ -879,21 +901,38 @@ impl Ctx {
         });
     }
 
-    /// `EVENTS_BATCH` to every window wired to the tab, each slimmed by its own slimmer; windows that stand at the
-    /// same message get one push.
-    fn send_events(&self, tab: &str, events: Vec<Value>) {
-        type Group = (Vec<i64>, Option<std::sync::Arc<[Value]>>);
+    /// `EVENTS_BATCH` to every window wired to the tab: the running calls' output as the windows hold it, then each
+    /// window's own slimming; windows that stand at the same message get one push. The batch is changed where it
+    /// stands and copied only for windows that need a slimming of their own.
+    fn send_events(&self, tab: &str, mut events: Vec<Value>) {
+        type Group = (Vec<i64>, Option<std::sync::Arc<Vec<Value>>>);
         let groups = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             let wins = entry.full.clone()?;
+            let page = &mut entry.page;
+            for &win in &wins {
+                page.wired(win);
+            }
+            let joined = page
+                .viewers
+                .iter()
+                .filter(|viewer| wins.contains(&viewer.win))
+                .map(|viewer| viewer.joined)
+                .max()
+                .unwrap_or_default();
+            page.outputs.encode(&mut events, joined);
+            if let [win] = wins[..] {
+                let viewer = page.viewers.iter_mut().find(|viewer| viewer.win == win)?;
+                viewer.slim.slim_owned(&mut events);
+                return Some(vec![(wins, None)]);
+            }
             let mut shared = SharedBatch::default();
             let mut groups: Vec<Group> = Vec::new();
             for win in wins {
-                entry.page.wired(win);
-                let Some((_, slim)) = entry.page.slim.iter_mut().find(|(id, _)| *id == win) else {
+                let Some(viewer) = page.viewers.iter_mut().find(|viewer| viewer.win == win) else {
                     continue;
                 };
-                let out = slim.slim_shared(&events, &mut shared);
+                let out = viewer.slim.slim_shared(&events, &mut shared);
                 let same = groups.iter_mut().find(|(_, known)| match (known, &out) {
                     (None, None) => true,
                     (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
@@ -906,11 +945,13 @@ impl Ctx {
             }
             Some(groups)
         });
-        // There is at most one unslimmed group. Move the original events into its envelope.
-        let mut events = events;
+        // There is at most one unslimmed group: the batch itself goes in its envelope. A slimmed batch only its group
+        // holds (the shared batch is gone) is moved out of its `Arc`, not copied.
         for (wins, out) in groups.into_iter().flatten() {
             let payload = match out {
-                Some(out) => Value::Array(out.to_vec()),
+                Some(out) => Value::Array(
+                    std::sync::Arc::try_unwrap(out).unwrap_or_else(|out| (*out).clone()),
+                ),
                 None => Value::Array(std::mem::take(&mut events)),
             };
             self.send(wins, "EVENTS_BATCH", tab_payload(tab, payload));
@@ -1414,4 +1455,120 @@ async fn quota_frames_belong_to_one_turn_even_across_a_failed_switch_or_exit() {
     assert!(take().is_empty());
     crate::sidecar::unregister_test_lane(&first.id);
     crate::sidecar::unregister_test_lane("quota-replacement");
+}
+
+/// A running call's output through the pool's sender: each window rebuilds every update exactly, and a window that
+/// joins, is wired again (its tab shown again) or asks to start over (a paired page that missed pushes) gets the whole
+/// output first, in the one push the tab's windows share.
+#[tokio::test]
+async fn running_output_reaches_the_windows_once_and_whole_where_they_hold_none() {
+    use crate::remote::events::slim::{OUTPUT_SEQ, PageOutputsReader};
+    thread_local! {
+        static SENT: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    }
+    let local = crate::hub::Local {
+        ask: |_, _, _| Box::pin(async { Ok(Value::Null) }),
+        push: |_, item| SENT.with_borrow_mut(|out| out.push(item)),
+    };
+    crate::hub::open_local(&super::KIND, 717, &json!({}), local).unwrap();
+    let ctx = super::ctx_of(717).unwrap();
+    let tab = "output-view";
+    let mut entry = super::state::Entry::new(1, tab.into(), 6, "agent".into(), "ready".into());
+    entry.full = Some(vec![6]);
+    ctx.with(|p| p.entries.push(entry));
+    let log = |lines: usize| -> String {
+        (0..lines)
+            .map(|line| format!("[{line:>3}] Compiling crate-{line} v0.{line}.0\n"))
+            .collect()
+    };
+    let mut pages: HashMap<i64, PageOutputsReader> = HashMap::new();
+    // Sends `log(lines)` and answers the pushes' windows and whether the output went whole.
+    let mut step = |lines: usize| -> Vec<(Vec<i64>, bool)> {
+        let batch = vec![
+            json!({"type": "tool_execution_update", "toolCallId": "c1", "toolName": "bash",
+            "args": {"command": "make"}, "partialResult": {"content": [{"type": "text", "text": log(lines)}]}}),
+        ];
+        let _ = ctx.page_batch(tab, batch.clone(), None);
+        SENT.take()
+            .into_iter()
+            .filter(|item| item["channel"] == "EVENTS_BATCH")
+            .map(|item| {
+                let wins: Vec<i64> = serde_json::from_value(item["wins"].clone()).unwrap();
+                let payload = item["data"]["payload"].as_array().unwrap().clone();
+                assert!(payload[0].get(OUTPUT_SEQ).is_some());
+                for win in &wins {
+                    let rebuilt = pages.entry(*win).or_default().read(&payload);
+                    assert_eq!(rebuilt, batch, "window {win}, {lines} lines");
+                }
+                (wins, payload[0]["partialResult"]["content"].is_array())
+            })
+            .collect()
+    };
+    let wire = |win: i64, on: bool| {
+        ctx.with(|p| {
+            let entry = p.entry_mut(tab).unwrap();
+            let wins = entry.full.get_or_insert_with(Vec::new);
+            if on {
+                entry.page.wired(win);
+                wins.push(win);
+            } else {
+                entry.page.unwired(win);
+                wins.retain(|known| *known != win);
+            }
+        })
+    };
+    assert_eq!(step(10), [(vec![6], true)]);
+    assert_eq!(step(11), [(vec![6], false)]);
+    wire(7, true);
+    assert_eq!(step(12), [(vec![6, 7], true)]);
+    assert_eq!(step(13), [(vec![6, 7], false)]);
+    ctx.resnapshot(7);
+    assert_eq!(step(14), [(vec![6, 7], true)]);
+    assert_eq!(step(15), [(vec![6, 7], false)]);
+    // The tab hidden in window 6 and shown again: that window's page dropped nothing, but the core cannot know it.
+    wire(6, false);
+    assert_eq!(step(16), [(vec![7], false)]);
+    wire(6, true);
+    assert_eq!(step(17), [(vec![7, 6], true)]);
+    assert_eq!(step(18), [(vec![7, 6], false)]);
+}
+
+/// A batch keeps only a call's latest whole output while a stock omp runs on the lane: once it exits, the lane keeps
+/// every update until the next spawn says what runs there, and an agent backend's lane (updates that carry only what
+/// was added) never drops one.
+#[test]
+fn a_lane_keeps_only_a_calls_latest_output_while_a_stock_omp_runs_on_it() {
+    let (frames, _) = tokio::sync::mpsc::unbounded_channel();
+    let events = Events::new(&frames);
+    let lane = "whole-outputs";
+    let kept = || {
+        with_stream(lane, |stream| {
+            let now = Instant::now();
+            for text in ["make\n", "make\nok\n"] {
+                stream.drain.event(
+                    json!({"type": "tool_execution_update", "toolCallId": "c1", "toolName": "bash",
+                    "partialResult": {"content": [{"type": "text", "text": text}]}}),
+                    now,
+                );
+            }
+            let mut kept = Vec::new();
+            stream.drain.flush_events(&mut |batch| {
+                if let Batch::Events(batch) = batch {
+                    kept.extend(batch);
+                }
+            });
+            kept.len()
+        })
+    };
+    let spawned = |data: Value| lane_event(lane, "sidecar.spawned", data, None, false, &events);
+    assert_eq!(kept(), 2, "nothing spawned yet");
+    spawned(json!({"pid": 4242}));
+    assert_eq!(kept(), 1, "stock omp");
+    lane_event(lane, "sidecar.exited", json!({}), None, false, &events);
+    assert_eq!(kept(), 2, "exited");
+    spawned(json!({"pid": 4243, "executionHost": "wsl"}));
+    assert_eq!(kept(), 1, "WSL omp");
+    spawned(json!({"executionHost": "agent"}));
+    assert_eq!(kept(), 2, "agent backend");
+    STREAMS.with(|streams| streams.borrow_mut().remove(lane));
 }

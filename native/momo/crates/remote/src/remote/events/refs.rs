@@ -14,7 +14,7 @@ pub const ENDS_KEPT: usize = 256;
 
 const SENT: &str = "~sent";
 const TOOL: &str = "~tool";
-const OUTPUT: &str = "~output";
+pub(crate) const OUTPUT: &str = "~output";
 const ARGS: &str = "~args";
 const READ_GROUP: &str = "__ompReadGroup";
 
@@ -27,7 +27,7 @@ pub fn key_of(value: Option<&Value>) -> String {
     js::string_of(value)
 }
 
-fn is_terminal_end(event: &Value) -> bool {
+pub(crate) fn is_terminal_end(event: &Value) -> bool {
     js::type_of(event) == Some("agent_end") && event.get("isTerminal") != Some(&Value::Bool(false))
 }
 
@@ -519,7 +519,7 @@ impl ToolResultDecoder {
 }
 
 /// The text of an update whose output is one text block, as stock's bash, eval and task tools stream it.
-fn output_text(event: &Value) -> Option<&str> {
+pub fn output_text(event: &Value) -> Option<&str> {
     let content = js::field(event.get("partialResult"), "content")?.as_array()?;
     let [block] = content.as_slice() else {
         return None;

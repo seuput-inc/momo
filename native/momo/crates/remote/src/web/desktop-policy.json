@@ -117,7 +117,7 @@
 		"next_prompt_set",
 		"next_prompt_shown"
 	],
-	"protocol": 5,
+	"protocol": 6,
 	"features": {
 		"preview": true,
 		"upload": true,

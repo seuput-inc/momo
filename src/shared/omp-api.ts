@@ -54,6 +54,7 @@ import {
 	type IpcInstallBrowserRelayPayload,
 	type IpcSessionLinksChanged,
 	type IpcSessionsChanged,
+	type IpcTabListChangedPayload,
 	type IpcWorktreePromptAnswer,
 	type MenuAction,
 	type OmpApi,
@@ -96,10 +97,11 @@ import {
 } from "./preview";
 import { PROFILES_CHANGED, PROFILES_COMMAND, type ProfilesApi } from "./profiles";
 import { createSessionRpcClient, timeoutForCommand } from "./rpc-client";
-import type { RpcCommand, RpcResponse, SubagentFrame } from "./rpc-types";
+import type { AgentSessionEvent, RpcCommand, RpcResponse, SubagentFrame } from "./rpc-types";
 import { SCHEDULES_COMMAND, SCHEDULES_LOG, SCHEDULES_STATE } from "./schedule-channels";
 import { SIDEBAR_PROJECTS_COMMAND, SIDEBAR_PROJECTS_STATE } from "./sidebar-projects";
 import { SSH_TOOLS_AGENT, SSH_TOOLS_COMMAND, SSH_TOOLS_PROMPT, SSH_TOOLS_PROMPTS, SSH_TOOLS_STATE } from "./ssh-tools";
+import { ToolOutputRestorer } from "./tool-output-delta";
 import { TRACKERS_ACCOUNTS, TRACKERS_COMMAND } from "./tracker-channels";
 import type { TrackersApi } from "./trackers";
 import { TRANSCRIPTION_TARGET_COMMAND, type TranscriptionTargetApi } from "./transcription-target";
@@ -207,6 +209,29 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		(channel: string) =>
 		<T>(callback: (data: T, tabId: string) => void): (() => void) =>
 			subscribe<IpcActiveTabEnvelope<T>>(channel, envelope => callback(envelope.payload, envelope.tabId));
+	/**
+	 * A tab's event batches with each running call's output whole again (`tool-output-delta.ts`): every batch is
+	 * rebuilt once, before any listener filters it, and each listener of the same push gets that one result.
+	 */
+	const toolOutputs = new ToolOutputRestorer();
+	/**
+	 * What the page holds of a tab's running output goes with the tab: one this window closed or left (`tabs.close`),
+	 * one main's list for the window no longer names (its owner closed it, it went with its session). Nothing is held
+	 * before a batch listener, so the list is followed from the first one on, for the window's life: a listener that
+	 * resubscribes (an effect run again) must not find the outputs it held gone.
+	 */
+	let followingTabs = false;
+	const onEvents = <T>(callback: (events: T, tabId: string) => void): (() => void) => {
+		if (!followingTabs) {
+			followingTabs = true;
+			subscribe<IpcTabListChangedPayload>(IPC_EVENTS.TAB_LIST_CHANGED, list => {
+				if (Array.isArray(list?.tabs)) toolOutputs.retain(list.tabs.map(tab => tab.tabId));
+			});
+		}
+		return subscribe<IpcActiveTabEnvelope<T>>(IPC_EVENTS.EVENTS_BATCH, envelope =>
+			callback(toolOutputs.restore(envelope.tabId, envelope.payload), envelope.tabId),
+		);
+	};
 
 	function accountTarget(device?: string): ReturnType<NonNullable<OmpApi["accountTarget"]>> {
 		const invoke = (channel: string, ...args: unknown[]): Promise<never> =>
@@ -400,7 +425,10 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		},
 
 		events: {
-			onBatch: onActiveTab(IPC_EVENTS.EVENTS_BATCH),
+			onBatch: callback =>
+				onEvents<AgentSessionEvent[]>((events, tabId) => {
+					if (activeTabId === null || tabId === activeTabId) callback(events);
+				}),
 			onTabStatus: on(IPC_EVENTS.TAB_STATUS),
 			onExtensionUi: callback =>
 				subscribe<IpcExtensionUiPayload>(IPC_EVENTS.EXTENSION_UI, data =>
@@ -422,7 +450,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				),
 			onLogBatch: on(IPC_EVENTS.LOG_LINE),
 			onWorktreeWait: on(IPC_EVENTS.WORKTREE_WAIT),
-			onTabBatch: onTab(IPC_EVENTS.EVENTS_BATCH),
+			onTabBatch: onEvents,
 			onTabSidecarStatus: onTab(IPC_EVENTS.SIDECAR_STATUS),
 			onTabSubagentFrame: callback =>
 				onTab(IPC_EVENTS.SUBAGENT_FRAMES)<SubagentFrame[]>((frames, tabId) => {
@@ -633,8 +661,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			spawn: call(IPC_COMMANDS.SPAWN_TAB),
 			openBotChat: (botId, sessionPath, home) =>
 				transport.invoke(IPC_COMMANDS.OPEN_BOT_CHAT, { botId, sessionPath, ...(home && { home }) }),
-			close: (tabId, expectedTurn, options) =>
-				transport.invoke(
+			close: async (tabId, expectedTurn, options) => {
+				const closed = await transport.invoke<boolean>(
 					IPC_COMMANDS.CLOSE_TAB,
 					expectedTurn === undefined && !options?.rejectIfBusy
 						? { tabId }
@@ -643,7 +671,10 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 								...(expectedTurn === undefined ? {} : { expectedTurn }),
 								...(options?.rejectIfBusy ? { rejectIfBusy: true } : {}),
 							},
-				),
+				);
+				if (closed) toolOutputs.forget(tabId);
+				return closed;
+			},
 			setActive: async tabId => {
 				const switched = await transport.invoke<boolean>(IPC_COMMANDS.SET_ACTIVE_TAB, { tabId });
 				if (switched) activeTabId = tabId;
