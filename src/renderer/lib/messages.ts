@@ -125,6 +125,7 @@ export type TurnErrorKind =
 	| "certificate"
 	| "timeout"
 	| "connection"
+	| "antigravityMedia"
 	| "contextOverflow"
 	| "auth"
 	| "creditsOff"
@@ -156,6 +157,7 @@ const TURN_ERROR_ACTIONS: Record<TurnErrorKind, readonly TurnErrorAction[]> = {
 	certificate: ["retry", "openProviders"],
 	timeout: ["retry", "changeModel"],
 	connection: ["retry", "openProviders"],
+	antigravityMedia: [],
 	contextOverflow: ["compact", "changeModel"],
 	auth: ["openProviders", "changeModel"],
 	// Trying again only meets the same refusal: the ways on are the switch (Models & accounts) or another model.
@@ -182,6 +184,15 @@ function statusPattern(codes: string): RegExp {
 const TURN_ERROR_PATTERNS: ReadonlyArray<readonly [Exclude<TurnErrorKind, "unknown">, readonly RegExp[]]> = [
 	["aborted", [/request was aborted|operation was aborted|aborted by (?:the )?user|\babort ?error\b/i]],
 	["compaction", [/compaction freed too little|compaction failed|failed to compact|could not compact/i]],
+	// A notice carries the code. Restored turns contain only the adapter's diagnostic.
+	[
+		"antigravityMedia",
+		[
+			/^antigravity_media_limit$/,
+			/^Antigravity could(?:n't| not) take this request's images\./,
+			/^This message's images come to [\d.]+ MiB, more than the 24 MiB Antigravity takes/,
+		],
+	],
 	// Before `rateLimit`: the bridge's refusal is worded as a usage limit too (the limit wait reads that).
 	["creditsOff", [CREDIT_SPEND_OFF_WORDING]],
 	["rateLimit", [statusPattern("429"), /rate[ _-]?limit|too many requests|quota|usage limit|insufficient_quota/i]],

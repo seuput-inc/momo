@@ -95,9 +95,17 @@ export function noticeToast(event: NoticeEvent, fallbackBackend?: NoticeBackend)
 			};
 		}
 		if (variant === "error") {
-			const failure = turnErrorToast(event.message);
+			const failure = turnErrorToast(code === "antigravity_media_limit" ? code : event.message);
 			if (failure.kind !== "unknown") {
 				return { variant, title: failure.title, message: failure.message, detail: errorDetail(event.message) };
+			}
+			if (code === "antigravity_media_recovery_failed") {
+				return {
+					variant,
+					title: translate("events.providerError", { provider }),
+					message: translate("events.antigravityMediaRecoveryFailed"),
+					detail: errorDetail(event.message),
+				};
 			}
 		}
 		const titleKey =

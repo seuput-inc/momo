@@ -1,10 +1,11 @@
 //! Resolve paths before any billable work. Publish a new file without clobbering
 //! an existing one, even if another request chose the same name while we waited.
 use super::{Arguments, RegisteredAccount, resolve_confined_path};
-use image::{ImageFormat, ImageReader, Limits};
+use crate::agent::attachments::image_reader as reader;
+use image::ImageFormat;
 use std::{
     fs,
-    io::{Cursor, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -23,25 +24,6 @@ fn format(path: &Path) -> Result<ImageFormat, String> {
         Ok(f @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => Ok(f),
         _ => Err("Choose a .png, .jpg or .webp output path.".into()),
     }
-}
-
-fn reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, String> {
-    const INVALID: &str = "Expected a PNG, JPEG or WebP image.";
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|_| INVALID)?;
-    if !matches!(
-        reader.format(),
-        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
-    ) {
-        return Err(INVALID.into());
-    }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(128 * 1024 * 1024);
-    reader.limits(limits);
-    Ok(reader)
 }
 
 pub(super) fn prepare(cwd: &Path, args: &Arguments) -> Result<Files, String> {

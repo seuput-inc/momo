@@ -1,6 +1,44 @@
 use super::types::{AgentError, BackendId, ProviderCliKind, TurnAttachment};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use image::{ImageFormat, ImageReader, Limits};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, io::Cursor};
+
+/// The bounded raster reader shared by reference images and Antigravity prompts.
+pub(super) fn image_reader(bytes: &[u8]) -> Result<ImageReader<Cursor<&[u8]>>, String> {
+    const INVALID: &str = "Expected a PNG, JPEG or WebP image.";
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| INVALID)?;
+    if !matches!(
+        reader.format(),
+        Some(ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)
+    ) {
+        return Err(INVALID.into());
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    Ok(reader)
+}
+
+/// One prompt may combine a paste and several independent reports. Compare validated
+/// base64 before any lossy conversion, never names or paths. A later turn needs its
+/// own images again because the provider may have compacted away earlier ones.
+#[derive(Clone, Default)]
+pub struct InlineImageSet(HashSet<[u8; 32]>);
+
+impl InlineImageSet {
+    pub fn insert(&mut self, image: &TurnAttachment) -> bool {
+        image
+            .data_base64
+            .as_deref()
+            .is_none_or(|data| self.0.insert(Sha256::digest(data).into()))
+    }
+}
 
 /// Decoded inline images. A report, a batch of reports and an agy prompt share the same ceiling.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -18,6 +56,9 @@ impl InlineMedia {
     pub fn images<'a>(images: impl IntoIterator<Item = &'a TurnAttachment>) -> Self {
         let mut total = Self::default();
         for image in images {
+            if image.data_base64.is_none() {
+                continue;
+            }
             total.count += 1;
             total.bytes = total.bytes.saturating_add(decoded_len(image));
         }
@@ -139,6 +180,17 @@ fn decoded_len_matches_the_decoded_payload() {
     assert_eq!(
         InlineMedia::images(&pictures()),
         InlineMedia { count: 2, bytes: 2 }
+    );
+}
+
+#[test]
+fn file_references_never_count_as_inline_media() {
+    let mut images = pictures();
+    images[0].path = Some("picture.png".into());
+    images[0].data_base64 = None;
+    assert_eq!(
+        InlineMedia::images(&images),
+        InlineMedia { count: 1, bytes: 1 }
     );
 }
 

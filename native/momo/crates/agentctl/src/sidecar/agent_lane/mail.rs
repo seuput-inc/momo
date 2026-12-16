@@ -1,6 +1,6 @@
 //! A non-stock lane receives worker mail through its own adapter and journal.
 use super::*;
-use crate::agent::attachments::{self, InlineMedia};
+use crate::agent::attachments::{self, InlineImageSet, InlineMedia};
 use crate::agent::journal::{JournalEntry, SessionMail};
 use crate::agentctl::journal::attachments::AttachmentStore;
 use crate::relock::Relock;
@@ -70,6 +70,13 @@ fn prefix(key: &str, body: &str, references: &str, shortened: bool) -> String {
     }
 }
 
+// Roll both back together if a report cannot fit its receipt in the text budget.
+#[derive(Clone, Default)]
+struct PictureBudget {
+    inline: InlineMedia,
+    seen: InlineImageSet,
+}
+
 struct BatchNote {
     position: usize,
     text: String,
@@ -107,12 +114,20 @@ impl AgentBackend {
     fn limit_pictures(
         &self,
         pictures: Vec<TurnAttachment>,
-        used: &mut InlineMedia,
+        budget: &mut PictureBudget,
     ) -> Result<(Vec<TurnAttachment>, String), Fault> {
         let mut inline = Vec::new();
         let mut references = String::new();
         for image in pictures {
-            if used.admit(attachments::decoded_len(&image), InlineMedia::TURN_LIMIT) {
+            if self.backend == BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
+                && !budget.seen.insert(&image)
+            {
+                continue;
+            }
+            if budget
+                .inline
+                .admit(attachments::decoded_len(&image), InlineMedia::TURN_LIMIT)
+            {
                 inline.push(image);
             } else {
                 let path = self.keep_mail_file(attachments::decoded(&image).map_err(fault)?)?;
@@ -127,11 +142,11 @@ impl AgentBackend {
         note: &SessionMail,
         position: usize,
         important: bool,
-        used: &mut InlineMedia,
+        budget: &mut PictureBudget,
     ) -> Result<BatchNote, Fault> {
         let (body, blocks) = parts(&note.content)?;
         let pictures = mail_images(blocks, self.backend)?;
-        let (images, refs) = self.limit_pictures(pictures, used)?;
+        let (images, refs) = self.limit_pictures(pictures, budget)?;
         let mut text = prefix(&note.key, &body, &refs, false);
         // Reserve every decision in full before spending anything on optional text.
         // A quiet report still needs its receipt and every file path, even when shortened.
@@ -182,7 +197,11 @@ impl AgentBackend {
             return;
         }
         // The current request (including a wake) already has first claim on both budgets.
-        let mut used = InlineMedia::images(&input.attachments);
+        let mut used = PictureBudget::default();
+        if self.backend == BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity) {
+            input.attachments.retain(|image| used.seen.insert(image));
+        }
+        used.inline = InlineMedia::images(&input.attachments);
         let mut room = if input
             .turn_id
             .as_deref()
@@ -205,7 +224,7 @@ impl AgentBackend {
         let mut batch = Vec::new();
         let mut seen = HashSet::new();
         for (position, important, note) in order {
-            let mut budget = used;
+            let mut budget = used.clone();
             let mut prepared = match self.batch_note(&note, position, important, &mut budget) {
                 Ok(prepared) => prepared,
                 Err(error) => {
@@ -650,7 +669,8 @@ impl AgentBackend {
                 .any(|item| item.request["turnId"] == key);
             if !already_running && !queued {
                 // Bound even a wake replayed by an older sender before prompt validation.
-                let (inline, refs) = self.limit_pictures(pictures, &mut InlineMedia::default())?;
+                let (inline, refs) =
+                    self.limit_pictures(pictures, &mut PictureBudget::default())?;
                 text.push_str(&refs);
                 if text.starts_with("<momo-mail ") && text.len() + key.len() + 3 > MAIL_BYTES {
                     text = self.oversized_report(&text)?;
@@ -804,6 +824,29 @@ mod tests {
                 .count(),
             12
         );
+    }
+
+    #[test]
+    fn mail_batch_duplicates_leave_room_for_other_images_and_keep_every_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let mut input = TurnInput::text("compare");
+        input.attachments.push(TurnAttachment {
+            name: "wake.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: Some("AQ==".into()),
+            path: None,
+        });
+        lane.mail_notes.push(report(0, "progress", "first", &[2]));
+        for i in 1..=6 {
+            lane.mail_notes.push(report(i, "progress", "same", &[1]));
+        }
+        lane.include_mail_notes(&mut input);
+        assert_eq!(input.attachments.len(), 2);
+        assert_eq!(attachments::decoded(&input.attachments[1]).unwrap(), [2]);
+        for i in 0..=6 {
+            assert!(input.prompt.contains(&format!("[momo-mail:{i}]")));
+        }
     }
 
     #[test]

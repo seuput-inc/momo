@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { translate } from "./i18n";
+import { loadLocale, setLanguageOverride, translate } from "./i18n";
 import { noticeToast } from "./notice-toast";
 
 // Stock omp writes its notices in English (session/session-advisors.ts, session-maintenance.ts); the toast speaks the
@@ -74,6 +74,36 @@ describe("noticeToast", () => {
 		expect(
 			noticeToast({ type: "notice", level: "info", message: "Advisor started", source: "advisor" })?.message,
 		).toBe("Advisor started");
+	});
+
+	it.each(["ko", "en"] as const)("localizes Antigravity image failures in %s", async lang => {
+		await loadLocale(lang);
+		setLanguageOverride(lang);
+		try {
+			const failed = noticeToast({
+				type: "notice",
+				level: "error",
+				code: "antigravity_media_recovery_failed",
+				message: "upstream unavailable",
+			});
+			expect(failed?.message).toBe(translate("events.antigravityMediaRecoveryFailed"));
+			expect(failed?.detail).toBe("upstream unavailable");
+			for (const message of [
+				"Antigravity couldn't take this request's images. Send fewer or smaller images.",
+				"This message's images come to 24.1 MiB, more than the 24 MiB Antigravity takes in one request, so it was not sent. Send fewer or smaller images.",
+			]) {
+				const toast = noticeToast({ type: "notice", level: "error", code: "antigravity_media_limit", message });
+				expect(toast).toEqual({
+					variant: "error",
+					title: translate("turnError.antigravityMedia.title"),
+					message: translate("turnError.antigravityMedia.guidance"),
+					detail: message,
+				});
+				expect(toast?.message).toMatch(lang === "ko" ? /이미지/ : /images/);
+			}
+		} finally {
+			setLanguageOverride(null);
+		}
 	});
 
 	it("labels non-OMP provider CLI notices with their provider name and never 'omp notice' or raw snake_case codes", () => {

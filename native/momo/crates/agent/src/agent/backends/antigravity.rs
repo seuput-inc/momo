@@ -4068,11 +4068,22 @@ impl AgentAdapter for AntigravityCliAdapter {
         let cancel_grace = self.cancel_grace;
         Box::pin(async move {
             let runtime = runtime?;
-            let mut input = input;
             // Journal exactly the images sent. Both the first prompt and any recovery use this same input.
-            crate::agent::attachments::validate(backend, &input.attachments)?;
-            let files = media::prepare(&mut input)?;
-            runtime.image_files.relock().extend(files);
+            // Decode and resize off the async runtime, without holding a journal or ACP lock.
+            let input = if input.attachments.is_empty() {
+                input
+            } else {
+                let (input, files) = tokio::task::spawn_blocking(move || {
+                    let mut input = input;
+                    crate::agent::attachments::validate(backend, &input.attachments)?;
+                    let files = media::prepare(&mut input)?;
+                    Ok::<_, AgentError>((input, files))
+                })
+                .await
+                .map_err(std::io::Error::other)??;
+                runtime.image_files.relock().extend(files);
+                input
+            };
             let my_gen = input.turn_gen;
             runtime.journal.record_user(&input)?;
             // Where this message is in the journal: a new conversation that continues the chat gets what came
@@ -4183,8 +4194,11 @@ impl AgentAdapter for AntigravityCliAdapter {
                         res = ensure_acp_session(&runtime_bg, &shared_pool, &input, opening) => {
                             Some(res.map_err(|err| {
                                 let msg = err.to_string();
-                                let (code, message) =
-                                    normalize_antigravity_error("antigravity_error", None, &msg, None);
+                                let fallback = match opening {
+                                    Opening::Current => "antigravity_error",
+                                    Opening::Continue { .. } => media::RECOVERY_CODE,
+                                };
+                                let (code, message) = normalize_antigravity_error(fallback, None, &msg, None);
                                 (msg, code, message)
                             }))
                         }
@@ -4270,8 +4284,9 @@ impl AgentAdapter for AntigravityCliAdapter {
                 // At most one new conversation per turn: refused there too, the turn ends.
                 let mut continued = opening != Opening::Current;
                 if continued {
-                    let notice = failure(media::CONTINUED_CODE, media::CONTINUED.to_owned());
-                    let _ = send_tagged(&tx, my_gen, &runtime_bg, notice).await;
+                    eprintln!(
+                        "[antigravity] continuing with text history (pending={handoff_pending}, held={held_media:?}, incoming={turn_media:?})"
+                    );
                     prompt_text =
                         continuation_prompt(&runtime_bg, turn_input, &effective_prompt, false);
                 }
@@ -4345,9 +4360,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                                         runtime_bg.live_cache.relock().begin_turn(child_gen);
                                         *runtime_bg.active_turn_child.relock() = Some(child_gen);
                                         *runtime_bg.guard_refusals.relock() = BotRefusals::default();
-                                        let notice =
-                                            failure(media::CONTINUED_CODE, media::CONTINUED.to_owned());
-                                        let _ = send_tagged(&tx, my_gen, &runtime_bg, notice).await;
+                                        eprintln!("[antigravity] retrying with text history after media refusal (held={held_media:?}, incoming={turn_media:?})");
                                         prompt_text = continuation_prompt(
                                             &runtime_bg, turn_input, &effective_prompt, cut_off,
                                         );
@@ -4357,7 +4370,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                                     }
                                     Some(Err(err)) => {
                                         let (err_code, err_msg) = normalize_antigravity_error(
-                                            "antigravity_error",
+                                            media::RECOVERY_CODE,
                                             None,
                                             &err.to_string(),
                                             None,
@@ -4395,7 +4408,12 @@ impl AgentAdapter for AntigravityCliAdapter {
                                     if denied && err_code == "antigravity_error" {
                                         TurnFinishReason::Interrupted
                                     } else {
-                                        closing.push(failure(&err_code, err_msg));
+                                        let code = if continued && err_code == "antigravity_error" {
+                                            media::RECOVERY_CODE
+                                        } else {
+                                            &err_code
+                                        };
+                                        closing.push(failure(code, err_msg));
                                         TurnFinishReason::Error
                                     }
                                 }
@@ -9021,7 +9039,11 @@ while IFS= read -r line; do
         {refuse}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"{refusal}\"}}}}" ;;
         {fail}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"upstream unavailable\"}}}}" ;;
         {hold_once})
-          if [ -z "$hung" ]; then hung=1; held=$id; else answer; fi
+          if [ -z "$hung" ]; then
+            hung=1
+            held=$id
+            echo "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"$sid\",\"update\":{{\"sessionUpdate\":\"usage_update\",\"used\":123,\"size\":1024}}}}}}"
+          else answer; fi
           ;;
         *) answer ;;
       esac
@@ -9110,6 +9132,15 @@ done"#,
     }
 
     #[cfg(unix)]
+    fn numbered_image(i: u8) -> crate::agent::TurnAttachment {
+        use base64::Engine as _;
+        png(
+            &format!("shot{i}.png"),
+            &base64::engine::general_purpose::STANDARD.encode([i]),
+        )
+    }
+
+    #[cfg(unix)]
     fn media_turn(
         prompt: &str,
         turn_gen: u64,
@@ -9188,8 +9219,8 @@ done"#,
     }
 
     #[cfg(unix)]
-    fn is_continued_notice(event: &AgentEvent) -> bool {
-        matches!(event, AgentEvent::Error { code, .. } if code == media::CONTINUED_CODE)
+    fn held_prompt_started(event: &AgentEvent) -> bool {
+        matches!(event, AgentEvent::Usage { usage } if usage.context_tokens == Some(123))
     }
 
     #[cfg(unix)]
@@ -9221,7 +9252,7 @@ done"#,
         adapter.send_turn(&session, turn).await.unwrap();
         let seen = until_finished(&mut events).await;
 
-        assert_eq!(error_codes(&seen), [media::CONTINUED_CODE], "{seen:?}");
+        assert!(error_codes(&seen).is_empty(), "{seen:?}");
         assert_eq!(reply_text(&seen), "Recovered answer.");
         let (reason, handle) = finished_handle(&seen);
         assert_eq!(reason, TurnFinishReason::Completed);
@@ -9301,11 +9332,7 @@ done"#,
         let turn = media_turn("again", 1, vec![png("now.png", "bm93")]);
         adapter.send_turn(&session, turn).await.unwrap();
         let seen = until_finished(&mut events).await;
-        assert_eq!(
-            error_codes(&seen),
-            [media::CONTINUED_CODE, media::LIMIT_CODE],
-            "{seen:?}"
-        );
+        assert_eq!(error_codes(&seen), [media::LIMIT_CODE], "{seen:?}");
         assert!(seen.iter().any(
             |e| matches!(e, AgentEvent::Error { code, message, .. } if code == media::LIMIT_CODE && message == media::REFUSED)
         ));
@@ -9345,7 +9372,7 @@ done"#,
         let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
         let images = (0..18)
             .map(|i| {
-                let mut image = png(&format!("shot{i}.png"), "bm93");
+                let mut image = numbered_image(i);
                 image.path = Some(dir.path().join(&image.name));
                 image
             })
@@ -9375,7 +9402,7 @@ done"#,
             rpc_sessions(dir.path(), "session/prompt"),
             ["conv-full", "conv-fresh-1"]
         );
-        assert_eq!(error_codes(&seen), [media::CONTINUED_CODE], "{seen:?}");
+        assert!(error_codes(&seen).is_empty(), "{seen:?}");
         assert_eq!(finished_handle(&seen).0, TurnFinishReason::Completed);
         adapter.stop(&mut session).await.unwrap();
     }
@@ -9388,11 +9415,16 @@ done"#,
         let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(dir.path(), false))
             .with_journal_store(store);
         let (mut session, mut events) = media_tab(&adapter, dir.path(), None).await;
-        for (i, count) in [6, 5, 1, 1].into_iter().enumerate() {
-            let turn = media_turn("check", i as u64 + 1, vec![png("tiny.png", "YQ=="); count]);
+        for (i, range) in [0..6, 6..11, 11..12, 12..13].into_iter().enumerate() {
+            let turn = media_turn("check", i as u64 + 1, range.map(numbered_image).collect());
             adapter.send_turn(&session, turn).await.unwrap();
             let seen = until_finished(&mut events).await;
-            assert_eq!(seen.iter().any(is_continued_notice), i == 2, "{seen:?}");
+            assert!(error_codes(&seen).is_empty(), "{seen:?}");
+            if i == 2 {
+                let (_, text) = last_prompt(dir.path());
+                assert!(text.contains("Assistant: Recovered answer."), "{text}");
+                assert!(text.ends_with("Current user message:\ncheck"));
+            }
             assert_eq!(finished_handle(&seen).0, TurnFinishReason::Completed);
         }
         assert_eq!(
@@ -9405,6 +9437,63 @@ done"#,
             ]
         );
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_counts_only_the_wire_copy_after_a_restart() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use image::ImageEncoder as _;
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+
+        // A 3 MiB Retina screenshot with the same bytes attached twice (e.g. two reports).
+        let mut bytes = Vec::new();
+        PngEncoder::new_with_quality(
+            &mut bytes,
+            CompressionType::Uncompressed,
+            FilterType::NoFilter,
+        )
+        .write_image(
+            &vec![200; 3072 * 384 * 3],
+            3072,
+            384,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+        let shot = png("screen.png", &STANDARD.encode(&bytes));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(dir.path(), false))
+            .with_journal_store(Arc::clone(&store));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), None).await;
+        adapter
+            .send_turn(&session, media_turn("inspect", 1, vec![shot.clone(), shot]))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        assert!(error_codes(&seen).is_empty());
+        let native = started_handle(&seen).native_id;
+        adapter.stop(&mut session).await.unwrap();
+
+        let frames = prompts_sent(dir.path());
+        let blocks = frames[0]["params"]["prompt"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[1]["mimeType"], "image/jpeg");
+        let sent = STANDARD
+            .decode(blocks[1]["data"].as_str().unwrap())
+            .unwrap();
+        assert!(sent.len() < bytes.len() / 4);
+        let picture = image::load_from_memory(&sent).unwrap();
+        assert_eq!((picture.width(), picture.height()), (2048, 256));
+        let journal = crate::agent::journal::CliTranscriptJournal::new(
+            adapter.id(),
+            dir.path().into(),
+            None,
+            Some(store),
+            Some(&native),
+        );
+        let held = journal.media_before(journal.turn_input());
+        assert_eq!((held.count, held.bytes), (1, sent.len() as u64));
     }
 
     /// Before a message goes out: one whose images would take what Momo sent into the conversation past the budget goes
@@ -9428,7 +9517,7 @@ done"#,
         let turn = media_turn("one more", 1, vec![png("now.png", "bm93")]);
         adapter.send_turn(&session, turn).await.unwrap();
         let seen = until_finished(&mut events).await;
-        assert_eq!(error_codes(&seen), [media::CONTINUED_CODE], "{seen:?}");
+        assert!(error_codes(&seen).is_empty(), "{seen:?}");
         assert_eq!(reply_text(&seen), "Recovered answer.");
         // The lane moves the chat as the turn starts.
         let started = seen.iter().find_map(|e| match e {
@@ -9508,7 +9597,7 @@ done"#,
         let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
         let turn = media_turn("what now?", 1, vec![png("now.png", "bm93")]);
         adapter.send_turn(&session, turn).await.unwrap();
-        until_event(&mut events, is_continued_notice).await;
+        until_event(&mut events, held_prompt_started).await;
         assert!(adapter.interrupt_for_steer(&session, 1));
         let steer = media_turn("actually, this", 2, Vec::new());
         adapter.send_turn(&session, steer).await.unwrap();
@@ -9597,7 +9686,7 @@ done"#,
         turn.model_override = Some("gemini-3-pro".into());
         adapter.send_turn(&session, turn).await.unwrap();
         let seen = until_finished(&mut events).await;
-        assert!(!seen.iter().any(is_continued_notice), "{seen:?}");
+        assert_eq!(error_codes(&seen), [media::RECOVERY_CODE], "{seen:?}");
         let (reason, handle) = finished_handle(&seen);
         assert_eq!(reason, TurnFinishReason::Error);
         let handle = handle.unwrap();
@@ -9616,7 +9705,7 @@ done"#,
         let turn = media_turn("once more", 2, Vec::new());
         adapter.send_turn(&session, turn).await.unwrap();
         let seen = until_finished(&mut events).await;
-        assert_eq!(error_codes(&seen), [media::CONTINUED_CODE], "{seen:?}");
+        assert!(error_codes(&seen).is_empty(), "{seen:?}");
         assert_eq!(reply_text(&seen), "Recovered answer.");
         assert_eq!(
             rpc_sessions(dir.path(), "session/resume"),
@@ -9680,12 +9769,15 @@ done"#,
             let turn = media_turn("again", 1, vec![png("now.png", "bm93")]);
             adapter.send_turn(&session, turn).await.unwrap();
             if ending == "stopped" {
-                until_event(&mut events, is_continued_notice).await;
+                until_event(&mut events, held_prompt_started).await;
                 adapter.interrupt(&session).await.unwrap();
             }
             let seen = until_finished(&mut events).await;
             let (reason, handle) = finished_handle(&seen);
             assert_ne!(reason, TurnFinishReason::Completed, "{ending}: {seen:?}");
+            if ending == "failed" {
+                assert_eq!(error_codes(&seen), [media::RECOVERY_CODE]);
+            }
             assert_eq!(handle.unwrap().native_id, "conv-fresh-1", "{ending}");
 
             let turn = media_turn("next", 2, Vec::new());
