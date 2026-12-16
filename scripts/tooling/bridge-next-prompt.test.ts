@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { NextPromptState, NextPromptUpdate } from "../../resources/gui-bridge/modes/next-prompt-contracts";
-import { cleanCandidates, SentMessages, SUGGEST_DEBOUNCE_MS } from "../../resources/gui-bridge/modes/next-prompt-core";
+import {
+	cleanCandidates,
+	renderTranscript,
+	SentMessages,
+	SUGGEST_DEBOUNCE_MS,
+} from "../../resources/gui-bridge/modes/next-prompt-core";
 import {
 	type EngineEnv,
 	handlers,
@@ -80,6 +85,76 @@ afterEach(() => {
 	resetNextPromptState();
 	setNextPromptStock(undefined);
 	vi.useRealTimers();
+});
+
+const recovery = ["응답이 없는데 지금 상태 알려줘", "에러나 로그 남은 거 있으면 보여줘", "마지막 작업 다시 실행해줘"];
+const mail = { role: "custom", customType: "momo.mail", content: "<momo-mail>done</momo-mail>" };
+const routine = { ...mail, content: `${mail.content}\nOne of your routines started this turn: act on it now.` };
+const question = { role: "user", content: "테스트 결과 알려줘" };
+
+it.each([
+	[question, "NO_REPLY"],
+	[mail, "Checked the feed.\n**NO_REPLY**"],
+	[
+		routine,
+		[
+			{ type: "thinking", thinking: "ok" },
+			{ type: "text", text: "NO_" },
+			{ type: "text", text: "REPLY" },
+		],
+	],
+	[mail, []],
+	[{ role: "user", content: routine.content }, ""],
+	[{ role: "user", synthetic: true, content: "continue" }, ""],
+	[{ role: "system", content: "continue" }, ""],
+] as const)("does not ask for recovery after a quiet turn %j → %j, even on refresh", async (start, content) => {
+	const { run, state, calls, updates, trigger, session } = rig();
+	await state();
+	trigger("agent_start");
+	session.messages = [...session.messages, start, { role: "assistant", stopReason: "stop", content }];
+	trigger("agent_end");
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	calls[0]?.answer(recovery.join("\n"));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(updates).toEqual([]);
+	await run("next_prompt_refresh", { reason: "refresh" });
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	expect(calls).toHaveLength(0);
+	expect((await state()).last?.candidates ?? []).toEqual([]);
+});
+
+it.each(["stop", "error"])("keeps recovery for the person's own empty answer (%s)", async stopReason => {
+	const { state, calls, updates, trigger, session } = rig();
+	await state();
+	session.messages = [
+		mail,
+		{ role: "assistant", content: "NO_REPLY" },
+		question,
+		{ role: "assistant", stopReason, content: [] },
+	];
+	trigger("agent_end");
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	expect(calls).toHaveLength(1);
+	calls[0].answer(recovery.join("\n"));
+	await vi.advanceTimersByTimeAsync(0);
+	expect(updates[0]?.candidates).toEqual(recovery);
+});
+
+it("leaves mail and quiet answers out of subsequent suggestions and inline context, preserving quotations", () => {
+	const transcript = renderTranscript(
+		[
+			question,
+			{ role: "assistant", content: "통과했습니다." },
+			{ role: "user", content: routine.content },
+			{ role: "assistant", content: "Checked the feed.\nNO_REPLY" },
+			{ role: "user", content: "NO_REPLY" },
+			{ role: "assistant", content: "NO_REPLY는 조용히 끝내는 표시입니다." },
+		],
+		4000,
+	);
+	expect(transcript).toBe(
+		"user: 테스트 결과 알려줘\nassistant: 통과했습니다.\nuser: NO_REPLY\nassistant: NO_REPLY는 조용히 끝내는 표시입니다.",
+	);
 });
 
 it("shares one in-flight and cached suggestion across visibility changes and empty drafts", async () => {

@@ -13,6 +13,7 @@
  * ranked lines and a different skip token; src/main/bridge-next-prompt-stock.test.ts
  * pins the single-line behaviour to the installed stock function.
  */
+import { MAIL_CUSTOM_TYPE } from "../agent-control-contracts";
 import { isUtf8Mojibake } from "../mojibake";
 import {
 	ASKED_CANDIDATE_CHARS_CJK,
@@ -25,6 +26,7 @@ import {
 	type NextPromptTrigger,
 	type NextPromptUnavailable,
 } from "./next-prompt-contracts";
+import { isQuietResult } from "./quiet-result";
 
 // ───────────────────────────── candidates ─────────────────────────────
 
@@ -571,10 +573,9 @@ export class WorkInHand {
 export function sentTexts(messages: readonly unknown[]): string[] {
 	const texts: string[] = [];
 	for (const message of messages) {
-		if (!isRec(message) || message.role !== "user" || message.synthetic === true || message.attribution === "agent")
-			continue;
+		if (!isRec(message) || message.role !== "user") continue;
 		const text = messageText(message).trim();
-		if (text && !text.startsWith("/") && !text.startsWith("<")) texts.push(text);
+		if (text && !text.startsWith("/") && !text.startsWith("<") && !internalPrompt(message, text)) texts.push(text);
 	}
 	return texts;
 }
@@ -768,7 +769,7 @@ function str(value: unknown): string | undefined {
 }
 
 /** Plain text of a message's content (a string, or text blocks). */
-export function messageText(message: unknown): string {
+export function messageText(message: unknown, separator = "\n"): string {
 	if (!isRec(message)) return "";
 	const content = message.content;
 	if (typeof content === "string") return content;
@@ -776,7 +777,38 @@ export function messageText(message: unknown): string {
 	return content
 		.map(block => (isRec(block) && block.type === "text" && typeof block.text === "string" ? block.text : ""))
 		.filter(Boolean)
-		.join("\n");
+		.join(separator);
+}
+
+/** A wake is normally custom mail. Restored backend history can carry its envelope in a user row. */
+function internalPrompt(message: Rec, text: string): boolean {
+	return (
+		message.synthetic === true || message.attribution === "agent" || /^(?:<momo-mail[\s>]|\[momo-mail:)/.test(text)
+	);
+}
+
+function quietAnswer(message: Rec, text: string): boolean {
+	if (message.stopReason === "error" || message.errorMessage || message.isError) return false;
+	// A text block can start a marker line or split the token in two.
+	return isQuietResult(text) || (Array.isArray(message.content) && isQuietResult(messageText(message, "")));
+}
+
+/** A silent wake has nothing to follow up. Keep recovery for the person's own empty or failed answer. */
+export function hasSuggestionReply(messages: readonly unknown[]): boolean {
+	let answered = false;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (!isRec(message)) continue;
+		if (message.role === "assistant" && !answered) {
+			const text = messageText(message).trim();
+			if (text) return !quietAnswer(message, text);
+			answered = true;
+		}
+		if (message.role === "user") return answered && !internalPrompt(message, messageText(message).trim());
+		if (message.role === "system" || (message.role === "custom" && message.customType === MAIL_CUSTOM_TYPE))
+			return false;
+	}
+	return answered;
 }
 
 /** Tools that write files, and where stock reports the path (`details.path` / `details.perFileResults[].path`). */
@@ -1025,10 +1057,10 @@ export function renderTranscript(messages: readonly unknown[], budget: number): 
 		let row: string | undefined;
 		if (message.role === "user") {
 			const text = messageText(message).trim();
-			if (text) row = `user: ${clipMiddle(text, USER_MESSAGE_CHARS)}`;
+			if (text && !internalPrompt(message, text)) row = `user: ${clipMiddle(text, USER_MESSAGE_CHARS)}`;
 		} else if (message.role === "assistant") {
 			const text = messageText(message).trim();
-			if (text) {
+			if (text && !quietAnswer(message, text)) {
 				row = `assistant: ${clipMiddle(text, latestReply ? LATEST_ASSISTANT_CHARS : ASSISTANT_MESSAGE_CHARS)}`;
 				latestReply = false;
 			}

@@ -17,6 +17,8 @@ import type { ScheduleEvent, ScheduleFrequency } from "./schedules";
 import type { HubSkill, SkillHubAnswer, SkillHubParams } from "./skills-hub";
 import type { ApprovalMode } from "./tool-approval";
 
+export { isQuietResult, NO_REPLY } from "../../resources/gui-bridge/modes/quiet-result";
+
 /**
  * Whether this build has bots: the registry and a way to make the first one (`momo_bot create`, the `momo bot`
  * CLI). The Bots navigation row and page (orca-look-shell) show only while it is true.
@@ -36,9 +38,6 @@ export interface ItemsV2Change {
 export const ITEM_STALE_DAYS = 7;
 /** Days a closed item stays in the state after it closed. */
 export const ITEM_CLOSED_KEPT_DAYS = 7;
-/** A bot answer ending in this line (any Markdown around it) is a quiet result: nothing is posted. */
-export const NO_REPLY = "NO_REPLY";
-
 export interface Bot extends Partial<BotAppearance> {
 	id: string;
 	/** Read-time capability of this bot's host: itemBatch records the command and its result. */
@@ -700,22 +699,6 @@ export interface BotsApi {
 	pickPackage(typeLabel: string): Promise<string | null>;
 	exportPackage(request: Omit<BotExportRequest, "action">): Promise<{ file: string }>;
 	onState(callback: (state: BotsState) => void): () => void;
-}
-
-/**
- * Whether a bot's (or a routine's) answer is a quiet result: its last non-empty line, Markdown dressing aside
- * (`**`, `_`, backticks, a heading's or a list's mark, a trailing period), is `NO_REPLY`. After Orca's
- * `bot-quiet-result.ts`, re-implemented.
- */
-export function isQuietResult(answer: string): boolean {
-	const last = answer
-		.trim()
-		.split("\n")
-		.map(line => line.trim())
-		.filter(Boolean)
-		.at(-1);
-	if (!last) return false;
-	return last.replace(/^(?:#+\s*|[-*>]\s+)/, "").replace(/^[*_`~\s]+|[*_`~.\s]+$/g, "") === NO_REPLY;
 }
 
 /** The open items a bot chat's owner has to answer (Needs you), unsnoozed at `now`. */
