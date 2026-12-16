@@ -378,8 +378,8 @@ type Pending = Result<crate::core_ipc::PendingCall, Value>;
 fn receipt(method: &str, pending: Pending, timeout: Option<Duration>) -> Result<Value, WireError> {
     pending
         .and_then(|call| match timeout {
-            Some(limit) => call.wait_for(limit),
-            None => call.wait(),
+            Some(limit) => call.blocking_wait_for(limit),
+            None => call.blocking_wait(),
         })
         .map(Option::unwrap_or_default)
         .map_err(|error| {

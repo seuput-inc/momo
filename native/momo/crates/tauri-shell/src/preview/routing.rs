@@ -30,10 +30,7 @@ pub(super) async fn web_destination(url: &str) -> Option<Value> {
 
 async fn core_value(method: &'static str, params: Value) -> Option<Value> {
     let pending = crate::core_ipc::call_method(method, params).ok()?;
-    tokio::task::spawn_blocking(move || pending.wait_for(Duration::from_secs(2)))
-        .await
-        .ok()?
-        .ok()?
+    pending.wait_for(Duration::from_secs(2)).await.ok()?
 }
 
 pub(super) async fn relay_frame(wc: u64, partition: &str, message: &mut Value) -> Option<Value> {

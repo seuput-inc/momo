@@ -24,9 +24,8 @@ pub(super) async fn open(url: String) -> Response {
     let Ok((pending, tail)) = crate::core_ipc::call_method_bin("visual.file", params) else {
         return not_found();
     };
-    let answered = tokio::task::spawn_blocking(move || pending.wait_for(ANSWER)).await;
-    match answered {
-        Ok(Ok(Some(result))) => {
+    match pending.wait_for(ANSWER).await {
+        Ok(Some(result)) => {
             let body = tail.lock().unwrap_or_else(|e| e.into_inner()).take();
             response(&result, body.unwrap_or_default()).unwrap_or_else(not_found)
         }

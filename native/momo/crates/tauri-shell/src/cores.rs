@@ -373,7 +373,7 @@ fn stopping() -> bool {
 
 pub(crate) fn call(method: &'static str, params: Value) -> Result<Value, WireError> {
     core_ipc::call_method(method, params)
-        .and_then(|pending| pending.wait_for(Duration::from_secs(60)))
+        .and_then(|pending| pending.blocking_wait_for(Duration::from_secs(60)))
         .map(Option::unwrap_or_default)
         .map_err(|e| {
             WireError::new(

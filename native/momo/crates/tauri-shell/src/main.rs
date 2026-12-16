@@ -693,7 +693,6 @@ fn page_navigation_blocked(wc: u64, url: &tauri::Url) -> bool {
 }
 fn close_record(wc: u64) {
     entry::forget(wc);
-    tray::forget(wc);
     runtime()
         .app_initializations
         .lock()
@@ -1000,6 +999,7 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
         }
     };
     let observer_events = window.clone();
+    tray::opened(wc);
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
@@ -1025,6 +1025,7 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
                 }
                 closing
             };
+            tray::forget(wc);
             tauri::async_runtime::spawn(async move {
                 if !closing && let Err(error) = runtime().preview.close_parent(win).await {
                     log::log(
@@ -1036,6 +1037,7 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
             });
         }
         WindowEvent::Focused(focus) => {
+            page_watch::visibility_changed(&observer_events);
             // Windows: the window's activation reaches Node through `window_activation`; this event is the focus of
             // the window's WebView, which can come while the window is hidden or inactive.
             #[cfg(windows)]
@@ -1047,6 +1049,7 @@ fn create_window(params: &Value, reserved: bool) -> Result<Value, WireError> {
             }
         }
         WindowEvent::Resized(_) => {
+            page_watch::visibility_changed(&observer_events);
             let mut chrome_changed = false;
             if let (Ok(maximized), Ok(fullscreen)) = (
                 observer_events.is_maximized(),
@@ -1220,6 +1223,7 @@ fn win_op(params: &Value) -> Result<Value, WireError> {
             op,
             "show" | "showInactive" | "hide" | "minimize" | "maximize" | "unmaximize" | "restore"
         ) {
+            page_watch::visibility_changed(&window);
             win_event(win, if op == "showInactive" { "show" } else { op });
         }
     }
@@ -1853,9 +1857,7 @@ async fn omp_ipc(
                     let args = &value["args"];
                     let pending = ipc_router::start_core_call(&caller, dir, channel, args);
                     drop(turn);
-                    let answer = tauri::async_runtime::spawn_blocking(move || pending.wait())
-                        .await
-                        .map_err(|e| json!({"code":"failed","message":e.to_string()}))?;
+                    let answer = pending.wait().await;
                     ensure_current(identity)?;
                     let answer = answer?;
                     if kind != "invoke" {
@@ -2406,6 +2408,14 @@ fn destroy_app(wc: u64, call: Option<host::Call>) {
             return;
         }
     };
+    // A Preview operation may itself be waiting for a sheet. Settle these
+    // before joining the children and while their parent is still live.
+    #[cfg(target_os = "macos")]
+    if let Ok(window) = window_for_wc(wc)
+        && let Ok(parent) = window.ns_window()
+    {
+        sys_mac::dialogs::cancel_sheets(parent as isize);
+    }
     tauri::async_runtime::spawn(async move {
         let result = async {
             runtime().preview.close_parent(win).await?;

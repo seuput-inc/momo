@@ -3,17 +3,12 @@
 //! what main answered such a caller: nothing chosen.
 
 use crate::ipc_router::Caller;
-use crate::native_chrome::dialog::present;
+use crate::native_chrome::dialog::{Dialog, present};
 use crate::wire::WireError;
 use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use serde_json::{Value, json};
 use shell_core::dialog_spec::FileDialogSpec;
-
-#[cfg(windows)]
-use shell_core::sys::dialogs as native;
-#[cfg(target_os = "macos")]
-use shell_core::sys_mac::dialogs as native;
 
 fn window(caller: &Caller) -> Option<u64> {
     caller.page().and_then(|identity| identity.win)
@@ -23,55 +18,36 @@ fn failed(message: String) -> Value {
     json!({"code":"failed","message":message})
 }
 
-/// Shows a dialog over `win` and waits for it on this (blocking-pool) thread.
-fn shown(
-    win: u64,
-    method: &str,
-    options: Value,
-    show: impl FnOnce(isize, &Value) -> Result<Value, String> + Send + 'static,
-) -> Result<Value, Value> {
-    let (send, receive) = std::sync::mpsc::channel();
-    present(Some(win), method.into(), options, show, move |result| {
+/// Only the existing synchronous file service waits on its blocking thread.
+fn shown(win: u64, method: &str, dialog: Dialog) -> Result<Value, Value> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    present(Some(win), method.into(), dialog, move |result| {
         let _ = send.send(result);
     });
     receive
-        .recv()
+        .blocking_recv()
         .map_err(|_| failed("the dialog could not be shown".into()))?
         .map_err(failed)
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-fn save(win: u64, options: Value) -> Result<Option<String>, Value> {
-    let path = shown(win, "dialog.saveDialog", options, |owner, options| {
-        Ok(
-            native::save_dialog(owner, &FileDialogSpec::from_json(options))?
-                .map_or(Value::Null, Value::String),
-        )
-    })?;
+pub(crate) fn save(win: u64, options: Value) -> Result<Option<String>, Value> {
+    let path = shown(
+        win,
+        "dialog.saveDialog",
+        Dialog::Save(FileDialogSpec::from_json(&options)),
+    )?;
     Ok(path
         .as_str()
         .filter(|path| !path.is_empty())
         .map(str::to_owned))
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 fn open(win: u64, options: Value) -> Result<Value, Value> {
-    shown(win, "dialog.openDialog", options, |owner, options| {
-        Ok(
-            native::open_dialog(owner, &FileDialogSpec::from_json(options))?
-                .map_or(Value::Null, |paths| json!(paths)),
-        )
-    })
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn save(_: u64, _: Value) -> Result<Option<String>, Value> {
-    Err(failed("file dialogs need macOS or Windows".into()))
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn open(_: u64, _: Value) -> Result<Value, Value> {
-    Err(failed("file dialogs need macOS or Windows".into()))
+    shown(
+        win,
+        "dialog.openDialog",
+        Dialog::Open(FileDialogSpec::from_json(&options)),
+    )
 }
 
 fn dialog_error(error: Value) -> WireError {

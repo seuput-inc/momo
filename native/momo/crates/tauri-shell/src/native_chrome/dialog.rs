@@ -1,109 +1,140 @@
-//! `dialog.*` (PROTOCOL.md §8): message boxes and the file open / save dialogs, owned by the window `winId` names.
-//!
-//! On Windows a dialog runs on a thread of its own: it is modal and loops on messages until closed, and the UI
-//! thread must keep running tasks meanwhile (page IPC, the window state mirror, Node's other requests). The owner is
-//! looked up on the UI thread; the system disables it while the dialog is open. On macOS AppKit wants the main thread,
-//! so the dialog runs there.
-//!
-//! A message box Node cancels (`{cancel: id}`, Electron's `signal`) closes as if the person backed out and is still
-//! answered, with its `cancelId`: the shim waits for that answer, as Electron's promise resolves with it.
-
-use std::sync::Arc;
-
-use serde_json::{Value, json};
-use shell_core::dialog_spec::{DialogCancel, FileDialogSpec, MessageBoxSpec};
+//! One presenter for page, Preview and host dialogs. Resolve the owner only once
+//! we reach the UI thread. Windows tracks a modal dialog on its own thread.
+//! AppKit returns to the main queue and calls the completion when it closes.
 
 use crate::host::Call;
 use crate::log::log;
 use crate::ui;
+use serde_json::{Value, json};
+use shell_core::dialog_spec::{FileDialogSpec, MessageBoxResult, MessageBoxSpec};
 
-#[cfg(windows)]
-use shell_core::sys::dialogs as native;
-#[cfg(target_os = "macos")]
-use shell_core::sys_mac::dialogs as native;
+pub(crate) enum Dialog {
+    Message(MessageBoxSpec),
+    Open(FileDialogSpec),
+    Save(FileDialogSpec),
+}
+
+pub(crate) fn message(result: MessageBoxResult) -> Value {
+    json!({ "response":result.response, "checkboxChecked":result.checkbox_checked })
+}
+
+fn host_result(method: &str, value: Value) -> Value {
+    match method {
+        "dialog.openDialog" => {
+            if value.is_null() {
+                json!({"canceled":true,"filePaths":[]})
+            } else {
+                json!({"canceled":false,"filePaths":value})
+            }
+        }
+        "dialog.saveDialog" => {
+            json!({"canceled":value.is_null(),"filePath":value.as_str().unwrap_or_default()})
+        }
+        _ => value,
+    }
+}
 
 pub fn handle(call: Call) {
     #[cfg(feature = "test-automation")]
     if let Some(v) = crate::test_driver::dialog(&call.method) {
         return call.ok(v);
     }
-    match call.method.as_str() {
-        "dialog.messageBox" => {
-            let cancel = Arc::new(DialogCancel::default());
-            run(call, move |owner, options| {
-                let spec = MessageBoxSpec::from_json(options);
-                let shown = native::message_box(owner, &spec, &cancel);
-                shown.map(
-                    |r| json!({ "response": r.response, "checkboxChecked": r.checkbox_checked }),
-                )
-            })
+    let options = &call.params["options"];
+    let dialog = match call.method.as_str() {
+        "dialog.messageBox" => Dialog::Message(MessageBoxSpec::from_json(options)),
+        "dialog.openDialog" => Dialog::Open(FileDialogSpec::from_json(options)),
+        "dialog.saveDialog" => Dialog::Save(FileDialogSpec::from_json(options)),
+        _ => return call.unsupported(),
+    };
+    let win = call.params["winId"].as_u64();
+    present(
+        win,
+        call.method.clone(),
+        dialog,
+        move |answer| match answer {
+            Ok(value) => {
+                let result = host_result(&call.method, value);
+                call.ok(result);
+            }
+            Err(why) => call.err("failed", why),
+        },
+    );
+}
+
+#[cfg(windows)]
+fn show(owner: isize, dialog: Dialog) -> Result<Value, String> {
+    use shell_core::{dialog_spec::DialogCancel, sys::dialogs};
+    match dialog {
+        Dialog::Message(spec) => {
+            dialogs::message_box(owner, &spec, &DialogCancel::default()).map(message)
         }
-        "dialog.openDialog" => run(call, |owner, options| {
-            let spec = FileDialogSpec::from_json(options);
-            native::open_dialog(owner, &spec).map(|chosen| match chosen {
-                Some(paths) => json!({ "canceled": false, "filePaths": paths }),
-                None => json!({ "canceled": true, "filePaths": [] }),
-            })
-        }),
-        "dialog.saveDialog" => run(call, |owner, options| {
-            let spec = FileDialogSpec::from_json(options);
-            native::save_dialog(owner, &spec).map(|chosen| match chosen {
-                Some(path) => json!({ "canceled": false, "filePath": path }),
-                // Electron answers a cancelled save with an empty path, not none.
-                None => json!({ "canceled": true, "filePath": "" }),
-            })
-        }),
-        _ => call.unsupported(),
+        Dialog::Open(spec) => dialogs::open_dialog(owner, &spec).map(|paths| json!(paths)),
+        Dialog::Save(spec) => dialogs::save_dialog(owner, &spec).map(|path| json!(path)),
     }
 }
 
-/// The OS handle of window `win_id`; 0 (no owner) when it is unknown or already closed. UI thread only.
-fn owner_handle(win_id: Option<u64>) -> isize {
-    win_id.and_then(ui::window_handle).unwrap_or(0)
-}
-
-/// Answers `call` with what `show` returns: `ok` with its JSON, or `failed` with its message.
-fn run(call: Call, show: impl FnOnce(isize, &Value) -> Result<Value, String> + Send + 'static) {
-    let win_id = call.params.get("winId").and_then(Value::as_u64);
-    let options = call.params.get("options").cloned().unwrap_or(Value::Null);
-    let method = call.method.clone();
-    present(win_id, method, options, show, move |shown| match shown {
-        Ok(result) => call.ok(result),
-        Err(why) => call.err("failed", why),
-    });
-}
-
-/// Runs `show` over window `win_id` (its handle looked up on the UI thread) and hands `done` the outcome; a failure is
-/// logged under `method`. A dialog that could not start drops `done` uncalled.
-pub fn present(
-    win_id: Option<u64>,
+pub(crate) fn present(
+    win: Option<u64>,
     method: String,
-    options: Value,
-    show: impl FnOnce(isize, &Value) -> Result<Value, String> + Send + 'static,
+    dialog: Dialog,
     done: impl FnOnce(Result<Value, String>) + Send + 'static,
 ) {
-    ui::run(move || {
-        let owner = owner_handle(win_id);
-        let work = move || {
-            let shown = show(owner, &options);
-            if let Err(why) = &shown {
-                log("dialog.failed", json!({ "method": method, "error": why }));
-            }
-            done(shown);
-        };
-        #[cfg(windows)]
-        {
-            if let Err(error) = std::thread::Builder::new()
-                .name("dialog".into())
-                .spawn(work)
-            {
-                log(
-                    "dialog.thread_failed",
-                    json!({ "error": error.to_string() }),
-                );
-            }
+    let finish = move |result: Result<Value, String>| {
+        if let Err(why) = &result {
+            log("dialog.failed", json!({ "method": method, "error": why }));
         }
-        #[cfg(not(windows))]
-        work();
+        done(result);
+    };
+    #[cfg(target_os = "macos")]
+    crate::sys_mac::on_main(move || {
+        let owner = win.and_then(ui::window_handle).filter(|p| *p != 0);
+        // A close may have overtaken the GCD task. Do not turn its sheet into
+        // an ownerless dialog that survives the requesting window.
+        if win.is_some() && owner.is_none() {
+            let cancelled = match dialog {
+                Dialog::Message(spec) => message(MessageBoxResult {
+                    response: spec.cancel_id,
+                    checkbox_checked: spec.checkbox_checked,
+                }),
+                _ => Value::Null,
+            };
+            return finish(Ok(cancelled));
+        }
+        crate::sys_mac::dialogs::present(owner, dialog, finish);
     });
+    #[cfg(windows)]
+    ui::run(move || {
+        let owner = win.and_then(ui::window_handle).unwrap_or(0);
+        if let Err(error) = std::thread::Builder::new()
+            .name("dialog".into())
+            .spawn(move || finish(show(owner, dialog)))
+        {
+            log("dialog.thread_failed", json!({"error": error.to_string()}));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_cancellation_is_null_for_pages_and_keeps_the_host_reply_shape() {
+        assert_eq!(
+            host_result("dialog.saveDialog", Value::Null),
+            json!({"canceled":true,"filePath":""})
+        );
+        assert_eq!(
+            host_result("dialog.openDialog", Value::Null),
+            json!({"canceled":true,"filePaths":[]})
+        );
+        assert_eq!(
+            host_result("dialog.openDialog", json!(["a", "b"])),
+            json!({"canceled":false,"filePaths":["a","b"]})
+        );
+        assert_eq!(
+            host_result("dialog.saveDialog", json!("a")),
+            json!({"canceled":false,"filePath":"a"})
+        );
+    }
 }

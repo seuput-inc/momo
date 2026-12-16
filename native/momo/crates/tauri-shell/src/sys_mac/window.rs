@@ -1,7 +1,8 @@
 //! The Dock icon's progress bar (`app_window.rs`' run progress, main thread) and where an app window's traffic
 //! lights sit.
 
-use crate::relock::Relock;
+use objc2::rc::{Allocated, Retained};
+use std::cell::RefCell;
 use std::ptr::null_mut;
 
 use objc2::runtime::AnyObject;
@@ -9,7 +10,20 @@ use objc2::{MainThreadMarker, class, msg_send};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use tauri::utils::config::LogicalPosition;
 
-static DOCK_PROGRESS: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+thread_local! {
+    // NSDockTile retains its content view, which retains the bar. Keep our own
+    // reference only while displaying progress, never a borrowed address.
+    static DOCK_PROGRESS: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
+fn dock_indicator<T>(slot: &mut Option<T>, active: bool, create: impl FnOnce() -> T) -> Option<&T> {
+    if active {
+        Some(slot.get_or_insert_with(create))
+    } else {
+        *slot = None;
+        None
+    }
+}
 
 /// The title bar row the page draws under the traffic lights: the renderer's `--sc-topbar-h`, in points.
 const TITLE_ROW: f64 = 36.0;
@@ -80,58 +94,67 @@ pub fn traffic_light_position() -> LogicalPosition {
 /// and a bar-style `NSProgressIndicator`. `fraction`: `None` removes the bar, `Some(None)` indeterminate,
 /// `Some(Some(f))` determinate 0..=1.
 pub fn set_dock_progress(fraction: Option<Option<f64>>) {
-    let mut slot = DOCK_PROGRESS.relock();
-    // SAFETY: AppKit messages on the main thread with objects created here or fetched from NSApplication; the
-    // indicator is kept alive by the tile's content view, and `slot` holds its address only while that view is set.
+    if fraction.is_none() && DOCK_PROGRESS.with_borrow(Option::is_none) {
+        return;
+    }
+    let Some(_main) = MainThreadMarker::new() else {
+        return;
+    };
+    // SAFETY: all AppKit objects are created and used on the main thread.
+    // Allocated/Retained balance both +1 init results, even when the tile is cleared.
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let tile: *mut AnyObject = msg_send![app, dockTile];
         if tile.is_null() {
             return;
         }
-        let Some(fraction) = fraction else {
-            let none: *mut AnyObject = null_mut();
-            let _: () = msg_send![tile, setContentView: none];
+        let bar = DOCK_PROGRESS.with_borrow_mut(|slot| {
+            if let Some(bar) = slot.as_deref()
+                && !matches!(fraction, Some(None))
+            {
+                let _: () = msg_send![bar, stopAnimation: null_mut::<AnyObject>()];
+            }
+            dock_indicator(slot, fraction.is_some(), || {
+                let size: NSSize = msg_send![tile, size];
+                let frame = NSRect {
+                    origin: NSPoint { x: 0.0, y: 0.0 },
+                    size,
+                };
+                let view: Allocated<AnyObject> = msg_send![class!(NSImageView), alloc];
+                let view: Retained<AnyObject> = msg_send![view, initWithFrame: frame];
+                let icon: *mut AnyObject = msg_send![app, applicationIconImage];
+                let _: () = msg_send![&*view, setImage: icon];
+                let bar_frame = NSRect {
+                    origin: NSPoint { x: 0.0, y: 0.0 },
+                    size: NSSize {
+                        width: size.width,
+                        height: 15.0,
+                    },
+                };
+                let bar: Allocated<AnyObject> = msg_send![class!(NSProgressIndicator), alloc];
+                let bar: Retained<AnyObject> = msg_send![bar, initWithFrame: bar_frame];
+                let _: () = msg_send![&*bar, setStyle: 0usize]; // NSProgressIndicatorStyleBar
+                let _: () = msg_send![&*bar, setMinValue: 0.0f64];
+                let _: () = msg_send![&*bar, setMaxValue: 1.0f64];
+                let _: () = msg_send![&*view, addSubview: &*bar];
+                let _: () = msg_send![tile, setContentView: &*view];
+                bar
+            })
+            .cloned()
+        });
+        let (Some(bar), Some(fraction)) = (bar, fraction) else {
+            let _: () = msg_send![tile, setContentView: null_mut::<AnyObject>()];
             let _: () = msg_send![tile, display];
-            *slot = 0;
             return;
         };
-        if *slot == 0 {
-            let size: NSSize = msg_send![tile, size];
-            let frame = NSRect {
-                origin: NSPoint { x: 0.0, y: 0.0 },
-                size,
-            };
-            let view: *mut AnyObject = msg_send![class!(NSImageView), alloc];
-            let view: *mut AnyObject = msg_send![view, initWithFrame: frame];
-            let icon: *mut AnyObject = msg_send![app, applicationIconImage];
-            let _: () = msg_send![view, setImage: icon];
-            let bar_frame = NSRect {
-                origin: NSPoint { x: 0.0, y: 0.0 },
-                size: NSSize {
-                    width: size.width,
-                    height: 15.0,
-                },
-            };
-            let bar: *mut AnyObject = msg_send![class!(NSProgressIndicator), alloc];
-            let bar: *mut AnyObject = msg_send![bar, initWithFrame: bar_frame];
-            let _: () = msg_send![bar, setStyle: 0isize]; // NSProgressIndicatorStyleBar
-            let _: () = msg_send![bar, setMinValue: 0.0f64];
-            let _: () = msg_send![bar, setMaxValue: 1.0f64];
-            let _: () = msg_send![bar, setBezeled: true];
-            let _: () = msg_send![view, addSubview: bar];
-            let _: () = msg_send![tile, setContentView: view];
-            *slot = bar as usize;
-        }
-        let bar = *slot as *mut AnyObject;
         match fraction {
             None => {
-                let _: () = msg_send![bar, setIndeterminate: true];
-                let _: () = msg_send![bar, startAnimation: null_mut::<AnyObject>()];
+                let _: () = msg_send![&*bar, setIndeterminate: true];
+                let _: () = msg_send![&*bar, startAnimation: null_mut::<AnyObject>()];
             }
             Some(f) => {
-                let _: () = msg_send![bar, setIndeterminate: false];
-                let _: () = msg_send![bar, setDoubleValue: f.clamp(0.0, 1.0)];
+                let _: () = msg_send![&*bar, setIndeterminate: false];
+                let _: () = msg_send![&*bar, setDoubleValue: f.clamp(0.0, 1.0)];
             }
         }
         let _: () = msg_send![tile, display];
@@ -141,6 +164,21 @@ pub fn set_dock_progress(fraction: Option<Option<f64>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_retains_only_one_indicator_until_cleared() {
+        use std::rc::Rc;
+        let mut slot = None;
+        let bar = Rc::new(());
+        for _ in 0..100 {
+            let active = dock_indicator(&mut slot, true, || bar.clone()).unwrap();
+            assert!(Rc::ptr_eq(&bar, active));
+            assert_eq!(Rc::strong_count(&bar), 2);
+            dock_indicator(&mut slot, true, || panic!("recreated the bar"));
+            assert!(dock_indicator(&mut slot, false, || unreachable!()).is_none());
+            assert_eq!(Rc::strong_count(&bar), 1);
+        }
+    }
 
     /// tao leaves a button `(titlebar - button) / 2` above the bottom of a container `button + y` high.
     fn centre_from_top(y: f64, titlebar: f64, button: f64) -> f64 {

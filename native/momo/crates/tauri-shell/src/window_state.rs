@@ -179,7 +179,7 @@ fn send_all(file: &Path) {
 /// The core's `disk.writeKept` (`crates/base/src/disk/saves.rs`), waited for.
 fn write_through_core(params: Value) -> Result<Option<Value>, Value> {
     crate::core_ipc::call_method("disk.writeKept", params)
-        .and_then(crate::core_ipc::PendingCall::wait)
+        .and_then(crate::core_ipc::PendingCall::blocking_wait)
 }
 
 #[derive(Debug, PartialEq)]

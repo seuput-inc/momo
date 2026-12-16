@@ -389,7 +389,7 @@ fn open_initial_windows() -> Result<(), crate::wire::WireError> {
         .and_then(crate::labels::Lang::parse)
         .unwrap_or_default();
     crate::tray::set_language(lang);
-    crate::ui::run(move || crate::app_menu::install(lang));
+    crate::ui::menu(move || crate::app_menu::install(lang));
     let presence = if launch["explicit"] == true {
         Value::Null
     } else {
@@ -473,7 +473,7 @@ fn window_projects(pages: &[(u64, u64)]) -> Option<Vec<(u64, String)>> {
     let windows: Vec<u64> = pages.iter().map(|(_, wc)| *wc).collect();
     let params = json!({ "windows": windows });
     let read = crate::core_ipc::call_method("pool.windowCwds", params.clone())
-        .and_then(|call| call.wait_for(DESKTOP_WAIT))
+        .and_then(|call| call.blocking_wait_for(DESKTOP_WAIT))
         .map(|result| result.unwrap_or(Value::Null));
     let read = projects_after_core_loss(read, quit_approved, || {
         ask_desktop("session.restoreWindowCwds", params)

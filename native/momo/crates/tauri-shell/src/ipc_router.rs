@@ -310,9 +310,9 @@ pub(crate) struct PendingCoreCall {
 }
 
 impl PendingCoreCall {
-    pub(crate) fn wait(self) -> Result<Option<Value>, Value> {
+    pub(crate) async fn wait(self) -> Result<Option<Value>, Value> {
         let result = match self.pending {
-            Ok(pending) => pending.wait(),
+            Ok(pending) => pending.wait().await,
             Err(error) => Err(error),
         };
         if let Err(error) = &result {
@@ -326,7 +326,7 @@ impl PendingCoreCall {
 }
 
 /// Enqueues a core-owned channel call synchronously onto `core_ipc` so arrival order is preserved
-/// before any blocking wait is handed off to a worker thread.
+/// before the reply is awaited.
 pub(crate) fn start_core_call(
     caller: &Caller,
     dir: Dir,

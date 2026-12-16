@@ -126,9 +126,9 @@ impl Driver for Shell {
         let pending = crate::core_ipc::call_method(method, params);
         Box::pin(async move {
             let pending = pending.map_err(core_fault)?;
-            tokio::task::spawn_blocking(move || pending.wait_for(Duration::from_secs(10)))
+            pending
+                .wait_for(Duration::from_secs(10))
                 .await
-                .map_err(crate::failed)?
                 .map(|value| value.unwrap_or(Value::Null))
                 .map_err(core_fault)
         })
@@ -190,11 +190,10 @@ fn viewer_push(data: Value) {
             while let Some(data) = receive.recv().await {
                 let delivered =
                     match crate::core_ipc::call_method("preview.viewerState", data.clone()) {
-                        Ok(pending) => tokio::task::spawn_blocking(move || {
-                            pending.wait_for(Duration::from_secs(10))
-                        })
-                        .await
-                        .is_ok_and(|answer| matches!(answer, Ok(Some(Value::Bool(true))))),
+                        Ok(pending) => matches!(
+                            pending.wait_for(Duration::from_secs(10)).await,
+                            Ok(Some(Value::Bool(true)))
+                        ),
                         Err(_) => false,
                     };
                 if !delivered {

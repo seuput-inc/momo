@@ -121,13 +121,42 @@ fn tooltip(shown: Option<&Shown>) -> String {
 }
 
 #[derive(Default)]
+struct WindowPushes {
+    status: Option<Status>,
+    progress: Option<&'static str>,
+}
+
+#[derive(Default)]
 struct Pushes {
     /// Node's UI language (`app.language`), for a menu before any page reported its own.
     lang: Lang,
     /// Each app page's status and run progress, by webContents id, until its window closes.
-    statuses: HashMap<u64, Option<Status>>,
-    progress: HashMap<u64, Option<&'static str>>,
+    windows: HashMap<u64, WindowPushes>,
     shown: Option<Shown>,
+}
+
+impl Pushes {
+    fn opened(&mut self, wc: u64) {
+        self.windows.insert(wc, WindowPushes::default());
+    }
+
+    fn set_progress(&mut self, wc: u64, state: &Value) -> bool {
+        // Only opening a window creates a slot. An IPC worker that outlives
+        // forget cannot recreate it, since both mutations hold PUSHES.
+        let Some(window) = self.windows.get_mut(&wc) else {
+            return false;
+        };
+        window.progress = progress_state(state);
+        true
+    }
+
+    fn forget(&mut self, wc: u64) -> bool {
+        self.windows.remove(&wc).and_then(|w| w.progress).is_some()
+    }
+
+    fn progress(&self) -> &'static str {
+        progress(self.windows.values().map(|w| w.progress))
+    }
 }
 
 static PUSHES: LazyLock<Mutex<Pushes>> = LazyLock::new(Mutex::default);
@@ -143,10 +172,11 @@ pub fn state_push(caller: &Caller, state: &Value) -> Value {
     };
     {
         let mut pushes = pushes();
-        pushes
-            .statuses
-            .insert(id.wc, state["status"].as_str().and_then(Status::parse));
-        let status = loudest(pushes.statuses.values().copied());
+        let Some(window) = pushes.windows.get_mut(&id.wc) else {
+            return Value::Null;
+        };
+        window.status = state["status"].as_str().and_then(Status::parse);
+        let status = loudest(pushes.windows.values().map(|w| w.status));
         let lang = state["language"]
             .as_str()
             .and_then(Lang::parse)
@@ -164,21 +194,29 @@ pub fn state_push(caller: &Caller, state: &Value) -> Value {
 
 /// `progress:set` from an app page (`RunProgressState`).
 pub fn progress_push(caller: &Caller, state: &Value) -> Value {
-    if let Some(id) = caller.page() {
-        pushes().progress.insert(id.wc, progress_state(state));
-        ui::run(|| {
-            let state = progress(pushes().progress.values().copied());
-            crate::app_window::set_run_progress(state);
-        });
+    if caller
+        .page()
+        .is_some_and(|id| pushes().set_progress(id.wc, state))
+    {
+        ui::run(refresh_progress);
     }
     Value::Null
 }
 
+fn refresh_progress() {
+    let state = pushes().progress();
+    crate::app_window::set_run_progress(state);
+}
+
+pub fn opened(wc: u64) {
+    pushes().opened(wc);
+}
+
 /// A window's page went: its status and progress no longer count.
 pub fn forget(wc: u64) {
-    let mut pushes = pushes();
-    pushes.statuses.remove(&wc);
-    pushes.progress.remove(&wc);
+    if pushes().forget(wc) {
+        ui::run(refresh_progress);
+    }
 }
 
 pub fn set_language(lang: Lang) {
@@ -433,7 +471,7 @@ fn open(test: Option<(String, Call)>) {
                 );
                 Value::Null
             });
-        ui::run(move || show(&answer, test));
+        ui::menu(move || show(&answer, test));
     });
 }
 
@@ -514,6 +552,22 @@ mod tests {
 
     fn update(status: Value) -> UpdateItem {
         update_item(Lang::En, &status, true)
+    }
+
+    #[test]
+    fn delayed_progress_cannot_restore_a_closed_window_to_the_dock() {
+        let mut pushes = Pushes::default();
+        pushes.opened(1);
+        pushes.opened(2);
+        assert!(pushes.set_progress(1, &json!("waiting")));
+        assert!(pushes.set_progress(2, &json!("working")));
+        assert!(pushes.forget(1));
+        assert!(!pushes.set_progress(1, &json!("waiting")));
+        assert_eq!(pushes.progress(), "working");
+        assert!(pushes.forget(2));
+        assert!(!pushes.set_progress(2, &json!("working")));
+        assert_eq!(pushes.progress(), "idle");
+        assert!(pushes.windows.is_empty());
     }
 
     #[test]

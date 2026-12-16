@@ -196,7 +196,7 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
         &json!([{ "key": "nativeCoreBootProbe" }]),
     )
     .expect("a call to the starting core is held");
-    assert_eq!(pending.wait_for(BOOT), Ok(Some(json!("no-node"))));
+    assert_eq!(pending.blocking_wait_for(BOOT), Ok(Some(json!("no-node"))));
     // `ipc.start` answered: the restart rule counts this start as a good one.
     assert_eq!(own_restarts().current, Some((generation, true)));
     assert_eq!(own_restarts().failed, 0);
@@ -251,7 +251,7 @@ fn native_core_boot_answers_from_the_profile_and_ends_without_node() {
             };
             let result = core_ipc::start_call(&caller(), Dir::Invoke, channel, &args)
                 .unwrap_or_else(|e| panic!("{channel}: {e:?}"))
-                .wait_for(BOOT)
+                .blocking_wait_for(BOOT)
                 .unwrap_or_else(|e| panic!("{channel}: {e:?}"))
                 .unwrap();
             if channel == "diagnostics:build" {
