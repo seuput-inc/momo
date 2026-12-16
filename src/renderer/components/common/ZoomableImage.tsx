@@ -172,9 +172,14 @@ export function ZoomableImage({
 		setOpen(true);
 	};
 	useImperativeHandle(handleRef, () => ({ open: openViewer }));
+	const imageContext = (path?: string) => ({
+		path,
+		tabId,
+		displayed: (open ? imageButton : thumbRef).current?.querySelector("img"),
+	});
 	const save = async (image: GalleryImage) => {
 		try {
-			const result = await saveImage(image.src, image.path ?? image.alt);
+			const result = await saveImage(image.src, image.alt, imageContext(image.path));
 			if (result.error) toastError({ title: t("image.saveFailed"), error: result.error });
 		} catch (cause) {
 			toastError({ title: t("image.saveFailed"), error: cause });
@@ -198,7 +203,7 @@ export function ZoomableImage({
 			icon: Copy,
 			separatorBefore: true,
 			onSelect: () =>
-				void copyImage(src).then(
+				void copyImage(src, imageContext(path)).then(
 					() => toast({ variant: "success", message: t("image.copied") }),
 					cause => toastError({ title: t("image.copyFailed"), error: cause }),
 				),

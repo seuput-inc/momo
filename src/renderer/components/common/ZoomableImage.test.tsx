@@ -1,9 +1,11 @@
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { motionMs } from "../../lib/motion";
+import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
+import { useToastStore } from "../../stores/toast";
 import { createGalleryRows, GalleryRowsContext } from "./gallery-rows";
 import { ZoomableImage } from "./ZoomableImage";
 
@@ -49,6 +51,9 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	container?.remove();
 	document.body.innerHTML = "";
+	Reflect.deleteProperty(window, "omp");
+	vi.unstubAllGlobals();
+	useToastStore.setState({ toasts: [] });
 });
 
 describe("ZoomableImage", () => {
@@ -113,7 +118,82 @@ describe("ZoomableImage", () => {
 		await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
 		expect(target.hasAttribute("data-pinch-zoomed")).toBe(false);
 		await click(viewer()?.querySelector('[aria-label="Save image as…"]') ?? null);
-		expect(saved).toEqual([["Second", "image/png", "Ag=="]]);
+		expect(saved).toEqual([["Second.png", "image/png", "Ag=="]]);
+	});
+
+	it("saves the displayed picture from a paired tab even when fetch is blocked and the host is offline", async () => {
+		const fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+		vi.stubGlobal("fetch", fetch);
+		const saveImage = vi.fn().mockResolvedValue({ saved: true });
+		const readImage = vi.fn().mockRejectedValue(new Error("offline"));
+		Reflect.set(window, "omp", { system: { saveImage }, fs: { readImage } });
+		await mount(
+			<SessionRuntimeProvider runtime={{ tabId: "paired", command: vi.fn(), stores: new Map() }}>
+				<div className="markdown-body">
+					<ZoomableImage viewport alt="one" path="/shots/one.png" src="data:image/png;base64,AQ==" />
+					<ZoomableImage viewport alt="two" path={"C:\\shots\\둘.JPEG"} src="data:image/jpeg;base64,/9j/" />
+					<ZoomableImage viewport alt="three" path="/shots/three.png" src="data:image/png;base64,Aw==" />
+				</div>
+			</SessionRuntimeProvider>,
+		);
+		await click(container.querySelector("[data-zoomable-image]"));
+		expect(viewer()?.textContent).toContain("1 / 3");
+		await click(viewer()?.querySelector('[aria-label="Next image"]') ?? null);
+		await click(viewer()?.querySelector('[aria-label="Save image as…"]') ?? null);
+		expect(useToastStore.getState().toasts).toEqual([]);
+		expect(saveImage).toHaveBeenCalledWith("둘.JPEG", "image/jpeg", "/9j/");
+		expect(fetch).not.toHaveBeenCalled();
+		expect(readImage).not.toHaveBeenCalled();
+	});
+
+	it.each(["momo-media://host/preview", "blob:revoked", "/blob/expired"])(
+		"recovers %s from the picture's tab and keeps a cancelled save quiet",
+		async src => {
+			vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+			const saveImage = vi.fn().mockResolvedValue({ saved: false });
+			const readImage = vi.fn().mockResolvedValue({ ok: true, dataUrl: "data:image/png;base64,Ag==" });
+			Reflect.set(window, "omp", { system: { saveImage }, fs: { readImage } });
+			await mount(
+				<SessionRuntimeProvider runtime={{ tabId: "paired", command: vi.fn(), stores: new Map() }}>
+					<ZoomableImage viewport alt="Shot" path="/shots/shot.png" src={src} />
+				</SessionRuntimeProvider>,
+			);
+			await click(container.querySelector("[data-zoomable-image]"));
+			await click(viewer()?.querySelector('[aria-label="Save image as…"]') ?? null);
+			expect(readImage).toHaveBeenCalledWith("/shots/shot.png", "paired");
+			expect(saveImage).toHaveBeenCalledWith("shot.png", "image/png", "Ag==");
+			expect(useToastStore.getState().toasts).toEqual([]);
+		},
+	);
+
+	it("saves the visible pixels when a pathless web picture's token has expired", async () => {
+		vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("gone", { status: 404 })));
+		const saveImage = vi.fn().mockResolvedValue({ saved: true });
+		Reflect.set(window, "omp", { system: { saveImage } });
+		const drawImage = vi.fn();
+		vi.stubGlobal(
+			"OffscreenCanvas",
+			class {
+				getContext() {
+					return { drawImage };
+				}
+				async convertToBlob() {
+					return new Blob([Uint8Array.of(3)], { type: "image/png" });
+				}
+			},
+		);
+		await mount(<ZoomableImage viewport alt="Screen" src="/blob/expired" />);
+		await click(container.querySelector("[data-zoomable-image]"));
+		const image = viewer()?.querySelector("[data-image-viewer] img");
+		if (!image) throw new Error("missing picture");
+		Object.defineProperties(image, {
+			complete: { value: true },
+			naturalWidth: { value: 32 },
+			naturalHeight: { value: 16 },
+		});
+		await click(viewer()?.querySelector('[aria-label="Save image as…"]') ?? null);
+		expect(drawImage).toHaveBeenCalledWith(image, 0, 0);
+		expect(saveImage).toHaveBeenCalledWith("Screen.png", "image/png", "Aw==");
 	});
 
 	it("covers only the chat pane it sits in, not the whole window", async () => {
@@ -389,45 +469,40 @@ describe("ZoomableImage", () => {
 				},
 			},
 		});
-		const fetched = new Blob([new Uint8Array([1, 2])], { type: "image/png" });
-		const originalFetch = globalThis.fetch;
-		globalThis.fetch = (async () => ({ blob: async () => fetched })) as unknown as typeof fetch;
+		const fetch = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+		vi.stubGlobal("fetch", fetch);
 		let removed = 0;
-		try {
-			await mount(
-				<ZoomableImage
-					alt="Pasted"
-					onRemove={() => {
-						removed++;
-					}}
-					src="data:image/png;base64,AQI="
-				/>,
-			);
-			const contextMenu = async () => {
-				await act(async () => {
-					const event = new Event("contextmenu", { bubbles: true, cancelable: true });
-					Object.assign(event, { clientX: 10, clientY: 10 });
-					container.querySelector("[data-zoomable-image]")?.dispatchEvent(event);
-				});
-			};
-			await contextMenu();
-			const labels = Array.from(document.body.querySelectorAll('[role="menuitem"]')).map(item => item.textContent);
-			expect(labels).toEqual(["Open", "Copy image", "Save image as…", "Remove"]);
-			await click(
-				Array.from(document.body.querySelectorAll('[role="menuitem"]')).find(
-					item => item.textContent === "Save image as…",
-				) ?? null,
-			);
-			expect(saved).toEqual([["Pasted", "image/png", "AQI="]]);
-			await contextMenu();
-			await click(
-				Array.from(document.body.querySelectorAll('[role="menuitem"]')).find(
-					item => item.textContent === "Remove",
-				) ?? null,
-			);
-			expect(removed).toBe(1);
-		} finally {
-			globalThis.fetch = originalFetch;
-		}
+		await mount(
+			<ZoomableImage
+				alt="Pasted"
+				onRemove={() => {
+					removed++;
+				}}
+				src="data:image/png;base64,AQI="
+			/>,
+		);
+		const contextMenu = async () => {
+			await act(async () => {
+				const event = new Event("contextmenu", { bubbles: true, cancelable: true });
+				Object.assign(event, { clientX: 10, clientY: 10 });
+				container.querySelector("[data-zoomable-image]")?.dispatchEvent(event);
+			});
+		};
+		await contextMenu();
+		const labels = Array.from(document.body.querySelectorAll('[role="menuitem"]')).map(item => item.textContent);
+		expect(labels).toEqual(["Open", "Copy image", "Save image as…", "Remove"]);
+		await click(
+			Array.from(document.body.querySelectorAll('[role="menuitem"]')).find(
+				item => item.textContent === "Save image as…",
+			) ?? null,
+		);
+		expect(saved).toEqual([["Pasted.png", "image/png", "AQI="]]);
+		expect(fetch).not.toHaveBeenCalled();
+		await contextMenu();
+		await click(
+			Array.from(document.body.querySelectorAll('[role="menuitem"]')).find(item => item.textContent === "Remove") ??
+				null,
+		);
+		expect(removed).toBe(1);
 	});
 });

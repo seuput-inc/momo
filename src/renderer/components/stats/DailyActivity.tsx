@@ -329,7 +329,7 @@ function ShareCardDialog({ grid, onClose }: { grid: DailyGrid; onClose: () => vo
 						disabled={!card}
 						onClick={() => {
 							if (!card) return;
-							saveImage(card.url, "momo-activity.png").then(
+							saveImage(card.blob, "momo-activity.png").then(
 								result => {
 									if (result.error) toastError({ title: t("stats.daily.saveFailed"), error: result.error });
 								},

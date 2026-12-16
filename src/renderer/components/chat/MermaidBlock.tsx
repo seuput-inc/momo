@@ -6,11 +6,11 @@
  */
 
 import type { Mermaid, MermaidConfig } from "mermaid";
-import { memo, type ReactNode, type RefObject, useEffect, useState } from "react";
+import { memo, type ReactNode, useEffect, useState } from "react";
 import { useT } from "../../lib/i18n";
 import { svgDataUrl } from "../../lib/svg-preview";
 import type { ResolvedTheme } from "../../lib/theme";
-import { Skeleton, ZoomableImage, type ZoomableImageHandle } from "../common";
+import { Skeleton, ZoomableImage } from "../common";
 import { Figure, type FigureMode } from "./Figure";
 
 let mermaidPromise: Promise<Mermaid> | null = null;
@@ -193,23 +193,6 @@ function useMermaidLook(): MermaidLook {
 	return look;
 }
 
-interface MermaidImageProps {
-	svg: string;
-	alt: string;
-	zoom: RefObject<ZoomableImageHandle | null>;
-}
-
-/** The diagram as an image that opens full size on click (fit, then actual size). */
-function MermaidImage({ svg, alt, zoom }: MermaidImageProps) {
-	const [url] = useState(() => URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" })));
-	useEffect(() => () => URL.revokeObjectURL(url), [url]);
-	return (
-		<div className="flex justify-center p-3">
-			<ZoomableImage alt={alt} className="block h-auto max-w-full" handleRef={zoom} src={url} />
-		</div>
-	);
-}
-
 export interface MermaidBlockProps {
 	/** Mermaid diagram source. */
 	code: string;
@@ -305,14 +288,26 @@ export const MermaidBlock = memo(function MermaidBlock({
 			/>
 		);
 	}
+	// A gallery can outlive the diagram's thumbnail. Keep the same SVG as the download in both.
+	const src = svgDataUrl(svg);
 	return (
 		<Figure
 			{...common}
 			download={{
-				src: svgDataUrl(svg),
+				src,
 				name: `${title === "Mermaid" ? "diagram" : title.replace(/\.[^.]*$/, "")}.svg`,
 			}}
-			preview={zoom => <MermaidImage key={cacheKey} alt={t("chat.diagram")} svg={svg} zoom={zoom} />}
+			preview={zoom => (
+				<div className="flex justify-center p-3">
+					<ZoomableImage
+						key={cacheKey}
+						alt={t("chat.diagram")}
+						className="block h-auto max-w-full"
+						handleRef={zoom}
+						src={src}
+					/>
+				</div>
+			)}
 			zoomable
 		/>
 	);
