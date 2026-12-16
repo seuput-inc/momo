@@ -8,25 +8,20 @@
 import { House, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useState } from "react";
 import type { Bot } from "../../../shared/bots";
-import { nativeDeleteTargetOf } from "../../../shared/native-session";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { sessionDisplayTitle } from "../../lib/session-title";
 import { useBotsStore } from "../../stores/bots";
-import { summariesOf, useHostedSessionsStore, useSummaryMap } from "../../stores/hosted-sessions";
+import { useSummaryMap } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
-import type { SessionStore } from "../../stores/session";
-import { sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
-import { toast } from "../../stores/toast";
 import {
 	anchorFromEvent,
 	anchorFromMenuKey,
 	Badge,
 	Button,
-	ConfirmDialog,
 	ContextMenu,
 	type ContextMenuAnchor,
 	type ContextMenuItem,
@@ -41,29 +36,16 @@ import { BotHomeRow } from "./BotHomeRow";
 import { toastFailure } from "./bot-kit";
 import { openBotChat, openBotHome } from "./bot-launch";
 import { botChatHome, botTree } from "./bot-view";
-
-function isChatBusy(sessionPath: string, device: string | undefined): boolean {
-	const pathOptions = sessionPathOptionsForDevice(device);
-	const tab = findSessionTab(useTabsStore.getState().tabs, sessionPath, device, pathOptions);
-	if (tab) {
-		if (tab.status === "running" || tab.compacting === true) return true;
-		const runtime = sessionRuntimeStore<SessionStore>(tab.id, "session")?.getState();
-		if (runtime?.isStreaming || runtime?.isCompacting) return true;
-	}
-	const summary = summariesOf(useHostedSessionsStore.getState(), device).find(entry =>
-		sameSessionPath(entry.sessionPath, sessionPath, pathOptions),
-	);
-	return summary?.status === "running";
-}
+import { isChatBusy, useBotChatDelete } from "./use-bot-chat-delete";
 
 export function BotChats({ bot }: { bot: Bot }) {
 	const t = useT();
 	// A paired host's bot chats there: its chats are that host's sessions.
-	const { sessions, deleteSession, renameSession } = useSessionList("global", bot.device);
+	const { sessions, renameSession } = useSessionList("global", bot.device);
 	const tabs = useTabsStore(s => s.tabs);
 	const [query, setQuery] = useState("");
 	const [renaming, setRenaming] = useState<{ path: string; name: string } | null>(null);
-	const [deleting, setDeleting] = useState<{ path: string; title: string } | null>(null);
+	const { askDelete, deleteDialog } = useBotChatDelete();
 	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
 	const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; path: string | null; title: string } | null>(null);
 	const homePath = botChatHome(bot);
@@ -84,7 +66,6 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const openChat = (path: string) => void openBotChat(bot, path).catch(() => {});
 	/** One menu for a chat's ⋯ and its right click. */
 	const chatItems = (path: string, title: string): ContextMenuItem[] => {
-		const tab = findSessionTab(tabs, path, bot.device, pathOptions);
 		// Set as home chat takes a chat the bot lists, by the path its registry holds.
 		const listed = bot.sessions.find(known => sameSessionPath(known, path, pathOptions));
 		return [
@@ -117,9 +98,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 				label: t("bots.chats.delete"),
 				icon: Trash2,
 				danger: true,
-				disabled: tab?.status === "running" || tab?.compacting === true,
+				disabled: isChatBusy(path, bot.device),
 				disabledReason: t("bots.chats.running"),
-				onSelect: () => setDeleting({ path, title }),
+				onSelect: () => askDelete({ bot, path, title }),
 			},
 		];
 	};
@@ -263,46 +244,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 					y={menu.anchor.y}
 				/>
 			)}
-			<ConfirmDialog
-				confirmLabel={t("bots.chats.delete")}
-				consequence={t("bots.chats.deleteMessage", { title: deleting?.title ?? "" })}
-				onCancel={() => setDeleting(null)}
-				onConfirm={() => {
-					const target = deleting;
-					setDeleting(null);
-					if (!target) return;
-					if (isHome(target.path)) {
-						toast({ variant: "warning", message: t("bots.chats.homeStays") });
-						return;
-					}
-					if (isChatBusy(target.path, bot.device)) {
-						toast({ variant: "warning", message: t("bots.chats.running") });
-						return;
-					}
-					const tab = findSessionTab(
-						useTabsStore.getState().tabs,
-						target.path,
-						bot.device,
-						sessionPathOptionsForDevice(bot.device),
-					);
-					const owner = nativeDeleteTargetOf(target.path, tab);
-					void useTabsStore
-						.getState()
-						.closeDeletedSession(target.path, tab?.id, { rejectIfBusy: true })
-						.then(closed => {
-							if (!closed) {
-								if (isChatBusy(target.path, bot.device)) {
-									toast({ variant: "warning", message: t("bots.chats.running") });
-								}
-								return;
-							}
-							return deleteSession(target.path, owner);
-						})
-						.catch(toastFailure(t("bots.chats.deleteFailed")));
-				}}
-				open={deleting !== null}
-				title={t("bots.chats.deleteTitle")}
-			/>
+			{deleteDialog}
 		</div>
 	);
 }

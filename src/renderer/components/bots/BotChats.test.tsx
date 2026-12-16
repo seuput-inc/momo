@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
@@ -67,6 +68,11 @@ let originalCloseDeleted: typeof useTabsStore.getState extends () => infer S
 		: never
 	: never;
 
+function ListedBotChats() {
+	const current = useBotsStore(state => state.state.bots[0]);
+	return current ? <BotChats bot={current} /> : null;
+}
+
 beforeEach(() => {
 	const { window, document, HTMLElement, Event, Node } = parseHTML("<html><body></body></html>");
 	for (const [key, value] of Object.entries({
@@ -118,6 +124,7 @@ afterEach(async () => {
 	useTabsStore.setState({ tabs: [], closeDeletedSession: originalCloseDeleted });
 	useToastStore.setState({ toasts: [] });
 	resetSessionListFeeds();
+	resetBotsForTest();
 	vi.unstubAllGlobals();
 });
 
@@ -271,7 +278,6 @@ it("New chat on a bot with a Home keeps that Home and lists the new chat under i
 });
 
 it("Set as home chat makes a chat the bot lists its Home, and the former Home lists as one of its chats", async () => {
-	const { useBotsStore } = await import("../../stores/bots");
 	const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
 	try {
 		await act(async () =>
@@ -398,21 +404,101 @@ describe("BotChats row context menu", () => {
 		}
 	});
 
+	async function confirmDelete() {
+		const confirm = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find(
+			btn => btn.textContent?.trim() === translate("bots.chats.delete"),
+		);
+		expect(confirm).toBeDefined();
+		await act(async () => confirm?.click());
+	}
+
+	it("protects a chat made Home while the deletion dialog was open", async () => {
+		await mount(withEmpty);
+		await rightClick(rowOf(translate("bots.chats.untitled")));
+		await choose(translate("bots.chats.delete"));
+		useBotsStore.setState({ state: { bots: [{ ...withEmpty, home: empty }], items: [] } });
+		await confirmDelete();
+		expect(closeDeletedSession).not.toHaveBeenCalled();
+		expect(deleteRpc).not.toHaveBeenCalled();
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.homeStays"));
+	});
+
+	it("keeps the saved chat if the open tab refuses to close", async () => {
+		closeDeletedSession.mockResolvedValue(false);
+		await mount(bot);
+		await rightClick(rowOf("Side chat"));
+		await choose(translate("bots.chats.delete"));
+		await confirmDelete();
+		expect(closeDeletedSession).toHaveBeenCalledWith("/s/side.jsonl", "t-side", { rejectIfBusy: true });
+		expect(deleteRpc).not.toHaveBeenCalled();
+		expect(rowOf("Side chat")).toBeDefined();
+	});
+
 	it("deletes an empty New chat no tab holds by its id, leaving its owner to the host", async () => {
 		await mount(withEmpty);
 		await rightClick(rowOf(translate("bots.chats.untitled")));
 		await choose(translate("bots.chats.delete"));
-		const confirm = [
-			...document.querySelectorAll<HTMLButtonElement>("[role='alertdialog'] button, [role='dialog'] button"),
-		].find(btn => btn.textContent?.trim() === translate("bots.chats.delete"));
-		expect(confirm).toBeDefined();
-		await act(async () => {
-			reactProps<{ onClick: () => void }>(confirm ?? null).onClick();
-		});
+		await confirmDelete();
 		expect(closeDeletedSession).toHaveBeenCalledWith(empty, undefined, { rejectIfBusy: true });
 		expect(deleteRpc).toHaveBeenCalledWith(empty);
 		expect(useToastStore.getState().toasts).toEqual([]);
 	});
+
+	it.each([undefined, "studio"])(
+		"refreshes the bot's own chat registry after deleting an open empty chat on %s",
+		async device => {
+			const backend = { kind: "provider_cli", provider: "codex" } as const;
+			const resumeHandle = { backend, nativeId: empty };
+			const tab = {
+				id: "empty",
+				cwd: bot.folder,
+				kind: "agent",
+				device,
+				sessionPath: empty,
+				status: "ready",
+				unreadDone: false,
+				backend,
+				resumeHandle,
+			} satisfies SessionTab;
+			useTabsStore.setState({ tabs: [tab] });
+			closeDeletedSession.mockImplementation(async () => {
+				useTabsStore.setState({ tabs: [] });
+				return true;
+			});
+			let removed = false;
+			deleteRpc.mockImplementation(async () => {
+				removed = true;
+			});
+			const itemsV2 = vi.fn(async (host: string | null) => ({
+				protocol: 2,
+				kind: "seed",
+				version: removed ? "feed.2" : "feed.1",
+				open: [],
+				counts: {},
+				bots: host === (device ?? null) ? [removed ? bot : withEmpty] : [],
+				remote: device && !host ? [{ device, name: "Studio", online: true }] : [],
+			}));
+			// No push: the deleting window reads the result itself, including the registry the session list omits.
+			Reflect.set(window.omp, "bots", { itemsV2, onItemsV2Changed: () => () => {} });
+			await act(async () => ensureBots());
+			await act(async () =>
+				root.render(
+					<I18nProvider>
+						<ListedBotChats />
+					</I18nProvider>,
+				),
+			);
+			await rightClick(rowOf(translate("bots.chats.untitled")));
+			await choose(translate("bots.chats.delete"));
+			await confirmDelete();
+			expect(closeDeletedSession).toHaveBeenCalledWith(empty, tab.id, { rejectIfBusy: true });
+			expect(closeDeletedSession).toHaveBeenCalledBefore(deleteRpc);
+			expect(deleteRpc).toHaveBeenCalledWith(empty, device, { backend, resumeHandle });
+			expect(rowOf(translate("bots.chats.untitled"))).toBeUndefined();
+			expect(useBotsStore.getState().state.bots[0]?.sessions).toEqual(bot.sessions);
+			expect(document.querySelector('[data-bot-chat="home"]')).not.toBeNull();
+		},
+	);
 
 	it("keeps the Home: its menu opens it but cannot rename or delete it", async () => {
 		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("home-tab");

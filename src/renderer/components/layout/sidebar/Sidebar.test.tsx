@@ -4601,7 +4601,7 @@ describe("Sidebar device sections", () => {
 			useSidebarPrefs.setState({ hydrated: true });
 			await mount(<Sidebar />);
 			if (paired) await act(() => vi.dynamicImportSettled());
-			return { w };
+			return { w, omp };
 		}
 
 		/** The device's own list (projects and Chats): every row outside the Bots section. */
@@ -4627,28 +4627,188 @@ describe("Sidebar device sections", () => {
 			expect(list.text).toContain("Regular tab");
 		}
 
+		async function openAda(paired: boolean) {
+			const world = await mountWorld("darwin", paired);
+			await act(async () => useBotsView.getState().setOpen("ada", true));
+			if (paired) await act(() => vi.dynamicImportSettled());
+			return world;
+		}
+
+		function setPhoneScreen() {
+			const platform = document.documentElement.dataset.platform;
+			const media = window.matchMedia;
+			onTestFinished(() => {
+				if (platform === undefined) delete document.documentElement.dataset.platform;
+				else document.documentElement.dataset.platform = platform;
+				Object.assign(window, { matchMedia: media });
+				resetShellModeForTests();
+			});
+			document.documentElement.dataset.platform = "web";
+			Object.assign(window, {
+				matchMedia: (query: string) => ({
+					matches: query === PHONE_QUERY || query === TOUCH_QUERY,
+					addEventListener() {},
+					removeEventListener() {},
+				}),
+			});
+			resetShellModeForTests();
+		}
+
+		it("uses the session row menu column and anchor for a paired bot chat", async () => {
+			await openAda(true);
+			const row = rowFor("Ada loose chat");
+			const button = row.querySelector<HTMLElement>("[data-sidebar-row-menu]")!;
+			expect(button.closest(".omp-session-row-end")).not.toBeNull();
+			expect(row.querySelector("[data-list-row-actions]")).toBeNull();
+			Object.assign(button, { getBoundingClientRect: () => ({ left: 60, bottom: 80 }) });
+			await openRowMenu(row);
+			expect(openMenuAt()).toEqual({ left: "60px", top: "84px" });
+		});
+
+		it("keeps Home and bot chats out of touch archive actions", async () => {
+			setPhoneScreen();
+			await openAda(false);
+			expect(rowFor("Regular repo work").closest(".omp-swipe")).not.toBeNull();
+			const chats = container.querySelector('[data-bot-chats="ada"]')!;
+			expect(chats.querySelector('[data-bot-chat="home"]')).not.toBeNull();
+			expect(chats.querySelector('[data-bot-chat="side"]')).not.toBeNull();
+			expect(chats.querySelector("[data-swipe-action]")).toBeNull();
+		});
+
+		it("never includes local bot chats in a project bulk action", async () => {
+			await openAda(false);
+			const row = rowFor("Ada loose chat");
+			expect(rowFor("Regular repo work").hasAttribute("data-pickable")).toBe(true);
+			expect(row.hasAttribute("data-pickable")).toBe(false);
+			const button = rowButton("Ada loose chat");
+			await act(async () =>
+				reactProps<{ onClick: (event: unknown) => void }>(button).onClick({ metaKey: true, currentTarget: button }),
+			);
+			expect(row.hasAttribute("data-picked")).toBe(false);
+		});
+
+		it.each([false, true])("matches F2 to the native chat's Rename action (open=%s)", async open => {
+			const { w } = await openAda(false);
+			const bot = w.bots[0]!;
+			const path = "momo-pending-0123456789abcdef0123456789abcdef";
+			await act(async () => {
+				useBotsStore.setState({ state: { bots: [{ ...bot, sessions: [...bot.sessions, path] }], items: [] } });
+				if (open)
+					useTabsStore.setState(({ tabs }) => ({
+						tabs: [
+							...tabs,
+							{
+								id: "native",
+								kind: "agent",
+								cwd: bot.folder,
+								sessionPath: path,
+								status: "ready",
+								unreadDone: false,
+								backend: { kind: "provider_cli", provider: "codex" },
+							},
+						],
+					}));
+			});
+			const row = document.querySelector(`[data-session-path="${path}"]`)!;
+			expect(await rightClick(row, 50, 60)).toBe(true);
+			expect(menuItemLabels().includes(translate("sidebar.rename"))).toBe(open);
+			await pressEscape();
+			const button = row.querySelector("[data-roving-item]")!;
+			const preventDefault = vi.fn();
+			await act(async () =>
+				reactProps<{ onKeyDown: (event: unknown) => void }>(button).onKeyDown({
+					key: "F2",
+					currentTarget: button,
+					preventDefault,
+				}),
+			);
+			expect(preventDefault).toHaveBeenCalledTimes(open ? 1 : 0);
+			expect(!!document.querySelector('[data-bot-chats="ada"] .omp-sidebar-session-rename input')).toBe(open);
+		});
+
+		it.each([
+			[false, true],
+			[true, true],
+			[false, false],
+			[true, false],
+		])("deletes the bot chat and removes the row on its owner (paired=%s, open=%s)", async (paired, open) => {
+			const { w, omp } = await openAda(paired);
+			const chat = w.botRows[open ? 1 : 2]!;
+			omp.sessions.delete.mockImplementation(async path => {
+				omp.sessions.list.mockImplementation(async (_, device) =>
+					device === chat.device ? w.rows.filter(row => row.path !== path) : [],
+				);
+			});
+			expect(await rightClick(rowFor(chat.title!), 55, 76)).toBe(true);
+			expect(menuItemLabels()).toEqual([
+				...(open ? [translate("sidebar.menu.closeSession")] : []),
+				translate("sidebar.rename"),
+				translate("sidebar.menu.copyTitle"),
+				translate("common.delete"),
+			]);
+			await fire(menuItem(translate("common.delete")), "onClick");
+			expect(omp.sessions.delete).not.toHaveBeenCalled();
+			await fire(
+				[...document.body.querySelectorAll('[role="dialog"] button')].find(
+					button => button.textContent === translate("bots.chats.delete"),
+				) ?? null,
+				"onClick",
+			);
+			if (open) {
+				expect(omp.tabs.close).toHaveBeenCalledWith("t-bot-open", undefined, { rejectIfBusy: true });
+				expect(omp.tabs.close).toHaveBeenCalledBefore(omp.sessions.delete);
+				expect(useTabsStore.getState().tabs.some(tab => tab.id === "t-bot-open")).toBe(false);
+			} else expect(omp.tabs.close).not.toHaveBeenCalled();
+			expect(omp.sessions.delete.mock.calls).toEqual([paired ? [chat.path, chat.device] : [chat.path]]);
+			expect(container.querySelector('[data-bot-chats="ada"]')?.textContent).not.toContain(chat.title);
+			expect(
+				sessionListFeed("global", chat.device)
+					.store.getState()
+					.sessions.some(row => row.path === chat.path),
+			).toBe(false);
+		});
+
+		it.each([false, true])("renames a bot chat on its owner (paired=%s)", async paired => {
+			const { w, omp } = await openAda(paired);
+			const chat = w.botRows[1]!;
+			await rightClick(rowFor(chat.title!), 55, 76);
+			await fire(menuItem(translate("sidebar.rename")), "onClick");
+			await commitRenameInput(chat.title!, "Renamed");
+			expect(omp.sessions.rename.mock.calls).toEqual([
+				paired ? [chat.path, "Renamed", chat.device] : [chat.path, "Renamed"],
+			]);
+		});
+
+		it("closes an unsaved bot tab without sending a tab id to session deletion", async () => {
+			const { omp } = await openAda(false);
+			await rightClick(rowFor("Ada new chat tab"), 55, 76);
+			expect(menuItemLabels()).toEqual([
+				translate("sidebar.menu.closeSession"),
+				translate("sidebar.menu.copyTitle"),
+			]);
+			await fire(menuItem(translate("sidebar.menu.closeSession")), "onClick");
+			expect(omp.tabs.close).toHaveBeenCalledWith("t-bot-new", undefined, { rejectIfBusy: true });
+			expect(omp.sessions.delete).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			[false, false],
+			[false, true],
+			[true, true],
+		])("protects the sidebar Home menu (paired=%s, missing=%s)", async (paired, missing) => {
+			await mountWorld("darwin", paired, missing);
+			await act(async () => useBotsView.getState().setOpen("ada", true));
+			if (paired) await act(() => vi.dynamicImportSettled());
+			expect(
+				await rightClick(container.querySelector('[data-bot-chats="ada"] [data-bot-chat="home"]'), 28, 34),
+			).toBe(true);
+			expect(menuItemLabels()).toEqual([translate("sidebar.menu.copyTitle")]);
+		});
+
 		it.each(["local", "paired", "phone"])(
 			"pins a host-resolved Home when the catalog omits its session on %s",
 			async view => {
-				if (view === "phone") {
-					const platform = document.documentElement.dataset.platform;
-					const media = window.matchMedia;
-					onTestFinished(() => {
-						if (platform === undefined) delete document.documentElement.dataset.platform;
-						else document.documentElement.dataset.platform = platform;
-						Object.assign(window, { matchMedia: media });
-						resetShellModeForTests();
-					});
-					document.documentElement.dataset.platform = "web";
-					Object.assign(window, {
-						matchMedia: (query: string) => ({
-							matches: query === PHONE_QUERY || query === TOUCH_QUERY,
-							addEventListener() {},
-							removeEventListener() {},
-						}),
-					});
-					resetShellModeForTests();
-				}
+				if (view === "phone") setPhoneScreen();
 				const paired = view === "paired";
 				const { w } = await mountWorld("win32", paired, true);
 				const bot = w.bots[0]!;

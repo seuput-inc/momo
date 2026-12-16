@@ -117,6 +117,7 @@ import { useQueueStore } from "../../../stores/queue";
 import { usePairedHosts, useRemoteStore } from "../../../stores/remote";
 import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
+import { sessionListFeed } from "../../../stores/session-list";
 import { sessionPortsWords, useSessionPortsPoll, useSessionPortsStore } from "../../../stores/session-ports";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
 import { requestSessionTargets, useSessionTargets } from "../../../stores/session-targets";
@@ -240,6 +241,7 @@ import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
 import { SidebarHoldContext, useHeld, usePointingAt } from "./sidebar-hold";
 import { type DrawerScope, SESSION_LIST_ID } from "./sidebar-rail";
 import { useSidebarReviews } from "./sidebar-review";
+import { anchorBelow, canRenameBotChat, SessionRowMenuButton, useBotChatMenu } from "./use-bot-chat-menu";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
 /**
@@ -251,19 +253,25 @@ import { useSidebarListMotion } from "./use-sidebar-list-motion";
  */
 type SidebarSession = RowSession;
 
+function sessionRowKey(session: SessionInfo) {
+	return session.device ? `device-session:${session.device}:${session.path}` : `session:${session.path}`;
+}
+
 /** Let Collapse mount the chat rows. A folded bot only needs its summary. */
 function LocalBotChats({
+	bot,
 	chats,
 	workers,
 	renderRow,
 }: {
+	bot: BotRecord;
 	chats: readonly SidebarSession[];
 	workers?: ReadonlyMap<string, readonly SidebarSession[]>;
-	renderRow: (session: SidebarSession, nested: boolean) => ReactNode;
+	renderRow: (session: SidebarSession, nested: boolean, variant?: BotRecord) => ReactNode;
 }) {
 	return chats.map(session => (
 		<Fragment key={session.sessionRef ?? session.path}>
-			{renderRow(session, true)}
+			{renderRow(session, true, bot)}
 			{workers?.has(session.path) && (
 				<div className="pl-3" data-bot-worker-rows={session.path}>
 					{workers.get(session.path)?.map(worker => renderRow(worker, true))}
@@ -539,7 +547,7 @@ export function Sidebar({
 	// clicks only queue it: the dialog names the target and states the
 	// consequence before anything is removed.
 	const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
-	const [renamingSessionPath, setRenamingSessionPath] = useState<string | null>(null);
+	const [renamingSessionKey, setRenamingSessionKey] = useState<string | null>(null);
 	const [renameDraft, setRenameDraft] = useState("");
 	const [groupMenu, setGroupMenu] = useState<{ anchor: ContextMenuAnchor; group: WorkspaceGroup } | null>(null);
 	const [sessionMenu, setSessionMenu] = useState<{ anchor: ContextMenuAnchor; session: SidebarSession } | null>(null);
@@ -666,7 +674,6 @@ export function Sidebar({
 		error: listError,
 		refresh,
 		deleteSession,
-		renameSession,
 	} = useSessionList("global");
 	// The active local profile's sessions: another profile's projects (`foreign`) leave with their sessions.
 	const sessions = useMemo(() => profileScopedSessions(everySession, projectList), [everySession, projectList]);
@@ -1453,17 +1460,19 @@ export function Sidebar({
 	const startRename = (session: SessionInfo) => {
 		if (!session.device && botRows.isHome(session.path)) return;
 		setRenameDraft(sessionDisplayTitle(session, ""));
-		setRenamingSessionPath(session.path);
+		setRenamingSessionKey(sessionRowKey(session));
 	};
-	const commitRename = (session: SessionInfo, value = renameDraft) => {
-		setRenamingSessionPath(null);
+	const chatMenu = useBotChatMenu(startRename);
+	const commitRename = (session: SessionInfo, tabId: string | undefined, value: string) => {
+		setRenamingSessionKey(null);
 		const name = value.trim();
 		if (!name || name === session.title) return;
-		void renameSession(session.path, name)
+		void sessionListFeed("global", session.device)
+			.renameSession(session.path, name)
 			.then(() => {
 				// The owning tab's store — a split pane or the focused one — so a
 				// running session's own title bar follows without waiting for a refresh.
-				const store = sessionRuntimeStore<SessionStore>(tabForSession(session)?.id ?? null, "session");
+				const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");
 				if (store?.getState().sessionId === session.id) store.setState({ sessionName: name });
 			})
 			.catch(error => toastError({ title: t("sidebar.renameFailed"), error }));
@@ -1492,6 +1501,10 @@ export function Sidebar({
 	};
 
 	const confirmDeleteSession = async (session: SessionInfo) => {
+		if (botRows.isHome(session.path)) {
+			setPendingDelete(null);
+			return;
+		}
 		if (isSessionBusy(session)) {
 			refuseRunning(session);
 			return;
@@ -1551,7 +1564,7 @@ export function Sidebar({
 		const running = rows.filter(isSessionBusy);
 		try {
 			for (const session of rows) {
-				if (running.includes(session)) continue;
+				if (running.includes(session) || botRows.isHome(session.path)) continue;
 				const tab = tabForSession(session);
 				const nativeOwner = nativeDeleteTargetOf(session.path, tab);
 				// eslint-disable-next-line no-await-in-loop -- sequential, keep FS load bounded
@@ -1577,9 +1590,8 @@ export function Sidebar({
 	 * the last pick (else the current session); a plain click forgets them and opens the row. Orca
 	 * worktree-list/navigation/use-selection.ts:66. Answers whether the click only picked.
 	 */
-	const pickRow = (session: SidebarSession, event: ReactMouseEvent): boolean => {
+	const pickRow = (session: SidebarSession, event: ReactMouseEvent, pickable: boolean): boolean => {
 		const toggle = event.metaKey || event.ctrlKey;
-		const pickable = session.liveTabId === undefined && session.device === undefined;
 		if (!pickable || !(toggle || event.shiftKey)) {
 			if (picked.size > 0) setPicked(NO_PICKS);
 			pickAnchor.current = pickable ? session.path : null;
@@ -1605,14 +1617,6 @@ export function Sidebar({
 		return true;
 	};
 
-	/** Context-menu position for a keyboard-opened menu: under the focused element. */
-	const anchorBelow = (element: HTMLElement): ContextMenuAnchor => {
-		const rect = element.getBoundingClientRect();
-		return {
-			x: Number.isFinite(rect.left) ? rect.left : 8,
-			y: (Number.isFinite(rect.bottom) ? rect.bottom : 40) + 4,
-		};
-	};
 	const opensMenu = (event: ReactKeyboardEvent) =>
 		event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
 
@@ -1820,7 +1824,7 @@ export function Sidebar({
 	// neighbor; the confirm dialog hands focus back to the row it is removing).
 	useEffect(() => {
 		const pending = refocusRow.current;
-		if (!pending || renamingSessionPath !== null || renamingGroupCwd !== null || pendingDelete !== null) return;
+		if (!pending || renamingSessionKey !== null || renamingGroupCwd !== null || pendingDelete !== null) return;
 		refocusRow.current = null;
 		const active = document.activeElement;
 		const leaving = active instanceof HTMLElement && active.dataset.rovingItem === pending.leaving;
@@ -1893,18 +1897,18 @@ export function Sidebar({
 			<SidebarRenameField
 				onCancel={() => {
 					refocusRow.current = { key };
-					setRenamingSessionPath(null);
+					setRenamingSessionKey(null);
 				}}
 				onChange={setRenameDraft}
 				onCommit={(value, via) => {
 					if (via === "enter") refocusRow.current = { key };
-					commitRename(session, value);
+					commitRename(session, tabId, value);
 				}}
 				onGenerated={title => {
 					// The omp saved it: show it in the owning tab's title bar and close the field.
 					const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");
 					if (store?.getState().sessionId === session.id) store.setState({ sessionName: title });
-					setRenamingSessionPath(null);
+					setRenamingSessionKey(null);
 					refocusRow.current = { key };
 				}}
 				tabId={tabId}
@@ -1998,7 +2002,7 @@ export function Sidebar({
 				.join("\n"),
 			selected: row.active,
 			onOpen: () => openSession(child),
-			renaming: renamingSessionPath === child.path ? renderRenameField(child, key, openTabId, "pl-3.5") : undefined,
+			renaming: renamingSessionKey === key ? renderRenameField(child, key, openTabId, "pl-3.5") : undefined,
 			buttonProps: {
 				tabIndex: -1,
 				"data-roving-item": key,
@@ -2284,7 +2288,9 @@ export function Sidebar({
 		return sessionMenuItems({
 			facts: {
 				stored: session.liveTabId === undefined,
-				deletable: session.liveTabId === undefined || canDeleteSessionRow(session.path, targetTab),
+				deletable:
+					!botRows.isHome(session.path) &&
+					(session.liveTabId === undefined || canDeleteSessionRow(session.path, targetTab)),
 				hasTab: targetTab !== undefined,
 				busy: isSessionBusy(session),
 				tabFocused: targetTab !== undefined && targetTab.id === activeTabId,
@@ -2454,7 +2460,7 @@ export function Sidebar({
 	};
 
 	/** `archived`: a row of the Archived section. */
-	const renderSessionRow = (session: SidebarSession, nested = false, variant?: "archived") => {
+	const renderSessionRow = (session: SidebarSession, nested = false, variant?: "archived" | BotRecord) => {
 		const key = `session:${session.path}`;
 		// It left while the person points at the list: its place stays, empty, until the pointer leaves.
 		if (session.departed)
@@ -2497,6 +2503,7 @@ export function Sidebar({
 						...(remoteChildrenOf.get(session.path) ?? []).map(child => remoteFamilyChildFor(child)),
 					];
 		// The name the running omp reports (its summary) outranks the index's, which follows the journal later.
+		const bot = typeof variant === "object" ? variant : undefined;
 		const homeChat = !session.device && botRows.isHome(session.path);
 		const shownParts = homeChat
 			? { title: homeTitleOf(session.path) }
@@ -2515,14 +2522,22 @@ export function Sidebar({
 		// A row with no name reads as its task, else a placeholder.
 		const titleParts: TitleParts = shownParts.title
 			? shownParts
-			: { title: tab?.task || (indexed ? t("sidebar.untitled") : t("sidebar.newSession")) };
+			: {
+					title:
+						tab?.task ||
+						(bot ? t("bots.chats.untitled") : indexed ? t("sidebar.untitled") : t("sidebar.newSession")),
+				};
 		const title = combinedTitle(titleParts);
 		const fork = sessionForkOrigin(session, sessionsByPathOrId);
 		const pinned = pinnedSessions.includes(session.path);
-		// Renaming is safe mid-run (stock applies it live); deleting is not.
-		const deletable = (indexed || canDeleteSessionRow(session.path, tab)) && !busy;
+		const openMenu = (anchor: ContextMenuAnchor) =>
+			bot ? chatMenu.open({ anchor, bot, session }) : setSessionMenu({ anchor, session });
+		// A bot's chats have no archive or project bulk actions.
+		const pickable = !bot && !homeChat && indexed && session.device === undefined;
+		const canRename = !homeChat && (bot ? canRenameBotChat(session.path, !!tab) : indexed);
+		const deletable = !homeChat && (indexed || canDeleteSessionRow(session.path, tab)) && !busy;
 		const tabIndex = -1;
-		if (!homeChat && renamingSessionPath === session.path)
+		if (!homeChat && renamingSessionKey === key)
 			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1");
 		// What a session in a linked worktree is for (an Autopilot run, parallel work, a branch): its tooltip and
 		// screen-reader text say it. git's answer, else (a worktree being made) the tab's binding. An Autopilot child
@@ -2626,7 +2641,7 @@ export function Sidebar({
 		// The age slot: the waiting token (a mark that stays), else the time since it last did something.
 		const age = waiting || !indexed ? null : <TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />;
 		// On a touch screen a swipe uncovers the row's everyday actions, taken from its own menu (session-menu.ts).
-		const swipe = touchInput ? sessionSwipeItems(rowMenuItems(session, { x: 0, y: 0 })) : {};
+		const swipe = touchInput && !bot ? sessionSwipeItems(rowMenuItems(session, { x: 0, y: 0 })) : {};
 		return (
 			<Fragment key={session.sessionRef ?? session.path}>
 				<SwipeActions {...swipe}>
@@ -2665,16 +2680,17 @@ export function Sidebar({
 							onKeyDown: event => {
 								if (opensMenu(event)) {
 									event.preventDefault();
-									setSessionMenu({ anchor: anchorBelow(event.currentTarget), session });
+									openMenu(anchorBelow(event.currentTarget));
 								} else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
 									// Alt+↑/↓ moves the row in its list, as a project header and a device section do.
 									if (moveSession(session, event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
-								} else if (event.key === "F2" && indexed) {
+								} else if (event.key === "F2" && canRename) {
 									event.preventDefault();
 									startRename(session);
 								} else if (event.key === "Delete" && deletable) {
 									event.preventDefault();
-									setPendingDelete({ kind: "session", session });
+									if (bot) chatMenu.askDelete({ bot, path: session.path, title });
+									else setPendingDelete({ kind: "session", session });
 								} else if (
 									(event.key === "ArrowRight" || event.key === "ArrowLeft") &&
 									(summary?.agents.length ?? 0) + opened.length > 0
@@ -2713,20 +2729,11 @@ export function Sidebar({
 										tabId={openTabId ?? null}
 									/>
 								)}
-								{indexed && (
-									<IconButton
-										data-sidebar-row-menu
-										icon={<MoreHorizontal />}
-										label={t("sidebar.sessionMenu")}
-										onClick={event => setSessionMenu({ anchor: anchorBelow(event.currentTarget), session })}
-										size="sm"
-										tabIndex={-1}
-									/>
-								)}
+								{(indexed || bot) && <SessionRowMenuButton onOpen={openMenu} />}
 							</SessionRowEnd>
 						}
 						onClick={event => {
-							if (pickRow(session, event)) return;
+							if (pickRow(session, event, pickable)) return;
 							// Clicking the session already in view folds/unfolds its family rows.
 							if (active && (summary?.agents.length ?? 0) + opened.length > 0)
 								toggleSidebarSubagents(session.path);
@@ -2738,9 +2745,9 @@ export function Sidebar({
 								variant === undefined ? sessionListOf(session) : null,
 								openTabId ? { id: openTabId, shown: isCurrent } : undefined,
 							),
-							onContextMenu: event => setSessionMenu({ anchor: anchorFromEvent(event), session }),
-							"data-pickable": (indexed && session.device === undefined) || undefined,
-							"data-picked": picked.has(session.path) || undefined,
+							onContextMenu: event => openMenu(anchorFromEvent(event)),
+							"data-pickable": pickable || undefined,
+							"data-picked": (pickable && picked.has(session.path)) || undefined,
 							"data-active": active,
 							"data-current": (active && isCurrent) || undefined,
 							"data-pane-focus": (active && isCurrent && selectionOf(openTabId).splitShown) || undefined,
@@ -2752,7 +2759,7 @@ export function Sidebar({
 							// An unseen finish also bolds the title (Orca's unread card).
 							"data-unseen": lane === "done" || undefined,
 							"data-session-path": session.path,
-							"data-bot-chat": homeChat ? "home" : undefined,
+							"data-bot-chat": homeChat ? "home" : bot ? "side" : undefined,
 							// The tooltip names the account the open session runs on, read as the pointer arrives.
 							onMouseEnter: tab ? () => askTabAccount(tab.id) : undefined,
 							"data-folder-missing": folderMissing || undefined,
@@ -3018,12 +3025,30 @@ export function Sidebar({
 						facts: botFacts(bot, chats, needing, busyElsewhere),
 						chats: bot.device ? (
 							<Suspense fallback={null}>
-								<RemoteBotChats bot={bot} selectionOf={selectionOf} homeOnly={!byName} />
+								<RemoteBotChats
+									onMenu={chatMenu.open}
+									bot={bot}
+									selectionOf={selectionOf}
+									homeOnly={!byName}
+									renameField={(session, tabId) => {
+										const row = { ...session, device: bot.device };
+										const key = sessionRowKey(row);
+										return renamingSessionKey === key
+											? renderRenameField(row, key, tabId, "omp-sidebar-session-rename-nested")
+											: null;
+									}}
+								/>
 							</Suspense>
 						) : (
 							<>
-								{homeMissing && <BotHomeRow bot={bot} sidebar />}
-								<LocalBotChats chats={shown} workers={tree?.children} renderRow={renderSessionRow} />
+								{homeMissing && (
+									<BotHomeRow
+										bot={bot}
+										sidebar
+										onMenu={anchor => chatMenu.open({ anchor, bot, session: null })}
+									/>
+								)}
+								<LocalBotChats bot={bot} chats={shown} workers={tree?.children} renderRow={renderSessionRow} />
 							</>
 						),
 						chatCount: bot.device ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing),
@@ -3536,6 +3561,7 @@ export function Sidebar({
 					);
 				})()}
 
+			{chatMenu.overlays}
 			{/* Session row menu: the one builder every device's rows use (session-menu.ts). */}
 			{sessionMenu &&
 				(() => {

@@ -87,6 +87,16 @@ pub fn start_desktop(events: Events, profile: &std::path::Path, cwd: &str, bots:
         events: Some(events),
         ..Binding::default()
     });
+    // Also repair chats left by an earlier launch between the tombstone and the bot registry save.
+    forget_deleted_bot_chats();
+}
+
+fn forget_deleted_bot_chats() {
+    if let Some(port) = binding().control_port
+        && let Ok(runtime) = crate::agentctl::runtime::runtime_of(port)
+    {
+        runtime.forget_deleted_bot_chats();
+    }
 }
 
 pub fn install_pool(cwd: Cwd, owner: Owner, rename_peer: RenamePeer, run: PoolAction) {
@@ -1179,6 +1189,9 @@ pub(super) mod tests {
                 Box::pin(async move {
                     if matches!(action["action"].as_str(), Some("inspect" | "close")) {
                         return Ok(None);
+                    }
+                    if action["action"] == "listingFacts" {
+                        return Ok(Some(json!({"lanes": [], "held": []})));
                     }
                     assert_eq!(action["action"], "window");
                     let target = &action["target"];
