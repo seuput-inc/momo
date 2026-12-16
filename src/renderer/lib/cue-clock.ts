@@ -16,16 +16,183 @@
  * fallback, a CI runner) every frame is painted on the CPU, so the same clock holds the loops at ten frames a second
  * focused or not. Until 4 Nov 2026 the CSS rested every loop there (a still 270° arc, a still spinner): the owner's
  * Windows PC falls back to software after a GPU process crash, and read the still cues as the app having stopped.
+ *
+ * The same clock holds them while the page keeps dropping frames, whatever main knows: a weak GPU, WebView2 compositing
+ * in software without a crash main could see (the shell reports only what the app asked of the GPU, tauri-shell
+ * `gpu.rs`), a heavy stream on a slow PC. `JANK_FRAMES` long frames (`LONG_FRAME_MS` or more) within `JANK_WINDOW_MS`
+ * hold them, never one hitch; `CALM_MS` without a long frame gives their pace back, and a page that drops frames again
+ * soon after (`RELAPSE_MS`) waits twice the last calm (up to `CALM_MAX_MS`), so one that janks only at full pace
+ * settles at ten frames a second instead of flipping. Long frames come from Chromium's long animation frames (else its
+ * long tasks), which cost nothing, and from a short sample of the page's own frames while the loops run at their own
+ * pace on screen, which also sees a compositor that falls behind (the main thread never reports that) and is all WebKit
+ * has.
  */
 
-/** How often the shared clock moves the held loops while the window is unfocused: ten frames a second. */
+/** How often the shared clock moves the held loops: ten frames a second. */
 export const CUE_STEP_MS = 100;
 
+/** A frame of this many milliseconds or more (under 20 a second) is long: Chromium's own bar for long animation frames. */
+export const LONG_FRAME_MS = 50;
+/** This many long frames within `JANK_WINDOW_MS` hold the loops: sustained jank, never one collection or one commit. */
+export const JANK_FRAMES = 6;
+export const JANK_WINDOW_MS = 3_000;
+/** The loops get their own pace back once no long frame came for this long. */
+export const CALM_MS = 10_000;
+/** Held again within this long of getting their pace back, they wait twice the last calm, up to `CALM_MAX_MS`. */
+export const RELAPSE_MS = 60_000;
+export const CALM_MAX_MS = 160_000;
 /**
- * Follow the window's focus and compositing for every looping animation of `view`'s document: held and moved by one
- * clock while visible and unfocused, or while the document composites in software; their own pace otherwise. A loop
- * that starts meanwhile (a session starts working) joins at its `animationstart`. Returns the uninstall, which gives
- * every held loop its pace back.
+ * While the loops run at their own pace on screen, `PROBE_FRAMES` of the page's frames are timed every
+ * `PROBE_EVERY_MS`, never continuously: a frame callback at every vsync would wake the page's thread as often as the
+ * loops it watches.
+ */
+export const PROBE_EVERY_MS = 2_000;
+export const PROBE_FRAMES = 8;
+
+/** An endless animation on its own clock: what the cue clock holds. */
+function isLoop(animation: Animation): boolean {
+	return (
+		animation.playState === "running" &&
+		animation.startTime !== null &&
+		animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
+	);
+}
+
+/**
+ * Whether the page keeps dropping frames, with the hysteresis above. `changed` hears each turn of `janky`; `loops` says
+ * whether anything loops, since a page with nothing looping has nothing to sample.
+ */
+class FramePace {
+	/** The page keeps dropping frames: the loops are held while it does. */
+	janky = false;
+	readonly #view: Window;
+	readonly #loops: () => boolean;
+	readonly #changed: () => void;
+	readonly #observer: PerformanceObserver | undefined;
+	/** The long frames of the last `JANK_WINDOW_MS`, each as [start, end] on the performance clock. */
+	#recent: Array<readonly [number, number]> = [];
+	#calm = CALM_MS;
+	#calmTimer: number | undefined;
+	#freedAt = Number.NEGATIVE_INFINITY;
+	/** Frames are sampled (the loops run at their own pace on screen), and what the sample has pending. */
+	#sampling = false;
+	/** Sampling found nothing looping and waits for a loop to start, asking for no timer and no frame meanwhile. */
+	#idle = false;
+	#probeTimer: number | undefined;
+	#frame: number | undefined;
+
+	constructor(view: Window, loops: () => boolean, changed: () => void) {
+		this.#view = view;
+		this.#loops = loops;
+		this.#changed = changed;
+		// A real window brings its observer where the engine reports long frames (Chromium, so WebView2); WebKit reports
+		// neither kind, a test's fake view brings none.
+		const Observer =
+			"PerformanceObserver" in view
+				? (view.PerformanceObserver as typeof PerformanceObserver | undefined)
+				: undefined;
+		const kinds = Observer?.supportedEntryTypes ?? [];
+		const type = ["long-animation-frame", "longtask"].find(kind => kinds.includes(kind));
+		if (Observer && type) {
+			this.#observer = new Observer(list => {
+				for (const entry of list.getEntries())
+					if (entry.duration >= LONG_FRAME_MS) this.#long(entry.startTime, entry.startTime + entry.duration);
+			});
+			this.#observer.observe({ type });
+		}
+	}
+
+	/** A frame that ran from `start` to `end`. One the sample and Chromium both saw counts once. */
+	#long(start: number, end: number) {
+		if (this.janky) {
+			// Still dropping frames: the calm starts over.
+			this.#waitCalm();
+			return;
+		}
+		const recent = this.#recent.filter(([, until]) => until > end - JANK_WINDOW_MS);
+		if (!recent.some(([from, until]) => from < end && start < until)) recent.push([start, end]);
+		this.#recent = recent;
+		if (recent.length < JANK_FRAMES) return;
+		const now = this.#view.performance.now();
+		this.#calm = now - this.#freedAt < RELAPSE_MS ? Math.min(this.#calm * 2, CALM_MAX_MS) : CALM_MS;
+		this.#recent = [];
+		this.janky = true;
+		this.#waitCalm();
+		this.#changed();
+	}
+
+	#waitCalm() {
+		this.#view.clearTimeout(this.#calmTimer);
+		this.#calmTimer = this.#view.setTimeout(() => {
+			this.#calmTimer = undefined;
+			this.janky = false;
+			this.#freedAt = this.#view.performance.now();
+			this.#changed();
+		}, this.#calm);
+	}
+
+	/** Sample the page's frames while `on` (the loops run at their own pace on screen); stop otherwise. */
+	sample(on: boolean) {
+		if (on === this.#sampling || typeof this.#view.requestAnimationFrame !== "function") return;
+		this.#sampling = on;
+		if (on) this.#next();
+		else this.#stop();
+	}
+
+	/** A loop started: sampling that had nothing to watch resumes. */
+	loopStarted() {
+		if (!this.#idle) return;
+		this.#idle = false;
+		this.#next();
+	}
+
+	#next() {
+		this.#probeTimer = this.#view.setTimeout(() => {
+			this.#probeTimer = undefined;
+			if (!this.#loops()) {
+				this.#idle = true;
+				return;
+			}
+			let last: number | undefined;
+			let left = PROBE_FRAMES;
+			const frame = (at: number) => {
+				this.#frame = undefined;
+				if (last !== undefined) {
+					if (at - last >= LONG_FRAME_MS) this.#long(last, at);
+					left -= 1;
+				}
+				last = at;
+				if (!this.#sampling) return;
+				if (left > 0) this.#frame = this.#view.requestAnimationFrame(frame);
+				else this.#next();
+			};
+			this.#frame = this.#view.requestAnimationFrame(frame);
+		}, PROBE_EVERY_MS);
+	}
+
+	#stop() {
+		this.#view.clearTimeout(this.#probeTimer);
+		if (this.#frame !== undefined) this.#view.cancelAnimationFrame(this.#frame);
+		this.#probeTimer = undefined;
+		this.#frame = undefined;
+		this.#idle = false;
+	}
+
+	dispose() {
+		this.#observer?.disconnect();
+		this.#view.clearTimeout(this.#calmTimer);
+		this.#calmTimer = undefined;
+		this.#sampling = false;
+		this.#stop();
+	}
+}
+
+/**
+ * Follow the window's focus, compositing and frame pace for every looping animation of `view`'s document: held and
+ * moved by one clock while visible and unfocused, while the document composites in software or while it keeps dropping
+ * frames; their own pace otherwise. A loop that starts meanwhile (a session starts working) joins at its
+ * `animationstart`. Returns the uninstall, which gives every held loop its pace back and leaves no observer, timer or
+ * frame request behind.
  */
 export function installCueClock(view: Window = window): () => void {
 	const doc = view.document;
@@ -53,25 +220,28 @@ export function installCueClock(view: Window = window): () => void {
 	};
 	const holdNew = () => {
 		for (const animation of doc.getAnimations()) {
-			if (
-				held.has(animation) ||
-				animation.playState !== "running" ||
-				animation.startTime === null ||
-				animation.effect?.getComputedTiming().iterations !== Number.POSITIVE_INFINITY
-			)
-				continue;
+			if (held.has(animation) || !isLoop(animation)) continue;
 			held.set(animation, Number(animation.startTime));
 			animation.playbackRate = 0;
 		}
 		tick();
 	};
-	let queued = false;
+	const pace = new FramePace(
+		view,
+		() => doc.getAnimations().some(isLoop),
+		() => later(),
+	);
+	let queued: number | undefined;
 	const sync = () => {
-		queued = false;
+		queued = undefined;
+		const visible = doc.visibilityState === "visible";
 		// hasFocus() also holds while focus sits in a child frame (a preview), where window blur fires.
-		const away = doc.visibilityState === "visible" && !doc.hasFocus();
-		const software = doc.visibilityState === "visible" && doc.documentElement.dataset.gpu === "software";
-		if (!away && !software) {
+		const away = visible && !doc.hasFocus();
+		const software = visible && doc.documentElement.dataset.gpu === "software";
+		const free = !away && !software && !(visible && pace.janky);
+		// The frames are timed only while the loops run at their own pace on screen.
+		pace.sample(visible && free);
+		if (free) {
 			release();
 			return;
 		}
@@ -79,12 +249,11 @@ export function installCueClock(view: Window = window): () => void {
 		timer ??= view.setInterval(tick, CUE_STEP_MS);
 	};
 	const later = () => {
-		if (queued) return;
-		queued = true;
-		view.setTimeout(sync, 0);
+		queued ??= view.setTimeout(sync, 0);
 	};
 	const onStart = () => {
 		if (timer !== undefined) later();
+		else pace.loopStarted();
 	};
 	view.addEventListener("focus", later);
 	view.addEventListener("blur", later);
@@ -102,6 +271,10 @@ export function installCueClock(view: Window = window): () => void {
 		doc.removeEventListener("visibilitychange", later);
 		doc.removeEventListener("animationstart", onStart, true);
 		compositing.disconnect();
+		// A sync still queued would hold the loops again after the uninstall, with a clock nobody stops.
+		view.clearTimeout(queued);
+		queued = undefined;
+		pace.dispose();
 		release();
 	};
 }
