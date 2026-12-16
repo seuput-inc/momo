@@ -1,5 +1,5 @@
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RemoteState } from "../../../shared/ipc-types";
@@ -854,6 +854,45 @@ describe("DesktopSessionTabs", () => {
 		});
 		await mount(undefined, <DesktopSessionTabs />);
 	};
+
+	it("does not render the strip again for a tab off the strip, only for one on it", async () => {
+		useTabsStore.setState({
+			tabs: [
+				{ id: "a", title: "a", cwd: "/w", status: "ready", kind: "agent", unreadDone: false },
+				{ id: "b", title: "b", cwd: "/w", status: "ready", kind: "agent", unreadDone: false },
+				{ id: "worker", cwd: "/w", status: "running", kind: "agent", unreadDone: false, stripVisible: false },
+			],
+			activeTabId: "a",
+		});
+		let renders = 0;
+		const counted = (
+			<Profiler id="strip" onRender={() => (renders += 1)}>
+				<DesktopSessionTabs />
+			</Profiler>
+		);
+		await mount(undefined, counted);
+		// What the strip reads besides the tabs (the session lists it names tabs from) settles first.
+		await act(async () => {});
+		expect(tabIds()).toEqual(["a", "b"]);
+		const before = renders;
+		// A background worker (an agent's, kept off the strip) reports its steps.
+		await act(async () => {
+			for (const title of ["step 1", "step 2", "step 3"])
+				useTabsStore
+					.getState()
+					.applyTabStatus({ kind: "agent", tabId: "worker", cwd: "/w", status: "running", title });
+		});
+		expect(useTabsStore.getState().tabs.find(tab => tab.id === "worker")?.title).toBe("step 3");
+		expect(renders).toBe(before);
+		await act(async () => {
+			useTabsStore
+				.getState()
+				.applyTabStatus({ kind: "agent", tabId: "b", cwd: "/w", status: "ready", title: "b renamed" });
+		});
+		expect(renders).toBeGreaterThan(before);
+		expect(chip("b").textContent).toContain("b renamed");
+		expect(tabIds()).toEqual(["a", "b"]);
+	});
 
 	it("keeps the strip in place as C becomes the newest session, finishes and B takes focus", async () => {
 		await strip();

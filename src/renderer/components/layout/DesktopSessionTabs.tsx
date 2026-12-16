@@ -1,5 +1,6 @@
 import { Columns2, FolderOpen, Info, MoreHorizontal } from "lucide-react";
 import { type RefObject, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
@@ -154,15 +155,15 @@ function ActiveSessionActions({
 
 export function DesktopSessionTabs() {
 	const t = useT();
-	const tabs = useTabsStore(s => s.tabs);
+	// The strip's tabs, the same array while they are the same objects: a background tab off the strip (an agent's
+	// worker, a bot's chat) changing does not render the strip again.
+	const stripTabs = useTabsStore(useShallow(stripTabsOf));
 	const activeId = useTabsStore(s => s.activeTabId);
-	const split = useTabsStore(s => s.split);
 	const sessionId = useSessionStore(s => s.sessionId);
 	const listedRowOf = useTabListRows();
 	const runtimeTitle = useCurrentSessionTitle();
 	const state = useSessionStatus();
 	const trigger = useRef<HTMLButtonElement>(null);
-	const stripTabs = stripTabsOf({ tabs, activeTabId: activeId, split });
 	const { picked, drop, clearSelection, onTabClick, handlers } = useStripGestures(stripTabs, activeId);
 	const [selectionMenu, setSelectionMenu] = useState<ContextMenuAnchor | null>(null);
 	const closeSelected = picked.size > 1 ? t("tabs.menu.closeSelected", { count: picked.size }) : null;

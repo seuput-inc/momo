@@ -11,6 +11,7 @@ import type {
 	SubagentSnapshot,
 } from "../../shared/rpc-types";
 import { messageText } from "../lib/messages";
+import { sameValue } from "../lib/same-value";
 import { reportedOutputTokens } from "../lib/turn-meter";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
 import { createSubagentTranscripts, type SubagentTranscripts } from "./subagent-transcripts";
@@ -123,26 +124,6 @@ function mergeFetchedSnapshot(fresh: SubagentNode, prev: SubagentNode): Subagent
 		progress: fresh.progress ?? prev.progress,
 		sessionFile: fresh.sessionFile ?? prev.sessionFile,
 	};
-}
-
-/**
- * Structural equality over JSON-shaped wire rows (primitives, arrays, plain
- * objects). A key holding `undefined` equals a missing key: the merge spells
- * out every optional field, while frames and fetches omit absent ones.
- */
-function sameValue(a: unknown, b: unknown): boolean {
-	if (a === b) return true;
-	if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-	if (Array.isArray(a)) {
-		if (!Array.isArray(b) || a.length !== b.length) return false;
-		return a.every((item, index) => sameValue(item, b[index]));
-	}
-	if (Array.isArray(b)) return false;
-	const left = a as Record<string, unknown>;
-	const right = b as Record<string, unknown>;
-	for (const key of Object.keys(left)) if (!sameValue(left[key], right[key])) return false;
-	for (const key of Object.keys(right)) if (!(key in left) && right[key] !== undefined) return false;
-	return true;
 }
 
 const NO_CUTS: ReadonlyMap<string, RestartCut> = new Map();

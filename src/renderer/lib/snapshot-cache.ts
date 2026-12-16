@@ -11,11 +11,16 @@
  *   shown on this window). Another host's snapshot is never read as this one's, and `clearNamespace` forgets one.
  * - Bounded: an entry holds at most `ENTRY_MAX_CHARS`, each kind keeps its newest `kindLimit` entries, the whole
  *   cache `TOTAL_MAX_CHARS`; the least recently written goes first, and a full storage evicts and retries once.
+ * - Written in batches: `writeBatch` applies the bounds and saves the index once for any number of entries, and
+ *   `writeSoon` queues entries for one batch in an idle moment (the page's cache flushes the queue on `pagehide` and
+ *   when the page is hidden), so a feed changing a hundred rows is not two hundred synchronous storage writes on the
+ *   thread that answers keys.
  * - Private: only `scrub`bed values are stored. Keys that name a credential are dropped, token-shaped strings are
  *   replaced and inline image bytes are not kept; nothing here ever holds a login, a key or a pairing secret.
  * - Never authoritative: a reader treats a snapshot as the guess to paint, and the live read replaces it.
  */
 import { localStore } from "./browser-storage";
+import { whenIdle } from "./idle";
 
 export const SNAPSHOT_VERSION = 1;
 export const SNAPSHOT_KINDS = ["shell", "tabs", "sessions", "transcript", "usage", "models", "panel"] as const;
@@ -44,6 +49,8 @@ export const SNAPSHOT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 export const REWRITE_AFTER_MS = 24 * 60 * 60 * 1000;
 /** A stored time further ahead of the clock than this means the clock went back: the value is not trusted. */
 export const CLOCK_AHEAD_MS = 60_000;
+/** The latest a `writeSoon` waits for an idle moment before its batch is written. */
+export const WRITE_SOON_MS = 1000;
 
 export interface SnapshotStorage {
 	readonly length: number;
@@ -61,6 +68,14 @@ interface Stored<T> {
 
 type IndexEntry = [at: number, chars: number];
 type Index = Record<string, IndexEntry>;
+
+/** One entry of a {@link SnapshotCache.writeBatch}. */
+export interface SnapshotWrite<T = unknown> {
+	kind: SnapshotKind;
+	ns: string;
+	key: string;
+	value: T;
+}
 
 export interface SnapshotRead<T> {
 	value: T;
@@ -124,12 +139,29 @@ const kindOfKey = (storageKey: string): SnapshotKind | null => {
 export interface SnapshotCacheOptions {
 	storage: SnapshotStorage | null;
 	now?: () => number;
+	/** Runs `writeSoon`'s batch later; returns its cancel. Default: an idle moment, at the latest {@link WRITE_SOON_MS}. */
+	schedule?: (run: () => void) => () => void;
 }
 
 export interface SnapshotCache {
 	read<T>(kind: SnapshotKind, ns: string, key: string, maxAgeMs?: number): SnapshotRead<T> | null;
 	/** Scrubs, bounds and stores `value`; false when it was not kept (too big, no storage, storage full twice). */
 	write<T>(kind: SnapshotKind, ns: string, key: string, value: T): boolean;
+	/**
+	 * Stores several entries as one write: each is scrubbed and bounded as by `write`, the kind limits and the cache's
+	 * budget are applied once over all of them, and the index is saved once. A later entry for a key replaces an earlier
+	 * one, and the end state is that of writing them one by one in order (an entry the batch's own newer entries of its
+	 * kind would evict is not written at all). False when one was not kept.
+	 */
+	writeBatch(writes: readonly SnapshotWrite[]): boolean;
+	/**
+	 * Queues `value` for the next batch, written in an idle moment (`schedule`) or by `flush`; a later value for the key
+	 * replaces the queued one. A `read`, `peek` or `keep` of a queued key flushes the queue first; `remove` and the clears
+	 * drop what they forget from it, so a queued write never brings back what they removed.
+	 */
+	writeSoon<T>(kind: SnapshotKind, ns: string, key: string, value: T): void;
+	/** Writes what `writeSoon` queued now, as one batch (the page's cache does on `pagehide` and when hidden). */
+	flush(): void;
 	/**
 	 * The entry's stored text as it is now, unparsed (null: none, or no storage). A reader that already acted on this
 	 * text can tell it is unchanged, whoever wrote it (another window of this origin too), without parsing it again.
@@ -152,10 +184,17 @@ export interface SnapshotCache {
 	totalChars(): number;
 }
 
-export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOptions): SnapshotCache {
+export function createSnapshotCache({
+	storage,
+	now = Date.now,
+	schedule = run => whenIdle(run, WRITE_SOON_MS),
+}: SnapshotCacheOptions): SnapshotCache {
 	let index: Index | null = null;
 	/** When this cache last wrote each entry (its stored `at`), until the entry goes. */
 	const written = new Map<string, number>();
+	/** `writeSoon`'s entries by storage key, oldest first, and the cancel of their scheduled batch. */
+	const queued = new Map<string, SnapshotWrite>();
+	let cancelSoon: (() => void) | null = null;
 
 	const readIndex = (): Index => {
 		if (index) return index;
@@ -231,20 +270,125 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 			.sort((a, b) => a[1][0] - b[1][0])
 			.map(([storageKey]) => storageKey);
 
-	const evictTo = (kind: SnapshotKind, kindLimit: number, room: number) => {
-		const ofKind = oldest(kind);
-		while (ofKind.length > kindLimit) drop(ofKind.shift() as string);
-		while (total() + room > TOTAL_MAX_CHARS) {
-			const next = oldest()[0];
-			if (next === undefined) break;
-			drop(next);
+	const serialize = (value: unknown, at: number): string | null => {
+		try {
+			return JSON.stringify({ v: SNAPSHOT_VERSION, at, d: scrub(value) } satisfies Stored<unknown>);
+		} catch {
+			return null;
 		}
+	};
+
+	const storeBatch = (writes: readonly SnapshotWrite[]): boolean => {
+		if (!storage) return false;
+		const at = now();
+		let kept = true;
+		/** What gets stored, by storage key in write order: a key written again moves to the end, its newest place. */
+		const planned = new Map<string, { kind: SnapshotKind; raw: string }>();
+		for (const { kind, ns, key, value } of writes) {
+			const raw = serialize(value, at);
+			if (raw === null || raw.length > ENTRY_MAX_CHARS) {
+				kept = false;
+				continue;
+			}
+			const storageKey = keyOf(kind, ns, key);
+			planned.delete(storageKey);
+			planned.set(storageKey, { kind, raw });
+		}
+		if (planned.size === 0) return kept;
+		const entries = readIndex();
+		for (const storageKey of planned.keys()) {
+			delete entries[storageKey];
+			written.delete(storageKey);
+		}
+		// Each kind keeps its newest entries: the batch's own (its last ones when it alone has more), then the newest of
+		// those stored before it in the room left.
+		const ofKind = new Map<SnapshotKind, string[]>();
+		for (const [storageKey, { kind }] of planned) {
+			const keys = ofKind.get(kind);
+			if (keys) keys.push(storageKey);
+			else ofKind.set(kind, [storageKey]);
+		}
+		for (const [kind, keys] of ofKind) {
+			const limit = KIND_LIMITS[kind];
+			for (const storageKey of keys.slice(0, Math.max(0, keys.length - limit))) {
+				planned.delete(storageKey);
+				drop(storageKey);
+			}
+			const before = oldest(kind);
+			const room = limit - Math.min(keys.length, limit);
+			for (const storageKey of before.slice(0, Math.max(0, before.length - room))) drop(storageKey);
+		}
+		// The whole cache's budget: the least recently written go first, the batch's own oldest last.
+		let incoming = 0;
+		for (const { raw } of planned.values()) incoming += raw.length;
+		let held = total();
+		const older = oldest();
+		while (held + incoming > TOTAL_MAX_CHARS) {
+			const next = older.shift();
+			if (next !== undefined) {
+				held -= entries[next]?.[1] ?? 0;
+				drop(next);
+				continue;
+			}
+			const [first] = planned;
+			if (first === undefined) break;
+			incoming -= first[1].raw.length;
+			planned.delete(first[0]);
+			drop(first[0]);
+		}
+		for (const [storageKey, { raw }] of planned) {
+			let stored = false;
+			for (let attempt = 0; attempt < 2 && !stored; attempt++) {
+				try {
+					storage.setItem(storageKey, raw);
+					entries[storageKey] = [now(), raw.length];
+					written.set(storageKey, at);
+					stored = true;
+				} catch {
+					// Quota: let the oldest entry go and try once more.
+					const next = oldest()[0];
+					if (next === undefined) break;
+					drop(next);
+				}
+			}
+			if (!stored) kept = false;
+		}
+		saveIndex();
+		return kept;
+	};
+
+	const flush = () => {
+		cancelSoon?.();
+		cancelSoon = null;
+		if (queued.size === 0) return;
+		const writes = [...queued.values()];
+		queued.clear();
+		storeBatch(writes);
+	};
+
+	/** A reader of a queued key sees its newest value: the queue is written first. */
+	const settled = (storageKey: string) => {
+		if (queued.has(storageKey)) flush();
+	};
+
+	const unqueue = (forget: (storageKey: string) => boolean) => {
+		for (const storageKey of [...queued.keys()]) if (forget(storageKey)) queued.delete(storageKey);
+		if (queued.size === 0) {
+			cancelSoon?.();
+			cancelSoon = null;
+		}
+	};
+
+	const inNamespace = (storageKey: string, ns: string): boolean => {
+		const rest = storageKey.slice(`${PREFIX}${SNAPSHOT_VERSION}.`.length);
+		return rest.slice(rest.indexOf(".")).startsWith(`.${encodeURIComponent(ns)}.`);
 	};
 
 	return {
 		read<T>(kind: SnapshotKind, ns: string, key: string, maxAgeMs = SNAPSHOT_MAX_AGE_MS): SnapshotRead<T> | null {
 			if (!storage) return null;
 			const storageKey = keyOf(kind, ns, key);
+			settled(storageKey);
 			try {
 				const raw = storage.getItem(storageKey);
 				if (raw === null) return null;
@@ -262,45 +406,36 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 		},
 
 		write<T>(kind: SnapshotKind, ns: string, key: string, value: T): boolean {
-			if (!storage) return false;
-			const at = now();
-			let raw: string;
-			try {
-				raw = JSON.stringify({ v: SNAPSHOT_VERSION, at, d: scrub(value) } satisfies Stored<T>);
-			} catch {
-				return false;
-			}
-			if (raw.length > ENTRY_MAX_CHARS) return false;
-			const storageKey = keyOf(kind, ns, key);
-			const entries = readIndex();
-			delete entries[storageKey];
-			written.delete(storageKey);
-			evictTo(kind, KIND_LIMITS[kind] - 1, raw.length);
-			for (let attempt = 0; attempt < 2; attempt++) {
-				try {
-					storage.setItem(storageKey, raw);
-					entries[storageKey] = [now(), raw.length];
-					written.set(storageKey, at);
-					saveIndex();
-					return true;
-				} catch {
-					// Quota: let the oldest entry go and try once more.
-					const next = oldest()[0];
-					if (next === undefined) break;
-					drop(next);
-				}
-			}
-			saveIndex();
-			return false;
+			// A queued older value of this key must not land over this one later.
+			queued.delete(keyOf(kind, ns, key));
+			return storeBatch([{ kind, ns, key, value }]);
 		},
 
+		writeBatch(writes) {
+			for (const { kind, ns, key } of writes) queued.delete(keyOf(kind, ns, key));
+			return storeBatch(writes);
+		},
+
+		writeSoon(kind, ns, key, value) {
+			if (!storage) return;
+			const storageKey = keyOf(kind, ns, key);
+			queued.delete(storageKey);
+			queued.set(storageKey, { kind, ns, key, value });
+			cancelSoon ??= schedule(flush);
+		},
+
+		flush,
+
 		peek(kind, ns, key) {
-			return stored(keyOf(kind, ns, key));
+			const storageKey = keyOf(kind, ns, key);
+			settled(storageKey);
+			return stored(storageKey);
 		},
 
 		keep(kind, ns, key) {
 			if (!storage) return false;
 			const storageKey = keyOf(kind, ns, key);
+			settled(storageKey);
 			const at = written.get(storageKey);
 			const entry = readIndex()[storageKey];
 			if (at === undefined || entry === undefined) return false;
@@ -322,20 +457,20 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 		},
 
 		remove(kind, ns, key) {
-			drop(keyOf(kind, ns, key));
+			const storageKey = keyOf(kind, ns, key);
+			unqueue(queuedKey => queuedKey === storageKey);
+			drop(storageKey);
 			saveIndex();
 		},
 
 		clearNamespace(ns) {
-			const marker = `.${encodeURIComponent(ns)}.`;
-			for (const storageKey of Object.keys(readIndex())) {
-				const rest = storageKey.slice(`${PREFIX}${SNAPSHOT_VERSION}.`.length);
-				if (rest.slice(rest.indexOf(".")).startsWith(marker)) drop(storageKey);
-			}
+			unqueue(storageKey => inNamespace(storageKey, ns));
+			for (const storageKey of Object.keys(readIndex())) if (inNamespace(storageKey, ns)) drop(storageKey);
 			saveIndex();
 		},
 
 		clearAll() {
+			unqueue(() => true);
 			for (const storageKey of Object.keys(readIndex())) drop(storageKey);
 			saveIndex();
 		},
@@ -359,15 +494,37 @@ export function createSnapshotCache({ storage, now = Date.now }: SnapshotCacheOp
 }
 
 let shared: SnapshotCache | null = null;
+let stopFlushing: (() => void) | null = null;
 
 /** The page's one cache over localStorage (null storage: every read misses and every write is refused). */
 export function snapshots(): SnapshotCache {
-	shared ??= createSnapshotCache({ storage: localStore() });
-	return shared;
+	if (shared) return shared;
+	const cache = createSnapshotCache({ storage: localStore() });
+	shared = cache;
+	stopFlushing = flushWhenLeaving(() => cache.flush());
+	return cache;
+}
+
+/** The queued writes go before the page does: a reload, a closed window, or a page the OS may end while hidden. */
+function flushWhenLeaving(flush: () => void): () => void {
+	const target = typeof window === "undefined" ? undefined : window;
+	const doc = typeof document === "undefined" ? undefined : document;
+	if (typeof target?.addEventListener !== "function") return () => {};
+	const onHidden = () => {
+		if (doc?.visibilityState === "hidden") flush();
+	};
+	target.addEventListener("pagehide", flush);
+	doc?.addEventListener?.("visibilitychange", onHidden);
+	return () => {
+		target.removeEventListener("pagehide", flush);
+		doc?.removeEventListener?.("visibilitychange", onHidden);
+	};
 }
 
 /** Tests: drop the memoized cache so the next `snapshots()` reads the current `localStorage`. */
 export function resetSnapshotsForTest(): void {
+	stopFlushing?.();
+	stopFlushing = null;
 	shared = null;
 }
 

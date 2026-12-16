@@ -78,6 +78,7 @@ import { maxSplitPanes } from "../hooks/use-shell-mode";
 import { autoCloseHeld } from "../lib/agent-auto-close";
 import { basename } from "../lib/format";
 import { translate } from "../lib/i18n";
+import { sameValue } from "../lib/same-value";
 import {
 	sessionDisplayParts,
 	sessionDisplayTitle,
@@ -483,6 +484,20 @@ export function tabOwnsUnsavedEdits(tabId: string): boolean {
 /** TAB_STATUS pushes applied in this window so far, and the count when each tab's latest one was applied. */
 let statusPushes = 0;
 const lastStatusPush = new Map<string, number>();
+
+/**
+ * A tab left this window: its runtime goes, and so does its push count (only a tab list read about a tab here asks for
+ * it), so a long-lived window keeps no entry per tab it ever had.
+ */
+function forgetTabRuntime(id: string): void {
+	deleteSessionRuntime(id);
+	lastStatusPush.delete(id);
+}
+
+/** Tests: the tabs whose latest status push this window still counts. */
+export function statusPushTabsForTest(): string[] {
+	return [...lastStatusPush.keys()];
+}
 
 /** Keep the instant of the read with its answer. A close or attach checks
  * membership in this exact list, independently of whether the next route works. */
@@ -896,7 +911,7 @@ async function focusTab(
 		if (snapshot && !snapshot.listed.some(info => info.tabId === id)) {
 			closedTabIds.add(id);
 			useTabsStore.setState(state => ({ tabs: state.tabs.filter(tab => tab.id !== id) }));
-			deleteSessionRuntime(id);
+			forgetTabRuntime(id);
 			await useTabsStore.getState().reconcileTabs({ snapshot });
 			return;
 		}
@@ -1372,7 +1387,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const gone = get().tabs.filter(tab => !keep.has(tab.id) && !tab.ghost);
 			if (gone.length > 0) {
 				set(state => ({ tabs: state.tabs.filter(tab => keep.has(tab.id)) }));
-				for (const tab of gone) deleteSessionRuntime(tab.id);
+				for (const tab of gone) forgetTabRuntime(tab.id);
 			}
 		}
 		// A paired web window starts with no tab (the host makes none for it, unlike a desktop window): without one the
@@ -1521,7 +1536,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			return { tabs: tabsWithVisibility, activeTabId, split, rememberedSplits, listed: true };
 		});
 		// A ghost is gone by now, adopted or not: its runtime (the seeded transcript) goes with it.
-		for (const ghost of ghosts) if (!get().tabs.some(tab => tab.id === ghost.id)) deleteSessionRuntime(ghost.id);
+		for (const ghost of ghosts) if (!get().tabs.some(tab => tab.id === ghost.id)) forgetTabRuntime(ghost.id);
 		// A mark the person read elsewhere since (a desktop window, another page) does not come back with the page.
 		if (restoredMarks.size > 0)
 			void window.omp?.tabs
@@ -2047,7 +2062,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					tabs: current.tabs.filter(entry => entry.id !== id),
 					rememberedSplits: forgetSplitTab(current.rememberedSplits, id),
 				}));
-				deleteSessionRuntime(id);
+				forgetTabRuntime(id);
 				await get().reconcileTabs({ resync: true });
 				return;
 			}
@@ -2157,7 +2172,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		if (rejectIfBusy || expectedTurn !== undefined) forget();
 		if (closed && duplicateSessionTabs(state).some(({ keeper }) => keeper === closed))
 			set(current => dismissSessionCopies(current, closed));
-		deleteSessionRuntime(id);
+		forgetTabRuntime(id);
 		if (keptSlot) await saveTabOrder(get().tabs);
 		// A failed removePane left main's split in view; its next list no longer names this tab.
 		const { split } = get();
@@ -2191,7 +2206,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				tabs: now.tabs.filter(entry => entry.id !== id),
 				rememberedSplits: forgetSplitTab(now.rememberedSplits, id),
 			}));
-			deleteSessionRuntime(id);
+			forgetTabRuntime(id);
 		};
 		if (tab) {
 			if (rejectIfBusy && (tab.status === "running" || tab.compacting === true)) return false;
@@ -2338,6 +2353,10 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				(payload.openedBy ?? previous?.openedBy) !== undefined && payload.lastRun?.stopReason !== "error";
 			const next = projectSessionTab(payload, previous, sessionChanged, completedInBackground && !openerNews);
 			if (index === -1) return { tabs: [...current.tabs, webRuntime() ? next : { ...next, stripVisible: false }] };
+			// Main pushes every tab's status on any change of its own, most of which this window does not show: a push
+			// that leaves the tab as it was publishes nothing, so the strip, the sidebar and every other reader of the tab
+			// list do not render again for it.
+			if (sameValue(current.tabs[index], next)) return current;
 			const tabs = [...current.tabs];
 			tabs[index] = next;
 			return { tabs };
@@ -2456,7 +2475,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			clearTimeout(ratioFlushTimer);
 			ratioFlushTimer = null;
 		}
-		for (const tab of get().tabs) deleteSessionRuntime(tab.id);
+		for (const tab of get().tabs) forgetTabRuntime(tab.id);
+		lastStatusPush.clear();
 		closedTabIds.clear();
 		setFocusedSessionRuntime(null);
 		resetTabRoute();

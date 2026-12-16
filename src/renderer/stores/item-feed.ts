@@ -8,6 +8,15 @@ type Seed = Extract<Feed, { kind: "seed" }>;
 type Summary = ItemSummary & { device?: string };
 export type HostInfo = { device: string; name: string; online: boolean };
 const key = "items.v2";
+/** Open rows per base page of the launch cache. */
+const PAGE_ROWS = 50;
+/**
+ * Row and count patches kept on one base before the open rows are written again as a new base. The panel cache keeps
+ * its newest 64 entries for every host's feed and every other panel: more patches than this would evict the very pages
+ * they patch (the next launch then painted the bots with none of their items), and a burst of changed rows is fewer
+ * writes as pages of 50 than as an entry per row.
+ */
+const PATCH_LIMIT = 16;
 export function cachedHosts(): HostInfo[] {
 	const value = snapshots().read<HostInfo[]>("panel", snapshotNs(), `${key}:hosts`)?.value;
 	return Array.isArray(value)
@@ -33,6 +42,8 @@ export class ItemFeed {
 	private base?: string;
 	/** The head `cacheSeed` last wrote (its bots, counts and page count), rewritten to keep it in the panel cache. */
 	private head?: object;
+	/** The patch keys written on `base` since its pages were. */
+	private readonly patches = new Set<string>();
 
 	constructor(readonly device: string | null) {}
 
@@ -90,13 +101,24 @@ export class ItemFeed {
 		}
 	}
 
+	/**
+	 * The launch cache's copy of the open rows: written as one batch with whatever else is queued, in an idle moment or
+	 * before the page goes (`writeSoon`), never on the push that changed them. The head goes last, the newest entry.
+	 */
 	private cacheSeed({ open, ...head }: Seed) {
 		const ns = snapshotNs(this.device);
-		const pages = Math.min(KIND_LIMITS.panel - 1, Math.ceil(open.length / 50));
+		const pages = Math.min(KIND_LIMITS.panel - 1, Math.ceil(open.length / PAGE_ROWS));
+		const cache = snapshots();
 		for (let i = 0; i < pages; i++)
-			snapshots().write("panel", ns, `${key}:base:${head.version}:${i}`, open.slice(i * 50, (i + 1) * 50));
+			cache.writeSoon(
+				"panel",
+				ns,
+				`${key}:base:${head.version}:${i}`,
+				open.slice(i * PAGE_ROWS, (i + 1) * PAGE_ROWS),
+			);
 		this.head = { ...head, pages };
-		snapshots().write("panel", ns, key, this.head);
+		this.patches.clear();
+		cache.writeSoon("panel", ns, key, this.head);
 	}
 
 	private indexRows() {
@@ -119,8 +141,9 @@ export class ItemFeed {
 		this.version = delta.version;
 		let structure = false,
 			facts = false,
-			inbox = false,
-			patched = false;
+			inbox = false;
+		/** Row and count patches on `base`, written together after the push unless the rows are written again. */
+		const patches = new Map<string, unknown>();
 		for (const id of delta.remove) {
 			const slot = this.slots.get(id);
 			if (slot === undefined) continue;
@@ -176,10 +199,7 @@ export class ItemFeed {
 			if (group && groupSlot !== undefined) group.rows[groupSlot] = row;
 			const global = this.globalSlots.get(row.id);
 			if (global !== undefined) state.items[global] = row;
-			if (!structure) {
-				snapshots().write("panel", snapshotNs(this.device), `${key}:${this.base}:${row.id}`, update);
-				patched = true;
-			}
+			if (!structure) patches.set(`${key}:${this.base}:${row.id}`, update);
 		}
 		if (structure) this.indexRows();
 		let drift = false;
@@ -196,10 +216,7 @@ export class ItemFeed {
 			this.counts[bot] = next;
 			this.revisions.set(bot, revision);
 			this.linkRevisions.set(bot, revision);
-			if (!structure && !drift) {
-				snapshots().write("panel", snapshotNs(this.device), `${key}:count:${this.base}:${bot}`, next);
-				patched = true;
-			}
+			if (!structure) patches.set(`${key}:count:${this.base}:${bot}`, next);
 		}
 		if (drift) {
 			// The local open-row map disagrees with the host's authoritative open count: clear the version so the
@@ -207,7 +224,9 @@ export class ItemFeed {
 			this.version = undefined;
 			return { structure, facts, inbox, drift: true };
 		}
-		if (structure) {
+		let added = 0;
+		for (const patch of patches.keys()) if (!this.patches.has(patch)) added += 1;
+		if (structure || this.patches.size + added > PATCH_LIMIT) {
 			const open = this.rows.map(({ device: _device, ...summary }) => summary);
 			this.cacheSeed({
 				protocol: 2,
@@ -219,10 +238,16 @@ export class ItemFeed {
 				rooms: this.rooms,
 			});
 			this.base = this.version;
-		} else if (patched && this.head) {
+		} else if (patches.size > 0 && this.head) {
+			const ns = snapshotNs(this.device);
+			const cache = snapshots();
+			for (const [patch, value] of patches) {
+				cache.writeSoon("panel", ns, patch, value);
+				this.patches.add(patch);
+			}
 			// The panel cache drops its oldest entries first, and row patches are written far more often than the head
 			// (#139): rewrite the head after them, or the next launch paints this host's items without its bots.
-			snapshots().write("panel", snapshotNs(this.device), key, this.head);
+			cache.writeSoon("panel", ns, key, this.head);
 		}
 		return { structure, facts, inbox, drift: false };
 	}

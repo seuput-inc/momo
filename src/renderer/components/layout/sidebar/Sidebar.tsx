@@ -35,6 +35,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { useShallow } from "zustand/react/shallow";
 import { localClosedOpeners, reviewUnmerged } from "../../../../shared/agent-control";
 import { SIDEBAR_WIDTH } from "../../../../shared/boot-shell-geometry";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
@@ -603,8 +604,10 @@ export function Sidebar({
 	const activeTab = tabs.find(tab => tab.id === activeTabId);
 	const sessionShown = useUiStore(state => state.destination === "session");
 	const activeTabKind = activeTab?.kind;
-	// Remote tabs (a paired host's sessions) live in their device sections; this list is this device's.
-	const localTabs = useMemo(() => tabs.filter(tab => tab.device === undefined), [tabs]);
+	// Remote tabs (a paired host's sessions) live in their device sections; this list is this device's. It stays the
+	// same array while this computer's tabs are the same objects, so a paired host's tab changing rebuilds none of the
+	// rows below that read only these.
+	const localTabs = useTabsStore(useShallow(s => s.tabs.filter(tab => tab.device === undefined)));
 	// What each open tab's processes listen on: its row's tooltip and menu (stores/session-ports.ts).
 	// A tab waiting for an account runs no omp, so it has no processes to read.
 	useSessionPortsPoll(localTabs.map(tab => tab.id));

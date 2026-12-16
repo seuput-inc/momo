@@ -10,11 +10,21 @@
  *
  * Folded pastes are expanded; pictures are filed by opaque ID, never as bytes in localStorage.
  * The newest {@link MAX_DRAFTS} entries stay; a sent, cleared or evicted draft releases its pictures.
+ *
+ * Each draft's text has its own entry (`omp.composerDraft:<session key>`, a folder copy reads its session's), and a
+ * small index holds every draft's time, length and pictures: a save writes the one text that changed and the index,
+ * never the other drafts (they were one JSON entry, up to 50 drafts rewritten whole on every typing pause). That entry,
+ * `omp.composerDrafts`, is moved over on the first read that finds it, whoever wrote it.
  */
 import type { OmpApi } from "../../../../shared/ipc-types";
 import type { ComposerImage, DraftPictureRef, DraftPictureSlot } from "../../../stores/composer";
 
-const STORAGE_KEY = "omp.composerDrafts";
+/** Every draft's time, text length and pictures; no text. */
+const INDEX_KEY = "omp.composerDrafts.index";
+/** One draft's text, under its session key. */
+const TEXT_PREFIX = "omp.composerDraft:";
+/** The single entry every draft lived in before (one JSON object, rewritten whole on each save): read once and moved. */
+const LEGACY_KEY = "omp.composerDrafts";
 const MAX_DRAFTS = 50;
 /** A draft longer than this is not kept across a reload (one 200k-character draft was a 400 KB rewrite per pause). */
 export const MAX_DRAFT_CHARS = 100_000;
@@ -37,9 +47,20 @@ export interface DraftKeys {
 interface SavedDraft {
 	text: string;
 	at: number;
+	images?: DraftPictureRef[];
+}
+
+/** A draft as the index holds it: its text is the entry of `session` (a folder copy's) or of its own key. */
+interface IndexedDraft {
+	at: number;
+	/** The text's length: a save of other text never reads the stored one to compare. */
+	n: number;
+	/** A folder copy: the session key whose draft it is, and whose text entry it reads. */
 	session?: string;
 	images?: DraftPictureRef[];
 }
+
+type DraftIndex = Record<string, IndexedDraft>;
 
 type PictureFiles = OmpApi["draftPictures"];
 type PictureError = (name: string, error: unknown) => void;
@@ -89,17 +110,46 @@ export function draftKeys(owner: DraftOwner): DraftKeys | undefined {
 	};
 }
 
-function readAll(storage: Storage): Record<string, SavedDraft> {
+/** Whose text entry a draft reads: its session's for a folder copy, else its own. */
+const textOwner = (key: string, draft: IndexedDraft): string => draft.session ?? key;
+
+function readText(storage: Storage, key: string, draft: IndexedDraft): string | null {
+	return storage.getItem(TEXT_PREFIX + textOwner(key, draft));
+}
+
+const pictureList = (value: unknown): DraftPictureRef[] => (Array.isArray(value) ? value.filter(isPictureRef) : []);
+
+function parseIndex(raw: string | null): DraftIndex {
+	const parsed: unknown = JSON.parse(raw ?? "{}");
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
+	const index: DraftIndex = {};
+	for (const [key, value] of Object.entries(parsed)) {
+		if (typeof value !== "object" || value === null) continue;
+		if (!("at" in value) || typeof value.at !== "number" || !("n" in value) || typeof value.n !== "number") continue;
+		const session = "session" in value && typeof value.session === "string" ? value.session : undefined;
+		const images = "images" in value ? pictureList(value.images) : [];
+		index[key] = {
+			at: value.at,
+			n: value.n,
+			...(session === undefined ? {} : { session }),
+			...(images.length ? { images } : {}),
+		};
+	}
+	return index;
+}
+
+/** The old single entry's drafts, each with its own copy of the text. */
+function parseLegacy(raw: string): Record<string, SavedDraft & { session?: string }> {
 	try {
-		const parsed: unknown = JSON.parse(storage.getItem(STORAGE_KEY) ?? "{}");
+		const parsed: unknown = JSON.parse(raw);
 		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-		const drafts: Record<string, SavedDraft> = {};
+		const drafts: Record<string, SavedDraft & { session?: string }> = {};
 		for (const [key, value] of Object.entries(parsed)) {
 			if (typeof value !== "object" || value === null) continue;
 			if (!("text" in value) || typeof value.text !== "string" || !("at" in value) || typeof value.at !== "number")
 				continue;
 			const session = "session" in value && typeof value.session === "string" ? value.session : undefined;
-			const images = "images" in value && Array.isArray(value.images) ? value.images.filter(isPictureRef) : [];
+			const images = "images" in value ? pictureList(value.images) : [];
 			drafts[key] = {
 				text: value.text,
 				at: value.at,
@@ -113,11 +163,59 @@ function readAll(storage: Storage): Record<string, SavedDraft> {
 	}
 }
 
-/** Remove a file only after the last reference (including a folder alias) was successfully unfiled. */
-function writeAll(
+/**
+ * Every draft as the index holds it, with the old single entry's moved in first when it is there: its text entries
+ * written, the newer of two copies of a draft kept, then the old entry removed. Storage full midway leaves the old
+ * entry, so the next read moves what is left.
+ */
+function readIndex(storage: Storage): DraftIndex {
+	let index: DraftIndex;
+	try {
+		index = parseIndex(storage.getItem(INDEX_KEY));
+	} catch {
+		index = {};
+	}
+	let raw: string | null;
+	try {
+		raw = storage.getItem(LEGACY_KEY);
+	} catch {
+		return index;
+	}
+	if (raw === null) return index;
+	const moved: DraftIndex = { ...index };
+	try {
+		// Session drafts before folder copies: a copy reads its session's text, and writes it only if none is there.
+		const legacy = Object.entries(parseLegacy(raw)).sort(
+			([, a], [, b]) => Number(a.session !== undefined) - Number(b.session !== undefined),
+		);
+		for (const [key, draft] of legacy) {
+			const held = moved[key];
+			if (held && held.at >= draft.at) continue;
+			const owner = draft.session ?? key;
+			if (draft.session === undefined || storage.getItem(TEXT_PREFIX + owner) === null)
+				storage.setItem(TEXT_PREFIX + owner, draft.text);
+			moved[key] = {
+				at: draft.at,
+				n: draft.text.length,
+				...(draft.session === undefined ? {} : { session: draft.session }),
+				...(draft.images?.length ? { images: draft.images } : {}),
+			};
+		}
+		if (writeIndex(storage, moved, moved, pictureFiles(), reportError)) storage.removeItem(LEGACY_KEY);
+	} catch {
+		// Storage full: the old entry stays and is moved on a later read.
+	}
+	return moved;
+}
+
+/**
+ * Keep the newest {@link MAX_DRAFTS} of `drafts` in the index; a text entry no kept draft reads goes, and a picture
+ * file only after the last reference (including a folder copy) was successfully unfiled.
+ */
+function writeIndex(
 	storage: Storage,
-	before: Record<string, SavedDraft>,
-	drafts: Record<string, SavedDraft>,
+	before: DraftIndex,
+	drafts: DraftIndex,
 	files: PictureFiles | undefined,
 	onError: PictureError,
 ): boolean {
@@ -125,8 +223,15 @@ function writeAll(
 		.sort(([, a], [, b]) => b.at - a.at)
 		.slice(0, MAX_DRAFTS);
 	try {
-		if (newest.length === 0) storage.removeItem(STORAGE_KEY);
-		else storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(newest)));
+		if (newest.length === 0) storage.removeItem(INDEX_KEY);
+		else storage.setItem(INDEX_KEY, JSON.stringify(Object.fromEntries(newest)));
+		const read = new Set(newest.map(([key, draft]) => textOwner(key, draft)));
+		for (const [key, draft] of [...Object.entries(before), ...Object.entries(drafts)]) {
+			const owner = textOwner(key, draft);
+			if (read.has(owner)) continue;
+			read.add(owner);
+			storage.removeItem(TEXT_PREFIX + owner);
+		}
 		const kept = new Set(newest.flatMap(([, draft]) => draft.images?.map(ref => ref.id) ?? []));
 		for (const old of Object.values(before)) {
 			for (const { id, name } of old.images ?? []) {
@@ -154,26 +259,37 @@ export function saveDraft(
 		onError = reportError,
 	}: { now?: number; pictures?: readonly DraftPictureSlot[]; files?: PictureFiles; onError?: PictureError } = {},
 ): "saved" | "cleared" | "tooLarge" {
-	const before = readAll(storage);
+	const result =
+		text.length > MAX_DRAFT_CHARS ? "tooLarge" : text.trim() !== "" || pictures.length > 0 ? "saved" : "cleared";
+	const keep = result === "saved";
+	const before = readIndex(storage);
 	const current = before[keys.session];
-	const tooLarge = text.length > MAX_DRAFT_CHARS;
-	const keep = !tooLarge && (text.trim() !== "" || pictures.length > 0);
 	const refs = keep ? pictures.map(pictureRef) : [];
 	const unchanged =
 		keep &&
-		current?.text === text &&
+		current !== undefined &&
+		current.n === text.length &&
 		(current.images?.length ?? 0) === refs.length &&
-		refs.every((ref, i) => current.images?.[i]?.id === ref.id);
+		refs.every((ref, i) => current.images?.[i]?.id === ref.id) &&
+		readText(storage, keys.session, current) === text;
 	if (!unchanged) {
 		const drafts = { ...before };
 		for (const [key, saved] of Object.entries(drafts)) if (saved.session === keys.session) delete drafts[key];
 		delete drafts[keys.session];
+		// Nothing filed for this session and nothing to file (an empty composer shown again): nothing to write.
+		if (!keep && Object.keys(drafts).length === Object.keys(before).length) return result;
 		if (keep) {
-			const draft = { text, at: now, ...(refs.length ? { images: refs } : {}) };
+			try {
+				storage.setItem(TEXT_PREFIX + keys.session, text);
+			} catch {
+				// Storage full or unavailable: the draft stays in memory for this window's life.
+				return result;
+			}
+			const draft = { at: now, n: text.length, ...(refs.length ? { images: refs } : {}) };
 			drafts[keys.session] = draft;
 			if (keys.folder !== undefined) drafts[keys.folder] = { ...draft, session: keys.session };
 		}
-		if (!writeAll(storage, before, drafts, files, onError)) return tooLarge ? "tooLarge" : keep ? "saved" : "cleared";
+		if (!writeIndex(storage, before, drafts, files, onError)) return result;
 	}
 	if (keep && files) {
 		const held = new Set(current?.images?.map(ref => ref.id));
@@ -188,7 +304,7 @@ export function saveDraft(
 			});
 		}
 	}
-	return tooLarge ? "tooLarge" : keep ? "saved" : "cleared";
+	return result;
 }
 
 /**
@@ -196,15 +312,25 @@ export function saveDraft(
  * session, so no other tab takes it too).
  */
 export function loadDraft(storage: Storage, keys: DraftKeys, since: number, now = Date.now()): SavedDraft | undefined {
-	const drafts = readAll(storage);
+	const drafts = readIndex(storage);
 	const own = drafts[keys.session];
-	if (own) return own;
+	const ownText = own === undefined ? null : readText(storage, keys.session, own);
+	if (own && ownText !== null)
+		return { text: ownText, at: own.at, ...(own.images?.length ? { images: own.images } : {}) };
 	const folder = keys.folder === undefined ? undefined : drafts[keys.folder];
 	if (keys.folder === undefined || !folder || folder.at >= since) return undefined;
+	const text = readText(storage, keys.folder, folder);
+	if (text === null) return undefined;
+	const draft = { text, at: now, images: folder.images };
 	const moved = { ...drafts };
 	delete moved[keys.folder];
-	const draft = { text: folder.text, at: now, images: folder.images };
-	moved[keys.session] = draft;
-	writeAll(storage, drafts, moved, pictureFiles(), reportError);
+	try {
+		storage.setItem(TEXT_PREFIX + keys.session, text);
+	} catch {
+		// Storage full: this tab shows the draft, and the folder keeps it.
+		return draft;
+	}
+	moved[keys.session] = { at: now, n: text.length, ...(folder.images?.length ? { images: folder.images } : {}) };
+	writeIndex(storage, drafts, moved, pictureFiles(), reportError);
 	return draft;
 }

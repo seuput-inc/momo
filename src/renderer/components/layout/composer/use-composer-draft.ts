@@ -111,7 +111,9 @@ export function useComposerDraft({
 				});
 		}
 	}, [pictures, runtimeTabId, t]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `pictures` re-arms the pause; `save` reads the latest values
+	// The save of the latest draft, bound once per session key (not per keystroke): the page going saves it at once (a
+	// reload for missed events or an update may come right after an upload put its path in the draft).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `pictureError` only reads `t`
 	useEffect(() => {
 		if (!draftStore || draftLoadedFor !== draftStore.session || !browserStorage) {
 			flush.current = null;
@@ -130,20 +132,24 @@ export function useComposerDraft({
 			}
 		};
 		flush.current = save;
-		// A sent or cleared draft is dropped at once (its kept pictures with it); typing is saved once it pauses, and
-		// before the page goes (a reload for missed events or an update may come right after an upload put its path in
-		// the draft).
-		const timer = setTimeout(save, text ? DRAFT_SAVE_MS : 0);
 		const onHidden = () => {
 			if (document.visibilityState === "hidden") save();
 		};
 		window.addEventListener("pagehide", save);
 		document.addEventListener("visibilitychange", onHidden);
 		return () => {
-			clearTimeout(timer);
 			window.removeEventListener("pagehide", save);
 			document.removeEventListener("visibilitychange", onHidden);
 		};
+	}, [draftStore, draftLoadedFor, t]);
+	// A sent or cleared draft is dropped at once (its kept pictures with it); typing is saved once it pauses. Runs after
+	// the effect above, so a new session key's save is the one armed.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `text` and `pictures` re-arm the pause; `save` reads the latest values
+	useEffect(() => {
+		const save = flush.current;
+		if (!save) return;
+		const timer = setTimeout(save, text ? DRAFT_SAVE_MS : 0);
+		return () => clearTimeout(timer);
 	}, [text, pictures, draftStore, draftLoadedFor, t]);
 	// Unmounted with a save still pending (its timer and listeners just went): the draft is kept now.
 	useEffect(() => () => flush.current?.(), []);
