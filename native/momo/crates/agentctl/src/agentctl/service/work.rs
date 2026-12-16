@@ -12,6 +12,7 @@
 //!   `#utilityTab`, `#closeUtilityTabs`, `#discardUtility` and the `T.app` / `T.appList` arms with `#appRuns`.
 //! - `bots`, `items`: `momo_bot`, `momo_item` and the owner's `BotsRequest` (new in the core, no TypeScript
 //!   twin).
+//! - `worker_opener`: where a bot's worker reports when main names no live opener (its bot's records).
 //!
 //! Called of the other families (by these names): `close_tab`, `CloseHow`, `TabClose`, `remember_closed`, `fated`
 //! (sessions); `journal_marks`, `report_fields`, `report` (messages).
@@ -43,6 +44,7 @@ pub(super) mod skills;
 #[cfg(test)]
 mod tests;
 mod watch;
+mod worker_opener;
 
 pub use app::{ServicePorts, command_timeout};
 pub use items::{item_request_key, waits_for};

@@ -1760,11 +1760,16 @@ impl Lane {
         }
     }
 
+    /// The handle the tab's conversation goes by now. When it moves the chat off the previous one (`moves_conversation`:
+    /// a provider naming a pending id, or agy going on with a full conversation in a new one), the chat's places
+    /// follow it (its bot's home and workers, the work items and outboxes naming it) and the old id comes back too, for
+    /// the pool to move the sessions this chat opened (`movedFrom` of `sidecar.resumeHandle`).
     fn adopt_native_handle(
         &mut self,
         mut handle: crate::agent::ResumeHandle,
-    ) -> crate::agent::ResumeHandle {
+    ) -> (crate::agent::ResumeHandle, Option<String>) {
         let continued = handle.take_continued();
+        let mut moved_from = None;
         if let Some(old) = &self.agent.resume_handle
             && moves_conversation(old, &handle, &continued)
         {
@@ -1778,16 +1783,20 @@ impl Lane {
                 );
             }
             crate::agentctl::runtime::promote_bot_home(&self.cwd, &old.native_id, &handle);
+            moved_from = Some(old.native_id.clone());
         }
-        self.agent.adopt_handle(handle)
+        (self.agent.adopt_handle(handle), moved_from)
     }
 
     /// The tab's session is the conversation `handle` names (a turn's, a hibernation's): the pool saves it.
     fn adopt_session_handle(&mut self, handle: crate::agent::ResumeHandle) {
         let native_id = handle.native_id.clone();
-        let handle = self.adopt_native_handle(handle);
+        let (handle, moved_from) = self.adopt_native_handle(handle);
         self.set_tab_session(Some(native_id), false);
-        self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+        self.emit(
+            "sidecar.resumeHandle",
+            resume_handle_event(&handle, moved_from),
+        );
     }
 
     fn set_tab_session(&mut self, path: Option<String>, is_new: bool) {
@@ -3516,11 +3525,14 @@ impl Lane {
                         handle.set_account_id(acct.clone());
                     }
                     let native_id = handle.native_id.clone();
-                    let handle = self.adopt_native_handle(handle);
+                    let (handle, moved_from) = self.adopt_native_handle(handle);
                     self.set_tab_session(Some(native_id), false);
                     // R16 B3: The session's journal exists from its start (a switch seeds it with the prior conversation):
                     // the pool saves its handle now, so a quit before the first turn reopens this journal, not a new one.
-                    self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
+                    self.emit(
+                        "sidecar.resumeHandle",
+                        resume_handle_event(&handle, moved_from),
+                    );
                 }
                 // A session reopened with its title (a restart, a wake, a reopened tab) shows it at once.
                 if self.agent.title().is_some() {
@@ -7053,6 +7065,16 @@ fn moves_conversation(
             || continued.contains(&old.native_id))
 }
 
+/// `sidecar.resumeHandle`'s data: the handle the pool saves and, when the chat just moved off a conversation
+/// (`moves_conversation`), that conversation's id, whose children the pool moves along (`movedFrom`).
+fn resume_handle_event(handle: &crate::agent::ResumeHandle, moved_from: Option<String>) -> Value {
+    let mut data = json!({ "resumeHandle": handle });
+    if let Some(old) = moved_from {
+        data["movedFrom"] = Value::String(old);
+    }
+    data
+}
+
 /// A frame made from a JSON value.
 fn value_frame(value: &Value) -> Frame {
     Frame {
@@ -7173,6 +7195,13 @@ mod conversation_move_tests {
             .collect();
         assert_eq!(saved.len(), 1, "{told:?}");
         assert_eq!(saved[0]["nativeId"], "conv-fresh-1");
+        // The pool moves the sessions this chat opened along: their saved opener names the new conversation.
+        let moved: Vec<&Value> = told
+            .iter()
+            .filter(|head| head["event"] == "sidecar.resumeHandle")
+            .map(|head| &head["data"]["movedFrom"])
+            .collect();
+        assert_eq!(moved, [&json!("conv-full")], "{told:?}");
         assert!(
             saved[0]["metadata"]
                 .get(ResumeHandle::CONTINUES_KEY)

@@ -295,6 +295,8 @@ impl AgentControl {
             Some(Some(device)) => format!("on {}", device.name),
             Some(None) => "on this computer".to_owned(),
             None if app => "in this app (every window)".to_owned(),
+            // Mine spans the windows: a worker opened from here can have gone to another one.
+            None if mine => "you opened, in every window".to_owned(),
             None => "in this window".to_owned(),
         };
         let more = if kept.len() > limit {
@@ -306,7 +308,10 @@ impl AgentControl {
             String::new()
         };
         let state = self.host.state();
-        let elsewhere = tabs.iter().filter(|tab| !tab.here).count();
+        let elsewhere = tabs
+            .iter()
+            .filter(|tab| !tab.here && !(mine && opened.contains(&tab.tab_id)))
+            .count();
         let away = if app {
             0
         } else {

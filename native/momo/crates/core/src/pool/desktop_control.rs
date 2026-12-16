@@ -407,3 +407,68 @@ async fn restored_worker_reports_to_the_current_owner_of_the_saved_home() {
         assert_eq!(opener(p, &worker), Some("explicit"));
     });
 }
+
+/// A restored worker whose saved opener no tab holds is bound to the tab its bot's records place (agentctl's
+/// `recover_openers`, `momo_report`): only its saved opener moves, so it stays a child the relaunch restored, a later
+/// relaunch finds the opener again, and a worker with a live opener or the opener's own session is left alone.
+#[tokio::test]
+async fn a_restored_worker_is_bound_back_by_its_opener_s_session_only() {
+    use super::state::Entry;
+    let (_dir, ctx) = super::desktop_resume::test_desktop();
+    ctx.with(|p| {
+        for (seq, id, win) in [(2, "worker", 7), (3, "pinned", 7), (4, "live", 8)] {
+            let mut entry = Entry::new(seq, id.into(), win, "agent".into(), "ready".into());
+            entry.agent_opened = true;
+            entry.opened_by_session = Some("/s/bot.jsonl".into());
+            p.entries.push(entry);
+        }
+        p.entry_mut("pinned").unwrap().opened_by = Some("live".into());
+    });
+    ctx.register_session_file("held", "/s/bot-next.jsonl")
+        .await
+        .unwrap();
+    let opener_of = |id: &str| {
+        ctx.with(|pool| {
+            let pool: &super::state::Pool = pool;
+            opener(pool, pool.entry(id).unwrap()).map(str::to_owned)
+        })
+    };
+    assert_eq!(
+        opener_of("worker"),
+        None,
+        "its saved opener names a gone session"
+    );
+
+    ctx.rebind_tab_opener("worker", "held").await.unwrap();
+    assert_eq!(opener_of("worker").as_deref(), Some("held"));
+    ctx.with(|p| {
+        let worker = p.entry("worker").unwrap();
+        assert_eq!(
+            worker.opened_by_session.as_deref(),
+            Some("/s/bot-next.jsonl")
+        );
+        assert!(
+            worker.opened_by.is_none(),
+            "still a tab the relaunch restored"
+        );
+        let mut descriptor = serde_json::Map::new();
+        worker.save_bindings(&mut descriptor, 4);
+        assert_eq!(descriptor["openedBy"], "/s/bot-next.jsonl");
+    });
+
+    // A live opener wins, a tab is never its own opener, and the opener must hold a saved session.
+    ctx.rebind_tab_opener("pinned", "held").await.unwrap();
+    ctx.rebind_tab_opener("held", "held").await.unwrap();
+    ctx.rebind_tab_opener("live", "worker").await.unwrap();
+    ctx.with(|p| {
+        assert_eq!(
+            p.entry("pinned").unwrap().opened_by_session.as_deref(),
+            Some("/s/bot.jsonl")
+        );
+        assert!(p.entry("held").unwrap().opened_by_session.is_none());
+        assert_eq!(
+            p.entry("live").unwrap().opened_by_session.as_deref(),
+            Some("/s/bot.jsonl")
+        );
+    });
+}

@@ -4025,6 +4025,8 @@ async fn new_session_on_another_backend_starts_a_fresh_conversation_in_the_same_
         fresh_id.is_string() && fresh_id != "direct:old",
         "{fresh_id}"
     );
+    // Another conversation, not the old one moved: the sessions the old one opened stay its children.
+    assert!(fresh.data.get("movedFrom").is_none(), "{:?}", fresh.data);
     rig.status("ready").await;
     let tab_sessions: Vec<&Value> = rig.seen[seen..]
         .iter()
