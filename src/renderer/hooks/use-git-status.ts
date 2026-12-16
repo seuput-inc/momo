@@ -11,6 +11,11 @@ import { useTabsStore } from "../stores/tabs";
  * (porcelain is ~10-30ms), resets on tab/cwd change (no stale cross-tab
  * flash), and refetches on the streaming true→false edge — a finished run
  * likely touched files. Background tabs are never polled.
+ *
+ * One read at a time: a tick while a read is out (a large checkout during a
+ * build can take longer than the interval) asks nothing, so slow reads never
+ * pile up; a refresh asked for meanwhile (a route settled, a run ended) runs
+ * once after it, since the read out may predate what it should show.
  */
 export function useGitStatus(): { status: RpcGitStatus | null; refresh: () => void } {
 	const activeTabId = useTabsStore(s => s.activeTabId);
@@ -23,9 +28,12 @@ export function useGitStatus(): { status: RpcGitStatus | null; refresh: () => vo
 		void activeTabId;
 		void cwd;
 		let cancelled = false;
-		const refresh = async () => {
+		let inFlight = false;
+		let again = false;
+		const read = async () => {
 			if (!acceptsActiveTabEvents()) return;
 			const requestTabId = useTabsStore.getState().activeTabId;
+			inFlight = true;
 			try {
 				const response = await window.omp.rpc.getGitStatus();
 				if (!cancelled && acceptsActiveTabEvents() && useTabsStore.getState().activeTabId === requestTabId) {
@@ -33,13 +41,26 @@ export function useGitStatus(): { status: RpcGitStatus | null; refresh: () => vo
 				}
 			} catch {
 				if (!cancelled && useTabsStore.getState().activeTabId === requestTabId) setStatus(null);
+			} finally {
+				inFlight = false;
+			}
+			if (again && !cancelled) {
+				again = false;
+				await read();
 			}
 		};
-		refreshRef.current = () => void refresh();
+		const poll = () => {
+			if (!inFlight) void read();
+		};
+		const refresh = () => {
+			if (inFlight) again = true;
+			else void read();
+		};
+		refreshRef.current = refresh;
 		setStatus(null);
-		void refresh();
-		const unsubscribeRoute = onActiveTabRouteSettled(() => void refresh());
-		const stopPoll = pollWhileVisible(() => void refresh(), 2500);
+		refresh();
+		const unsubscribeRoute = onActiveTabRouteSettled(refresh);
+		const stopPoll = pollWhileVisible(poll, 2500);
 		return () => {
 			cancelled = true;
 			unsubscribeRoute();

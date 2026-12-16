@@ -639,20 +639,97 @@ fn main_pool() -> Option<Ctx> {
 }
 
 /// Runs `work` on the hub thread against pool `id` (main's when `None`; `None` while there is none) and hands its
-/// answer back.
+/// answer back. The work runs to its end whatever becomes of the caller: what it changes is never cut halfway.
 async fn on_pool<T: Send + 'static>(
     id: Option<u64>,
     work: impl FnOnce(Option<Ctx>) -> std::pin::Pin<Box<dyn Future<Output = T>>> + Send + 'static,
 ) -> Result<T, Fault> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    on_pool_for(id, false, work).await
+}
+
+/// The IPC lane and the hub must both drop a polled checkout read when its caller goes.
+pub(crate) fn repository_poll(command: &Value) -> bool {
+    command["type"]
+        .as_str()
+        .is_some_and(desktop_gui::ends_with_caller)
+}
+
+/// `on_pool`, the work dropped on the hub thread once its caller went when `with_caller`: a read nobody waits for any
+/// more (a page that moved on) lets go of what it holds there, a polled git's slot and the git itself
+/// (`desktop_gui::repository`). Only for work that changes nothing.
+async fn on_pool_for<T: Send + 'static>(
+    id: Option<u64>,
+    with_caller: bool,
+    work: impl FnOnce(Option<Ctx>) -> std::pin::Pin<Box<dyn Future<Output = T>>> + Send + 'static,
+) -> Result<T, Fault> {
+    let (mut tx, rx) = tokio::sync::oneshot::channel();
     crate::hub::post(move || {
         let task = work(id.map_or_else(main_pool, ctx_of));
         crate::hub::spawn(async move {
-            let _ = tx.send(task.await);
+            if !with_caller {
+                let _ = tx.send(task.await);
+                return;
+            }
+            tokio::select! {
+                answer = task => {
+                    let _ = tx.send(answer);
+                }
+                () = tx.closed() => {}
+            }
         });
     });
     rx.await
         .map_err(|_| Fault::new("internal", "The hub thread ended before answering"))
+}
+
+/// Work held to its caller is dropped on the hub thread once the caller went, and what it holds there with it; other
+/// work runs to its end whatever becomes of its caller.
+#[cfg(test)]
+#[tokio::test]
+async fn work_held_to_its_caller_is_dropped_on_the_hub_once_the_caller_went() {
+    use tokio::sync::oneshot;
+    /// Says how the work ended: dropped halfway, or to its end.
+    struct Ends(Option<oneshot::Sender<&'static str>>);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            if let Some(ended) = self.0.take() {
+                let _ = ended.send("dropped");
+            }
+        }
+    }
+    for with_caller in [true, false] {
+        let (started, running) = oneshot::channel::<()>();
+        let (release, released) = oneshot::channel::<()>();
+        let (ended, how) = oneshot::channel();
+        let call = on_pool_for(None, with_caller, move |_| {
+            Box::pin(async move {
+                let mut ends = Ends(Some(ended));
+                let _ = started.send(());
+                let _ = released.await;
+                if let Some(ended) = ends.0.take() {
+                    let _ = ended.send("finished");
+                }
+            })
+        });
+        let mut call = Box::pin(call);
+        tokio::select! {
+            _ = &mut call => panic!("answered before it was released"),
+            started = running => started.unwrap(),
+        }
+        drop(call);
+        if !with_caller {
+            release.send(()).unwrap();
+        }
+        let how = tokio::time::timeout(std::time::Duration::from_secs(20), how)
+            .await
+            .expect("the work outlived its caller")
+            .unwrap();
+        assert_eq!(
+            how,
+            if with_caller { "dropped" } else { "finished" },
+            "with_caller {with_caller}"
+        );
+    }
 }
 
 /// Reserved in a shell-owned process. Hosted launches continue to supply their own hub ids.

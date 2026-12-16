@@ -580,7 +580,9 @@ pub(crate) async fn page_service(
     timeout: Duration,
     for_tab: bool,
 ) -> Result<Value, Fault> {
-    super::on_pool(None, move |ctx| {
+    // A polled read of a checkout ends with its page's request; anything else runs to its end once it started.
+    let with_caller = super::repository_poll(&command);
+    super::on_pool_for(None, with_caller, move |ctx| {
         Box::pin(async move {
             let unavailable = || Fault::new("rpc_unavailable", "GUI service is not connected");
             let ctx = ctx.ok_or_else(unavailable)?;

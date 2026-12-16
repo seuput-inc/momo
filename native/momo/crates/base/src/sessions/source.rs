@@ -34,37 +34,48 @@ pub use scan::{Source, start};
 
 #[cfg(windows)]
 mod tree {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
 
-    use super::{Path, Raw, io};
+    use super::{Path, Raw, Read, io};
     use crate::sys::{DirChange, DirChanges, StopDirChanges};
 
-    /// Room for about 800 changed names between two reads; 64 KiB is also the most a network volume takes.
-    const BUFFER_BYTES: usize = 64 * 1024;
+    /// Room for some 13 000 changed names between two reads: a build writing thousands of files in a watched
+    /// checkout overflowed 64 KiB (about 800) at once, and every overflow reads the whole tree again. The most a
+    /// network volume (SMB) takes is 64 KiB: a larger buffer is refused there (`ERROR_INVALID_PARAMETER`), when the
+    /// watch starts or when its first read completes.
+    const SIZES: &[usize] = &[1024 * 1024, 64 * 1024];
 
     /// A running watch; dropping it stops its thread.
     pub struct Source {
-        stop: StopDirChanges,
+        /// The stop of the watch the thread reads now (it opens another with a smaller buffer when the system refuses
+        /// the first); taken by `drop`, after which the thread opens none.
+        stop: Arc<Mutex<Option<StopDirChanges>>>,
         thread: Option<JoinHandle<()>>,
     }
 
     /// Watches `root`. Once this returned, every change under it is named, or reported as `Anything`.
     pub fn start(root: &Path, raw: impl Fn(Raw) + Send + 'static) -> io::Result<Source> {
-        let (mut changes, stop) = DirChanges::open(root, BUFFER_BYTES)?;
+        let ((changes, stop), bytes) =
+            super::opened(SIZES, |bytes| Ok((DirChanges::open(root, bytes)?, bytes)))?;
+        let stop = Arc::new(Mutex::new(Some(stop)));
+        let current = Arc::clone(&stop);
+        let root: PathBuf = root.to_path_buf();
         let thread = std::thread::Builder::new()
             .name("sessions watch".into())
             .spawn(move || {
-                loop {
-                    match changes.next() {
-                        Ok(DirChange::Names(names)) => raw(Raw::Names(names)),
-                        Ok(DirChange::Overflow) => raw(Raw::Anything),
-                        Ok(DirChange::Stopped) => break,
-                        Err(error) => {
-                            raw(Raw::Ended(error.to_string()));
-                            break;
-                        }
-                    }
-                }
+                let reopen = |bytes: usize| {
+                    let opened = DirChanges::open(&root, bytes);
+                    let mut current = current.lock().unwrap();
+                    // Stopped meanwhile: the new watch goes unread.
+                    current.as_ref()?;
+                    Some(opened.map(|(changes, stop)| {
+                        *current = Some(stop);
+                        changes
+                    }))
+                };
+                super::watched(changes, bytes, SIZES, read, reopen, raw);
             })?;
         Ok(Source {
             stop,
@@ -72,9 +83,20 @@ mod tree {
         })
     }
 
+    fn read(changes: &mut DirChanges) -> Read {
+        match changes.next() {
+            Ok(DirChange::Names(names)) => Read::Names(names),
+            Ok(DirChange::Overflow) => Read::Overflow,
+            Ok(DirChange::Stopped) => Read::Stopped,
+            Err(error) => Read::Failed(error),
+        }
+    }
+
     impl Drop for Source {
         fn drop(&mut self) {
-            self.stop.stop();
+            if let Some(stop) = self.stop.lock().unwrap().take() {
+                stop.stop();
+            }
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
@@ -123,6 +145,78 @@ mod fsevents {
             })?;
         Ok(Source { _watcher: watcher })
     }
+}
+
+/// What one read of a watch saw.
+#[cfg(any(windows, test))]
+enum Read {
+    Names(Vec<String>),
+    Overflow,
+    Stopped,
+    Failed(io::Error),
+}
+
+/// Reads `watch` (its buffer `bytes`) until it is stopped or fails, passing on what it names. A read the system refuses
+/// for its buffer's size (`ERROR_INVALID_PARAMETER`: a network volume took the large buffer when the watch started and
+/// refuses it once a change completes the first read) opens the watch again with the next smaller of `sizes`
+/// (`reopen`, `None` once the watch was stopped meanwhile), and says `Anything`: what changed between the two is lost.
+/// Any other failure, or that one with no smaller size left, ends the watch.
+#[cfg(any(windows, test))]
+fn watched<W>(
+    mut watch: W,
+    mut bytes: usize,
+    sizes: &[usize],
+    mut read: impl FnMut(&mut W) -> Read,
+    mut reopen: impl FnMut(usize) -> Option<io::Result<W>>,
+    raw: impl Fn(Raw),
+) {
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    loop {
+        let error = match read(&mut watch) {
+            Read::Names(names) => {
+                raw(Raw::Names(names));
+                continue;
+            }
+            Read::Overflow => {
+                raw(Raw::Anything);
+                continue;
+            }
+            Read::Stopped => return,
+            Read::Failed(error) => error,
+        };
+        let smaller = sizes.iter().copied().find(|size| *size < bytes);
+        let Some(smaller) =
+            smaller.filter(|_| error.raw_os_error() == Some(ERROR_INVALID_PARAMETER))
+        else {
+            raw(Raw::Ended(error.to_string()));
+            return;
+        };
+        match reopen(smaller) {
+            None => return,
+            Some(Ok(reopened)) => {
+                (watch, bytes) = (reopened, smaller);
+                raw(Raw::Anything);
+            }
+            Some(Err(error)) => {
+                raw(Raw::Ended(error.to_string()));
+                return;
+            }
+        }
+    }
+}
+
+/// The first of `sizes` `open` takes; the last one's error when it takes none. The system refuses a buffer larger than
+/// a volume takes when the watch starts, so a smaller one is tried then.
+#[cfg(any(windows, test))]
+fn opened<T>(sizes: &[usize], open: impl Fn(usize) -> io::Result<T>) -> io::Result<T> {
+    let mut refused = io::Error::other("no buffer size to watch with");
+    for &bytes in sizes {
+        match open(bytes) {
+            Ok(opened) => return Ok(opened),
+            Err(error) => refused = error,
+        }
+    }
+    Err(refused)
 }
 
 /// `path` relative to the root, which the system may name by its real path or as it was given.
@@ -247,6 +341,92 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    /// A network volume that took the large buffer when the watch started refuses it once the first read completes:
+    /// the watch goes on with the smaller one and says anything may have changed meanwhile. Any other failure, or that
+    /// one with the smallest buffer, ends it; a watch stopped while it was opened again ends quietly.
+    #[test]
+    fn a_read_refused_for_its_buffer_goes_on_with_the_smaller_one() {
+        use std::collections::VecDeque;
+        const LARGE: usize = 1024 * 1024;
+        const SMALL: usize = 64 * 1024;
+        let refused = || Read::Failed(io::Error::from_raw_os_error(87));
+        let run = |first: Vec<Read>, at: usize, then: Option<Vec<Read>>| {
+            let said = std::cell::RefCell::new(Vec::new());
+            let reopened = std::cell::RefCell::new(Vec::new());
+            let mut then = then.map(VecDeque::from);
+            watched(
+                VecDeque::from(first),
+                at,
+                &[LARGE, SMALL],
+                |watch: &mut VecDeque<Read>| watch.pop_front().unwrap_or(Read::Stopped),
+                |bytes| {
+                    reopened.borrow_mut().push(bytes);
+                    then.take().map(Ok)
+                },
+                |raw| {
+                    said.borrow_mut().push(match raw {
+                        Raw::Names(names) => names.join(","),
+                        Raw::Anything => "anything".into(),
+                        Raw::Ended(_) => "ended".into(),
+                    });
+                },
+            );
+            (said.into_inner(), reopened.into_inner())
+        };
+        let names = |name: &str| Read::Names(vec![name.into()]);
+        assert_eq!(
+            run(
+                vec![names("a"), Read::Overflow, refused()],
+                LARGE,
+                Some(vec![names("b")])
+            ),
+            (
+                vec!["a".into(), "anything".into(), "anything".into(), "b".into()],
+                vec![SMALL]
+            )
+        );
+        assert_eq!(
+            run(vec![refused()], SMALL, Some(Vec::new())),
+            (vec!["ended".to_owned()], vec![])
+        );
+        let gone = Read::Failed(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            run(vec![gone], LARGE, Some(Vec::new())),
+            (vec!["ended".to_owned()], vec![])
+        );
+        assert_eq!(run(vec![refused()], LARGE, None), (vec![], vec![SMALL]));
+    }
+
+    /// A network volume refuses a watch buffer over 64 KiB: the watch starts with the smaller one there, and with the
+    /// large one everywhere else.
+    #[test]
+    fn a_watch_falls_back_to_the_buffer_a_network_volume_takes() {
+        const LARGE: usize = 1024 * 1024;
+        const SMALL: usize = 64 * 1024;
+        let tried = std::cell::RefCell::new(Vec::new());
+        let network = |bytes: usize| {
+            tried.borrow_mut().push(bytes);
+            if bytes > SMALL {
+                Err(io::Error::from_raw_os_error(87))
+            } else {
+                Ok(bytes)
+            }
+        };
+        assert_eq!(opened(&[LARGE, SMALL], network).unwrap(), SMALL);
+        assert_eq!(*tried.borrow(), [LARGE, SMALL]);
+        tried.borrow_mut().clear();
+        let local = |bytes: usize| {
+            tried.borrow_mut().push(bytes);
+            Ok::<_, io::Error>(bytes)
+        };
+        assert_eq!(opened(&[LARGE, SMALL], local).unwrap(), LARGE);
+        assert_eq!(*tried.borrow(), [LARGE]);
+        let gone = opened(&[LARGE, SMALL], |_| {
+            Err::<usize, _>(io::Error::from(io::ErrorKind::NotFound))
+        });
+        assert_eq!(gone.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn names_a_path_under_the_real_or_the_given_root() {

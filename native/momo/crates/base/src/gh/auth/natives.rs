@@ -99,6 +99,7 @@ pub(super) fn runner(bin: String) -> Runner {
         spawn_env: true,
         env_defaults: owned(&[("GH_TELEMETRY", "false")]),
         env_unset: Vec::new(),
+        below_normal: false,
     }
 }
 

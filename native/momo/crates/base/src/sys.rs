@@ -26,6 +26,28 @@ pub fn spawn_background(
     command.spawn()
 }
 
+/// A .cmd shim may start Bun immediately, so set the class on creation. On a denied
+/// adjustment, run the caller's entire attempt again with only the priority flag removed.
+#[cfg(any(windows, test))]
+pub(crate) fn spawn_windows<T>(
+    flags: u32,
+    below_normal: bool,
+    mut spawn: impl FnMut(u32) -> std::io::Result<T>,
+) -> std::io::Result<(T, Option<std::io::Error>)> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let flags = flags | CREATE_NO_WINDOW;
+    if !below_normal {
+        return Ok((spawn(flags)?, None));
+    }
+    match spawn(flags | BELOW_NORMAL_PRIORITY_CLASS) {
+        Ok(child) => Ok((child, None)),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            Ok((spawn(flags)?, Some(error)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Set the child's priority before publishing its PID. A denied adjustment does not prevent a launch.
 pub fn spawn_low_priority(
     command: &mut tokio::process::Command,
@@ -33,21 +55,9 @@ pub fn spawn_low_priority(
 ) -> std::io::Result<(tokio::process::Child, Option<std::io::Error>)> {
     #[cfg(windows)]
     {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        // A .cmd shim may start Bun immediately; set the class on creation.
-        match command
-            .creation_flags(windows_flags | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
-            .spawn()
-        {
-            Ok(child) => Ok((child, None)),
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Ok((
-                command
-                    .creation_flags(windows_flags | CREATE_NO_WINDOW)
-                    .spawn()?,
-                Some(error),
-            )),
-            Err(error) => Err(error),
-        }
+        spawn_windows(windows_flags, true, |flags| {
+            command.creation_flags(flags).spawn()
+        })
     }
     #[cfg(unix)]
     {
@@ -3969,12 +3979,56 @@ pub fn process_priority(child: Option<&tokio::process::Child>) -> i32 {
     class as i32
 }
 
+#[cfg(windows)]
+use std::os::windows::io::RawHandle;
+
+/// Request cancellation on a child pipe, including synchronous I/O on Tokio's blocking threads.
+#[cfg(windows)]
+pub(crate) fn cancel_io(handle: RawHandle) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[expect(
+            clashing_extern_declarations,
+            reason = "dir_changes uses its private OVERLAPPED type here. A pipe always passes null."
+        )]
+        fn CancelIoEx(file: RawHandle, overlapped: *mut std::ffi::c_void) -> i32;
+    }
+    // SAFETY: the caller holds the pipe open. Null selects every pending operation on this handle.
+    // The call may race the start or completion of the I/O. The caller waits for it and retries.
+    unsafe {
+        CancelIoEx(handle, std::ptr::null_mut());
+    }
+}
+
 #[cfg(test)]
 mod priority_tests {
     use std::process::Stdio;
     use tokio::process::Command;
 
     use super::process_priority as priority;
+
+    #[test]
+    fn windows_spawn_retries_only_a_denied_priority_and_returns_the_warning() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let mut replies = [Err(PermissionDenied.into()), Ok(42)].into_iter();
+        let (child, warning) = super::spawn_windows(0, true, |_| replies.next().unwrap()).unwrap();
+        assert_eq!(child, 42);
+        assert_eq!(warning.unwrap().kind(), PermissionDenied);
+
+        let mut replies = [Err(PermissionDenied.into()), Err::<(), _>(NotFound.into())].into_iter();
+        let error = super::spawn_windows(0, true, |_| replies.next().unwrap()).unwrap_err();
+        assert_eq!(error.kind(), NotFound);
+
+        for (low, kind) in [(false, PermissionDenied), (true, NotFound)] {
+            let mut count = 0;
+            let result = super::spawn_windows(0, low, |_| {
+                count += 1;
+                Err::<(), _>(kind.into())
+            });
+            assert_eq!(result.unwrap_err().kind(), kind);
+            assert_eq!(count, 1);
+        }
+    }
 
     #[test]
     fn windows_job_priority_only_applies_to_sessions_and_preserves_lifetimes() {

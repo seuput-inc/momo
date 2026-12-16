@@ -603,6 +603,12 @@ pub(super) async fn page(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
     Ok(response)
 }
 
+/// Whether a page command's work ends once its request goes (`on_pool_for`): a polled read of a checkout
+/// (`repository::ends_with_caller`).
+pub(super) fn ends_with_caller(kind: &str) -> bool {
+    repository::ends_with_caller(kind)
+}
+
 pub(super) fn repository_command(kind: &str) -> bool {
     git_method(kind).is_some()
         || matches!(

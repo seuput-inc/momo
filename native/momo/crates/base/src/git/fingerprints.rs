@@ -6,6 +6,11 @@
 //! another linked worktree's folder (`worktrees/<other>/`), the fsmonitor daemon's cookies, and build output
 //! (`target/`, `node_modules/`, `dist/`, …) once git said that folder is ignored and holds no tracked file. Such a
 //! verdict lasts until a change to the repository's state or ignore rules, or 30 s.
+//!
+//! One read of a watched folder runs at a time (`Entry::read`): the changes that come while it runs make one read after
+//! it, however many they were. A watch the system overflowed (a build writing thousands of files) reads git at once,
+//! and again only once [`OVERFLOW_COOLDOWN`] passed, so a build that overflows it every few seconds is not a full status
+//! every poll. The watch thread looks at the disk before it takes the lock readers wait on.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -26,6 +31,8 @@ use crate::sessions::source::{self, Raw};
 
 const IDLE: Duration = Duration::from_secs(15);
 const MAX_AGE: Duration = Duration::from_secs(30);
+/// How long after an overflow dropped the sample another overflow waits before it drops it again.
+const OVERFLOW_COOLDOWN: Duration = Duration::from_secs(15);
 /// Folder names builds and package managers rewrite. A change under one is quiet only once git said the folder is
 /// ignored and holds no tracked file (`quiet_folders`), so a project that tracks its `dist/` still sees every change.
 const OUTPUT: &[&str] = &[
@@ -199,6 +206,11 @@ struct Watch {
     sources: Vec<source::Source>,
     sample: Option<Arc<Sample>>,
     folders: Folders,
+    /// When an overflow last dropped the sample.
+    overflowed: Option<Instant>,
+    /// An overflow came in the cooldown of the last one: the sample is dropped once the cooldown passed, unless a read
+    /// that started after it came first.
+    overflow_waits: bool,
 }
 
 impl Watch {
@@ -226,13 +238,42 @@ impl Watch {
     /// Nothing kept holds: the next read runs git and asks about the quiet folders again.
     fn forget(&mut self) {
         self.sample = None;
+        self.overflow_waits = false;
         self.folders.stale();
+    }
+
+    /// The system dropped changes: the first overflow in [`OVERFLOW_COOLDOWN`] forgets at once, a later one once the
+    /// cooldown passed (`settle_overflow`).
+    fn overflow(&mut self) {
+        if self
+            .overflowed
+            .is_some_and(|at| at.elapsed() < OVERFLOW_COOLDOWN)
+        {
+            self.overflow_waits = true;
+        } else {
+            self.overflowed = Some(Instant::now());
+            self.forget();
+        }
+    }
+
+    /// An overflow that waited for the cooldown forgets once it passed.
+    fn settle_overflow(&mut self) {
+        if self.overflow_waits
+            && self
+                .overflowed
+                .is_none_or(|at| at.elapsed() >= OVERFLOW_COOLDOWN)
+        {
+            self.overflowed = Some(Instant::now());
+            self.forget();
+        }
     }
 }
 
 struct Entry {
     root: OnceCell<Option<String>>,
     watch: Mutex<Option<Watch>>,
+    /// Held by the one read of the folder that runs git (`read`).
+    turn: tokio::sync::Mutex<()>,
     /// Every name the sources reported, for the tests to wait on.
     #[cfg(test)]
     seen: tokio::sync::watch::Sender<Vec<String>>,
@@ -243,6 +284,7 @@ impl Entry {
         Self {
             root: OnceCell::new(),
             watch: Mutex::new(Some(Watch::default())),
+            turn: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             seen: tokio::sync::watch::Sender::new(Vec::new()),
         }
@@ -253,17 +295,27 @@ impl Entry {
             Raw::Ended(_) => self.close(runtime),
             Raw::Anything => {
                 if let Some(watch) = self.watch.lock().unwrap().as_mut() {
-                    watch.forget();
+                    watch.overflow();
                 }
             }
-            Raw::Names(names) => {
-                if let Some(watch) = self.watch.lock().unwrap().as_mut() {
-                    watch.note(place, &names, |name| folder_or_gone(folder, name));
-                }
-                #[cfg(test)]
-                self.seen.send_modify(|seen| seen.extend(names));
-            }
+            Raw::Names(names) => self.names(place, &names, |name| folder_or_gone(folder, name)),
         }
+    }
+
+    /// Takes the names a source of `place` reported. Whether a build output folder that changed is still a folder is
+    /// read (`still`) before the watch is locked: a slow disk never holds a reader behind the watch thread.
+    fn names(&self, place: Place, names: &[String], still: impl Fn(&str) -> bool) {
+        let folders: HashSet<&str> = names
+            .iter()
+            .filter(|name| matches!(change(place, name), Change::Folder(_)) && still(name))
+            .map(String::as_str)
+            .collect();
+        if let Some(watch) = self.watch.lock().unwrap().as_mut() {
+            watch.note(place, names, |name| folders.contains(name));
+        }
+        #[cfg(test)]
+        self.seen
+            .send_modify(|seen| seen.extend(names.iter().cloned()));
     }
 
     fn forget(&self) {
@@ -307,24 +359,72 @@ impl Entry {
                 .ok()?;
                 sources.push(source);
             }
-            entry.watch.lock().unwrap().as_mut()?.sources = sources;
+            entry.replace_sources(sources)?;
             Some(dirs.swap_remove(0))
         })
         .await
         .ok()?
     }
 
+    fn replace_sources(&self, sources: Vec<source::Source>) -> Option<()> {
+        // A cancelled OnceCell initializer can still finish on the blocking pool beside its retry.
+        // Dropping its sources may join a callback that needs this same lock.
+        let previous = {
+            let mut watch = self.watch.lock().unwrap();
+            std::mem::replace(&mut watch.as_mut()?.sources, sources)
+        };
+        drop(previous);
+        Some(())
+    }
+
     fn sample(&self) -> Option<Arc<Sample>> {
         let mut watch = self.watch.lock().unwrap();
-        let slot = &mut watch.as_mut()?.sample;
-        if let Some(sample) = slot
+        let watch = watch.as_mut()?;
+        watch.settle_overflow();
+        if let Some(sample) = &watch.sample
             && sample
                 .get()
                 .is_none_or(|(at, value)| value.is_ok() && at.elapsed() < MAX_AGE)
         {
             return Some(Arc::clone(sample));
         }
-        Some(Arc::clone(slot.insert(Arc::new(Sample::new()))))
+        // A read that starts from now sees whatever an overflow dropped. What it dropped may have changed the ignore
+        // rules or the repository's state (a `.gitignore`, a checkout), so no verdict on a build output folder holds:
+        // the read asks git about them again, and until then a change under one moves the sample.
+        if std::mem::take(&mut watch.overflow_waits) {
+            watch.folders.stale();
+        }
+        Some(Arc::clone(watch.sample.insert(Arc::new(Sample::new()))))
+    }
+
+    /// Whether `sample` is still the folder's newest generation.
+    fn current(&self, sample: &Arc<Sample>) -> bool {
+        self.watch
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|watch| watch.sample.as_ref())
+            .is_some_and(|current| Arc::ptr_eq(current, sample))
+    }
+
+    /// The newest generation's fingerprint, `load` running git for it: one load of the folder at a time. A generation
+    /// that a change replaced while it waited for its turn is never loaded; its readers take the newest one's, so the
+    /// changes that came during a load make one load after it. None once the watch closed.
+    async fn read<F>(&self, load: impl Fn() -> F) -> Option<Result<Reply, Fault>>
+    where
+        F: Future<Output = Result<Fingerprint, Fault>>,
+    {
+        loop {
+            let sample = self.sample()?;
+            if sample.get().is_some() {
+                return Some(sampled(&sample, load()).await);
+            }
+            let _turn = self.turn.lock().await;
+            if sample.get().is_none() && !self.current(&sample) {
+                continue;
+            }
+            return Some(sampled(&sample, load()).await);
+        }
     }
 
     /// Asks git about the build output folders changes named since, beside a read of the status that runs anyway.
@@ -491,20 +591,22 @@ pub(super) async fn read(
     force: bool,
 ) -> Result<Reply, Fault> {
     if cfg!(any(windows, target_os = "macos")) {
-        let entry = entry(key);
-        if let Some(root) = entry.root.get_or_init(|| entry.open(git, key)).await {
+        let held = entry(key);
+        let entry = &*held;
+        if let Some(root) = held.root.get_or_init(|| held.open(git, key)).await {
             if force {
                 entry.forget();
             }
-            if let Some(cell) = entry.sample() {
-                let load = async {
-                    let (value, ()) = tokio::join!(
-                        read::fingerprint(git, cwd, known.or(Some(root))),
-                        entry.check(git, root),
-                    );
-                    value
-                };
-                return sampled(&cell, load).await;
+            let root = root.as_str();
+            let load = move || async move {
+                let (value, ()) = tokio::join!(
+                    read::fingerprint(git, cwd, known.or(Some(root))),
+                    entry.check(git, root),
+                );
+                value
+            };
+            if let Some(reply) = entry.read(load).await {
+                return reply;
             }
         }
     }
@@ -596,6 +698,193 @@ mod tests {
             &Handle::current(),
         );
         assert!(entry.sample().is_none());
+    }
+
+    #[test]
+    fn a_retried_open_drops_the_previous_source_with_the_watch_unlocked() {
+        // The watcher owns this callback until its thread stops. Probe the lock without hanging on a regression.
+        struct Callback(std::sync::Weak<Entry>, std::sync::mpsc::Sender<bool>);
+        impl Drop for Callback {
+            fn drop(&mut self) {
+                let unlocked = self
+                    .0
+                    .upgrade()
+                    .is_some_and(|entry| entry.watch.try_lock().is_ok());
+                let _ = self.1.send(unlocked);
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let entry = Arc::new(Entry::new());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let callback = Callback(Arc::downgrade(&entry), tx);
+        let old = source::start(dir.path(), move |_| {
+            let _ = &callback;
+        })
+        .unwrap();
+        entry.replace_sources(vec![old]).unwrap();
+        let retry = source::start(dir.path(), |_| {}).unwrap();
+        entry.replace_sources(vec![retry]).unwrap();
+        assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(
+            entry.watch.lock().unwrap().as_ref().unwrap().sources.len(),
+            1
+        );
+    }
+
+    /// The watch thread looks at the disk (is a build output folder still a folder?) before it takes the lock every
+    /// reader waits on, and only for the folders themselves.
+    #[test]
+    fn looks_at_the_disk_with_the_watch_unlocked() {
+        let entry = Entry::new();
+        let looked = std::cell::RefCell::new(Vec::new());
+        let changed = names(&["target", "src/main.rs", "node_modules/x/index.js"]);
+        entry.names(Place::Tree, &changed, |name| {
+            assert!(
+                entry.watch.try_lock().is_ok(),
+                "{name} was looked at with the watch locked"
+            );
+            looked.borrow_mut().push(name.replace('\\', "/"));
+            true
+        });
+        assert_eq!(*looked.borrow(), ["target"]);
+        let watch = entry.watch.lock().unwrap();
+        assert!(watch.as_ref().unwrap().folders.pending.contains("target"));
+    }
+
+    /// One load of a folder at a time: a reader after a change waits for the load under way, and however many changes
+    /// came meanwhile, one load follows it, which every reader after them shares.
+    #[tokio::test]
+    async fn changes_during_a_load_make_one_load_after_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let entry = Entry::new();
+        let (loads, running, most) = (
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+            AtomicUsize::new(0),
+        );
+        let gate = tokio::sync::Semaphore::new(0);
+        let (loads, running, most, gate) = (&loads, &running, &most, &gate);
+        let load = move || async move {
+            let n = loads.fetch_add(1, Ordering::SeqCst) + 1;
+            most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            if n == 1 {
+                gate.acquire().await.unwrap().forget();
+            }
+            running.fetch_sub(1, Ordering::SeqCst);
+            Ok(answer(&n.to_string()))
+        };
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut first = Box::pin(entry.read(load));
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        let mut later = Vec::new();
+        for _ in 0..3 {
+            entry.names(Place::Tree, &names(&["src/main.rs"]), |_| true);
+            let mut reader = Box::pin(entry.read(load));
+            assert!(reader.as_mut().poll(&mut cx).is_pending());
+            later.push(reader);
+        }
+        assert_eq!(
+            loads.load(Ordering::SeqCst),
+            1,
+            "a load started beside the one under way"
+        );
+        gate.add_permits(1);
+        let fingerprint =
+            |reply: Option<Result<Reply, Fault>>| reply.unwrap().unwrap().result.get().to_owned();
+        assert_eq!(fingerprint(first.await), r#"{"fingerprint":"1"}"#);
+        for reply in crate::run::join_all(later).await {
+            assert_eq!(fingerprint(reply), r#"{"fingerprint":"2"}"#);
+        }
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+        assert_eq!(most.load(Ordering::SeqCst), 1);
+    }
+
+    /// A build overflows the watch again and again: the first overflow reads git at once, the ones in its cooldown make
+    /// one read once it passed, and a change made through the app still reads at once.
+    #[tokio::test(start_paused = true)]
+    async fn overflows_in_a_cooldown_make_one_read_once_it_passed() {
+        let entry = Entry::new();
+        let loaded = async |n: &str| {
+            let sample = entry.sample().unwrap();
+            sampled(&sample, async { Ok(answer(n)) }).await.unwrap();
+            sample
+        };
+        let first = loaded("first").await;
+        anything(&entry);
+        let second = loaded("second").await;
+        assert!(
+            !Arc::ptr_eq(&second, &first),
+            "the first overflow kept the sample"
+        );
+        for _ in 0..4 {
+            tokio::time::advance(Duration::from_secs(3)).await;
+            anything(&entry);
+            let kept = entry.sample().unwrap();
+            assert!(
+                Arc::ptr_eq(&kept, &second),
+                "an overflow in the cooldown read git"
+            );
+        }
+        tokio::time::advance(Duration::from_secs(3)).await;
+        let third = loaded("third").await;
+        assert!(
+            !Arc::ptr_eq(&third, &second),
+            "the overflows in the cooldown were never read"
+        );
+        assert!(Arc::ptr_eq(&entry.sample().unwrap(), &third));
+        anything(&entry);
+        assert!(Arc::ptr_eq(&entry.sample().unwrap(), &third));
+        entry.forget();
+        let fourth = loaded("fourth").await;
+        assert!(
+            !Arc::ptr_eq(&fourth, &third),
+            "a change made here waited for the cooldown"
+        );
+        // That read came after the overflow: it is not read again once the cooldown passed.
+        tokio::time::advance(OVERFLOW_COOLDOWN).await;
+        assert!(Arc::ptr_eq(&entry.sample().unwrap(), &fourth));
+    }
+
+    /// An overflow in the cooldown may have dropped a change to the ignore rules: a read a change of the worktree starts
+    /// before the cooldown passed takes the overflow up, and with it every verdict that a build output folder is quiet.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_takes_up_an_overflow_trusts_no_quiet_folder() {
+        let entry = Entry::new();
+        let loaded = async |n: &str| {
+            let sample = entry.sample().unwrap();
+            sampled(&sample, async { Ok(answer(n)) }).await.unwrap();
+            sample
+        };
+        loaded("first").await;
+        anything(&entry);
+        let second = loaded("second").await;
+        {
+            let mut watch = entry.watch.lock().unwrap();
+            let folders = &mut watch.as_mut().unwrap().folders;
+            folders.pending.insert("target".into());
+            let (epoch, asked) = folders.asked().unwrap();
+            folders.settle(epoch, asked, &HashSet::from(["target".to_owned()]));
+            assert!(folders.quiet.contains("target"));
+        }
+        tokio::time::advance(Duration::from_secs(3)).await;
+        anything(&entry);
+        entry.names(Place::Tree, &names(&["src/main.rs"]), |_| true);
+        let third = loaded("third").await;
+        assert!(!Arc::ptr_eq(&third, &second));
+        {
+            let watch = entry.watch.lock().unwrap();
+            let folders = &watch.as_ref().unwrap().folders;
+            assert!(
+                !folders.quiet.contains("target") && folders.pending.contains("target"),
+                "a verdict the overflow may have outdated held"
+            );
+        }
+        entry.names(Place::Tree, &names(&["target/debug/app"]), |_| true);
+        assert!(
+            !Arc::ptr_eq(&entry.sample().unwrap(), &third),
+            "a change under a folder the dropped rules may track stayed quiet"
+        );
     }
 
     #[tokio::test(start_paused = true)]

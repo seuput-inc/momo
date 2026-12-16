@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -223,6 +224,65 @@ fn find_git_bin(path_env: &str) -> Option<String> {
     None
 }
 
+/// How long a git found along a PATH is trusted: every request of the GUI asks for one, and the walk is a file check
+/// per PATH folder (a network folder on Windows can take seconds).
+const GIT_BIN_KEPT: Duration = Duration::from_secs(30);
+/// How long "no git on this PATH" is trusted: a git installed meanwhile is found soon.
+const NO_GIT_KEPT: Duration = Duration::from_secs(5);
+
+/// The last PATH walked, when, and the git found along it.
+type GitBin = Option<(String, Instant, Option<String>)>;
+
+static GIT_BIN: Mutex<GitBin> = Mutex::new(None);
+
+/// The git `cache` holds for `path_env` while it is fresh at `now` (`Some(None)`: none is there).
+fn kept_git_bin(cache: &GitBin, path_env: &str, now: Instant) -> Option<Option<String>> {
+    let (path, at, bin) = cache.as_ref()?;
+    let kept = if bin.is_some() {
+        GIT_BIN_KEPT
+    } else {
+        NO_GIT_KEPT
+    };
+    (path == path_env && now.saturating_duration_since(*at) < kept).then(|| bin.clone())
+}
+
+/// What `cache` holds for `path_env` while it is fresh, else `walk`'s answer, kept from `now`. A walk that began
+/// before the one `cache` holds never replaces it: a slow walk of an older PATH (or of a PATH since changed back) is
+/// not the newest word.
+fn look_up_git_bin(
+    cache: &Mutex<GitBin>,
+    path_env: &str,
+    now: Instant,
+    walk: impl FnOnce(&str) -> Option<String>,
+) -> Option<String> {
+    if let Some(bin) = kept_git_bin(&cache.lock().unwrap(), path_env, now) {
+        return bin;
+    }
+    let bin = walk(path_env);
+    let mut cache = cache.lock().unwrap();
+    if cache.as_ref().is_none_or(|(_, at, _)| *at <= now) {
+        *cache = Some((path_env.to_owned(), now, bin.clone()));
+    }
+    bin
+}
+
+/// One PATH walk at a time: the callers that come while it runs take what it found.
+static GIT_BIN_WALK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The git along `path_env` (`find_git_bin`), walked again only once the PATH changed or what was found aged, and then
+/// once on the blocking pool however many ask meanwhile.
+async fn git_bin(path_env: String) -> Option<String> {
+    if let Some(bin) = kept_git_bin(&GIT_BIN.lock().unwrap(), &path_env, Instant::now()) {
+        return bin;
+    }
+    let _walk = GIT_BIN_WALK.lock().await;
+    let now = Instant::now();
+    tokio::task::spawn_blocking(move || look_up_git_bin(&GIT_BIN, &path_env, now, find_git_bin))
+        .await
+        .ok()
+        .flatten()
+}
+
 /// A git with the core's spawn environment (`run::spawn_env_base`: the `tools` hub's login-shell environment, the
 /// ambient repository selectors dropped) and main's git rules; none when git is not found on its PATH.
 pub async fn default_git_runner() -> Option<Runner> {
@@ -232,7 +292,7 @@ pub async fn default_git_runner() -> Option<Runner> {
         .or_else(|| env.get("Path"))
         .cloned()
         .unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
-    let bin = find_git_bin(&path_env)?;
+    let bin = git_bin(path_env).await?;
     env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
     env.insert("GIT_TERMINAL_PROMPT".into(), "0".into());
     env.insert("GCM_INTERACTIVE".into(), "never".into());
@@ -387,6 +447,69 @@ mod tests {
             };
             assert_eq!(serde_json::to_value(project(facts)).unwrap(), expected);
         }
+    }
+
+    /// Every GUI git request asks for a git: the PATH is walked once while what was found holds, and again for another
+    /// PATH, once a found git is 30 s old, or once "none" is 5 s old.
+    #[test]
+    fn walks_a_path_for_git_once_while_what_it_found_holds() {
+        let cache = Mutex::new(None);
+        let walks = std::cell::Cell::new(0);
+        let walk = |found: Option<&'static str>| {
+            let walks = &walks;
+            move |_: &str| {
+                walks.set(walks.get() + 1);
+                found.map(str::to_owned)
+            }
+        };
+        let at = Instant::now();
+        let secs = |n: u64| at + Duration::from_secs(n);
+        let git = Some("/a/git".to_owned());
+        assert_eq!(look_up_git_bin(&cache, "/a", at, walk(Some("/a/git"))), git);
+        for later in [1, 10, 29] {
+            assert_eq!(look_up_git_bin(&cache, "/a", secs(later), walk(None)), git);
+        }
+        assert_eq!(walks.get(), 1, "a kept git walked the PATH again");
+        assert_eq!(look_up_git_bin(&cache, "/b", secs(29), walk(None)), None);
+        assert_eq!(
+            look_up_git_bin(&cache, "/b", secs(33), walk(Some("/b/git"))),
+            None
+        );
+        assert_eq!(walks.get(), 2);
+        let found = look_up_git_bin(&cache, "/b", secs(34), walk(Some("/b/git")));
+        assert_eq!(found.as_deref(), Some("/b/git"));
+        assert_eq!(look_up_git_bin(&cache, "/b", secs(64), walk(None)), None);
+        assert_eq!(walks.get(), 4);
+    }
+
+    /// Two walks of an aged PATH that ran at once: the one that began later is kept, also when the earlier one ends
+    /// last.
+    #[test]
+    fn a_walk_that_began_earlier_never_replaces_a_later_one() {
+        let cache = Mutex::new(None);
+        let older = Instant::now();
+        let newer = older + Duration::from_secs(1);
+        let (walking, under_way) = std::sync::mpsc::channel::<()>();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|threads| {
+            let slow = threads.spawn(|| {
+                look_up_git_bin(&cache, "/a", older, move |_| {
+                    walking.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Some("/old/git".to_owned())
+                })
+            });
+            under_way.recv().unwrap();
+            let found = look_up_git_bin(&cache, "/a", newer, |_| Some("/new/git".to_owned()));
+            assert_eq!(found.as_deref(), Some("/new/git"));
+            go.send(()).unwrap();
+            assert_eq!(slow.join().unwrap().as_deref(), Some("/old/git"));
+        });
+        assert_eq!(
+            kept_git_bin(&cache.lock().unwrap(), "/a", newer),
+            Some(Some("/new/git".to_owned())),
+            "an older walk replaced a newer one"
+        );
     }
 
     #[test]

@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::server::{Answer, Call, Fault, Registry, Reply};
+use crate::server::{Answer, Call, Fault, Registry, Reply, Scope};
 
 /// Desktop windows have positive ids. A paired window must still be registered with the web router.
 fn local_read_window(ctx: &IpcContext) -> Option<i64> {
@@ -1141,6 +1141,7 @@ struct Entry {
 struct Item {
     dir: Dir,
     handler: ChannelHandler,
+    poll: Option<Scope>,
     ctx: IpcContext,
     args: Vec<Value>,
     bin: Option<Vec<u8>>,
@@ -1326,9 +1327,19 @@ fn place(call: Call) -> Result<oneshot::Receiver<BinOutcome>, Fault> {
     }
     let (reply, answer) = oneshot::channel();
     let key = params.caller.key.clone();
+    let poll = params.dir == Dir::Invoke
+        && matches!(
+            params.channel.as_str(),
+            "rpc:command" | "rpc:command-for-tab"
+        )
+        && params
+            .args
+            .first()
+            .is_some_and(|arg| crate::pool::repository_poll(&arg["command"]));
     let item = Item {
         dir: entry.dir,
         handler: entry.handler,
+        poll: poll.then_some(call.scope),
         ctx: IpcContext {
             caller: params.caller,
             user_data: state.user_data.clone(),
@@ -1377,9 +1388,20 @@ async fn run_lane(key: String, mut queue: mpsc::UnboundedReceiver<Item>) {
                 let _ = item.reply.send(running.await);
             }
             Dir::Invoke => {
-                let reply = item.reply;
+                let mut reply = item.reply;
                 tokio::spawn(async move {
-                    let _ = reply.send(running.await);
+                    // A cancel frame or EOF drops the poll's future, closing on_pool_for's receiver.
+                    // Mutations keep running even if their caller has gone.
+                    let outcome = match item.poll {
+                        Some(scope) => tokio::select! {
+                            biased;
+                            () = scope.on_cancel() => Err(Fault::cancelled()),
+                            () = reply.closed() => return,
+                            result = running => result,
+                        },
+                        None => running.await,
+                    };
+                    let _ = reply.send(outcome);
                 });
             }
         }

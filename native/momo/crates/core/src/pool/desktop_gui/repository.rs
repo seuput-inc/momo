@@ -13,7 +13,7 @@ use std::{
     sync::{Arc, LazyLock},
     time::Instant,
 };
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{Mutex, OnceCell, Semaphore};
 
 pub(super) fn method(kind: &str) -> Option<&'static str> {
     Some(match kind {
@@ -141,7 +141,12 @@ fn forge_args(cmd: &Value) -> R<Value> {
 }
 
 async fn call(events: &Events, method: &'static str, p: Value) -> R<Value> {
-    let reply = desktop_launch::request_with(events.clone(), method, p, None).await?;
+    call_in(events, method, p, &Scope::detached()).await
+}
+
+/// `call` held to `scope`: the gits it runs end once the scope is cancelled.
+async fn call_in(events: &Events, method: &'static str, p: Value, scope: &Scope) -> R<Value> {
+    let reply = desktop_launch::scoped(events.clone(), method, p, None, scope.clone()).await?;
     let data: Value = serde_json::from_str(reply.result.get()).map_err(Fault::internal)?;
     if method == "git.picture" {
         let before = data["mime"]
@@ -177,16 +182,74 @@ fn changes_checkout(kind: &str) -> bool {
     )
 }
 
+/// Reads a page polls in the background (`get_*`: the Changes panel's fingerprint, the status, a diff, the nested
+/// repositories). They change nothing, so their gits run below normal priority, a few at once across every window
+/// (`POLLS`), and end with their request: a poll whose page moved on never leaves a git running to its timeout.
+fn polled(kind: &str) -> bool {
+    kind.starts_with("get_")
+}
+
+/// Whether a page command is a polled read of a checkout that `run` holds to its request ([`Poll`]): dropped with it on
+/// the hub thread (`on_pool_for`), it ends its gits and gives its slot back. A change to the checkout never is.
+pub(super) fn ends_with_caller(kind: &str) -> bool {
+    polled(kind) && method(kind).is_some()
+}
+
+/// How many polled reads run at once across every window and tab: half this computer's cores, two to four. The rest
+/// wait their turn, and give it up when their request goes.
+fn poll_slots() -> usize {
+    std::thread::available_parallelism()
+        .map_or(2, |cores| cores.get() / 2)
+        .clamp(2, 4)
+}
+
+static POLLS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(poll_slots()));
+
+/// A polled read's scope: cancelled once the read's future is dropped (its window closed, its tab changed), which ends
+/// the gits it still runs ([`crate::run`]: SIGTERM, the kill 2 s later). An answered read has none left.
+struct Poll(Scope);
+
+impl Drop for Poll {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+async fn with_scope(kind: &str, work: impl AsyncFnOnce(&Scope) -> R<Value>) -> R<Value> {
+    if polled(kind) {
+        let poll = Poll(Scope::detached());
+        let _slot = POLLS.acquire().await.map_err(Fault::internal)?;
+        work(&poll.0).await
+    } else {
+        // A change to the checkout runs to its end once started, whatever becomes of the page that asked.
+        work(&Scope::detached()).await
+    }
+}
+
 pub(super) async fn run(events: &Events, method: &'static str, cwd: &str, cmd: &Value) -> R<Value> {
-    let result = command(events, method, cwd, cmd).await;
-    if changes_checkout(cmd["type"].as_str().unwrap_or_default()) {
+    let kind = cmd["type"].as_str().unwrap_or_default();
+    let result = with_scope(kind, async |scope| {
+        command(events, method, cwd, cmd, scope).await
+    })
+    .await;
+    if changes_checkout(kind) {
         crate::git::forget_fingerprints(cwd);
     }
     result
 }
 
-async fn command(events: &Events, method: &'static str, cwd: &str, cmd: &Value) -> R<Value> {
-    let runner = default_git_runner().await;
+async fn command(
+    events: &Events,
+    method: &'static str,
+    cwd: &str,
+    cmd: &Value,
+    scope: &Scope,
+) -> R<Value> {
+    let kind = cmd["type"].as_str().unwrap_or_default();
+    let runner = default_git_runner().await.map(|mut runner| {
+        runner.below_normal = polled(kind);
+        runner
+    });
     if method.starts_with("gh.") || method == "glab.request" {
         let mut p = forge_args(cmd)?;
         p["cwd"] = json!(cwd);
@@ -199,8 +262,7 @@ async fn command(events: &Events, method: &'static str, cwd: &str, cmd: &Value) 
         return call(events, method, p).await;
     }
     let runner = runner.ok_or_else(|| Fault::new("git_missing", "Git is unavailable"))?;
-    let git = Git::new(runner.clone(), Scope::detached());
-    let kind = cmd["type"].as_str().unwrap_or_default();
+    let git = Git::new(runner.clone(), scope.clone());
     let nested_root;
     let cwd = if matches!(kind, "worktree_prefetch" | "worktree_sparse_presets") {
         cmd["baseCwd"].as_str().unwrap_or(cwd)
@@ -294,7 +356,7 @@ async fn command(events: &Events, method: &'static str, cwd: &str, cmd: &Value) 
         let _lock = checkout::lock(primary).await;
         return call(events,"git.worktreeRemove",json!({"git":runner,"primary":primary,"path":tree,"expect":cleared["expect"],"work":force.then_some(&cmd["approvedWork"])})).await;
     }
-    let data = call(events, method, p.clone()).await?;
+    let data = call_in(events, method, p.clone(), scope).await?;
     if method == "git.staged" {
         if data["staged"] != true {
             return Err(Fault::new("nothing_staged", "Stage changes first"));
@@ -776,6 +838,27 @@ pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The desktop pool and the checkout request ledger live for the life of the process.
+    fn isolated(test: &str) -> bool {
+        const CHILD: &str = "MOMO_TEST_CHECKOUT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let home = tempfile::tempdir().unwrap();
+        assert!(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .arg(test)
+                .arg("--nocapture")
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", home.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        false
+    }
+
     fn repo() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for args in [
@@ -887,6 +970,245 @@ mod tests {
         assert!(!sh(&base, &["worktree", "list", "--porcelain"]).contains(&tree.path));
     }
 
+    /// Polls run below normal priority, a few at once, and their gits end with their request; a change to the checkout
+    /// runs to its end whatever becomes of the page.
+    #[tokio::test]
+    async fn a_poll_takes_a_slot_and_ends_its_gits_with_its_request_but_a_change_does_not() {
+        for kind in [
+            "get_git_fingerprint",
+            "get_git_status",
+            "get_git_changes",
+            "get_git_diff",
+            "get_nested_repos",
+        ] {
+            assert!(polled(kind), "{kind}");
+        }
+        for kind in [
+            "git_stage",
+            "git_commit",
+            "git_log",
+            "pr_list",
+            "worktree_remove",
+        ] {
+            assert!(!polled(kind), "{kind}");
+        }
+        assert!((2..=4).contains(&poll_slots()));
+        let (scope, gone) = Scope::watched();
+        let poll = Poll(scope.clone());
+        let held = scope.clone();
+        drop(scope);
+        assert!(!held.cancelled());
+        drop(poll);
+        assert!(held.cancelled(), "a dropped poll left its gits running");
+        drop(held);
+        gone.wait().await;
+    }
+
+    /// A page that moved on drops its polled read's request: the hub drops the read's work (`on_pool_for`, as
+    /// `page_service` asks for a polled read), which gives its slot back and ends the git it ran, and the request lets go
+    /// only once that git exited.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_poll_whose_page_went_ends_its_git_and_gives_its_slot_back() {
+        assert!(ends_with_caller("get_git_status"));
+        assert!(ends_with_caller("get_git_fingerprint"));
+        for kind in [
+            "git_commit",
+            "git_stage",
+            "pr_merge",
+            "get_saved_worktrees",
+            "get_desktop_slot",
+        ] {
+            assert!(!ends_with_caller(kind), "{kind}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let slots = std::sync::Arc::new(Semaphore::new(1));
+        let held = std::sync::Arc::clone(&slots);
+        let (scope, gone) = Scope::watched();
+        let call = crate::pool::on_pool_for(None, ends_with_caller("get_git_status"), move |_| {
+            Box::pin(async move {
+                let poll = Poll(scope);
+                let _slot = held.acquire().await.unwrap();
+                let exec = crate::run::Exec::new(
+                    crate::run::test_support::shell(60_000, 1024),
+                    poll.0.clone(),
+                    "git",
+                );
+                let _ = exec
+                    .run("/", &[script.as_str()], crate::run::Opts::default())
+                    .await;
+            })
+        });
+        let mut call = Box::pin(call);
+        let pid = loop {
+            tokio::select! {
+                _ = &mut call => panic!("the poll answered before its page went"),
+                () = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+            }
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && !text.trim().is_empty()
+            {
+                break text.trim().to_owned();
+            }
+        };
+        assert_eq!(slots.available_permits(), 0);
+        drop(call);
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), gone.wait()).await;
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success();
+        if alive {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid])
+                .status();
+        }
+        assert!(ended.is_ok(), "the poll's git ran on after its page went");
+        assert!(!alive, "the poll's git outlived its request");
+        assert_eq!(slots.available_permits(), 1, "the poll kept its slot");
+    }
+
+    /// Exercise the wire, IPC lane, RPC dispatcher and page_service. Hold the hub's pageGui
+    /// collaborator at the point where a git would be running.
+    #[tokio::test]
+    async fn ipc_cancel_and_eof_release_a_poll_but_let_a_checkout_finish() {
+        use crate::{hub, pool};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::sync::{mpsc, oneshot};
+        if !isolated("ipc_cancel_and_eof_release_a_poll_but_let_a_checkout_finish") {
+            return;
+        }
+        type Started = (Scope, oneshot::Sender<()>);
+        static STARTED: std::sync::OnceLock<mpsc::UnboundedSender<Started>> =
+            std::sync::OnceLock::new();
+        let (started, mut running) = mpsc::unbounded_channel();
+        STARTED.set(started).unwrap();
+        let registry = crate::registry();
+        pool::on_pool(None, |_| {
+            Box::pin(async {
+                let owner = hub::Local {
+                    push: |_, _| {},
+                    ask: |_, q, item| {
+                        assert_eq!(q, "pageGui");
+                        Box::pin(async move {
+                            let kind = item["command"]["type"].as_str().unwrap();
+                            with_scope(kind, async |scope| {
+                                let (finish, hold) = oneshot::channel();
+                                STARTED
+                                    .get()
+                                    .unwrap()
+                                    .send((scope.clone(), finish))
+                                    .unwrap();
+                                hold.await.unwrap();
+                                Ok(json!("finished"))
+                            })
+                            .await
+                        })
+                    },
+                };
+                hub::open_local(&pool::KIND, pool::DESKTOP, &json!({}), owner).unwrap();
+                pool::main_pool().unwrap().with(|p| {
+                    p.entries.push(pool::state::Entry::new(
+                        1,
+                        "t".into(),
+                        1,
+                        "agent".into(),
+                        "ready".into(),
+                    ))
+                });
+            })
+        })
+        .await
+        .unwrap();
+
+        for (channel, eof) in [("rpc:command", false), ("rpc:command-for-tab", true)] {
+            let (client, server) = tokio::io::duplex(1 << 16);
+            let (read, write) = tokio::io::split(server);
+            let served = tokio::spawn(momo_base::server::serve(read, write, registry.clone()));
+            let (read, mut write) = tokio::io::split(client);
+            let start =
+                json!({"id":1,"method":"ipc.start","params":{"policy":crate::ipc::test_policy()}});
+            let limit = std::time::Duration::from_secs(10);
+            write
+                .write_all(format!("{start}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut call = async |id: u64, kind: &str| {
+                let frame = json!({"id":id,"method":"ipc.call","params":{
+                    "caller":{"key":"w1","window":1},"channel":channel,"dir":"invoke",
+                    "args":[{"tabId":"t","command":{"type":kind}}]
+                }});
+                write
+                    .write_all(format!("{frame}\n").as_bytes())
+                    .await
+                    .unwrap();
+                tokio::time::timeout(limit, running.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            };
+            let (_, checkout) = call(2, "pr_checkout").await;
+            let (poll, held) = call(3, "get_git_status").await;
+            let slots = POLLS.available_permits();
+            assert_eq!(slots + 1, poll_slots());
+            if eof {
+                write.shutdown().await.unwrap();
+            } else {
+                write
+                    .write_all(b"{\"cancel\":2}\n{\"cancel\":3}\n")
+                    .await
+                    .unwrap();
+            }
+            tokio::time::timeout(limit, poll.on_cancel())
+                .await
+                .expect("IPC kept the poll alive");
+            assert_eq!(POLLS.available_permits(), slots + 1);
+            assert!(held.is_closed());
+            checkout.send(()).unwrap();
+            write.shutdown().await.unwrap();
+            tokio::time::timeout(limit, served)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let mut lines = BufReader::new(read).lines();
+            let mut answers = HashMap::new();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let frame: Value = serde_json::from_str(&line).unwrap();
+                if let Some(id) = frame["id"].as_u64() {
+                    answers.insert(id, frame);
+                }
+            }
+            assert_eq!(answers[&2]["result"]["value"], "finished");
+            assert_eq!(answers[&3]["error"]["code"], "cancelled");
+        }
+    }
+
+    /// A polled read answers as before, with the runner it hands its git marked below normal.
+    #[tokio::test]
+    async fn a_polled_read_answers_with_a_below_normal_git() {
+        let (events, _keep, _rx) = Events::capture();
+        let dir = repo();
+        let cwd = dir.path().to_str().unwrap();
+        let cmd = json!({"type":"get_git_status"});
+        let status = run(&events, method("get_git_status").unwrap(), cwd, &cmd)
+            .await
+            .unwrap();
+        assert_eq!(status["isRepo"], true);
+        let runner = default_git_runner().await.unwrap();
+        assert!(!runner.below_normal);
+        assert_eq!(json!(runner).get("belowNormal"), None);
+        let marked = crate::run::Runner {
+            below_normal: true,
+            ..runner
+        };
+        assert_eq!(json!(marked)["belowNormal"], true);
+    }
+
     #[test]
     fn admission_progress_and_clear_stay_with_the_request_and_step() {
         for step in ["create", "prepare"] {
@@ -906,19 +1228,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_once_and_prepare_only_a_linked_checkout() {
-        const CHILD: &str = "MOMO_TEST_CHECKOUT_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let home = tempfile::tempdir().unwrap();
-            assert!(
-                std::process::Command::new(std::env::current_exe().unwrap())
-                    .arg("create_once_and_prepare_only_a_linked_checkout")
-                    .arg("--nocapture")
-                    .env(CHILD, "1")
-                    .env("MOMO_TEST_MOMO_HOME", home.path())
-                    .status()
-                    .unwrap()
-                    .success()
-            );
+        if !isolated("create_once_and_prepare_only_a_linked_checkout") {
             return;
         }
         let (events, _keep, _rx) = Events::capture();

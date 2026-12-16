@@ -11,25 +11,55 @@
 //! (`Scope`) starts no process, and the one it runs is ended the same way. Either way `run` returns once the process
 //! exited, so what the request made for it (a body file, a scratch object store) outlives it; the request's answer
 //! waited for that already.
+//!
+//! Nothing here holds a runtime worker or waits without a bound on what the process left behind: the process starts
+//! on the blocking pool (a `CreateProcess` a virus scan holds takes seconds) and its timeout counts from before that
+//! (one whose budget went before it could start starts none); its pipes are read at most [`DRAIN_GRACE`] past its
+//! exit, since a grandchild that inherited them (a hook's background job, a remote or credential helper) may keep them
+//! open for good, and what was not read then marks the output as not whole (`truncated`); on Windows the read or write
+//! tokio still has in flight there on the blocking pool is cancelled, so neither its thread nor the pipe stays held.
+//! On Windows the process starts suspended and runs once it is in a job of its own, so its whole tree ends with it
+//! (else a bounded `taskkill /T` that never blocks a worker).
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::Deserialize;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Notify, OnceCell};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::process::{Child, Command};
+use tokio::sync::{Notify, OnceCell, watch};
+use tokio::time::Instant;
 
 use crate::fs::error::uv_code;
 use crate::server::{Fault, Scope};
 
 /// How long a process asked to end may ignore it before it is killed outright.
 pub const KILL_GRACE: Duration = Duration::from_secs(2);
+/// How long a process's pipes are still read once it exited: what it wrote before is in them already, and a process it
+/// left behind holding them (a hook's background job) never holds the answer past this.
+pub const DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// How long `taskkill /T` may take to end a Windows tree whose job could not be made before the process itself is
+/// killed: a hung `taskkill` never stops the kill.
+#[cfg(windows)]
+const TASKKILL_BOUND: Duration = Duration::from_secs(5);
+/// How often a pipe's read or write that is still in flight once its drain ended is cancelled again
+/// ([`pipe_released`]): a cancel that comes before the blocking thread made its call finds nothing to cancel.
+#[cfg(windows)]
+const CANCEL_AGAIN: Duration = Duration::from_millis(20);
+/// How long a pipe's call in flight is cancelled before it is left to itself.
+#[cfg(windows)]
+const CANCEL_BOUND: Duration = Duration::from_secs(1);
+/// libuv's `windowsHide` with no inherited stdio: no console window for a console program.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// The process's first thread waits until it is resumed: it joins its job before it runs.
+#[cfg(any(windows, test))]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 /// stderr kept for messages.
 const STDERR_KEPT: usize = 64 * 1024;
 
@@ -52,6 +82,10 @@ pub struct Runner {
     /// Variables a `spawnEnv` runner's process never gets (glab's `LC_ALL`).
     #[serde(default)]
     pub env_unset: Vec<String>,
+    /// The processes run below normal priority (Windows' `BELOW_NORMAL_PRIORITY_CLASS`, nice 10 on POSIX): reads a
+    /// page polls in the background, which never compete with a build or the person's own work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub below_normal: bool,
 }
 
 /// Where a `spawnEnv` runner's environment comes from: `momo-core` installs its `tools` hub's spawn environment at
@@ -249,7 +283,8 @@ pub struct Output {
     pub code: i32,
     pub stdout: Vec<u8>,
     pub stderr: String,
-    /// stdout passed the cap and the process was asked to end.
+    /// stdout is not all the process wrote: it passed the cap (and the process was asked to end), or something it left
+    /// behind still held it [`DRAIN_GRACE`] after it exited, and the rest was never read.
     pub truncated: bool,
 }
 
@@ -264,6 +299,21 @@ impl Output {
 pub struct Ended {
     pub output: Output,
     pub timed_out: bool,
+}
+
+impl Ended {
+    /// A process whose timeout passed before it could start: it never ran.
+    fn late() -> Ended {
+        Ended {
+            output: Output {
+                code: 1,
+                stdout: Vec::new(),
+                stderr: String::new(),
+                truncated: false,
+            },
+            timed_out: true,
+        }
+    }
 }
 
 /// What one process sets past the runner's own: its timeout, its output cap, variables over the environment, and the
@@ -353,6 +403,8 @@ impl Exec {
         let runner = &self.runner;
         let timeout_ms = opts.timeout_ms.unwrap_or(runner.timeout_ms);
         let max_bytes = opts.max_bytes.unwrap_or(runner.max_bytes);
+        // The whole budget: reading the environment and starting the process count in it.
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let mut command = Command::new(&runner.bin);
         command
             .args(&runner.args)
@@ -367,81 +419,214 @@ impl Exec {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         environment_over(self.resolve().await, opts.env, &mut command);
-        #[cfg(windows)]
-        {
-            // libuv's `windowsHide` with no inherited stdio: no console window for a console program.
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
         // A gh may be a shim chain (a version manager's script that starts the real gh): it leads a process group of
         // its own, so the end of its timeout or of its request reaches every process of the chain (Orca
         // `gh-exec-file.ts:193-210`). It leaves the core's group, which the owner kills when the core dies: a gh outlives a
         // crashed core only until its own request ends. git stays in the core's group (a clone can run for minutes).
-        // A repository's formatter (`fs.formatRun`) is often such a chain too (`npx prettier`, a `.cmd` shim): on
-        // Windows its tree is ended with `taskkill /T`.
+        // A repository's formatter (`fs.formatRun`) is often such a chain too (`npx prettier`, a `.cmd` shim). On
+        // Windows every process's tree ends with it (`Started::tree`): a git's remote helper or ssh too.
         #[cfg(unix)]
         let group = matches!(self.tool, "gh" | "format");
         #[cfg(unix)]
         if group {
             command.process_group(0);
         }
-        #[cfg(windows)]
-        let group = self.tool == "format";
-        let mut child = command
-            .spawn()
-            .map_err(|error| spawn_fault(&runner.bin, cwd, &error))?;
-        let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-            return Err(Fault::new("internal", "the process's pipes were not open"));
-        };
-        let stdin = child.stdin.take();
+        let below_normal = runner.below_normal;
+        let (bin, folder) = (runner.bin.clone(), cwd.to_owned());
         let input = opts.input.map(<[u8]>::to_vec);
-        let end = Arc::new(Notify::new());
-        let ending = Arc::clone(&end);
         // Its own task, holding the request's scope until the process is reaped: the request answers only once it
-        // exited, also when the future of this call is dropped (a sibling of a `try_join!` failed).
+        // exited, also when the future of this call is dropped (a sibling of a `try_join!` failed), and the timeout
+        // ends the process then too.
         let scope = self.scope.clone();
-        let mut work = tokio::spawn(async move {
-            // stderr past its cap is dropped; nothing waits on this, so it never ends the process.
-            let ignored = Notify::new();
-            let ((stdout, truncated), (stderr, _), code, ()) = tokio::join!(
-                read_capped(stdout, max_bytes, &ending),
-                read_capped(stderr, STDERR_KEPT, &ignored),
-                supervise(child, &ending, &scope, group),
-                feed(stdin, input),
-            );
-            Output {
-                code,
-                stdout,
-                stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                truncated,
-            }
-        });
-        // A process past its timeout is asked to end and waited for, here as for a request that fails on it.
-        let (reaped, timed_out) =
-            match tokio::time::timeout(Duration::from_millis(timeout_ms), &mut work).await {
-                Ok(reaped) => (reaped, false),
-                Err(_) => {
-                    end.notify_one();
-                    (work.await, true)
+        let work = tokio::spawn(async move {
+            // `CreateProcess` (`fork`/`posix_spawn`) blocks, for seconds while a virus scan holds it: never on a
+            // runtime worker. The cancel and the deadline are read again right before it, with no `await` between: a
+            // request cancelled, or whose budget went on its environment or on waiting for the blocking pool, starts
+            // nothing. The process it starts is supervised whatever became of the request meanwhile.
+            let asked = scope.clone();
+            let started = tokio::task::spawn_blocking(move || {
+                start(command, below_normal, &asked, deadline)
+                    .map_err(|error| spawn_fault(&bin, &folder, &error))
+            })
+            .await
+            .map_err(|_| Fault::new("internal", "the process's start failed"))??;
+            let started = match started {
+                Start::Ran(started) => started,
+                Start::Skipped if scope.cancelled() => return Err(Fault::cancelled()),
+                Start::Skipped => return Ok(Ended::late()),
+                #[cfg(windows)]
+                Start::Stuck(mut child, fault) => {
+                    // Killed before it ever ran; the request answers once it is gone.
+                    let _ = child.wait().await;
+                    return Err(fault);
                 }
             };
-        match reaped {
-            Ok(output) if timed_out => Ok(Ended { output, timed_out }),
-            Ok(_) if self.scope.cancelled() => Err(Fault::cancelled()),
-            Ok(output) => Ok(Ended { output, timed_out }),
-            // The timeout counts whatever became of the supervisor.
-            Err(_) if timed_out => Ok(Ended {
-                output: Output {
-                    code: 1,
-                    stdout: Vec::new(),
-                    stderr: String::new(),
-                    truncated: false,
-                },
-                timed_out,
-            }),
+            #[cfg(unix)]
+            let started = Started { group, ..started };
+            Ok::<_, Fault>(supervised(started, deadline, max_bytes, input, &scope).await)
+        });
+        match work.await {
+            Ok(Ok(ended)) if ended.timed_out => Ok(ended),
+            Ok(Ok(_)) if self.scope.cancelled() => Err(Fault::cancelled()),
+            Ok(outcome) => outcome,
             Err(_) => Err(Fault::new("internal", "the process's supervisor failed")),
         }
     }
+}
+
+/// A process just started, with what ending it reaches besides itself.
+struct Started {
+    child: Child,
+    /// POSIX: it leads a process group of its own, and every process of the group is ended with it.
+    #[cfg(unix)]
+    group: bool,
+    /// Windows: the job it and everything it starts run in (none when the system refused one: `taskkill /T` then).
+    #[cfg(windows)]
+    tree: Option<crate::sys::ProcessTree>,
+}
+
+/// What starting a process came to.
+enum Start {
+    /// It runs.
+    Ran(Started),
+    /// Cancelled or out of time before a spawn attempt. No process started.
+    Skipped,
+    /// Windows: it was made but could not be let run (its thread was not resumed). It was killed before it ran a single
+    /// instruction and is reaped before its request answers.
+    #[cfg(windows)]
+    Stuck(Child, Fault),
+}
+
+/// A denied Windows priority class can take the rest of the request's budget.
+/// Check before each CreateProcess, including the retry at normal priority.
+fn spawn_if_live<T>(
+    scope: &Scope,
+    deadline: Instant,
+    spawn: impl FnOnce() -> std::io::Result<T>,
+) -> std::io::Result<Option<T>> {
+    if scope.cancelled() || Instant::now() >= deadline {
+        return Ok(None);
+    }
+    spawn().map(Some)
+}
+
+#[cfg(any(windows, test))]
+fn spawn_suspended<T>(
+    scope: &Scope,
+    deadline: Instant,
+    below_normal: bool,
+    mut spawn: impl FnMut(u32) -> std::io::Result<T>,
+) -> std::io::Result<Option<T>> {
+    crate::sys::spawn_windows(CREATE_SUSPENDED, below_normal, |flags| {
+        spawn_if_live(scope, deadline, || spawn(flags))
+    })
+    .map(|(child, _)| child)
+}
+
+/// Starts `command` (on the blocking pool: the call blocks), below normal priority when asked. On Windows it starts
+/// suspended and runs only once it is in a job of its own (as agentctl's sidecar `process.rs` starts an omp), so
+/// nothing it starts, not even a shim's first helper, escapes the tree its end ends.
+fn start(
+    mut command: Command,
+    below_normal: bool,
+    scope: &Scope,
+    deadline: Instant,
+) -> std::io::Result<Start> {
+    #[cfg(windows)]
+    let child = spawn_suspended(scope, deadline, below_normal, |flags| {
+        command.creation_flags(flags).spawn()
+    })?;
+    #[cfg(unix)]
+    let child = spawn_if_live(scope, deadline, || {
+        if below_normal {
+            crate::sys::spawn_low_priority(&mut command, 0).map(|(child, _)| child)
+        } else {
+            command.spawn()
+        }
+    })?;
+    let Some(child) = child else {
+        return Ok(Start::Skipped);
+    };
+    #[cfg(windows)]
+    {
+        let mut child = child;
+        // A job never kills on its own (`outliving`): what a git leaves running on purpose (its fsmonitor daemon)
+        // stays once it exited; only an end (its timeout, its cancel, its cap) ends the tree. A job the system refuses
+        // leaves the tree to `taskkill /T`.
+        let tree = child
+            .raw_handle()
+            .and_then(|process| crate::sys::ProcessTree::outliving(process).ok());
+        let resumed = child
+            .id()
+            .ok_or_else(|| std::io::Error::other("the process has no id"))
+            .and_then(crate::sys::resume_process);
+        if let Err(error) = resumed {
+            if let Some(tree) = &tree {
+                tree.end();
+            }
+            let _ = child.start_kill();
+            let program = command
+                .as_std()
+                .get_program()
+                .to_string_lossy()
+                .into_owned();
+            let fault = Fault::new(
+                "spawn_failed",
+                format!("spawn {program}: it could not be let run: {error}"),
+            );
+            return Ok(Start::Stuck(child, fault));
+        }
+        Ok(Start::Ran(Started { child, tree }))
+    }
+    #[cfg(unix)]
+    Ok(Start::Ran(Started {
+        child,
+        group: false,
+    }))
+}
+
+/// Runs a started process to its end: reads its output (stdout up to `max_bytes`, which asks it to end), feeds it
+/// `input`, and ends it at `deadline` or once its request is cancelled. Answers once it exited and its pipes closed, or
+/// [`DRAIN_GRACE`] after it exited, whichever comes first.
+async fn supervised(
+    mut started: Started,
+    deadline: Instant,
+    max_bytes: usize,
+    input: Option<Vec<u8>>,
+    scope: &Scope,
+) -> Ended {
+    let child = &mut started.child;
+    let (stdout, stderr, stdin) = (child.stdout.take(), child.stderr.take(), child.stdin.take());
+    let end = Notify::new();
+    // stderr past its cap is dropped; nothing waits on this, so it never ends the process.
+    let ignored = Notify::new();
+    let (exited, drain) = watch::channel(false);
+    let reaped = async {
+        let reaped = supervise(&mut started, &end, scope, deadline).await;
+        exited.send_replace(true);
+        reaped
+    };
+    let ((stdout, truncated), (stderr, _), (code, timed_out), ()) = tokio::join!(
+        read_capped(stdout, max_bytes, &end, drain.clone()),
+        read_capped(stderr, STDERR_KEPT, &ignored, drain.clone()),
+        reaped,
+        feed(stdin, input, drain.clone()),
+    );
+    Ended {
+        output: Output {
+            code,
+            stdout,
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            truncated,
+        },
+        timed_out,
+    }
+}
+
+/// Resolves [`DRAIN_GRACE`] after the process exited (`exited` turned true, or its supervisor is gone).
+async fn drained(mut exited: watch::Receiver<bool>) {
+    let _ = exited.wait_for(|exited| *exited).await;
+    tokio::time::sleep(DRAIN_GRACE).await;
 }
 
 /// Host-only QA switches must not reach an agent or an interactive shell, including explicit overrides.
@@ -531,91 +716,209 @@ impl Runner {
     }
 }
 
-/// Reads `pipe` to its end, keeping its first `max` bytes; past them it asks the process to end (`end`) and drains.
-/// The bool says whether bytes were dropped.
+/// A child's pipe. On Windows tokio reads and writes one with a synchronous `ReadFile`/`WriteFile` on the blocking
+/// pool, which dropping the future never stops, so what is in flight past the drain is cancelled by its handle
+/// ([`pipe_released`]).
+#[cfg(windows)]
+trait Pipe: std::os::windows::io::AsRawHandle {}
+#[cfg(windows)]
+impl<T: std::os::windows::io::AsRawHandle> Pipe for T {}
+#[cfg(not(windows))]
+trait Pipe {}
+#[cfg(not(windows))]
+impl<T> Pipe for T {}
+
+/// Reads `pipe` to its end, or until [`DRAIN_GRACE`] after the process exited (`exited`), keeping its first `max`
+/// bytes; past them it asks the process to end (`end`) and drains. The bool says whether bytes were dropped or never
+/// read: past the cap, or past the drain's bound with the pipe still open.
 async fn read_capped(
-    mut pipe: impl AsyncRead + Unpin,
+    pipe: Option<impl AsyncRead + Pipe + Unpin + Send>,
     max: usize,
     end: &Notify,
+    exited: watch::Receiver<bool>,
 ) -> (Vec<u8>, bool) {
     let mut kept = Vec::new();
-    let mut chunk = vec![0; 64 * 1024];
     let mut truncated = false;
-    loop {
-        let read = match pipe.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
-        };
-        if truncated {
-            continue;
+    let Some(mut pipe) = pipe else {
+        return (kept, truncated);
+    };
+    let reading = async {
+        let mut chunk = vec![0; 64 * 1024];
+        loop {
+            let read = match pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => read,
+            };
+            if truncated {
+                continue;
+            }
+            let room = max - kept.len();
+            if read > room {
+                kept.extend_from_slice(&chunk[..room]);
+                truncated = true;
+                end.notify_one();
+            } else {
+                kept.extend_from_slice(&chunk[..read]);
+            }
         }
-        let room = max - kept.len();
-        if read > room {
-            kept.extend_from_slice(&chunk[..room]);
-            truncated = true;
-            end.notify_one();
-        } else {
-            kept.extend_from_slice(&chunk[..read]);
-        }
+    };
+    // A read is cancel safe: what was read before the bound is kept.
+    let ended = tokio::select! {
+        () = reading => true,
+        () = drained(exited) => false,
+    };
+    if !ended {
+        // Something the process left behind holds the pipe: what it writes from now on is never read.
+        truncated = true;
+        #[cfg(windows)]
+        pipe_released(&mut pipe, |pipe| {
+            Box::pin(async move { pipe.read(&mut [0; 1024]).await.map(|_| ()) })
+        })
+        .await;
     }
     (kept, truncated)
 }
 
 /// Writes `input` to the process's stdin, then closes it. A process that exits before reading all of it closes the
-/// pipe: its exit code says so, not this write (`execBin` ignored the pipe's error too).
-async fn feed(stdin: Option<ChildStdin>, input: Option<Vec<u8>>) {
+/// pipe: its exit code says so, not this write (`execBin` ignored the pipe's error too). A process it left behind that
+/// holds the pipe and never reads stops the write [`DRAIN_GRACE`] after it exited. The flush waits for the last write
+/// (on Windows tokio hands it to the blocking pool and answers at once), so none is left in flight once this returns.
+async fn feed(
+    stdin: Option<impl AsyncWrite + Pipe + Unpin + Send>,
+    input: Option<Vec<u8>>,
+    exited: watch::Receiver<bool>,
+) {
     if let (Some(mut stdin), Some(input)) = (stdin, input) {
-        let _ = stdin.write_all(&input).await;
+        let writing = async {
+            let _ = stdin.write_all(&input).await;
+            let _ = stdin.flush().await;
+        };
+        let ended = tokio::select! {
+            () = writing => true,
+            () = drained(exited) => false,
+        };
+        #[cfg(windows)]
+        if !ended {
+            pipe_released(&mut stdin, |stdin| Box::pin(stdin.flush())).await;
+        }
+        #[cfg(not(windows))]
+        let _ = ended;
     }
 }
 
-/// Waits for the process; once asked to end (`end`, or its request cancelled), sends it SIGTERM and kills it after
-/// `KILL_GRACE`; with `group`, every process of the group it leads.
-async fn supervise(mut child: Child, end: &Notify, scope: &Scope, group: bool) -> i32 {
+/// Windows: cancels the read or write still in flight on `pipe` (`CancelIoEx` on its handle) until `settled`, which
+/// waits for that call, saw it return; again every [`CANCEL_AGAIN`], since a cancel that comes before the blocking
+/// thread made its call finds nothing, at most [`CANCEL_BOUND`]. A call left waiting on a pipe a process left behind
+/// (a hook's background job) would otherwise hold its blocking thread and the pipe's handle for good. Answers whether
+/// the call returned.
+#[cfg(windows)]
+async fn pipe_released<P: Pipe + Send>(
+    pipe: &mut P,
+    mut settled: impl for<'a> FnMut(
+        &'a mut P,
+    )
+        -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + 'a>>,
+) -> bool {
+    let until = Instant::now() + CANCEL_BOUND;
+    loop {
+        crate::sys::cancel_io(pipe.as_raw_handle());
+        if tokio::time::timeout(CANCEL_AGAIN, settled(pipe))
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+    }
+}
+
+/// Waits for the process; once asked to end (`end`), past `deadline` or once its request is cancelled, sends it SIGTERM
+/// and kills it after `KILL_GRACE`, with what it reaches (`Started`). Answers its exit code and whether the deadline
+/// ended it.
+async fn supervise(
+    started: &mut Started,
+    end: &Notify,
+    scope: &Scope,
+    deadline: Instant,
+) -> (i32, bool) {
+    let mut timed_out = false;
     let exited = tokio::select! {
-        status = child.wait() => Some(status),
+        status = started.child.wait() => Some(status),
         () = end.notified() => None,
         () = scope.on_cancel() => None,
+        () = tokio::time::sleep_until(deadline) => {
+            timed_out = true;
+            None
+        }
     };
     let status = match exited {
         Some(status) => status,
         None => {
-            end_process(&mut child, group, false);
-            match tokio::time::timeout(KILL_GRACE, child.wait()).await {
+            end_process(started, false).await;
+            match tokio::time::timeout(KILL_GRACE, started.child.wait()).await {
                 Ok(status) => status,
                 Err(_) => {
-                    end_process(&mut child, group, true);
-                    child.wait().await
+                    end_process(started, true).await;
+                    started.child.wait().await
                 }
             }
         }
     };
-    status.ok().and_then(|status| status.code()).unwrap_or(1)
+    (
+        status.ok().and_then(|status| status.code()).unwrap_or(1),
+        timed_out,
+    )
 }
 
-/// Asks the process to end (SIGTERM), or with `force` kills it; with `group`, every process of its group too.
-fn end_process(child: &mut Child, group: bool, force: bool) {
+/// Asks the process to end (SIGTERM), or with `force` kills it; on POSIX with its group, every process of the group
+/// too. On Windows (where both are `TerminateProcess`) its whole tree ends first: its job, else `taskkill /T` while the
+/// process still names the tree's root, bounded by [`TASKKILL_BOUND`].
+async fn end_process(started: &mut Started, force: bool) {
+    let child = &mut started.child;
     #[cfg(unix)]
-    if group && let Some(pid) = child.id() {
+    if started.group
+        && let Some(pid) = child.id()
+    {
         crate::sys::signal_group(pid, force);
     }
     #[cfg(windows)]
-    if group && let Some(pid) = child.id() {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("taskkill")
-            .args(["/pid", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+    match &started.tree {
+        Some(tree) => tree.end(),
+        None => {
+            if let Some(pid) = child.id() {
+                end_tree(pid).await;
+            }
+        }
     }
     if force {
         let _ = child.start_kill();
     } else {
         terminate(child);
     }
+}
+
+/// `taskkill /pid <pid> /T /F`, started on the blocking pool and waited for at most [`TASKKILL_BOUND`]: one that hangs
+/// is killed (`kill_on_drop`) and the caller goes on to kill the process itself.
+#[cfg(windows)]
+async fn end_tree(pid: u32) {
+    let mut command = Command::new("taskkill");
+    command
+        .args(["/pid", &pid.to_string(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .kill_on_drop(true);
+    let ended = async {
+        let mut taskkill = tokio::task::spawn_blocking(move || command.spawn())
+            .await
+            .ok()?
+            .ok()?;
+        taskkill.wait().await.ok()
+    };
+    let _ = tokio::time::timeout(TASKKILL_BOUND, ended).await;
 }
 
 /// A spawn that failed because its working folder is gone says so: the OS reports a missing `cwd` as the program's
@@ -1106,6 +1409,322 @@ pub mod tests {
             (quick.output.code, quick.output.text()),
             (3, "done\n".into())
         );
+    }
+
+    /// Whether `pid` (as a file of the test wrote it) still names a process.
+    #[cfg(unix)]
+    fn running(pid: &str) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    }
+
+    /// Ends what a test left running in the background.
+    #[cfg(unix)]
+    fn end(pid: &str) {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", pid.trim()])
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    /// A process that exits while a job it started in the background still holds its pipes (a hook's, a helper git
+    /// left behind): the answer comes [`DRAIN_GRACE`] after it exited, with what it wrote, not when the job lets go.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn answers_once_the_process_exited_although_its_background_job_holds_its_pipes() {
+        let pid_file =
+            std::env::temp_dir().join(format!("momo-core-held-pipes-{}", std::process::id()));
+        let script = format!("sleep 300 & echo $! > '{}'; echo done", pid_file.display());
+        let started = std::time::Instant::now();
+        let (exec, args) = (
+            exec(shell(60_000, 1024), Scope::detached()),
+            [script.as_str()],
+        );
+        let run = exec.run("/", &args, Opts::default());
+        let answer = tokio::time::timeout(Duration::from_secs(30), run).await;
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        end(&pid);
+        let _ = std::fs::remove_file(&pid_file);
+        let output = answer
+            .expect("the answer waited for the background job")
+            .unwrap();
+        assert_eq!((output.code, output.text().as_str()), (0, "done\n"));
+        assert!(
+            output.truncated,
+            "what the job may still write was never read, yet the output reads as whole"
+        );
+        assert!(
+            started.elapsed() >= DRAIN_GRACE,
+            "the pipes were not drained"
+        );
+    }
+
+    /// Past its timeout, a process whose background job holds its pipes is ended, and the answer comes once it exited
+    /// and the drain's bound passed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ends_a_process_past_its_timeout_although_its_background_job_holds_its_pipes() {
+        let pid_file =
+            std::env::temp_dir().join(format!("momo-core-held-timeout-{}", std::process::id()));
+        let script = format!(
+            "sleep 300 & echo $! > '{}'; echo $$ >> '{}'; exec sleep 30",
+            pid_file.display(),
+            pid_file.display()
+        );
+        let (exec, args) = (
+            exec(shell(1_000, 1024), Scope::detached()),
+            [script.as_str()],
+        );
+        let run = exec.run("/", &args, Opts::default());
+        let answer = tokio::time::timeout(Duration::from_secs(30), run).await;
+        let pids = std::fs::read_to_string(&pid_file).unwrap();
+        let (job, process) = pids.trim().split_once('\n').unwrap();
+        end(job);
+        let _ = std::fs::remove_file(&pid_file);
+        let fault = answer
+            .expect("the answer waited for the background job")
+            .err()
+            .unwrap();
+        assert_eq!(fault.code, "git_timeout");
+        assert!(
+            !running(process),
+            "the process outlived its timeout's fault"
+        );
+    }
+
+    /// The timeout holds after the caller's future was dropped (a sibling of a `try_join!` failed): the process ends at
+    /// its deadline, and the request's scope is let go once it exited.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ends_a_process_at_its_timeout_after_its_caller_went() {
+        let pid_file =
+            std::env::temp_dir().join(format!("momo-core-caller-went-{}", std::process::id()));
+        let _ = std::fs::remove_file(&pid_file);
+        let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let (scope, gone) = Scope::watched();
+        let exec = exec(shell(1_000, 1024), scope);
+        let args = [script.as_str()];
+        let pid = {
+            let run = exec.run("/", &args, Opts::default());
+            tokio::pin!(run);
+            loop {
+                tokio::select! {
+                    _ = &mut run => panic!("answered before the test dropped it"),
+                    () = tokio::time::sleep(Duration::from_millis(20)) => {}
+                }
+                if let Ok(text) = std::fs::read_to_string(&pid_file)
+                    && !text.trim().is_empty()
+                {
+                    break text;
+                }
+            }
+        };
+        drop(exec);
+        let ended = tokio::time::timeout(Duration::from_secs(20), gone.wait()).await;
+        let alive = running(&pid);
+        end(&pid);
+        let _ = std::fs::remove_file(&pid_file);
+        assert!(
+            ended.is_ok(),
+            "the request's scope was held past the timeout"
+        );
+        assert!(
+            !alive,
+            "the process outlived its timeout once its caller went"
+        );
+    }
+
+    /// A below-normal runner's process runs at nice 10 (the class on Windows), never above this process's own.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runs_a_below_normal_runner_s_process_at_lower_priority() {
+        let nice = async |below_normal: bool| {
+            let mut runner = shell(10_000, 1024);
+            runner.below_normal = below_normal;
+            let output = exec(runner, Scope::detached())
+                .run("/", &["ps -o nice= -p $$"], Opts::default())
+                .await
+                .unwrap();
+            output.text().trim().parse::<i32>().unwrap()
+        };
+        let normal = nice(false).await;
+        assert!(nice(true).await >= normal.max(10));
+    }
+
+    #[test]
+    fn a_denied_priority_retries_only_while_the_request_is_live() {
+        use std::io::ErrorKind::PermissionDenied;
+        let scope = Scope::detached();
+        let later = Instant::now() + Duration::from_secs(30);
+        let mut attempts = Vec::new();
+        let started = spawn_suspended(&scope, later, true, |flags| {
+            attempts.push(flags);
+            if attempts.len() == 1 {
+                Err(PermissionDenied.into())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(started.unwrap(), Some(()));
+        // Both attempts stay suspended and hidden. Only the priority class changes.
+        assert_eq!(attempts, [0x0800_4004, 0x0800_0004]);
+
+        for cancel in [true, false] {
+            let scope = Scope::detached();
+            let deadline = if cancel {
+                later
+            } else {
+                Instant::now() + Duration::from_millis(50)
+            };
+            let mut attempts = Vec::new();
+            let started = spawn_suspended(&scope, deadline, true, |flags| {
+                attempts.push(flags);
+                if cancel {
+                    scope.cancel();
+                } else {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                Err::<(), _>(PermissionDenied.into())
+            });
+            assert_eq!(started.unwrap(), None);
+            assert_eq!(attempts, [0x0800_4004]);
+        }
+    }
+
+    /// A request whose budget went before its process could start (on its environment, on waiting for the blocking
+    /// pool) starts none: it answers its timeout without trying.
+    #[tokio::test]
+    async fn starts_no_process_once_its_timeout_passed_before_it_could_start() {
+        let runner = Runner {
+            bin: "momo-no-such-program".into(),
+            timeout_ms: 0,
+            max_bytes: 1024,
+            ..Default::default()
+        };
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let late = exec(runner, Scope::detached());
+        let ended = late
+            .run_kept(&cwd, &["status"], Opts::default())
+            .await
+            .unwrap_or_else(|fault| panic!("it tried to start the process: {}", fault.message));
+        assert!(ended.timed_out);
+        assert!(ended.output.stdout.is_empty());
+        let fault = late
+            .run(&cwd, &["status"], Opts::default())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(fault.code, "git_timeout");
+        #[cfg(unix)]
+        {
+            let marker =
+                std::env::temp_dir().join(format!("momo-core-late-{}", std::process::id()));
+            let script = format!("touch '{}'", marker.display());
+            let ended = exec(shell(0, 1024), Scope::detached())
+                .run_kept("/", &[script.as_str()], Opts::default())
+                .await
+                .unwrap();
+            assert!(ended.timed_out);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(
+                !marker.exists(),
+                "a request past its timeout started a process"
+            );
+        }
+    }
+
+    /// Windows: a process starts suspended and runs once it is in its job, below normal or not; what it starts runs in
+    /// that job too.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_process_runs_once_it_is_in_its_job() {
+        for below_normal in [false, true] {
+            let mut command = Command::new("cmd");
+            command
+                .args(["/d", "/c", "exit 7"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let started = tokio::task::spawn_blocking(move || {
+                start(
+                    command,
+                    below_normal,
+                    &Scope::detached(),
+                    Instant::now() + Duration::from_secs(30),
+                )
+            })
+            .await
+            .unwrap()
+            .unwrap();
+            let Start::Ran(mut started) = started else {
+                panic!("the process was not let run");
+            };
+            assert!(started.tree.is_some(), "the process is in no job");
+            let status = tokio::time::timeout(Duration::from_secs(30), started.child.wait())
+                .await
+                .expect("the process never ran: still suspended")
+                .unwrap();
+            assert_eq!(status.code(), Some(7));
+        }
+    }
+
+    /// Windows: a read left in flight on a pipe a process left behind holds (its blocking thread waits in `ReadFile`)
+    /// is cancelled, so the thread and the pipe's handle are let go.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_read_in_flight_on_a_pipe_a_process_left_behind_holds_is_cancelled() {
+        let mut child = Command::new("cmd")
+            .args(["/d", "/c", "start /b ping -n 20 127.0.0.1 >nul"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        child.wait().await.unwrap();
+        let mut chunk = [0; 1024];
+        let waited =
+            tokio::time::timeout(Duration::from_millis(300), stdout.read(&mut chunk)).await;
+        assert!(waited.is_err(), "the pipe was not held");
+        let released = pipe_released(&mut stdout, |pipe| {
+            Box::pin(async move { pipe.read(&mut [0; 1024]).await.map(|_| ()) })
+        })
+        .await;
+        assert!(released, "the read in flight was never cancelled");
+    }
+
+    /// Windows: a process that exits while what it started holds its stdout answers at the drain's bound with what it
+    /// wrote, marked as not whole.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn answers_once_a_windows_process_exited_although_what_it_started_holds_its_pipes() {
+        let runner = Runner {
+            bin: "cmd".into(),
+            args: vec!["/d".into(), "/c".into()],
+            env: std::env::vars().collect(),
+            timeout_ms: 60_000,
+            max_bytes: 1024,
+            ..Default::default()
+        };
+        let run = exec(runner, Scope::detached());
+        let args = ["start /b ping -n 20 127.0.0.1 >nul & echo done"];
+        let answer = tokio::time::timeout(
+            Duration::from_secs(15),
+            run.run(
+                &std::env::temp_dir().to_string_lossy(),
+                &args,
+                Opts::default(),
+            ),
+        )
+        .await
+        .expect("the answer waited for what the process started")
+        .unwrap();
+        assert_eq!(answer.text().trim(), "done");
+        assert!(answer.truncated);
     }
 
     #[cfg(unix)]
