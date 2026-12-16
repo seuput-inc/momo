@@ -66,6 +66,8 @@ struct Rig {
     worker: Pin<Box<dyn Future<Output = Result<(), String>>>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
     logs: mpsc::UnboundedReceiver<crate::wire::Frame>,
+    /// Every `keepAwake.lidState` the worker sent, in order.
+    states: Vec<bool>,
     _output: mpsc::UnboundedSender<crate::wire::Frame>,
 }
 
@@ -75,6 +77,35 @@ fn inputs(work: bool, on_ac: bool, reason: &'static str) -> Inputs {
         on_ac,
         reason,
     }
+}
+
+/// The next `keepAwake.lidLog` line, if any; the `keepAwake.lidState` events before it go to `states`.
+fn next_line(
+    logs: &mut mpsc::UnboundedReceiver<crate::wire::Frame>,
+    states: &mut Vec<bool>,
+) -> Option<Value> {
+    while let Ok(frame) = logs.try_recv() {
+        let (head, _) = frame.parts();
+        let event: Value = serde_json::from_slice(head).unwrap();
+        if event["event"] == "keepAwake.lidState" {
+            states.push(event["data"]["held"].as_bool().unwrap());
+            continue;
+        }
+        assert_eq!(event["event"], "keepAwake.lidLog");
+        return Some(event["data"].clone());
+    }
+    None
+}
+
+fn line(
+    logs: &mut mpsc::UnboundedReceiver<crate::wire::Frame>,
+    states: &mut Vec<bool>,
+    message: &str,
+) -> Value {
+    let line = next_line(logs, states).expect("expected a lid change");
+    assert_eq!(line["message"], message);
+    assert_eq!(line["details"]["backend"], "fake");
+    line["details"].clone()
 }
 
 impl Rig {
@@ -87,6 +118,7 @@ impl Rig {
             worker: Box::pin(run(backend, events, receiver)),
             calls,
             logs,
+            states: Vec::new(),
             _output: output,
         }
     }
@@ -102,14 +134,12 @@ impl Rig {
         self.poll();
     }
 
+    fn next_line(&mut self) -> Option<Value> {
+        next_line(&mut self.logs, &mut self.states)
+    }
+
     fn line(&mut self, message: &str) -> Value {
-        let frame = self.logs.try_recv().expect("expected a lid change");
-        let (head, _) = frame.parts();
-        let event: Value = serde_json::from_slice(head).unwrap();
-        assert_eq!(event["event"], "keepAwake.lidLog");
-        assert_eq!(event["data"]["message"], message);
-        assert_eq!(event["data"]["details"]["backend"], "fake");
-        event["data"]["details"].clone()
+        line(&mut self.logs, &mut self.states, message)
     }
 }
 
@@ -133,6 +163,40 @@ async fn recovers_first_and_only_holds_while_work_and_ac_overlap() {
         *rig.calls.relock(),
         ["recover", "battery", "hold", "release", "hold", "release"]
     );
+    // The status bar hears each confirmed hold and release once; the quit's release adds nothing to a lid let go.
+    assert_eq!(rig.states, [true, false, true, false]);
+    drop(rig.inputs);
+    rig.worker.await.unwrap();
+    assert!(next_line(&mut rig.logs, &mut rig.states).is_none());
+    assert_eq!(rig.states, [true, false, true, false]);
+}
+
+#[tokio::test]
+async fn a_failed_command_or_the_quit_never_leaves_the_lid_reading_held() {
+    let mut rig = Rig::new(
+        Fake {
+            failed_releases: 1,
+            ..Fake::default()
+        },
+        inputs(true, true, "work"),
+    );
+    rig.poll();
+    rig.line("recovered");
+    rig.line("held");
+    // The release failed: the OS may still hold part of it, so nothing is promised either way.
+    rig.update(false, true, "work-ended");
+    assert_eq!(rig.line("failed")["step"], "release");
+    rig.update(true, true, "work");
+    assert_eq!(rig.line("held")["reason"], "work");
+    assert_eq!(rig.states, [true, false, true]);
+    // A quit while held tells the release once it is done.
+    drop(rig.inputs);
+    rig.worker.await.unwrap();
+    assert_eq!(
+        line(&mut rig.logs, &mut rig.states, "released")["reason"],
+        "quit"
+    );
+    assert_eq!(rig.states, [true, false, true, false]);
 }
 
 #[tokio::test]
@@ -151,7 +215,8 @@ async fn a_desktop_is_skipped_once_across_work_and_ac_changes() {
     rig.update(true, true, "work");
     rig.update(true, false, "on-battery");
     rig.update(true, true, "charging");
-    assert!(rig.logs.try_recv().is_err());
+    assert!(rig.next_line().is_none());
+    assert!(rig.states.is_empty());
     assert_eq!(*rig.calls.relock(), ["recover", "battery"]);
 }
 

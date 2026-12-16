@@ -350,6 +350,7 @@ impl CoreIpc {
             },
         );
         drop(inner);
+        release_core_blockers();
         fail_phase(previous, core_exited("momo-core restarted"));
     }
 
@@ -404,6 +405,7 @@ impl CoreIpc {
         }
         let previous = std::mem::replace(&mut inner.phase, Phase::Idle);
         drop(inner);
+        release_core_blockers();
         fail_phase(previous, core_exited("momo-core ended"));
     }
 
@@ -1018,6 +1020,10 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
             AskThread::Blocking,
             crate::native_services::watchdog::startup::run,
         ),
+        // Keep-awake's blockers: `SetThreadExecutionState` holds only on the thread that set it.
+        method if crate::native_services::power::core_asks(method) => {
+            (AskThread::Ui, crate::native_services::power::core_ask)
+        }
         // A large move, a save sheet and a permission prompt can each wait on the OS.
         "shell.trashItem" => (AskThread::Blocking, |_, params| {
             crate::native_services::shellops::trash(params)
@@ -1280,6 +1286,14 @@ fn dispatch_method(
     send_waiting(writer, pending, id, frame, reply, Answered::Method(tail));
 }
 
+/// The blockers a core asked for go with it (`power::core_gone`), on the UI thread their execution state belongs to.
+/// Its asks run there too, behind the generation check, so none of them lands after this.
+fn release_core_blockers() {
+    if crate::RUNTIME.get().is_some() {
+        crate::ui::run(crate::native_services::power::core_gone);
+    }
+}
+
 fn fail_phase(phase: Phase, error: Value) {
     match phase {
         Phase::Idle => {}
@@ -1504,6 +1518,8 @@ mod tests {
             "shell.revealPath",
             "shell.openExternal",
             "clipboard.writePassword",
+            "power.blockerStart",
+            "power.blockerStop",
         ] {
             assert_eq!(thread(method), Some(AskThread::Ui), "{method}");
         }

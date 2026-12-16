@@ -487,6 +487,14 @@ const OWNED: &[Owned] = &[
         handler: fs::image_to_model,
     },
     Owned {
+        channel: "keep-awake:get-state",
+        handler: crate::hub::desktop::ipc_keep_awake_state,
+    },
+    Owned {
+        channel: "keep-awake:set-manual-hold",
+        handler: crate::hub::desktop::ipc_keep_awake_hold,
+    },
+    Owned {
         channel: "log:snapshot",
         handler: crate::logs::ipc_snapshot,
     },
@@ -1400,6 +1408,23 @@ async fn recorded(caller: Caller) -> Result<Option<Value>, Fault> {
 
 #[cfg(test)]
 pub(crate) use momo_agent::TEST_LOCK;
+
+/// The shell's port for a test outside `ipc` (`windows::attach`); `None` detaches it.
+#[cfg(test)]
+pub(crate) fn test_shell(
+    events: Option<&crate::server::Events>,
+) -> Option<std::sync::Arc<crate::ports::Port<()>>> {
+    match events {
+        Some(events) => {
+            windows::attach(events).unwrap();
+            windows::SHELL.borrow().clone()
+        }
+        None => {
+            windows::SHELL.send_replace(None);
+            None
+        }
+    }
+}
 
 /// Full `IPC_POLICY` map built from `channels.json` for tests that start the core's IPC table via `ipc.start`.
 #[cfg(test)]

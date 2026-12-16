@@ -10,6 +10,11 @@ pub(crate) fn host_only(kind: &Value) -> bool {
         .as_array()
         .is_some_and(|list| list.contains(kind))
 }
+mod awake;
+pub(crate) use awake::{
+    ipc_get_state as ipc_keep_awake_state, ipc_set_manual_hold as ipc_keep_awake_hold,
+    register as register_awake, work_running,
+};
 mod disk;
 mod memory;
 mod schedules;
@@ -20,6 +25,7 @@ mod web;
 pub(crate) use web::{WEB_LAYOUT, save_web_layout};
 mod page;
 
+use crate::ipc::{Handled, IpcContext};
 use crate::pages::broadcast;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Scope};
 use momo_base::relock::Relock;
@@ -49,6 +55,7 @@ struct Services {
     sessions: sessions::State,
     memory: memory::State,
     web: web::Host,
+    awake: awake::Awake,
     runs: schedules::Runs,
 }
 struct Desktop {
@@ -153,6 +160,7 @@ impl Desktop {
         let svc = &self.services;
         svc.scope.cancel();
         crate::disk::full::WATCH.paired(None);
+        svc.close_awake().await;
         let _ = svc.call("logs.close", json!({"watcher":1})).await;
         let _ = svc.call("sessions.close", json!({"index":"desktop"})).await;
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -209,6 +217,7 @@ impl Services {
             sessions: Default::default(),
             memory: Default::default(),
             web: Default::default(),
+            awake: Default::default(),
             runs: Default::default(),
         })
     }
@@ -246,6 +255,7 @@ impl Services {
                 "profile":self.profile,"wslProfile":self.profile}),
         )
         .await?;
+        self.open_awake().await;
         let id = self.open_web().await?;
         self.open_sessions(&id);
         self.legacy_demand(self.call("routines.itemFeeds", json!({})).await?["legacy"] == true);
@@ -302,6 +312,11 @@ impl Services {
                 continue;
             };
             self.session_event(&mut pending, name, &data);
+            if self.awake_event(name, &data, || {
+                remote_changed.send_replace(());
+            }) {
+                continue;
+            }
             match name {
                 crate::disk::full::STATE => {
                     self.push(

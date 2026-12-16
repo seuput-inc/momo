@@ -2006,6 +2006,16 @@ impl Ctx {
         })
     }
 
+    /// Whether any tab of the pool runs a turn (the inventory's `inFlight`, bot workers and background turns
+    /// included): this computer's keep-awake while it is used (`hub/desktop/awake.rs`).
+    pub(super) fn any_in_flight(&self) -> bool {
+        self.with(|pool| {
+            pool.entries
+                .iter()
+                .any(|entry| !entry.hosted_view && entry.busy())
+        })
+    }
+
     pub(super) fn tab_inventory(&self) -> Value {
         self.with(|pool| {
             let list: Vec<Value> = pool
