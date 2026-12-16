@@ -16,10 +16,13 @@ import { exitApp, fixtureOmp } from "./harness";
 // second. Then four 10 s windows: watching one tab with the window focused, the same with the window on screen
 // but unfocused (lib/cue-clock.ts), switching tabs (⌃⇥, timed to the shown pane) and scrolling, and the same with
 // MOMO_LOAD_BUSY busy loops (default: one per core) on the CPU. Per window: the shell UI thread’s queue delay
-// (native UI posts), CPU per process, renderer frames and long tasks, IPC per channel, and the fake omps'
-// ticks (the load generator kept pace or not). MOMO_LOAD_AUDIT=1 turns it on; MOMO_BASELINE_DIR (a
-// checkout root with a built `out/`) adds an interleaved "before" subject; MOMO_LOAD_RUNS runs per subject
-// (default 1); MOMO_LOAD_OUT the JSON result file. The renderer profile and trace come from measure()'s MOMO_LIVE_SESSION_PROFILE
+// (native UI posts), CPU and memory per process kind of the shell's whole tree (frame-probe.ts `measureTree`:
+// the shell, WebView2's browser, renderer, GPU and utility processes, the core and its MCP hub, each omp, the
+// stock helper workers, git; read through Toolhelp32 and Get-Process on Windows, never WMI, which fails under this
+// load), renderer frames and long tasks, IPC per channel, and the fake omps' ticks (the load generator kept pace
+// or not). It runs where Playwright drives the page: Windows, through WebView2. MOMO_LOAD_AUDIT=1 turns it on;
+// MOMO_BASELINE_DIR (a checkout root with a built `out/`) adds an interleaved "before" subject; MOMO_LOAD_RUNS runs
+// per subject (default 1); MOMO_LOAD_OUT the JSON result file. The renderer profile and trace come from measure()'s MOMO_LIVE_SESSION_PROFILE
 // and MOMO_LIVE_SESSION_TRACE. What-if knobs: MOMO_LOAD_CSS adds a stylesheet before the windows (e.g.
 // every animation paused), MOMO_LOAD_AWAY_SCRIPT runs a script in the page as it loses the focus.
 
@@ -219,7 +222,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 					}
 				};
 				const pid = app.process().pid;
-				if (pid === undefined) throw new Error("No main pid");
+				if (pid === undefined) throw new Error("No shell pid");
 				const measureWindow = async (name: string, switching: boolean) => {
 					const label = `${subject.name}-${run}-${name}`;
 					const ticksBefore = await ticks(page, tabs);
@@ -236,7 +239,7 @@ test("five streaming tabs with subagents, with and without CPU pressure: the app
 					const generated = (await ticks(page, tabs)) - ticksBefore;
 					const sorted = switchMs.toSorted((a, b) => a - b);
 					return {
-						mainLag: lag,
+						shellLag: lag,
 						workTicksPerSecond: Math.round(generated / measured.seconds),
 						...(switching
 							? {
