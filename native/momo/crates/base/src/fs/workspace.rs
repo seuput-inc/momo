@@ -1,11 +1,12 @@
 //! Renderer-facing file operations. Workspace selection belongs to the caller. Only the
 //! resulting absolute paths reach the filesystem primitives shared with paired hosts.
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use base64::Engine;
 use serde_json::{Value, json};
 
-use super::{list, path, read};
+use super::error::Codes;
+use super::{disk, list, path, read};
 use crate::server::{Fault, Reply};
 
 pub const WRITE_MAX: usize = 2_000_000;
@@ -13,6 +14,10 @@ pub const BINARY_MAX: u64 = 100 * 1024 * 1024;
 
 pub fn no_workspace() -> Fault {
     Fault::new("no_workspace", "No workspace")
+}
+
+fn escapes_workspace() -> Fault {
+    Fault::new("path_escapes_workspace", "Path escapes the workspace")
 }
 
 /// Compare whole components so Windows roots can mix separators just like the resolved target.
@@ -24,10 +29,7 @@ pub fn within(root: &str, target: &str) -> Result<String, Fault> {
     if Path::new(&resolved).starts_with(root) {
         Ok(resolved)
     } else {
-        Err(Fault::new(
-            "path_escapes_workspace",
-            "Path escapes the workspace",
-        ))
+        Err(escapes_workspace())
     }
 }
 
@@ -112,6 +114,155 @@ pub async fn peer_image(root: Option<String>, request: Value) -> Value {
     .await
     .and_then(|r| r)
     .unwrap_or_else(|fault| Read::Image.failure(fault))
+}
+
+/// A paired host's name for `fs:file-preview` (`IPC_COMMANDS.FS_FILE_PREVIEW` on this computer).
+pub const FILE_PREVIEW: &str = "host.fs.filePreview";
+
+/// An attachment card's answer and, when the file carried no picture of its own, the absolute path the computer's
+/// thumbnailer may draw one for (`Preview::os_thumbnail`).
+pub struct FilePreview {
+    pub answer: Value,
+    pub os_thumbnail: Option<String>,
+}
+
+/// `IpcFsFilePreviewResult` for a file that cannot be read.
+pub fn preview_failure(fault: Fault) -> Value {
+    let mut value = json!({"size":0,"mtimeMs":0});
+    value
+        .as_object_mut()
+        .unwrap()
+        .extend(failure(fault).as_object().unwrap().clone());
+    value
+}
+
+/// The card of `request.path` (relative to the tab's folder `root`, or absolute), with nothing new while it still
+/// has `request.known`'s mtime and size. The same on this computer and for a paired device, whose host supplies
+/// `root` from the attached tab. A UNC path, or a link to one, is refused before anything touches it, so a card never
+/// makes Windows sign in to another machine; a relative path whose links lead out of the tab's folder is refused.
+pub async fn file_preview(root: Option<String>, request: Value) -> FilePreview {
+    crate::server::on_pool(
+        move || {
+            let raw = request["path"].as_str().unwrap_or_default();
+            if raw.encode_utf16().count() > 4096
+                || raw.contains('\0')
+                || raw.starts_with(['/', '\\']) && raw[1..].starts_with(['/', '\\'])
+            {
+                return Err(invalid_path());
+            }
+            let path = read_path(root.as_deref(), &request["path"])?;
+            let relative = !path::is_absolute(cfg!(windows), &expand_home(raw));
+            let path = real_file(root.as_deref(), &path, relative)?;
+            let preview = super::preview::file_preview(&path, request.get("known"))?;
+            let os_thumbnail = preview.os_thumbnail.then_some(path);
+            let mut answer = serde_json::to_value(&preview).map_err(Fault::internal)?;
+            answer["ok"] = true.into();
+            Ok(FilePreview {
+                answer,
+                os_thumbnail,
+            })
+        },
+        "Previewing a file panicked",
+    )
+    .await
+    .and_then(|r| r)
+    .unwrap_or_else(|fault| FilePreview {
+        answer: preview_failure(fault),
+        os_thumbnail: None,
+    })
+}
+
+fn invalid_path() -> Fault {
+    Fault::new("invalid_path", "Invalid path")
+}
+
+/// The links one path may pass through, as POSIX's `SYMLOOP_MAX`.
+const LINK_HOPS: usize = 40;
+
+/// The file a card reads for the resolved `path`: its links followed (by hand, see [`unlinked`]), then its real
+/// path, refused when the file is on another machine or, for a path given relative to the tab's folder `root`, when
+/// it ends outside that folder's real path. An absolute path may name any file of this computer, as every read does.
+fn real_file(root: Option<&str>, path: &str, relative: bool) -> Result<String, Fault> {
+    let real = disk::realpath(&unlinked(Path::new(path), cfg!(windows))?.to_string_lossy())
+        .map_err(|error| error.fault(Codes::Missing))?;
+    if remote(cfg!(windows), &real.to_string_lossy()) {
+        return Err(invalid_path());
+    }
+    if relative {
+        let root = root
+            .filter(|root| !root.is_empty())
+            .ok_or_else(no_workspace)?;
+        let real_root =
+            disk::realpath(&unlinked(Path::new(root), cfg!(windows))?.to_string_lossy())
+                .map_err(|_| no_workspace())?;
+        if !real.starts_with(&real_root) {
+            return Err(escapes_workspace());
+        }
+    }
+    Ok(disk::spelled(&real))
+}
+
+/// `path` with every link on it (a symlink, a Windows junction) followed by hand instead of by the system, so a path
+/// or a link to another machine (by [`remote`]'s rule for `windows`) is refused before anything opens it: opening one
+/// makes Windows sign in there. From the first part that cannot be read on, the rest is kept as written, for the read
+/// to report.
+fn unlinked(path: &Path, windows: bool) -> Result<PathBuf, Fault> {
+    if remote(windows, &path.to_string_lossy()) {
+        return Err(invalid_path());
+    }
+    let parts = |path: &Path| -> Vec<PathBuf> {
+        path.components()
+            .rev()
+            .map(|part| PathBuf::from(part.as_os_str()))
+            .collect()
+    };
+    let mut rest = parts(path);
+    let mut done = PathBuf::new();
+    let mut hops = 0;
+    while let Some(part) = rest.pop() {
+        match part.components().next() {
+            Some(Component::Normal(_)) => {}
+            Some(Component::ParentDir) => {
+                done.pop();
+                continue;
+            }
+            Some(Component::Prefix(_) | Component::RootDir) => {
+                done.push(&part);
+                continue;
+            }
+            Some(Component::CurDir) | None => continue,
+        }
+        done.push(&part);
+        let Ok(meta) = std::fs::symlink_metadata(&done) else {
+            done.extend(rest.iter().rev());
+            break;
+        };
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        hops += 1;
+        let target = std::fs::read_link(&done).map_err(|_| invalid_path())?;
+        if hops > LINK_HOPS || remote(windows, &target.to_string_lossy()) {
+            return Err(invalid_path());
+        }
+        done.pop();
+        rest.extend(parts(&target));
+    }
+    Ok(done)
+}
+
+/// A path Windows reads on another machine (`\\server\share`, `//server/share`, `\\?\UNC\server\share`), or a
+/// device or volume path this check cannot place (`\\.\…`, `\\?\Volume{…}`, a raw volume `\\?\C:`); a drive
+/// path, verbatim (`\\?\C:\…`) or not, is this computer's. POSIX has no such paths.
+fn remote(windows: bool, path: &str) -> bool {
+    let path = path.replace('/', "\\");
+    let Some(rest) = path.strip_prefix(r"\\") else {
+        return false;
+    };
+    let drive = rest.strip_prefix(r"?\").is_some_and(
+        |rest| matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic()),
+    );
+    windows && !drive
 }
 
 /// Absolute shell paths keep their spelling (including symlink/..); the OS decides existence.
@@ -516,6 +667,151 @@ mod tests {
         assert_eq!(peer["mime"], "model/gltf-binary");
         assert_eq!(peer["size"], 11 * 1024 * 1024 + 1);
         assert_eq!(peer["data"], "");
+    }
+
+    /// The attachment card's read: inside the tab's folder for a relative path, any absolute path as the viewer's
+    /// read takes it, never a UNC path, and with the wire's failure shape.
+    #[tokio::test]
+    async fn a_file_preview_resolves_like_a_read_and_refuses_a_unc_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Some(dir.path().to_string_lossy().into_owned());
+        std::fs::write(dir.path().join("deck.pptx"), b"PK\x03\x04 damaged").unwrap();
+        let local = file_preview(root.clone(), json!({"path":"deck.pptx"})).await;
+        assert_eq!(local.answer["ok"], true, "{}", local.answer);
+        assert_eq!(local.answer["size"], 12);
+        assert!(local.answer["mtimeMs"].as_f64().unwrap() > 0.0);
+        assert_eq!(
+            local.answer["mime"],
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        );
+        assert!(local.answer.get("osThumbnail").is_none());
+        let real = disk::spelled(&dir.path().join("deck.pptx").canonicalize().unwrap());
+        assert_eq!(local.os_thumbnail.as_deref(), Some(real.as_str()));
+        let absolute = dir.path().join("deck.pptx");
+        let known = json!({"path":absolute,"known":{"mtimeMs":local.answer["mtimeMs"],"size":12}});
+        let again = file_preview(None, known).await;
+        assert_eq!(again.answer["unchanged"], true);
+        assert!(again.os_thumbnail.is_none());
+
+        for (path, code) in [
+            ("//server/share/deck.pptx", "invalid_path"),
+            (r"\\server\share\deck.pptx", "invalid_path"),
+            ("deck\0.pptx", "invalid_path"),
+            ("../outside.pptx", "path_escapes_workspace"),
+            ("missing.pptx", "file_not_found"),
+            ("", "invalid_path"),
+        ] {
+            let refused = file_preview(root.clone(), json!({"path":path})).await;
+            assert_eq!(refused.answer["ok"], false, "{path}");
+            assert_eq!(refused.answer["code"], code, "{path}");
+            assert_eq!(refused.answer["size"], 0);
+            assert_eq!(refused.answer["mtimeMs"], 0);
+            assert!(refused.os_thumbnail.is_none());
+        }
+        let relative = file_preview(None, json!({"path":"deck.pptx"})).await;
+        assert_eq!(relative.answer["code"], "no_workspace");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_relative_preview_path_cannot_leave_the_folder_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, outside) = (dir.path().join("ws"), dir.path().join("outside"));
+        std::fs::create_dir_all(folder.join("docs")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(folder.join("docs/deck.pptx"), b"PK\x03\x04 inside").unwrap();
+        std::fs::write(outside.join("secret.pptx"), b"PK\x03\x04 secret").unwrap();
+        symlink(outside.join("secret.pptx"), folder.join("link.pptx")).unwrap();
+        symlink(&outside, folder.join("away")).unwrap();
+        symlink("away", folder.join("hop")).unwrap();
+        symlink("../../outside/secret.pptx", folder.join("docs/up.pptx")).unwrap();
+        symlink("docs/deck.pptx", folder.join("inner.pptx")).unwrap();
+        symlink("loop", folder.join("loop")).unwrap();
+        let root = Some(folder.to_string_lossy().into_owned());
+        let size = |reply: &FilePreview| reply.answer["size"].as_u64();
+
+        for (path, code) in [
+            ("link.pptx", "path_escapes_workspace"),
+            ("away/secret.pptx", "path_escapes_workspace"),
+            ("hop/secret.pptx", "path_escapes_workspace"),
+            ("docs/up.pptx", "path_escapes_workspace"),
+            ("docs/../link.pptx", "path_escapes_workspace"),
+            ("loop", "invalid_path"),
+        ] {
+            let refused = file_preview(root.clone(), json!({"path":path})).await;
+            assert_eq!(refused.answer["ok"], false, "{path}");
+            assert_eq!(refused.answer["code"], code, "{path}");
+            assert!(refused.os_thumbnail.is_none(), "{path}");
+        }
+
+        // A link that stays inside reads its target; an absolute path may still name any file, link or not.
+        let inner = file_preview(root.clone(), json!({"path":"inner.pptx"})).await;
+        assert_eq!(
+            (inner.answer["ok"].as_bool(), size(&inner)),
+            (Some(true), Some(11))
+        );
+        let real = disk::spelled(&folder.join("docs/deck.pptx").canonicalize().unwrap());
+        assert_eq!(inner.os_thumbnail.as_deref(), Some(real.as_str()));
+        for absolute in [outside.join("secret.pptx"), folder.join("link.pptx")] {
+            let reply = file_preview(root.clone(), json!({"path":absolute})).await;
+            assert_eq!(
+                (reply.answer["ok"].as_bool(), size(&reply)),
+                (Some(true), Some(11))
+            );
+        }
+
+        // The folder itself may sit behind a link: both sides are compared as they really are.
+        symlink(&folder, dir.path().join("alias")).unwrap();
+        let alias = Some(dir.path().join("alias").to_string_lossy().into_owned());
+        let reply = file_preview(alias.clone(), json!({"path":"docs/deck.pptx"})).await;
+        assert_eq!(reply.answer["ok"], true, "{}", reply.answer);
+        let reply = file_preview(alias, json!({"path":"link.pptx"})).await;
+        assert_eq!(reply.answer["code"], "path_escapes_workspace");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_another_machine_is_refused_before_it_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(r"\\server\share\deck.pptx", dir.path().join("share.pptx"))
+            .unwrap();
+        let link = dir.path().join("share.pptx");
+        // POSIX reads that target as a file name; Windows would sign in to `server` to open it.
+        assert!(unlinked(&link, false).is_ok());
+        assert_eq!(unlinked(&link, true).unwrap_err().code, "invalid_path");
+        // A path that is itself on another machine (a tab's folder, a home) is refused before any part is read.
+        for path in [r"\\server\share\deck.pptx", "//server/share/deck.pptx"] {
+            assert_eq!(
+                unlinked(Path::new(path), true).unwrap_err().code,
+                "invalid_path",
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_paths_are_told_apart_from_this_computers() {
+        for path in [
+            r"\\server\share\deck.pptx",
+            "//server/share/deck.pptx",
+            r"\\?\UNC\server\share\deck.pptx",
+            r"\\.\pipe\name",
+            r"\\?\Volume{0}\deck.pptx",
+            r"\\?\C:",
+        ] {
+            assert!(remote(true, path), "{path}");
+            assert!(!remote(false, path), "{path}");
+        }
+        for path in [
+            r"C:\Users\me\deck.pptx",
+            r"\\?\C:\Users\me\deck.pptx",
+            r"\Users\me\deck.pptx",
+            "deck.pptx",
+            "/Users/me/deck.pptx",
+        ] {
+            assert!(!remote(true, path), "{path}");
+        }
     }
 
     #[test]

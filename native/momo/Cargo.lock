@@ -1515,6 +1515,7 @@ dependencies = [
  "url",
  "webpki-roots",
  "yaml-edit",
+ "zip",
 ]
 
 [[package]]

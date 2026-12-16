@@ -75,6 +75,7 @@
 		"extension-update:now",
 		"fs:list",
 		"fs:format",
+		"fs:file-preview",
 		"fs:media-stream",
 		"fs:mutate",
 		"fs:read",

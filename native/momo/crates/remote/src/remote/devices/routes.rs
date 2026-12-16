@@ -130,6 +130,7 @@ pub const DESKTOP_METHODS: &[&str] = &[
     "fs.search",
     "fs.mutate",
     "host.fs.readBinary",
+    momo_base::fs::workspace::FILE_PREVIEW,
     "host.fs.readRange",
     "host.files.upload",
     "host.files.uploadPart",

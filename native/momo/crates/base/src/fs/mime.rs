@@ -7,9 +7,18 @@ use std::path::Path;
 
 pub(super) const HEAD_BYTES: usize = 512;
 const OCTET_STREAM: &str = "application/octet-stream";
-const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+pub const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+pub const XLSX: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+pub const PPTX: &str = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+/// Hancom's OWPML package (KS X 6101), the ZIP form of a Hangul document.
+pub const HWPX: &str = "application/hwp+zip";
+pub const ODT: &str = "application/vnd.oasis.opendocument.text";
+pub const ODS: &str = "application/vnd.oasis.opendocument.spreadsheet";
+pub const ODP: &str = "application/vnd.oasis.opendocument.presentation";
+/// iWork '13 and later save a document as one ZIP file; the types are the ones Apple registers.
+pub const KEY: &str = "application/vnd.apple.keynote";
+pub const PAGES: &str = "application/vnd.apple.pages";
+pub const NUMBERS: &str = "application/vnd.apple.numbers";
 pub const GLB: &str = "model/gltf-binary";
 pub const GLTF: &str = "model/gltf+json";
 pub const OBJ: &str = "model/obj";
@@ -85,7 +94,7 @@ fn extension(path: &str) -> &'static str {
     let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
         return OCTET_STREAM;
     };
-    // The longest known suffix is sqlite3. Lowercase like JS, including the Kelvin sign in MKV.
+    // The longest known suffixes are sqlite3 and numbers. Lowercase like JS, including the Kelvin sign in MKV.
     let mut lower = [0; 7];
     let mut len = 0;
     for c in ext.chars().flat_map(char::to_lowercase) {
@@ -120,6 +129,13 @@ fn extension(path: &str) -> &'static str {
         b"docx" => DOCX,
         b"xlsx" => XLSX,
         b"pptx" => PPTX,
+        b"hwpx" => HWPX,
+        b"odt" => ODT,
+        b"ods" => ODS,
+        b"odp" => ODP,
+        b"key" => KEY,
+        b"pages" => PAGES,
+        b"numbers" => NUMBERS,
         b"zip" => "application/zip",
         b"gz" | b"tgz" => "application/gzip",
         b"tar" => "application/x-tar",
@@ -144,7 +160,10 @@ pub(super) fn viewer(bytes: &[u8], path: &str) -> &'static str {
         Some(container @ ("application/zip" | "video/mp4" | "audio/ogg" | "video/webm")) => {
             let ext = extension(path);
             match (container, ext) {
-                ("application/zip", DOCX | XLSX | PPTX)
+                (
+                    "application/zip",
+                    DOCX | XLSX | PPTX | HWPX | ODT | ODS | ODP | KEY | PAGES | NUMBERS,
+                )
                 | ("video/mp4", "audio/mp4")
                 | ("audio/ogg", "video/ogg")
                 | ("video/webm", "audio/webm") => ext,
@@ -278,6 +297,27 @@ mod tests {
     }
 
     #[test]
+    fn a_zip_based_document_keeps_its_own_type_and_any_other_zip_is_an_archive() {
+        let zip = b"PK\x03\x04";
+        for (path, expected) in [
+            ("deck.pptx", PPTX),
+            ("보고서.hwpx", HWPX),
+            ("notes.odt", ODT),
+            ("budget.ods", ODS),
+            ("talk.odp", ODP),
+            ("talk.key", KEY),
+            ("letter.pages", PAGES),
+            ("sums.numbers", NUMBERS),
+            ("bundle.jar", "application/zip"),
+            ("bundle", "application/zip"),
+        ] {
+            assert_eq!(viewer(zip, path), expected, "{path}");
+        }
+        // Another signature still wins over the suffix.
+        assert_eq!(viewer(b"%PDF-1.7", "fake.key"), "application/pdf");
+    }
+
+    #[test]
     fn empty_files_match_the_captured_typescript_extensions() {
         let cases = [
             ("pdf", "application/pdf"),
@@ -313,6 +353,13 @@ mod tests {
                 "pptx",
                 "application/vnd.openxmlformats-officedocument.presentationml.presentation",
             ),
+            ("hwpx", "application/hwp+zip"),
+            ("odt", "application/vnd.oasis.opendocument.text"),
+            ("ods", "application/vnd.oasis.opendocument.spreadsheet"),
+            ("odp", "application/vnd.oasis.opendocument.presentation"),
+            ("key", "application/vnd.apple.keynote"),
+            ("pages", "application/vnd.apple.pages"),
+            ("numbers NUMBERS", "application/vnd.apple.numbers"),
             ("zip", "application/zip"),
             ("gz tgz", "application/gzip"),
             ("tar", "application/x-tar"),

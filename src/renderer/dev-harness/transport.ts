@@ -54,6 +54,8 @@ import { EMPTY_GITHUB_AUTH_STATE } from "../../shared/github-auth";
 import {
 	IPC_COMMANDS,
 	IPC_EVENTS,
+	type IpcFsFilePreviewPayload,
+	type IpcFsFilePreviewResult,
 	type IpcFsMutation,
 	type IpcFsReadImageResult,
 	type IpcPrefsSetPayload,
@@ -412,6 +414,8 @@ export interface Harness {
 	summaries: HarnessSummaries;
 	/** `?long`: messages written to the first session's journal after it opened, as the agent would add them. */
 	longAppended: Record<string, unknown>[];
+	/** Attachment cards by path (`fs:file-preview`): set one to show it; any other path answers as a missing file. */
+	filePreviews: Record<string, IpcFsFilePreviewResult>;
 }
 
 declare global {
@@ -1458,6 +1462,17 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 			// The harness has no files: a reply's picture reads as main answers a missing one, so it settles on its chip.
 			case IPC_COMMANDS.FS_READ_IMAGE:
 				return { ok: false, dataUrl: null, mime: null, size: 0, error: "ENOENT" } satisfies IpcFsReadImageResult;
+			case IPC_COMMANDS.FS_FILE_PREVIEW:
+				return (
+					harness.filePreviews[(payload as IpcFsFilePreviewPayload).path] ??
+					({
+						ok: false,
+						size: 0,
+						mtimeMs: 0,
+						error: "ENOENT",
+						code: "file_not_found",
+					} satisfies IpcFsFilePreviewResult)
+				);
 			case IPC_COMMANDS.RPC_COMMAND:
 				return rpc({ command: (payload as RpcPayload).command });
 			case IPC_COMMANDS.RPC_COMMAND_FOR_TAB:
@@ -1896,6 +1911,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		sessions: [],
 		summaries,
 		longAppended,
+		filePreviews: {},
 	};
 
 	const transport: OmpTransport = {

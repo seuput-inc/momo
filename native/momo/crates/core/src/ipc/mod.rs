@@ -415,6 +415,10 @@ const OWNED: &[Owned] = &[
         handler: fs::format,
     },
     Owned {
+        channel: "fs:file-preview",
+        handler: fs::file_preview,
+    },
+    Owned {
         channel: "fs:read",
         handler: fs::read,
     },
