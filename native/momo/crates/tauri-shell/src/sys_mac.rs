@@ -13,5 +13,7 @@ pub mod clipboard;
 pub mod menu;
 #[path = "sys_mac/shellops.rs"]
 pub mod shellops;
+#[path = "sys_mac/thumbnail.rs"]
+pub mod thumbnail;
 #[path = "sys_mac/window.rs"]
 pub mod window;

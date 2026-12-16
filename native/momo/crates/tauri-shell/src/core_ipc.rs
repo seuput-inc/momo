@@ -1031,6 +1031,10 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         "fs.saveDestination" => (AskThread::Blocking, |_, params| {
             crate::page_dialogs::copy_destination(params)
         }),
+        // Waits on the system's thumbnailer (at most 2.5 s) and on a turn (`os_thumbnail.rs`).
+        "fs.osThumbnail" => (AskThread::Blocking, |_, params| {
+            crate::os_thumbnail::ask(params)
+        }),
         "macPermissions.status" | "macPermissions.request" => {
             (AskThread::Blocking, crate::mac_permissions::core_ask)
         }
@@ -1526,6 +1530,7 @@ mod tests {
         for method in [
             "shell.trashItem",
             "fs.saveDestination",
+            "fs.osThumbnail",
             "ipc.paired",
             "net.online",
             "macPermissions.status",
@@ -1554,6 +1559,7 @@ mod tests {
         for method in [
             "shell.trashItem",
             "fs.saveDestination",
+            "fs.osThumbnail",
             "macPermissions.request",
         ] {
             let (_, run) = port_ask(method).unwrap();

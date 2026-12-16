@@ -6,6 +6,9 @@ mod accelerator;
 mod clipboard_password;
 #[path = "../src/conn.rs"]
 mod conn;
+#[cfg(windows)]
+#[path = "../src/dib.rs"]
+mod dib;
 #[path = "../src/host.rs"]
 mod host;
 #[path = "../src/log.rs"]

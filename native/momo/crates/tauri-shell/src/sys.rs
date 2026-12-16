@@ -17,6 +17,8 @@ pub mod pipe;
 pub mod shellops;
 #[path = "sys/taskbar.rs"]
 pub mod taskbar;
+#[path = "sys/thumbnail.rs"]
+pub mod thumbnail;
 #[path = "sys/winops.rs"]
 pub mod winops;
 
