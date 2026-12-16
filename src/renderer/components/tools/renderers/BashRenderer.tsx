@@ -1,5 +1,5 @@
 import { AppWindow } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, type ReactNode, useMemo, useRef } from "react";
 import { AnsiText, hasAnsi } from "../../../lib/ansi";
 import { cx, extractImageDataUrls, formatDuration, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
@@ -11,6 +11,7 @@ import { useUiStore } from "../../../stores/ui";
 import { LinkButton } from "../../common";
 import { ResultImages } from "../media/ResultImages";
 import type { ToolRendererProps } from "../ToolCard";
+import { type LiveLines, liveBlocks, splitLiveLines } from "./live-lines";
 import { describeTruncation, stripGeneratedOutputNotice, TruncationNote, type TruncationNotice } from "./output-meta";
 import { asNumber, asRecord, asString, effectiveResult } from "./tool-frame";
 
@@ -78,6 +79,100 @@ const LiveLine = memo(function LiveLine({ text, arrived }: { text: string; arriv
 		</span>
 	);
 });
+
+interface LiveBlockProps {
+	/** The snapshot's complete lines and their numbers; this block draws `[from, to)` of them. */
+	lines: readonly string[];
+	ids: readonly number[];
+	from: number;
+	to: number;
+	/** The open last line when this block holds it, else null. */
+	tail: string | null;
+	tailId: number;
+	/** Lines numbered from here on arrived while the surface was on screen. */
+	arrivedFrom: number;
+}
+
+/**
+ * Whether a block would draw the same lines again. Lines are numbered for as long as they stay
+ * (live-lines.ts), so a block whose lines all stand compares equal and is skipped: an update draws
+ * only the block it changed, never every line of a long log.
+ */
+export function sameLiveBlock(a: LiveBlockProps, b: LiveBlockProps): boolean {
+	const length = a.to - a.from;
+	if (a.tail !== b.tail || a.arrivedFrom !== b.arrivedFrom || length !== b.to - b.from) return false;
+	if (a.tail !== null && a.tailId !== b.tailId) return false;
+	// The arrays only ever grow past a snapshot's lines, so one range of the same arrays holds the same lines.
+	if (a.lines === b.lines && a.ids === b.ids && a.from === b.from) return true;
+	for (let index = 0; index < length; index++) {
+		if (a.lines[a.from + index] !== b.lines[b.from + index] || a.ids[a.from + index] !== b.ids[b.from + index]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/** One block of live lines (live-lines.ts `liveBlocks`): its rows sit straight in the terminal, as before. */
+const LiveBlockLines = memo(function LiveBlockLines({
+	lines,
+	ids,
+	from,
+	to,
+	tail,
+	tailId,
+	arrivedFrom,
+}: LiveBlockProps) {
+	const rows: ReactNode[] = [];
+	for (let index = from; index < to; index++) {
+		const id = ids[index] ?? 0;
+		rows.push(<LiveLine key={id} text={lines[index] ?? ""} arrived={id >= arrivedFrom} />);
+	}
+	if (tail !== null) rows.push(<LiveLine key={tailId} text={tail} arrived={tailId >= arrivedFrom} />);
+	return rows;
+}, sameLiveBlock);
+
+/**
+ * A live terminal's lines. Every line stays in the document, so a reader who scrolls back reads the
+ * whole log and a selection copies all of it; only the block an update touched draws again.
+ */
+function LiveTerminalLines({ lines, arrivedFrom }: { lines: LiveLines; arrivedFrom: number }) {
+	return liveBlocks(lines).map(block => (
+		<LiveBlockLines
+			key={block.key}
+			lines={lines.lines}
+			ids={lines.ids}
+			from={block.from}
+			to={block.to}
+			tail={block.holdsTail ? lines.tail : null}
+			tailId={lines.tailId}
+			arrivedFrom={arrivedFrom}
+		/>
+	));
+}
+
+interface LiveOutput {
+	callId: string | undefined;
+	lines: LiveLines;
+	/** The first line number that arrived while the output showed: lines complete when it first showed play no mark. */
+	arrivedFrom: number;
+}
+
+/**
+ * A live surface's lines, split once per update from the previous update's (live-lines.ts). Another call's output, or
+ * output that shows again after none, starts afresh: its lines are not numbered on from what showed before, and the
+ * lines it brings with it do not count as arriving. The open last line still does.
+ */
+function useLiveLines(text: string | null, callId: string | undefined): LiveOutput | null {
+	const last = useRef<LiveOutput | null>(null);
+	if (text === null) {
+		last.current = null;
+		return null;
+	}
+	const previous = last.current?.callId === callId ? last.current : null;
+	const lines = splitLiveLines(text, previous?.lines);
+	last.current = { callId, lines, arrivedFrom: previous ? previous.arrivedFrom : lines.tailId };
+	return last.current;
+}
 /**
  * Bash wire shape: `{ content: [{ type: "text", text }], details }` where
  * `details` is `BashToolDetails` (packages/coding-agent/src/tools/bash.ts):
@@ -159,8 +254,40 @@ function stripLastOccurrence(text: string, re: RegExp): string {
  */
 const RAW_ARTIFACT_RE = /\n?\[raw output: (?:artifact:\/\/(\d+)|local:\/\/(\d+)\.log(?::raw)?)\]\s*$/;
 
+/**
+ * What one result object says, read once: the live stage asks whether a command is still silent and its renderer
+ * draws the same result in the same frame, and a running command's partial result is read again on every render.
+ * Results are wire objects the stores never change, so a result keeps its reading for as long as it lives.
+ */
+interface BashReading {
+	parsed: BashParsed;
+	images: string[] | null;
+}
+const readings = new WeakMap<object, BashReading>();
+
+function readingOf(result: unknown): BashReading {
+	if (result === null || typeof result !== "object") return { parsed: parseBashOutput(result), images: null };
+	let reading = readings.get(result);
+	if (!reading) {
+		reading = { parsed: parseBashOutput(result), images: null };
+		readings.set(result, reading);
+	}
+	return reading;
+}
+
 /** A bash result's output without the notices stock appended, and what they said (bash-notice-stock.test.ts). */
 export function parseBashResult(result: unknown): BashParsed {
+	return readingOf(result).parsed;
+}
+
+/** The pictures a bash result carries, read once per result like its text. */
+function bashImages(result: unknown): string[] {
+	const reading = readingOf(result);
+	reading.images ??= extractImageDataUrls(result);
+	return reading.images;
+}
+
+function parseBashOutput(result: unknown): BashParsed {
 	const details = resultDetails(result);
 	let text = resultText(result);
 
@@ -230,9 +357,7 @@ function liveOutputOf(command: string, output: string): string {
 export function isSilentCommand(args: Record<string, unknown>, result: unknown): boolean {
 	const command = asString(args.command) ?? "";
 	return (
-		command !== "" &&
-		liveOutputOf(command, parseBashResult(result).output) === "" &&
-		extractImageDataUrls(result).length === 0
+		command !== "" && liveOutputOf(command, parseBashResult(result).output) === "" && bashImages(result).length === 0
 	);
 }
 
@@ -252,20 +377,22 @@ export function BashRenderer(props: ToolRendererProps) {
 		parsed.clamped ? t("tools.bash.timeoutClamped", parsed.clamped) : null,
 		parsed.artifactId ? t("tools.bash.artifact", { id: parsed.artifactId }) : null,
 	].filter(note => note !== null);
-	const images = extractImageDataUrls(effective);
+	const images = bashImages(effective);
 	const hasOutput = parsed.output.length > 0;
 	const liveOutput = livePreview ? liveOutputOf(command, parsed.output) : parsed.output;
-	// A server the command started: offered as a quiet link, never opened by itself (panel-auto-open.ts is opt-in).
-	const devServer = devServerUrl({ toolName: "bash", command, text: parsed.output });
+	// A server the command started: offered as a quiet link once it ended, never opened by itself (panel-auto-open.ts
+	// is opt-in). Not looked for while the command streams: the link waits for its end anyway.
+	const devServer = useMemo(
+		() => (isPartial ? null : devServerUrl({ toolName: "bash", command, text: parsed.output })),
+		[isPartial, command, parsed.output],
+	);
 	const serverStopped = useDevServerAnswers(state => {
 		const origin = devServer ? devServerOrigin(devServer) : null;
 		return origin !== null && state.refused[origin] === true;
 	});
 	// Nothing printed yet: the live stage shows the command line alone, never an empty terminal.
 	const silent = !!livePreview && command !== "" && liveOutput === "" && images.length === 0;
-	const outputLines = livePreview ? liveOutput.split("\n") : null;
-	// Lines complete when the surface mounted; the open last line still counts as arriving.
-	const [settledLines] = useState(() => (outputLines?.length ?? 1) - 1);
+	const liveLines = useLiveLines(livePreview ? liveOutput : null, props.toolCallId);
 	const running = isPartial && parsed.exitCode == null && parsed.wallTimeMs == null;
 	// The row says a one-line command: the prompt line then stays only for its badges.
 	const rowShowsCommand = rowShowsTarget === true && !command.trim().includes("\n");
@@ -333,14 +460,14 @@ export function BashRenderer(props: ToolRendererProps) {
 						className={cx(
 							"omp-bash-output px-2.5 py-1.5 leading-normal text-(--sc-tool-output)",
 							prompt && "border-t border-(--sc-line)",
-							PREVIEW_SCROLL_MD,
+							// Live, the stage is the one scroller (work-card.css): a capped box inside it scrolled on its own,
+							// out of reach of the stage's follow and of the reader's scroll there.
+							!livePreview && PREVIEW_SCROLL_MD,
 						)}
 					>
 						<div className="whitespace-pre-wrap">
-							{outputLines ? (
-								outputLines.map((line, index) => (
-									<LiveLine key={index} text={line} arrived={index >= settledLines} />
-								))
+							{liveLines ? (
+								<LiveTerminalLines lines={liveLines.lines} arrivedFrom={liveLines.arrivedFrom} />
 							) : (
 								<BashOutput text={parsed.output} />
 							)}

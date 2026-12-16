@@ -803,7 +803,6 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 .omp-bash-live > div:nth-child(2) {
 	min-height: calc(var(--sc-font-sm) * var(--sc-leading-normal) * 4);
 	white-space: pre;
-	overflow-anchor: none;
 }
 
 .omp-bash-live > div:nth-child(2) > div {
