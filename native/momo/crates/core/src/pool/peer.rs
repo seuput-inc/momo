@@ -59,7 +59,7 @@ pub(super) fn reset() {
 impl View {
     fn emit(&self, rtab: &str, name: &str, arg: &Value) {
         if let Some(link) = self.link {
-            remote::host_event(link, self.id, rtab, name, arg);
+            remote::host_event([(link, self.id, rtab)], name, arg);
         }
     }
     fn host_turn(&self) -> Option<Value> {
@@ -112,11 +112,13 @@ pub(super) fn push(item: &Value) {
 
 pub(super) fn emit(tab: &str, name: &str, arg: &Value) {
     TABS.with_borrow(|book| {
-        for ((_, rtab), v) in &book.views {
-            if v.tab == tab {
-                v.emit(rtab, name, arg);
+        let views = book.views.iter().filter_map(|((_, rtab), v)| {
+            if v.tab != tab {
+                return None;
             }
-        }
+            Some((v.link?, v.id, rtab.as_str()))
+        });
+        remote::host_event(views, name, arg);
     });
 }
 
@@ -656,7 +658,8 @@ async fn open(
         .ok_or_else(missing)?;
     let mut snapshot = ctx.device_snapshot(&tab);
     let attached = state["status"] != "asleep";
-    let send = |name: &str, data: &Value| remote::host_event(link, id, &key.1, name, data);
+    let send =
+        |name: &str, data: &Value| remote::host_event([(link, id, key.1.as_str())], name, data);
     if attached {
         if let Some(turn) = TABS.with_borrow(|book| book.views.get(key).and_then(View::host_turn)) {
             snapshot["run"]["hostTurn"] = turn;
@@ -1345,4 +1348,59 @@ pub(crate) async fn test_close() {
     })
     .await
     .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::devices::routes::Loopback;
+
+    #[tokio::test]
+    async fn fanout_targets_only_the_live_views_of_the_emitting_tab() {
+        let home = tempfile::tempdir().unwrap();
+        let (events, _keep, _frames) = Events::capture();
+        let mut wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        TABS.with_borrow_mut(|book| {
+            for (id, rtab, tab, link) in [
+                (1, "other", "b", Some(wire.link)),
+                (2, "left", "a", Some(wire.link)),
+                (3, "away", "a", None),
+                (4, "right", "a", Some(wire.link)),
+            ] {
+                book.views.insert(
+                    (wire.peer.clone(), rtab.into()),
+                    View {
+                        tab: tab.into(),
+                        id,
+                        link,
+                        owner: false,
+                        fresh: false,
+                        worker: None,
+                        scope: Scope::detached(),
+                        shown: true,
+                        observing: false,
+                        former: vec![],
+                        omp: "omp".into(),
+                        turn: 0,
+                        finished: false,
+                        run: Default::default(),
+                    },
+                );
+            }
+        });
+        let update = json!([{"type":"message_update", "message":{"timestamp":1,"content":[]}}]);
+        emit("a", "events", &update);
+        ended("b");
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            let event = wire.event("tab.event").await;
+            assert_eq!(event["name"], "events");
+            assert_eq!(event["arg"], update);
+            seen.push(event["rtab"].as_str().unwrap().to_owned());
+        }
+        seen.sort();
+        assert_eq!(seen, ["left", "right"]);
+        assert_eq!(wire.event("tab.event").await["name"], "viewEnded");
+        reset();
+    }
 }
