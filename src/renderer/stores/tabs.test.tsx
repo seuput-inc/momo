@@ -46,9 +46,11 @@ import {
 import { openBotChat } from "../components/bots/bot-launch";
 import { attachTabSession, hydrateSession, hydrateTabSession, refreshSessionState } from "../hooks/use-rpc-events";
 import { translate } from "../lib/i18n";
-import { closeTabsInScope } from "../lib/tab-close";
+import { resetSnapshotsForTest } from "../lib/snapshot-cache";
+import { closeTabsInScope, dismissStripTab } from "../lib/tab-close";
 import { installTabHistory, useTabHistoryStore } from "../lib/tab-history";
 import { acceptsActiveTabEvents } from "../lib/tab-routing";
+import { readTabSnapshot, tabSnapshotEntry } from "../lib/tab-snapshot";
 import { readUnreadMarks, UNREAD_MARKS_KEY } from "../lib/unread-marks";
 import { reportLatency } from "../test-support/interaction-latency";
 import { routeCommands } from "../test-support/route-commands";
@@ -1290,9 +1292,8 @@ describe("tabs store close", () => {
 			kind: "agent",
 			device: "host-b",
 		});
-		// Each comes back where it stood: beta was the second tab, gamma the second after beta closed.
-		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t8", "t9"]);
-		expect(omp.tabs.reorder).toHaveBeenLastCalledWith(["t0", "t8", "t9"]);
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t9", "t8"]);
+		expect(omp.tabs.reorder).not.toHaveBeenCalled();
 	});
 
 	it("reopens a closed tab on the backend and resume handle it ran on, an Antigravity journal id included", async () => {
@@ -1813,6 +1814,7 @@ describe("tabs store close races and failures", () => {
 	])("says so and shows the tab again when main's close %s", async (_label, fail) => {
 		seedTabs("t0");
 		useTabsStore.setState(state => ({
+			listed: true,
 			tabs: state.tabs.map(tab => (tab.id === "t1" ? { ...tab, sessionPath: "/s/beta.jsonl" } : tab)),
 		}));
 		useToastStore.setState({ toasts: [] });
@@ -1932,6 +1934,248 @@ describe("tabs store close races and failures", () => {
 		expect(useTabsStore.getState().split).toBeNull();
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t1", "t2"]);
 		expect(useToastStore.getState().toasts.map(toast => toast.title)).toContain(translate("tabs.switchFailed"));
+	});
+});
+
+describe("desktop tab order", () => {
+	const tabOf = (id: string) => useTabsStore.getState().tabs.find(tab => tab.id === id);
+	const row = (id: string): IpcTabInfo => ({ ...tabInfo(id, "/work"), sessionPath: `/s/${id}.jsonl` });
+	const ids = () => stripTabsOf(useTabsStore.getState()).map(tab => tab.id);
+	const four = ["A", "B", "C", "D"];
+	const boot = async (rows = four.map(row)) => {
+		omp.tabs.list.mockResolvedValueOnce(rows);
+		await useTabsStore.getState().reconcileTabs();
+	};
+
+	it("keeps background mail, scheduled runs and remote activity live without adding chips", async () => {
+		await boot();
+		const { applyTabStatus, applyTabList, applyAgentView, openTab } = useTabsStore.getState();
+		const mail = { ...row("mail"), kind: "chat" as const, botChatId: "home" };
+		const remote = { ...row("remote"), shared: true as const, device: "other" };
+		applyTabStatus({ ...mail, status: "running", runningSince: 101 });
+		expect(ids()).toEqual(four);
+		const list = [remote, row("scheduled"), { ...mail, status: "running" as const }, ...four.map(row)];
+		omp.tabs.list.mockResolvedValueOnce(list);
+		await applyTabList(list);
+		applyTabStatus({ ...mail, title: "New mail" });
+		applyTabStatus({ ...remote, status: "running", runningSince: 102 });
+		expect(ids()).toEqual(four);
+		expect(tabOf("mail")).toMatchObject({ title: "New mail", unreadDone: true });
+		expect(tabOf("remote")?.status).toBe("running");
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		await openTab({ sessionPath: mail.sessionPath! });
+		expect(ids()).toEqual([...four, "mail"]);
+		await applyAgentView({ tabId: remote.tabId, how: "focus" });
+		expect(ids()).toEqual([...four, "mail", "remote"]);
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+	});
+
+	it("keeps a dismissed bot off the strip across late activity, a stale split and a new runtime for its session", async () => {
+		const bot = { ...row("B"), botChatId: "helper", kind: "chat" as const };
+		await boot([row("A"), bot, row("C"), row("D")]);
+		const { applyTabStatus, applyTabList } = useTabsStore.getState();
+		applyTabStatus({ ...bot, status: "running" });
+		expect(await dismissStripTab("B")).toBe("hidden");
+		applyTabStatus({ ...bot, title: "Reply" });
+		const split: SplitLayout = { axis: "columns", ratio: 0.5, first: { tabId: "A" }, second: { tabId: "B" } };
+		await boot([{ ...row("A"), split }, bot, row("C"), row("D")]);
+		expect(ids()).toEqual(["A", "C", "D"]);
+		await applyTabList(["A", "C", "D"].map(row), ["B"]);
+		applyTabStatus(bot);
+		applyTabStatus({ ...bot, tabId: "new-B", status: "running" });
+		expect(ids()).toEqual(["A", "C", "D"]);
+		expect(tabOf("new-B")?.status).toBe("running");
+	});
+
+	it("does not promote a dismissed tab or a worker when the final visible session closes", async () => {
+		await boot([row("A"), row("B"), { ...row("C"), agentOpened: true }]);
+		expect(await useTabsStore.getState().hideTabFromStrip("B")).toBe(true);
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "start" });
+		await useTabsStore.getState().closeTab("A");
+		expect(ids()).toEqual(["start"]);
+		expect(omp.tabs.close).toHaveBeenCalledExactlyOnceWith("A");
+	});
+
+	it("retains the final visible session if the start tab could not open", async () => {
+		await boot([row("A"), { ...row("B"), agentOpened: true }]);
+		omp.tabs.spawn.mockResolvedValueOnce(null);
+		await useTabsStore.getState().closeTab("A");
+		expect(ids()).toEqual(["A"]);
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+	});
+
+	it("remembers a background runtime and a dismissed bot when the restored session ids arrive before paths", async () => {
+		const bot = { ...row("B"), sessionId: "bot-session", botChatId: "helper", kind: "chat" as const };
+		await boot([row("A"), bot]);
+		await useTabsStore.getState().hideTabFromStrip("B");
+		useTabsStore.getState().applyTabStatus(row("mail"));
+		const tabs = useTabsStore
+			.getState()
+			.tabs.map(tab => ({ ...tabSnapshotEntry(tab), status: tab.status, unreadDone: false, ghost: true as const }));
+		useTabsStore.getState().reset();
+		useTabsStore.setState({ tabs, activeTabId: "A" });
+		useTabsStore.getState().applyTabStatus(row("early"));
+		await boot([
+			{ ...row("A"), active: true },
+			{ ...bot, tabId: "new-B", sessionPath: undefined },
+			{ ...row("mail"), tabId: "new-mail" },
+			{ ...row("early"), agentOpened: true },
+			{ ...row("scheduled"), agentOpened: true },
+		]);
+		expect(ids()).toEqual(["A"]);
+	});
+
+	it("appends new chats, bot chats and sessions, including a shared tab listed before this window's tabs", async () => {
+		await boot(four.slice(0, 3).map(row));
+		const { openTab } = useTabsStore.getState();
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "D" });
+		await openTab({ kind: "chat" });
+		expect(ids()).toEqual(four);
+		omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "E" });
+		await openTab({ localBot: "bot" });
+		expect(ids()).toEqual([...four, "E"]);
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "F", attached: true });
+		omp.tabs.list.mockResolvedValueOnce([{ ...row("F"), shared: true }, ...[...four, "E"].map(row)]);
+		await openTab({ sessionPath: "/s/F.jsonl" });
+		expect(ids()).toEqual([...four, "E", "F"]);
+	});
+
+	it("keeps C in place through a draft, prompt, reply, activity and a refreshed tab list", async () => {
+		await boot();
+		const { switchTab, applyTabStatus, reconcileTabs } = useTabsStore.getState();
+		await switchTab("C");
+		useComposerStore.getState().setDraft("hello");
+		expect(ids()).toEqual(four);
+		const send = vi.spyOn(window.omp.rpc, "commandForTab").mockResolvedValueOnce(ok({}));
+		await ensureTabRuntime("C").command({ type: "prompt", message: useComposerStore.getState().draft });
+		expect(send).toHaveBeenCalledWith("C", { type: "prompt", message: "hello" }, undefined);
+		useComposerStore.getState().setDraft("");
+		applyTabStatus({ ...row("C"), status: "running", runningSince: 100 });
+		expect(ids()).toEqual(four);
+		useMessagesStore
+			.getState()
+			.applyEvents([
+				{ type: "agent_end", messages: [msg("hello"), { ...msg("reply"), role: "assistant", timestamp: 200 }] },
+			]);
+		applyTabStatus({ ...row("C"), title: "New title" });
+		expect(ids()).toEqual(four);
+		omp.tabs.list.mockResolvedValueOnce(["C", "A", "B", "D"].map(row));
+		await reconcileTabs();
+		expect(ids()).toEqual(four);
+		expect(omp.tabs.reorder).not.toHaveBeenCalled();
+	});
+
+	it("keeps the dragged order over a late list and restores that layout with new tab ids after restart", async () => {
+		await boot();
+		const { reconcileTabs, moveTab, reset } = useTabsStore.getState();
+		const late = Promise.withResolvers<IpcTabInfo[]>();
+		omp.tabs.list.mockReturnValueOnce(late.promise);
+		const reading = reconcileTabs();
+		await moveTab("D", 1);
+		const dragged = ["A", "D", "B", "C"];
+		expect(omp.tabs.reorder).toHaveBeenCalledExactlyOnceWith(dragged);
+		late.resolve(four.map(row));
+		await reading;
+		expect(ids()).toEqual(dragged);
+		const layout = omp.tabs.reorder.mock.calls[0]![0].map(row);
+		reset();
+		useTabsStore.getState().applyTabStatus({ ...row("C"), tabId: "new-C" });
+		await boot(layout.map(info => ({ ...info, tabId: `new-${info.tabId}`, active: info.tabId === "B" })));
+		expect(ids()).toEqual(dragged.map(id => `new-${id}`));
+		expect(useTabsStore.getState().activeTabId).toBe("new-B");
+	});
+
+	it("only focuses an open B even when Reopen Closed Tab still remembers its original position", async () => {
+		await boot(["B", "A", "C", "D"].map(row));
+		const { closeTab, openTab, switchTab, moveTab, reopenClosedTab } = useTabsStore.getState();
+		await closeTab("B");
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "new-B" });
+		await openTab({ sessionPath: "/s/B.jsonl" });
+		await moveTab("new-B", 1);
+		const order = ["A", "new-B", "C", "D"];
+		await switchTab("C");
+		expect(await openTab({ sessionPath: "/s/B.jsonl" })).toBe("new-B");
+		expect(ids()).toEqual(order);
+		await switchTab("A");
+		expect(await reopenClosedTab()).toBe("new-B");
+		expect(useTabsStore.getState().activeTabId).toBe("new-B");
+		expect(ids()).toEqual(order);
+		expect(omp.tabs.spawn).toHaveBeenCalledOnce();
+		expect(omp.tabs.reorder).toHaveBeenCalledOnce();
+	});
+
+	it("opens the visible copy before an earlier hidden runtime for the same session", async () => {
+		await boot([{ ...row("B"), tabId: "worker", agentOpened: true }, ...four.map(row)]);
+		expect(ids()).toEqual(four);
+		expect(await useTabsStore.getState().openTab({ sessionPath: "/s/B.jsonl" })).toBe("B");
+		expect(useTabsStore.getState().activeTabId).toBe("B");
+		expect(ids()).toEqual(four);
+		expect(omp.tabs.reorder).not.toHaveBeenCalled();
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+	});
+
+	it("returns a running session hidden with × to its original slot on an explicit sidebar pick", async () => {
+		await boot();
+		useTabsStore.getState().applyTabStatus({ ...row("B"), status: "running" });
+		expect(await dismissStripTab("B")).toBe("hidden");
+		expect(ids()).toEqual(["A", "C", "D"]);
+		expect(await useTabsStore.getState().openTab({ sessionPath: "/s/B.jsonl" })).toBe("B");
+		expect(ids()).toEqual(four);
+		expect(omp.tabs.reorder).not.toHaveBeenCalled();
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+	});
+
+	it("appends a worker on its first showing and keeps it there on later visits", async () => {
+		await boot([row("A"), { ...row("D"), agentOpened: true }, row("B"), row("C")]);
+		expect(ids()).toEqual(["A", "B", "C"]);
+		const { applyAgentView, switchTab } = useTabsStore.getState();
+		await applyAgentView({ tabId: "D", how: "split-right" });
+		expect(ids()).toEqual(four);
+		expect(omp.tabs.reorder).toHaveBeenCalledExactlyOnceWith(four);
+		await switchTab("B");
+		await switchTab("D");
+		expect(ids()).toEqual(four);
+		expect(omp.tabs.reorder).toHaveBeenCalledOnce();
+	});
+
+	it("retries a drag that raced a new tab with the new tab last", async () => {
+		await boot();
+		omp.tabs.reorder.mockResolvedValueOnce(false);
+		omp.tabs.list.mockResolvedValueOnce([...four, "E"].map(row));
+		await useTabsStore.getState().moveTab("D", 1);
+		expect(omp.tabs.reorder.mock.calls).toEqual([[["A", "D", "B", "C"]], [["A", "D", "B", "C", "E"]]]);
+	});
+
+	it("saves a second drag after the first one finishes", async () => {
+		await boot();
+		const hold = Promise.withResolvers<boolean>();
+		omp.tabs.reorder.mockReturnValueOnce(hold.promise);
+		const { moveTab } = useTabsStore.getState();
+		const first = moveTab("B", 0);
+		const last = moveTab("D", 1);
+		await Promise.resolve();
+		expect(ids()).toEqual(["B", "D", "A", "C"]);
+		expect(omp.tabs.reorder).toHaveBeenCalledExactlyOnceWith(["B", "A", "C", "D"]);
+		hold.resolve(true);
+		await Promise.all([first, last]);
+		expect(omp.tabs.reorder).toHaveBeenLastCalledWith(ids());
+	});
+
+	it("restores this window's placement of a shared tab even when its owner opened it first", async () => {
+		useTabsStore.setState({
+			tabs: four.map(id => ({
+				id,
+				cwd: "/work",
+				sessionPath: row(id).sessionPath!,
+				status: "starting",
+				kind: "agent",
+				unreadDone: false,
+				ghost: true,
+			})),
+			activeTabId: "C",
+		});
+		await boot([{ ...row("C"), shared: true }, row("A"), row("B"), row("D")]);
+		expect(ids()).toEqual(four);
 	});
 });
 
@@ -2612,6 +2856,26 @@ describe("useSessionTabs hook", () => {
 		expect(omp.events.onTabStatus).toHaveBeenCalled();
 		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0"]);
 		expect(useTabsStore.getState().activeTabId).toBe("t0");
+	});
+
+	it("flushes the strip on an immediate reload after a drag", async () => {
+		const storage = new Map<string, string>();
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => storage.set(key, value),
+			removeItem: (key: string) => storage.delete(key),
+		});
+		resetSnapshotsForTest();
+		try {
+			omp.tabs.list.mockResolvedValue(["A", "B", "C", "D"].map(id => tabInfo(id, "/w", "starting")));
+			await mount();
+			await useTabsStore.getState().moveTab("D", 1);
+			window.dispatchEvent(new Event("pagehide"));
+			expect(readTabSnapshot()?.tabs.map(tab => tab.id)).toEqual(["A", "D", "B", "C"]);
+		} finally {
+			vi.unstubAllGlobals();
+			resetSnapshotsForTest();
+		}
 	});
 
 	it("hydrates the restored active tab when it was ready before renderer subscriptions", async () => {
@@ -4203,6 +4467,136 @@ describe("tabs of the last run (the tab snapshot)", () => {
 		ghost: true,
 		...extra,
 	});
+	const strip = () => stripTabsOf(useTabsStore.getState()).map(tab => tab.id);
+	const listed = (name: string, extra: Partial<IpcTabInfo> = {}): IpcTabInfo => ({
+		...tabInfo(name, "/p"),
+		sessionPath: `/s/${name}.jsonl`,
+		...extra,
+	});
+	const image: ComposerStore["images"][number] = {
+		content: { type: "image", data: "aW1hZ2U=", mimeType: "image/png" },
+		preview: "data:image/png;base64,aW1hZ2U=",
+	};
+
+	it("keeps the core's restored tabs when the window slot holds an unrelated snapshot", async () => {
+		useTabsStore.setState({ tabs: [ghost("gone", { sessionPath: "/other/window.jsonl" })], activeTabId: "gone" });
+		omp.tabs.list.mockResolvedValueOnce([
+			listed("a", { active: true }),
+			listed("b"),
+			listed("c", { agentOpened: true }),
+		]);
+		await useTabsStore.getState().reconcileTabs();
+		expect(strip()).toEqual(["a", "b"]);
+	});
+
+	it("keeps matched slots and appends uncached restored tabs in core order after a crash", async () => {
+		useTabsStore.setState({
+			tabs: [ghost("old-c", { sessionPath: "/s/c.jsonl" }), ghost("old-a", { sessionPath: "/s/a.jsonl" })],
+			activeTabId: "old-a",
+		});
+		omp.tabs.list.mockResolvedValueOnce([listed("b"), listed("a", { active: true }), listed("d"), listed("c")]);
+		useTabsStore.getState().applyTabStatus(listed("d"));
+		await useTabsStore.getState().reconcileTabs();
+		expect(strip()).toEqual(["c", "a", "b", "d"]);
+		expect(useTabsStore.getState().activeTabId).toBe("a");
+	});
+
+	it.each([true, false])("recovers one tab when every survivor is hidden (core names active: %s)", async active => {
+		useTabsStore.setState({
+			tabs: [
+				ghost("gone", { sessionPath: "/s/gone.jsonl" }),
+				ghost("old-b", { sessionPath: "/s/b.jsonl", stripHidden: true }),
+				ghost("old-c", { sessionPath: "/s/c.jsonl", stripVisible: false }),
+			],
+			activeTabId: "gone",
+		});
+		omp.tabs.list.mockResolvedValueOnce([listed("c"), listed("b", { active })]);
+		await useTabsStore.getState().reconcileTabs();
+		const selected = active ? "b" : "c";
+		expect(strip()).toEqual([selected]);
+		const state = useTabsStore.getState();
+		expect(state.activeTabId).toBe(selected);
+		expect(state.tabs.find(tab => tab.id === selected)?.stripHidden).toBeFalsy();
+		expect(state.tabs.find(tab => tab.id === selected)?.stripVisible).toBe(true);
+		expect(omp.tabs.setActive).toHaveBeenCalledWith(selected);
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+	});
+
+	it.each(["before", "during"])(
+		"carries a selected ghost's draft and image when an id-only status arrives %s the list read",
+		async timing => {
+			useTabsStore.setState({
+				tabs: [ghost("old-a", { sessionPath: "/s/a.jsonl" }), ghost("old-b", { sessionPath: "/s/b.jsonl" })],
+				activeTabId: "old-b",
+			});
+			const typed = ensureTabRuntimeComposer("old-b");
+			typed.getState().setDraft("before boot");
+			typed.getState().setImages([image]);
+			const answer = Promise.withResolvers<IpcTabInfo[]>();
+			omp.tabs.list.mockReturnValueOnce(answer.promise);
+			const status = () => useTabsStore.getState().applyTabStatus({ ...tabInfo("b", "/p"), sessionId: "session-b" });
+			if (timing === "before") status();
+			const boot = useTabsStore.getState().reconcileTabs();
+			if (timing === "during") status();
+			answer.resolve([listed("a"), listed("b", { status: timing === "during" ? "starting" : "ready" })]);
+			await boot;
+			expect(useTabsStore.getState().activeTabId).toBe("b");
+			expect(useTabsStore.getState().tabs.find(tab => tab.id === "b")?.status).toBe("ready");
+			const composer = sessionRuntimeStore<ComposerStore>("b", "composer")?.getState();
+			expect(composer?.draft).toBe("before boot");
+			expect(composer?.images).toEqual([image]);
+			expect(sessionRuntime("old-b")).toBeNull();
+		},
+	);
+
+	it("reserves a matching tab id before another blank can claim its ghost", async () => {
+		useTabsStore.setState({
+			tabs: [ghost("same", { title: "Reloaded" }), ghost("other", { title: "Other" })],
+			activeTabId: "same",
+		});
+		ensureTabRuntimeComposer("same").getState().setDraft("mine");
+		omp.tabs.list.mockResolvedValueOnce([tabInfo("new", "/p"), tabInfo("same", "/p")]);
+		await useTabsStore.getState().reconcileTabs();
+		expect(sessionRuntimeStore<ComposerStore>("new", "composer")?.getState().draft).toBe("");
+		expect(strip()).toEqual(["same", "new"]);
+		expect(useTabsStore.getState().tabs.map(tab => tab.title)).toEqual(["Reloaded", "Other"]);
+	});
+
+	it("keeps the original slot and visibility when a status replaces a same-id ghost during the list read", async () => {
+		useTabsStore.setState({
+			tabs: [ghost("same", { stripVisible: false }), ghost("other", { stripVisible: true })],
+			activeTabId: "other",
+		});
+		ensureTabRuntimeComposer("other").getState().setDraft("for the other tab");
+		const answer = Promise.withResolvers<IpcTabInfo[]>();
+		omp.tabs.list.mockReturnValueOnce(answer.promise);
+		const boot = useTabsStore.getState().reconcileTabs();
+		useTabsStore.getState().applyTabStatus(tabInfo("same", "/p"));
+		answer.resolve([tabInfo("same", "/p"), tabInfo("new", "/p")]);
+		await boot;
+		expect(strip()).toEqual(["new"]);
+		expect(sessionRuntimeStore<ComposerStore>("new", "composer")?.getState().draft).toBe("for the other tab");
+	});
+
+	it.each([
+		{ sessionId: "incoming", agentOpened: true },
+		{ sessionId: undefined, agentOpened: true },
+		{ sessionId: "ordinary", agentOpened: false },
+	])(
+		"keeps a blank draft out of another fileless session (id $sessionId, worker $agentOpened)",
+		async ({ sessionId, agentOpened }) => {
+			useTabsStore.setState({ tabs: [ghost("old", { stripVisible: true })], activeTabId: "old" });
+			ensureTabRuntimeComposer("old").getState().setDraft("private draft");
+			omp.tabs.list.mockResolvedValueOnce([
+				{ ...tabInfo("mail", "/p"), sessionId, agentOpened },
+				{ ...tabInfo("blank", "/p"), active: true },
+			]);
+			await useTabsStore.getState().reconcileTabs();
+			expect(sessionRuntimeStore<ComposerStore>("mail", "composer")?.getState().draft).toBe("");
+			expect(sessionRuntimeStore<ComposerStore>("blank", "composer")?.getState().draft).toBe("private draft");
+			expect(strip()).toEqual(agentOpened ? ["blank"] : ["blank", "mail"]);
+		},
+	);
 
 	it("adopts each ghost into the real tab of its session: same place, same selection, no ghost left", async () => {
 		useTabsStore.setState({
@@ -4248,6 +4642,28 @@ describe("tabs of the last run (the tab snapshot)", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("new-g");
 	});
 
+	it("keeps a previously shown worker in its slot when its new runtime reports before the boot list", async () => {
+		const sessionPath = "/s/worker.jsonl";
+		useTabsStore.setState({
+			tabs: [
+				ghost("old-a", { sessionPath: "/s/a.jsonl" }),
+				ghost("old-worker", { sessionPath, agentOpened: true, stripVisible: true }),
+			],
+			activeTabId: "old-a",
+		});
+		const answer = Promise.withResolvers<IpcTabInfo[]>();
+		omp.tabs.list.mockReturnValueOnce(answer.promise);
+		const boot = useTabsStore.getState().reconcileTabs();
+		const worker = { ...tabInfo("worker", "/p", "starting"), sessionPath, agentOpened: true };
+		useTabsStore.getState().applyTabStatus({ ...worker, status: "ready" });
+		answer.resolve([{ ...tabInfo("a", "/p"), sessionPath: "/s/a.jsonl", active: true }, worker]);
+		await boot;
+		expect(stripTabsOf(useTabsStore.getState()).map(tab => [tab.id, tab.status])).toEqual([
+			["a", "ready"],
+			["worker", "ready"],
+		]);
+	});
+
 	it("takes the next blank ghost for a tab with no session yet, and falls back to main's active tab", async () => {
 		useTabsStore.setState({ tabs: [ghost("old-blank")], activeTabId: "old-blank" });
 		omp.tabs.list.mockResolvedValue([{ ...tabInfo("new-1", "/p"), active: true }]);
@@ -4264,10 +4680,6 @@ describe("tabs of the last run (the tab snapshot)", () => {
 			activeTabId: "old-a",
 		});
 		const typed = ensureTabRuntimeComposer("old-a");
-		const image: ComposerStore["images"][number] = {
-			content: { type: "image", data: "aW1hZ2U=", mimeType: "image/png" },
-			preview: "data:image/png;base64,aW1hZ2U=",
-		};
 		typed.getState().setDraft("typed into the ghost");
 		typed.getState().setImages([image]);
 		ensureTabRuntime("old-b");
@@ -4285,10 +4697,10 @@ describe("tabs of the last run (the tab snapshot)", () => {
 		expect(sessionRuntime("old-a")).toBeNull();
 	});
 
-	it("carries the draft of a blank ghost with no session file to the real tab that takes its place", async () => {
+	it("carries a blank ghost's draft to a blank with neither a session file nor a session id", async () => {
 		useTabsStore.setState({ tabs: [ghost("old-blank")], activeTabId: "old-blank" });
 		ensureTabRuntimeComposer("old-blank").getState().setDraft("fixture stream");
-		omp.tabs.list.mockResolvedValue([{ ...tabInfo("new-1", "/p"), sessionId: "s-new", active: true }]);
+		omp.tabs.list.mockResolvedValue([{ ...tabInfo("new-1", "/p"), active: true }]);
 
 		await useTabsStore.getState().reconcileTabs();
 

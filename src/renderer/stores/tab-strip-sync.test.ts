@@ -22,6 +22,7 @@ interface MockOmp {
 		list: Mock<() => Promise<IpcTabInfo[]>>;
 		spawn: Mock<(payload: IpcSpawnTabPayload) => Promise<{ tabId: string } | null>>;
 		close: Mock<(tabId: string) => Promise<boolean>>;
+		reorder: Mock<(ids: string[]) => Promise<boolean>>;
 		setActive: Mock<(tabId: string) => Promise<boolean>>;
 		setView: Mock<(tabId: string, visibleTabIds: string[], split?: unknown) => Promise<boolean>>;
 	};
@@ -33,6 +34,7 @@ function installMockOmp(): MockOmp {
 			list: vi.fn(async () => []),
 			spawn: vi.fn(async () => ({ tabId: "spawned" })),
 			close: vi.fn(async () => true),
+			reorder: vi.fn(async () => true),
 			setActive: vi.fn(async () => true),
 			setView: vi.fn(async () => true),
 		},
@@ -187,8 +189,9 @@ describe("one tab per session", () => {
 			activeTabId: "a2",
 			split: null,
 		};
-		// The focused copy stands for the session; the other computer's same path is another session.
-		expect(stripTabsOf(state).map(entry => entry.id)).toEqual(["b", "a2", "c", "remote"]);
+		// The focused copy stands for the session in its original slot. The same path on another computer is distinct.
+		expect(stripTabsOf(state).map(entry => entry.id)).toEqual(["a2", "b", "c", "remote"]);
+		expect(stripTabsOf({ ...state, activeTabId: "b" }).map(entry => entry.id)).toEqual(["a", "b", "c", "remote"]);
 		expect(duplicateSessionTabs(state).map(entry => [entry.tab.id, entry.keeper.id])).toEqual([
 			["a", "a2"],
 			["c2", "c"],
@@ -251,6 +254,43 @@ describe("one tab per session", () => {
 			await vi.advanceTimersByTimeAsync(10);
 			expect(omp.tabs.close).toHaveBeenCalledWith("a2");
 			expect(useTabsStore.getState().tabs.map(entry => entry.id)).toEqual(["a", "b"]);
+		} finally {
+			stop();
+		}
+	});
+
+	it("never drops a visible session in favor of an older background runtime", () => {
+		const state = {
+			tabs: [
+				tab("worker", { stripVisible: false, sessionId: "same", status: "running" }),
+				tab("mine", { sessionId: "same" }),
+				tab("b"),
+			],
+			activeTabId: "b",
+			split: null,
+		};
+		expect(closableDuplicateTabs(state, entry => tabKeepsWorking(entry, idle()))).toEqual([]);
+	});
+
+	it("does not reveal another running copy of the same session when × dismisses its chip", async () => {
+		const copy = { sessionId: "same", status: "running" as const };
+		useTabsStore.setState({ tabs: [tab("one", copy), tab("two", copy), tab("b")], activeTabId: "one", listed: true });
+		await useTabsStore.getState().hideTabFromStrip("one");
+		expect(stripTabsOf(useTabsStore.getState()).map(entry => entry.id)).toEqual(["b"]);
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+	});
+
+	it("keeps the session's slot when the focused copy outlives an earlier duplicate", async () => {
+		useTabsStore.setState({
+			tabs: [tab("a", { sessionId: "same" }), tab("b"), tab("a2", { sessionId: "same" })],
+			activeTabId: "a2",
+			listed: true,
+		});
+		const stop = startTabStripSync(tabKeepsWorking, idle, 100);
+		try {
+			await vi.waitFor(() => expect(omp.tabs.reorder).toHaveBeenCalledWith(["a2", "b"]));
+			expect(omp.tabs.close).toHaveBeenCalledWith("a");
+			expect(useTabsStore.getState().tabs.map(entry => entry.id)).toEqual(["a2", "b"]);
 		} finally {
 			stop();
 		}

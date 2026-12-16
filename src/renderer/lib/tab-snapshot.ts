@@ -28,7 +28,7 @@ export interface TabSnapshotEntry {
 	openedBySession?: string;
 	openedByDevice?: string;
 	agentOpened?: true;
-	stripVisible?: true;
+	stripVisible?: boolean;
 	stripHidden?: true;
 }
 
@@ -64,14 +64,21 @@ export function readTabSnapshot(): TabSnapshot | null {
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let pending: (() => TabSnapshot | null) | undefined;
+
+/** A reload can end the page before the quiet period, especially just after a drag. */
+export function flushTabSnapshot(): void {
+	clearTimeout(timer);
+	const value = pending?.();
+	pending = undefined;
+	if (value && value.tabs.length > 0) snapshots().write("tabs", snapshotNs(undefined), windowSlot(), value);
+}
 
 /** Remember the strip after a quiet moment; `produce` reads it then (a drag or a burst of pushes writes once). */
 export function rememberTabs(produce: () => TabSnapshot | null): void {
 	clearTimeout(timer);
-	timer = setTimeout(() => {
-		const value = produce();
-		if (value && value.tabs.length > 0) snapshots().write("tabs", snapshotNs(undefined), windowSlot(), value);
-	}, WRITE_DELAY_MS);
+	pending = produce;
+	timer = setTimeout(flushTabSnapshot, WRITE_DELAY_MS);
 }
 
 export function tabSnapshotEntry(tab: TabSnapshotEntry): TabSnapshotEntry {
@@ -91,7 +98,7 @@ export function tabSnapshotEntry(tab: TabSnapshotEntry): TabSnapshotEntry {
 		...(tab.openedBySession === undefined ? {} : { openedBySession: tab.openedBySession }),
 		...(tab.openedByDevice === undefined ? {} : { openedByDevice: tab.openedByDevice }),
 		...(tab.agentOpened ? { agentOpened: true as const } : {}),
-		...(tab.stripVisible ? { stripVisible: true as const } : {}),
+		...(tab.stripVisible === undefined ? {} : { stripVisible: tab.stripVisible }),
 		...(tab.stripHidden ? { stripHidden: true as const } : {}),
 	};
 }
