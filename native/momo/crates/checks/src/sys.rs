@@ -22,35 +22,83 @@ pub(crate) fn child_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-#[cfg(windows)]
-fn physical_and_available() -> Option<(u64, u64)> {
-    /// `MEMORYSTATUSEX`.
-    #[repr(C)]
-    #[derive(Default)]
-    struct MemoryStatus {
-        length: u32,
-        memory_load: u32,
-        total_phys: u64,
-        avail_phys: u64,
-        total_page_file: u64,
-        avail_page_file: u64,
-        total_virtual: u64,
-        avail_virtual: u64,
-        avail_extended_virtual: u64,
+/// `MEMORYSTATUSEX`. The PageFile fields give the commit limit and remaining commit headroom.
+#[cfg(any(windows, test))]
+#[repr(C)]
+#[derive(Default)]
+struct MemoryStatus {
+    length: u32,
+    memory_load: u32,
+    total_phys: u64,
+    avail_phys: u64,
+    total_page_file: u64,
+    avail_page_file: u64,
+    total_virtual: u64,
+    avail_virtual: u64,
+    avail_extended_virtual: u64,
+}
+
+#[cfg(any(windows, test))]
+impl MemoryStatus {
+    fn level(&self) -> crate::heavy::MemoryPressure {
+        use crate::heavy::MemoryPressure;
+        let below = |percent: u128| {
+            u128::from(self.avail_phys) * 100 < u128::from(self.total_phys) * percent
+                || u128::from(self.avail_page_file) * 100
+                    < u128::from(self.total_page_file) * percent
+        };
+        if below(7) {
+            MemoryPressure::Critical
+        } else if below(15) {
+            MemoryPressure::Warn
+        } else {
+            MemoryPressure::Normal
+        }
     }
+}
+
+#[test]
+fn windows_memory_uses_the_tighter_of_physical_and_commit_headroom() {
+    use crate::heavy::MemoryPressure::{Critical, Normal, Warn};
+    for (ram, commit, expected) in [
+        (150, 300, Normal),
+        (149, 300, Warn),
+        (70, 300, Warn),
+        (69, 300, Critical),
+        (150, 299, Warn),
+        (150, 140, Warn),
+        (150, 139, Critical),
+        (149, 0, Critical),
+        (0, 299, Critical),
+    ] {
+        let status = MemoryStatus {
+            total_phys: 1000,
+            avail_phys: ram,
+            total_page_file: 2000,
+            avail_page_file: commit,
+            ..Default::default()
+        };
+        assert_eq!(status.level(), expected, "RAM {ram}, commit {commit}");
+    }
+}
+
+#[cfg(windows)]
+fn memory_status() -> std::io::Result<MemoryStatus> {
     const _: () = assert!(size_of::<MemoryStatus>() == 64);
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GlobalMemoryStatusEx(status: *mut MemoryStatus) -> i32;
     }
     let mut status = MemoryStatus {
-        length: 64,
+        length: size_of::<MemoryStatus>() as u32,
         ..MemoryStatus::default()
     };
     // SAFETY: `status` is a `MEMORYSTATUSEX` laid out as C lays it out (size checked above) with `dwLength` set,
     // written only during the call.
-    (unsafe { GlobalMemoryStatusEx(&raw mut status) } != 0)
-        .then_some((status.total_phys, status.avail_phys))
+    if unsafe { GlobalMemoryStatusEx(&raw mut status) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(status)
 }
 
 #[cfg(target_os = "macos")]
@@ -158,41 +206,9 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
     })
 }
 
-/// Low and high notification thresholds are chosen by Windows for the host.
 #[cfg(windows)]
 pub fn windows_memory_pressure() -> std::io::Result<crate::heavy::MemoryPressure> {
-    use crate::heavy::MemoryPressure;
-    use std::ffi::c_void;
-    use std::io::Error;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateMemoryResourceNotification(kind: i32) -> *mut c_void;
-        fn QueryMemoryResourceNotification(handle: *mut c_void, state: *mut i32) -> i32;
-    }
-    fn signalled(kind: i32) -> std::io::Result<bool> {
-        // SAFETY: a successful call transfers ownership of a notification handle.
-        let handle = unsafe { CreateMemoryResourceNotification(kind) };
-        if handle.is_null() {
-            return Err(Error::last_os_error());
-        }
-        let handle = unsafe { OwnedHandle::from_raw_handle(handle) };
-        let mut state = 0;
-        // SAFETY: the handle stays open and the output points to a writable BOOL.
-        if unsafe { QueryMemoryResourceNotification(handle.as_raw_handle(), &mut state) } == 0 {
-            return Err(Error::last_os_error());
-        }
-        Ok(state != 0)
-    }
-    // MEMORY_RESOURCE_NOTIFICATION_TYPE enumerates Low (0) and High (1).
-    Ok(if signalled(0)? {
-        MemoryPressure::Critical
-    } else if signalled(1)? {
-        MemoryPressure::Normal
-    } else {
-        MemoryPressure::Warn
-    })
+    Ok(memory_status()?.level())
 }
 
 #[cfg(windows)]
@@ -240,9 +256,9 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
     if unsafe { EnumPageFilesW(count, (&raw mut swap).cast()) } == 0 {
         return Err(Error::other("page file use unknown"));
     }
-    let (total, free) =
-        physical_and_available().ok_or_else(|| Error::other("memory pressure unknown"))?;
-    let level = windows_memory_pressure()?;
+    let memory = memory_status()?;
+    let (total, free) = (memory.total_phys, memory.avail_phys);
+    let level = memory.level();
 
     let (mut idle, mut kernel, mut user) = (
         FileTime::default(),
@@ -255,10 +271,7 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
     }
     const PAGE_SIZE: u64 = 4096;
     Ok(Pressure {
-        cpu: Cpu {
-            idle: idle.ticks(),
-            total: kernel.ticks() + user.ticks(),
-        },
+        cpu: Cpu::from_times(idle.ticks(), kernel.ticks(), user.ticks()),
         jobs: crate::heavy::jobs_for_memory(free, total, crate::heavy::cores()),
         available_bytes: free,
         total_bytes: total,

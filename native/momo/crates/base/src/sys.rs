@@ -10,6 +10,22 @@
 #[path = "setup/wsl/windows.rs"]
 pub mod wsl;
 
+#[cfg(any(windows, test))]
+const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
+
+/// Background helpers keep their existing Unix scheduling. On Windows give the
+/// UI precedence from process creation, with the same fallback as the agent.
+pub fn spawn_background(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<tokio::process::Child> {
+    #[cfg(windows)]
+    {
+        spawn_low_priority(command, 0).map(|(child, _)| child)
+    }
+    #[cfg(unix)]
+    command.spawn()
+}
+
 /// Set the child's priority before publishing its PID. A denied adjustment does not prevent a launch.
 pub fn spawn_low_priority(
     command: &mut tokio::process::Command,
@@ -18,7 +34,6 @@ pub fn spawn_low_priority(
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x4000;
         // A .cmd shim may start Bun immediately; set the class on creation.
         match command
             .creation_flags(windows_flags | CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
@@ -966,7 +981,7 @@ fn may_access(path: &std::path::Path, mode: libc::c_int) -> bool {
 /// closed. Jobs nest (Windows 8 and later), so a job main put this process in does not prevent it.
 #[cfg(windows)]
 pub fn end_children_with_this_process() -> std::io::Result<()> {
-    let job = job::kill_on_close(true)?;
+    let job = job::new_job(JobKind::Core)?;
     // SAFETY: `job` is the live handle above; `GetCurrentProcess` returns a pseudo-handle that needs no closing.
     if unsafe { job::AssignProcessToJobObject(job, job::GetCurrentProcess()) } == 0 {
         return Err(std::io::Error::last_os_error());
@@ -1135,9 +1150,83 @@ pub fn pipe_has_instance(name: &str) -> bool {
 #[cfg(windows)]
 pub use job::ProcessTree;
 
+#[cfg(any(windows, test))]
+enum JobKind {
+    Core,
+    Supervised,
+    Isolated,
+    Session,
+    ProviderSession,
+}
+
+#[cfg(any(windows, test))]
+impl JobKind {
+    const JOB_OBJECT_LIMIT_PRIORITY_CLASS: u32 = 0x0020;
+
+    fn provider(session_tag: Option<&str>) -> Self {
+        if session_tag.is_some() {
+            Self::ProviderSession
+        } else {
+            Self::Supervised
+        }
+    }
+
+    fn configure(
+        self,
+        mut set: impl FnMut(u32, u32) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+        let (flags, priority) = self.limits();
+        if flags == 0 {
+            return Ok(());
+        }
+        match set(flags, priority) {
+            Err(error)
+                if priority != 0
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)) =>
+            {
+                // Without SeIncreaseBasePriorityPrivilege, keep all lifetime limits.
+                eprintln!("[session] cannot set job priority: {error}");
+                let remaining = flags & !Self::JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+                if remaining != 0 {
+                    set(remaining, 0)?;
+                }
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// The limit flags and priority class for JOBOBJECT_BASIC_LIMIT_INFORMATION.
+    fn limits(self) -> (u32, u32) {
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+        const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0800;
+        match self {
+            // Only the core lets an explicitly detached browser break away.
+            Self::Core => (
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+                0,
+            ),
+            Self::Supervised => (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0),
+            Self::Isolated => (0, 0),
+            // omp can outlive its handle. A provider CLI always ends with its owner.
+            Self::Session => (
+                Self::JOB_OBJECT_LIMIT_PRIORITY_CLASS,
+                BELOW_NORMAL_PRIORITY_CLASS,
+            ),
+            Self::ProviderSession => (
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | Self::JOB_OBJECT_LIMIT_PRIORITY_CLASS,
+                BELOW_NORMAL_PRIORITY_CLASS,
+            ),
+        }
+    }
+}
+
 /// Job objects: the one this process lives in, and one for each process whose whole tree is ended together.
 #[cfg(windows)]
 mod job {
+    use super::JobKind;
     use std::ffi::c_void;
     use std::io;
 
@@ -1205,11 +1294,6 @@ mod job {
     const BASIC_ACCOUNTING_INFORMATION: i32 = 1;
     /// `JobObjectExtendedLimitInformation`.
     const EXTENDED_LIMIT_INFORMATION: i32 = 9;
-    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
-    /// A process started with `CREATE_BREAKAWAY_FROM_JOB` leaves the job. Only the core's own job allows it, and only a
-    /// browser opened at its extensions page asks (`browsers/mod.rs` `open`); a `ProcessTree` never allows it, so
-    /// nothing escapes a tree a stop must end.
-    const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0800;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -1233,19 +1317,26 @@ mod job {
         fn CloseHandle(handle: Handle) -> i32;
     }
 
-    /// A new, empty job object that kills every process in it once its last handle closes; `breakaway` lets a process
-    /// started with `CREATE_BREAKAWAY_FROM_JOB` leave it.
-    pub fn kill_on_close(breakaway: bool) -> io::Result<Handle> {
-        let job = new_job()?;
+    pub(super) fn new_job(kind: JobKind) -> io::Result<Handle> {
+        // SAFETY: both pointers may be null (default security, no name); the call returns a new handle or null.
+        let job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        if let Err(error) = kind.configure(|flags, priority| set_limits(job, flags, priority)) {
+            // SAFETY: `job` is the live handle above, closed once.
+            unsafe { CloseHandle(job) };
+            return Err(error);
+        }
+        Ok(job)
+    }
+
+    fn set_limits(job: Handle, flags: u32, priority: u32) -> io::Result<()> {
         let mut limits = ExtendedLimits::default();
-        limits.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            | if breakaway {
-                JOB_OBJECT_LIMIT_BREAKAWAY_OK
-            } else {
-                0
-            };
+        limits.basic.limit_flags = flags;
+        limits.basic.priority_class = priority;
         let length = u32::try_from(size_of::<ExtendedLimits>()).unwrap_or(u32::MAX);
-        // SAFETY: `job` is the live handle above; `limits` is a `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` laid out as C
+        // SAFETY: `job` is the live handle from new_job. `limits` is a `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` laid out as C
         // lays it out (`repr(C)`, size checked above), read only for the call, and `length` is its size.
         let set = unsafe {
             SetInformationJobObject(
@@ -1256,22 +1347,9 @@ mod job {
             )
         };
         if set == 0 {
-            let error = io::Error::last_os_error();
-            // SAFETY: `job` is the live handle above, closed once.
-            unsafe { CloseHandle(job) };
-            return Err(error);
-        }
-        Ok(job)
-    }
-
-    /// A new, empty job object with no limits.
-    fn new_job() -> io::Result<Handle> {
-        // SAFETY: both pointers may be null (default security, no name); the call returns a new handle or null.
-        let job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
-        if job.is_null() {
             return Err(io::Error::last_os_error());
         }
-        Ok(job)
+        Ok(())
     }
 
     /// One process and everything it starts from now on (an ssh with its ProxyJump hops and its askpass helper, an
@@ -1287,13 +1365,25 @@ mod job {
     impl ProcessTree {
         /// `process` is a live process handle (a child that was just started). Dropping the tree ends what is left of it.
         pub fn of(process: std::os::windows::io::RawHandle) -> io::Result<ProcessTree> {
-            ProcessTree::holding(kill_on_close(false)?, process)
+            ProcessTree::holding(new_job(JobKind::Supervised)?, process)
         }
 
-        /// As `of`, but dropping the tree (this process ending) leaves what still runs: a setup command's service
-        /// host is meant to outlive it, and only `end` ends the tree.
+        /// Isolated installers and VM recipes may leave a service running after the handle closes.
         pub fn outliving(process: std::os::windows::io::RawHandle) -> io::Result<ProcessTree> {
-            ProcessTree::holding(new_job()?, process)
+            Self::holding(new_job(JobKind::Isolated)?, process)
+        }
+
+        /// Attach the suspended agent before it can start any descendants at normal priority.
+        pub fn session(process: std::os::windows::io::RawHandle) -> io::Result<ProcessTree> {
+            Self::holding(new_job(JobKind::Session)?, process)
+        }
+
+        /// A tagged provider also limits descendant priority while preserving kill-on-close.
+        pub fn provider(
+            process: std::os::windows::io::RawHandle,
+            session_tag: Option<&str>,
+        ) -> io::Result<ProcessTree> {
+            Self::holding(new_job(JobKind::provider(session_tag))?, process)
         }
 
         fn holding(
@@ -3885,6 +3975,74 @@ mod priority_tests {
     use tokio::process::Command;
 
     use super::process_priority as priority;
+
+    #[test]
+    fn windows_job_priority_only_applies_to_sessions_and_preserves_lifetimes() {
+        use super::JobKind;
+        assert_eq!(JobKind::Core.limits(), (0x2800, 0));
+        assert_eq!(JobKind::Supervised.limits(), (0x2000, 0));
+        assert_eq!(JobKind::Isolated.limits(), (0, 0));
+        assert_eq!(JobKind::Session.limits(), (0x0020, 0x4000));
+    }
+
+    #[test]
+    fn windows_job_provider_sessions_keep_kill_on_close_and_limit_descendant_priority() {
+        use super::JobKind;
+        assert_eq!(JobKind::provider(None).limits(), (0x2000, 0));
+        assert_eq!(JobKind::provider(Some("tag")).limits(), (0x2020, 0x4000));
+    }
+
+    #[test]
+    fn windows_job_denied_priority_preserves_session_lifetimes() {
+        use super::JobKind;
+        use std::io;
+        for error in [
+            io::Error::from(io::ErrorKind::PermissionDenied),
+            io::Error::from_raw_os_error(1314),
+        ] {
+            let mut attempts = Vec::new();
+            let mut denied = Some(error);
+            JobKind::provider(Some("tag"))
+                .configure(|flags, priority| {
+                    attempts.push((flags, priority));
+                    denied.take().map_or(Ok(()), Err)
+                })
+                .unwrap();
+            assert_eq!(attempts, [(0x2020, 0x4000), (0x2000, 0)]);
+        }
+
+        JobKind::Session
+            .configure(|flags, priority| {
+                assert_eq!((flags, priority), (0x0020, 0x4000));
+                Err(io::ErrorKind::PermissionDenied.into())
+            })
+            .unwrap();
+
+        let error = JobKind::provider(Some("tag"))
+            .configure(|_, priority| {
+                assert_eq!(priority, 0x4000);
+                Err(io::ErrorKind::InvalidInput.into())
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn windows_job_never_ignores_a_denied_kill_on_close_limit() {
+        use super::JobKind;
+        use std::io;
+        for tag in [None, Some("tag")] {
+            let mut attempts = Vec::new();
+            let error = JobKind::provider(tag)
+                .configure(|flags, priority| {
+                    attempts.push((flags, priority));
+                    Err(io::ErrorKind::PermissionDenied.into())
+                })
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(attempts.last(), Some(&(0x2000, 0)));
+        }
+    }
 
     #[tokio::test]
     async fn lowers_only_the_child_before_returning_it() {

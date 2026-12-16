@@ -41,7 +41,7 @@ case $1 in
         case $home in /*) ;; *) fail 'No guest user home.';; esac
         # systemd supplies INVOCATION_ID to the service. No other manager or Windows environment enters Bun.
         exec systemd-run --user --quiet --wait --pipe --collect --expand-environment=no --service-type=exec --unit="$unit" \
-            --property=ExitType=cgroup --property=KillMode=control-group --property=TimeoutStopSec=5s \
+            --property=Nice=10 --property=ExitType=cgroup --property=KillMode=control-group --property=TimeoutStopSec=5s \
             /bin/sh -c 'exec /usr/bin/env -i HOME="$1" PATH=/usr/bin:/bin XDG_RUNTIME_DIR="$3" INVOCATION_ID="$INVOCATION_ID" "$1/.bun/bin/bun" --no-env-file "$2" "$4"' sh "$home" "$script" "$XDG_RUNTIME_DIR" "$2"
         ;;
     state|stop)

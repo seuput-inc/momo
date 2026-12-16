@@ -60,17 +60,12 @@ pub async fn run_file(
             }
         }
     }
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
     let failed = |stderr: String| Exit {
         code: 1,
         stdout: String::new(),
         stderr,
     };
-    let Ok(child) = command.spawn() else {
+    let Ok(child) = crate::sys::spawn_background(&mut command) else {
         return failed(String::new());
     };
     match tokio::time::timeout(timeout, child.wait_with_output()).await {

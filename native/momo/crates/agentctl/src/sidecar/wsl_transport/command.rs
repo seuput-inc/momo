@@ -15,6 +15,10 @@ pub(super) struct Target {
 // No user profile, dotenv, project shell, inherited PATH or interpolated argument is evaluated.
 const OPERATION: &str = r#"set -eu
 export PATH=/usr/bin:/bin LC_ALL=C
+background() {
+    if [ -x /usr/bin/nice ]; then exec /usr/bin/nice -n 10 "$@"; fi
+    exec "$@"
+}
 uid=$(id -u)
 [ "$uid" != 0 ] && [ "$uid" = "$2" ] || exit 1
 HOME=$(getent passwd "$uid" | cut -d: -f6)
@@ -28,7 +32,7 @@ case $op in
 run)
     case $2 in /*) p=$2;; *) p=$(/usr/bin/wslpath -a -u "$2");; esac
     [ "$(realpath -e -- "$p")" = "$3" ] || exit 1
-    exec /bin/sh "$scripts/supervisor.sh" run "$1";;
+    background /bin/sh "$scripts/supervisor.sh" run "$1";;
 stop) exec /bin/sh "$scripts/supervisor.sh" stop "$@";;
 esac
 [ "$(/bin/sh "$scripts/supervisor.sh" state "$1" "$2" "$3")" = owned ] || exit 1
@@ -41,9 +45,9 @@ bridge)
         [ "$n" -lt 100 ] || exit 1
         n=$((n+1)); sleep 0.1
     done
-    exec "$bun" --no-env-file --no-install "--config=$bunfig" "$scripts/bridge-relay.ts" "$1";;
+    background "$bun" --no-env-file --no-install "--config=$bunfig" "$scripts/bridge-relay.ts" "$1";;
 checkpoint)
-    exec /usr/bin/timeout --kill-after=1s 120s "$bun" --no-env-file --no-install "--config=$bunfig" "$scripts/checkpoint.ts" "$4" "$1" "$5" "$6";;
+    background /usr/bin/timeout --kill-after=1s 120s "$bun" --no-env-file --no-install "--config=$bunfig" "$scripts/checkpoint.ts" "$4" "$1" "$5" "$6";;
 *) exit 1;;
 esac"#;
 
@@ -227,6 +231,48 @@ fn bridge_for_binary(exe: &std::path::Path) -> Option<PathBuf> {
         return None;
     };
     Some(resources.join("gui-bridge"))
+}
+
+#[test]
+fn guest_service_sets_its_own_priority() {
+    // systemd starts the service independently of the nice'd launcher.
+    let supervisor = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../resources/gui-bridge/wsl/supervisor.sh"
+    ));
+    let (_, run) = supervisor.split_once("exec systemd-run ").unwrap();
+    let (options, _) = run.split_once("/bin/sh -c").unwrap();
+    assert!(
+        options
+            .split_ascii_whitespace()
+            .any(|option| option == "--property=Nice=10")
+    );
+}
+
+#[test]
+fn guest_background_work_leaves_stop_at_normal_priority() {
+    assert!(OPERATION.contains(r#"exec /usr/bin/nice -n 10 "$@""#));
+    assert!(OPERATION.contains(r#"background /bin/sh "$scripts/supervisor.sh" run "$1""#));
+    assert!(OPERATION.contains(r#"background "$bun""#));
+    assert!(OPERATION.contains("background /usr/bin/timeout"));
+    assert!(OPERATION.contains(r#"stop) exec /bin/sh "$scripts/supervisor.sh" stop "$@""#));
+}
+
+#[cfg(unix)]
+#[test]
+fn guest_background_work_preserves_arguments_with_and_without_nice() {
+    let (setup, _) = OPERATION.split_once("uid=$(id -u)").unwrap();
+    let argument = r#"/mnt/c/assigned project/'"$(echo bad)"#;
+    for nice in ["/usr/bin/nice", "/missing/nice"] {
+        let script =
+            setup.replace("/usr/bin/nice", nice) + r#"background /usr/bin/printf '<%s>' "$1" """#;
+        let output = Command::new("/bin/sh")
+            .args(["-c", &script, "sh", argument])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, format!("<{argument}><>").as_bytes());
+    }
 }
 
 #[test]
