@@ -9,9 +9,13 @@
 //! An index is named by main (`index`); its state here is made on first use and dropped by `sessions.close`. Events:
 //! `sessions.watching` `{index, watching, missed}` when the tree's watch starts or ends, `sessions.changed`
 //! `{index, names}` with the settled entries relative to the root, `names: null` when anything may have changed.
+//! With a `profile`, the native journal folder is watched too: `sessions.nativeChanged` `{index}` for each of its
+//! reports, which the owner catalog took in first (`catalog_watch`), so the list it starts reopens only the journals
+//! named, or every journal after what could not be named.
 
 mod activity;
 mod catalog;
+mod catalog_watch;
 mod command;
 pub(crate) mod transcript;
 pub use catalog::journal_ref;
@@ -73,7 +77,8 @@ struct Index {
     /// Only paths in stock's last deduplicated list are eligible; the caller can narrow, never widen, that list.
     searchable: Option<(PathBuf, HashSet<String>)>,
     watch: Option<Watch>,
-    native: Option<Watch>,
+    /// The watch of the native journal folder, and its registration with what the owner catalog keeps of it.
+    native: Option<(Watch, catalog_watch::Registered)>,
     wsl: Option<(PathBuf, crate::server::Events)>,
 }
 
@@ -275,9 +280,15 @@ fn watch(call: &Call) -> Result<Reply, Fault> {
     index.native = params.profile.map(|profile| {
         let events = call.events.clone();
         let name = params.index.clone();
-        watch::spawn(profile.join("agent-journals"), move |_| {
+        let root = profile.join("agent-journals");
+        let registered = catalog_watch::register(&root);
+        let journals = registered.watch();
+        let watch = watch::spawn(root, move |report| {
+            // The next list opens what this names (or every journal) before anyone hears of the change.
+            journals.report(&report);
             events.send("sessions.nativeChanged", &serde_json::json!({"index":name}));
-        })
+        });
+        (watch, registered)
     });
     let legacy = Arc::clone(&index.legacy);
     let text = Arc::clone(&index.search);
@@ -752,6 +763,143 @@ mod tests {
         let expected: Vec<(usize, bool)> = (0..200).map(|n| (n, n % 3 == 0)).collect();
         assert_eq!(listed_rows("unit-many", &rows), expected);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The owner catalog over a watched journal folder: a list opens only the journals the watch named (or restamped)
+    /// since the last one, and every list still decides its rows anew, so a tombstone, a lane holding a session and the
+    /// session that opened it show at once with nothing kept for them. With nothing kept the same list reads the same,
+    /// so its numbered copy keeps its version.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watched_owner_catalog_opens_only_changed_journals_and_decides_every_row_anew() {
+        use crate::agent::backends::direct_api::ConversationMessage;
+        use crate::agent::journal::{JournalEntry, JournalHeader, JournalStore};
+        use crate::agent::types::{BackendId, DirectApiProvider};
+        use serde_json::{Value, json};
+
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let journals = profile.join("agent-journals");
+        let store = JournalStore::new(&journals);
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let ids = ["watched-catalog-one", "watched-catalog-two"];
+        let append = |id: &str, text: &str| {
+            let message = ConversationMessage::user(text);
+            let entry = JournalEntry::Message {
+                seq: 1,
+                timestamp_ms: 1,
+                message,
+            };
+            store.append_entry(id, &entry).unwrap();
+        };
+        for id in ids {
+            let mut header = JournalHeader::new(id, backend);
+            header.cwd = Some(profile.clone());
+            store.create_new(&header).unwrap();
+            append(id, &format!("Opening {id}"));
+        }
+        let list = |lanes: Value| -> Value {
+            let params = json!({"profile":profile,"bots":{"root":profile.join("bots"),"file":profile.join("bots.json")},
+                "device":"unit-host","stock":[],"lanes":lanes});
+            let reply = catalog::list(serde_json::from_value(params).unwrap()).unwrap();
+            serde_json::from_str(reply.result.get()).unwrap()
+        };
+        let row = |catalog: &Value, id: &str| -> Option<Value> {
+            let path = catalog::journal_ref(backend, id);
+            catalog["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["path"] == path)
+                .cloned()
+        };
+
+        let index = "unit-native-catalog";
+        let (frames, mut received) = tokio::sync::mpsc::unbounded_channel();
+        watch(&Call {
+            params: serde_json::value::to_raw_value(
+                &json!({"index":index,"root":dir.path().join("sessions"),"profile":profile}),
+            )
+            .unwrap(),
+            bin: None,
+            scope: crate::server::Scope::detached(),
+            events: crate::server::test_events(&frames),
+        })
+        .unwrap();
+        // Each report of the journal folder's watch is one `sessions.nativeChanged`, sent after the catalog took it in.
+        let mut native = async |patience: Duration| -> bool {
+            loop {
+                let Ok(frame) = tokio::time::timeout(patience, received.recv()).await else {
+                    return false;
+                };
+                let frame = frame.expect("the test holds the output");
+                let event: serde_json::Value = serde_json::from_slice(frame.parts().0).unwrap();
+                if event["event"] == "sessions.nativeChanged" {
+                    return true;
+                }
+            }
+        };
+        assert!(
+            native(Duration::from_secs(30)).await,
+            "the folder is watched"
+        );
+        // What the system still delivers of the writes made before the watch settles first.
+        while native(Duration::from_secs(1)).await {}
+
+        let first = list(json!([]));
+        let opened = || catalog_watch::opened(&journals).unwrap();
+        let start = opened();
+        assert_eq!(
+            start, 2,
+            "the first list after the watch began reads every journal"
+        );
+        assert_eq!(
+            row(&first, ids[0]).unwrap()["title"],
+            "Opening watched-catalog-one"
+        );
+        assert_eq!(list(json!([])), first);
+        assert_eq!(opened(), start, "an unchanged folder opens no journal");
+
+        // A turn appended to one journal: the watch names it, and the next list opens it alone.
+        std::thread::sleep(Duration::from_millis(20));
+        append(ids[0], "A later turn");
+        assert!(
+            native(Duration::from_secs(30)).await,
+            "the append is reported"
+        );
+        let appended = list(json!([]));
+        assert_eq!(opened(), start + 1);
+        assert_ne!(
+            row(&appended, ids[0]).unwrap()["modified"],
+            row(&first, ids[0]).unwrap()["modified"]
+        );
+        assert_eq!(row(&appended, ids[1]), row(&first, ids[1]));
+
+        // A tombstone hides the row at once, and its end shows it again; no journal is opened for either.
+        let deleted = catalog::journal_ref(backend, ids[1]);
+        deleted::add_of(&deleted, None, None);
+        let hidden = list(json!([]));
+        deleted::clear(&deleted);
+        assert!(row(&hidden, ids[1]).is_none());
+        assert!(row(&list(json!([])), ids[1]).is_some());
+        assert_eq!(opened(), start + 1);
+
+        // A lane holding the session marks it held and names its opener; without the lane neither stays.
+        let lane = json!([{"ownerRef":"momo-live:unit-catalog","tabId":"unit-tab","cwd":profile,"kind":"agent",
+            "backend":backend,"journalId":ids[1],"openedBySession":"unit-opener","stamp":0,"status":"running"}]);
+        let held = row(&list(lane), ids[1]).unwrap();
+        assert_eq!(held["heldOnHost"], true);
+        assert_eq!(held["openedBySession"], "unit-opener");
+        let released = row(&list(json!([])), ids[1]).unwrap();
+        assert!(released.get("heldOnHost").is_none());
+        assert!(released.get("openedBySession").is_none());
+        assert_eq!(opened(), start + 1);
+
+        // Closing the index ends the watch and what was kept: the same list, read in full, answers the same.
+        let kept = list(json!([]));
+        INDEXES.relock().remove(index);
+        assert_eq!(catalog_watch::opened(&journals), None);
+        assert_eq!(list(json!([])), kept);
+        drop(frames);
     }
 
     /// Over the wire: the watch outlives the request that started it, its events name the index, and a watch left

@@ -818,6 +818,65 @@ fn journal_lock_for(path: &Path) -> &'static Mutex<()> {
     &JOURNAL_LOCK_TABLE[journal_stripe_index(path)]
 }
 
+/// What a journal folder's listing says of one journal without opening it: its size, its times and, on Unix, its
+/// inode and status-change time. Windows hands these over with the listing itself, so comparing them costs no read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JournalStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    created: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64, i64, i64),
+}
+
+impl JournalStamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            inode: {
+                use std::os::unix::fs::MetadataExt as _;
+                (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+            },
+        }
+    }
+}
+
+/// A journal's catalog read (`JournalStore::catalog_header`): its header and modification time, or `None` for a
+/// journal that lists no row yet (its header alone).
+pub type CatalogRead = Option<(JournalHeader, u64)>;
+
+/// Every listed journal's id with its catalog read, or the error that read met (`JournalStore::catalog_headers`).
+pub type CatalogReads = Vec<(String, Result<CatalogRead, AgentError>)>;
+
+/// Catalog reads of one journal folder kept from one list to the next (`JournalStore::catalog_headers`). A journal
+/// is opened again only when its listing stamp changed or it was named changed (`changed`); `clear` makes the next
+/// list open every journal. A failed read is never kept.
+#[derive(Debug, Default)]
+pub struct CatalogHeaders {
+    kept: HashMap<String, (JournalStamp, CatalogRead)>,
+    opened: u64,
+}
+
+impl CatalogHeaders {
+    /// The next list opens `id` again, whatever its stamp says.
+    pub fn changed(&mut self, id: &str) {
+        self.kept.remove(id);
+    }
+
+    /// The next list opens every journal again.
+    pub fn clear(&mut self) {
+        self.kept.clear();
+    }
+
+    /// How many journals the lists with this cache opened so far.
+    pub fn opened(&self) -> u64 {
+        self.opened
+    }
+}
+
 /// Filesystem-backed store for Direct API JSONL session journals.
 #[derive(Debug, Clone)]
 pub struct JournalStore {
@@ -1157,6 +1216,68 @@ impl JournalStore {
         }
         ids.sort();
         Ok(ids)
+    }
+
+    /// Every journal's catalog read (`catalog_header`), in `list_ids` order, opening only the journals `kept` has no
+    /// read of at their current listing stamp: an unchanged journal is neither opened nor parsed again. A journal's own
+    /// error is its answer and is tried again by the next list. What is no longer listed is forgotten.
+    pub fn catalog_headers(&self, kept: &mut CatalogHeaders) -> Result<CatalogReads, AgentError> {
+        match self.trusted_root() {
+            Ok(true) => {}
+            other => {
+                kept.clear();
+                return other.map(|_| Vec::new());
+            }
+        }
+        let mut listed = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_file()
+                && path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && validate_journal_id(stem).is_ok()
+            {
+                let stamp = match entry.metadata() {
+                    Ok(meta) => Ok(JournalStamp::of(&meta)),
+                    // Gone since it was listed: as `catalog_header` answers for a missing journal.
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => Err(AgentError::from(error)),
+                };
+                listed.push((stem.to_owned(), stamp));
+            }
+        }
+        listed.sort_by(|a, b| a.0.cmp(&b.0));
+        kept.kept
+            .retain(|id, _| listed.binary_search_by(|(at, _)| at.cmp(id)).is_ok());
+        Ok(listed
+            .into_iter()
+            .map(|(id, stamp)| {
+                let read = match stamp {
+                    Ok(stamp) => match kept.kept.get(&id) {
+                        Some((was, read)) if *was == stamp => Ok(read.clone()),
+                        _ => {
+                            kept.opened += 1;
+                            let read = self.catalog_header(&id);
+                            match &read {
+                                Ok(read) => {
+                                    kept.kept.insert(id.clone(), (stamp, read.clone()));
+                                }
+                                Err(_) => {
+                                    kept.kept.remove(&id);
+                                }
+                            }
+                            read
+                        }
+                    },
+                    Err(error) => {
+                        kept.kept.remove(&id);
+                        Err(error)
+                    }
+                };
+                (id, read)
+            })
+            .collect())
     }
 
     /// Read only the header to identify a closed session without loading its transcript. A root that is a link out of
@@ -2953,7 +3074,105 @@ mod tests {
         let store = JournalStore::new(&root);
         assert!(store.delete("victim", None).is_err());
         assert!(store.header("victim").is_err());
+        // A kept read of a journal listed before the redirect never answers through it.
+        let mut kept = CatalogHeaders::default();
+        kept.kept.insert(
+            "victim".into(),
+            (
+                JournalStamp::of(&fs::metadata(outside.join("victim.jsonl")).unwrap()),
+                None,
+            ),
+        );
+        assert!(store.catalog_headers(&mut kept).is_err());
+        assert!(kept.kept.is_empty());
         assert!(outside.join("victim.jsonl").is_file());
+    }
+
+    fn user_message(store: &JournalStore, id: &str, text: &str) {
+        store
+            .append_entry(
+                id,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1,
+                    message: ConversationMessage::user(text),
+                },
+            )
+            .unwrap();
+    }
+
+    /// What `catalog_headers` must answer: every listed journal read on its own, as before any cache.
+    fn read_each(store: &JournalStore) -> CatalogReads {
+        store
+            .list_ids()
+            .unwrap()
+            .into_iter()
+            .map(|id| {
+                let read = store.catalog_header(&id);
+                (id, read)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn catalog_headers_open_only_journals_whose_stamp_changed_or_that_were_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path().join("agent-journals"));
+        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        for id in ["a", "b", "c"] {
+            store.create_new(&JournalHeader::new(id, backend)).unwrap();
+        }
+        user_message(&store, "a", "First of a");
+        user_message(&store, "b", "First of b");
+        let mut kept = CatalogHeaders::default();
+        let first = store.catalog_headers(&mut kept).unwrap();
+        assert_eq!(first, read_each(&store));
+        assert_eq!(kept.opened(), 3);
+        assert_eq!(first[2], ("c".to_owned(), Ok(None)));
+
+        // Nothing changed: nothing is opened, and the answer is the same.
+        assert_eq!(store.catalog_headers(&mut kept).unwrap(), first);
+        assert_eq!(kept.opened(), 3);
+
+        // An append moves the journal's stamp: that journal alone is opened again.
+        user_message(&store, "c", "Now c has a turn");
+        let appended = store.catalog_headers(&mut kept).unwrap();
+        assert_eq!(appended, read_each(&store));
+        assert_eq!(kept.opened(), 4);
+        let (header, _) = appended[2].1.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(header.display_title(), Some(&"Now c has a turn".to_owned()));
+
+        // A journal named changed is opened again whatever its stamp says; the others are not.
+        kept.changed("a");
+        assert_eq!(store.catalog_headers(&mut kept).unwrap(), appended);
+        assert_eq!(kept.opened(), 5);
+
+        // A removed journal leaves the answer and the cache; a new one is opened.
+        fs::remove_file(store.path_for("b").unwrap()).unwrap();
+        store.create_new(&JournalHeader::new("d", backend)).unwrap();
+        user_message(&store, "d", "First of d");
+        let moved = store.catalog_headers(&mut kept).unwrap();
+        assert_eq!(moved, read_each(&store));
+        assert_eq!(
+            moved.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["a", "c", "d"]
+        );
+        assert_eq!(kept.opened(), 6);
+        assert!(!kept.kept.contains_key("b"));
+
+        // A journal that cannot be read is tried again by every list, never answered from the cache.
+        fs::write(store.path_for("e").unwrap(), b"{\"type\":\"unknown\"}\n").unwrap();
+        for opened in [7, 8] {
+            let listed = store.catalog_headers(&mut kept).unwrap();
+            assert!(listed.iter().any(|(id, read)| id == "e" && read.is_err()));
+            assert_eq!(kept.opened(), opened);
+        }
+        fs::remove_file(store.path_for("e").unwrap()).unwrap();
+
+        // Cleared: everything is opened again.
+        kept.clear();
+        assert_eq!(store.catalog_headers(&mut kept).unwrap(), read_each(&store));
+        assert_eq!(kept.opened(), 11);
     }
 
     #[test]

@@ -681,3 +681,160 @@ describe("the numbered global list", () => {
 		release();
 	});
 });
+
+describe("the snapshot a list keeps", () => {
+	const SESSIONS_KEY = "omp.snap.1.sessions.local.";
+
+	/** A window whose main answers each read with a fresh copy of `state.rows` (new objects, as IPC gives them). */
+	function window_(rows: SessionInfo[]) {
+		vi.useFakeTimers();
+		const storage = new Memory();
+		Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+		const writes: string[] = [];
+		const setItem = storage.setItem.bind(storage);
+		storage.setItem = (key: string, value: string) => {
+			if (key.startsWith(SESSIONS_KEY)) writes.push(key.slice(SESSIONS_KEY.length));
+			setItem(key, value);
+		};
+		const listeners: Array<(change: IpcSessionsChanged) => void> = [];
+		const state = { rows, version: 1 };
+		const copy = () => state.rows.map(row => ({ ...row }));
+		vi.stubGlobal("window", {
+			setTimeout,
+			clearTimeout,
+			omp: {
+				sessions: {
+					list: async () => copy(),
+					listShared: async () => ({ version: `e.${state.version}`, sessions: copy() }),
+					delete: async () => {},
+				},
+				events: {
+					onSessionsChanged: (listener: (change: IpcSessionsChanged) => void) => {
+						listeners.push(listener);
+						return () => {};
+					},
+				},
+			},
+		});
+		const push = async (change: IpcSessionsChanged) => {
+			for (const listener of listeners) listener(change);
+			await vi.advanceTimersByTimeAsync(0);
+		};
+		return { storage, writes, state, push };
+	}
+	afterEach(() => vi.useRealTimers());
+
+	it("schedules no write for answers and changes whose rows it already holds, and writes rows that changed", async () => {
+		const { writes, state, push } = window_([row("/a"), row("/b")]);
+		const feed = sessionListFeed("global");
+		const release = feed.retain();
+		try {
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(writes).toEqual(["global"]);
+			// Read again and again with the same rows, and a pushed change that moves none: nothing is scheduled.
+			for (let i = 0; i < 5; i++) {
+				feed.refresh();
+				await vi.advanceTimersByTimeAsync(0);
+				expect(vi.getTimerCount()).toBe(0);
+			}
+			await push({ list: { base: "e.1", version: "e.2", set: [row("/a")], remove: [] } });
+			expect(vi.getTimerCount()).toBe(0);
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(writes).toEqual(["global"]);
+
+			// A row that changed is written, once its answers rest.
+			state.version = 3;
+			state.rows = [row("/a", "Renamed"), row("/b")];
+			feed.refresh();
+			await vi.advanceTimersByTimeAsync(500);
+			// An answer that moves nothing meanwhile does not put the pending write off.
+			feed.refresh();
+			await vi.advanceTimersByTimeAsync(1100);
+			expect(writes).toEqual(["global", "global"]);
+			expect(
+				snapshots()
+					.read<SessionInfo[]>("sessions", "local", "global")
+					?.value.map(s => s.title),
+			).toEqual(["Renamed", "/b"]);
+			feed.refresh();
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(writes).toEqual(["global", "global"]);
+		} finally {
+			release();
+		}
+	});
+
+	it("writes a last-known list once after its first read, then only when it changes or was written over", async () => {
+		const { storage, writes } = window_([row("/a"), row("/b")]);
+		snapshots().write("sessions", "local", "local", [row("/a"), row("/b")]);
+		writes.length = 0;
+		const feed = sessionListFeed("local");
+		const release = feed.retain();
+		try {
+			// The seed is last run's write: the first read writes it again (its time), then nothing.
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(writes).toEqual(["local"]);
+			feed.refresh();
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(writes).toEqual(["local"]);
+			// Another window wrote the same key: the next answer puts this list's rows back.
+			storage.setItem(
+				`${SESSIONS_KEY}local`,
+				JSON.stringify({ v: 1, at: Date.now() + 1, d: [row("/a"), row("/b"), row("/c")] }),
+			);
+			writes.length = 0;
+			feed.refresh();
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(writes).toEqual(["local"]);
+			expect(
+				snapshots()
+					.read<SessionInfo[]>("sessions", "local", "local")
+					?.value.map(s => s.path),
+			).toEqual(["/a", "/b"]);
+		} finally {
+			release();
+		}
+	});
+
+	it("still drops a session deleted elsewhere from the local list's copy, checking only when either side moved", async () => {
+		const { storage, state } = window_([row("/a"), row("/b")]);
+		snapshots().write("sessions", "local", "local", [row("/gone"), row("/b")]);
+		const reads = vi.spyOn(snapshots(), "read");
+		const localReads = () => reads.mock.calls.filter(([, , key]) => key === "local").length;
+		const local = () =>
+			snapshots()
+				.read<SessionInfo[]>("sessions", "local", "local")
+				?.value.map(s => s.path);
+		const feed = sessionListFeed("global");
+		const release = feed.retain();
+		try {
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(local()).toEqual(["/b"]);
+			const checked = localReads();
+			// The same rows against the same copy: not parsed again.
+			for (let i = 0; i < 3; i++) {
+				feed.refresh();
+				await vi.advanceTimersByTimeAsync(0);
+			}
+			expect(localReads()).toBe(checked);
+
+			// The copy moved (another window, the local list's own read): checked again, and pruned.
+			storage.setItem(
+				`${SESSIONS_KEY}local`,
+				JSON.stringify({ v: 1, at: Date.now(), d: [row("/a"), row("/b"), row("/gone-too")] }),
+			);
+			feed.refresh();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(local()).toEqual(["/a", "/b"]);
+
+			// The rows moved: /a was deleted on another device, and the unchanged copy loses it too.
+			state.version = 2;
+			state.rows = [row("/b")];
+			feed.refresh();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(local()).toEqual(["/b"]);
+		} finally {
+			release();
+		}
+	});
+});
