@@ -11,6 +11,7 @@ import { isUiLanguage, UI_LANGUAGE_NAMES, UI_LANGUAGES } from "../../../shared/u
 import { saveGuiPreference } from "../../lib/display-preferences";
 import { useLang, useT } from "../../lib/i18n";
 import { PLATFORM } from "../../lib/keymap";
+import { useKeepAwake } from "../../stores/keep-awake";
 import { migrateDefaultPanelTab, PANEL_TABS, type PanelSide, type PanelTab, useUiStore } from "../../stores/ui";
 import { GithubAccountSection } from "./GithubAccountSection";
 import { ProxyRow } from "./LaunchSettings";
@@ -25,9 +26,25 @@ import {
 	SettingsSelectRow,
 	SettingsSwitchRow,
 } from "./SettingsLayout";
+import { useMainPreference } from "./shared";
 import { TerminalShellRow } from "./TerminalShellRow";
 
 const PANEL_SIDES: readonly PanelSide[] = ["right", "left"];
+
+function KeepAwakeWorkingRow() {
+	const t = useT();
+	const awake = useKeepAwake();
+	// Keep the existing preference path on clients without the desktop state feed.
+	const [enabled, setEnabled] = useMainPreference(KEEP_AWAKE_WORKING_PREF, true);
+	return (
+		<SettingsSwitchRow
+			checked={awake?.workingEnabled ?? enabled}
+			id="setting-gui-keepAwakeWorking"
+			label={t("settings.gui.keepAwakeWorking")}
+			onCheckedChange={setEnabled}
+		/>
+	);
+}
 
 export function GeneralSection() {
 	const t = useT();
@@ -71,12 +88,7 @@ export function GeneralSection() {
 						prefKey={CLOSE_TO_TRAY_PREF}
 					/>
 				)}
-				<PrefSwitchRow
-					fallback
-					id="setting-gui-keepAwakeWorking"
-					label={t("settings.gui.keepAwakeWorking")}
-					prefKey={KEEP_AWAKE_WORKING_PREF}
-				/>
+				<KeepAwakeWorkingRow />
 				<PrefSwitchRow
 					fallback
 					id="setting-gui-resumeInterrupted"
