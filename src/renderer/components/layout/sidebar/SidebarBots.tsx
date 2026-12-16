@@ -10,9 +10,8 @@
  * - "+" (Orca's :247-297): New bot, Browse templates, Import from another app, New group. Share by link is Orca
  *   Cloud's, so it is not here. The bot groups follow the bots, each a row of its members' faces opening its room.
  * - Options (`BotSidebarOptionsMenu.tsx:16-90`): Sort by Manual, Agent activity, Recent or Name; Hide paused bots.
- * - A row: face and exception mark on the left, name and paired host above its activity (no age: the owner's call,
- *   #50); dimmed while paused.
- *   The fold is a separate control at the end of the activity line. A click on the bot opens its
+ * - A row: face and exception mark on the left, name and paired host above the open work counts, one line when idle.
+ *   The fold is a separate control at the end of the row. A click on the bot opens its
  *   home chat; its menu renames it in place, opens its page or settings, pauses it, copies its folder, moves it in the
  *   person's order (Alt+↑/↓ too) and deletes it. Hovering it shows its details (`BotHoverCard`).
  * - A bot row drags to a new place (pointer, armed after a short move so a click still opens it, as a project does);
@@ -46,23 +45,33 @@ import {
 	Trash2,
 	UsersRound,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useId, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { Bot, Room } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
-import { useBotsStore } from "../../../stores/bots";
+import { listedBotItems, useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { BotAvatar, type BotMark } from "../../bots/BotAvatar";
 import { BotHoverCard } from "../../bots/BotHoverCard";
-import { BotLineText } from "../../bots/BotLineText";
+import { BotLineText, botLineText } from "../../bots/BotLineText";
 import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { openBotDialog, openBotHome } from "../../bots/bot-launch";
 import { botPageKey, openBotPage, openRoomPage } from "../../bots/bot-page";
-import { type BotFacts, botOrderKey, foldedFaces, keepUnshownOrder, reorderBots, sortBots } from "../../bots/bot-view";
+import {
+	type BotFacts,
+	botOrderKey,
+	botWorkCounts,
+	foldedFaces,
+	keepUnshownOrder,
+	reorderBots,
+	sortBots,
+} from "../../bots/bot-view";
+import { ItemStatusIcon, reviewName, statusName } from "../../bots/items/ItemStatusIcon";
 import { GroupFaces, roomBots, roomPreview } from "../../bots/rooms/room-faces";
 import {
 	anchorFromEvent,
@@ -74,6 +83,7 @@ import {
 	IconButton,
 	Input,
 	ListRow,
+	type ListRowProps,
 	MenuButton,
 	WorkingArc,
 } from "../../common";
@@ -82,6 +92,7 @@ import { SortableProject } from "./SortableProject";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
 const NO_ROOMS: Room[] = [];
+const WORK_ORDER = ["needs_you", "review", "working", "waiting", "planned"] as const;
 
 export interface SidebarBotEntry {
 	bot: Bot;
@@ -101,12 +112,93 @@ export function botMark(bot: Bot, facts: BotFacts | undefined): BotMark {
 	return null;
 }
 
+function BotRow({
+	entry,
+	buttonProps,
+	...controls
+}: { entry: SidebarBotEntry } & Pick<ListRowProps, "buttonProps" | "onClick" | "trailing">) {
+	const t = useT();
+	const { bot, facts: fact } = entry;
+	const stateId = useId();
+	const state =
+		fact.line.kind === "paused" || fact.line.kind === "failed" ? botLineText(fact.line, bot, t) : undefined;
+	// ItemFeed replaces individual slots in place. Keep this bot's snapshot between unrelated sidebar updates.
+	const items = useBotsStore(useShallow(s => listedBotItems(s.state, bot.device, bot.id).slice()));
+	const { counts, reviewOnly } = useMemo(() => botWorkCounts(items, bot.workers), [items, bot.workers]);
+	const active = WORK_ORDER.filter(status => counts[status] > 0);
+	// One review glyph, with the two kinds of work distinguished in the description.
+	const label = active
+		.flatMap(status => {
+			if (status !== "review") return `${statusName(status, t)} ${counts[status]}`;
+			const merge = counts.review - reviewOnly;
+			const labels = [];
+			if (merge) labels.push(`${reviewName(true, t)} ${merge}`);
+			if (reviewOnly) labels.push(`${reviewName(false, t)} ${reviewOnly}`);
+			return labels;
+		})
+		.join(" · ");
+	// A chat can be working or asking for approval without a corresponding item.
+	const chat = fact.line.kind === "waiting" || fact.line.kind === "working";
+	const arc = fact.working && !counts.working;
+	const secondary = active.length ? (
+		<span className="omp-sidebar-bot-counts" role="img" aria-label={label} title={label}>
+			{active.map(status => (
+				<span key={status} className="inline-flex items-center">
+					<ItemStatusIcon status={status} live={status === "working" && fact.working} />
+					{counts[status]}
+				</span>
+			))}
+			{arc && <WorkingArc state="turn" />}
+		</span>
+	) : chat || arc ? (
+		<span className="flex min-w-0 items-center gap-1 leading-[1.333333]">
+			{arc && <WorkingArc state="turn" />}
+			{chat && <BotLineText bot={bot} line={fact.line} />}
+		</span>
+	) : undefined;
+
+	return (
+		<ListRow
+			{...controls}
+			buttonProps={{ ...buttonProps, "aria-describedby": state ? stateId : undefined }}
+			className="omp-sidebar-bot-row"
+			leading={
+				<>
+					<BotAvatar bot={bot} mark={botMark(bot, fact)} size="var(--sc-bot-face, 28px)" working={fact.working} />
+					{state && (
+						<span hidden id={stateId}>
+							{state}
+						</span>
+					)}
+				</>
+			}
+			rowProps={{ "data-active": entry.current, "data-current": entry.current || undefined }}
+			secondary={secondary}
+			titleText={label || undefined}
+			selected={entry.current}
+			size="sm"
+			title={
+				bot.device ? (
+					<span className="flex min-w-0 items-baseline gap-1">
+						<span className={cx("max-w-[70%] shrink-0 truncate", fact.unread && "font-semibold")}>
+							{bot.name}
+						</span>
+						<BotOwner device={bot.device} />
+					</span>
+				) : (
+					<span className={cx(fact.unread && "font-semibold")}>{bot.name}</span>
+				)
+			}
+		/>
+	);
+}
+
 export function SidebarBots({ entries, filtering }: { entries: readonly SidebarBotEntry[]; filtering: boolean }) {
 	const t = useT();
 	const view = useBotsView();
 	const command = useBotsStore(s => s.command);
-	const total = useBotsStore(s => s.state.bots.length);
 	const allBots = useBotsStore(s => s.state.bots);
+	const total = allBots.length;
 	const rooms = useBotsStore(s => s.state.rooms ?? NO_ROOMS);
 	// A paired host's bot whose host stays offline reads greyed (its owner label says "offline").
 	const lost = useOfflineBotHosts();
@@ -399,6 +491,18 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 				</div>
 			);
 		const offline = bot.device !== undefined && lost.has(bot.device);
+		const fold = entry.chatCount > 0 && (
+			<IconButton
+				aria-expanded={open}
+				className="omp-sidebar-bot-fold relative z-(--sc-z-raised)"
+				data-bot-fold={bot.id}
+				icon={<ChevronDown className={cx("transition-transform", !open && "-rotate-90")} />}
+				label={open ? t("bots.row.fold", { name: bot.name }) : t("bots.row.unfold", { name: bot.name })}
+				onClick={() => view.setOpen(bot.id, !open)}
+				size="inline"
+				tabIndex={-1}
+			/>
+		);
 		return (
 			<SortableProject className="" disabled={filtering || renaming !== null} id={botOrderKey(bot)} key={key}>
 				{dragHandle => (
@@ -418,7 +522,9 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 								}}
 								{...dragHandle}
 							>
-								<ListRow
+								<BotRow
+									entry={entry}
+									trailing={fold}
 									buttonProps={{
 										tabIndex: -1,
 										"data-roving-item": key,
@@ -441,55 +547,9 @@ export function SidebarBots({ entries, filtering }: { entries: readonly SidebarB
 											}
 										},
 									}}
-									className="omp-sidebar-bot-row"
-									leading={
-										<BotAvatar
-											bot={bot}
-											mark={botMark(bot, fact)}
-											size="var(--sc-bot-face, 28px)"
-											working={fact.working}
-										/>
-									}
 									onClick={() => {
 										if (!dragging.current) void openBotHome(bot);
 									}}
-									rowProps={{ "data-active": entry.current, "data-current": entry.current || undefined }}
-									secondary={
-										<span className="flex min-w-0 items-center gap-1 leading-[1.333333]">
-											{fact.working && <WorkingArc state="turn" />}
-											<BotLineText bot={bot} line={fact.line} />
-										</span>
-									}
-									selected={entry.current}
-									size="sm"
-									title={
-										bot.device ? (
-											<span className="flex min-w-0 items-baseline gap-1">
-												<span className={cx("truncate", fact.unread && "font-semibold")}>{bot.name}</span>
-												<BotOwner className="shrink-[99]" device={bot.device} />
-											</span>
-										) : (
-											<span className={cx(fact.unread && "font-semibold")}>{bot.name}</span>
-										)
-									}
-									secondaryEnd={
-										entry.chatCount > 0 ? (
-											<IconButton
-												aria-expanded={open}
-												className="omp-sidebar-bot-fold relative z-(--sc-z-raised)"
-												data-bot-fold={bot.id}
-												icon={<ChevronDown className={cx("transition-transform", !open && "-rotate-90")} />}
-												label={
-													open
-														? t("bots.row.fold", { name: bot.name })
-														: t("bots.row.unfold", { name: bot.name })
-												}
-												onClick={() => view.setOpen(bot.id, !open)}
-												size="inline"
-												tabIndex={-1}
-											/>
-										) : undefined
-									}
 								/>
 							</div>
 						</HoverCard>

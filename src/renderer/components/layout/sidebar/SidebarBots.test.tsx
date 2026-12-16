@@ -7,8 +7,9 @@ import { parseHTML } from "linkedom";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, BotDeletePreview, BotsState } from "../../../../shared/bots";
+import type { Bot, BotDeletePreview, BotsState, BotWorker } from "../../../../shared/bots";
 import type { RemoteState } from "../../../../shared/ipc-types";
+import type { ItemSummary } from "../../../../shared/items-v2";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n";
 import { resetSnapshotsForTest, snapshots } from "../../../lib/snapshot-cache";
 import { listedBots, useBotsStore } from "../../../stores/bots";
@@ -80,6 +81,34 @@ const bot = (id: string, name: string, over: Partial<Bot> = {}): Bot => ({
 	reach: [],
 	staleDays: 7,
 	createdAt: "2026-11-01T00:00:00.000Z",
+	...over,
+});
+
+const item = (number: number, status: ItemSummary["status"], over: Partial<ItemSummary> = {}): ItemSummary => ({
+	id: `item-${number}`,
+	bot: "a",
+	number,
+	status,
+	title: "Task",
+	session: "/s/home",
+	sessionLinks: [],
+	version: 1,
+	createdAt: "",
+	updatedAt: "",
+	touched: 0,
+	askedAt: null,
+	lastEvent: 0,
+	othersLast: 0,
+	...over,
+});
+
+const worker = (session: string, over: Partial<BotWorker> = {}): BotWorker => ({
+	session,
+	title: "Worker",
+	cwd: "/project",
+	branch: null,
+	since: "",
+	state: "working",
 	...over,
 });
 
@@ -233,15 +262,119 @@ describe("SidebarBots", () => {
 		expect(keys()).toEqual(["o", "same", "studio\0same"]);
 	});
 
-	it("draws no age on a bot row, only its working arc and activity", async () => {
-		const ada = bot("a", "Ada");
+	it("keeps the arc for work outside the item list without showing a purpose, an age or a made-up count", async () => {
+		const ada = bot("a", "Ada", { specialty: "Reviews pull requests." });
 		useBotsStore.setState({ state: { bots: [ada], items: [] } });
 		const facts = botFacts(ada, [], 0, true);
 		await render([entry(ada, { ...facts, latest: "2026-11-01T00:00:00.000Z" })]);
 		const row = container.querySelector('[data-bot-entry="a"] .omp-sidebar-bot');
 		expect(row?.querySelector("time")).toBeNull();
 		expect(row?.querySelector('[data-working-arc="turn"]')).not.toBeNull();
-		expect(row?.querySelector("[data-bot-line]")).not.toBeNull();
+		expect(row?.textContent).not.toContain(ada.specialty);
+		expect(row?.querySelector("[data-item-glyph]")).toBeNull();
+	});
+
+	it("counts each open item once, including review, and only adds workers without an item", async () => {
+		await loadLocale("ko");
+		setLanguageOverride("ko");
+		const ada = bot("a", "Ada", {
+			workers: [
+				worker("review", { state: "idle", branch: "feature", itemId: "item-2" }),
+				worker("linked", { tabId: "worker-tab" }),
+				worker("waiting"),
+				worker("closed-item", { itemId: "item-9" }),
+				worker("archived", { itemId: "past", state: "idle", branch: "old" }),
+				worker("standalone"),
+				worker("branch", { state: "idle", branch: "check" }),
+				worker("idle", { state: "idle" }),
+				worker("closed", { state: "closed", branch: "old" }),
+			],
+		});
+		const items = [
+			item(1, "planned"),
+			item(2, "working"),
+			item(3, "working", { workerDone: true }),
+			item(4, "working", { workerDone: true, sessionLinks: ["worker-tab"] }),
+			item(5, "working", { workerDone: true, live: true }),
+			item(6, "waiting", { sessionLinks: ["waiting"] }),
+			item(7, "needs_you"),
+			item(8, "needs_you"),
+			item(9, "done"),
+			item(10, "canceled", { sessionLinks: ["closed-item"] }),
+			item(11, "working"),
+			item(12, "planned", { bot: "b" }),
+		];
+		useBotsStore.setState({ state: { bots: [ada], items } });
+		await render([entry(ada, botFacts(ada, [], 2, true), 1)]);
+		const button = container.querySelector('[data-bot-row="a"]')!;
+		const detail = document.getElementById(button.getAttribute("aria-describedby")!);
+		const label = "확인 필요 2 · 검토·병합 대기 2 · 워커 완료 · 검토 대기 1 · 진행 중 4 · 대기 중 1 · 예정 1";
+		expect(button.getAttribute("title")).toBe(label);
+		expect(detail?.querySelector("[aria-label]")?.getAttribute("aria-label")).toBe(label);
+		expect(
+			[...detail!.querySelectorAll("[data-item-glyph]")].map(mark => [
+				mark.getAttribute("data-item-glyph"),
+				mark.parentElement?.textContent,
+			]),
+		).toEqual([
+			["needs_you", "2"],
+			["review", "3"],
+			["working", "4"],
+			["waiting", "1"],
+			["planned", "1"],
+		]);
+		expect(detail?.querySelectorAll("[data-working-arc]")).toHaveLength(1);
+	});
+
+	it("keeps same-id hosts separate, omits zeroes and updates when a worker finishes", async () => {
+		const here = bot("a", "Ada");
+		const there = bot("a", "Rex", { device: "studio" });
+		const bots = [here, there];
+		const peer = { ...item(1, "waiting"), device: "studio" };
+		const state = { bots, items: [item(1, "working"), peer] };
+		useBotsStore.setState({ state });
+		await render(bots.map(bot => entry(bot, botFacts(bot, [], 0))));
+		const labels = () => [...container.querySelectorAll("[data-bot-row]")].map(row => row.getAttribute("title"));
+		expect(labels()).toEqual(["Working 1", "Waiting 1"]);
+		// The feed patches a slot without changing the array or either bot's identity.
+		await act(async () => {
+			state.items[0] = item(1, "working", { workerDone: true });
+			useBotsStore.setState({ state });
+		});
+		expect(labels()).toEqual(["Worker done · Pending review 1", "Waiting 1"]);
+		expect(container.querySelectorAll("[data-item-glyph]")).toHaveLength(2);
+	});
+
+	it.each([
+		[null, "Worker done · Pending review 1"],
+		["feature", "Ready to review and merge 1"],
+	] as const)("only announces a merge for a review with a branch (%s)", async (branch, expected) => {
+		const ada = bot("a", "Ada", { workers: [worker("w", { state: "idle", branch, itemId: "item-1" })] });
+		useBotsStore.setState({ state: { bots: [ada], items: [item(1, "working", { workerDone: true })] } });
+		await render([entry(ada, botFacts(ada, [], 0))]);
+		expect(container.querySelector('[data-bot-row="a"]')?.getAttribute("title")).toBe(expected);
+		expect(container.querySelector('[data-item-glyph="review"]')?.parentElement?.textContent).toBe("1");
+	});
+
+	it.each([
+		["paused", "Paused"],
+		["failed", "Couldn't finish · Build"],
+	] as const)("describes the %s state together with the work counts", async (kind, expected) => {
+		const ada = bot("a", "Ada", { paused: kind === "paused" });
+		const facts = botFacts(ada, [], 0);
+		facts.line = kind === "paused" ? { kind } : { kind, chat: "Build" };
+		useBotsStore.setState({ state: { bots: [ada], items: [item(1, "planned")] } });
+		await render([entry(ada, facts)]);
+		const button = container.querySelector('[data-bot-row="a"]')!;
+		// aria-describedby wins over aria-description, so both parts must be in the referenced content.
+		const descriptions = button
+			.getAttribute("aria-describedby")!
+			.split(" ")
+			.map(id => {
+				const node = document.getElementById(id)!;
+				return node.querySelector('[role="img"]')?.getAttribute("aria-label") ?? node.textContent;
+			});
+		expect(descriptions).toEqual([expected, "Planned 1"]);
 	});
 
 	it("reorders two paired hosts' bots at once by drop, Alt+arrow and the menu, and keeps the order", async () => {
@@ -333,26 +466,19 @@ describe("SidebarBots", () => {
 		expect(useBotsView.getState().order).toEqual(["h", "mini\0n", "macbook\0m"]);
 	});
 
-	it("says each bot's second line, unfolds its chats and sorts by name on request", async () => {
-		const zed = bot("z", "Zed", { specialty: "Reviews pull requests." });
+	it("shows only the name for idle bots, still unfolds chats and sorts by name on request", async () => {
+		const zed = bot("z", "Zed", { specialty: "SOUL.md first line" });
 		const ada = bot("a", "Ada", { paused: true });
-		useBotsStore.setState({ state: { bots: [zed, ada], items: [] } });
-		const zedFacts = botFacts(zed, [], 0);
-		await render([
-			entry(zed, { ...zedFacts, line: { kind: "purpose", text: "Reviews pull requests." } }, 1),
-			entry(ada, botFacts(ada, [], 0)),
-		]);
+		useBotsStore.setState({ state: { bots: [zed, ada], items: [item(1, "done"), item(2, "canceled")] } });
+		await render([entry(zed, botFacts(zed, [], 0), 1), entry(ada, botFacts(ada, [], 0))]);
 		const names = () =>
 			[...container.querySelectorAll("[data-bot-row]")].map(row => row.getAttribute("data-bot-row"));
 		// Manual order with no saved order: the oldest first (equal here), then by key.
-		expect(container.querySelector('[data-bot-entry="z"] [data-bot-line]')?.textContent).toBe(
-			"Reviews pull requests.",
-		);
-		expect(container.querySelector('[data-bot-entry="a"] [data-bot-line]')?.textContent).toBe("Paused");
-		const row = container.querySelector('[data-bot-row="z"]');
-		const detail = document.getElementById(row?.getAttribute("aria-describedby") ?? "");
-		expect(detail?.querySelector("time")).toBeNull();
-		expect(detail?.textContent).toContain("Reviews pull requests.");
+		expect(container.querySelector('[data-bot-entry="z"]')?.textContent).toBe("Zed");
+		expect(container.querySelector('[data-bot-row="a"]')?.textContent).toBe("Ada");
+		expect(container.querySelector('[data-bot-entry="a"] [hidden]')?.textContent).toBe("Paused");
+		expect(container.querySelector("[data-list-row-secondary]")).toBeNull();
+		expect(container.querySelector('[data-bot-row="z"]')?.hasAttribute("aria-describedby")).toBe(false);
 		expect(container.querySelector('[data-bot-entry="a"] [data-bot-paused]')).not.toBeNull();
 		expect(container.querySelector("[data-test-chat]")).toBeNull();
 		await click(container.querySelector('[data-bot-fold="z"]'));
