@@ -14,7 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { initRepo } from "./fixture/test-repos";
-import { controlToolCaller, exitApp, openedSessions, untilAnswered } from "./harness";
+import { controlToolCaller, cssString, exitApp, openedSessions, untilAnswered } from "./harness";
 import {
 	connectHost,
 	freePort,
@@ -158,7 +158,7 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 		await expect(row.locator(`[data-bot-owner="${deviceId}"]`)).toHaveText("Studio");
 		// Its chats fold under its row, never as a project of A's section.
 		await row.locator(`[data-bot-fold="${courier.id}"]`).click();
-		await expect(row.getByRole("button", { name: "Home chat", exact: true })).toBeVisible();
+		await expect(row.getByRole("button", { name: "Courier Home chat", exact: true })).toBeVisible();
 		await expect(b.locator(`[data-device-group=${JSON.stringify(courier.folder)}]`)).toHaveCount(0);
 		await b.screenshot({ path: "test-results/bots-remote-listed.png", scale: "css", animations: "disabled" });
 		await b.locator("[data-sidebar-bots-open]").click();
@@ -377,9 +377,9 @@ test(restoreWorker, { tag: "@smoke" }, async () => {
 		expect(worker).not.toBe(humanFile);
 		const branch = await a.evaluate(id => window.omp.rpc.commandForTab(id, { type: "get_state" }), child);
 		expect(branch).toMatchObject({ success: true, data: { sessionFile: worker } });
-		const localRow = a.locator(
-			`[data-bot-worker-rows=${JSON.stringify(opener)}] [data-session-path=${JSON.stringify(worker)}]`,
-		);
+		const workerRows = `[data-bot-worker-rows=${cssString(opener)}]`;
+		const workerFile = cssString(worker);
+		const localRow = a.locator(`${workerRows} [data-session-path=${workerFile}]`);
 		const fold = a.locator(`[data-bot-fold="${bot.id}"]`);
 		if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
 		await expect(localRow).toBeVisible();
@@ -395,16 +395,17 @@ test(restoreWorker, { tag: "@smoke" }, async () => {
 		await expect(botRow.locator(`[data-bot-owner="${device}"]`)).toHaveText("Studio", { timeout: 60_000 });
 		const open = botRow.locator(`[data-bot-fold="${bot.id}"]`);
 		if ((await open.getAttribute("aria-expanded")) === "false") await open.click();
-		const childRow = botRow.locator(`[data-bot-worker-rows=${JSON.stringify(opener)}] button`);
+		const childRow = botRow.locator(`${workerRows} button[data-roving-item]`);
 		await expect(childRow).toHaveCount(1);
 		for (const toggle of [
 			b.locator(`[data-sidebar-device-toggle="${device}"]`),
-			b.locator(`[data-roving-item=${JSON.stringify(`device-group:${device}:${profile.project}`)}]`),
+			b.locator(`[data-roving-item=${cssString(`device-group:${device}:${profile.project}`)}]`),
 		]) {
 			if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
 		}
-		await expect(b.locator(`[data-device-session=${JSON.stringify(humanFile)}]`)).toBeVisible();
-		await expect(b.locator(`[data-device-session=${JSON.stringify(worker)}]`)).toHaveCount(0);
+		const humanRow = b.locator(`[data-device-session=${cssString(humanFile)}]`);
+		await expect(humanRow).toBeVisible();
+		await expect(b.locator(`[data-device-session=${workerFile}]`)).toHaveCount(0);
 		await childRow.click();
 		const resumed = () => b.evaluate(async () => (await window.omp.tabs.list()).find(tab => tab.active));
 		await expect.poll(resumed).toMatchObject({ device, sessionPath: worker, status: "ready" });
@@ -420,16 +421,15 @@ test(restoreWorker, { tag: "@smoke" }, async () => {
 		await untilAnswered(b, tab.tabId, { after: followUp, text: `Answer to ${followUp}` });
 		const state = await b.evaluate(id => window.omp.rpc.commandForTab(id, { type: "get_state" }), tab.tabId);
 		expect(state).toMatchObject({ success: true, data: { sessionFile: worker } });
-		const workerKey = `[data-roving-item=${JSON.stringify(`device-session:${device}:${worker}`)}]`;
-		await expect(botRow.locator(`[data-bot-worker-rows=${JSON.stringify(opener)}] ${workerKey}`)).toBeVisible();
+		const workerKey = `[data-roving-item=${cssString(`device-session:${device}:${worker}`)}]`;
+		await expect(botRow.locator(`${workerRows} ${workerKey}`)).toBeVisible();
 		await expect(b.locator(`[data-bot-worker-rows] ${workerKey}`)).toHaveCount(1);
-		const workerFile = JSON.stringify(worker);
 		await expect(
 			b
 				.locator(`[data-sidebar-device="${device}"]`)
 				.locator(`[data-device-session=${workerFile}], [data-session-path=${workerFile}]`),
 		).toHaveCount(0);
-		await expect(b.locator(`[data-device-session=${JSON.stringify(humanFile)}]`)).toBeVisible();
+		await expect(humanRow).toBeVisible();
 		await test.info().attach("paired-saved-worker", { body: await b.screenshot(), contentType: "image/png" });
 	} finally {
 		if (client) await exitApp(client.app).catch(() => undefined);
