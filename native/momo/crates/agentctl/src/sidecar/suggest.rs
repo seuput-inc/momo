@@ -20,6 +20,7 @@
 mod voice;
 
 use crate::agent::types::HistoryMessage;
+use crate::schedules::quiet_result;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -202,7 +203,12 @@ fn typed(history: &[HistoryMessage]) -> Vec<&str> {
         .iter()
         .filter(|message| message.role == "user")
         .map(|message| message.content.trim())
-        .filter(|text| !text.is_empty() && !text.starts_with('<') && !text.starts_with('/'))
+        .filter(|text| {
+            !text.is_empty()
+                && !text.starts_with('<')
+                && !text.starts_with('/')
+                && !text.starts_with("[momo-mail:")
+        })
         .collect()
 }
 
@@ -243,21 +249,19 @@ fn register(history: &[HistoryMessage]) -> Option<Register> {
 /// The request for the moment `history` ends at, or none when there is no reply to follow up. It quotes the
 /// assistant's replies only: an excerpt of the user's own words is re-asked as a new request by a small model.
 pub(super) fn request(history: &[HistoryMessage], children: &[Child]) -> Option<String> {
+    // Check the actual turn before selecting older context. Never fall back to an earlier reply.
+    let last = history.last()?;
+    if last.role != "assistant" || last.content.trim().is_empty() || quiet_result(&last.content) {
+        return None;
+    }
     let replies: Vec<&str> = history
         .iter()
         .rev()
         .filter(|message| message.role == "assistant")
         .map(|message| message.content.trim())
-        .filter(|text| !text.is_empty())
+        .filter(|text| !text.is_empty() && !quiet_result(text))
         .take(REPLIES)
         .collect();
-    let last = history
-        .iter()
-        .rev()
-        .find(|message| !message.content.trim().is_empty())?;
-    if last.role != "assistant" || replies.is_empty() {
-        return None;
-    }
     let korean = writes_korean(history);
     let mut out = String::from(
         "You predict what the user will type next in a chat with a coding assistant. You do not answer, act or use \
@@ -698,6 +702,24 @@ mod tests {
         // The user already wrote again: the reply is not the moment's last word.
         let history = said(&[("user", "a"), ("assistant", "b"), ("user", "c")]);
         assert!(request(&history, &[]).is_none());
+    }
+
+    #[test]
+    fn quiet_answers_are_neither_a_follow_up_nor_context_for_the_next_one() {
+        let mut history = said(&[
+            ("user", "확인해줘"),
+            ("assistant", "확인했습니다."),
+            ("assistant", "Checked the feed.\n\n**NO_REPLY**"),
+        ]);
+        assert!(request(&history, &[]).is_none());
+        history.extend(said(&[
+            ("user", "무슨 뜻이야?"),
+            ("assistant", "NO_REPLY는 조용히 끝내는 표시입니다."),
+        ]));
+        let prompt = request(&history, &[]).unwrap();
+        assert!(!prompt.contains("Checked the feed."));
+        assert!(prompt.contains("확인했습니다."));
+        assert!(prompt.contains("NO_REPLY는 조용히 끝내는 표시입니다."));
     }
 
     #[test]

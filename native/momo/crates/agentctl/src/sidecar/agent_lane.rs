@@ -492,8 +492,25 @@ impl AgentTranscriptBridge {
     /// history so a cross-account/cross-runtime switch can hand off prior context onto a fresh
     /// CLI thread or Direct API session after discarding a profile-private resume handle.
     pub(super) fn extract_history_messages(&self) -> Vec<crate::agent::types::HistoryMessage> {
+        self.text_history(false)
+    }
+
+    /// Handoff drops mail and empty steps. For suggestions that could leave a previous turn's
+    /// reply at the end of a silent wake. Require a final answer before dropping those rows.
+    pub(super) fn suggestion_history(&self) -> Vec<crate::agent::types::HistoryMessage> {
+        if self
+            .history
+            .last()
+            .is_none_or(|row| row["role"] != "assistant")
+        {
+            return Vec::new();
+        }
+        self.text_history(true)
+    }
+
+    fn text_history(&self, for_suggestions: bool) -> Vec<crate::agent::types::HistoryMessage> {
         let mut out = Vec::new();
-        for msg in &self.history {
+        for (index, msg) in self.history.iter().enumerate() {
             let Some(role) = msg.get("role").and_then(Value::as_str) else {
                 continue;
             };
@@ -512,11 +529,21 @@ impl AgentTranscriptBridge {
                             parts.push(text);
                         }
                     }
-                    parts.join("\n")
+                    // A backend can split a quiet marker between text blocks. Don't
+                    // turn that into two apparent words when joining the blocks.
+                    if for_suggestions
+                        && role == "assistant"
+                        && parts.len() > 1
+                        && crate::schedules::quiet_result(&parts.concat())
+                    {
+                        String::new()
+                    } else {
+                        parts.join("\n")
+                    }
                 }
                 _ => String::new(),
             };
-            if !content.trim().is_empty() {
+            if !content.trim().is_empty() || (for_suggestions && index + 1 == self.history.len()) {
                 out.push(crate::agent::types::HistoryMessage {
                     role: role.to_owned(),
                     content,

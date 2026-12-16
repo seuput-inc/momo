@@ -240,7 +240,7 @@ impl Lane {
         {
             return;
         }
-        let history = self.agent.transcript.extract_history_messages();
+        let history = self.agent.transcript.suggestion_history();
         let Some(prompt) = suggest::request(&history, &self.suggest.children) else {
             return;
         };
@@ -1032,6 +1032,37 @@ mod tests {
         assert!(frames.iter().any(|f| f["status"] == "ready"));
         let spec = rig.fake.specs.lock().unwrap()[0].clone();
         assert!(spec.ephemeral && spec.disable_tools);
+    }
+
+    #[tokio::test]
+    async fn quiet_wakes_never_request_or_restore_a_follow_up() {
+        let mut rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            Answer::Lines,
+        );
+        for answer in [
+            json!("NO_REPLY"),
+            json!([{"type":"text","text":"**NO_"}, {"type":"text","text":"REPLY**"}]),
+            json!([]),
+        ] {
+            rig.lane.suggest_on_event(&started());
+            rig.lane.agent.transcript.clear_conversation();
+            rig.lane.agent.transcript.hydrate_history(
+                "tab-suggest",
+                vec![
+                    json!({"role":"user","content":"로그인 고쳐줘"}),
+                    json!({"role":"assistant","content":"고쳤습니다."}),
+                    json!({"role":"custom","customType":"momo.mail",
+                        "content":"<momo-mail>done</momo-mail>\nOne of your routines started this turn: act on it now."}),
+                    json!({"role":"assistant","content":answer,"stopReason":"stop"}),
+                ],
+            );
+            rig.lane.suggest_on_event(&finished());
+            rig.lane.suggest_ask("refresh", true);
+            assert_eq!(rig.lane.suggest.requests, 0, "{answer}");
+            assert!(rig.lane.suggest.last.is_none());
+            assert!(suggest_frames(&mut rig.frames).is_empty());
+        }
     }
 
     #[tokio::test]
