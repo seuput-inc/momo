@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.10] - 2026-12-16
+
+봇이 워커의 완료 보고를 놓치거나 입력창의 후속 제안이 잘리던 문제를 고치고, 데스크톱에서 탭이 저절로 움직이거나 열리지 않도록 했습니다.
+
+- **봇 홈 채팅** — 이미지 한도 때문에 새 대화로 넘어간 뒤에도 기존 워커의 완료 보고와 자동 메일이 현재 홈 채팅으로 전달됩니다. 앱이나 서버를 재시작해도 전달이 끊기지 않고, 내 워커 목록에 모든 창에서 복원된 워커가 표시됩니다. 이미 열린 워커를 다시 열려고 하면 어느 탭에 열려 있는지 알려 줍니다. (#741)
+- **후속 제안** — 입력창의 제안이 버전 번호나 파일명 중간의 마침표 또는 소수점에서 잘리지 않습니다. ‘v0.18.10’에서 ‘v0.’만 남는 등 이미 잘린 제안도 걸러냅니다. (#742)
+- **데스크톱 탭 바** — 드래그로 정한 탭 순서를 저장해 다시 시작할 때 복원합니다. 새 탭은 항상 맨 오른쪽에 열리고, 메시지를 입력하거나 보내고 답변을 받아도 기존 탭은 제자리에 있습니다. 백그라운드에서 워커가 실행되거나 메일이 와도 직접 열지 않은 탭이 나타나거나 닫은 탭이 다시 열리지 않습니다. (#743)
+
+<!-- en -->
+
+Bots now receive worker completion reports reliably, follow-up suggestions stay intact, and desktop tabs no longer move or open on their own.
+
+- **Bot home chat** — When a bot reaches the image limit and continues in a new conversation, completion reports and automatic mail from existing workers reach the current home chat. Delivery continues after an app or server restart, and your worker list includes workers restored in any window. If you try to reopen a worker, Momo tells you which tab already has it open. (#741)
+- **Follow-up suggestions** — Suggestions in the composer no longer break at periods in version numbers, file names or decimal numbers. Momo also filters out incomplete suggestions such as “v0.” from “v0.18.10”. (#742)
+- **Desktop tab bar** — Momo saves the order you set by dragging tabs and restores it on restart. New tabs always open at the far right. Existing tabs stay in place as you type, send messages and receive replies. Background workers and incoming mail no longer add tabs you didn’t open or bring back tabs you closed. (#743)
+
 ## [0.18.9] - 2026-12-16
 
 채팅에서 더 많은 첨부파일을 미리 볼 수 있고, Antigravity에서 큰 이미지를 보낼 때 한도에 걸리는 일이 줄었습니다.
