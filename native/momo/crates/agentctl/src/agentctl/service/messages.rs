@@ -33,7 +33,9 @@ use super::types::{
 use super::util::{Flight, join};
 use super::wrap::{dispatch_mark, request_mark};
 use super::{AgentControl, SettleOwed};
-use crate::agentctl::journal::attachments::{Resolved, image_block, shas_sig, with_attached};
+use crate::agentctl::journal::attachments::{
+    Inline, Resolved, image_block, shas_sig, with_attached,
+};
 use crate::agentctl::journal::bots::Bots;
 use crate::agentctl::journal::pending_cleanups::CleanupAction;
 use crate::agentctl::journal::send_outbox::{
@@ -694,7 +696,13 @@ impl AgentControl {
         }
         // Files land on the receiver's computer before anything is numbered or kept: a failure leaves nothing behind.
         let carried = self
-            .carry(&target.tab_id, device, resolved, true, kept.is_some())
+            .carry(
+                &target.tab_id,
+                device,
+                resolved,
+                Inline::Send,
+                kept.is_some(),
+            )
             .await?;
         let running = ready
             && (target.busy
@@ -1225,7 +1233,11 @@ impl AgentControl {
                     &to,
                     to_tab.and_then(|tab| tab.device.as_deref()),
                     resolved.clone(),
-                    to_tab.is_some(),
+                    if to_tab.is_some() {
+                        Inline::Report
+                    } else {
+                        Inline::None
+                    },
                     true,
                 )
                 .await?,

@@ -4,13 +4,15 @@
 //! images out of a conversation: the chat goes on in a new agy conversation that gets the earlier messages as text,
 //! each image as a short placeholder, and the current message (with its own images) goes there again.
 //!
-//! - Before a turn: a message whose own images pass the limit is not sent; one whose images would take the images Momo
-//!   sent into the conversation past [`CONVERSATION_BUDGET`] goes to a new conversation at once.
+//! - Before a turn: keep the same bounded set of images through recovery. Count these and their decoded bytes
+//!   against the current conversation, continuing in text before either budget is exhausted.
 //! - After agy refused a turn for its media: the turn goes on in a new conversation once; refused there too (or when
 //!   the conversation held nothing but this message), it ends with [`REFUSED`].
 
+use crate::agent::attachments::{InlineMedia, decoded, decoded_len};
 use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole};
-use crate::agent::types::HistoryMessage;
+use crate::agent::types::{AgentError, HistoryMessage, TurnAttachment, TurnInput};
+use std::io::Write;
 
 const MIB: u64 = 1024 * 1024;
 /// agy's limit on the inline media of one request.
@@ -19,6 +21,8 @@ pub(super) const REQUEST_LIMIT: u64 = 24 * MIB;
 /// new one: well under [`REQUEST_LIMIT`], leaving room for images agy's own tools add (screenshots, image files it
 /// reads), which Momo does not see.
 pub(super) const CONVERSATION_BUDGET: u64 = 16 * MIB;
+/// Leave room for agy's own tools even with many small screenshots.
+const CONVERSATION_IMAGES: usize = 12;
 /// The most text (UTF-8 bytes) of earlier messages a new conversation gets, newest first.
 const HISTORY_BYTES: usize = 200_000;
 /// The most of one earlier message a new conversation gets.
@@ -29,11 +33,50 @@ pub(super) const LIMIT_CODE: &str = "antigravity_media_limit";
 /// The code of the notice that the chat went on in a new conversation; information.
 pub(super) const CONTINUED_CODE: &str = "antigravity_media_continued_notice";
 
-pub(super) const REFUSED: &str = "Antigravity could not take this message: the images in this request come to more \
-     than the 24 MiB it takes in one request. Send fewer or smaller images.";
-pub(super) const CONTINUED: &str = "Antigravity's conversation held more images than one request can carry (24 MiB), \
-     so this chat goes on in a new Antigravity conversation that has the earlier messages as text. Images sent before \
-     are no longer part of it.";
+pub(super) const REFUSED: &str =
+    "Antigravity could not take this request's images. Send fewer or smaller images.";
+pub(super) const CONTINUED: &str = "This chat continues in a new Antigravity conversation to stay within the image \
+     limits. Earlier messages are included as text without their images.";
+
+fn image_reference(image: &TurnAttachment) -> String {
+    let name = image.name.trim();
+    match &image.path {
+        Some(path) => format!("[image left out: {name} ({})]", path.display()),
+        None => format!("[image left out: {name}]"),
+    }
+}
+
+/// The old 24 MiB diagnostic still applies if even removing all file-backed images cannot help.
+/// A smaller paste without a path gets a private file only if it does not fit inline.
+pub(super) fn prepare(input: &mut TurnInput) -> Result<Vec<tempfile::TempPath>, AgentError> {
+    let inline_only = InlineMedia::images(input.attachments.iter().filter(|a| a.path.is_none()));
+    if inline_only.bytes > REQUEST_LIMIT {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    let mut used = InlineMedia::default();
+    for mut image in std::mem::take(&mut input.attachments) {
+        if image.data_base64.is_some() && used.admit(decoded_len(&image), InlineMedia::TURN_LIMIT) {
+            input.attachments.push(image);
+            continue;
+        }
+        if image.path.is_none() {
+            let suffix = match image.mime_type.as_str() {
+                "image/jpeg" => ".jpg",
+                "image/webp" => ".webp",
+                "image/gif" => ".gif",
+                _ => ".png",
+            };
+            let mut file = tempfile::Builder::new().suffix(suffix).tempfile()?;
+            file.write_all(&decoded(&image)?)?;
+            image.path = Some(file.path().to_owned());
+            files.push(file.into_temp_path());
+        }
+        input.prompt.push('\n');
+        input.prompt.push_str(&image_reference(&image));
+    }
+    Ok(files)
+}
 
 /// A message whose own images pass [`REQUEST_LIMIT`]: why it was not sent. The size is rounded up to a tenth of a MiB,
 /// so a message just over the limit never reads as the limit itself.
@@ -55,13 +98,42 @@ pub(super) fn refused(message: &str, data: Option<&serde_json::Value>) -> bool {
 
 fn exceeded(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    text.contains("inline media budget exceeded") || text.contains("request media exceeds limit")
+    if text.contains("inline media budget exceeded") || text.contains("request media exceeds limit")
+    {
+        return true;
+    }
+    // A bare 400, quota failure or generic context/payload overflow says nothing about images.
+    if [
+        "quota",
+        "rate limit",
+        "per minute",
+        "per day",
+        "image generation",
+    ]
+    .iter()
+    .any(|s| text.contains(s))
+    {
+        return false;
+    }
+    static IMAGE_LIMIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"too many (?:input |inline )?(?:images|media (?:parts|items|files))\b",
+            r"|more images than (?:are )?(?:allowed|supported)",
+            r"|(?:at most|more than|maximum of|up to|limit of|only) \d+ (?:input )?images\b",
+            r"|(?:maximum|max) number of (?:input )?images",
+            r"|(?:number of (?:input )?images|image count|inline[ _]?media|inline[ _]?data|total image size)",
+            r"[^\n.]{0,100}(?:exceed|too large|at most|must be (?:less than|below)|over the limit)",
+            r"|(?:exceed\w*|above) (?:the )?(?:maximum )?(?:image count|image|inline media) limit",
+        )).expect("valid media limit pattern")
+    });
+    IMAGE_LIMIT.is_match(&text)
 }
 
-/// Whether a message with `incoming` bytes of images goes on in a new conversation before it is sent: the conversation
-/// already holds images Momo sent, and together they pass [`CONVERSATION_BUDGET`].
-pub(super) fn over_budget(held: u64, incoming: u64) -> bool {
-    held > 0 && held.saturating_add(incoming) > CONVERSATION_BUDGET
+/// Only earlier turns can make opening another conversation useful.
+pub(super) fn over_budget(held: InlineMedia, incoming: InlineMedia) -> bool {
+    held.count > 0
+        && (held.bytes.saturating_add(incoming.bytes) > CONVERSATION_BUDGET
+            || held.count.saturating_add(incoming.count) >= CONVERSATION_IMAGES)
 }
 
 /// What a new conversation is sent in place of `prompt`: the earlier messages as text, then the message itself.
@@ -97,9 +169,19 @@ pub(super) fn continuation_prompt(
 /// messages with a placeholder per image, the answers without an envelope agy appended, Momo's own notices and tool
 /// results left out.
 fn text_history(earlier: &[ConversationMessage]) -> (Vec<HistoryMessage>, usize) {
+    let first = history_window(earlier, false);
+    // Even many short progress reports can push a decision out of the overall history budget.
+    if first.1 > 0 && earlier.iter().any(|m| m.content.contains("[momo-mail:")) {
+        history_window(earlier, true)
+    } else {
+        first
+    }
+}
+
+fn history_window(earlier: &[ConversationMessage], compact: bool) -> (Vec<HistoryMessage>, usize) {
     let mut kept = Vec::new();
     let mut used = 0;
-    let mut texts = earlier.iter().rev().filter_map(as_text);
+    let mut texts = earlier.iter().rev().filter_map(|m| as_text(m, compact));
     for message in texts.by_ref() {
         used += message.content.len();
         if used > HISTORY_BYTES {
@@ -112,15 +194,15 @@ fn text_history(earlier: &[ConversationMessage]) -> (Vec<HistoryMessage>, usize)
     (kept, 0)
 }
 
-fn as_text(message: &ConversationMessage) -> Option<HistoryMessage> {
+fn as_text(message: &ConversationMessage, compact: bool) -> Option<HistoryMessage> {
     let (role, mut text) = match message.role {
         ConversationRole::User => {
-            let mut text = clip(message.content.trim());
+            let mut text = clip_user(message.content.trim(), compact);
             for image in &message.attachments {
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(&format!("[image left out: {}]", image.name.trim()));
+                text.push_str(&image_reference(image));
             }
             ("user", text)
         }
@@ -147,6 +229,48 @@ fn as_text(message: &ConversationMessage) -> Option<HistoryMessage> {
     })
 }
 
+/// Older journals can contain a whole batch ahead of one prompt. Remove complete
+/// low-priority envelopes first, keeping verdicts, file references and the actual request.
+fn clip_user(text: &str, compact: bool) -> String {
+    if !text.contains("[momo-mail:")
+        || (!compact && text.char_indices().nth(MESSAGE_CHARS).is_none())
+    {
+        return clip(text);
+    }
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some((before, mail)) = rest.split_once("<momo-mail ") {
+        kept.push_str(before);
+        let Some((body, after)) = mail.split_once("</momo-mail>") else {
+            kept.push_str("<momo-mail ");
+            rest = mail;
+            break;
+        };
+        let header = body.lines().next().unwrap_or_default();
+        if (header.contains(" kind=\"progress\"") || header.contains(" kind=\"note\""))
+            && !crate::agent::journal::review_verdict(body)
+        {
+            for line in body.lines().filter(|s| s.starts_with("Attached: ")) {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        } else {
+            kept.push_str("<momo-mail ");
+            kept.push_str(body);
+            kept.push_str("</momo-mail>");
+        }
+        rest = after;
+    }
+    kept.push_str(rest);
+    // Receipts have already served their purpose in the journal.
+    let kept = kept
+        .lines()
+        .filter(|s| !s.starts_with("[momo-mail:") && !s.starts_with("[/momo-mail:"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    clip(kept.trim())
+}
+
 fn clip(text: &str) -> String {
     match text.char_indices().nth(MESSAGE_CHARS) {
         Some((at, _)) => format!("{}…", &text[..at]),
@@ -158,7 +282,6 @@ fn clip(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::agent::backends::direct_api::RecordedToolCall;
-    use crate::agent::types::TurnAttachment;
 
     fn image(name: &str) -> TurnAttachment {
         TurnAttachment {
@@ -176,6 +299,14 @@ mod tests {
              inline media budget exceeded: request media exceeds limit 25165824",
             "MEDIARESOLVE: Request Inline Media Budget Exceeded",
             "request media exceeds limit 25165824 (-32603)",
+            "HTTP 400 INVALID_ARGUMENT: Too many images in the request",
+            "400 Bad Request: The number of images exceeds the maximum allowed",
+            "INVALID_ARGUMENT: Request contains more images than allowed",
+            "HTTP 400: inline media size exceeds limit",
+            "400 INVALID_ARGUMENT: request contains more than 16 images",
+            "Bad Request: at most 10 images are supported per request",
+            "HTTP 400: inline_data size exceeds 20971520 bytes",
+            "HTTP 400: The maximum number of images per request is 16",
         ] {
             assert!(exceeded(refusal), "{refusal}");
         }
@@ -183,9 +314,43 @@ mod tests {
             "RESOURCE_EXHAUSTED: Quota exceeded",
             "context window exceeds limit",
             "media type not supported",
+            "HTTP 400: request payload size exceeds the limit",
+            "HTTP 400: invalid image format",
+            "429 image generation quota exceeded",
+            "429: maximum number of images per day exceeded",
+            "HTTP 400: too many tokens in a request with images",
         ] {
             assert!(!exceeded(other), "{other}");
         }
+    }
+
+    #[test]
+    fn mail_batch_demotes_a_large_file_and_makes_excess_pastes_readable() {
+        let mut input = TurnInput::text("check");
+        let mut large = image("large.png");
+        large.path = Some("shots/large.png".into());
+        large.data_base64 = Some("AAAA".repeat((InlineMedia::TURN_LIMIT.bytes / 3 + 1) as usize));
+        input.attachments.push(large);
+        input.attachments.extend(vec![image("paste.png"); 7]);
+        let files = prepare(&mut input).unwrap();
+        assert_eq!(input.attachments.len(), 6);
+        assert!(
+            input
+                .prompt
+                .contains("[image left out: large.png (shots/large.png)]")
+        );
+        assert_eq!(files.len(), 1);
+        assert!(input.prompt.contains(&files[0].display().to_string()));
+        assert_eq!(
+            std::fs::read(&files[0]).unwrap(),
+            decoded(&image("paste.png")).unwrap()
+        );
+        let first = input.clone();
+        assert!(prepare(&mut input).unwrap().is_empty());
+        assert_eq!(
+            input, first,
+            "a repeated attempt must not duplicate references"
+        );
     }
 
     #[test]
@@ -204,6 +369,18 @@ mod tests {
 
     #[test]
     fn the_budget_counts_only_a_conversation_that_holds_images() {
+        let over_budget = |held, incoming| {
+            super::over_budget(
+                InlineMedia {
+                    count: usize::from(held > 0),
+                    bytes: held,
+                },
+                InlineMedia {
+                    count: 1,
+                    bytes: incoming,
+                },
+            )
+        };
         assert!(!over_budget(0, REQUEST_LIMIT));
         assert!(!over_budget(CONVERSATION_BUDGET - 10, 10));
         assert!(over_budget(CONVERSATION_BUDGET - 10, 11));
@@ -265,6 +442,34 @@ mod tests {
             cut.ends_with("check before repeating any.]\n\nand now?"),
             "{cut}"
         );
+    }
+
+    #[test]
+    fn mail_batch_history_keeps_decisions_after_a_long_progress_report() {
+        let batch = format!(
+            "[momo-mail:1]\n<momo-mail from=\"kid\" kind=\"progress\">\n{}\n</momo-mail>\n\n[momo-mail:2]\n<momo-mail from=\"kid\" kind=\"done\">\nAPPROVE final answer\n</momo-mail>",
+            "old".repeat(MESSAGE_CHARS)
+        );
+        let prompt = continuation_prompt(&[ConversationMessage::user(batch)], "now", false);
+        assert!(prompt.contains("APPROVE final answer"));
+        assert!(prompt.len() < MESSAGE_CHARS + 1_000);
+    }
+
+    #[test]
+    fn mail_batch_history_sheds_quiet_mail_before_evicting_the_latest_review() {
+        let mut earlier = vec![ConversationMessage::user(
+            "[momo-mail:r]\n<momo-mail from=\"a\" kind=\"note\">\nCHANGES_REQUESTED\n</momo-mail>",
+        )];
+        earlier.extend((0..40).map(|_| {
+            ConversationMessage::user(format!(
+                "[momo-mail:p]\n<momo-mail from=\"b\" kind=\"progress\">\n{}\n</momo-mail>\n\nnext",
+                "busy".repeat(1_500)
+            ))
+        }));
+        let prompt = continuation_prompt(&earlier, "last", false);
+        assert!(prompt.contains("CHANGES_REQUESTED"));
+        assert!(!prompt.contains("busy"));
+        assert_eq!(prompt.matches("next").count(), 40);
     }
 
     #[test]

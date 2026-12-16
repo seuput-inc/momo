@@ -5,13 +5,14 @@
 //!
 //! A picture of a type models read goes inline (stock `prompt.images`, an image block of a report's custom message);
 //! any other file lands on the RECEIVER's computer and the text names its path there. At most
-//! `INLINE_IMAGE_BUDGET_BYTES` of pictures go inline per message, the rest land as files.
+//! `InlineMedia::TURN_LIMIT.bytes` of pictures go inline per message, the rest land as files.
 //!
 //! The outboxes re-deliver a message after a relaunch, so what it carried is kept by content address
 //! (`AttachmentStore`, `<userData>/agent-attachments/<sha256>`, 0600) and the entries keep only references. The store
 //! is swept of what no entry names. A record of attachments that cannot be read is `Attached::Corrupt`, never "none":
 //! the message would go without what it carries.
 
+use crate::agent::attachments::InlineMedia;
 use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -25,8 +26,6 @@ use super::{Clock, js_number, object, string, system_clock};
 
 /// The most one attachment may weigh (its base64 is one frame inside the link's 16 MiB).
 pub const ATTACHMENT_MAX_BYTES: usize = 10 * 1024 * 1024;
-/// Pictures past this many bytes (all of one message) land as files instead of going inline.
-pub const INLINE_IMAGE_BUDGET_BYTES: usize = 8 * 1024 * 1024;
 /// A stored attachment no outbox entry names is kept this long (an entry being made is not in any outbox yet).
 pub const ATTACHMENT_SWEEP_GRACE_MS: f64 = 60.0 * 60_000.0;
 /// An upload folder file is deleted after 24 hours (`UPLOAD_TTL_MS`).
@@ -263,21 +262,25 @@ pub fn dedupe_by_sha(list: Vec<Resolved>) -> Vec<Resolved> {
         .collect()
 }
 
-/// Which attachments go inline and which land as files. `inline` is false for a receiver that has no omp to hand a
-/// picture to (a caller outside Momo): every picture lands as a file.
-pub fn plan(resolved: Vec<Resolved>, inline: bool) -> (Vec<Resolved>, Vec<Resolved>) {
-    let mut images = Vec::new();
-    let mut files = Vec::new();
-    let mut budget = INLINE_IMAGE_BUDGET_BYTES;
-    for item in resolved {
-        if inline && is_image_type(&item.file.mime_type) && item.bytes.len() <= budget {
-            budget -= item.bytes.len();
-            images.push(item);
-        } else {
-            files.push(item);
-        }
-    }
-    (images, files)
+/// Report pictures also share a count limit. Ordinary sends keep their existing byte budget.
+/// A receiver outside Momo has no inline channel.
+pub enum Inline {
+    None,
+    Report,
+    Send,
+}
+
+pub fn plan(resolved: Vec<Resolved>, inline: Inline) -> (Vec<Resolved>, Vec<Resolved>) {
+    let mut limit = InlineMedia::TURN_LIMIT;
+    limit.count = match inline {
+        Inline::None => 0,
+        Inline::Report => limit.count,
+        Inline::Send => usize::MAX,
+    };
+    let mut used = InlineMedia::default();
+    resolved.into_iter().partition(|item| {
+        is_image_type(&item.file.mime_type) && used.admit(item.bytes.len() as u64, limit)
+    })
 }
 
 /// One picture's bytes as stock's `ImageContent`.

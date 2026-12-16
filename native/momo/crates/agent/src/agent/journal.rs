@@ -324,6 +324,12 @@ pub struct SessionMail {
     pub accepted: bool,
 }
 
+/// A sibling or checkout peer can receive a review as a plain note.
+pub fn review_verdict(text: &str) -> bool {
+    text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .any(|word| matches!(word, "APPROVE" | "CHANGES_REQUESTED"))
+}
+
 impl SessionMail {
     pub fn wakes_turn(&self) -> bool {
         self.wake && !self.folded
@@ -2670,17 +2676,18 @@ impl CliTranscriptJournal {
         &self.history[..end.min(self.history.len())]
     }
 
-    /// Decoded bytes of the images the person's messages before message `end` put into the provider's current
-    /// conversation (those from where it began holding media, [`Self::continue_as`]); a message that never reached it
-    /// put none there.
-    pub fn media_before(&self, end: usize) -> u64 {
-        self.messages_before(end)
-            .iter()
-            .enumerate()
-            .skip(self.media_from)
-            .filter(|(at, message)| message.role == ConversationRole::User && !self.not_sent(*at))
-            .map(|(_, message)| super::attachments::decoded_total(&message.attachments))
-            .sum()
+    /// Images held since the current provider conversation began, excluding messages that never reached it.
+    pub fn media_before(&self, end: usize) -> super::attachments::InlineMedia {
+        super::attachments::InlineMedia::images(
+            self.messages_before(end)
+                .iter()
+                .enumerate()
+                .skip(self.media_from)
+                .filter(|(at, message)| {
+                    message.role == ConversationRole::User && !self.not_sent(*at)
+                })
+                .flat_map(|(_, message)| &message.attachments),
+        )
     }
 
     /// Whether message `at` never reached the provider: [`Self::record_not_sent`]'s notice follows it. A CLI journal's
@@ -4804,7 +4811,7 @@ mod tests {
             .unwrap();
         assert_eq!(journal.turn_input(), 1);
         assert_eq!(journal.messages_before(1).len(), 1);
-        assert_eq!(journal.media_before(1), 100);
+        assert_eq!(journal.media_before(1).bytes, 100);
         assert!(!journal.turn_has_steps());
 
         journal.continue_as("conv-fresh", 1).unwrap();
@@ -4814,7 +4821,7 @@ mod tests {
             store.exists(&old).unwrap(),
             "the old journal stays while the turn runs"
         );
-        assert_eq!(journal.media_before(2), 50);
+        assert_eq!(journal.media_before(2).bytes, 50);
         journal.observe_event(&finished, Some(2)).unwrap();
         assert!(!store.exists(&old).unwrap());
         let header = store.header(&new).unwrap().unwrap();
@@ -4826,7 +4833,8 @@ mod tests {
         let reopened = open("conv-fresh");
         assert_eq!(reopened.omp_messages().len(), 2);
         assert_eq!(reopened.turn_input(), 2);
-        assert_eq!(reopened.media_before(2), 50);
+        assert_eq!(reopened.media_before(2).bytes, 50);
+        assert_eq!(reopened.media_before(2).count, 1);
     }
 
     /// #693: a conversation that continues another holds the earlier messages only once it answered the message that
@@ -4880,7 +4888,8 @@ mod tests {
             .record_not_sent("not sent", TurnCheckpointOutcome::Error, Some(2))
             .unwrap();
         journal.record_user("text", &[], None, Some(3)).unwrap();
-        assert_eq!(journal.media_before(journal.turn_input()), 100);
+        assert_eq!(journal.media_before(journal.turn_input()).bytes, 100);
+        assert_eq!(journal.media_before(journal.turn_input()).count, 1);
         let input = journal.turn_input();
         journal.continue_as("conv-fresh-2", input).unwrap();
         journal.handoff_delivered().unwrap();
@@ -4888,7 +4897,7 @@ mod tests {
         drop(journal);
         let reopened = open("conv-fresh-2");
         assert!(!reopened.handoff_pending(), "answered");
-        assert_eq!(reopened.media_before(input + 1), 0);
+        assert_eq!(reopened.media_before(input + 1).bytes, 0);
 
         // A crash cut the turn off: its message may have gone out.
         let mut journal = open("conv-crash");
@@ -4898,6 +4907,6 @@ mod tests {
         drop(journal);
         let mut reopened = open("conv-crash");
         reopened.record_user("next", &[], None, Some(2)).unwrap();
-        assert_eq!(reopened.media_before(reopened.turn_input()), 40);
+        assert_eq!(reopened.media_before(reopened.turn_input()).bytes, 40);
     }
 }

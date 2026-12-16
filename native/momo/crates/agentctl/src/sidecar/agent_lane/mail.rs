@@ -1,6 +1,8 @@
 //! A non-stock lane receives worker mail through its own adapter and journal.
 use super::*;
+use crate::agent::attachments::{self, InlineMedia};
 use crate::agent::journal::{JournalEntry, SessionMail};
+use crate::agentctl::journal::attachments::AttachmentStore;
 use crate::relock::Relock;
 use sha2::{Digest, Sha256};
 
@@ -31,7 +33,132 @@ fn parts(content: &Value) -> Result<(String, Vec<Value>), Fault> {
     Ok((texts.join("\n"), images))
 }
 
+/// Prefix budget, including the receipts that prevent another delivery after a restart.
+/// The waking message has first claim. Never shorten the person's own words.
+const MAIL_BYTES: usize = 32 * 1024;
+
+fn priority(note: &SessionMail) -> bool {
+    if !matches!(note.details["kind"].as_str(), Some("note" | "progress")) {
+        return true;
+    }
+    let verdict = crate::agent::journal::review_verdict;
+    note.details["text"].as_str().is_some_and(verdict)
+        || note.content.as_str().is_some_and(verdict)
+        || note.content.as_array().is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|b| b["text"].as_str().is_some_and(verdict))
+        })
+}
+
+fn mail_images(images: Vec<Value>, backend: BackendId) -> Result<Vec<TurnAttachment>, Fault> {
+    // A journal or outbox written before the sender-side limit can hold arbitrarily many.
+    let mut parsed = Vec::new();
+    for chunk in images.chunks(InlineMedia::TURN_LIMIT.count) {
+        parsed.extend(parse_turn_attachments(&json!({"images":chunk}), backend)?);
+    }
+    Ok(parsed)
+}
+
+/// Preserve the key on its own line for journal acceptance. A changed body needs an
+/// explicit end so restore can remove the entire prefix without eating the following prompt.
+fn prefix(key: &str, body: &str, references: &str, shortened: bool) -> String {
+    if !shortened && references.is_empty() {
+        format!("[{key}]\n{body}\n\n")
+    } else {
+        format!("[{key}]\n{body}{references}\n[/{key}]\n\n")
+    }
+}
+
+struct BatchNote {
+    position: usize,
+    text: String,
+    minimum: String,
+    stale: bool,
+    images: Vec<TurnAttachment>,
+}
+
+impl BatchNote {
+    fn extra(&self) -> usize {
+        self.text.len().saturating_sub(self.minimum.len())
+    }
+}
+
 impl AgentBackend {
+    /// Stock blocks carry bytes, not paths on the receiving computer. Reuse the attachment
+    /// store, refreshing its grace period even on a restored turn or a paired delivery.
+    fn keep_mail_file(&self, bytes: Vec<u8>) -> Result<PathBuf, Fault> {
+        let dir = self.accounts().user_data().join("agent-attachments");
+        let name = AttachmentStore::new(Some(dir.clone()))
+            .put_now(&Arc::new(bytes))
+            .map_err(fault)?;
+        Ok(dir.join(name))
+    }
+
+    /// Only for a single decision or list of paths larger than the entire batch.
+    /// Keep both ends (including the verdict) and a readable copy of the complete report.
+    fn oversized_report(&self, text: &str) -> Result<String, Fault> {
+        let path = self.keep_mail_file(text.as_bytes().to_vec())?;
+        let head = &text[..text.floor_char_boundary(MAIL_BYTES / 4)];
+        let tail = &text[text.ceil_char_boundary(text.len() - MAIL_BYTES / 4)..];
+        Ok(format!("{head}\n[Full report: {}]\n{tail}", path.display()))
+    }
+
+    fn limit_pictures(
+        &self,
+        pictures: Vec<TurnAttachment>,
+        used: &mut InlineMedia,
+    ) -> Result<(Vec<TurnAttachment>, String), Fault> {
+        let mut inline = Vec::new();
+        let mut references = String::new();
+        for image in pictures {
+            if used.admit(attachments::decoded_len(&image), InlineMedia::TURN_LIMIT) {
+                inline.push(image);
+            } else {
+                let path = self.keep_mail_file(attachments::decoded(&image).map_err(fault)?)?;
+                references.push_str(&format!("\nAttached: {}", path.display()));
+            }
+        }
+        Ok((inline, references))
+    }
+
+    fn batch_note(
+        &self,
+        note: &SessionMail,
+        position: usize,
+        important: bool,
+        used: &mut InlineMedia,
+    ) -> Result<BatchNote, Fault> {
+        let (body, blocks) = parts(&note.content)?;
+        let pictures = mail_images(blocks, self.backend)?;
+        let (images, refs) = self.limit_pictures(pictures, used)?;
+        let mut text = prefix(&note.key, &body, &refs, false);
+        // Reserve every decision in full before spending anything on optional text.
+        // A quiet report still needs its receipt and every file path, even when shortened.
+        let mut minimum = if important {
+            text.clone()
+        } else {
+            let paths = body
+                .lines()
+                .filter(|s| s.starts_with("Attached: "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            prefix(&note.key, &paths, &refs, true)
+        };
+        if minimum.len() > MAIL_BYTES {
+            let summary = self.oversized_report(&format!("{body}{refs}"))?;
+            text = prefix(&note.key, &summary, "", true);
+            minimum.clone_from(&text);
+        }
+        Ok(BatchNote {
+            position,
+            text,
+            minimum,
+            stale: false,
+            images,
+        })
+    }
+
     pub(super) fn mail_store(
         &self,
     ) -> Result<(crate::agent::journal::JournalStore, String), Fault> {
@@ -51,17 +178,73 @@ impl AgentBackend {
     /// A passive report enters context on the next turn. The marker travels with that input
     /// into the adapter journal, so a restored lane can distinguish notes that model already saw.
     pub(super) fn include_mail_notes(&mut self, input: &mut TurnInput) {
-        let notes = std::mem::take(&mut self.mail_notes);
-        let mut prefix = String::new();
-        for note in &notes {
-            if let Ok((text, images)) = parts(&note.content) {
-                prefix.push_str(&format!("[{}]\n{text}\n\n", note.key));
-                if let Ok(attachments) =
-                    parse_turn_attachments(&json!({"images":images}), self.backend)
-                {
-                    input.attachments.extend(attachments);
+        if self.mail_notes.is_empty() {
+            return;
+        }
+        // The current request (including a wake) already has first claim on both budgets.
+        let mut used = InlineMedia::images(&input.attachments);
+        let mut room = if input
+            .turn_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("momo-mail:"))
+        {
+            MAIL_BYTES.saturating_sub(input.prompt.len())
+        } else {
+            MAIL_BYTES
+        };
+        let mut notes = std::mem::take(&mut self.mail_notes);
+        notes.sort_by_key(|m| m.timestamp);
+        let mut order: Vec<_> = notes
+            .into_iter()
+            .enumerate()
+            .rev()
+            .map(|(i, note)| (i, priority(&note), note))
+            .collect();
+        order.sort_by_key(|(_, important, _)| !important);
+
+        let mut batch = Vec::new();
+        let mut seen = HashSet::new();
+        for (position, important, note) in order {
+            let mut budget = used;
+            let mut prepared = match self.batch_note(&note, position, important, &mut budget) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    // No marker: retry the report next turn instead of losing its picture.
+                    self.mail_notes.push(note);
+                    self.outbox.push(json!({"type":"notice","level":"error","code":error.code,"message":error.message}));
+                    continue;
+                }
+            };
+            if prepared.minimum.len() > room {
+                // Receipts and files alone can overflow. Keep these pending, including on restart.
+                self.mail_notes.push(note);
+                continue;
+            }
+            prepared.stale = !important
+                && note.details["kind"] == "progress"
+                && note.details["from"]
+                    .as_str()
+                    .is_some_and(|from| !seen.insert(from.to_owned()));
+            room -= prepared.minimum.len();
+            used = budget;
+            batch.push(prepared);
+        }
+
+        if batch.iter().map(BatchNote::extra).sum::<usize>() > room {
+            for note in &mut batch {
+                if note.stale || note.extra() > room {
+                    note.text = std::mem::take(&mut note.minimum);
+                } else {
+                    room -= note.extra();
                 }
             }
+        }
+        // Select by urgency and recency, then deliver text and pictures in matching order.
+        batch.sort_by_key(|note| note.position);
+        let mut prefix = String::new();
+        for note in batch {
+            prefix.push_str(&note.text);
+            input.attachments.extend(note.images);
         }
         input.prompt.insert_str(0, &prefix);
     }
@@ -117,7 +300,12 @@ impl AgentBackend {
                 if !text.contains(&marker) {
                     continue;
                 }
-                let mut restored = if let Some(body) = &body {
+                let end = format!("\n[/{}]\n\n", mail.key);
+                let mut restored = if let Some((before, rest)) = text.split_once(&marker)
+                    && let Some((_, after)) = rest.split_once(&end)
+                {
+                    format!("{before}{after}")
+                } else if let Some(body) = &body {
                     let with_blank = format!("{marker}{body}\n\n");
                     if text.contains(&with_blank) {
                         text.replace(&with_blank, "")
@@ -398,14 +586,14 @@ impl AgentBackend {
         {
             return Err(fault("The report belongs to another item session"));
         }
-        let (text, images) = parts(&request["content"])?;
+        let (mut text, images) = parts(&request["content"])?;
         let wake = request["triggerTurn"]
             .as_bool()
             .ok_or_else(|| fault("Missing mail delivery mode"))?;
         if text.is_empty() && images.is_empty() {
             return Err(fault("Empty report"));
         }
-        parse_turn_attachments(&json!({"images": images}), self.backend)?;
+        let pictures = mail_images(images, self.backend)?;
         let (store, journal) = self.mail_store()?;
         if !store.exists(&journal).map_err(fault)? {
             let mut header = crate::agent::journal::JournalHeader::new(&journal, self.backend);
@@ -461,6 +649,13 @@ impl AgentBackend {
                 .iter()
                 .any(|item| item.request["turnId"] == key);
             if !already_running && !queued {
+                // Bound even a wake replayed by an older sender before prompt validation.
+                let (inline, refs) = self.limit_pictures(pictures, &mut InlineMedia::default())?;
+                text.push_str(&refs);
+                if text.starts_with("<momo-mail ") && text.len() + key.len() + 3 > MAIL_BYTES {
+                    text = self.oversized_report(&text)?;
+                }
+                let images: Vec<_> = inline.iter().map(attachments::image_block).collect();
                 let prompt = json!({"type":"prompt", "turnId":key, "message":format!("[{key}]\n{text}"), "images":images});
                 if self.active_turn_in_flight() || self.is_streaming() || self.judge.waiting() {
                     self.judge.queue.push_back(super::QueuedPrompt {
@@ -503,4 +698,254 @@ pub(super) fn has_marker(history: &[Value], marker: &str) -> bool {
                 _ => false,
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    fn lane(dir: &std::path::Path) -> AgentBackend {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let handle = ResumeHandle::new(backend, "ag-mail-batch");
+        let mut lane = AgentBackend::new(backend, None, None, Some(handle));
+        lane.registry = Some(Arc::new(AdapterRegistry::with_local_tools_in(dir)));
+        lane.accounts_override = Some(crate::accounts::registry_for_dir(dir));
+        lane
+    }
+
+    fn report(index: u8, kind: &str, text: &str, png: &[u8]) -> SessionMail {
+        let body = format!("<momo-mail from=\"kid\" kind=\"{kind}\">\n{text}\n</momo-mail>");
+        let content = if png.is_empty() {
+            json!(body)
+        } else {
+            json!([{"type":"text","text":body},{"type":"image","mimeType":"image/png",
+                "data":base64::engine::general_purpose::STANDARD.encode(png)}])
+        };
+        SessionMail {
+            key: format!("momo-mail:{index}"),
+            details: json!({"from":"kid", "kind":kind, "text":text}),
+            content,
+            timestamp: index.into(),
+            wake: false,
+            folded: false,
+            accepted: false,
+        }
+    }
+
+    #[test]
+    fn mail_batch_keeps_newest_decisions_inline_and_every_other_picture_readable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let png = |i: u8| [137, 80, 78, 71, 13, 10, 26, 10, i];
+        for i in 0..18 {
+            let kind = match i {
+                0 => "question",
+                1 => "blocked",
+                2 => "done",
+                3 => "review",
+                _ => "progress",
+            };
+            lane.mail_notes.push(report(i, kind, "update", &png(i)));
+        }
+        let mut input = TurnInput::text("now?");
+        lane.include_mail_notes(&mut input);
+        assert_eq!(input.attachments.len(), 6);
+        let mut inline: Vec<_> = input
+            .attachments
+            .iter()
+            .map(|a| crate::agent::attachments::decoded(a).unwrap()[8])
+            .collect();
+        inline.sort_unstable();
+        assert_eq!(inline, [0, 1, 2, 3, 16, 17]);
+        let mut files: Vec<_> = input
+            .prompt
+            .lines()
+            .filter_map(|s| s.strip_prefix("Attached: "))
+            .map(|path| std::fs::read(path).unwrap()[8])
+            .collect();
+        files.sort_unstable();
+        assert_eq!(files, (4..16).collect::<Vec<_>>());
+        assert!(input.prompt.ends_with("now?"));
+    }
+
+    #[test]
+    fn mail_batch_caps_a_legacy_wake_before_queueing_and_deduplicates_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        lane.turn_state.relock().active_turn_in_flight = true;
+        let mut content = vec![json!({"type":"text","text":"done"})];
+        content.extend((0..18u8).map(|i| {
+            json!({"type":"image","mimeType":"image/png",
+            "data":base64::engine::general_purpose::STANDARD.encode([i])})
+        }));
+        let request = json!({"type":"agent_control_mail","details":{"id":"legacy","kind":"done"},
+            "content":content,"triggerTurn":true});
+        for seq in 1..=2 {
+            lane.receive_mail(
+                &request,
+                "tab",
+                "/w",
+                seq,
+                1,
+                seq,
+                mpsc::unbounded_channel().0,
+            )
+            .unwrap();
+        }
+        assert_eq!(lane.judge.queue.len(), 1);
+        let wake = &lane.judge.queue[0].request;
+        assert_eq!(wake["images"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            wake["message"]
+                .as_str()
+                .unwrap()
+                .matches("Attached: ")
+                .count(),
+            12
+        );
+    }
+
+    #[test]
+    fn mail_batch_shares_the_byte_budget_with_the_waking_report() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        lane.mail_notes
+            .push(report(0, "progress", "first", &[1, 2]));
+        let mut input = TurnInput::text("[momo-mail:wake]\nimportant");
+        input.turn_id = Some("momo-mail:wake".into());
+        let almost_full = vec![0u8; 8 * 1024 * 1024 - 1];
+        input.attachments.push(TurnAttachment {
+            name: "wake.png".into(),
+            mime_type: "image/png".into(),
+            data_base64: Some(base64::engine::general_purpose::STANDARD.encode(almost_full)),
+            path: None,
+        });
+        lane.include_mail_notes(&mut input);
+        assert_eq!(input.attachments.len(), 1);
+        assert_eq!(input.attachments[0].name, "wake.png");
+        assert!(input.prompt.contains("Attached: "));
+    }
+
+    #[test]
+    fn mail_batch_restores_the_original_request_and_does_not_requeue_shortened_notes() {
+        use crate::agent::backends::direct_api::ConversationMessage;
+        use crate::agent::journal::{
+            JournalHeader, conversation_messages_to_omp_transcript_with_timestamps,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let (store, id) = lane.mail_store().unwrap();
+        store
+            .create_new(&JournalHeader::new(&id, lane.backend))
+            .unwrap();
+        let long = format!("{}\nAttached: /up/file.png", "stale".repeat(10_000));
+        for note in [
+            report(1, "progress", &long, &[]),
+            report(2, "done", "all done", &[]),
+        ] {
+            store.append_entry(&id, &note.entry().unwrap()).unwrap();
+            lane.mail_notes.push(note);
+        }
+        let mut input = TurnInput::text("실제 요청");
+        lane.include_mail_notes(&mut input);
+        assert!(input.prompt.contains("Attached: /up/file.png"));
+        assert!(input.prompt.contains("all done"));
+        assert!(!input.prompt.contains("stale"));
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 3,
+                    message: ConversationMessage::user(input.prompt),
+                },
+            )
+            .unwrap();
+        let saved = store.load(&id).unwrap();
+        assert!(saved.mail.values().all(|m| m.accepted));
+        lane.transcript.hydrate_history(
+            "ag-mail-batch",
+            conversation_messages_to_omp_transcript_with_timestamps(
+                saved.messages,
+                &saved.message_timestamps,
+            ),
+        );
+        lane.restore_mail(true).unwrap();
+        assert!(lane.mail_notes.is_empty());
+        let user = lane
+            .transcript
+            .history
+            .iter()
+            .find(|m| m["role"] == "user")
+            .unwrap();
+        assert_eq!(
+            user.pointer("/content/0/text").unwrap_or(&user["content"]),
+            "실제 요청"
+        );
+    }
+
+    #[test]
+    fn mail_batch_keeps_an_oversized_decision_readable_without_cutting_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let body = format!("{}\nCHANGES_REQUESTED", "수정".repeat(MAIL_BYTES / 4));
+        let note = report(0, "review", &body, &[]);
+        let original = note.content.clone();
+        lane.mail_notes.push(note);
+        let mut input = TurnInput::text("next");
+        lane.include_mail_notes(&mut input);
+        assert!(input.prompt.len() <= MAIL_BYTES);
+        assert!(input.prompt.contains("CHANGES_REQUESTED"));
+        let path = input
+            .prompt
+            .split_once("[Full report: ")
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0;
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            original.as_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn mail_batch_sheds_old_progress_before_questions_decisions_and_the_current_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let decisions = [
+            ("done", "completed"),
+            ("question", "which one?"),
+            ("blocked", "missing input"),
+            ("review", "verdict"),
+            ("note", "APPROVE"),
+            ("progress", "CHANGES_REQUESTED"),
+        ];
+        lane.mail_notes
+            .push(report(0, "progress", &"stale".repeat(16_000), &[]));
+        for (i, (kind, text)) in decisions.iter().enumerate() {
+            lane.mail_notes.push(report(i as u8 + 1, kind, text, &[]));
+        }
+        lane.mail_notes
+            .push(report(7, "note", &"outdated".repeat(10_000), &[]));
+        lane.mail_notes
+            .push(report(8, "progress", "most recent", &[]));
+        let mut input = TurnInput::text("current request");
+        lane.include_mail_notes(&mut input);
+        assert!(input.prompt.len() <= 32 * 1024, "{}", input.prompt.len());
+        for (_, text) in decisions {
+            assert!(input.prompt.contains(text));
+        }
+        assert!(input.prompt.contains("most recent"));
+        assert!(!input.prompt.contains("stale"));
+        assert!(input.prompt.ends_with("current request"));
+        for i in 0..9 {
+            assert!(
+                input.prompt.contains(&format!("[momo-mail:{i}]\n")),
+                "keep journal acknowledgement"
+            );
+        }
+    }
 }

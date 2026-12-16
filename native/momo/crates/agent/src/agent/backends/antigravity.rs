@@ -2672,6 +2672,8 @@ struct AntigravitySessionRuntime {
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
     guard_refusals: StdMutex<BotRefusals>,
+    /// Only excess images without a source path need a temporary file. Release them with this session.
+    image_files: StdMutex<Vec<tempfile::TempPath>>,
 }
 
 impl AntigravitySessionRuntime {
@@ -4040,6 +4042,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 active_acp_session_id: Arc::new(StdMutex::new(None)),
                 pending_handoff_history: StdMutex::new(handoff_history),
                 guard_refusals: StdMutex::default(),
+                image_files: StdMutex::default(),
             });
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
             session.set_resume_handle(journal_handle);
@@ -4064,8 +4067,12 @@ impl AgentAdapter for AntigravityCliAdapter {
         let shared_pool = Arc::clone(&self.shared_pool);
         let cancel_grace = self.cancel_grace;
         Box::pin(async move {
-            crate::agent::attachments::validate(backend, &input.attachments)?;
             let runtime = runtime?;
+            let mut input = input;
+            // Journal exactly the images sent. Both the first prompt and any recovery use this same input.
+            crate::agent::attachments::validate(backend, &input.attachments)?;
+            let files = media::prepare(&mut input)?;
+            runtime.image_files.relock().extend(files);
             let my_gen = input.turn_gen;
             runtime.journal.record_user(&input)?;
             // Where this message is in the journal: a new conversation that continues the chat gets what came
@@ -4141,7 +4148,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                 // agy refuses a request whose images pass its limit, and its conversation keeps every image it was
                 // sent ([`media`]). A message over the limit on its own is not sent; one that would take the images
                 // Momo sent into the conversation past the budget goes on in a new conversation at once.
-                let turn_media = crate::agent::attachments::decoded_total(&input.attachments);
+                let turn_media = crate::agent::attachments::InlineMedia::images(&input.attachments);
                 let new_conversation = runtime_bg
                     .journal
                     .current_resume_handle()
@@ -4164,8 +4171,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                 } else {
                     Opening::Current
                 };
-                let session_ready = if turn_media > media::REQUEST_LIMIT {
-                    let message = media::too_large(turn_media);
+                let session_ready = if turn_media.bytes > media::REQUEST_LIMIT {
+                    let message = media::too_large(turn_media.bytes);
                     Some(Err((
                         message.clone(),
                         media::LIMIT_CODE.to_owned(),
@@ -8954,6 +8961,7 @@ done"#;
     /// appended (#650).
     #[cfg(unix)]
     struct AgyScript {
+        refusal: &'static str,
         refuse: &'static str,
         fail: &'static str,
         hold_once: &'static str,
@@ -8963,6 +8971,7 @@ done"#;
     /// `conv-full` holds more images than agy takes; every other conversation answers.
     #[cfg(unix)]
     const FULL: AgyScript = AgyScript {
+        refusal: AGY_MEDIA_REFUSAL,
         refuse: "conv-full",
         fail: "-",
         hold_once: "-",
@@ -9024,7 +9033,7 @@ done"#,
             fail = script.fail,
             hold_once = script.hold_once,
             model_fails = script.model_fails,
-            refusal = AGY_MEDIA_REFUSAL,
+            refusal = script.refusal,
         );
         fake_agy(dir, "1.5.23", &body)
     }
@@ -9316,6 +9325,85 @@ done"#,
         assert_eq!(finished_handle(&seen).0, TurnFinishReason::Error);
         assert_eq!(rpc_calls(fresh.path(), "session/new"), 1);
         assert_eq!(prompts_sent(fresh.path()).len(), 1);
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_mail_batch_is_bounded_even_on_the_first_prompt_after_a_400() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        journal_with_image(&store, dir.path(), "conv-full", png("old.png", "b2xk"));
+        let binary = media_agy(
+            dir.path(),
+            &AgyScript {
+                refusal: "HTTP 400 INVALID_ARGUMENT: Too many images in the request",
+                ..FULL
+            },
+        );
+        let adapter = AntigravityCliAdapter::with_binary(binary).with_journal_store(store);
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
+        let images = (0..18)
+            .map(|i| {
+                let mut image = png(&format!("shot{i}.png"), "bm93");
+                image.path = Some(dir.path().join(&image.name));
+                image
+            })
+            .collect();
+        adapter
+            .send_turn(&session, media_turn("check", 1, images))
+            .await
+            .unwrap();
+        let seen = until_finished(&mut events).await;
+        let prompts = prompts_sent(dir.path());
+        for frame in &prompts {
+            let blocks = frame["params"]["prompt"].as_array().unwrap();
+            assert_eq!(blocks.len(), 7);
+            let text = blocks[0]["text"].as_str().unwrap();
+            for i in 6..18 {
+                assert!(
+                    text.contains(
+                        &dir.path()
+                            .join(format!("shot{i}.png"))
+                            .display()
+                            .to_string()
+                    )
+                );
+            }
+        }
+        assert_eq!(
+            rpc_sessions(dir.path(), "session/prompt"),
+            ["conv-full", "conv-fresh-1"]
+        );
+        assert_eq!(error_codes(&seen), [media::CONTINUED_CODE], "{seen:?}");
+        assert_eq!(finished_handle(&seen).0, TurnFinishReason::Completed);
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_mail_batch_rolls_over_by_count_before_sending_the_twelfth_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(dir.path(), false))
+            .with_journal_store(store);
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), None).await;
+        for (i, count) in [6, 5, 1, 1].into_iter().enumerate() {
+            let turn = media_turn("check", i as u64 + 1, vec![png("tiny.png", "YQ=="); count]);
+            adapter.send_turn(&session, turn).await.unwrap();
+            let seen = until_finished(&mut events).await;
+            assert_eq!(seen.iter().any(is_continued_notice), i == 2, "{seen:?}");
+            assert_eq!(finished_handle(&seen).0, TurnFinishReason::Completed);
+        }
+        assert_eq!(
+            rpc_sessions(dir.path(), "session/prompt"),
+            [
+                "conv-fresh-1",
+                "conv-fresh-1",
+                "conv-fresh-2",
+                "conv-fresh-2"
+            ]
+        );
         adapter.stop(&mut session).await.unwrap();
     }
 

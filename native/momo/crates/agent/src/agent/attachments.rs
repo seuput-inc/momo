@@ -1,8 +1,43 @@
-use super::types::{AgentError, BackendId, TurnAttachment};
+use super::types::{AgentError, BackendId, ProviderCliKind, TurnAttachment};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
+/// Decoded inline images. A report, a batch of reports and an agy prompt share the same ceiling.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct InlineMedia {
+    pub count: usize,
+    pub bytes: u64,
+}
+
+impl InlineMedia {
+    pub const TURN_LIMIT: Self = Self {
+        count: 6,
+        bytes: 8 * 1024 * 1024,
+    };
+
+    pub fn images<'a>(images: impl IntoIterator<Item = &'a TurnAttachment>) -> Self {
+        let mut total = Self::default();
+        for image in images {
+            total.count += 1;
+            total.bytes = total.bytes.saturating_add(decoded_len(image));
+        }
+        total
+    }
+
+    /// Reserve only a picture that fits, so a large file never crowds out a later small one.
+    pub fn admit(&mut self, bytes: u64, limit: Self) -> bool {
+        if self.count >= limit.count || bytes > limit.bytes.saturating_sub(self.bytes) {
+            return false;
+        }
+        self.count += 1;
+        self.bytes += bytes;
+        true
+    }
+}
+
 pub fn validate(backend: BackendId, attachments: &[TurnAttachment]) -> Result<(), AgentError> {
+    // Antigravity admits only a bounded subset to ACP and turns the rest into file references.
+    let demotes = backend == BackendId::ProviderCli(ProviderCliKind::Antigravity);
     let mut images = 0;
     for att in attachments {
         let mime = att.mime_type.trim().to_ascii_lowercase();
@@ -19,12 +54,14 @@ pub fn validate(backend: BackendId, attachments: &[TurnAttachment]) -> Result<()
             });
         }
         images += usize::from(image);
-        if images > 20 {
+        if images > 20 && !demotes {
             return Err(AgentError::InvalidSpec {
                 message: "At most 20 images may be attached".into(),
             });
         }
-        decoded(att)?;
+        if !(demotes && att.path.is_some() && att.data_base64.is_none()) {
+            decoded(att)?;
+        }
     }
     Ok(())
 }
@@ -49,11 +86,6 @@ pub fn decoded(att: &TurnAttachment) -> Result<Vec<u8>, AgentError> {
 pub fn decoded_len(att: &TurnAttachment) -> u64 {
     let data = att.data_base64.as_deref().unwrap_or_default();
     data.trim_end_matches('=').len() as u64 * 3 / 4
-}
-
-/// What `attachments` come to once decoded ([`decoded_len`]).
-pub fn decoded_total<'a>(attachments: impl IntoIterator<Item = &'a TurnAttachment>) -> u64 {
-    attachments.into_iter().map(decoded_len).sum()
 }
 
 pub fn image_block(att: &TurnAttachment) -> Value {
@@ -104,7 +136,10 @@ fn decoded_len_matches_the_decoded_payload() {
             decoded(&att).map_or(0, |d| d.len() as u64)
         );
     }
-    assert_eq!(decoded_total(&pictures()), 2);
+    assert_eq!(
+        InlineMedia::images(&pictures()),
+        InlineMedia { count: 2, bytes: 2 }
+    );
 }
 
 #[test]
