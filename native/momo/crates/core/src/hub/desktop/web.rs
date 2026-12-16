@@ -67,6 +67,11 @@ impl Host {
     pub(super) fn window(&self, device: &Value) -> Option<i64> {
         self.windows.relock().get(device.as_str()?).copied()
     }
+
+    /// The host role's keep-awake policy, once opened (`awake.rs` asks the shell for its blocker).
+    pub(super) fn awake_policy(&self) -> Option<u64> {
+        self.awake.get().copied()
+    }
 }
 
 pub(super) async fn pool(method: &'static str, params: Value) -> R<Value> {
@@ -146,6 +151,8 @@ impl Services {
             .as_u64()
             .ok_or_else(|| Fault::internal("Missing devices service"))?;
         let _ = self.devices.set(devices);
+        // The switch above was read from the file: a toggle since then, and the running devices, reach the role now.
+        self.awake_host_opened();
         if let Some(owner) = crate::remote::devices::instance(devices) {
             owner.bind_desktop(peer_request);
         }

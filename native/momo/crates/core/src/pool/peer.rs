@@ -207,6 +207,20 @@ pub(crate) fn disconnected(link: u64, revoked: bool) {
     });
 }
 
+/// The paired devices whose tab here runs a turn (main's `HostServices.runningPeers` before the native cutover): the
+/// host role's keep-awake and its "used by" list count them (`remote.devices.configure {runningPeers}`).
+pub(super) fn running_peers(ctx: &Ctx) -> std::collections::BTreeSet<String> {
+    TABS.with_borrow(|book| {
+        book.views
+            .iter()
+            .filter(|(_, view)| {
+                view.owner && ctx.with(|p| p.entry(&view.tab).is_some_and(|e| e.busy()))
+            })
+            .map(|((peer, _), _)| peer.clone())
+            .collect()
+    })
+}
+
 fn held_open(ctx: &Ctx, tab: &str, id: u64) -> bool {
     ctx.with(|p| {
         p.entry(tab).is_some_and(|e| {

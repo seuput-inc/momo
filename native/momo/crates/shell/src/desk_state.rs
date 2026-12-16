@@ -97,6 +97,11 @@ impl Blockers {
         self.live.remove(id).is_some()
     }
 
+    /// What `id` holds, if it is live: a change the OS refused puts it back.
+    pub fn kind(&self, id: &str) -> Option<BlockerKind> {
+        self.live.get(id).copied()
+    }
+
     /// `(keep the system awake, keep the display on)`; a display blocker also keeps the system awake.
     pub fn wanted(&self) -> (bool, bool) {
         let display = self.live.values().any(|k| *k == BlockerKind::DisplaySleep);
@@ -154,6 +159,8 @@ mod tests {
         assert_eq!(b.wanted(), (true, false));
         b.start("2".into(), BlockerKind::DisplaySleep);
         assert_eq!(b.wanted(), (true, true));
+        assert_eq!(b.kind("2"), Some(BlockerKind::DisplaySleep));
+        assert_eq!(b.kind("3"), None);
         assert!(b.stop("2"));
         assert!(!b.stop("2"));
         assert_eq!(b.wanted(), (true, false));

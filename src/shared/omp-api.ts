@@ -555,6 +555,12 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			onState: on(IPC_EVENTS.DISK_CARE_STATE),
 		},
 
+		keepAwake: {
+			getState: call(IPC_COMMANDS.KEEP_AWAKE_GET_STATE),
+			setManualHold: hold => transport.invoke(IPC_COMMANDS.KEEP_AWAKE_SET_MANUAL_HOLD, hold === true),
+			onState: on(IPC_EVENTS.KEEP_AWAKE_STATE),
+		},
+
 		githubAuth: {
 			refresh: force => transport.invoke(IPC_COMMANDS.GITHUB_AUTH_REFRESH, force === true),
 			startLogin: call(IPC_COMMANDS.GITHUB_AUTH_LOGIN_START),

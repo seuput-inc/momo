@@ -1,10 +1,12 @@
 //! Keep-awake's policy (native-rust ledger R5; was `src/main/remote/keep-awake.ts`'s `KeepAwakePolicy`): while the
 //! option is on and a paired device is connected, or a host tab runs a turn, this computer must not sleep. The
 //! blocker is wanted at once and let go after a quiet period, so a device that drops and reconnects does not flap it;
-//! turning the option off lets it go immediately. Electron's `powerSaveBlocker` stays in main, which starts one on
-//! `held: true` and stops it on `held: false`; this only decides when.
+//! turning the option off lets it go immediately. This only decides when: the desktop services that opened the policy
+//! (`core/src/hub/desktop/awake.rs`) ask the shell for the OS blocker on `held: true` and let it go on `held: false`
+//! (`power.blockerStart`/`power.blockerStop`, `tauri-shell/src/native_services/power.rs`).
 //!
-//! One policy per use, each by its number: main's own tabs ("keep awake while working") and the host role's devices.
+//! One policy per use, each by its number: this computer's own tabs ("keep awake while working"), the person's manual
+//! hold and the host role's devices.
 //! Methods: `keepAwake.open {releaseMs?}` → `{policy}`, `keepAwake.update {policy, enabled, connected, running}` →
 //! `{held}` (answered after the events the update caused), `keepAwake.dispose {policy}`. Event: `keepAwake.changed
 //! {policy, held, own}` each time `held` flips; `own` is true for the quiet period's release, the one change that
@@ -215,7 +217,7 @@ pub fn register(registry: &mut Registry) {
     lid::register(registry);
 }
 
-pub use lid::close_connection;
+pub use lid::{close_connection, set_power as lid_power};
 /// The quiet period main gave when it did not name one: a minute, as `KEEP_AWAKE_RELEASE_MS` was.
 const DEFAULT_RELEASE: Duration = Duration::from_secs(60);
 

@@ -369,8 +369,9 @@ own `tauri-shell/src/sys/clipboard.rs` / `sys_mac/clipboard.rs` (the password co
 | `theme.facts` | Node | `{}` | `{dark, highContrast, inverted, reducedMotion, system}`: the effective facts under the current source, `system` the OS's own `{dark, highContrast, inverted}` (a forced source hides it from the effective ones). Nothing pushes them (no `theme.changed` since H final's nineteenth unit): Node asks for `nativeTheme.shouldUseDarkColorsAsync()` and `systemPreferences.getAnimationSettingsAsync()` |
 | `power.event` (event) | shell→Node | `{name: "suspend"\|"resume"\|"lock-screen"\|"unlock-screen"\|"on-ac"\|"on-battery"\|"shutdown", onBattery?: boolean}` | `on-ac`/`on-battery` update the mirrored `isOnBatteryPower()` |
 | `power.idleTime` | Node | `{}` | `{seconds}` — idle input time (`GetLastInputInfo` / `CGEventSourceSecondsSinceLastEventType`) |
-| `power.blockerStart` | Node | `{id, type: "prevent-app-suspension"\|"prevent-display-sleep"}` | `{}` — `id` is Node's (Electron's `start()` returns it at once) |
-| `power.blockerStop` | Node | `{id}` | `{}` |
+| `power.blockerStart` | Node, core → shell port | `{id, type: "prevent-app-suspension"\|"prevent-display-sleep"}` | `{}` — `id` is Node's (Electron's `start()` returns it at once). Tauri: momo-core's keep-awake asks it on the shell's port (`crates/core/src/hub/desktop/awake.rs`, id `keepAwake:<policy>`), answered on the UI thread, whose execution state `SetThreadExecutionState` sets (`power::core_ask`); the blockers a core asked for go when that core ends or the next one starts (`power::core_gone`). A missing `id` or an unknown `type` → `invalid`, a refused OS call → `failed` |
+| `power.blockerStop` | Node, core → shell port | `{id}` | `{}` |
+| `desktop.power` (push) | shell → core | `{onAc}` | Tauri: each change of the power source, for the core's lid (`keepawake::lid_power`); the source at the desktop's start is `desktop.start`'s `tools.onBattery` |
 | `net.online` (event) | shell→Node | `{online}` | mirrors `net.isOnline()` |
 
 No `shortcut.*`: the window shortcut (`CommandOrControl+Shift+O`, `window.toggle`) is the shell's own; `entry.rs`

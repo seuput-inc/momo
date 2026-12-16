@@ -408,6 +408,10 @@ fn service_options(
     let enabled = |key: &str| env(key).as_deref() == Some("1");
     let installer = env("MOMO_TEST_INSTALLER");
     let unattended = packaged && !enabled("MOMO_HEADLESS");
+    let isolated = d
+        .argv
+        .iter()
+        .any(|arg| arg == "--user-data-dir" || arg.starts_with("--user-data-dir="));
     let scheduled = |flag: &str| {
         if installer.is_some() {
             enabled(flag)
@@ -446,7 +450,10 @@ fn service_options(
         "bunInstall":env("BUN_INSTALL").map(PathBuf::from).unwrap_or_else(||std::env::home_dir().unwrap_or_default().join(".bun")),
         "agentDir":crate::node_path::omp_agent_dir(),"memoryBundle":bundle("ai-memory-bin"),"memoryAutomatic":!safe && (unattended || binary.is_some()),
         "memoryBinary":binary,"diskAutomatic":unattended,
-        "isolated":d.argv.iter().any(|arg|arg=="--user-data-dir" || arg.starts_with("--user-data-dir=")),
+        "isolated":isolated,
+        // The lid setting is the machine's: a headless or test launch (a private profile) never changes it, since a
+        // killed one would leave it changed, and an isolated second instance must not undo the running one's hold.
+        "lid":!enabled("MOMO_HEADLESS") && !isolated && env(shell_core::startup::USER_DATA_ENV).is_none(),
         "staticRoot":crate::RUNTIME.get().map(|r|&r.renderer),
     });
     // Only the unpackaged test shell with an explicit private profile may
@@ -520,6 +527,8 @@ fn bind(d: &Desktop, recovering: bool) -> Result<Value, WireError> {
     );
     tools["appUpdate"] = crate::core_shell::update_options();
     tools["online"] = json!(crate::native_services::system::online());
+    // The lid's power source at the start; each change after it is pushed (`desktop.power`, `power.rs`).
+    tools["onBattery"] = json!(crate::native_services::system::on_battery());
     let mut result = call(
         "desktop.start",
         json!({"argv":d.argv,"windows":windows,"recovering":recovering,"tools":tools}),
@@ -686,6 +695,21 @@ mod tests {
                     .all(|v| v == timers)
             );
         }
+        // Only a launch on the person's own profile, shown, may change the lid setting.
+        assert_eq!(opts(true, false, &[])["lid"], true);
+        assert_eq!(opts(false, false, &[])["lid"], true);
+        assert_eq!(opts(true, false, &["MOMO_HEADLESS"])["lid"], false);
+        assert_eq!(
+            opts(false, false, &["MOMO_TEST_USER_DATA_DIR"])["lid"],
+            false
+        );
+        let mut private = desktop();
+        private.argv.push("--user-data-dir=profile".into());
+        let isolated = service_options(&private, true, false, "1.2.3", |_| None);
+        assert_eq!(
+            (isolated["isolated"].clone(), isolated["lid"].clone()),
+            (json!(true), json!(false))
+        );
         let test = opts(
             false,
             false,

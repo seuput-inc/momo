@@ -154,6 +154,21 @@ export interface IpcHostSchedules {
 	state: SchedulesState;
 }
 
+/**
+ * This computer's keep-awake (the core's `hub/desktop/awake.rs`), as `KEEP_AWAKE_GET_STATE` answers and
+ * `KEEP_AWAKE_STATE` pushes it whenever a field changes.
+ */
+export interface KeepAwakeState {
+	/** General's "Keep this computer awake while it is used" (`keepAwakeWhileWorking`): held while a tab runs a turn. */
+	workingEnabled: boolean;
+	/** The person's pin: awake now, idle or not, until cleared or the app quits (never saved). */
+	manualHold: boolean;
+	/** The OS sleep blocker is held right now (work, the manual hold or paired devices using this computer). */
+	blocking: boolean;
+	/** A charging laptop's lid close is kept from sleeping it (macOS `caffeinate -s`, Windows' AC lid action). */
+	lidBlocking: boolean;
+}
+
 export const IPC_EVENTS = {
 	/** Batched agent session events (16ms cadence) */
 	EVENTS_BATCH: "rpc:events",
@@ -247,6 +262,8 @@ export const IPC_EVENTS = {
 	HOST_OMP_UPDATE_STATE: "host-omp-update:state",
 	/** Disk care ran, measured or started (src/main/disk/); payload is the whole DiskCareState. */
 	DISK_CARE_STATE: "disk-care:state",
+	/** This computer's keep-awake changed (the core's `hub/desktop/awake.rs`); payload is the whole KeepAwakeState. */
+	KEEP_AWAKE_STATE: "keep-awake:state",
 	/** A paired host's scheduled runs changed (pushed by the host over the link); payload is an IpcHostSchedules. */
 	HOST_SCHEDULES_STATE: "host-schedules:state",
 	/** The tool CLIs' automatic updates changed (the core's `tools/cli`); payload is the whole CliUpdateState. */
@@ -543,6 +560,10 @@ export const IPC_COMMANDS = {
 	DISK_CARE_GET_STATE: "disk-care:get-state",
 	/** Run disk care now (joins a run already going); resolves when it ends */
 	DISK_CARE_RUN: "disk-care:run",
+	/** This computer's keep-awake: whole KeepAwakeState snapshot */
+	KEEP_AWAKE_GET_STATE: "keep-awake:get-state",
+	/** Pin (true) or let go of (false) the manual keep-awake hold; answers the KeepAwakeState after it */
+	KEEP_AWAKE_SET_MANUAL_HOLD: "keep-awake:set-manual-hold",
 	/** The tool CLIs' automatic updates (the core's `tools/cli`): whole CliUpdateState snapshot */
 	CLI_UPDATE_GET_STATE: "cli-update:get-state",
 	/** Check and update one tool (a CliToolId) or all now, whatever the pref says (runs in the background) */
@@ -3193,6 +3214,13 @@ export interface OmpApi {
 		getState(): Promise<DiskCareState>;
 		run(): Promise<DiskCareState>;
 		onState(callback: (state: DiskCareState) => void): () => void;
+	};
+	/** This computer's keep-awake: the work switch, the person's manual hold, and whether the OS blocker and the lid hold. */
+	keepAwake: {
+		getState(): Promise<KeepAwakeState>;
+		/** Keep this computer awake now, idle or not (true), or go back to General's switch (false). */
+		setManualHold(hold: boolean): Promise<KeepAwakeState>;
+		onState(callback: (state: KeepAwakeState) => void): () => void;
 	};
 	/** This computer's tool CLIs (Claude Code, Codex, Gemini, Cursor Agent, gh, Node…), kept current by its own updater. */
 	cliUpdate: {

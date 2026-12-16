@@ -98,6 +98,8 @@
 		"host-omp-update:get",
 		"host-omp-update:now",
 		"image:to-model",
+		"keep-awake:get-state",
+		"keep-awake:set-manual-hold",
 		"log:snapshot",
 		"mail-accounts:command",
 		"mobile-web:blocks-list",

@@ -782,6 +782,7 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
             // no second sidecar mirror to register or release.
             "acquired" => Ok(json!(false)),
             "onRunningChange" => {
+                crate::hub::desktop::work_running(ctx.any_in_flight(), peer::running_peers(&ctx));
                 if let Some(tab) = item["aborted"].as_str() {
                     desktop_autopilot::aborted(tab).await;
                 }

@@ -966,6 +966,16 @@
 			"permission": "host-admin",
 			"mode": "pass"
 		},
+		"keep-awake:get-state": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"keep-awake:set-manual-hold": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
 		"host-desktop:get": {
 			"dir": "invoke",
 			"permission": "workspace",
@@ -1559,6 +1569,10 @@
 			"mode": "pass"
 		},
 		"disk-care:state": {
+			"dir": "push",
+			"mode": "pass"
+		},
+		"keep-awake:state": {
 			"dir": "push",
 			"mode": "pass"
 		},

@@ -1,10 +1,14 @@
 //! One OS lid setting shared by the work and host policies on a charging laptop.
+//!
+//! Events to the owner: `keepAwake.lidLog {message, details}` (the runtime log's `keep-awake` lines) and
+//! `keepAwake.lidState {held}` each time the OS setting is known to be held or no longer held (the status bar's
+//! `lidBlocking`). A failed command reads not held: it may have left part of a change, never a hold to count on.
 use super::State;
 use crate::server::{Call, Events, Fault, Registry, Reply, at_once};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
@@ -69,6 +73,14 @@ async fn run<B: Backend>(
             &json!({ "message": message, "details": details }),
         );
     };
+    let mut told = false;
+    let mut tell = |held: Option<bool>| {
+        let now = held == Some(true);
+        if now != told {
+            told = now;
+            events.send("keepAwake.lidState", &json!({ "held": now }));
+        }
+    };
     let mut recovered = false;
     let mut laptop = None;
     // A failed command may already have changed the OS. Reconcile even if the next input
@@ -126,11 +138,13 @@ async fn run<B: Backend>(
             match result {
                 Ok(mut details) => {
                     held = Some(want);
+                    tell(held);
                     details["reason"] = reason.into();
                     log(if want { "held" } else { "released" }, details);
                 }
                 Err(error) => {
                     held = None;
+                    tell(held);
                     log(
                         "failed",
                         json!({"step": step, "reason": reason, "error": error}),
@@ -144,7 +158,9 @@ async fn run<B: Backend>(
     }
 
     // Even an unsuccessful hold can leave a partial change. Await restoration before acknowledging shutdown.
-    match backend.release().await {
+    let released = backend.release().await;
+    tell(Some(false));
+    match released {
         Ok(()) => {
             if held == Some(true) {
                 log("released", json!({"reason": "quit"}));
@@ -211,10 +227,16 @@ fn ensure_lid<'a>(state: &'a mut State, events: &Events, power: &Power) -> Resul
     Ok(lid)
 }
 
-fn power(call: Call) -> Result<Reply, Fault> {
-    let power: Power = call.params()?;
+/// `keepAwake.lidPower` for `events`' owner (the desktop services, whose work, manual and host policies the lid counts):
+/// starts the worker on first use, then passes each change of the power source on. A connection's `lidPower` is this
+/// with its own events.
+pub fn set_power(events: &Events, user_data: &Path, on_ac: bool) -> Result<(), Fault> {
+    let power = Power {
+        user_data: user_data.to_owned(),
+        on_ac,
+    };
     let mut state = super::state();
-    let lid = ensure_lid(&mut state, &call.events, &power)?;
+    let lid = ensure_lid(&mut state, events, &power)?;
     lid.inputs.send_if_modified(|input| {
         if input.on_ac == power.on_ac {
             return false;
@@ -227,6 +249,12 @@ fn power(call: Call) -> Result<Reply, Fault> {
         };
         true
     });
+    Ok(())
+}
+
+fn power(call: Call) -> Result<Reply, Fault> {
+    let power: Power = call.params()?;
+    set_power(&call.events, &power.user_data, power.on_ac)?;
     Reply::json(&())
 }
 

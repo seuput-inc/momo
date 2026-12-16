@@ -137,6 +137,7 @@ pub fn registry() -> Registry {
     });
     crate::glab::register(&mut registry);
     crate::keepawake::register(&mut registry);
+    crate::hub::desktop::register_awake(&mut registry);
     crate::notebook::register(&mut registry);
     crate::logs::register(&mut registry);
     crate::mcp_hub::register(&mut registry);
@@ -254,12 +255,15 @@ async fn close_background(ending: &Events) -> Closing<'_, Result<(), Fault>> {
 }
 
 /// What every subsystem closes once a connection's input ended (listeners outlive their starting request, not the
-/// input); answers what the end awaits after every request ended.
-async fn close_first(ending: &Events) -> Closing<'_, ()> {
+/// input); answers what the end awaits after every request ended. The connection's ports close first: nobody is left
+/// to answer an ask on them, so a teardown step that asks (the desktop's keep-awake letting go of its blockers) fails
+/// at once (`port_closed`) instead of waiting out its bound while the owner's `STOP_KILL` runs. `desktop.teardown`
+/// keeps them: the shell is still there to answer.
+pub(crate) async fn close_first(ending: &Events) -> Closing<'_, ()> {
+    crate::ports::close_all(ending);
     let closing = close_background(ending).await;
     crate::stock::close_all(ending).await;
     crate::sidecar::close_all(ending).await;
-    crate::ports::close_all(ending);
     Box::pin(async move {
         let _ = closing.await;
         crate::web::store::flush_all().await;
@@ -267,7 +271,9 @@ async fn close_first(ending: &Events) -> Closing<'_, ()> {
 }
 
 /// Checked again as each request in flight ends, including one that was still binding a listener when the input ended.
+/// Its ports close first, as in `close_first`.
 async fn close_again(ending: &Events) {
+    crate::ports::close_all(ending);
     crate::hub::desktop::close(ending).await;
     crate::control::close_all(ending).await;
     crate::ssh::close_all(ending);
@@ -276,7 +282,6 @@ async fn close_again(ending: &Events) {
     crate::gh::auth::close(ending);
     crate::stock::close_all(ending).await;
     crate::sidecar::close_all(ending).await;
-    crate::ports::close_all(ending);
 }
 
 #[derive(serde::Deserialize)]
