@@ -1,9 +1,11 @@
 mod sys;
 
 use std::sync::Arc;
+use tokio::sync::oneshot;
 
 use super::model::{
-    AxSnapshot, Bounds, Consumer, FrameDisposition, SurfaceError, SurfaceKey, TextInputState,
+    AxSnapshot, Bounds, Consumer, EncodedFrame, FrameDisposition, SurfaceError, SurfaceKey,
+    TextInputState,
 };
 use super::shared::{FramePublisher, Shared};
 
@@ -26,6 +28,32 @@ impl NativeParent {
 pub struct Surface {
     shared: Arc<Shared>,
     child: sys::Child,
+    decoding: Option<Decode>,
+}
+
+struct Decode {
+    ticket: u64,
+    pixels: oneshot::Receiver<Result<sys::Pixels, SurfaceError>>,
+}
+
+impl Decode {
+    fn start(shared: Arc<Shared>, ticket: u64, frame: EncodedFrame) -> Self {
+        let key = frame.key;
+        let (send, pixels) = oneshot::channel();
+        // A worker gets immutable PNG bytes, never a child HWND, a DC or a UI COM interface.
+        // Wake the same generation-checked UI drain only once the complete result is available.
+        tauri::async_runtime::spawn(async move {
+            let ready = tauri::async_runtime::spawn_blocking(move || {
+                !send.is_closed() && send.send(sys::decode(&frame)).is_ok()
+            })
+            .await;
+            // If the worker panicked, the closed sender tells the drain to fail this receipt.
+            if !matches!(ready, Ok(false)) {
+                shared.wake_decoded(key, ticket);
+            }
+        });
+        Self { ticket, pixels }
+    }
 }
 
 impl Surface {
@@ -38,7 +66,11 @@ impl Surface {
         let shared = Shared::new(key, bounds, consumer)?;
         let child = sys::Child::new(&parent.0, bounds, shared.clone())?;
         child.set_visible(true)?;
-        Ok(Self { shared, child })
+        Ok(Self {
+            shared,
+            child,
+            decoding: None,
+        })
     }
 
     pub fn key(&self) -> SurfaceKey {
@@ -57,6 +89,7 @@ impl Surface {
             return Err(SurfaceError::StaleGeneration);
         }
         self.child.cancel_ime()?;
+        self.decoding = None;
         self.shared.set_document(key)
     }
 
@@ -72,6 +105,9 @@ impl Surface {
             self.child.cancel_ime()?;
         }
         self.child.set_visible(visible)?;
+        if !visible {
+            self.decoding = None;
+        }
         self.shared.set_visible(visible)?;
         if visible {
             self.drain_frame()?;
@@ -97,8 +133,29 @@ impl Surface {
 
     pub fn drain_frame(&mut self) -> Result<(), SurfaceError> {
         self.child.check()?;
-        if let Some(pending) = self.shared.take_frame()? {
-            let result = self.child.present(&pending.frame);
+        let result = self.paint_decoded();
+        // Even a failed decode can have a newer frame waiting behind it.
+        if let Some((ticket, frame)) = self.shared.begin_decode()? {
+            self.decoding = Some(Decode::start(self.shared.clone(), ticket, frame));
+        }
+        result
+    }
+
+    fn paint_decoded(&mut self) -> Result<(), SurfaceError> {
+        let Some(job) = self.decoding.as_mut() else {
+            return Ok(());
+        };
+        let pixels = match job.pixels.try_recv() {
+            Ok(result) => result,
+            Err(oneshot::error::TryRecvError::Empty) => return Ok(()),
+            Err(oneshot::error::TryRecvError::Closed) => {
+                Err(SurfaceError::Native("Preview decoder stopped".into()))
+            }
+        };
+        let ticket = job.ticket;
+        self.decoding = None;
+        if let Some(pending) = self.shared.take_decoded(ticket) {
+            let result = pixels.and_then(|pixels| self.child.present(&pending.frame, pixels));
             let disposition = match &result {
                 Ok(()) => FrameDisposition::Presented,
                 Err(SurfaceError::Disposed | SurfaceError::StaleGeneration) => {
@@ -115,6 +172,7 @@ impl Surface {
     pub fn dispose(&mut self) -> Result<(), SurfaceError> {
         self.child.cancel_ime()?;
         self.child.destroy()?;
+        self.decoding = None;
         self.shared.close()
     }
 }

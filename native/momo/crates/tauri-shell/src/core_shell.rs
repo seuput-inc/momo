@@ -1,9 +1,8 @@
 //! What the core asks of the OS's shell on the shell's port (`core_ipc.rs`, PROTOCOL.md › "core → shell port"): open a
 //! path with its registered handler (`shell.openPath`), show an item in the file manager (`shell.revealPath`) and hand
 //! a URL to the system (`shell.openExternal`), and put a password in the clipboard's password slot, cleared after its
-//! timeout (`clipboard.writePassword`). Every ask runs on the UI thread, through the same OS calls main's `shell.*` and
-//! `clipboard.*` requests use (`native_services/shellops.rs`, `native_services/clipboard.rs`), so a core needs no Node
-//! to reach them.
+//! timeout (`clipboard.writePassword`). Main and the core share these OS calls
+//! (`native_services/shellops.rs`, `native_services/clipboard.rs`).
 
 use serde_json::{Value, json};
 
@@ -56,7 +55,7 @@ pub(crate) fn asks(method: &str) -> bool {
     )
 }
 
-/// Answers the core's `method` ask. UI thread.
+/// Answers the core's `method` ask on the thread selected by `core_ipc::port_ask`.
 pub(crate) fn run(method: &str, params: &Value) -> Result<Value, WireError> {
     run_with(&SYSTEM, method, params)
 }
@@ -75,8 +74,8 @@ fn run_with(ops: &Ops, method: &str, params: &Value) -> Result<Value, WireError>
     match method {
         "shell.openPath" => {
             let path = text(params, "path", method)?;
-            let error = (ops.open_path)(path).err().unwrap_or_default();
-            Ok(json!({ "error": error }))
+            let result = (ops.open_path)(path);
+            Ok(crate::native_services::shellops::open_answer(result))
         }
         "shell.revealPath" => {
             let path = text(params, "path", method)?;

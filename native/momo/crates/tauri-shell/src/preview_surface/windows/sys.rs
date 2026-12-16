@@ -109,7 +109,7 @@ pub(super) struct Child {
     context: Rc<Context>,
 }
 
-struct Pixels {
+pub(super) struct Pixels {
     width: u32,
     height: u32,
     data: Vec<u8>,
@@ -120,13 +120,32 @@ fn native_error(message: &str) -> SurfaceError {
     SurfaceError::Native(format!("{message}: {}", std::io::Error::last_os_error()))
 }
 
-fn decode(frame: &EncodedFrame) -> Result<Pixels, SurfaceError> {
+pub(super) fn decode(frame: &EncodedFrame) -> Result<Pixels, SurfaceError> {
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: balanced on this worker after all WIC objects have been released.
+            unsafe { CoUninitialize() };
+        }
+    }
     if frame.png.len() > u32::MAX as usize {
         return Err(SurfaceError::Invalid(
             "Preview PNG exceeds WIC stream limit".into(),
         ));
     }
     let result = (|| -> windows::core::Result<Pixels> {
+        // SAFETY: no reserved parameter. WIC also supports a worker already in an STA,
+        // in which case this call did not acquire a COM reference to release.
+        let status = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let _apartment = if status == RPC_E_CHANGED_MODE {
+            None
+        } else {
+            status.ok()?;
+            Some(Apartment)
+        };
         // SAFETY: WIC consumes the memory synchronously; frame retains the immutable bytes until all COM objects drop.
         unsafe {
             let factory: IWICImagingFactory =
@@ -351,17 +370,14 @@ impl Child {
         self.hwnd().map(|_| ())
     }
 
-    pub(super) fn present(&self, frame: &EncodedFrame) -> Result<(), SurfaceError> {
+    pub(super) fn present(&self, frame: &EncodedFrame, pixels: Pixels) -> Result<(), SurfaceError> {
         let hwnd = self.hwnd()?;
         self.context.shared.check_key(frame.key)?;
-        let pixels = decode(frame)?;
         if pixels.width != frame.pixel_width || pixels.height != frame.pixel_height {
             return Err(SurfaceError::Invalid(
                 "Preview PNG dimensions do not match frame".into(),
             ));
         }
-        self.context.shared.check_key(frame.key)?;
-        self.hwnd()?;
         // SAFETY: the live child is owned by this UI thread and ReleaseDC balances GetDC.
         let dc = unsafe { GetDC(hwnd) };
         if dc.is_null() {
@@ -2736,6 +2752,7 @@ mod tests {
 
     #[derive(Default)]
     struct ConsumerLog {
+        wake: Option<std::sync::mpsc::Sender<std::thread::ThreadId>>,
         input: Mutex<Vec<Input>>,
         actions: Mutex<Vec<AxAction>>,
         frames: Mutex<Vec<FrameDisposition>>,
@@ -2744,6 +2761,9 @@ mod tests {
 
     impl Consumer for ConsumerLog {
         fn schedule_present(&self, _key: SurfaceKey) -> Result<(), SurfaceError> {
+            if let Some(wake) = &self.wake {
+                wake.send(std::thread::current().id()).unwrap();
+            }
             Ok(())
         }
         fn presented(
@@ -2818,7 +2838,11 @@ mod tests {
                 width: 100.0,
                 height: 80.0,
             };
-            let log = Arc::new(ConsumerLog::default());
+            let (wake, wakes) = std::sync::mpsc::channel();
+            let log = Arc::new(ConsumerLog {
+                wake: Some(wake),
+                ..Default::default()
+            });
             let mut surface =
                 Surface::new(owner, key, Bounds { rect, scale: 1.0 }, log.clone()).unwrap();
             let hwnd = surface.child.hwnd().unwrap();
@@ -2853,6 +2877,15 @@ mod tests {
                     },
                 })
                 .unwrap();
+            let ui = std::thread::current().id();
+            assert_eq!(wakes.try_recv().unwrap(), ui);
+            surface.drain_frame().unwrap();
+            assert!(log.frames.lock().unwrap().is_empty());
+            assert!(surface.child.context.pixels.borrow().is_none());
+            let worker = wakes
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            assert_ne!(worker, ui);
             surface.drain_frame().unwrap();
             assert_eq!(
                 *log.frames.lock().unwrap(),

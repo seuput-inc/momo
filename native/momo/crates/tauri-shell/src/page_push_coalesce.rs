@@ -1,29 +1,22 @@
-//! Bounded post-ready coalescing for `page_push`.
-//!
-//! Keeps WebView2/WKWebView `eval()` queues bounded and prevents UI-thread saturation when
-//! multiple concurrent tabs stream rapid deltas:
-//! 1. Caps the post-ready outbox at `POST_READY_LIMIT`, clearing stale backlog and inserting a
-//!    single `{"stream":"reset"}` marker on overflow (matching pre-ready overflow recovery).
-//! 2. Coalesces up to `MAX_COALESCE_ITEMS` pushes (within `MAX_COALESCE_BYTES`) into a single
-//!    ordered JS script so each UI-thread drain turn performs one `webview.eval(...)` instead of
-//!    N separate turns and N separate script evaluations.
+//! Both sides of ready use the same FIFO batch format and overflow recovery.
+//! The document's drain in page_push holds the slot until evaluation completes.
 
 use super::{Push, Submitted};
 use crate::WireError;
 use crate::registry::Identity;
 use std::collections::VecDeque;
 
-/// Maximum buffered pushes in a ready document's outbox before overflow reset.
-pub(super) const POST_READY_LIMIT: usize = 4096;
-/// Maximum pushes merged into a single `webview.eval()` batch.
+/// Maximum buffered pushes in a document's outbox before overflow reset.
+pub(super) const PENDING_LIMIT: usize = 4096;
+/// Maximum pushes merged into a single `webview.eval_with_callback()` batch.
 pub(super) const MAX_COALESCE_ITEMS: usize = 64;
-/// Maximum combined script bytes merged into a single `webview.eval()` batch (512 KiB).
+/// Maximum combined script bytes merged into a single `webview.eval_with_callback()` batch (512 KiB).
 pub(super) const MAX_COALESCE_BYTES: usize = 512 * 1024;
 
-/// One FIFO-ordered batch of pushes delivered in a single `webview.eval()` call.
+/// One FIFO-ordered batch of pushes delivered in a single `webview.eval_with_callback()` call.
 pub(super) struct CoalescedBatch {
-    pub(super) script: String,
-    pub(super) receipts: Vec<Submitted>,
+    script: String,
+    receipts: Vec<Submitted>,
     #[cfg(test)]
     pub(super) count: usize,
 }
@@ -68,6 +61,10 @@ fn take_batch_with_limits(
     max_bytes: usize,
 ) -> Option<CoalescedBatch> {
     let first = pending.pop_front()?;
+    // __ompTauriPush returns a Promise. Give the engine a JSON scalar as
+    // the evaluation result so WebKit never has to serialize that Promise.
+    const RESULT: &str = "0;";
+    let max_bytes = max_bytes.saturating_sub(RESULT.len());
     let max_items = max_items.max(1);
     let mut script = first.script;
     let mut receipts = Vec::new();
@@ -91,8 +88,7 @@ fn take_batch_with_limits(
         count += 1;
     }
 
-    #[cfg(not(test))]
-    let _ = count;
+    script.push_str(RESULT);
 
     Some(CoalescedBatch {
         script,
@@ -127,19 +123,19 @@ mod tests {
             &mut pending,
             id(),
             Push::new(id(), "a", &[json!(1)], Some(tx1)),
-            POST_READY_LIMIT,
+            PENDING_LIMIT,
         );
         push_bounded(
             &mut pending,
             id(),
             Push::new(id(), "b", &[json!(2)], None),
-            POST_READY_LIMIT,
+            PENDING_LIMIT,
         );
         push_bounded(
             &mut pending,
             id(),
             Push::new(id(), "c", &[json!(3)], Some(tx2)),
-            POST_READY_LIMIT,
+            PENDING_LIMIT,
         );
 
         let batch = take_batch(&mut pending).unwrap();
@@ -159,7 +155,8 @@ mod tests {
             concat!(
                 "window.__ompTauriPush(7, {\"channel\":\"a\",\"args\":[1]});",
                 "window.__ompTauriPush(7, {\"channel\":\"b\",\"args\":[2]});",
-                "window.__ompTauriPush(7, {\"channel\":\"c\",\"args\":[3]});"
+                "window.__ompTauriPush(7, {\"channel\":\"c\",\"args\":[3]});",
+                "0;"
             )
         );
         assert_eq!(rx1.try_recv(), Ok(Ok(())));
@@ -174,7 +171,7 @@ mod tests {
                 &mut pending,
                 id(),
                 Push::new(id(), "ch", &[json!(i)], None),
-                POST_READY_LIMIT,
+                PENDING_LIMIT,
             );
         }
         let first = take_batch_with_limits(&mut pending, 2, 10_000).unwrap();
@@ -191,13 +188,13 @@ mod tests {
             &mut pending,
             id(),
             Push::new(id(), "big", &[json!(huge)], None),
-            POST_READY_LIMIT,
+            PENDING_LIMIT,
         );
         push_bounded(
             &mut pending,
             id(),
             Push::new(id(), "small", &[json!(1)], None),
-            POST_READY_LIMIT,
+            PENDING_LIMIT,
         );
         let b1 = take_batch_with_limits(&mut pending, 64, 128).unwrap();
         assert_eq!(b1.count, 1);
@@ -256,13 +253,13 @@ mod tests {
             &mut pending,
             id(),
             Push::new(id(), "a", &[], Some(tx1)),
-            POST_READY_LIMIT,
+            PENDING_LIMIT,
         );
         push_bounded(
             &mut pending,
             id(),
             Push::new(id(), "b", &[], Some(tx2)),
-            POST_READY_LIMIT,
+            PENDING_LIMIT,
         );
         let batch = take_batch(&mut pending).unwrap();
         let err = failed("webview closed");

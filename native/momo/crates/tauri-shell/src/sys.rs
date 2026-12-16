@@ -26,3 +26,36 @@ pub mod winops;
 pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
+
+/// Called once from Tauri setup on the thread that pumps the WebView2 windows.
+pub(crate) fn prioritize_ui_thread() -> std::io::Result<()> {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+    // SAFETY: the pseudo-handle belongs to the calling thread and requires no CloseHandle.
+    if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod priority_tests {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+    };
+
+    #[test]
+    fn ui_priority_is_above_normal_on_the_calling_thread() {
+        std::thread::spawn(|| {
+            super::prioritize_ui_thread().unwrap();
+            // SAFETY: GetCurrentThread returns a pseudo-handle valid on this thread.
+            assert_eq!(
+                unsafe { GetThreadPriority(GetCurrentThread()) },
+                THREAD_PRIORITY_ABOVE_NORMAL
+            );
+        })
+        .join()
+        .unwrap();
+    }
+}

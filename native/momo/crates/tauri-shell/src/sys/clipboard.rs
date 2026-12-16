@@ -1,8 +1,6 @@
 //! The Windows clipboard as text (CF_UNICODETEXT). Another process may hold the clipboard open for a moment
 //! (clipboard managers, remote desktop), so opening retries briefly before it gives up.
 
-use std::time::Duration;
-
 use windows_sys::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardOwner,
@@ -14,27 +12,23 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 
 use crate::clipboard_password::PasswordCopy;
-
-const OPEN_ATTEMPTS: u32 = 20;
-const OPEN_PAUSE: Duration = Duration::from_millis(10);
+use crate::clipboard_retry::retry_open;
 
 /// The clipboard, open for this thread until dropped.
 struct Open;
 
 impl Open {
-    fn new(owner: HWND) -> Result<Self, String> {
-        let mut last = String::new();
-        for attempt in 0..OPEN_ATTEMPTS {
-            // SAFETY: the caller supplies a live shell window or null for this task.
-            if unsafe { OpenClipboard(owner) } != 0 {
-                return Ok(Self);
-            }
-            last = std::io::Error::last_os_error().to_string();
-            if attempt + 1 < OPEN_ATTEMPTS {
-                std::thread::sleep(OPEN_PAUSE);
-            }
+    fn try_new(owner: HWND) -> std::io::Result<Self> {
+        // SAFETY: the caller supplies a live shell window or null for this task.
+        if unsafe { OpenClipboard(owner) } != 0 {
+            Ok(Self)
+        } else {
+            Err(std::io::Error::last_os_error())
         }
-        Err(format!("the clipboard is held by another program: {last}"))
+    }
+
+    fn on_worker() -> Result<Self, String> {
+        retry_open(|| Self::try_new(std::ptr::null_mut()), std::thread::sleep)
     }
 }
 
@@ -47,7 +41,7 @@ impl Drop for Open {
 
 /// The clipboard's text, `""` when it holds none.
 pub fn read_text() -> Result<String, String> {
-    let _open = Open::new(std::ptr::null_mut())?;
+    let _open = Open::on_worker()?;
     // SAFETY: a plain format query.
     if unsafe { IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT)) } == 0 {
         return Ok(String::new());
@@ -82,13 +76,11 @@ pub fn read_text() -> Result<String, String> {
 
 /// Replaces the clipboard's content with `text`.
 pub fn write_text(text: &str) -> Result<(), String> {
-    store_text(text, std::ptr::null_mut())
+    store_text(&super::wide(text), Open::on_worker()?)
 }
 
-fn store_text(text: &str, owner: HWND) -> Result<(), String> {
-    let units = super::wide(text);
-    let bytes = units.len() * 2;
-    let _open = Open::new(owner)?;
+fn store_text(units: &[u16], _open: Open) -> Result<(), String> {
+    let bytes = std::mem::size_of_val(units);
     // SAFETY: the clipboard is open; EmptyClipboard takes ownership for this task.
     if unsafe { EmptyClipboard() } == 0 {
         return Err(format!(
@@ -123,19 +115,23 @@ fn store_text(text: &str, owner: HWND) -> Result<(), String> {
     Ok(())
 }
 
-pub fn write_password(text: &str) -> Result<PasswordCopy, String> {
+/// UI thread, with NUL-terminated UTF-16. An outer error means the clipboard could not be opened and the
+/// worker can retry. Once opened, even a failed write is final.
+pub fn try_write_password(units: &[u16]) -> std::io::Result<Result<PasswordCopy, String>> {
     let owner = shell_core::sys::desk::hwnd();
     if owner.is_null() {
-        return Err("the clipboard owner window is unavailable".into());
+        return Ok(Err("the clipboard owner window is unavailable".into()));
     }
-    store_text(text, owner)?;
-    // SAFETY: query the completed write after CloseClipboard has published every format.
-    let revision = unsafe { GetClipboardSequenceNumber() };
-    Ok(PasswordCopy(i64::from(revision)))
+    let open = Open::try_new(owner)?;
+    Ok(store_text(units, open).map(|()| {
+        // SAFETY: query the completed write after CloseClipboard has published every format.
+        let revision = unsafe { GetClipboardSequenceNumber() };
+        PasswordCopy(i64::from(revision))
+    }))
 }
 
 pub fn expire(copy: PasswordCopy) {
-    let Ok(_open) = Open::new(std::ptr::null_mut()) else {
+    let Ok(_open) = Open::on_worker() else {
         return;
     };
     // SAFETY: opening excludes other writers through the ownership check and EmptyClipboard.

@@ -4,6 +4,9 @@
 mod accelerator;
 #[path = "../src/clipboard_password.rs"]
 mod clipboard_password;
+#[cfg(windows)]
+#[path = "../src/clipboard_retry.rs"]
+mod clipboard_retry;
 #[path = "../src/conn.rs"]
 mod conn;
 #[cfg(windows)]

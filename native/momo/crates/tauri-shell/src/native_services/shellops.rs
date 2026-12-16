@@ -14,6 +14,32 @@ use crate::sys::shellops as native;
 #[cfg(target_os = "macos")]
 use crate::sys_mac::shellops as native;
 
+#[cfg(any(windows, test))]
+mod worker;
+
+/// Windows shell extensions can wait for other processes inside ShellExecuteExW or Explorer.
+/// Give them their own STA. NSWorkspace stays on the AppKit thread. A rejected verb
+/// must answer its caller immediately, with the same response shape as an OS refusal.
+pub(crate) fn dispatch(work: impl FnOnce(Result<(), String>) + Send + 'static) {
+    #[cfg(windows)]
+    {
+        use std::sync::LazyLock;
+        static SHELL: LazyLock<Result<worker::Worker, String>> =
+            LazyLock::new(worker::Worker::start);
+        match SHELL.as_ref() {
+            Ok(worker) => worker.dispatch(work),
+            Err(error) => work(Err(error.clone())),
+        }
+    }
+    #[cfg(not(windows))]
+    ui::run(move || work(Ok(())));
+}
+
+/// A full queue and a system refusal have the same Electron openPath reply.
+pub(crate) fn open_answer(result: Result<(), String>) -> Value {
+    json!({ "error": result.err().unwrap_or_default() })
+}
+
 /// Both the core and a hosted tab use the system trash on a worker thread.
 pub(crate) fn trash(params: &Value) -> Result<Value, WireError> {
     let path = params["path"]
@@ -42,19 +68,20 @@ pub fn handle(call: Call) {
                 call.err("invalid", "shell.openExternal needs a url");
                 return;
             };
-            ui::run(move || match crate::external_open::open(&url) {
-                Ok(()) => call.ok(json!({})),
-                Err(why) => {
-                    log("shell.open_external_failed", json!({ "error": why }));
-                    call.err("failed", why);
-                }
-            });
+            dispatch(
+                move |ready| match ready.and_then(|()| crate::external_open::open(&url)) {
+                    Ok(()) => call.ok(json!({})),
+                    Err(why) => {
+                        log("shell.open_external_failed", json!({ "error": why }));
+                        call.err("failed", why);
+                    }
+                },
+            );
         }
         "shell.openPath" => {
             let path = call.str("path").unwrap_or_default();
-            ui::run(move || {
-                let error = native::open_path(&path).err().unwrap_or_default();
-                call.ok(json!({ "error": error }));
+            dispatch(move |ready| {
+                call.ok(open_answer(ready.and_then(|()| native::open_path(&path))));
             });
         }
         "shell.showItemInFolder" => {
@@ -62,10 +89,12 @@ pub fn handle(call: Call) {
                 call.err("invalid", "shell.showItemInFolder needs a path");
                 return;
             };
-            ui::run(move || match native::show_item_in_folder(&path) {
-                Ok(()) => call.ok(json!({})),
-                Err(why) => call.err("failed", why),
-            });
+            dispatch(
+                move |ready| match ready.and_then(|()| native::show_item_in_folder(&path)) {
+                    Ok(()) => call.ok(json!({})),
+                    Err(why) => call.err("failed", why),
+                },
+            );
         }
         "shell.trashItem" => {
             let work = move || match trash(&call.params) {

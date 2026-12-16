@@ -1,4 +1,4 @@
-// The Tauri IPC transport of a macOS app page: every call is one `window.ipc.postMessage` (a WKScriptMessage), never
+// The Tauri IPC transport of a desktop app page: every call is one `window.ipc.postMessage`, never
 // a `fetch` to ipc://localhost. The envelope and `processIpcMessage` are tauri 2.12.5's own: the postMessage branch
 // of scripts/ipc-protocol.js and scripts/process-ipc-message-fn.js (Copyright 2019-2024 Tauri Programme within The
 // Commons Conservancy, Apache-2.0 OR MIT). `tauri::Builder::invoke_system` puts the invoke key in the token below.

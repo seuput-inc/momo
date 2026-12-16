@@ -107,6 +107,9 @@ fn settled(wc: u64, probe: u64, answered: bool) {
                 None
             }
         });
+    if answered {
+        crate::page_push::probe_answered(wc, probe);
+    }
     if let Some(identity) = back {
         tell(identity, "responsive");
     }
