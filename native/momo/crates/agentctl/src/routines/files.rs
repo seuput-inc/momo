@@ -3,12 +3,13 @@
 //! between the last launch's listing and the first one of this launch.
 //!
 //! A listing is each file's name (`/`-separated, relative; `""` for the path itself when it is a file) and
-//! `<modified ms>:<size>`, capped in name order; `.git` and `node_modules` directories are passed over, folders that
-//! cannot be read and files gone meanwhile too, and a link is listed, never followed. The names are compared as the
+//! `<modified ms>:<size>`, capped in name order; the folders `skipped_folders` names (`.git`, `node_modules` and build
+//! output) are passed over, folders that cannot be read and files gone meanwhile too, and a link is listed, never
+//! followed. The names are compared as the
 //! TypeScript's objects held them: `name in entries` also found `Object.prototype`'s members, and a file named
 //! `__proto__` was never kept (an assignment to it sets no property).
 
-use std::path::Path;
+use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -34,6 +35,54 @@ pub(super) const PROTOTYPE_NAMES: [&str; 12] = [
     "toLocaleString",
 ];
 
+/// Folders every files trigger passes over: version control and installed dependencies.
+const ALWAYS_SKIPPED: [&str; 2] = [".git", "node_modules"];
+
+/// Build and tool output, passed over too unless the watched path itself lies in such a folder: a `cargo build` or a
+/// `vite build` rewrites thousands of files there, each one a change the watch reports (on Windows enough to keep the
+/// core busy), while a person who names `<project>/dist` or `<project>/target/release` means to watch exactly that.
+const BUILD_OUTPUT: [&str; 11] = [
+    "target",
+    "dist",
+    "out",
+    "build",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    "__pycache__",
+];
+
+/// The folder names a files trigger on `path` passes over, in its listing and in what its watch hands on: build output
+/// is left in when `path` as given or as it really is (links resolved) has a build output folder among its parts.
+pub(super) fn skipped_folders(path: &Path) -> Vec<String> {
+    let in_output = |path: &Path| {
+        path.components().any(|part| {
+            matches!(part, Component::Normal(name)
+                if name.to_str().is_some_and(|name| BUILD_OUTPUT.contains(&name)))
+        })
+    };
+    let watches_output =
+        in_output(path) || std::fs::canonicalize(path).is_ok_and(|real| in_output(&real));
+    let build_output: &[&str] = if watches_output { &[] } else { &BUILD_OUTPUT };
+    ALWAYS_SKIPPED
+        .iter()
+        .chain(build_output)
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
+/// Whether `name` (relative to the watched folder, `/` or `\` between its segments) lies in a skipped folder or is
+/// one. `is_folder` is asked only when the last segment alone has a skipped name, so a file called `build` or `out`
+/// still counts, as the listing counts it.
+pub(super) fn in_skipped(name: &str, skipped: &[String], is_folder: impl FnOnce() -> bool) -> bool {
+    let skipped_name = |part: &str| skipped.iter().any(|folder| folder == part);
+    let (folders, last) = name.rsplit_once(['/', '\\']).unwrap_or(("", name));
+    folders.split(['/', '\\']).any(skipped_name) || (skipped_name(last) && is_folder())
+}
+
 /// What is under a path; `complete` is false when the listing stopped at its cap.
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct Listing {
@@ -53,8 +102,16 @@ pub(super) fn scan(
     mark: &mut Option<Value>,
 ) -> Result<Scan, Fault> {
     let listing = list(path, ignored)?;
-    let changed =
-        parse_mark(mark.take()).map(|before| changed_names(before.as_ref(), listing.as_ref()));
+    let changed = parse_mark(mark.take()).map(|before| {
+        // A mark an older Momo listed may hold files of a folder now passed over: they did not change.
+        let before = before.map(|mut before| {
+            before
+                .entries
+                .retain(|name, _| !in_skipped(name, ignored, || false));
+            before
+        });
+        changed_names(before.as_ref(), listing.as_ref())
+    });
     Ok(Scan { listing, changed })
 }
 
@@ -316,6 +373,120 @@ mod tests {
             assert_eq!(listing, expected, "{name}");
         }
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn names(listing: &Listing) -> Vec<&str> {
+        listing.entries.keys().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn build_output_is_skipped_unless_the_watched_path_lies_in_it() {
+        let always = [".git", "node_modules"];
+        // Paths no system has, so only their own parts decide.
+        let project = skipped_folders(Path::new("/momo-no-such-root/project"));
+        assert_eq!(&project[..2], always);
+        for output in ["target", "dist", "out", "build", ".next", ".cache"] {
+            assert!(project.iter().any(|name| name == output), "{output}");
+        }
+        for inside in [
+            "/momo-no-such-root/project/dist",
+            "/momo-no-such-root/project/dist/output.json",
+            "/momo-no-such-root/project/target/release",
+        ] {
+            assert_eq!(skipped_folders(Path::new(inside)), always, "{inside}");
+        }
+        #[cfg(windows)]
+        assert_eq!(
+            skipped_folders(Path::new(r"C:\momo-no-such-root\project\target\release")),
+            always
+        );
+        // A link that leads into build output watches build output.
+        #[cfg(unix)]
+        {
+            let root = tempfile::tempdir().unwrap();
+            let dist = root.path().join("project/dist");
+            fs::create_dir_all(&dist).unwrap();
+            std::os::unix::fs::symlink(&dist, root.path().join("published")).unwrap();
+            assert_eq!(skipped_folders(&root.path().join("published")), always);
+        }
+    }
+
+    #[test]
+    fn a_name_is_skipped_by_its_folders_and_by_itself_only_when_it_is_a_folder() {
+        let skipped = skipped_folders(Path::new("/momo-no-such-root/project"));
+        let never = || -> bool { panic!("asked only for a last segment that has a skipped name") };
+        for name in [
+            r"target\debug\deps\libmomo.rlib",
+            "dist/assets/app.js",
+            r"web\.next\cache\a",
+            ".git/index",
+            "packages/ui/node_modules/react/index.js",
+            r"crates\core\build/out.o",
+        ] {
+            assert!(in_skipped(name, &skipped, never), "{name}");
+        }
+        for name in [
+            "src/main.rs",
+            r"src\target.rs",
+            "docs/dist.md",
+            "outline.md",
+        ] {
+            assert!(!in_skipped(name, &skipped, never), "{name}");
+        }
+        assert!(in_skipped("target", &skipped, || true));
+        assert!(in_skipped(r"web\dist", &skipped, || true));
+        assert!(!in_skipped("out", &skipped, || false), "a file named out");
+    }
+
+    #[test]
+    fn a_listing_passes_over_build_output_unless_it_watches_inside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        for file in [
+            "src/main.rs",
+            "build",
+            "target/debug/momo",
+            "dist/assets/app.js",
+            "dist/build/stats.json",
+            "out/report.txt",
+            ".next/cache/a",
+            "node_modules/a/index.js",
+        ] {
+            let path = project.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x").unwrap();
+        }
+        let list_skipping = |path: &Path| {
+            let skipped = skipped_folders(path);
+            list(&path.to_string_lossy(), &skipped).unwrap().unwrap()
+        };
+        assert_eq!(names(&list_skipping(&project)), ["build", "src/main.rs"]);
+        assert_eq!(
+            names(&list_skipping(&project.join("dist"))),
+            ["assets/app.js", "build/stats.json"]
+        );
+    }
+
+    #[test]
+    fn a_mark_listed_before_build_output_was_skipped_changes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        for file in ["src/main.rs", "dist/app.js", "target/debug/momo"] {
+            let path = project.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "x").unwrap();
+        }
+        let path = project.to_string_lossy().into_owned();
+        let older = [".git".to_owned(), "node_modules".to_owned()];
+        let before = list(&path, &older).unwrap().unwrap();
+        assert_eq!(
+            names(&before),
+            ["dist/app.js", "src/main.rs", "target/debug/momo"]
+        );
+        let mut mark = Some(serde_json::json!({ "listing": before }));
+        let scan = scan(&path, &skipped_folders(&project), &mut mark).unwrap();
+        assert_eq!(names(scan.listing.as_ref().unwrap()), ["src/main.rs"]);
+        assert_eq!(scan.changed, Some(Vec::new()));
     }
 
     #[cfg(unix)]
