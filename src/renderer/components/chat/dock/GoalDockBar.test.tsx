@@ -7,6 +7,7 @@ import { I18nProvider } from "../../../lib/i18n";
 import { resetTabRoute } from "../../../lib/tab-routing";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useSessionStore } from "../../../stores/session";
+import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 
@@ -65,10 +66,26 @@ afterEach(async () => {
 	useSessionStore.getState().reset();
 	useTabsStore.getState().reset();
 	resetTabRoute();
-	useUiStore.setState({ modesOpen: false, modesTab: null });
+	useSettingsStore.getState().reset();
+	useUiStore.setState({ modesOpen: false, modesTab: null, displayPreferences: {} });
 });
 
 describe("GoalDockBar", () => {
+	it("follows the appearance preference live, falling back to the saved agent setting", async () => {
+		useSessionStore.setState({ goal: { objective: "Ship it" }, goalState: { status: "active" } });
+		useSettingsStore.setState({ goalStatusInFooter: false });
+		await mount();
+		const strip = () => container.querySelector("[data-goal-dock]");
+		expect(strip()).toBeNull();
+		await act(async () => useUiStore.setState({ displayPreferences: { goalStatusInFooter: true } }));
+		expect(strip()?.textContent).toContain("Ship it");
+		await act(async () => useSettingsStore.setState({ goalStatusInFooter: true }));
+		await act(async () => useUiStore.setState({ displayPreferences: { goalStatusInFooter: false } }));
+		expect(strip()).toBeNull();
+		expect(useSessionStore.getState().goal?.objective).toBe("Ship it");
+		expect(setGoal).not.toHaveBeenCalled();
+	});
+
 	it("keeps the objective on one compact control strip and opens goal editing", async () => {
 		useSessionStore.setState({ goal: { objective: "Ship the compact renderer" }, goalState: { status: "active" } });
 		await mount();

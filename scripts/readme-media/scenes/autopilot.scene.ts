@@ -1,13 +1,13 @@
 /**
- * Autopilot: start a run from the Mode popover, watch cycles 1-2-3 (audit, implement, verify, commit) land in the
- * run's own worktree tab, on the work board beside the transcript (the run's home) and the composer chip.
+ * Autopilot: start a run from the command palette, watch cycles 1-2-3 (audit, implement, verify, commit) land in the
+ * run's own worktree tab, on the work board beside the transcript (the run's home) and the work rail.
  * Uses the Autopilot fake (`e2e/fixture/autopilot.ts`), whose commits are real git in the temp repository.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { cleanupAp, makeApProfile, waitForRunTab, waitForStatus } from "../../../e2e/autopilot-harness";
-import { exitApp } from "../../../e2e/harness";
+import { exitApp, openSessionMode } from "../../../e2e/harness";
 import { fixture, launch, Recorder, WORK_DIR } from "../lib";
 
 test("autopilot cycles", async () => {
@@ -35,8 +35,7 @@ test("autopilot cycles", async () => {
 		await recorder.reset();
 		await recorder.attach(page);
 		await page.waitForTimeout(1_000);
-		await page.locator("[data-run-settings-trigger]").click();
-		await page.getByRole("tab", { name: /^Autopilot/ }).click();
+		await openSessionMode(page, "autopilot");
 		await page.waitForTimeout(2_200);
 		await page.locator("[data-autopilot-start]").click();
 		const { tabId } = await waitForRunTab(page);

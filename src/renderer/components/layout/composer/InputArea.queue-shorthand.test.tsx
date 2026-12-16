@@ -179,11 +179,10 @@ async function mount(withRuntime = false): Promise<void> {
 	const history: Array<{ prompt: string; cwd?: string; created_at: number }> = [];
 	(window as unknown as Record<string, unknown>).omp = {
 		fs: { list: vi.fn(async () => ({ entries: [] })) },
-		// RunSettings' Context row (ContextSizeField) re-reads compaction limits on config changes.
 		events: {
 			onTabCommandsUpdate: vi.fn(() => () => {}),
 			onConfigUpdate: vi.fn(() => () => {}),
-			// The Run popover can open on the Goal form, which listens for goal updates.
+			// The session mode dialog listens for goal updates.
 			onBatch: vi.fn(() => () => {}),
 		},
 		prefs: { set: vi.fn(async () => ({})), get: vi.fn(async () => []) },
@@ -291,7 +290,13 @@ afterEach(async () => {
 	useTabsStore.getState().reset();
 	useFirstRunStore.getState().reset();
 	useToastStore.setState({ toasts: [], heldSince: null });
-	useUiStore.setState({ panelTab: "diff", branchPickerOpen: false, modesOpen: false, destination: "session" });
+	useUiStore.setState({
+		panelTab: "diff",
+		branchPickerOpen: false,
+		modesOpen: false,
+		runSettingsOpen: false,
+		destination: "session",
+	});
 	setWindowWidth(1200);
 	vi.restoreAllMocks();
 });
@@ -1882,7 +1887,8 @@ describe("InputArea run settings and modes", () => {
 			);
 			expect(document.querySelectorAll("button[data-composer-modes-trigger]").length).toBe(0);
 			const runSettings = document.querySelector("button[data-run-settings-trigger]");
-			expect(runSettings?.textContent).toContain(translate("input.runSettings.title"));
+			expect(runSettings?.textContent).toBe("");
+			expect(runSettings?.getAttribute("aria-label")).toContain(translate("input.runSettings.title"));
 			// The effort is the model chip's; the Run chip no longer holds it.
 			expect(runSettings?.getAttribute("aria-label" as never)).not.toContain(translate("input.thinking.name.high"));
 			await act(async () => root.unmount());
@@ -1935,7 +1941,7 @@ describe("InputArea run settings and modes", () => {
 		expect(useSettingsStore.getState().approvalMode).toBe("always-ask");
 	});
 
-	it("gives a chat tab the same mode chip and approval mode as an agent tab", async () => {
+	it("gives a chat tab the same Run button and approval mode as an agent tab", async () => {
 		await mount();
 		await act(async () => {
 			useTabsStore.setState(state => ({

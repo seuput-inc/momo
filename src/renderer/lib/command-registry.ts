@@ -159,6 +159,7 @@ export interface CommandRegistryContext {
 	openBenchmark: () => void;
 	openHandoffDialog: () => void;
 	openThemePicker: () => void;
+	openRunSettings: () => void;
 	openModes: (tab?: "goal" | "autopilot") => void;
 	/** Agents page (Live · Definitions · Pull requests). */
 	openAgents: (tab?: AgentsTab) => void;
@@ -876,8 +877,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	// The Modes window is the native form of TUI /modes; without this row the
 	// sidecar-advertised command merges in as a dead "TUI-only" entry.
 	win("modes", "modes", () => ctx.openModes());
-	// Run settings is the Run chip's popover: Mode, Thinking, Tool approval, Delegation, Fast mode, Advanced.
-	win("run", "modes", () => ctx.openModes(), { aliases: ["run-settings", "approval", "delegation"] });
+	win("run", "modes", () => ctx.openRunSettings(), { aliases: ["run-settings", "approval", "delegation"] });
 
 	// ═══════════════════════════════════════════════════════════════════
 	// WORKSPACE
@@ -1370,6 +1370,7 @@ export function createCommandContext(
 		openBenchmark: ui.openBenchmark,
 		openHandoffDialog,
 		openThemePicker: ui.openThemePicker,
+		openRunSettings: ui.openRunSettings,
 		openModes: ui.openModes,
 		openAgents: ui.openAgents,
 		openInsights: ui.openInsights,

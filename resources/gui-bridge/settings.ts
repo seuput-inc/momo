@@ -194,7 +194,31 @@ function advisorState(session: AgentSession): { advisorEnabled?: boolean; adviso
 	};
 }
 
-async function getSettings(session: AgentSession, paths: string[] | undefined) {
+// The global preference exists even on fixed-window models. Only stock knows whether the
+// current model has a larger window after applying catalog overrides.
+async function extendedContextState(env: BridgeEnv, session: AgentSession) {
+	if ((await probe(env, ["extendedContext"])).length) return;
+	const model = session.model;
+	if (!model) return;
+	try {
+		const tiers = session.modelRegistry.contextWindowTiers(model);
+		return {
+			extendedContextModel: `${model.provider}/${model.id}`,
+			extendedContextSupported:
+				!!tiers &&
+				Number.isSafeInteger(tiers.standard) &&
+				Number.isSafeInteger(tiers.extended) &&
+				tiers.standard > 0 &&
+				tiers.extended > tiers.standard,
+		};
+	} catch {
+		// A catalog lookup failure must leave the other settings readable.
+		return;
+	}
+}
+
+async function getSettings(env: BridgeEnv, paths: string[] | undefined) {
+	const session = env.session();
 	await syncThinkingDefault(session.settings);
 	const { lookup } = await import("./omp/pi-coding-agent/config/registry");
 	// Stock's whole list only when the caller names no path.
@@ -208,6 +232,7 @@ async function getSettings(session: AgentSession, paths: string[] | undefined) {
 			await globalConfigPath(),
 		),
 		...advisorState(session),
+		...(ids.includes("extendedContext") ? await extendedContextState(env, session) : undefined),
 	};
 }
 
@@ -941,7 +966,7 @@ export const methods: BridgeMethods = {
 		settings_get: async (params, env) => {
 			const paths = asRecord(params).paths;
 			return getSettings(
-				env.session(),
+				env,
 				Array.isArray(paths) ? paths.filter((path): path is string => typeof path === "string") : undefined,
 			);
 		},

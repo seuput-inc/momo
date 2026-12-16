@@ -11,7 +11,7 @@ import {
 	installedSummary,
 	installedVersion,
 } from "./fixture/version-summary-release";
-import { openSettingsAdvanced } from "./harness";
+import { clickCommandPalette, openSessionMode, openSettingsAdvanced } from "./harness";
 import { type Look, touchLook } from "./responsive-audit";
 import { selectInspectorView } from "./select-inspector-view";
 
@@ -361,30 +361,16 @@ async function closeCommitHistory(page: Page): Promise<void> {
 	await closePanelView(page);
 }
 
-/**
- * Open the command palette by clicks: the sidebar's search button (Command palette), behind the phone's Open menu
- * drawer where the sidebar is one.
- */
-async function clickCommandPalette(page: Page, look: Look): Promise<void> {
-	const entry = page.locator("[data-command-center-entry]:visible").first();
-	if (!(await entry.isVisible().catch(() => false)))
-		await page
-			.getByRole("button", { name: say(look, "shell.openMenu"), exact: true })
-			.first()
-			.click();
-	await entry.click();
-}
-
-async function openWorkspaceDialog(page: Page, look: Look): Promise<void> {
-	await clickCommandPalette(page, look);
+async function openWorkspaceDialog(page: Page): Promise<void> {
+	await clickCommandPalette(page);
 	const palette = page.locator('[role="dialog"]:has([data-palette-index])');
 	await palette.getByRole("combobox").fill("switch-project");
 	await palette.locator('[data-command-name="switch-project"]').click();
 }
 
 /** The new task sheet through the command palette's "New task…" command (a real control on every view). */
-async function openNewTaskSheet(page: Page, look: Look): Promise<void> {
-	await clickCommandPalette(page, look);
+async function openNewTaskSheet(page: Page): Promise<void> {
+	await clickCommandPalette(page);
 	const palette = page.locator('[role="dialog"]:has([data-palette-index])');
 	await palette.getByRole("combobox").fill("new-worktree-tab");
 	await palette.locator('[data-command-name="new-worktree-tab"]').click();
@@ -395,7 +381,7 @@ async function openNewTaskSheet(page: Page, look: Look): Promise<void> {
  * has): its sidebar row stays, failed, with Retry and Close, and nothing was made (no fetch, no name step, no session).
  */
 async function failNewTask(page: Page, look: Look): Promise<void> {
-	await openNewTaskSheet(page, look);
+	await openNewTaskSheet(page);
 	const sheet = page.locator("[role=dialog]:has([data-new-task-sheet])");
 	await sheet.locator("[data-new-task-project]").waitFor({ timeout: 15_000 });
 	await sheet.locator("input[maxlength='41']").fill("parity missing base");
@@ -2068,11 +2054,8 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "composer-mode-goal",
 		area: "A",
-		title: "Mode popover › Goal",
-		open: async page => {
-			await page.locator("[data-run-settings-trigger]").first().click();
-			await page.locator('[data-tab-id="goal"]').click();
-		},
+		title: "Session modes › Goal",
+		open: page => openSessionMode(page, "goal"),
 		ready: '[data-tab-id="goal"][aria-selected="true"]',
 		parity: { session: "work", after: closeOverlay },
 	},
@@ -2300,8 +2283,8 @@ export const SURFACES: readonly Surface[] = [
 		id: "quick-terminal",
 		area: "A",
 		title: "Quick terminal",
-		open: async (page, look) => {
-			await clickCommandPalette(page, look);
+		open: async page => {
+			await clickCommandPalette(page);
 			const palette = page.locator('[role="dialog"]:has([data-palette-index])');
 			await palette.getByRole("combobox").fill("quick-terminal");
 			await palette.locator('[data-command-name="quick-terminal"]').click();
@@ -3195,8 +3178,10 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "autopilot-start",
 		area: "B",
-		title: "Mode popover › Autopilot (start sheet)",
-		open: page => ui(page, "openModes", "autopilot"),
+		title: "Session modes › Autopilot (start sheet)",
+		open: page => openSessionMode(page, "autopilot"),
+		ready: "[data-autopilot-sheet]",
+		parity: { session: "work", after: closeOverlay },
 	},
 	{
 		id: "autopilot-board",
@@ -3259,13 +3244,13 @@ export const SURFACES: readonly Surface[] = [
 			title: dialog.title,
 			open: (page, look) =>
 				dialog.id === "dialog-command-palette"
-					? clickCommandPalette(page, look)
+					? clickCommandPalette(page)
 					: dialog.id === "dialog-workspace"
-						? openWorkspaceDialog(page, look)
+						? openWorkspaceDialog(page)
 						: dialog.id === "dialog-model-setup"
 							? openModelSetup(page, look)
 							: dialog.id === "dialog-worktree"
-								? openNewTaskSheet(page, look)
+								? openNewTaskSheet(page)
 								: dialog.id === "dialog-feedback"
 									? openHelpItem(page, look, "Send feedback")
 									: dialog.id === "dialog-changelog"
@@ -3357,9 +3342,9 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "composer-run-settings",
 		area: "A",
-		title: "Run settings (mode, thinking, approval, delegation): a popover, a bottom sheet on a phone",
+		title: "Run settings with approval and delegation, in a popover or a phone sheet",
 		open: page => page.locator("[data-run-settings-trigger]").first().click(),
-		ready: '[data-tab-id="goal"]',
+		ready: "[data-approval-mode]",
 		parity: { session: "work", after: closeOverlay },
 	},
 	{

@@ -151,7 +151,7 @@ export function isDockCardCollapsed(overrides: Partial<Record<DockCardId, boolea
 }
 
 export type TranscriptDetail = "compact" | "full";
-/** Composer Modes popover tabs a request can open (`openModes`); none leaves the section closed. */
+/** Session modes available from the command palette and the application menu. */
 export type ModesTab = "goal" | "autopilot";
 
 export interface GuiDisplayPreferences {
@@ -264,6 +264,7 @@ interface UiStore {
 	/** The model setup assistant (Settings › Models, the advisor row, `/advisor on`). */
 	modelSetupOpen: boolean;
 	themePickerOpen: boolean;
+	runSettingsOpen: boolean;
 	modesOpen: boolean;
 	modesTab: ModesTab | null;
 	importDialogOpen: boolean;
@@ -416,6 +417,8 @@ interface UiStore {
 	closeModelSetup: () => void;
 	openThemePicker: () => void;
 	closeThemePicker: () => void;
+	openRunSettings: () => void;
+	closeRunSettings: () => void;
 	openModes: (tab?: ModesTab) => void;
 	closeModes: () => void;
 	openImportDialog: () => void;
@@ -540,6 +543,7 @@ const closedSessionOverlays = {
 	tabSwitcherOpen: false,
 	tabOverviewOpen: false,
 	modelPickerOpen: false,
+	runSettingsOpen: false,
 	modesOpen: false,
 	importDialogOpen: false,
 	copySelectorOpen: false,
@@ -560,6 +564,11 @@ const closedSessionOverlays = {
 	sessionSwitchPrompt: null,
 	modelRestorePrompt: null,
 };
+
+// A palette action from the phone drawer or a page needs the focused session visible beneath it.
+function sessionControls() {
+	return { destination: "session" as const, ...(isSidebarDrawerMode() ? { sidebarVisible: false } : {}) };
+}
 
 export const useUiStore = create<UiStore>()((set, get) => ({
 	...closedSessionOverlays,
@@ -793,9 +802,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	themePickerOpen: false,
 	openThemePicker: () => set({ themePickerOpen: true }),
 	closeThemePicker: () => set({ themePickerOpen: false }),
+	openRunSettings: () => set({ ...sessionControls(), runSettingsOpen: true, modesOpen: false }),
+	closeRunSettings: () => set({ runSettingsOpen: false }),
 	modesTab: null,
-	// The mode popover lives on the composer: a request from a page returns to the session.
-	openModes: tab => set({ modesOpen: true, modesTab: tab ?? null, destination: "session" }),
+	openModes: tab => set({ ...sessionControls(), modesOpen: true, modesTab: tab ?? null, runSettingsOpen: false }),
 	closeModes: () => set({ modesOpen: false }),
 	openImportDialog: () => set({ importDialogOpen: true }),
 	closeImportDialog: () => set({ importDialogOpen: false }),

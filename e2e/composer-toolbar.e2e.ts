@@ -4,7 +4,7 @@
  * - nothing moves on a turn starting, a draft being typed, or the turn ending: +, the Run chip, the model chip, the
  *   context ring and the one action button keep their boxes;
  * - while idle nothing waits beside the action button (no gap held for Stop);
- * - an active mode paints the Run chip accent (`--sc-accent-on-soft`, computed, light and dark), a quiet chip does not;
+ * - the Run shield matches the add button, including during an active goal;
  * - Tab leaves a popover: it closes and focus moves on (never to the top of the app);
  * - the context ring opens on click/Enter, never on keyboard focus.
  * With `MOMO_TOOLBAR_CAPTURES=<dir>` (and MOMO_VARIANTS=1 for en/ko × light/dark) it also writes
@@ -79,7 +79,7 @@ async function snapshot(page: Page) {
 
 for (const language of variants(["en", "ko"] as const))
 	for (const theme of variants(["light", "dark"] as const))
-		test(`toolbar: same height and no shift on turn start, draft and end; accent; Tab out; context (${language} ${theme})`, async () => {
+		test(`toolbar: same height and no shift on turn start, draft and end; approval shield; Tab out; context (${language} ${theme})`, async () => {
 			test.setTimeout(240_000);
 			const { app, page, root } = await launch(language, theme);
 			const captures = process.env.MOMO_TOOLBAR_CAPTURES;
@@ -125,33 +125,25 @@ for (const language of variants(["en", "ko"] as const))
 					expect(edge, `${width}px: Send inside the composer`).toBeGreaterThanOrEqual(0);
 				}
 
-				// A quiet chip is not accent; an active Goal is, in the real computed colour (the accent drawn on its own wash,
-				// `--sc-accent-on-soft`, so its label holds 4.5:1).
+				// The shield keeps the same size as Add when a goal becomes active.
 				await resize(app, 1280, 860);
 				await page.waitForTimeout(300);
-				const colour = (locator: Locator) => locator.evaluate(element => getComputedStyle(element).color);
-				const accent = await page.evaluate(() => {
-					const probe = document.createElement("span");
-					probe.style.color = "var(--sc-accent-on-soft)";
-					document.body.appendChild(probe);
-					const value = getComputedStyle(probe).color;
-					probe.remove();
-					return value;
-				});
-				expect(await colour(runChip(page))).not.toBe(accent);
+				const { plus, run } = await snapshot(page);
+				expect([run.width, run.height]).toEqual([plus.width, plus.height]);
+				await expect(runChip(page)).toHaveText("");
 				await captureTo(captures, page, `toolbar-1280-${theme}-${language}-idle`);
 				await page.evaluate(() => window.omp.rpc.command({ type: "bash", command: "fixture:goal:on" }));
-				await expect(runChip(page)).toHaveAttribute("data-active", "");
-				// The chip eases its colour over a few ms: poll to the settled value.
-				await expect.poll(() => colour(runChip(page))).toBe(accent);
+				await expect(page.locator("[data-goal-dock]").first()).toBeAttached();
+				await expect(runChip(page)).toHaveText("");
+				await expect(runChip(page)).toHaveAccessibleName(language === "ko" ? /^실행 설정/ : /^Run settings/);
+				expect((await snapshot(page)).run.width).toBe(plus.width);
 				await captureTo(captures, page, `toolbar-1280-${theme}-${language}-goal`);
 
 				// Tab leaves the popover and closes it; focus does not jump to the top of the app.
 				await runChip(page).click();
-				const popover = page
-					.locator('[role="dialog"]')
-					.filter({ has: page.locator("[data-composer-modes-section]") });
+				const popover = page.locator('[role="dialog"]').filter({ has: page.locator("[data-approval-mode]") });
 				await expect(popover).toBeVisible();
+				await expect(popover.locator("[data-composer-modes-section], [data-tab-id]")).toHaveCount(0);
 				await captureTo(captures, page, `toolbar-1280-${theme}-${language}-popover-open`);
 				await popover.evaluate(panel => {
 					const stops = panel.querySelectorAll<HTMLElement>(

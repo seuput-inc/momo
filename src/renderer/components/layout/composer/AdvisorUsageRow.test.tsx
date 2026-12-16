@@ -12,6 +12,7 @@ import type { AdvisorUsage } from "../../../../../resources/gui-bridge/advisor-s
 import type { RpcResponse } from "../../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { useSessionStore } from "../../../stores/session";
+import { useUiStore } from "../../../stores/ui";
 
 const { document, window, Event, HTMLElement, Element, Node, PointerEvent } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -102,6 +103,7 @@ afterEach(async () => {
 	getAdvisorStats.mockReset();
 	getAdvisorStats.mockImplementation(async () => ok("get_advisor_stats", reply));
 	useSessionStore.getState().reset();
+	useUiStore.getState().closeRunSettings();
 });
 
 describe("Advisor usage in the Run popover", () => {

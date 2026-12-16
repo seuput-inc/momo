@@ -1,6 +1,7 @@
 import { Pause, Pencil, Play, Target, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useTabGuard } from "../../../hooks/use-tab-guard";
+import { useDisplayPreference } from "../../../lib/display-preferences";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
@@ -25,10 +26,12 @@ export function GoalDockBar() {
 	const [busy, setBusy] = useState<GoalAction | null>(null);
 	const { capture, isActive } = useTabGuard();
 	const autopilot = useAutopilotStore(isLiveAutopilot);
+	const showGoal = useDisplayPreference("goalStatusInFooter");
 
 	if (!goal) return null;
 	// An Autopilot run is a Goal underneath; its own strip replaces this one (pausing or dropping here would fight it).
 	if (autopilot) return <AutopilotDockRow />;
+	if (!showGoal) return null;
 
 	const paused = goalState?.status === "paused";
 	const objective = goal.objective?.trim() || t("input.goal.label");

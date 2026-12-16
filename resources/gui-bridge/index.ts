@@ -91,6 +91,7 @@ const AREAS: readonly Area[] = [
 		features: [
 			"settingsSchema",
 			"settings",
+			"extendedContext",
 			"imageGeneration",
 			"models",
 			"providers",

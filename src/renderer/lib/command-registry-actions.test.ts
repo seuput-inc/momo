@@ -219,11 +219,15 @@ describe("composer rows in the palette", () => {
 		expect(row("stop")?.shortcut).toBe("Esc");
 		expect(row("stop")?.affordance.kind).toBe("action");
 		const opened: unknown[] = [];
-		const withModes = buildCommandMenu({ ...ctx, openModes: (...args) => void opened.push(args) });
+		const withModes = buildCommandMenu({
+			...ctx,
+			openRunSettings: () => void opened.push("run"),
+			openModes: (...args) => void opened.push(args),
+		});
 		const run = withModes.find(item => item.name === "run");
 		if (run?.affordance.kind !== "window") throw new Error("expected window");
 		run.affordance.open();
-		expect(opened).toEqual([[]]);
+		expect(opened).toEqual(["run"]);
 		expect(row("modes")?.description).toContain(translate("input.modes.tab.autopilot"));
 	});
 });

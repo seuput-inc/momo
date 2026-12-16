@@ -7,6 +7,7 @@
  * saw on v0.36.1). The desktop opens the run's session too (it views the phone's tab), the link drops and the
  * computer restarts: every listed path has one row, and the phone one tab per session.
  */
+
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -15,7 +16,8 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { crash, makeApProfile } from "./autopilot-harness";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { exitApp, fixtureOmp } from "./harness";
+import { exitApp, fixtureOmp, openSessionMode } from "./harness";
+import { openWorkBoardZone } from "./work-rail";
 
 /** Where the before/after captures go when set (`MOMO_MOBILE_ROWS_CAPTURES=/tmp/mobile-dup`). */
 const CAPTURES = process.env.MOMO_MOBILE_ROWS_CAPTURES;
@@ -156,33 +158,16 @@ test("a phone's Autopilot run lists its children under the run with their task, 
 		const phone = await (await browser.newContext({ ...devices["Pixel 7"], colorScheme: "light" })).newPage();
 		await phone.goto(`${proxy.url}/`);
 		await phonePaired(phone);
-		// A web window starts with no tab: the phone opens one in the project, then starts Autopilot from its composer.
+		// A web window starts with no tab: the phone opens one in the project, then starts Autopilot from the palette.
 		await phone.evaluate(cwd => window.omp.tabs.spawn({ cwd, kind: "agent" }), ap.project);
 		await phone.reload();
 		await expect(phone.locator("[data-composer-input]").first()).toBeVisible({ timeout: 60_000 });
-		// The Run chip in the phone composer's control row opens the Run settings with the modes.
-		await phone.locator("[data-run-settings-trigger]").click();
-		await phone.getByRole("tab", { name: "Autopilot" }).click();
+		await openSessionMode(phone, "autopilot");
 		await phone.locator("[data-autopilot-start]").click();
-		// Nothing opens by itself: the running Run settings offer "show the run", which pulls the phone's work sheet up
-		// on the board's run section (never a side panel; #121: the sheet is the one place the phone's board lives). Once the run's status lands, the still-open Run settings
-		// show that button; before that they show the start form. Clicking the trigger then closed the popover it meant
-		// to open, and the unbounded click on a button never shown again waited out the 5 min test (nightly 39539556435).
-		const screen = phone.locator('[data-sheet-kind="work-rail"] [data-board-section="autopilot"]');
-		const openScreen = phone.locator("[data-autopilot-open-screen]");
-		const trigger = phone.locator("[data-run-settings-trigger]").first();
-		await expect
-			.poll(
-				async () => {
-					if (await screen.isVisible()) return "screen";
-					if (await openScreen.isVisible()) return "button";
-					if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click({ timeout: 10_000 });
-					return "waiting";
-				},
-				{ timeout: 60_000, message: "the run in the work sheet or its Show the run button" },
-			)
-			.not.toBe("waiting");
-		if (!(await screen.isVisible())) await openScreen.click({ timeout: 10_000 });
+		// Once the run lands on the phone's rail, the work sheet holds its board.
+		await expect(phone.locator("[data-rail-open-sheet] [data-rail-run]")).toBeVisible({ timeout: 60_000 });
+		const sheet = await openWorkBoardZone(phone, "autopilot");
+		const screen = sheet.locator('[data-board-section="autopilot"]');
 		await expect(screen).toBeVisible({ timeout: 60_000 });
 		await expect(phone.getByRole("button", { name: "Close side panel" })).toHaveCount(0);
 		// The sheet's close folds the board away again.

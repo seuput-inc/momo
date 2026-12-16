@@ -2,21 +2,21 @@
  * The Run sheet's one-line rule, on the phone and in the desktop popover alike (it is the same content): every row is
  * a label and its control on ONE line, so no row carries a visible description (`data-setting-desc`) or a paragraph;
  * each explanation sits behind an (i) glyph (`data-setting-info`, its text kept in the DOM). The switches are tiles two to
- * a row (`data-switch-grid`, two columns), the choices are segmented rows, and the compaction point is one line with its
- * value in the label. How the lines measure on a real phone is in e2e/phone-run-sheet.e2e.ts.
+ * a row (`data-switch-grid`, two columns), and the choices are segmented rows.
+ * How the lines measure on a real phone is in e2e/phone-run-sheet.e2e.ts.
  */
 
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AutopilotStatus } from "../../../../../resources/gui-bridge/modes/autopilot-contracts";
 import type { RpcResponse } from "../../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { useAutopilotStore } from "../../../stores/autopilot";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { useSettingsStore } from "../../../stores/settings";
+import { useUiStore } from "../../../stores/ui";
 
 const { document, window, Event, HTMLElement, Element, Node, PointerEvent } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -37,12 +37,27 @@ if (typeof elementPrototype.focus !== "function") elementPrototype.focus = () =>
 
 const ok = (command: string, data: unknown): RpcResponse => ({ type: "response", command, success: true, data });
 const rpc = {
-	getGoal: vi.fn(async () => ok("get_goal", { enabled: false, status: "none" })),
+	setAutoCompaction: vi.fn(),
+	setAutoRetry: vi.fn(),
+	setSetting: vi.fn(async () => ok("set_setting", {})),
+	setPrewalk: vi.fn(async (enabled: boolean) => ok("set_prewalk", { enabled })),
+	setSteeringMode: vi.fn(async () => ok("set_steering_mode", {})),
+	setInterruptMode: vi.fn(async () => ok("set_interrupt_mode", {})),
+	getState: vi.fn(async () =>
+		ok("get_state", {
+			autoCompactionEnabled: true,
+			autoRetryEnabled: true,
+			steeringMode: "one-at-a-time",
+			interruptMode: "immediate",
+		}),
+	),
 	getDelegation: vi.fn(async () => ok("get_delegation", { mode: "assisted" })),
 	setDelegation: vi.fn(async (mode: string) => ok("set_delegation", { mode })),
 	getSettings: vi.fn(async () =>
 		ok("get_settings", {
-			values: { "compaction.modelThresholds": {}, extendedContext: false },
+			extendedContextModel: "acme/big",
+			extendedContextSupported: true,
+			values: { extendedContext: false },
 			provenance: {},
 		}),
 	),
@@ -60,10 +75,10 @@ const { RunChip } = await import("./RunChip");
 let container: HTMLElement;
 let root: Root;
 
-async function openSheet(options: { openAdvanced?: boolean } = {}): Promise<Element> {
+async function openSheet(): Promise<Element> {
 	useSessionStore.setState({ sessionId: "s1", status: "ready" });
 	useModelStore.setState({
-		model: { provider: "acme", id: "big" } as never,
+		model: { provider: "acme", id: "big" },
 		fastModeEnabled: true,
 		ultrafastSupported: true,
 		slowModeSupported: true,
@@ -83,20 +98,6 @@ async function openSheet(options: { openAdvanced?: boolean } = {}): Promise<Elem
 	});
 	await act(async () => (container.querySelector("[data-run-settings-trigger]") as HTMLElement).click());
 	await act(() => vi.dynamicImportSettled());
-	// Advanced starts closed; open it so every row is on screen.
-	if (options.openAdvanced !== false) {
-		const advanced = Array.from(document.querySelectorAll("button")).find(
-			button => button.textContent?.trim() === translate("input.runSettings.advanced"),
-		) as HTMLElement | undefined;
-		if (advanced?.getAttribute("aria-expanded") !== "true") {
-			await act(async () => advanced?.click());
-			await act(() => vi.dynamicImportSettled());
-		}
-	}
-	// The Context rows read the settings first.
-	await act(async () => {
-		await new Promise(resolve => setTimeout(resolve, 0));
-	});
 	const sheet = document.querySelector('[role="dialog"]');
 	if (!sheet) throw new Error("the Run sheet did not open");
 	return sheet;
@@ -110,7 +111,9 @@ afterEach(async () => {
 	useSettingsStore.getState().reset();
 	useSessionStore.getState().reset();
 	useAutopilotStore.getState().reset();
+	rpc.getSettings.mockReset();
 	vi.clearAllMocks();
+	useUiStore.getState().closeRunSettings();
 });
 
 describe("the Run sheet is one line per row", () => {
@@ -125,8 +128,6 @@ describe("the Run sheet is one line per row", () => {
 			"input.runSettings.slowDescSession",
 			"input.runSettings.ultrafastDesc",
 			"input.runSettings.extendedDesc",
-			"input.more.autoCompactDesc",
-			"input.more.autoRetryDesc",
 			"cmd.prewalk.desc",
 			"input.more.steeringAllDesc",
 			"input.more.interruptImmediateDesc",
@@ -135,28 +136,28 @@ describe("the Run sheet is one line per row", () => {
 		]) {
 			expect(text, key).toContain(translate(key));
 		}
-		expect(sheet.querySelectorAll("[data-setting-info]").length).toBeGreaterThanOrEqual(11);
+		expect(sheet.querySelectorAll("[data-setting-info]").length).toBeGreaterThanOrEqual(9);
 	});
 
-	it("has no title row: the Mode section is the first line, the dialog named by its label (#259)", async () => {
-		const sheet = await openSheet({ openAdvanced: false });
+	it("has no title row: approval is the first line, the dialog named by its label (#259)", async () => {
+		const sheet = await openSheet();
 		expect(sheet.getAttribute("aria-label")).toBe(translate("input.runSettings.title"));
 		const title = translate("input.runSettings.title");
 		const headings = Array.from(sheet.querySelectorAll("h1, h2, h3, [role=heading]"));
 		expect(headings.filter(heading => heading.textContent?.trim() === title)).toEqual([]);
-		const body = sheet.querySelector("[data-composer-modes-section]")?.parentElement;
-		expect(body?.firstElementChild?.hasAttribute("data-composer-modes-section")).toBe(true);
+		const body = sheet.querySelector("[data-approval-mode]")?.parentElement;
+		expect(body?.firstElementChild?.hasAttribute("data-approval-mode")).toBe(true);
 	});
 
 	it("lays the switches out as icon tiles, two to a row, each with its (i) glyph", async () => {
 		const sheet = await openSheet();
 		const grids = Array.from(sheet.querySelectorAll("[data-switch-grid]"));
-		// Speed (Fast, Slow, Ultrafast) and Advanced (Auto-compact, Extended, Auto-retry, Prewalk, Steer, Interrupt).
+		// Speed and the four manual choices are immediately available.
 		expect(grids).toHaveLength(2);
 		// Two columns, the left a tenth wider so the Korean labels on Windows' face are not cut (RunSettings TILE_COLUMNS).
 		for (const grid of grids) expect(grid.className).toContain("grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]");
 		const tiles = Array.from(sheet.querySelectorAll("[data-switch-tile]"));
-		expect(tiles).toHaveLength(9);
+		expect(tiles).toHaveLength(7);
 		expect(sheet.querySelector("[data-switch-field]")).toBeNull();
 		for (const tile of tiles) {
 			expect(tile.querySelector("[data-setting-icon] svg")).not.toBeNull();
@@ -174,23 +175,14 @@ describe("the Run sheet is one line per row", () => {
 		// Thinking lives in the model picker beside its model, never here (the owner's call, 3 Dec 2026).
 		expect(sheet.querySelector("[data-thinking-level]")).toBeNull();
 		expect(sheet.textContent).not.toContain(translate("input.runSettings.thinking"));
-		// Mode, tool approval, Advanced and Model roles stay.
-		expect(sheet.querySelector("[data-composer-modes-section]")).not.toBeNull();
-		expect(sheet.textContent).toContain(translate("input.runSettings.advanced"));
 		expect(sheet.textContent).toContain(translate("input.runSettings.modelRoles"));
 		expect(sheet.querySelector("[data-approval-mode] [role=radiogroup]")).not.toBeNull();
 		expect(sheet.querySelector("[data-delegation-section] [role=radiogroup]")).not.toBeNull();
-		// The only select left is the compaction point's, one line with its value in the label.
-		const selects = sheet.querySelectorAll("select");
-		expect(selects).toHaveLength(1);
-		const row = sheet.querySelector("[data-context-size]");
-		expect(row?.textContent).toContain(translate("input.runSettings.contextLimit"));
-		expect(row?.querySelector("[data-setting-info]")).not.toBeNull();
 	});
 
 	it("ends every row in its (i), so the glyphs stand in one column", async () => {
 		const sheet = await openSheet();
-		const rows = Array.from(sheet.querySelectorAll("[data-switch-tile], [data-choice-row], [data-context-size]"));
+		const rows = Array.from(sheet.querySelectorAll("[data-switch-tile], [data-choice-row]"));
 		expect(rows.length).toBeGreaterThan(0);
 		for (const row of rows) {
 			const controls = row.querySelectorAll("[role=switch], [role=radiogroup], select, [data-setting-info]");
@@ -198,7 +190,7 @@ describe("the Run sheet is one line per row", () => {
 		}
 	});
 
-	it("starts focus on the Mode section's tab, not an (i) whose tooltip covers the tabs", async () => {
+	it("starts focus on the current approval so the arrow keys work immediately", async () => {
 		const focused: Element[] = [];
 		const focus = vi
 			.spyOn(HTMLElement.prototype as unknown as { focus: () => void }, "focus")
@@ -206,69 +198,169 @@ describe("the Run sheet is one line per row", () => {
 				focused.push(this);
 			});
 		try {
-			await openSheet({ openAdvanced: false });
+			await openSheet();
 		} finally {
 			focus.mockRestore();
 		}
 		const landed = focused.at(-1);
-		expect(landed?.getAttribute("role")).toBe("tab");
-		expect(landed?.closest("[data-composer-modes-section]")).not.toBeNull();
+		expect(landed?.getAttribute("data-approval-option")).toBe(useSettingsStore.getState().approvalMode);
+		expect(landed?.getAttribute("aria-checked")).toBe("true");
 	});
 });
 
-describe("Advanced", () => {
-	it("starts closed even when a value in it differs from the default", async () => {
-		useSettingsStore.setState({ interruptMode: "immediate", autoRetry: false });
-		await openSheet({ openAdvanced: false });
-		const advanced = Array.from(document.querySelectorAll("button")).find(
-			button => button.textContent?.trim() === translate("input.runSettings.advanced"),
+function sessionSwitch(sheet: Element, key: string) {
+	const tile = Array.from(sheet.querySelectorAll("[data-switch-tile]")).find(el =>
+		el.textContent?.includes(translate(key)),
+	);
+	const control = tile?.querySelector<HTMLElement>("[role=switch]");
+	if (!control) throw new Error(`Missing switch ${key}`);
+	return control;
+}
+
+describe("manual run settings", () => {
+	it.each([false, true])("hides Extended when only the global setting (%s) is known", async extendedContext => {
+		rpc.getSettings.mockResolvedValueOnce(ok("get_settings", { values: { extendedContext } }));
+		const sheet = await openSheet();
+		expect(sheet.textContent).not.toContain(translate("input.runSettings.extendedDesc"));
+		expect(rpc.setSetting).not.toHaveBeenCalled();
+	});
+
+	it.each([false, undefined, "true"])(
+		"requires explicit support even for the matching model (%s)",
+		async supported => {
+			rpc.getSettings.mockResolvedValueOnce(
+				ok("get_settings", {
+					extendedContextModel: "acme/big",
+					extendedContextSupported: supported,
+					values: { extendedContext: true },
+				}),
+			);
+			const sheet = await openSheet();
+			expect(sheet.textContent).not.toContain(translate("input.runSettings.extendedDesc"));
+		},
+	);
+
+	it("drops Extended immediately after switching to a fixed context window", async () => {
+		const sheet = await openSheet();
+		expect(sessionSwitch(sheet, "input.runSettings.extended")).toBeTruthy();
+		const fixed = Promise.withResolvers<RpcResponse>();
+		rpc.getSettings.mockReturnValueOnce(fixed.promise);
+		await act(async () =>
+			useModelStore.setState({ model: { provider: "acme", id: "fixed", contextWindow: 128000 } }),
 		);
-		expect(advanced?.getAttribute("aria-expanded")).toBe("false");
-		expect(advanced?.parentElement?.querySelector("[data-switch-grid]")).toBeNull();
+		expect(sheet.textContent).not.toContain(translate("input.runSettings.extendedDesc"));
+		await act(async () => fixed.resolve(ok("get_settings", { values: { extendedContext: true } })));
+		expect(sheet.textContent).not.toContain(translate("input.runSettings.extendedDesc"));
+	});
+
+	it("ignores support reported for the same model id from another provider", async () => {
+		rpc.getSettings.mockResolvedValueOnce(
+			ok("get_settings", {
+				extendedContextModel: "other/big",
+				extendedContextSupported: true,
+				values: { extendedContext: true },
+			}),
+		);
+		const sheet = await openSheet();
+		expect(sheet.textContent).not.toContain(translate("input.runSettings.extendedDesc"));
+	});
+
+	it("reads and updates extended context alone when the host offers it", async () => {
+		const sheet = await openSheet();
+		expect(rpc.getSettings).toHaveBeenCalledWith(["extendedContext"]);
+		const control = sessionSwitch(sheet, "input.runSettings.extended");
+		expect(control.getAttribute("aria-checked")).toBe("false");
+		rpc.getSettings.mockResolvedValueOnce(
+			ok("get_settings", {
+				extendedContextModel: "acme/big",
+				extendedContextSupported: true,
+				values: { extendedContext: true },
+			}),
+		);
+		await act(async () => control.click());
+		expect(rpc.setSetting).toHaveBeenCalledWith("extendedContext", true);
+		expect(control.getAttribute("aria-checked")).toBe("true");
+	});
+
+	it("keeps the three session choices when extended context is unavailable", async () => {
+		rpc.getSettings.mockResolvedValueOnce(
+			ok("get_settings", { extendedContextModel: "acme/big", extendedContextSupported: true, values: {} }),
+		);
+		const sheet = await openSheet();
+		expect(sheet.querySelectorAll("[data-switch-grid]")[1]?.querySelectorAll("[data-switch-tile]")).toHaveLength(3);
+		expect(sheet.textContent).not.toContain(translate("input.runSettings.extendedDesc"));
+	});
+
+	it.each([true, false])("leaves automatic settings untouched when enabled is %s", async enabled => {
+		const initial = useSettingsStore.getState();
+		expect(initial.autoCompaction).toBe(true);
+		expect(initial.autoRetry).toBe(true);
+		if (!enabled) useSettingsStore.setState({ autoCompaction: false, autoRetry: false });
+		const sheet = await openSheet();
+		expect(sheet.textContent).not.toMatch(
+			/Advanced|Compaction|Compact at|Auto-retry|고급|자동 압축|압축 시점|자동 재시도/i,
+		);
+		expect(sheet.querySelector("[data-context-size], [data-composer-modes-section]")).toBeNull();
+		expect(rpc.compactionLimits).not.toHaveBeenCalled();
+		expect(rpc.getSettings).not.toHaveBeenCalledWith(expect.arrayContaining(["compaction.modelThresholds"]));
+		expect(rpc.setAutoCompaction).not.toHaveBeenCalled();
+		expect(rpc.setAutoRetry).not.toHaveBeenCalled();
+		expect(rpc.setSetting).not.toHaveBeenCalled();
+		expect(useSettingsStore.getState()).toMatchObject({ autoCompaction: enabled, autoRetry: enabled });
+	});
+
+	it("exposes Prewalk, Batch steers and Interrupt immediately and applies each choice", async () => {
+		const sheet = await openSheet();
+		const press = (key: string) => act(async () => sessionSwitch(sheet, key).click());
+		await press("cmd.prewalk");
+		expect(rpc.setPrewalk).toHaveBeenCalledWith(true);
+		expect(useSessionStore.getState().prewalkArmed).toBe(true);
+		await press("input.more.steeringAll");
+		expect(rpc.setSteeringMode).toHaveBeenCalledWith("one-at-a-time");
+		await press("input.more.interruptImmediate");
+		expect(rpc.setInterruptMode).toHaveBeenCalledWith("wait");
+		expect(rpc.setAutoRetry).not.toHaveBeenCalled();
+		expect(rpc.setAutoCompaction).not.toHaveBeenCalled();
 	});
 });
 
-describe("the Mode section opened before the tab's run state arrived", () => {
-	const running: AutopilotStatus = {
-		active: true,
-		state: "running",
-		cycle: 1,
-		now: { n: 1, area: "design", startedAt: 1 },
-		branch: "autopilot/2026-10-20",
-	};
-	const selectedTab = () => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent ?? "";
-
-	it("shows the run once it is known, so its controls (open the screen, End) are there", async () => {
-		await openSheet({ openAdvanced: false });
-		expect(selectedTab()).toBe("");
-		expect(document.querySelector("[data-autopilot-sheet]")).toBeNull();
-		// Goal and Autopilot are the only modes; Plan mode was removed.
-		const tabNames = Array.from(document.querySelectorAll('[role="tab"]')).map(tab => tab.textContent ?? "");
-		expect(tabNames).toEqual([translate("input.modes.tab.goal"), translate("input.modes.tab.autopilot")]);
-		await act(async () => useAutopilotStore.getState().apply(running));
-		await act(() => vi.dynamicImportSettled());
-		expect(selectedTab()).toContain(translate("input.modes.tab.autopilot"));
-		expect(document.querySelector("[data-autopilot-open-screen]")).not.toBeNull();
+describe("Run settings stay separate from session modes", () => {
+	it("shows only the approval shield, with the settings name and current approval available to assistive tech", async () => {
+		useSettingsStore.setState({ approvalMode: "write" });
+		await openSheet();
+		const trigger = container.querySelector("[data-run-settings-trigger]");
+		expect(trigger?.hasAttribute("data-icon-button")).toBe(true);
+		expect(trigger?.textContent).toBe("");
+		expect(trigger?.querySelectorAll("svg")).toHaveLength(1);
+		expect(trigger?.getAttribute("aria-label")).toContain(translate("input.runSettings.title"));
+		expect(trigger?.getAttribute("aria-label")).toContain(translate("input.approval.write"));
+		await act(async () => useSettingsStore.setState({ approvalMode: "yolo" }));
+		expect(trigger?.querySelector(".lucide-shield-alert")).not.toBeNull();
+		expect(trigger?.getAttribute("aria-label")).toContain(translate("input.approval.yolo"));
 	});
 
-	it("moves on from the run's Goal, which shows until the Autopilot state arrives", async () => {
-		// A run is a Goal underneath: until its Autopilot state is known, the tab's mode reads as Goal.
-		useSessionStore.setState({ goal: { objective: "Autopilot: keep developing" }, goalState: { status: "active" } });
-		await openSheet({ openAdvanced: false });
-		expect(selectedTab()).toContain(translate("input.modes.tab.goal"));
-		await act(async () => useAutopilotStore.getState().apply(running));
+	it("never adds a mode tab or form, even when a goal or live run arrives after opening", async () => {
+		const sheet = await openSheet();
+		const trigger = container.querySelector("[data-run-settings-trigger]");
+		const check = () => {
+			expect(trigger?.textContent).toBe("");
+			expect(trigger?.getAttribute("aria-label")).not.toMatch(/Goal|Autopilot|목표|오토파일럿/);
+			expect(
+				sheet.querySelector(
+					"[data-composer-modes-section], [data-tab-id=goal], [data-tab-id=autopilot], [data-autopilot-sheet], [data-autopilot-run]",
+				),
+			).toBeNull();
+			expect(sheet.textContent).not.toMatch(/Goal|Autopilot|목표|오토파일럿/);
+			expect(sheet.querySelector("[data-approval-mode]")).not.toBeNull();
+		};
+		check();
+		await act(async () =>
+			useSessionStore.setState({ goal: { objective: "Ship it" }, goalState: { status: "active" } }),
+		);
 		await act(() => vi.dynamicImportSettled());
-		expect(selectedTab()).toContain(translate("input.modes.tab.autopilot"));
-		expect(document.querySelector("[data-autopilot-open-screen]")).not.toBeNull();
-	});
-
-	it("keeps the tab the person picked meanwhile", async () => {
-		await openSheet({ openAdvanced: false });
-		const goal = Array.from(document.querySelectorAll('[role="tab"]')).find(tab =>
-			tab.textContent?.includes(translate("input.modes.tab.goal")),
-		) as HTMLElement | undefined;
-		await act(async () => goal?.click());
-		await act(async () => useAutopilotStore.getState().apply(running));
-		expect(selectedTab()).toContain(translate("input.modes.tab.goal"));
+		check();
+		await act(async () => useAutopilotStore.getState().apply({ active: true, state: "running", cycle: 1 }));
+		await act(() => vi.dynamicImportSettled());
+		check();
 	});
 });

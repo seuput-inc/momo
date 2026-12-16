@@ -809,7 +809,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				return respond(command, {
 					values: {
 						...Object.fromEntries(SETTINGS_SCHEMA.entries.map(entry => [entry.path, entry.value])),
-						// The Run sheet's Context rows read these two (ContextSizeField).
+						// A global preference alone does not give this model another context window.
 						extendedContext: false,
 						"compaction.modelThresholds": {},
 					},

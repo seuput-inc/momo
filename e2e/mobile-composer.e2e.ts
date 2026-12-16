@@ -167,7 +167,7 @@ const field = (page: Page): Locator => page.locator("textarea[data-composer-inpu
 const runChip = (page: Page): Locator => page.locator(".omp-composer-box [data-run-settings-trigger]");
 const modelChip = (page: Page): Locator => page.locator(".omp-composer-box [data-model-chip]");
 const contextRing = (page: Page): Locator => page.locator(".omp-composer-box .omp-context-usage-trigger");
-/** The Run chip, then its settings (mode, approval, delegation) are up. */
+/** The Run shield opens the approval and delegation settings. */
 async function openRun(page: Page): Promise<void> {
 	await runChip(page).tap();
 	await expect(page.locator("[data-approval-option]").first()).toBeVisible();
@@ -465,7 +465,7 @@ for (const engine of ENGINES) {
 					}
 				});
 
-				test("names a mode on the Run chip inside the box, never in a row of its own", async () => {
+				test("keeps the Run shield compact when a goal is active", async () => {
 					const page = await openPhone(engine, { lang, theme });
 					try {
 						const before = await boxOf(page.locator(".omp-composer-box"));
@@ -475,7 +475,8 @@ for (const engine of ENGINES) {
 								goalState: { status: "active" },
 							}),
 						);
-						await expect(runChip(page)).toHaveAttribute("data-active", "");
+						await expect(runChip(page)).toHaveText("");
+						await expect(runChip(page)).toHaveAccessibleName(lang === "ko" ? /^실행 설정/ : /^Run settings/);
 						const after = await boxOf(page.locator(".omp-composer-box"));
 						expect(after.height).toBe(before.height);
 						expect((await boxOf(field(page))).width).toBeGreaterThanOrEqual(330);

@@ -101,6 +101,7 @@ export const FEATURES = {
 	themes: "Themes",
 	settingsSchema: "Settings page layout (tabs and every setting)",
 	settings: "Settings (read and change)",
+	extendedContext: "Extended context availability for the current model",
 	imageGeneration: "Image generation turned on while a connected account can make images",
 	models: "Model catalog",
 	providers: "Providers list",
@@ -1499,6 +1500,10 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[UTILS]: ["getAgentDir()", "MAIN_CONFIG_FILENAMES"],
 		},
 	},
+	/**
+	 * An optional part of settings_get. An older registry must not disable other settings.
+	 */
+	extendedContext: { session: ["model", "modelRegistry.contextWindowTiers()"] },
 	/**
 	 * image_generation_sync: the credentials re-read after a login or logout in any tab, and the watcher that follows
 	 * this omp's own (the Setting override methods and `onGeneration` are feature-detected).

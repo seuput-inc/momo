@@ -445,13 +445,6 @@
 	min-width: 0;
 }
 
-/* The Run chip is the one trigger beside + since the Workflow button folded into it (#253): its glyphs sit 4 px in,
-   so + and the chip read as one tight group instead of two islands. The phone sizes it on its own (below). */
-
-:where(html:not([data-shell="phone"])) .omp-composer-toolbar [data-run-settings-trigger] {
-	padding-inline: 4px;
-}
-
 /* While a fallback model answers in place of the person's (`data-model-standin`), a small dot sits on the chip's mark.
    Decorative and absolutely placed: it moves nothing; the chip's tooltip and name say it in words. */
 
@@ -472,12 +465,11 @@
 	pointer-events: none;
 }
 
-.omp-composer-model-label,
-.omp-composer-chip .omp-composer-control-label {
+.omp-composer-model-label {
 	min-width: 0;
 }
 
-/* Harmonize Run and model pills on desktop: uniform 28px chip height, subtle secondary weight, crisp hover lift. */
+/* The desktop model chip keeps its label and effort while they fit. */
 
 :where(html:not([data-shell="phone"])) .omp-composer-chip {
 	height: var(--sc-control-sm);
@@ -496,42 +488,12 @@
 	opacity: 0.7;
 }
 
-/* The chip that names the session's state (the Run chip): an active mode paints it accent. A data attribute, not a
-   utility class: the Button's own variant classes (bg-transparent, hover:bg-…) tie with such a class and the later
-   one in the stylesheet wins (the accent never rendered). Unlayered rules beat utilities outright. */
-
-.omp-composer-chip[data-active],
-.omp-composer-chip[data-active]:hover {
-	background: var(--sc-accent-soft);
-	color: var(--sc-accent-on-soft);
-}
-
-.omp-composer-chip[data-active] .omp-composer-chevron {
-	color: var(--sc-accent);
-	opacity: 0.7;
-}
-
-/* The dictation button while it records: red, by the same mechanism. */
+/* The dictation button turns red while recording. */
 
 .omp-composer-mic[data-recording],
 .omp-composer-mic[data-recording]:hover {
 	background: var(--sc-danger-soft);
 	color: var(--sc-danger);
-}
-
-/* The Run chip's status glyphs (approval shield, speed) and the count of active modes. */
-
-.omp-composer-glyphs {
-	display: inline-flex;
-	align-items: center;
-	gap: 0.125rem;
-	color: var(--sc-text-muted);
-}
-
-.omp-composer-glyphs > svg {
-	width: var(--sc-icon-sm);
-	height: var(--sc-icon-sm);
-	flex-shrink: 0;
 }
 
 /* The context ring beside Send: its arc and colour ease once to a new reading, nothing loops. Reduced motion and
@@ -556,39 +518,11 @@ html[data-gpu="software"] :is(.omp-context-ring, .omp-context-ring > circle) {
 	transition: none;
 }
 
-.omp-composer-count {
-	display: none;
-	font-size: var(--sc-font-xs);
-	font-weight: 600;
-	font-variant-numeric: tabular-nums;
-}
-
-/* The ladder. Labels give way in order of how much the icon alone still says, by the TOOLBAR's width:
-   660 the Run chip (a count badge keeps two modes countable), 620 the Run chip's glyphs, 360 the model's effort,
-   320 the model name (last). Once the Run chip is its icon the row holds three icons, the model chip, the ring and
-   Send (~420 px with the whole name and effort), so in between the name gives way by truncating, never all at once
-   (the owner, 4 Dec 2026: "이정도 폭에도 모델명이랑 추론강도는 보여줘도 될꺼같은데"). */
-
 :where(html:not([data-shell="phone"])) .omp-composer-model-label {
 	min-width: 3em;
 }
 
-@container omp-toolbar (max-width: 660px) {
-	.omp-composer-fold-2 {
-		padding-inline: 0.375rem;
-	}
-
-	.omp-composer-fold-2 :is(.omp-composer-control-label, .omp-composer-chevron) {
-		display: none;
-	}
-
-	.omp-composer-fold-2 .omp-composer-count {
-		display: inline;
-	}
-}
-
 @container omp-toolbar (max-width: 620px) {
-	.omp-composer-glyphs,
 	html[data-shell="phone"] [data-model-chip]:not([data-auto-thinking]) .omp-composer-effort {
 		display: none;
 	}
@@ -1111,7 +1045,7 @@ html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [
 
 /* The two leading glyph buttons (+ and the Run chip, which also holds Orchestration since #253) sit close as one
    group (#244): 34 px wide, 2 px apart, each reaching only to the midpoint between them, still 44 px tall. The room
-   they give back goes to the model's name. A Run chip that spells a mode's name keeps its own width. */
+   they give back goes to the model's name. */
 html[data-shell="phone"] .omp-composer-scroll > :is(.omp-composer-add, [data-run-settings-trigger]) {
 	min-width: 34px;
 	--hit-gap-x: 2px;
@@ -1244,14 +1178,8 @@ html[data-shell="phone"] .omp-composer-fold-4 .omp-composer-model-label {
 	}
 }
 
-html[data-shell="phone"] :is(.omp-composer-glyphs, .omp-composer-speed) {
+html[data-shell="phone"] .omp-composer-speed {
 	display: none;
-}
-
-@container omp-toolbar (max-width: 420px) {
-	.omp-composer-fold-2[data-active] .omp-composer-control-label {
-		display: none;
-	}
 }
 
 html[data-shell] :is(.omp-composer-toolbar, .omp-composer-send-cluster, .omp-composer-scroll, .omp-composer-actions) {
@@ -1268,11 +1196,6 @@ html[data-shell="phone"] .omp-composer-scroll {
 html[data-shell="phone"] .omp-composer-scroll .omp-composer-send-cluster {
 	gap: var(--sc-space-1);
 	--hit-gap-x: var(--sc-space-1);
-}
-
-html[data-shell="phone"] .omp-composer-scroll > [data-autopilot-chip-open] {
-	margin-inline: 2px;
-	--hit-gap-x: 14px;
 }
 
 html[data-input="touch"] .omp-composer-anchor [role="option"] {
@@ -1314,10 +1237,15 @@ html[data-input="touch"] [data-choice-row] > [data-setting-info] {
 	--hit-gap-y: 20px;
 }
 
-html[data-input="touch"] [data-context-size] > [data-setting-info] {
-	margin-inline-start: 12px;
-	--hit-gap-x: 20px;
-	--hit-gap-y: 20px;
+/* At 360 px, Slow mode and Batch steers need up to 10 px more label space. Keep the switch and (i) targets intact. */
+@media (max-width: 380px) {
+	html[data-shell="phone"] .omp-action-sheet [data-switch-grid] > [data-switch-tile] {
+		padding-inline-start: 0;
+	}
+
+	html[data-shell="phone"] .omp-action-sheet [data-switch-tile] > label {
+		column-gap: 2px;
+	}
 }
 
 /* The work rail (WorkRail.tsx, #48): the composer's own first line while the side panel is closed. 32 px (30 px on a

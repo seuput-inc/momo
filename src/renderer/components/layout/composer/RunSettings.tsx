@@ -1,44 +1,19 @@
-/**
- * The Run chip popover's run-behavior sections: everything that tunes HOW the
- * next turns run — the speed switches (fast, slow, ultrafast) and the lower-frequency behavior toggles
- * (auto-compaction, context, auto-retry, prewalk, steering and interrupt policy) under "Advanced", both as switch tiles
- * two to a row (`SwitchTile`, one line each, the explanation behind an (i)), then Model roles.
- * Thinking level, tool approval, delegation and the session MODES are sections of their own
- * (`ThinkingControl`, `ApprovalControl`, `DelegationField`, `ComposerModes`); `RunChip` stacks them all.
- * `useRunSummary` is what the chip and the model chip say about the current run state.
- *
- * Every field applies on change; nothing nests another overlay — granting full access closes the popover first and
- * then confirms in a Dialog (`RunChip`).
- */
+/** Run settings keep speed, session controls and the model roles link within one tap of the approval shield. */
 
-import {
-	ArrowUpRight,
-	ChevronRight,
-	Gauge,
-	Layers,
-	OctagonX,
-	Rocket,
-	RotateCw,
-	Shrink,
-	SlidersHorizontal,
-	Turtle,
-	Zap,
-} from "lucide-react";
-import { Suspense, useState } from "react";
+import { ArrowUpRight, Gauge, Layers, Maximize2, OctagonX, Rocket, SlidersHorizontal, Turtle, Zap } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import type { RpcResponse, RpcSessionState } from "../../../../shared/rpc-types";
-import { lazyChunk } from "../../../lib/chunk-load";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
+import { modelSelector } from "../../../lib/model-usage";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { useModelStore } from "../../../stores/model";
 import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { type SettingsStore, useSettingsStore } from "../../../stores/settings";
-import { toastError } from "../../../stores/toast";
+import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { Button, SwitchTile } from "../../common";
-
-const ContextSizeField = lazyChunk(() => import("./ContextSizeField").then(m => ({ default: m.ContextSizeField })));
 
 type ToggleKind = "settings" | "prewalk";
 
@@ -80,14 +55,9 @@ function useSessionToggle() {
 	return { pending, run };
 }
 
-/**
- * The tile grids' two columns, the left a tenth wider. The long labels sit in the left column ("추가 지시 묶음", "Auto-retry"
- * where the right one holds "즉시 중단", "Prewalk"), and on Windows the Korean face (Malgun Gothic) is about 4 px wider
- * per label than macOS's: equal columns left 80 px for a label that needs 84, so it was cut at the popover's width. The
- * left column gains 8 px and the right keeps 72, more than its longest label needs; both grids use it so their (i)
- * glyphs still stand in one column.
- */
-const TILE_COLUMNS = "grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]";
+// Leave the longer Korean labels (notably Batch steers on Windows) enough room in the left column.
+// With an odd count, the final switch spans both columns so it stays aligned with the right edge.
+const TILE_COLUMNS = "grid grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] gap-x-1 [&>:last-child:nth-child(odd)]:col-span-2";
 
 /**
  * Fast, Slow and Ultrafast as switch tiles, two to a row (each only where the model offers the tier). The explanation
@@ -109,12 +79,7 @@ function SpeedFields() {
 	const fastIdle = fastEnabled && !fastActive;
 	if (!fastSupported && !fastEnabled && !slowSupported && !ultrafastSupported) return null;
 	return (
-		// Tiles pair up; a tile left alone on its row (Fast without Slow, Ultrafast after the pair) takes the whole row,
-		// so its switch lines up at the right edge with the rows above instead of stopping mid-sheet.
-		<div
-			className={cx("-mx-1.5 grid gap-x-1 [&>:last-child:nth-child(odd)]:col-span-2", TILE_COLUMNS)}
-			data-switch-grid
-		>
+		<div className={cx("-mx-1.5", TILE_COLUMNS)} data-switch-grid>
 			{/* Offered only where the model has a faster tier; a tier left on elsewhere stays visible to turn off. */}
 			{(fastSupported || fastEnabled) && (
 				<SwitchTile
@@ -159,95 +124,115 @@ function SpeedFields() {
 	);
 }
 
-/** The collapsed "Advanced" behavior toggles and the Model roles link (closes the popover on the way out). */
+// The preference is global. Only a matching model with a larger window can use it.
+function ExtendedContextField({ selector }: { selector: string }) {
+	const t = useT();
+	const rpc = useTabRpc();
+	const [extended, setExtended] = useState<boolean>();
+	const [saving, setSaving] = useState(false);
+	const read = useCallback(async () => {
+		const res = await rpc.getSettings(["extendedContext"]);
+		if (!res.success) throw new Error(res.error);
+		const data = res.data as
+			| {
+					extendedContextModel?: string;
+					extendedContextSupported?: boolean;
+					values?: { extendedContext?: unknown };
+			  }
+			| undefined;
+		if (data?.extendedContextSupported !== true || data.extendedContextModel !== selector) return undefined;
+		const value = data.values?.extendedContext;
+		return typeof value === "boolean" ? value : undefined;
+	}, [rpc, selector]);
+
+	useEffect(() => {
+		let current = true;
+		void read()
+			.catch(() => undefined)
+			.then(value => {
+				if (current) setExtended(value);
+			});
+		return () => {
+			current = false;
+		};
+	}, [read]);
+
+	if (extended === undefined) return null;
+	const write = async (next: boolean) => {
+		setSaving(true);
+		try {
+			const res = await rpc.setSetting("extendedContext", next);
+			if (!res.success) throw new Error(res.error);
+			setExtended(await read());
+			toast({
+				variant: "success",
+				message: t(next ? "input.runSettings.extendedOn" : "input.runSettings.extendedOff"),
+			});
+		} catch (error) {
+			toastError({ title: t("settings.saveFailed"), error });
+		} finally {
+			setSaving(false);
+		}
+	};
+	return (
+		<SwitchTile
+			infoEnd
+			checked={extended}
+			description={t("input.runSettings.extendedDesc")}
+			disabled={saving}
+			icon={<Maximize2 />}
+			label={t("input.runSettings.extended")}
+			onCheckedChange={next => void write(next)}
+		/>
+	);
+}
+
 export default function RunSettings({ onClose }: { onClose: () => void }) {
 	const t = useT();
 	const rpc = useTabRpc();
-	const autoCompaction = useSettingsStore(s => s.autoCompaction);
-	const autoRetry = useSettingsStore(s => s.autoRetry);
 	const steeringMode = useSettingsStore(s => s.steeringMode);
 	const interruptMode = useSettingsStore(s => s.interruptMode);
 	const prewalkArmed = useSessionStore(s => s.prewalkArmed);
+	const ready = useSessionStore(s => s.status === "ready");
+	const selector = useModelStore(s => s.model && modelSelector(s.model));
 	const { pending, run } = useSessionToggle();
-	const [advancedOpen, setAdvancedOpen] = useState(false);
 
 	return (
 		<>
 			<SpeedFields />
-			<div aria-busy={pending} className="-mx-3 border-t border-(--sc-line) px-1 pt-1">
-				<Button
-					aria-expanded={advancedOpen}
-					className="w-full justify-start"
-					data-run-sheet-row
-					icon={
-						<ChevronRight
-							aria-hidden
-							className={cx("omp-disclosure-chevron text-(--sc-text-muted)", advancedOpen && "rotate-90")}
-						/>
-					}
-					onClick={() => setAdvancedOpen(value => !value)}
-					size="sm"
-					variant="ghost"
-				>
-					{t("input.runSettings.advanced")}
-				</Button>
-				{advancedOpen && (
-					// 2 px in: with the row's 4 px, a tile's 6 px padding puts its (i) in the sheet's one column at 12 px.
-					<div className={cx("grid gap-x-1 px-0.5 pb-1", TILE_COLUMNS)} data-switch-grid>
-						<SwitchTile
-							infoEnd
-							checked={autoCompaction}
-							description={t("input.more.autoCompactDesc")}
-							disabled={pending}
-							icon={<Shrink />}
-							label={t("input.more.autoCompact")}
-							onCheckedChange={next => void run(() => rpc.setAutoCompaction(next))}
-						/>
-						<Suspense fallback={null}>
-							<ContextSizeField />
-						</Suspense>
-						{/* The pairs below start their own row (`col-start-1`): the context cells above are one, two or (until
-						    their chunk loads, or for a model with neither) no cells, and a missing one shifted every tile after it
-						    one cell, so "Batch steers" / "추가 지시 묶음" landed in the narrow right column and was cut. */}
-						<SwitchTile
-							infoEnd
-							className="col-start-1"
-							checked={autoRetry}
-							description={t("input.more.autoRetryDesc")}
-							disabled={pending}
-							icon={<RotateCw />}
-							label={t("input.more.autoRetry")}
-							onCheckedChange={next => void run(() => rpc.setAutoRetry(next))}
-						/>
-						<SwitchTile
-							infoEnd
-							checked={prewalkArmed}
-							description={t("cmd.prewalk.desc")}
-							disabled={pending}
-							icon={<Rocket />}
-							label={t("cmd.prewalk")}
-							onCheckedChange={next => void run(() => rpc.setPrewalk(next), "prewalk")}
-						/>
-						<SwitchTile
-							infoEnd
-							checked={steeringMode === "all"}
-							description={t("input.more.steeringAllDesc")}
-							disabled={pending}
-							icon={<Layers />}
-							label={t("input.more.steeringAll")}
-							onCheckedChange={next => void run(() => rpc.setSteeringMode(next ? "all" : "one-at-a-time"))}
-						/>
-						<SwitchTile
-							infoEnd
-							checked={interruptMode === "immediate"}
-							description={t("input.more.interruptImmediateDesc")}
-							disabled={pending}
-							icon={<OctagonX />}
-							label={t("input.more.interruptImmediate")}
-							onCheckedChange={next => void run(() => rpc.setInterruptMode(next ? "immediate" : "wait"))}
-						/>
-					</div>
-				)}
+			<div
+				aria-busy={pending}
+				className={cx("-mx-3 border-t border-(--sc-line) px-1.5 pt-1", TILE_COLUMNS)}
+				data-switch-grid
+			>
+				<SwitchTile
+					infoEnd
+					checked={steeringMode === "all"}
+					description={t("input.more.steeringAllDesc")}
+					disabled={pending}
+					icon={<Layers />}
+					label={t("input.more.steeringAll")}
+					onCheckedChange={next => void run(() => rpc.setSteeringMode(next ? "all" : "one-at-a-time"))}
+				/>
+				<SwitchTile
+					infoEnd
+					checked={interruptMode === "immediate"}
+					description={t("input.more.interruptImmediateDesc")}
+					disabled={pending}
+					icon={<OctagonX />}
+					label={t("input.more.interruptImmediate")}
+					onCheckedChange={next => void run(() => rpc.setInterruptMode(next ? "immediate" : "wait"))}
+				/>
+				<SwitchTile
+					infoEnd
+					checked={prewalkArmed}
+					description={t("cmd.prewalk.desc")}
+					disabled={pending}
+					icon={<Rocket />}
+					label={t("cmd.prewalk")}
+					onCheckedChange={next => void run(() => rpc.setPrewalk(next), "prewalk")}
+				/>
+				{ready && selector && <ExtendedContextField key={selector} selector={selector} />}
 			</div>
 			{/* Pinned to the popover's foot (flush with its edge: sticky counts the surface's 12 px padding in): in a short
 			    window the rows above scroll under it, so it is never half cut. A phone's sheet scrolls as one, unpinned,
