@@ -6,11 +6,12 @@ import type { Page } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { ask } from "./fixture/native-driver";
 import { processMetrics } from "./fixture/webview-metrics";
+import { processKey, processTree, type WinProcess, windowsProcesses } from "./process-tree";
 
 const exec = promisify(execFile);
 
-// Shared renderer frame probes for the opt-in performance audits
-// (live-session-performance.e2e.ts, flow-performance.e2e.ts).
+// Shared renderer frame probes and process-tree sampling for the opt-in performance audits
+// (live-session-performance.e2e.ts, flow-performance.e2e.ts, load-performance.e2e.ts).
 
 /**
  * Renderer probes installed before the app's scripts: long frames, React commits,
@@ -97,47 +98,81 @@ export interface Ready {
 export async function countIpc(app: ElectronApplication) {
 	await ask(app, "startIpc");
 }
-/** CPU seconds per process of the app's whole tree (omp, helpers, ssh, git included), from `ps`. */
-async function treeCpu(root: number): Promise<Map<number, { cpu: number; command: string }>> {
-	const { stdout } = await exec("ps", ["-A", "-o", "pid=,ppid=,time=,command="]);
-	const rows = stdout
-		.split("\n")
-		.map(line => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line))
-		.filter(match => match !== null)
-		.map(([, pid, ppid, time, command]) => ({
-			pid: Number(pid),
-			ppid: Number(ppid),
-			// [[dd-]hh:]mm:ss.ss
-			cpu: (time ?? "")
-				.replace("-", ":")
-				.split(":")
-				.reduce((sum, part, index, parts) => {
-					const scale = [86_400, 3600, 60, 1].slice(-parts.length)[index] ?? 1;
-					return sum + Number(part) * scale;
-				}, 0),
-			command: command ?? "",
-		}));
-	const tree = new Map<number, { cpu: number; command: string }>();
-	const children = Map.groupBy(rows, row => row.ppid);
-	const visit = (pid: number) => {
-		for (const row of children.get(pid) ?? []) {
-			tree.set(row.pid, { cpu: row.cpu, command: row.command });
-			visit(row.pid);
-		}
-	};
-	const self = rows.find(row => row.pid === root);
-	if (self) tree.set(root, { cpu: self.cpu, command: self.command });
-	visit(root);
-	return tree;
+/**
+ * One process of the app's tree in one sample: the Toolhelp32 row on Windows (`win-processes.ts`), a `ps` row
+ * elsewhere (no creation stamp, image name from the command's first word), with the CPU seconds it has used so far
+ * (user and kernel) and its resident bytes (working set); `null` where the OS would not say.
+ */
+export interface TreeProcess extends WinProcess {
+	cpu: number | null;
+	memory: number | null;
 }
 
-/**
- * Bytes in/out so far per pid over external interfaces (loopback, where
- * Playwright's CDP traffic and the bridge socket run, left out).
- */
-async function netBytes(): Promise<Map<number, { in: number; out: number }>> {
-	const { stdout } = await exec("nettop", ["-P", "-L", "1", "-n", "-x", "-t", "external", "-J", "bytes_in,bytes_out"]);
-	const bytes = new Map<number, { in: number; out: number }>();
+/** One reading of the tree, or why there is none. */
+export interface TreeSample {
+	processes: TreeProcess[];
+	error?: string;
+}
+
+/** Bytes in and out so far per pid over external interfaces. */
+export type NetBytes = Map<number, { in: number; out: number }>;
+
+/** How the tree is read: the OS's own commands, or a test's stand-ins. */
+export interface TreeReader {
+	platform: NodeJS.Platform;
+	/** Runs `file` with `args` and resolves its stdout. */
+	run(file: string, args: string[]): Promise<string>;
+	/** Windows: the processes below `root` from a Toolhelp32 snapshot (`process-tree.ts`). */
+	windowsProcesses(root: number): WinProcess[];
+}
+
+const osReader: TreeReader = {
+	platform: process.platform,
+	run: async (file, args) =>
+		(await exec(file, args, { windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 60_000 })).stdout,
+	windowsProcesses,
+};
+
+const PS_ARGS = ["-A", "-o", "pid=,ppid=,time=,rss=,command="];
+// Loopback, where Playwright's CDP traffic and the bridge socket run, left out.
+const NETTOP_ARGS = ["-P", "-L", "1", "-n", "-x", "-t", "external", "-J", "bytes_in,bytes_out"];
+
+/** `ps`'s cumulative CPU time, `[[dd-]hh:]mm:ss[.ss]`, in seconds. */
+export function parsePsTime(time: string): number {
+	return time
+		.replace("-", ":")
+		.split(":")
+		.reduce(
+			(sum, part, index, parts) => sum + Number(part) * ([86_400, 3600, 60, 1].slice(-parts.length)[index] ?? 1),
+			0,
+		);
+}
+
+/** Every row of `ps -A -o pid=,ppid=,time=,rss=,command=` (rss in KiB). */
+export function parsePs(stdout: string): TreeProcess[] {
+	return stdout.split("\n").flatMap(line => {
+		const match = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(\d+)\s+(.*)$/.exec(line);
+		if (!match) return [];
+		const [, pid, ppid, time, rss, command = ""] = match;
+		return [
+			{
+				pid: Number(pid),
+				ppid: Number(ppid),
+				threads: 0,
+				name: command.split(" ")[0]?.split("/").at(-1) ?? "",
+				exe: null,
+				commandLine: command,
+				created: "",
+				cpu: parsePsTime(time ?? ""),
+				memory: Number(rss) * 1024,
+			},
+		];
+	});
+}
+
+/** `nettop`'s per-process byte counts (`<name>.<pid>,<in>,<out>,`). */
+export function parseNettop(stdout: string): NetBytes {
+	const bytes: NetBytes = new Map();
 	for (const line of stdout.split("\n")) {
 		const match = /\.(\d+),(\d+),(\d+),/.exec(line);
 		if (match) bytes.set(Number(match[1]), { in: Number(match[2]), out: Number(match[3]) });
@@ -146,50 +181,204 @@ async function netBytes(): Promise<Map<number, { in: number; out: number }>> {
 }
 
 /**
- * CPU of every process under `root` (the Electron main pid) and their network
- * bytes, across `during`: what app.getAppMetrics() misses (omp, the stock
- * helper, ssh, git). Short-lived children that exit inside the window are not
- * counted; their rate shows in measure()'s IPC counts.
+ * CPU seconds, working set and start of `pids`, one `Get-Process` call, which reads the kernel's process table and
+ * not WMI: `Win32_Process` answers "call cancelled" while the machine is loaded (`process-tree.ts`), and the load
+ * audit loads every core. The start goes out as a string: a FILETIME is past JSON's safe integers.
  */
-export async function measureTree<T extends object>(root: number, during: () => Promise<T>) {
-	const [cpuBefore, netBefore] = await Promise.all([treeCpu(root), netBytes()]);
+function countersScript(pids: number[]): string {
+	const row =
+		"[pscustomobject]@{ Id = $_.Id; Cpu = $_.CPU; WorkingSet = $_.WorkingSet64; " +
+		"Start = $(try { [string]$_.StartTime.ToFileTimeUtc() } catch { $null }) }";
+	// -InputObject keeps an array of one, or of none, an array.
+	return [
+		`$rows = @(Get-Process -Id ${pids.join(",")} -ErrorAction SilentlyContinue | ForEach-Object { ${row} })`,
+		"ConvertTo-Json -Compress -InputObject $rows",
+	].join("; ");
+}
+
+type WindowsCounters = Map<number, { cpu: number | null; memory: number | null; start: string | null }>;
+
+/** What `countersScript` printed: an array, one object, or nothing. */
+export function parseWindowsCounters(stdout: string): WindowsCounters {
+	// trim() also drops a byte-order mark.
+	const text = stdout.trim();
+	const rows = text ? ([JSON.parse(text)].flat() as Record<string, unknown>[]) : [];
+	const number = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+	return new Map(
+		rows.map(row => [
+			Number(row.Id),
+			{
+				cpu: number(row.Cpu),
+				memory: number(row.WorkingSet),
+				start: typeof row.Start === "string" && row.Start ? row.Start : null,
+			},
+		]),
+	);
+}
+
+/**
+ * The listing with each process's counters; a counter whose start is not the listed process's within a millisecond
+ * (its pid was handed to another process between the two reads; Get-Process's StartTime and GetProcessTimes read
+ * the same creation time) or that is missing (the process exited) leaves it unmeasured.
+ */
+export function withWindowsCounters(listed: WinProcess[], counters: WindowsCounters): TreeProcess[] {
+	return listed.map(entry => {
+		const counter = counters.get(entry.pid);
+		if (!counter || (entry.created && counter.start && abs(BigInt(entry.created) - BigInt(counter.start)) >= 10_000n))
+			return { ...entry, cpu: null, memory: null };
+		return { ...entry, cpu: counter.cpu, memory: counter.memory };
+	});
+}
+
+const abs = (value: bigint) => (value < 0n ? -value : value);
+
+/** `root` and everything below it, with `process-tree.ts`'s rules for reused pids. */
+export function treeBelow(rows: TreeProcess[], root: number): TreeProcess[] {
+	const keys = new Set(processTree(rows, root).map(processKey));
+	return rows.filter(row => keys.has(processKey(row)));
+}
+
+/**
+ * The app's processes now: below `root` (the shell) on Windows from the Toolhelp32 listing and one `Get-Process`
+ * call, elsewhere from `ps`. A failed read comes back as `error`, never a throw, so an audit window still reports
+ * what the page measured.
+ */
+export async function sampleTree(root: number, reader: TreeReader = osReader): Promise<TreeSample> {
+	try {
+		if (reader.platform === "win32") {
+			const tree = processTree(reader.windowsProcesses(root), root);
+			if (!tree.length) return { processes: [], error: `process ${root} is not running` };
+			const pids = [...new Set(tree.map(entry => entry.pid))];
+			const script = countersScript(pids);
+			const counters = parseWindowsCounters(
+				await reader.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]),
+			);
+			return { processes: withWindowsCounters(tree, counters) };
+		}
+		const tree = treeBelow(parsePs(await reader.run("ps", PS_ARGS)), root);
+		return tree.length ? { processes: tree } : { processes: [], error: `process ${root} is not running` };
+	} catch (error) {
+		return { processes: [], error: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+/** Per-process network bytes so far: macOS's `nettop` only; `null` elsewhere or when it fails. */
+export async function sampleNet(reader: TreeReader = osReader): Promise<NetBytes | null> {
+	if (reader.platform !== "darwin") return null;
+	try {
+		return parseNettop(await reader.run("nettop", NETTOP_ARGS));
+	} catch {
+		return null;
+	}
+}
+
+const CORE_MODES: Record<string, string> = {
+	"--own": "core-owner",
+	"--mcp-hub": "mcp-hub",
+	"--supervise": "core-supervise",
+};
+
+/**
+ * What a process of the native app is: the shell (`momo-shell`, `momo-tauri-shell`, the launcher, a packaged
+ * `Momo`), WebView2 by its Chromium role (Windows; WKWebView's processes are launchd's, never below the shell), the
+ * core by its mode (`native/momo/crates/core/src/main.rs`), the `momo` CLI, omp by its `--mode rpc-ui` whatever
+ * launches it (the fake omp's `cmd` shim and bun alike), the bridge's helper workers by script, else the image name.
+ */
+export function processKind(process: { name: string; commandLine: string | null }): string {
+	const image = process.name.replace(/\.exe$/i, "");
+	const command = process.commandLine ?? "";
+	if (/^msedgewebview2$/i.test(image)) {
+		const type = /--type=([\w-]+)/.exec(command)?.[1];
+		if (!type) return "webview-browser";
+		if (type === "gpu-process") return "webview-gpu";
+		if (type === "utility")
+			return /--utility-sub-type=network\./.test(command) ? "webview-network" : "webview-utility";
+		return `webview-${type.replace(/-handler$/, "")}`;
+	}
+	if (/^momo-core$/i.test(image)) {
+		const mode = /momo-core(?:\.exe)?"?\s+(--[\w-]+)(?=\s|$)/i.exec(command)?.[1] ?? "";
+		return CORE_MODES[mode] ?? "core";
+	}
+	if (/^(momo-shell|momo-tauri-shell|momo-launcher|Momo)$/.test(image)) return "shell";
+	if (image === "momo") return "momo-cli";
+	if (/(?:^|\s)--mode[\s=]+"?rpc(?:-ui)?(?=[\s"]|$)/.test(command)) return "omp";
+	const helper = /stock-helper[\\/]host\.ts"?(?:\s+(\w+))?/.exec(command);
+	if (helper) return helper[1] ? `helper-${helper[1]}` : "helper";
+	if (/stats-host\.ts/.test(command)) return "stats-host";
+	return image.toLowerCase() || "?";
+}
+
+/** Each kind's value, largest first, zeros left out. */
+const byKindDescending = (values: Map<string, number>, scale: (value: number) => number) =>
+	Object.fromEntries(
+		[...values]
+			.filter(([, value]) => value > 0)
+			.sort((a, b) => b[1] - a[1])
+			.map(([kind, value]) => [kind, scale(value)]),
+	);
+
+/**
+ * The tree across a window: processes per kind, CPU % of one core per kind (a process started inside the window
+ * with all of its CPU; one that exited inside it is not counted), resident MB per kind at the end, network bytes
+ * when both reads had them. No CPU is reported from a window one of whose samples failed.
+ */
+export function summarizeTree(
+	before: TreeSample,
+	after: TreeSample,
+	root: number,
+	elapsedSeconds: number,
+	netBefore: NetBytes | null,
+	netAfter: NetBytes | null,
+) {
+	const error = before.error ? `before: ${before.error}` : after.error ? `after: ${after.error}` : undefined;
+	const elapsed = Math.max(elapsedSeconds, 0.001);
+	const start = new Map(before.processes.map(entry => [processKey(entry), entry.cpu]));
+	const counts = new Map<string, number>();
+	const cpu = new Map<string, number>();
+	const memory = new Map<string, number>();
+	const net = netBefore && netAfter ? { in: 0, out: 0 } : null;
+	for (const entry of after.processes) {
+		const kind = entry.pid === root ? "shell" : processKind(entry);
+		counts.set(kind, (counts.get(kind) ?? 0) + 1);
+		if (entry.memory !== null) memory.set(kind, (memory.get(kind) ?? 0) + entry.memory);
+		const from = start.get(processKey(entry));
+		if (!error && entry.cpu !== null && from !== null)
+			cpu.set(kind, (cpu.get(kind) ?? 0) + Math.max(0, entry.cpu - (from ?? 0)));
+		const bytes = netAfter?.get(entry.pid);
+		if (net && bytes) {
+			net.in += bytes.in - (netBefore?.get(entry.pid)?.in ?? 0);
+			net.out += bytes.out - (netBefore?.get(entry.pid)?.out ?? 0);
+		}
+	}
+	const percent = (seconds: number) => Math.round((seconds / elapsed) * 1000) / 10;
+	return {
+		processes: after.processes.length,
+		kinds: Object.fromEntries(counts),
+		cpuPct: byKindDescending(cpu, percent),
+		totalCpuPct: error ? null : percent([...cpu.values()].reduce((sum, seconds) => sum + seconds, 0)),
+		memoryMb: byKindDescending(memory, bytes => Math.round(bytes / (1024 * 1024))),
+		netBytesIn: net?.in ?? null,
+		netBytesOut: net?.out ?? null,
+		...(error ? { error } : {}),
+	};
+}
+
+/**
+ * CPU and memory of every process under `root` (the shell's pid: WebView2, the core, omp, the stock helper, ssh,
+ * git) and, on macOS, their network bytes, across `during`; what the page's own probes cannot see. Short-lived
+ * children that exit inside the window are not counted; their rate shows in measure()'s IPC counts.
+ */
+export async function measureTree<T extends object>(
+	root: number,
+	during: () => Promise<T>,
+	reader: TreeReader = osReader,
+) {
+	const [treeBefore, netBefore] = await Promise.all([sampleTree(root, reader), sampleNet(reader)]);
 	const started = performance.now();
 	const result = await during();
 	const elapsed = (performance.now() - started) / 1000;
-	const [cpuAfter, netAfter] = await Promise.all([treeCpu(root), netBytes()]);
-	const byKind = new Map<string, number>();
-	let netIn = 0;
-	let netOut = 0;
-	for (const [pid, after] of cpuAfter) {
-		const helper = /Electron Helper \((\w+)\)/.exec(after.command)?.[1];
-		const kind = helper
-			? `electron-${helper.toLowerCase()}`
-			: /MacOS\/Electron/.test(after.command)
-				? "electron-main"
-				: (after.command.split(" ")[0]?.split("/").at(-1) ?? "?");
-		byKind.set(kind, (byKind.get(kind) ?? 0) + after.cpu - (cpuBefore.get(pid)?.cpu ?? 0));
-		const net = netAfter.get(pid);
-		if (net) {
-			netIn += net.in - (netBefore.get(pid)?.in ?? 0);
-			netOut += net.out - (netBefore.get(pid)?.out ?? 0);
-		}
-	}
-	return {
-		...result,
-		tree: {
-			processes: cpuAfter.size,
-			// CPU % of one core per process kind over the window.
-			cpuPct: Object.fromEntries(
-				[...byKind]
-					.filter(([, cpu]) => cpu > 0)
-					.sort((a, b) => b[1] - a[1])
-					.map(([kind, cpu]) => [kind, Math.round((cpu / elapsed) * 1000) / 10]),
-			),
-			totalCpuPct: Math.round(([...byKind.values()].reduce((sum, cpu) => sum + cpu, 0) / elapsed) * 1000) / 10,
-			netBytesIn: netIn,
-			netBytesOut: netOut,
-		},
-	};
+	const [treeAfter, netAfter] = await Promise.all([sampleTree(root, reader), sampleNet(reader)]);
+	return { ...result, tree: summarizeTree(treeBefore, treeAfter, root, elapsed, netBefore, netAfter) };
 }
 
 async function sample(app: ElectronApplication, page: Page) {
@@ -211,11 +400,11 @@ async function sample(app: ElectronApplication, page: Page) {
 	return {
 		wall: Date.now(),
 		now,
-		main: cpu("Browser"),
+		shell: cpu("Browser"),
 		renderer: cpu("Tab"),
 		gpu: cpu("GPU"),
 		rendererKb: memory("Tab"),
-		mainKb: memory("Browser"),
+		shellKb: memory("Browser"),
 		ipc,
 		...probe,
 	};
@@ -579,7 +768,7 @@ export async function measure(
 	return {
 		seconds: Math.round(elapsed * 10) / 10,
 		rendererCpuPct: Math.round(((after.renderer - before.renderer) / elapsed) * 1000) / 10,
-		mainCpuPct: Math.round(((after.main - before.main) / elapsed) * 1000) / 10,
+		shellCpuPct: Math.round(((after.shell - before.shell) / elapsed) * 1000) / 10,
 		gpuCpuPct: Math.round(((after.gpu - before.gpu) / elapsed) * 1000) / 10,
 		commitsPerSecond: Math.round(((after.commits - before.commits) / elapsed) * 10) / 10,
 		longtasksPer10s: Math.round(detail.longtasks * per10 * 10) / 10,
@@ -596,7 +785,7 @@ export async function measure(
 		// Of the long frames' time: total, rAF-onward, and style/layout/paint.
 		longFrameMsSplit: { total: detail.longFrameMs, render: detail.renderMs, styleLayout: detail.styleLayoutMs },
 		rendererMb: Math.round(after.rendererKb / 1024),
-		mainMb: Math.round(after.mainKb / 1024),
+		shellMb: Math.round(after.shellKb / 1024),
 		topScripts: detail.topScripts,
 		animations: detail.animations,
 		// Main → renderer sends and renderer → main invokes, per channel per second
