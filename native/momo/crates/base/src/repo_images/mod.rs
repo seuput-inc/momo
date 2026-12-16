@@ -20,6 +20,9 @@ mod discovery;
 // The page's tag reader, shared with the link card's page reader (`web_peek`).
 pub use discovery::{attribute, tags};
 mod raster;
+pub(crate) use raster::decode as decode_raster;
+#[cfg(test)]
+pub(crate) use raster::exif_jpeg;
 mod worked;
 
 #[cfg(test)]

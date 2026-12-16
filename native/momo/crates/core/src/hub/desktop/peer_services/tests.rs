@@ -17,6 +17,32 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, root: &Path) {
         let answer = wire.request(method, p.clone()).await;
         assert_eq!(answer["result"][key], want, "{method}: {answer}");
     }
+    // An attachment card is read on the host, inside the attached tab's folder, and asked for again by its validator.
+    let preview = json!({"rtab":"r1","cwd":"/ignored","path":"note.txt"});
+    let card = wire.request("host.fs.filePreview", preview.clone()).await;
+    assert_eq!(card["result"]["ok"], true, "{card}");
+    assert_eq!(card["result"]["size"], 5);
+    assert_eq!(card["result"]["mime"], "application/octet-stream");
+    assert!(card["result"]["thumbnailDataUrl"].is_null());
+    let mut known = preview.clone();
+    known["known"] = json!({"size":5,"mtimeMs":card["result"]["mtimeMs"]});
+    let again = wire.request("host.fs.filePreview", known).await;
+    assert_eq!(again["result"]["unchanged"], true, "{again}");
+    for (path, code) in [
+        ("../outside.pptx", "path_escapes_workspace"),
+        ("//server/share/a.pptx", "invalid_path"),
+    ] {
+        let mut refused = preview.clone();
+        refused["path"] = json!(path);
+        let answer = wire.request("host.fs.filePreview", refused).await;
+        assert_eq!(answer["result"]["code"], code, "{answer}");
+    }
+    let mut other = preview;
+    other["rtab"] = json!("wrong-tab");
+    assert_eq!(
+        wire.request("host.fs.filePreview", other).await["error"]["code"],
+        "unknown_tab"
+    );
     let list = wire.request("fs.list", json!({"rtab":"r1"})).await;
     assert_eq!(list["result"]["ok"], true, "{list}");
     let search = wire

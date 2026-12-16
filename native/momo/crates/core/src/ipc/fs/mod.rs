@@ -244,6 +244,50 @@ pub(super) fn stat(ctx: IpcContext, args: Vec<Value>) -> Handled {
 pub(super) fn read_image(ctx: IpcContext, args: Vec<Value>) -> Handled {
     read_json(ctx, args, Read::Image)
 }
+
+/// `fs:file-preview`: the attachment card of a file the tab names, read where the file is (this computer, or the
+/// paired host the tab runs on), never the file's bytes.
+pub(super) fn file_preview(ctx: IpcContext, args: Vec<Value>) -> Handled {
+    Box::pin(async move {
+        let p = payload(args);
+        let answer = match workspace(&ctx, p["tabId"].as_str()).await? {
+            Workspace::Remote { device, tab_id } => {
+                peer::preview(&ctx, &device, &tab_id, &p["path"]).await?
+            }
+            // As for a reply's picture: a restored phone page can still name a detached peer tab, whose absolute
+            // path would otherwise be read on this computer.
+            Workspace::Local(None) if p["tabId"].is_string() => {
+                workspace::preview_failure(Fault::new("unknown_tab", "Tab not found"))
+            }
+            Workspace::Local(root) => {
+                drawn(workspace::file_preview(root, json!({"path":p["path"]})).await).await
+            }
+        };
+        Ok(Some(answer))
+    })
+}
+
+/// The card, with the computer's own thumbnail when the file carried no picture.
+async fn drawn(preview: workspace::FilePreview) -> Value {
+    let workspace::FilePreview {
+        mut answer,
+        os_thumbnail,
+    } = preview;
+    if let Some(path) = os_thumbnail
+        && let Some(url) = os_thumbnail_url(&path).await
+    {
+        answer["thumbnailDataUrl"] = url.into();
+    }
+    answer
+}
+
+/// The computer's own thumbnail of a file that carries no picture (a legacy Office or Hangul file, a HEIC photo, a
+/// deck saved without one): Quick Look on macOS, the shell's thumbnail cache on Windows. The shell's thumbnailer
+/// plugs in here; until then the card shows the file's text, or a chip.
+async fn os_thumbnail_url(_path: &str) -> Option<String> {
+    None
+}
+
 pub(super) fn read_binary(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -> HandledBin {
     Box::pin(read_file(ctx, args, Read::Binary))
 }

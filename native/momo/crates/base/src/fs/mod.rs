@@ -24,6 +24,7 @@ mod move_journal;
 mod mutate;
 pub mod order;
 pub mod path;
+pub mod preview;
 mod read;
 pub mod save_copy;
 mod sidebar;

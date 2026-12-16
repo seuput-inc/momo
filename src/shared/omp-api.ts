@@ -49,6 +49,7 @@ import {
 	type IpcExtensionUiPayload,
 	type IpcFileEditReportPayload,
 	type IpcFsChanged,
+	type IpcFsFilePreviewPayload,
 	type IpcFsSaveCopyPayload,
 	type IpcHostSchedules,
 	type IpcInstallBrowserRelayPayload,
@@ -825,6 +826,8 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			readImage: (path, tabId) => transport.invoke(IPC_COMMANDS.FS_READ_IMAGE, { path, tabId }),
 			readBinary: (path, maxBytes, tabId) =>
 				transport.invoke(IPC_COMMANDS.FS_READ_BINARY, { path, maxBytes, tabId }),
+			filePreview: (path, tabId) =>
+				transport.invoke(IPC_COMMANDS.FS_FILE_PREVIEW, { path, tabId } satisfies IpcFsFilePreviewPayload),
 			mediaStream: (path, tabId) => transport.invoke(IPC_COMMANDS.FS_MEDIA_STREAM, { path, tabId }),
 			releaseMediaStream: emit(IPC_COMMANDS.FS_MEDIA_RELEASE),
 			uploadToHost: async (tabId, file) =>

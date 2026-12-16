@@ -1,7 +1,8 @@
 use std::io::Cursor;
 
 use base64::Engine;
-use image::{ImageFormat, ImageReader, Limits};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 pub(super) const INPUT_BYTES: usize = 512 * 1024;
 
@@ -83,6 +84,30 @@ fn ico_payload(bytes: &[u8]) -> Option<(&[u8], ImageFormat)> {
     })
 }
 
+/// One raster of a known `format` as stored, and the turn its EXIF orientation asks for (none without one), refused
+/// before its pixels are allocated when a side is over `side` pixels or the decoder would need over `alloc` bytes
+/// (the attachment card's pictures use it too, `fs/preview.rs`). The caller turns the picture once it has shrunk it,
+/// so the turn copies the small one. The limits are applied as `ImageReader::decode` applies them.
+pub(crate) fn decode(
+    bytes: &[u8],
+    format: ImageFormat,
+    side: u32,
+    alloc: u64,
+) -> Option<(DynamicImage, Orientation)> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
+    limits.max_alloc = Some(alloc);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(limits.clone());
+    let mut decoder = reader.into_decoder().ok()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    limits.reserve(decoder.total_bytes()).ok()?;
+    decoder.set_limits(limits).ok()?;
+    let image = DynamicImage::from_decoder(decoder).ok()?;
+    Some((image, orientation))
+}
+
 /// Decode only raster formats, before returning a fresh small PNG with no original metadata or executable content.
 pub(super) fn data_url(bytes: &[u8]) -> Option<String> {
     if bytes.len() > INPUT_BYTES {
@@ -100,14 +125,10 @@ pub(super) fn data_url(bytes: &[u8]) -> Option<String> {
     } else {
         (bytes, format)
     };
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(2048);
-    limits.max_image_height = Some(2048);
-    limits.max_alloc = Some(20 * 1024 * 1024);
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(limits);
-    let decoded = reader.decode().ok()?;
-    let small = decoded.thumbnail(64, 64);
+    let (decoded, orientation) = decode(bytes, format, 2048, 20 * 1024 * 1024)?;
+    // The box is square, so shrinking before the turn gives the same picture.
+    let mut small = decoded.thumbnail(64, 64);
+    small.apply_orientation(orientation);
     let mut png = Cursor::new(Vec::new());
     small.write_to(&mut png, ImageFormat::Png).ok()?;
     let png = png.into_inner();
@@ -120,9 +141,60 @@ pub(super) fn data_url(bytes: &[u8]) -> Option<String> {
     ))
 }
 
+/// `picture` as a JPEG whose EXIF says to show it turned by `orientation` (1 to 8), as a phone stores a photo taken
+/// upright: on its side, with the turn in its metadata.
+#[cfg(test)]
+pub(crate) fn exif_jpeg(picture: &image::RgbImage, orientation: u16) -> Vec<u8> {
+    let mut encoded = Cursor::new(Vec::new());
+    picture.write_to(&mut encoded, ImageFormat::Jpeg).unwrap();
+    let jpeg = encoded.into_inner();
+    // A little-endian TIFF block with one IFD entry: Orientation (0x0112), SHORT, one value.
+    let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend_from_slice(&orientation.to_le_bytes());
+    exif.extend_from_slice(&[0; 6]);
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&(exif.len() as u16 + 2).to_be_bytes());
+    out.extend_from_slice(&exif);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_photo_stored_on_its_side_comes_out_the_way_its_exif_turns_it() {
+        let stored = image::RgbImage::from_pixel(160, 80, image::Rgb([20, 100, 180]));
+        for (orientation, size) in [(1, (64, 32)), (3, (64, 32)), (6, (32, 64)), (8, (32, 64))] {
+            let url = data_url(&exif_jpeg(&stored, orientation)).unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(url.strip_prefix("data:image/png;base64,").unwrap())
+                .unwrap();
+            let result = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((result.width(), result.height()), size, "{orientation}");
+        }
+        // The orientation comes from the bytes, through the same bounded decoder.
+        let (decoded, orientation) = decode(
+            &exif_jpeg(&stored, 6),
+            ImageFormat::Jpeg,
+            2048,
+            20 * 1024 * 1024,
+        )
+        .unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (160, 80));
+        assert_eq!(orientation, Orientation::Rotate90);
+        assert!(
+            decode(
+                &exif_jpeg(&stored, 6),
+                ImageFormat::Jpeg,
+                100,
+                20 * 1024 * 1024
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn raster_artwork_becomes_a_small_contained_png_and_svg_never_reaches_the_page() {

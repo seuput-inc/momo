@@ -448,6 +448,8 @@ export const IPC_COMMANDS = {
 	FS_READ_IMAGE: "fs:read-image",
 	/** Read a file's bytes for the file viewer (sniffed mime, local/remote size caps) */
 	FS_READ_BINARY: "fs:read-binary",
+	/** An attachment card's picture and facts, read where the file is without copying it (IpcFsFilePreviewResult) */
+	FS_FILE_PREVIEW: "fs:file-preview",
 	/** An `momo-media://` stream URL for an audio/video file (range requests; this device's tabs only) */
 	FS_MEDIA_STREAM: "fs:media-stream",
 	/** Forget a stream URL the renderer no longer plays (send, no reply) */
@@ -1812,6 +1814,48 @@ export interface IpcFsReadImageResult {
 	/** The file's mtime when it was read, the validator a later `known` names. Absent from an older host. */
 	mtimeMs?: number;
 	/** The file still has the `known` mtime and size: the caller's copy is current, and no bytes came. */
+	unchanged?: true;
+	error?: string;
+	/** Stable failure code for the renderer's localized message (shared/ipc-error-codes). */
+	code?: IpcErrorCode;
+}
+
+export interface IpcFsFilePreviewPayload {
+	/** Visible tab whose workspace resolves a relative path (and whose computer reads the file). */
+	tabId?: string;
+	/** The file, relative to the tab's folder or absolute on the tab's computer; never a UNC path. */
+	path: string;
+}
+
+/** What `IpcFsFilePreviewResult.count` counts. HWPX records no page count, so a Hangul document counts sections. */
+export type IpcFsFilePreviewCountKind = "slides" | "sheets" | "pages" | "sections" | "files";
+
+/**
+ * `fs:file-preview`: an attachment card for a file of any size, read where the file is (this computer or the tab's
+ * paired host, cached there per path by mtime and size). A ZIP-based document (PPTX, DOCX, XLSX, HWPX, ODT/ODS/ODP,
+ * Keynote/Pages/Numbers) or archive is opened by its central directory and only the entries the card needs are read;
+ * a PNG, JPEG or WebP file is drawn small. Every field past `ok`, `size` and `mtimeMs` is optional: a file that holds
+ * none of them (a legacy `.ppt`/`.doc`/`.xls`/`.hwp`, a damaged archive) answers `ok` with its type only.
+ */
+export interface IpcFsFilePreviewResult {
+	ok: boolean;
+	/** `data:image/jpeg;base64,…` that fits 480×300 (never enlarged), tens of kilobytes. */
+	thumbnailDataUrl?: string;
+	/** A deck's first slide title (its title placeholder, else its first line). */
+	title?: string;
+	/** Up to five lines of text: a document's first paragraphs, a deck's lines after the title, an archive's top names. */
+	lines?: string[];
+	/** A workbook's first sheet: up to 4×4 cells from its first column with a value, as text. */
+	tableRows?: string[][];
+	count?: number;
+	countKind?: IpcFsFilePreviewCountKind;
+	/** Sniffed MIME (signature first, then suffix), as `fs:read-binary` answers it. */
+	mime?: string;
+	/** Total file size in bytes (0 on failure). */
+	size: number;
+	/** The file's mtime when it was read (0 on failure). */
+	mtimeMs: number;
+	/** A paired host's answer to a cached card's validator: nothing changed. The renderer never sees it. */
 	unchanged?: true;
 	error?: string;
 	/** Stable failure code for the renderer's localized message (shared/ipc-error-codes). */
@@ -3600,6 +3644,8 @@ export interface OmpApi {
 		readImage(path: string, tabId?: string): Promise<IpcFsReadImageResult>;
 		/** File bytes for the viewer: 100 MB cap on this device, 11 MB for a paired host's tab. */
 		readBinary(path: string, maxBytes?: number, tabId?: string): Promise<IpcFsReadBinaryResult>;
+		/** An attachment card's picture and facts for a file of any size, read on the tab's computer (no bytes copied). */
+		filePreview(path: string, tabId?: string): Promise<IpcFsFilePreviewResult>;
 		/** A seekable `momo-media://` URL for a local tab's audio/video file; release it when done. */
 		mediaStream(path: string, tabId?: string): Promise<IpcFsMediaStreamResult>;
 		releaseMediaStream(url: string): void;

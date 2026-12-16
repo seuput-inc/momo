@@ -176,6 +176,7 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("fs:format", Risk::Never(OWN_TOOLS)),
     ("fs:search", Risk::Never(OWN_TOOLS)),
     ("fs:read-image", Risk::Never(OWN_TOOLS)),
+    ("fs:file-preview", Risk::Never(OWN_TOOLS)),
     ("fs:read-binary", Risk::Never(OWN_TOOLS)),
     ("fs:media-stream", Risk::Never(OWN_TOOLS)),
     ("fs:media-release", Risk::Never(OWN_TOOLS)),

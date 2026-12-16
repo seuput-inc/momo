@@ -705,6 +705,11 @@
 			"permission": "workspace",
 			"mode": "pass"
 		},
+		"fs:file-preview": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
 		"fs:read-binary": {
 			"dir": "invoke",
 			"permission": "workspace",

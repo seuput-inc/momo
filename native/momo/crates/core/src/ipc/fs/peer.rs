@@ -1,7 +1,9 @@
 //! A paired tab's files go over the host's own authenticated client. Only the pool may supply
 //! the host folder and tab, including on subsequent parts of a transfer.
+mod cache;
 mod download;
 mod images;
+mod previews;
 mod upload;
 
 use super::{Fault, IpcContext, Read};
@@ -30,6 +32,9 @@ pub(crate) async fn serve(
     let invalid = || Fault::invalid_params(format!("Invalid {method} parameters"));
     match method {
         workspace::READ_IMAGE => Ok(workspace::peer_image(cwd, params).await),
+        workspace::FILE_PREVIEW => {
+            Ok(super::drawn(workspace::file_preview(cwd, params).await).await)
+        }
         "host.fs.readBinary" => Ok(Read::peer_binary(cwd, params, None).await),
         "host.fs.readRange" => {
             let offset = params["offset"]
@@ -262,6 +267,22 @@ pub(crate) async fn read(
             binary(failure, vec![])
         }
     }
+}
+
+/// A paired tab's file's attachment card, through the cache every window shares.
+pub(super) async fn preview(
+    ctx: &IpcContext,
+    device: &str,
+    tab: &str,
+    path: &Value,
+) -> Result<Value, Fault> {
+    let Some(peer) = Peer::resolve(ctx, device, tab).await? else {
+        return Ok(crate::fs::workspace::preview_failure(Fault::new(
+            "unknown_tab",
+            "Tab not found",
+        )));
+    };
+    Ok(previews::read(&peer, path).await)
 }
 
 pub(super) async fn save(ctx: &IpcContext, device: &str, tab: &str, path: &str) -> BinOutcome {

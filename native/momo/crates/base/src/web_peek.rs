@@ -179,8 +179,8 @@ fn decode_entities(text: &str) -> String {
 }
 
 /// Entities decoded, whitespace runs made one space, at most `max` characters (the last one an ellipsis when cut);
-/// None when nothing is left.
-fn clean(raw: &str, max: usize) -> Option<String> {
+/// None when nothing is left. The attachment card's text lines are cut the same way (`fs/preview.rs`).
+pub(crate) fn clean(raw: &str, max: usize) -> Option<String> {
     let text = decode_entities(raw)
         .split_whitespace()
         .collect::<Vec<_>>()
