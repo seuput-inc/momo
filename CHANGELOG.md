@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.18.8] - 2026-12-16
+
+Windows에서 빌드 로그가 쌓일 때 화면 멈춤과 입력 지연을 줄이고, 하단 상태 표시줄에 절전 방지 버튼을 추가했습니다.
+
+- **실시간 출력** — 긴 명령 출력은 달라진 부분만 전송하고 분석해 다시 그립니다. 새 줄이 들어올 때마다 화면 배치를 강제로 다시 계산하던 동작을 없애고, 위로 스크롤해 읽는 동안에는 그 위치를 유지합니다. 여러 서브에이전트의 진행 상황도 모아서 화면에 반영합니다.
+- **여러 탭과 세션** — 같은 컴퓨터에서 여러 탭이 동시에 포트를 조회하면 프로세스와 포트를 한 번만 확인합니다. 3초마다 Git 상태를 확인할 때는 파일이 바뀔 때까지 이전 결과를 재사용하고, 겹치는 요청은 한 번에 처리합니다. 세션 목록을 갱신할 때는 변경된 대화의 기본 정보만 다시 읽고, 그대로인 목록은 다시 저장하지 않습니다.
+- **페어링과 자동화** — 같은 탭을 여러 기기에서 볼 때 전송할 내용을 한 번만 준비합니다. 느린 연결에서는 전송 대기 용량을 제한하고, 중간에 빠진 내용이 있으면 최신 상태로 다시 맞춥니다. 파일 변경 자동화는 직접 감시 대상으로 지정한 경우를 제외하고 빌드 결과물을 미리 걸러냅니다. 변경이 대기열 한도를 넘으면 감시 폴더를 다시 확인합니다.
+- **화면 반응 속도** — 화면이 계속 끊기면 작업 중 표시의 애니메이션을 초당 10프레임으로 낮췄다가 부하가 줄면 원래 속도로 돌립니다. Windows 성능 검사에서 프레임 지연과 프로세스별 자원 사용량을 다시 측정할 수 있습니다. (#713–#720, #722–#724)
+- **절전 방지** — 작업 중 자동 절전 방지와 수동 고정이 다시 동작합니다. 전원에 연결한 노트북은 절전 방지가 켜진 동안 덮개를 닫아도 작업을 이어갑니다. 하단 상태 표시줄의 아이콘을 누를 때마다 ‘작업 중 자동 → 항상 깨어있기 → 끄기’ 순으로 바뀝니다. 아이콘에 현재 상태가 표시되고, 일반 설정과 상태 표시줄 어디서 바꿔도 양쪽에 즉시 반영됩니다. (#710, #711)
+- **봇 채팅** — 이 컴퓨터와 페어링된 컴퓨터 모두에서 사이드바의 봇 채팅을 우클릭하거나 더보기 메뉴를 열어 관리할 수 있습니다. 탭이나 세션 목록에서 삭제한 채팅은 양쪽 목록에서 즉시 사라지고 Momo를 다시 열어도 나타나지 않습니다. (#712)
+- **봇 메일** — 한 번에 전달하는 메일 묶음에는 이미지를 최대 6장, 합계 8 MiB까지 본문에 넣고 나머지는 파일 경로로 남깁니다. Antigravity에서는 이미지 한도에 닿기 전에 새 대화로 이어가며, 긴 내용을 줄일 때 중요한 보고와 리뷰 판정을 먼저 남깁니다. (#721)
+- **기본 스킬** — ECC와 Matt 스킬 모음을 갱신했습니다. ECC에는 Git, Kubernetes, React, TypeScript와 보안 관련 지침이 보강됐습니다.
+- **릴리즈 검증** — 새 빌드의 다운로드나 macOS 업데이트용 디스크 이미지 열기가 일시적으로 실패하면 잠시 후 다시 시도합니다. 끝내 이미지를 열지 못하면 시도별 오류 원인을 기록합니다. (#709)
+
+<!-- en -->
+
+Momo stays more responsive on Windows as build logs stream in, and you can now control Keep awake from the status bar.
+
+- **Live output** — Momo sends, parses and redraws only the parts of a long command log that change. New lines no longer force the window to recalculate its layout, and scrolling up keeps your place as output arrives. Progress updates from multiple subagents now appear in batches.
+- **Tabs and sessions** — Tabs checking ports at the same time share one scan of the computer’s processes and ports. Momo still checks Git status every three seconds, but now shares simultaneous requests and reuses results until files change. Refreshing the session list rereads only the headers of changed conversations and skips saving an unchanged list.
+- **Paired devices and automation** — Momo prepares each update once for everyone viewing the same tab. It limits the bytes waiting to go over a slow connection and resyncs from the latest state after a gap. File automations skip build output folders unless you watch one directly. If too many changes arrive at once, Momo rescans the watched folder.
+- **Animation and diagnostics** — When the window keeps dropping frames, activity animations slow to 10 frames per second and return to normal as the load eases. Windows performance checks can again measure frame delays and resource use by process. (#713–#720, #722–#724)
+- **Keep awake** — Automatic and manual sleep prevention work again. When Keep awake is active, a plugged-in laptop keeps working with the lid closed. Click the status bar icon to cycle through Auto while working, Always on and Off. The icon shows the current state, and changes in the status bar or General settings appear in both places immediately. (#710, #711)
+- **Bot chats** — Right-click a bot chat or open its More menu in the sidebar on this computer or a paired computer. Deleting a chat from a tab or the session list removes it from both lists immediately, and it stays deleted when you reopen Momo. (#712)
+- **Bot mail** — Each batch includes up to six inline images totaling at most 8 MiB. Additional images remain available by file path. Antigravity moves to a fresh conversation before reaching its image limit. When space is tight, important reports and review decisions take priority over routine progress updates. (#721)
+- **Built-in skills** — Refreshed the ECC and Matt skill packs, including updated ECC guidance on Git, Kubernetes, React, TypeScript and security.
+- **Release checks** — Momo retries downloads when a newly uploaded build is not yet available and retries mounting the macOS update disk image after a temporary failure. If mounting still fails, the log includes the reason for each attempt. (#709)
+
 ## [0.18.7] - 2026-12-16
 
 macOS 릴리즈 검증에서 가장 늦게 끝나던 테스트를 따로 나눠 릴리즈 파이프라인을 단축했으며, 앱 동작은 바뀌지 않습니다.
