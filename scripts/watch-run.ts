@@ -4,6 +4,8 @@
  *   bun scripts/watch-run.ts <run-id>
  *   bun scripts/watch-run.ts --release [--sha <commit>]   newest release.yml run on main
  *
+ * The two forms never mix: a run id with `--release` (or `--sha`) is refused (`parseArgs`).
+ *
  * `gh run watch --exit-status` returns only when the whole run ends, so a 90 s lint failure cost the
  * ~9 minutes the slowest job needs before anyone could start the fix. This polls
  * `gh run view --json jobs,status,conclusion` every 60 s (`--interval <s>`, never less: each look reads the run and its
@@ -72,6 +74,36 @@ export function errorLines(log: string, limit = ERROR_LINES): string[] {
 	const verdicts = clean.filter(line => VERDICT_LINE.test(line));
 	const hits = verdicts.length > 0 ? verdicts : clean.filter(line => ERROR_LINE.test(line));
 	return (hits.length > 0 ? hits : clean.filter(line => line.trim() !== "").slice(-limit)).slice(0, limit);
+}
+
+export type WatchArgs =
+	| { runId: number; intervalS: number }
+	| { release: true; sha: string | undefined; intervalS: number };
+
+/**
+ * The command line: `<run-id>` or `--release [--sha <commit>]`, either with `[--interval <s>]` (raised to
+ * `WATCH_MIN_INTERVAL_S`). A string says what is wrong with it.
+ */
+export function parseArgs(argv: readonly string[]): WatchArgs | string {
+	let runId: number | undefined;
+	let release = false;
+	let sha: string | undefined;
+	let intervalS = WATCH_MIN_INTERVAL_S;
+	for (let i = 0; i < argv.length; i++) {
+		const arg = argv[i];
+		if (arg === "--release") release = true;
+		else if (arg === "--sha") {
+			sha = argv[++i];
+			if (sha === undefined) return "--sha needs a commit";
+		} else if (arg === "--interval") intervalS = Number(argv[++i]);
+		else if (/^\d+$/.test(arg)) runId = Number(arg);
+		else return `unknown argument ${arg}`;
+	}
+	if (!Number.isFinite(intervalS) || intervalS <= 0) return "--interval needs seconds above 0";
+	intervalS = Math.max(intervalS, WATCH_MIN_INTERVAL_S);
+	if (sha && !release) return "--sha goes with --release";
+	if (release === (runId !== undefined)) return "give a run id or --release, not both or neither";
+	return runId !== undefined ? { runId, intervalS } : { release: true, sha, intervalS };
 }
 
 function usage(message: string): never {
@@ -146,29 +178,16 @@ function reportFailure(runId: number, job: WatchedJob): void {
 }
 
 async function main(argv: string[]): Promise<number> {
-	let runId: number | undefined;
-	let release = false;
-	let sha: string | undefined;
-	let intervalS = WATCH_MIN_INTERVAL_S;
-	for (let i = 0; i < argv.length; i++) {
-		const arg = argv[i];
-		if (arg === "--release") release = true;
-		else if (arg === "--sha") sha = argv[++i] ?? usage("--sha needs a commit");
-		else if (arg === "--interval") intervalS = Number(argv[++i]);
-		else if (/^\d+$/.test(arg)) runId = Number(arg);
-		else usage(`unknown argument ${arg}`);
-	}
-	if (!Number.isFinite(intervalS) || intervalS <= 0) usage("--interval needs seconds above 0");
-	intervalS = Math.max(intervalS, WATCH_MIN_INTERVAL_S);
-	if (sha && !release) usage("--sha goes with --release");
-	if (release === (runId !== undefined)) usage("give a run id or --release, not both or neither");
+	const args = parseArgs(argv);
+	if (typeof args === "string") usage(args);
+	const { intervalS } = args;
 	// A watch is a wide read: an agent's starts only while the quota is above its floor (gh-guard.ts; a person's always).
-	const refused = wideReadRefusal(["run", "watch", String(runId ?? "--release")]);
+	const refused = wideReadRefusal(["run", "watch", "runId" in args ? String(args.runId) : "--release"]);
 	if (refused) {
 		console.error(`watch-run: ${refused}`);
 		return 2;
 	}
-	const id = runId ?? (await findReleaseRun(sha));
+	const id = "runId" in args ? args.runId : await findReleaseRun(args.sha);
 	say(`watching run ${id}`);
 
 	const seen = new Map<string, string>();

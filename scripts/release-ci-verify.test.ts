@@ -97,7 +97,7 @@ describe("release-ci-verify", () => {
 		const action = (name: string) => yaml(`actions/${name}/action.yml`).runs.steps;
 		const [wait, download, verified] = action("update-candidate");
 		expect(wait.run).toContain('"Upload update candidate" --required');
-		expect(download.uses).toMatch(/^actions\/download-artifact@/);
+		expect(download.uses).toBe("./.github/actions/run-artifact");
 		expect(download.with.name).toContain("inputs.producer");
 		expect(verified.run).toContain("--require-success");
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);

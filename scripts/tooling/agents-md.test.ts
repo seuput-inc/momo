@@ -11,6 +11,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { parseArgs } from "../watch-run";
 import { ompPackageRoot, systemOmp } from "./omp-runtime";
 
 const REPO = path.join(__dirname, "../..");
@@ -47,6 +48,26 @@ describe("AGENTS.md and the area rules", () => {
 	it("keeps the sections Autopilot's release detection reads in AGENTS.md", () => {
 		expect(agents).toMatch(/^## Change workflow$/m);
 		expect(agents).toMatch(/^## Release$/m);
+	});
+
+	// Release › Steps once gave `--release --sha` as an aside to `<run-id>`; read as one call, the script refused it
+	// (run 49679378404). Every watch command the rules give is a whole call the script takes.
+	it("gives scripts/watch-run.ts only whole command lines it accepts", () => {
+		const docs = [agents, ...ruleNames.map(name => readFileSync(path.join(RULES, `${name}.md`), "utf8"))];
+		const commands = docs.flatMap(text =>
+			[...text.matchAll(/`bun scripts\/watch-run\.ts ([^`]*)`/g)].map(match => match[1]),
+		);
+		expect(agents).toContain("`bun scripts/watch-run.ts --release --sha <pushed commit>`");
+		expect(agents).toContain("`bun scripts/watch-run.ts <run-id>`");
+		for (const command of commands) {
+			const argv = command
+				.replace(/[[\]]/g, "")
+				.replace(/<(run-)?id>/g, "49679378404")
+				.replace(/<[^>]+>/g, "d70482d")
+				.split(/\s+/)
+				.filter(Boolean);
+			expect(parseArgs(argv), command).not.toBeTypeOf("string");
+		}
 	});
 });
 
