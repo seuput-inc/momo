@@ -13,7 +13,9 @@
 //! `procs.ports` answers the TCP ports the processes of some tags listen on (Orca's workspace ports,
 //! `src/main/ports/local-workspace-platform-port-scanner.ts:74-145`, read by the session tag instead of the folder):
 //! each listener with its id and start, the same pair `procs.end` `only` takes to end it. Stock's shared workers
-//! (`keepArg`) and the pids in `exclude` (a tab's own omp, whose browser relay listens) are left out.
+//! (`keepArg`) and the pids in `exclude` (a tab's own omp, whose browser relay listens) are left out. Every ask made
+//! while a scan for it runs, whatever its tags, is answered from that one scan and one read of the listening sockets
+//! (`port_scans.rs`).
 //!
 //! Reading another process's environment and command line: Windows reads the process's own memory (its PEB's
 //! `RTL_USER_PROCESS_PARAMETERS`, `sys.rs`), macOS asks `sysctl(KERN_PROCARGS2)`, Linux (tests and CI) reads
@@ -35,6 +37,7 @@ mod leftovers;
 #[cfg(target_os = "linux")]
 mod linux_groups;
 pub mod live_cli;
+mod port_scans;
 mod pressure_record;
 pub mod workspaces;
 
@@ -301,7 +304,8 @@ fn check_keep_arg(keep_arg: Option<&str>) -> Result<(), Fault> {
 }
 
 /// The TCP ports the processes of `tags` listen on, by process: each by its id and start, ordered by its lowest port.
-/// Stock's workers (`keep_arg`) and what they started, and the pids of `exclude`, are not listed.
+/// Stock's workers (`keep_arg`) and what they started, and the pids of `exclude`, are not listed. The scan under way
+/// for `env` answers, if one runs (`port_scans.rs`); `timeout_ms` bounds the one this ask starts.
 pub async fn listeners(
     env: &str,
     tags: &[String],
@@ -314,46 +318,92 @@ pub async fn listeners(
     if tags.is_empty() {
         return Ok(Vec::new());
     }
+    let scanned = env.to_owned();
+    let seen = PORT_SCANS
+        .get(env, scope, move || seen_listening(scanned, timeout_ms))
+        .await?;
     let tags: HashSet<String> = tags.iter().cloned().collect();
-    // A detailed scan reads each start to the millisecond, as `procs.end` `only` compares it.
-    let rows = scan(env, timeout_ms, scope, tags.clone(), true).await?;
-    let kept: HashSet<_> = kept_workers(&rows, std::process::id(), &tags, keep_arg)
+    Ok(pick(&seen, std::process::id(), &tags, keep_arg, exclude))
+}
+
+/// The port scans under way, and the ends that keep a later ask out of one (`port_scans.rs`).
+static PORT_SCANS: port_scans::Shared<Listening> = port_scans::Shared::new();
+
+/// What one port scan saw: every process, and the TCP ports each tagged one listens on.
+struct Listening {
+    rows: Vec<Row>,
+    ports: HashMap<u32, Vec<u16>>,
+}
+
+/// Every process, each tagged one with its arguments and its start as `procs.end` `only` reads it, and the ports the
+/// tagged ones listen on: what any tags' listeners are picked from. The scan runs for every ask that joins it, so no
+/// ask's cancel stops it.
+async fn seen_listening(env: String, timeout_ms: u64) -> Result<Listening, Fault> {
+    #[cfg(test)]
+    tests::port_scan_began(&env);
+    let rows = scan_asked(&env, timeout_ms, Scope::detached(), Asked::Starts).await?;
+    // Asks read the rows after the scan ends: no handle to every process stays open meanwhile.
+    #[cfg(windows)]
+    let rows: Vec<Row> = rows
         .into_iter()
-        .collect();
-    let tagged: Vec<Row> = rows
-        .into_iter()
-        .enumerate()
-        .filter(|(index, row)| {
-            !kept.contains(index)
-                && !exclude.contains(&row.pid)
-                && row.tag.as_ref().is_some_and(|tag| tags.contains(tag))
+        .map(|row| Row {
+            process: None,
+            ..row
         })
-        .map(|(_, row)| row)
         .collect();
-    if tagged.is_empty() {
-        return Ok(Vec::new());
-    }
-    let pids: Vec<u32> = tagged.iter().map(|row| row.pid).collect();
-    let ports = blocking(move || Ok(crate::sys::listening_ports(&pids))).await?;
-    Ok(listening(tagged, ports))
+    let pids: Vec<u32> = rows
+        .iter()
+        .filter(|row| row.tag.is_some())
+        .map(|row| row.pid)
+        .collect();
+    let ports = if pids.is_empty() {
+        HashMap::new()
+    } else {
+        blocking(move || Ok(crate::sys::listening_ports(&pids))).await?
+    };
+    Ok(Listening { rows, ports })
+}
+
+/// The listeners of `tags` among what a port scan saw, from this process `me`: neither stock's workers (`keep_arg`)
+/// and what they started nor `exclude`.
+fn pick(
+    seen: &Listening,
+    me: u32,
+    tags: &HashSet<String>,
+    keep_arg: Option<&str>,
+    exclude: &[u32],
+) -> Vec<Listener> {
+    let kept: HashSet<usize> = kept_workers(&seen.rows, me, tags, keep_arg)
+        .into_iter()
+        .collect();
+    let tagged = seen.rows.iter().enumerate().filter_map(|(index, row)| {
+        (!kept.contains(&index)
+            && !exclude.contains(&row.pid)
+            && row.tag.as_ref().is_some_and(|tag| tags.contains(tag)))
+        .then_some(row)
+    });
+    listening(tagged, &seen.ports)
 }
 
 /// Each tagged row that listens, with its ports ascending, ordered by its lowest port.
-fn listening(rows: Vec<Row>, mut ports: HashMap<u32, Vec<u16>>) -> Vec<Listener> {
+fn listening<'a>(
+    rows: impl IntoIterator<Item = &'a Row>,
+    ports: &HashMap<u32, Vec<u16>>,
+) -> Vec<Listener> {
     let mut found: Vec<Listener> = rows
         .into_iter()
         .filter_map(|row| {
-            let mut listened = ports.remove(&row.pid)?;
+            let mut listened = ports.get(&row.pid)?.clone();
             if listened.is_empty() {
                 return None;
             }
             listened.sort_unstable();
             listened.dedup();
             Some(Listener {
-                tag: row.tag?,
+                tag: row.tag.clone()?,
                 pid: row.pid,
                 started_ms: row.started_ms,
-                name: row.name,
+                name: row.name.clone(),
                 ports: listened,
             })
         })
@@ -591,6 +641,7 @@ async fn end(params: EndParams, scope: Scope) -> Result<Report, Fault> {
     check_env(&params.env)?;
     check_tags(&params.tags)?;
     check_keep_arg(params.keep_arg.as_deref())?;
+    let _settled = EndSettled(&params.env);
     let deadline = Instant::now() + Duration::from_millis(params.timeout_ms);
     let grace = Duration::from_millis(params.grace_ms);
     let tags: HashSet<String> = params.tags.into_iter().collect();
@@ -667,6 +718,16 @@ async fn end(params: EndParams, scope: Scope) -> Result<Report, Fault> {
     report.left = running;
     report.own = own.into_iter().collect();
     Ok(report)
+}
+
+/// Tells the port scans of its variable a `procs.end` finished, however it finishes: a scan under way may still list
+/// what it ended, so no later ask joins it (`port_scans.rs`).
+struct EndSettled<'a>(&'a str);
+
+impl Drop for EndSettled<'_> {
+    fn drop(&mut self) {
+        PORT_SCANS.ended(self.0);
+    }
 }
 
 /// What one scan decides, by index into its rows.
@@ -1234,14 +1295,65 @@ impl Ender {
 
 /// Every process of this computer with `env`'s value from its environment, and the command line of each whose tag is
 /// in `args_of`, with its working folder, its start to the millisecond and whether its output has a reader when
-/// `detail`. `timeout_ms` is how long `ps` may run.
-#[cfg(unix)]
+/// `detail`. `timeout_ms` is how long `ps` may run (Unix).
 async fn scan(
     env: &str,
     timeout_ms: u64,
     scope: Scope,
     args_of: HashSet<String>,
     detail: bool,
+) -> Result<Vec<Row>, Fault> {
+    let asked = Asked::Tags {
+        tags: args_of,
+        detail,
+    };
+    scan_asked(env, timeout_ms, scope, asked).await
+}
+
+/// Which processes a scan reads more of than their tag.
+enum Asked {
+    /// Those carrying one of `tags`: their arguments, and with `detail` their working folder, whether their output has
+    /// a reader and their start to the millisecond.
+    Tags { tags: HashSet<String>, detail: bool },
+    /// Every one carrying a tag: its arguments and its start to the millisecond, all `procs.ports` needs to pick any
+    /// tags' listeners from one scan.
+    Starts,
+}
+
+impl Asked {
+    fn arguments(&self, tag: &str) -> bool {
+        match self {
+            Asked::Tags { tags, .. } => tags.contains(tag),
+            Asked::Starts => true,
+        }
+    }
+
+    /// Its start to the millisecond, which Windows always reads.
+    #[cfg(unix)]
+    fn start(&self, tag: &str) -> bool {
+        match self {
+            Asked::Tags { tags, detail } => *detail && tags.contains(tag),
+            Asked::Starts => true,
+        }
+    }
+
+    /// Its working folder and whether its output has a reader.
+    fn output(&self, tag: &str) -> bool {
+        match self {
+            Asked::Tags { tags, detail } => *detail && tags.contains(tag),
+            Asked::Starts => false,
+        }
+    }
+}
+
+/// Every process of this computer with `env`'s value from its environment, and what `asked` names of the tagged ones.
+/// `timeout_ms` is how long `ps` may run.
+#[cfg(unix)]
+async fn scan_asked(
+    env: &str,
+    timeout_ms: u64,
+    scope: Scope,
+    asked: Asked,
 ) -> Result<Vec<Row>, Fault> {
     let text = crate::memory::ps("pid=,ppid=,rss=,etime=,comm=", timeout_ms, scope).await?;
     let now_ms = crate::clock::wall_ms();
@@ -1266,15 +1378,20 @@ async fn scan(
             {
                 row.tag = reader.tag(row.pid, &env);
             }
-            if row.tag.as_ref().is_some_and(|tag| args_of.contains(tag)) {
+            let Some(tag) = row.tag.as_deref() else {
+                continue;
+            };
+            if asked.arguments(tag) {
                 row.args = reader.arguments(row.pid);
-                if detail {
-                    row.output_closed = crate::sys::output_closed(row.pid);
-                    row.cwd = crate::sys::cwd(row.pid);
-                    if let Some(started_ms) = crate::sys::started_ms(row.pid) {
-                        row.started_ms = Some(started_ms);
-                    }
-                }
+            }
+            if asked.output(tag) {
+                row.output_closed = crate::sys::output_closed(row.pid);
+                row.cwd = crate::sys::cwd(row.pid);
+            }
+            if asked.start(tag)
+                && let Some(started_ms) = crate::sys::started_ms(row.pid)
+            {
+                row.started_ms = Some(started_ms);
             }
         }
         Ok(rows)
@@ -1287,15 +1404,13 @@ async fn scan(
 #[cfg(windows)]
 const OUTPUT_CHECK: Duration = Duration::from_secs(2);
 
-/// Every process of this computer with `env`'s value from its environment, and the command line of each whose tag is
-/// in `args_of`, with its working folder and whether its output has a reader when `detail`.
+/// Every process of this computer with `env`'s value from its environment, and what `asked` names of the tagged ones.
 #[cfg(windows)]
-async fn scan(
+async fn scan_asked(
     env: &str,
     _timeout_ms: u64,
     _scope: Scope,
-    args_of: HashSet<String>,
-    detail: bool,
+    asked: Asked,
 ) -> Result<Vec<Row>, Fault> {
     let env = env.to_owned();
     blocking(move || {
@@ -1308,16 +1423,14 @@ async fn scan(
                     .and_then(crate::sys::Process::environment)
                     .and_then(|block| block_tag(&block, &env));
                 let args = match (&entry.process, &tag) {
-                    (Some(process), Some(tag)) if args_of.contains(tag) => process
+                    (Some(process), Some(tag)) if asked.arguments(tag) => process
                         .command_line()
                         .map(|line| command_line_args(&line))
                         .unwrap_or_default(),
                     _ => Vec::new(),
                 };
                 let cwd = match (&entry.process, &tag) {
-                    (Some(process), Some(tag)) if detail && args_of.contains(tag) => {
-                        process.current_directory()
-                    }
+                    (Some(process), Some(tag)) if asked.output(tag) => process.current_directory(),
                     _ => None,
                 };
                 Row {
@@ -1334,16 +1447,16 @@ async fn scan(
                 }
             })
             .collect();
-        if detail {
-            let asked: Vec<usize> = (0..rows.len())
-                .filter(|&index| {
-                    rows[index]
-                        .tag
-                        .as_ref()
-                        .is_some_and(|tag| args_of.contains(tag))
-                })
-                .collect();
-            let outputs = asked
+        let checked: Vec<usize> = (0..rows.len())
+            .filter(|&index| {
+                rows[index]
+                    .tag
+                    .as_deref()
+                    .is_some_and(|tag| asked.output(tag))
+            })
+            .collect();
+        if !checked.is_empty() {
+            let outputs = checked
                 .iter()
                 .map(|&index| {
                     let row = &rows[index];
@@ -1354,7 +1467,7 @@ async fn scan(
                 .collect();
             let closed = crate::sys::outputs_closed(outputs, OUTPUT_CHECK);
             // Only the other end's close puts a Windows pipe in the closing state; there is no half-close of one.
-            for (index, closed) in asked.into_iter().zip(closed) {
+            for (index, closed) in checked.into_iter().zip(closed) {
                 rows[index].output_closed = closed.then_some(Peer::Closed);
             }
         }
@@ -2785,7 +2898,7 @@ mod tests {
             row(10, 1, 1_000, Some(&tag)),
         ];
         let ports = HashMap::from([(30, vec![9229, 3000, 3000]), (20, vec![5173]), (10, vec![])]);
-        let found = listening(rows, ports);
+        let found = listening(&rows, &ports);
         let read: Vec<(u32, Option<u64>, Vec<u16>)> = found
             .iter()
             .map(|listener| (listener.pid, listener.started_ms, listener.ports.clone()))
@@ -2798,6 +2911,210 @@ mod tests {
             ]
         );
         assert!(found.iter().all(|listener| listener.tag == tag));
+    }
+
+    #[test]
+    fn picks_each_tag_s_listeners_from_one_scan() {
+        let tags: Vec<String> = (0..10).map(|n| format!("{n:x}").repeat(32)).collect();
+        let me = 1;
+        let mut rows: Vec<Row> = (0..10u32)
+            .map(|n| row(100 + n, me, 1_000 + u64::from(n), Some(&tags[n as usize])))
+            .collect();
+        // Tag 0's shared worker and what it started, tag 1's own omp (excluded), and a process of nobody's.
+        let mut worker = row(200, me, 2_000, Some(&tags[0]));
+        worker.args = vec!["bun".into(), format!("{STOCK_WORKER_ARG}broker")];
+        rows.extend([
+            worker,
+            row(201, 200, 2_001, Some(&tags[0])),
+            row(300, me, 3_000, Some(&tags[1])),
+            row(400, me, 4_000, None),
+        ]);
+        let mut ports: HashMap<u32, Vec<u16>> = (0..10u16)
+            .map(|n| (100 + u32::from(n), vec![3000 + n]))
+            .collect();
+        ports.extend([
+            (200, vec![9000]),
+            (201, vec![9001]),
+            (300, vec![9002]),
+            (400, vec![9003]),
+        ]);
+        let seen = Listening { rows, ports };
+        for (n, tag) in tags.iter().enumerate() {
+            let picked = pick(
+                &seen,
+                me,
+                &HashSet::from([tag.clone()]),
+                Some(STOCK_WORKER_ARG),
+                &[300],
+            );
+            let read: Vec<(&str, u32, Option<u64>, Vec<u16>)> = picked
+                .iter()
+                .map(|found| {
+                    (
+                        found.tag.as_str(),
+                        found.pid,
+                        found.started_ms,
+                        found.ports.clone(),
+                    )
+                })
+                .collect();
+            let n16 = u16::try_from(n).unwrap();
+            assert_eq!(
+                read,
+                [(
+                    tag.as_str(),
+                    100 + u32::from(n16),
+                    Some(1_000 + n as u64),
+                    vec![3000 + n16]
+                )]
+            );
+        }
+        // Without the worker's argument it and what it started are the tag's like any process.
+        let all = pick(&seen, me, &HashSet::from([tags[0].clone()]), None, &[]);
+        let pids: Vec<u32> = all.iter().map(|found| found.pid).collect();
+        assert_eq!(pids, [100, 200, 201]);
+    }
+
+    /// The env of each port scan begun, so a test counts its own among those of tests running beside it.
+    static PORT_SCANS_BEGUN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn port_scan_began(env: &str) {
+        PORT_SCANS_BEGUN.lock().unwrap().push(env.to_owned());
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn port_scans_of(env: &str) -> usize {
+        PORT_SCANS_BEGUN
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|begun| *begun == env)
+            .count()
+    }
+
+    /// Marks the line `listening_on_a_port` names its port with.
+    #[cfg(any(windows, target_os = "macos"))]
+    const PORT_LINE: &str = "momo-test-listening=";
+
+    /// A process that listens on a TCP port of its own and names it, for `listeners`' tests: run by them, carrying a
+    /// tag. Linux lists no ports (`crate::sys::listening_ports`).
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    #[ignore = "run by ten_tabs_asking_together_are_answered_from_one_scan, carrying a tag"]
+    fn listening_on_a_port() {
+        use std::io::Write as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut out = std::io::stdout();
+        writeln!(out, "\n{PORT_LINE}{port}").unwrap();
+        out.flush().unwrap();
+        std::thread::sleep(Duration::from_secs(120));
+    }
+
+    /// Starts `listening_on_a_port` carrying `tag`; its id and port.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn serving(started: &mut Started, env: &str, tag: &str) -> (u32, u16) {
+        use std::io::BufRead as _;
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "procs::tests::listening_on_a_port",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_remove(SESSION_TAG_ENV)
+            .env_remove(LEGACY_SESSION_TAG_ENV)
+            .env(env, tag)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = started.launch(&mut command);
+        let pid = child.id();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        started.children.push(child);
+        for line in out.lines() {
+            let line = line.unwrap();
+            if let Some((_, port)) = line.split_once(PORT_LINE) {
+                return (pid, port.trim().parse().unwrap());
+            }
+        }
+        panic!("the listening process named no port");
+    }
+
+    /// Ten tabs asking at once read the computer once, each answered with its own processes' ports only; the pair a
+    /// listener is named by ends exactly it, as `end_session_port` does, and an ask after that end scans again.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    async fn ten_tabs_asking_together_are_answered_from_one_scan() {
+        let env = new_env();
+        let tags: Vec<String> = (0..10).map(|_| new_tag()).collect();
+        let mut started = Started::new(&env);
+        let first = serving(&mut started, &env, &tags[0]);
+        let second = serving(&mut started, &env, &tags[1]);
+        let quiet = started.spawn(long(&env, Some(&tags[2])));
+        listed_until(&env, |rows| {
+            [first.0, second.0, quiet]
+                .iter()
+                .all(|pid| rows.iter().any(|row| row.pid == *pid && row.tag.is_some()))
+        })
+        .await;
+        let asks = tags.iter().map(|tag| {
+            listeners(
+                &env,
+                std::slice::from_ref(tag),
+                Some(STOCK_WORKER_ARG),
+                &[],
+                10_000,
+                Scope::detached(),
+            )
+        });
+        let answers = futures_util::future::join_all(asks).await;
+        assert_eq!(port_scans_of(&env), 1);
+        let read: Vec<Vec<(String, u32, Vec<u16>)>> = answers
+            .into_iter()
+            .map(|answer| {
+                answer
+                    .unwrap()
+                    .into_iter()
+                    .map(|found| (found.tag, found.pid, found.ports))
+                    .collect()
+            })
+            .collect();
+        let mut expected: Vec<Vec<(String, u32, Vec<u16>)>> = vec![Vec::new(); 10];
+        expected[0] = vec![(tags[0].clone(), first.0, vec![first.1])];
+        expected[1] = vec![(tags[1].clone(), second.0, vec![second.1])];
+        assert_eq!(read, expected);
+
+        let listed = listeners(&env, &tags[..1], None, &[], 10_000, Scope::detached())
+            .await
+            .unwrap();
+        let at = listed[0].started_ms.unwrap();
+        let pinned = |started_ms| {
+            let mut params = ending(&env, &[&tags[0]], None, 2_000);
+            params.only = Some(vec![Pinned {
+                pid: first.0,
+                started_ms,
+            }]);
+            params
+        };
+        let report = end(pinned(at + 1), Scope::detached()).await.unwrap();
+        assert!(report.ended.is_empty(), "{report:?}");
+        let report = end(pinned(at), Scope::detached()).await.unwrap();
+        assert_eq!(ended_pids(&report), BTreeSet::from([first.0]), "{report:?}");
+        assert!(!started.running(first.0) && started.running(second.0));
+        let scans = port_scans_of(&env);
+        let after = listeners(&env, &tags[..2], None, &[], 10_000, Scope::detached())
+            .await
+            .unwrap();
+        assert_eq!(port_scans_of(&env), scans + 1);
+        let pids: Vec<u32> = after.iter().map(|found| found.pid).collect();
+        assert_eq!(pids, [second.0]);
     }
 
     #[test]
