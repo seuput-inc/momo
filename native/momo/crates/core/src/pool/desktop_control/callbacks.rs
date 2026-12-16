@@ -813,7 +813,10 @@ pub(in crate::pool) async fn command(
     }
     // These are desktop operations even for a tab with a live stock process.
     // Keep the app action allowlist as narrow as agentctl/app/guard.rs.
-    if pool::desktop_gui::repository_command(&kind)
+    // Resolve the effective lane setting through the same bridge or native
+    // adapter as the desktop. Only the approval path belongs to this request.
+    if (kind == "get_settings" && request["paths"] == json!(["tools.approvalMode"]))
+        || pool::desktop_gui::repository_command(&kind)
         || matches!(kind.as_str(), "get_mcp_servers" | "mcp_add" | "mcp_reauth")
         || (kind == "mcp_action"
             && matches!(
@@ -995,6 +998,28 @@ async fn bot_restart_self_rechecks_the_binding_and_reserves_one_ordered_restart(
     });
     ctx.name_lane("held", None);
     crate::sidecar::unregister_test_lane(lane);
+}
+
+#[tokio::test]
+async fn ptc_reads_live_approval_through_the_desktop_settings_bridge() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-ptc-settings";
+    let (task, mut bridge) = crate::sidecar::register_test_bridge_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    let args =
+        json!({"tabId":"held","command":{"type":"get_settings","paths":["tools.approvalMode"]}});
+    let reply = dispatch(&ctx, "command", &args).await.unwrap();
+    assert_eq!(reply["success"], true, "{reply}");
+    assert_eq!(
+        bridge.try_recv().unwrap(),
+        (
+            "settings_get".into(),
+            json!({"paths":["tools.approvalMode"]})
+        )
+    );
+    ctx.name_lane("held", None);
+    task.await.unwrap();
 }
 
 #[tokio::test]

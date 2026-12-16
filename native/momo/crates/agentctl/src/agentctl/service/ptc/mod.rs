@@ -1,8 +1,11 @@
 //! Native plan execution. Front ends submit a plan. Only the service can mint
-//! its context, and every operation goes back through AgentControl::run.
+//! its context. Momo tools go through AgentControl::run and MCP reads through
+//! the plan's admitted server connections.
 mod budget;
 mod evaluate;
 mod execute;
+mod find;
+mod mcp;
 mod plan;
 mod policy;
 mod result;
@@ -14,9 +17,10 @@ use super::{
     AgentControl, CallId, ControlTab, ToolOutcome,
     fail::{R, fail},
 };
-use crate::relock::Relock;
+use crate::{agentctl::journal::ptc::Sources, relock::Relock};
 use budget::{Checked, ExecutionBudget};
 pub(super) use execute::run;
+pub(super) use find::{find, skills};
 pub(super) use policy::VerifiedCaller;
 use result::ControlData;
 pub(super) use result::OpStatus;
@@ -29,6 +33,8 @@ struct PtcContext {
     parent: CallId,
     budget: Arc<ExecutionBudget>,
     deadline: Instant,
+    mcp: mcp::Connections,
+    sources: Arc<std::sync::Mutex<Sources>>,
 }
 
 // A scoped return channel lets the existing ordinary tool and journal wire
@@ -47,6 +53,7 @@ tokio::task_local! {
     static QUEUED: VerifiedCaller;
 }
 struct ChildScope {
+    sources: Arc<std::sync::Mutex<Sources>>,
     caller: VerifiedCaller,
     budget: Arc<ExecutionBudget>,
     state: std::sync::Mutex<State>,
@@ -54,6 +61,28 @@ struct ChildScope {
 pub(super) fn active() -> bool {
     CHILD.try_with(|_| ()).is_ok()
 }
+// Capture the address from the very listing that supplied the excerpt.
+// Looking up its id later could bind an old excerpt to a replacement file.
+pub(super) fn remember_recalled(hits: &[Value], rows: &[super::types::StoredSession]) -> R<()> {
+    CHILD
+        .try_with(|child| {
+            let mut recalled = std::collections::BTreeSet::new();
+            for id in hits.iter().filter_map(|h| h["session"].as_str()) {
+                let mut matches = rows.iter().filter(|row| row.id == id);
+                let Some(row) = matches.next() else {
+                    return fail("hidden");
+                };
+                if row.hidden || row.path.is_empty() || matches.next().is_some() {
+                    return fail("hidden");
+                }
+                recalled.insert((id.to_owned(), row.device.clone(), row.path.clone()));
+            }
+            child.sources.relock().recalled.append(&mut recalled);
+            Ok(())
+        })
+        .unwrap_or(Ok(()))
+}
+
 pub(super) fn queued_caller() -> Option<VerifiedCaller> {
     CHILD.try_with(|c| c.caller.for_queue()).ok()
 }

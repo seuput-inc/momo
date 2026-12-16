@@ -4,7 +4,9 @@ The coordinator's and the child's rules, and the turnaround defaults every brief
 
 ## Batch calls with `momo_ptc`
 
-For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_open` or `momo_session_stop`, prefer one `momo_ptc` plan. Call single steps and other tools (`momo_schedule`, `momo_a2ui`, `momo_bot`, `momo_skill`) directly.
+For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_open`, `momo_session_stop`, `momo_find`, `momo_skill`, `momo_recall`, `momo_memory` or `mcp`, prefer one `momo_ptc` plan. Call single steps and other tools (`momo_schedule`, `momo_a2ui`, `momo_bot`) directly.
+
+In plans, `momo_skill` supports `list`, `view`, `match` and `record_outcome`. Use `momo_memory` for `read` only. An `mcp` step takes a literal `server` and `tool` plus optional `arguments`. Only tools currently marked read-only may run. Select MCP output or pass it to a read on the same server. Keep MCP results, including discovery status, out of writes and other servers.
 
 Give adjacent independent reads (`momo_sessions`, `momo_item` list/show) the same `group` to run in parallel. Compare and writes run in order. Pass earlier results with `{"$from":"task/id"}` in args, gate writes with `"when":{"at":"task/status","eq":"planned"}` and set a stable plan `request_id`. Open one session per step. Use `select` for just the fields you need, e.g. `["next/session"]`. Check `completedWrites` before retrying.
 

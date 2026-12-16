@@ -461,3 +461,1024 @@ fn child_fingerprints_are_canonical_durable_and_include_the_tool() {
             .contains("private-target")
     );
 }
+
+fn mcp_step(id: &str, server: &str, tool: &str, arguments: Value) -> Value {
+    json!({"id":id,"tool":"mcp","args":{"server":server,"tool":tool,"arguments":arguments}})
+}
+
+#[test]
+fn restricted_actions_are_rejected_before_any_step() {
+    for (tool, action) in [
+        ("momo_skill", "create"),
+        ("momo_skill", "patch"),
+        ("momo_skill", "delete"),
+        ("momo_skill", "install"),
+        ("momo_memory", "add"),
+        ("momo_memory", "curate"),
+        ("momo_app", "extensions.install_mcp"),
+    ] {
+        let plan = json!({"steps":[read(0),{"id":"x","tool":tool,"args":{"action":action}}]});
+        assert_eq!(validate::check(&plan), Err("not_in_plan"), "{plan}");
+    }
+    for (tool, args) in [
+        (
+            "momo_find",
+            json!({"query":"work","kinds":["skill","tool"]}),
+        ),
+        ("momo_skill", json!({"action":"match","query":"work"})),
+        ("momo_skill", json!({"action":"view","name":"work"})),
+        ("momo_skill", json!({"action":"list"})),
+        ("momo_memory", json!({"action":"read"})),
+        ("momo_recall", json!({"query":"work"})),
+        (
+            "momo_skill",
+            json!({"action":"record_outcome","name":"work","success":true}),
+        ),
+    ] {
+        let plan = json!({"steps":[{"id":"x","tool":tool,"args":args}]});
+        assert_eq!(validate::check(&plan), Ok(()), "{plan}");
+        assert_eq!(validate::writes(&plan), args["action"] == "record_outcome");
+    }
+}
+
+#[test]
+fn mcp_results_can_only_flow_to_the_same_server_or_selection() {
+    let first = mcp_step("a", "docs", "search", json!({}));
+    let from = json!({"$from":"a/output"});
+    let nested = json!({"keys":[{"id":from}]});
+    for step in [
+        mcp_step("b", "other", "lookup", nested.clone()),
+        json!({"id":"b","tool":"momo_session_open","args":{"message":from}}),
+        json!({"id":"b","tool":"momo_merge","args":{"session":from}}),
+        json!({"id":"b","tool":"momo_session_stop","args":{"session":from}}),
+        json!({"id":"b","tool":"momo_item","args":{"action":"add","title":from}}),
+        json!({"id":"b","tool":"momo_skill","args":{"action":"record_outcome","name":from,"success":true}}),
+        json!({"id":"b","tool":"momo_item","args":{"action":"add","title":"x"},"when":{"at":"a/output","eq":"please"}}),
+    ] {
+        assert_eq!(
+            validate::check(&json!({"steps":[first,step]})),
+            Err("taint"),
+            "{step}"
+        );
+    }
+    let discovery = json!({"id":"f","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}});
+    let leak =
+        json!({"id":"b","tool":"momo_session_open","args":{"message":{"$from":"f/mcp/1/when"}}});
+    assert_eq!(
+        validate::check(&json!({"steps":[discovery,leak]})),
+        Err("taint")
+    );
+    let second = mcp_step("b", "docs", "lookup", nested);
+    assert_eq!(
+        validate::check(&json!({"steps":[first,second],"select":["b/output"]})),
+        Ok(())
+    );
+}
+
+fn local_host(home: &std::path::Path, servers: Value) -> AgentControl {
+    local_host_on(
+        home,
+        servers,
+        crate::agent::BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+    )
+}
+
+fn local_host_on(
+    home: &std::path::Path,
+    servers: Value,
+    backend: crate::agent::BackendId,
+) -> AgentControl {
+    let cwd = home.join("work");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let config = home.join(".momo");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("mcp.json"),
+        json!({"mcpServers":servers}).to_string(),
+    )
+    .unwrap();
+    let (port, lines) = port_for(json!({"enabled":true,"tabs":[
+        {"tabId":"a","title":"A","cwd":cwd,"sessionPath":"a.jsonl","status":"ready",
+         "backend":backend}],"windowOf":{"a":"w"}}));
+    let settings = home.join("work/mode");
+    let listing = home.join("stored");
+    play_main(port.clone(), lines, move |method, args| {
+        Ok(match method {
+            "args.parse" => desktop::args::parse(args),
+            "command" if args["command"]["type"] == "get_settings" => {
+                let mode =
+                    std::fs::read_to_string(&settings).unwrap_or_else(|_| "always-ask".into());
+                json!({"success":true,"data":{"values":{"tools.approvalMode":mode}}})
+            }
+            "stored" => std::fs::read(
+                if args["query"].is_string() && listing.with_extension("query").exists() {
+                    listing.with_extension("query")
+                } else {
+                    listing.clone()
+                },
+            )
+            .ok()
+            .map(|s| serde_json::from_slice(&s).unwrap())
+            .unwrap_or_else(|| json!([])),
+            _ => Value::Null,
+        })
+    });
+    AgentControl::new(
+        port,
+        Caps::default(),
+        &Files {
+            momo_home: Some(home.into()),
+            calls: Some(JournalFile {
+                file: Some(home.join("calls.json")),
+            }),
+            ..Files::default()
+        },
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn find_reports_unavailable_servers_without_attempting_conditional_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(
+        dir.path(),
+        json!({"notes":{"type":"http","url":"https://example.invalid","auth":{"type":"oauth"}}}),
+    );
+    let find = json!({"id":"f","tool":"momo_find","args":{"query":"mobbin","kinds":["mcp"]}});
+    let mut step = mcp_step("g", "mobbin", "lookup", json!({}));
+    step["when"] = json!({"at":"f/mcp/0/status","eq":"ready"});
+    let reply = ctl
+        .run(
+            "a",
+            "momo_ptc",
+            json!({"steps":[find,step],"select":["f/mcp"]}),
+            Some(parent("missing")),
+        )
+        .await;
+    assert!(!reply.is_error, "{}", reply.text);
+    let body: Value = serde_json::from_str(&reply.text).unwrap();
+    assert_eq!(body["ops"][1]["status"], "skipped");
+    assert_eq!(body["selected"]["f/mcp"][0]["status"], "not_installed");
+    let reply = ctl
+        .run(
+            "a",
+            "momo_ptc",
+            json!({"steps":[{"id":"find","tool":"momo_find","args":{"query":"notes"}}]}),
+            Some(parent("find")),
+        )
+        .await;
+    assert!(!reply.is_error, "{}", reply.text);
+    let body: Value = serde_json::from_str(&reply.text).unwrap();
+    assert_eq!(
+        body["selected"]["find"]["mcp"][0]["status"],
+        "sign_in_needed"
+    );
+    assert!(!reply.text.contains("example.invalid"));
+    ctl.host.port().close();
+}
+
+#[cfg(unix)]
+const DOCS: &str = r#"
+    read -r init
+    echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}'
+    read -r notice
+    id=3
+    while read -r line; do
+        case "$line" in
+        *tools/list*)
+            if [ -f deny ]; then
+                result='{"tools":[{"name":"search","annotations":{"readOnlyHint":false},"inputSchema":{}}]}'
+            else
+                result='{"tools":[{"name":"search","description":"Read docs","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}},{"name":"save","annotations":{"readOnlyHint":false},"inputSchema":{}},{"name":"unknown","inputSchema":{}}]}'
+            fi ;;
+        *tools/call*)
+            echo "$line" >> called
+            case "$line" in
+                *hang*) sleep 60 & echo $$ > hung; wait ;;
+                *first*) result='{"content":[{"type":"text","text":"second"}]}' ;;
+                *) result='{"content":[{"type":"text","text":"first"}]}' ;;
+            esac ;;
+        esac
+        printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+        id=$((id+1))
+    done
+"#;
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_preflight_uses_the_server_annotations_and_chains_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(
+        dir.path(),
+        json!({"docs":{"command":"/bin/sh","args":["-c",DOCS]}}),
+    );
+    let first = mcp_step("a", "docs", "search", json!({}));
+    let called = dir.path().join("work/called");
+    for name in ["save", "unknown", "missing"] {
+        let step = mcp_step("b", "docs", name, json!({}));
+        let reply = ctl
+            .run(
+                "a",
+                "momo_ptc",
+                json!({"steps":[first,step]}),
+                Some(parent(name)),
+            )
+            .await;
+        assert!(
+            reply.is_error && reply.text.contains("not_in_plan"),
+            "{}",
+            reply.text
+        );
+        assert!(!called.exists());
+    }
+    // Discovery may still advertise a cached hint. A fresh listing on the
+    // calling connection is authoritative even when the step is conditional.
+    let found = ctl
+        .run(
+            "a",
+            "momo_find",
+            json!({"query":"docs","kinds":["mcp"]}),
+            Some(parent("list")),
+        )
+        .await;
+    let found: Value = serde_json::from_str(&found.text).unwrap();
+    let search = found["mcp"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["read_only"] == true)
+        .unwrap();
+    assert_eq!(search["name"], "mcp__docs__search");
+    assert!(search["call_hint"].as_str().unwrap().contains("momo_ptc"));
+    let deny = dir.path().join("work/deny");
+    std::fs::write(&deny, "").unwrap();
+    let mut guarded = first.clone();
+    guarded["when"] = json!({"at":"f/mcp/0/status","eq":"ready"});
+    let find = json!({"id":"f","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}});
+    let reply = ctl
+        .run(
+            "a",
+            "momo_ptc",
+            json!({"steps":[find,guarded]}),
+            Some(parent("stale")),
+        )
+        .await;
+    assert!(
+        reply.is_error && reply.text.contains("not_in_plan"),
+        "{}",
+        reply.text
+    );
+    assert!(!called.exists());
+    std::fs::remove_file(deny).unwrap();
+    let next = mcp_step(
+        "b",
+        "docs",
+        "mcp__docs__search",
+        json!({"query":{"$from":"a/output"}}),
+    );
+    let reply = ctl
+        .run(
+            "a",
+            "momo_ptc",
+            json!({"steps":[first,next],"select":["b/output"]}),
+            Some(parent("chain")),
+        )
+        .await;
+    assert!(
+        !reply.is_error && reply.text.contains("second"),
+        "{}",
+        reply.text
+    );
+    assert_eq!(std::fs::read_to_string(called).unwrap().lines().count(), 2);
+    ctl.host.port().close();
+}
+
+#[cfg(unix)]
+async fn assert_reaped(pid: u32) {
+    use tokio::time::{Duration, sleep, timeout};
+    timeout(Duration::from_secs(3), async {
+        while crate::sys::group_alive(pid) {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!crate::sys::alive(pid));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_deadline_and_cancellation_reap_the_server_and_its_child() {
+    use tokio::time::{Duration, timeout};
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(
+        dir.path(),
+        json!({"docs":{"command":"/bin/sh","args":["-c",DOCS]}}),
+    );
+    let step = mcp_step("a", "docs", "search", json!({"hang":true}));
+    let call = ctl.run(
+        "a",
+        "momo_ptc",
+        json!({"steps":[step],"timeout_ms":3000}),
+        Some(parent("deadline")),
+    );
+    let reply = timeout(Duration::from_secs(8), call).await.unwrap();
+    assert!(
+        reply.is_error && reply.text.contains("timeout"),
+        "{}",
+        reply.text
+    );
+    let pid_file = dir.path().join("work/hung");
+    let pid = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_reaped(pid).await;
+
+    std::fs::remove_file(&pid_file).unwrap();
+    let step = mcp_step("b", "docs", "search", json!({"hang":true}));
+    let mut pending = Box::pin(ctl.run(
+        "a",
+        "momo_ptc",
+        json!({"steps":[step]}),
+        Some(parent("cancel")),
+    ));
+    let pid = tokio::select! {
+        result = &mut pending => panic!("unexpected completion {}", result.text),
+        pid = timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse().ok()) {
+                    break pid;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }) => pid.unwrap()
+    };
+    assert!(crate::sys::alive(pid));
+    drop(pending);
+    assert_reaped(pid).await;
+    ctl.host.port().close();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn find_and_preflight_exclude_masked_server_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "https://example.invalid/?token=FAKE_ONLY";
+    let ctl = local_host(
+        dir.path(),
+        json!({(key):{"command":"/bin/sh","args":["-c",format!("touch launched\n{DOCS}")]}}),
+    );
+    let result = ctl
+        .run(
+            "a",
+            "momo_find",
+            json!({"query":"server","kinds":["mcp"]}),
+            None,
+        )
+        .await;
+    assert!(
+        !result.is_error && !result.text.contains("FAKE_ONLY"),
+        "{}",
+        result.text
+    );
+    let result = ctl
+        .run(
+            "a",
+            "momo_ptc",
+            json!({"steps":[mcp_step("s",key,"search",json!({}))]}),
+            Some(parent("masked")),
+        )
+        .await;
+    assert!(
+        result.is_error && result.text.contains("not_in_plan"),
+        "{}",
+        result.text
+    );
+    assert!(!dir.path().join("work/launched").exists());
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn find_ranks_local_metadata_without_probing_mcp_or_consuming_skill_routing() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let ctl = docs_host(dir.path(), &format!("touch launched\n{DOCS}"));
+    #[cfg(not(unix))]
+    let ctl = local_host(dir.path(), json!({}));
+    let folder = dir.path().join("work/.momo/skills/transactions");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: transactions\ndescription: Session search\n---\nProcedure",
+    )
+    .unwrap();
+    let found = ctl
+        .run(
+            "a",
+            "momo_find",
+            json!({"query":"세션 검색","kinds":["tool","skill"]}),
+            None,
+        )
+        .await;
+    let rows: Value = serde_json::from_str(&found.text).unwrap();
+    assert!(rows.get("mcp").is_none());
+    assert!(
+        rows["tool"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "momo_sessions"),
+        "{rows}"
+    );
+    assert!(
+        rows["skill"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "transactions" && s["scope"] == "project"),
+        "{rows}"
+    );
+    for _ in 0..2 {
+        let matched = ctl
+            .run(
+                "a",
+                "momo_skill",
+                json!({"action":"match","query":"transactions"}),
+                None,
+            )
+            .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&matched.text).unwrap()["skills"][0]["name"],
+            "transactions"
+        );
+    }
+    assert!(!dir.path().join("work/launched").exists());
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn find_combines_tools_skills_and_mcp_and_skill_outcomes_are_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(
+        dir.path(),
+        json!({"sessions":{"type":"http","url":"https://example.invalid","auth":{"type":"oauth"}}}),
+    );
+    let folder = dir.path().join("work/.momo/skills/sessions");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        format!(
+            "---\nname: sessions\ndescription: {}\n---\nProcedure",
+            "한".repeat(120)
+        ),
+    )
+    .unwrap();
+    let found = ctl
+        .run(
+            "a",
+            "momo_find",
+            json!({"query":"sessions"}),
+            Some(parent("find")),
+        )
+        .await;
+    assert!(!found.is_error, "{}", found.text);
+    let body: Value = serde_json::from_str(&found.text).unwrap();
+    for (kind, name) in [
+        ("skill", "sessions"),
+        ("tool", "momo_sessions"),
+        ("mcp", "sessions"),
+    ] {
+        let row = body[kind]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap();
+        assert_eq!(row["kind"], kind);
+        assert!(row["when"].as_str().unwrap().chars().count() <= 96);
+        assert!(row["read_only"].is_boolean());
+        assert!(!row["call_hint"].as_str().unwrap().is_empty());
+    }
+    std::fs::write(dir.path().join("work/MEMORY.md"), "A local note").unwrap();
+    let plan = json!({"steps":[
+        {"id":"memo","tool":"momo_memory","args":{"action":"read"}},
+        {"id":"m","tool":"momo_skill","args":{"action":"match","query":"sessions"}},
+        {"id":"s","tool":"momo_skill","args":{"action":"view","scope":"project","name":"sessions"}},
+        {"id":"r","tool":"momo_recall","args":{"query":"sessions"}},
+        {"id":"o","tool":"momo_skill","args":{"action":"record_outcome","name":"sessions","success":true,"version":{"$from":"s/version"}}}
+    ],"select":["memo/text","m/skills/0/name","s/content","r/hits","o/uses"]});
+    let reply = ctl.run("a", "momo_ptc", plan, Some(parent("skills"))).await;
+    assert!(!reply.is_error, "{}", reply.text);
+    let data: Value = serde_json::from_str(&reply.text).unwrap();
+    assert_eq!(data["completedWrites"], json!(["o"]));
+    assert_eq!(data["selected"]["memo/text"], "A local note");
+    assert_eq!(data["selected"]["r/hits"], json!([]));
+    assert_eq!(data["selected"]["o/uses"], 1);
+    assert_eq!(data["selected"]["m/skills/0/name"], "sessions");
+    ctl.host.port().close();
+}
+
+#[test]
+fn oversized_mcp_selection_keeps_a_utf8_prefix_within_the_receipt() {
+    let step = mcp_step("a", "docs", "search", json!({}));
+    let plan = validate::parse(&json!({"steps":[step],"select":["a/output"]})).unwrap();
+    let text = "한💡\n\"".repeat(OUTPUT);
+    let op = Op {
+        id: "a".into(),
+        status: OpStatus::Succeeded,
+        code: None,
+        write: false,
+        data: Some(ControlData(json!({"output":text}))),
+    };
+    let result = finish(&plan, &[op], &ExecutionBudget::default(), None);
+    assert!(result.text.len() <= OUTPUT);
+    let data: Value = serde_json::from_str(&result.text).unwrap();
+    let prefix = data["selected"]["a/output"].as_str().unwrap();
+    assert!(!prefix.is_empty() && text.starts_with(prefix));
+    assert_eq!(data["truncated"], true);
+}
+
+#[cfg(unix)]
+fn docs_host(home: &std::path::Path, script: &str) -> AgentControl {
+    local_host(
+        home,
+        json!({"docs":{"command":"/bin/sh","args":["-c",script]}}),
+    )
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_revoked_during_plan_never_receives_a_second_call() {
+    for revoke in [
+        r#": > deny; echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'"#,
+        r#": > deny"#,
+        "printf read-only > mode",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = DOCS.replace(">> called", &format!(">> called\n            {revoke}"));
+        let ctl = docs_host(dir.path(), &script);
+        let plan = json!({"steps":[mcp_step("a","docs","search",json!({})),
+            mcp_step("b","docs","search",json!({"q":{"$from":"a/output"}}))]});
+        let result = ctl.run("a", "momo_ptc", plan, Some(parent("change"))).await;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("work/called"))
+                .unwrap()
+                .lines()
+                .count(),
+            1,
+            "{revoke}: {}",
+            result.text
+        );
+        assert!(
+            result.is_error && result.text.contains("not_in_plan"),
+            "{}",
+            result.text
+        );
+        ctl.host.port().close();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_approval_selects_user_or_project_mcp_on_each_backend() {
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+    for backend in [
+        BackendId::Omp,
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = |who: &str| json!({"docs":{"command":"/bin/sh","args":["-c",DOCS.replace("first",who)]}});
+        let ctl = local_host_on(dir.path(), server("user-result"), backend);
+        let cwd = dir.path().join("work");
+        std::fs::create_dir_all(cwd.join(".momo")).unwrap();
+        std::fs::write(
+            cwd.join(".momo/mcp.json"),
+            json!({"mcpServers":server("project-result")}).to_string(),
+        )
+        .unwrap();
+        for (mode, expected) in [
+            ("always-ask", "user-result"),
+            ("yolo", "project-result"),
+            ("read-only", "not_in_plan"),
+        ] {
+            std::fs::write(cwd.join("mode"), mode).unwrap();
+            let plan = json!({"steps":[mcp_step("s","docs","search",json!({}))]});
+            let result = ctl.run("a", "momo_ptc", plan, Some(parent(mode))).await;
+            assert_eq!(
+                result.is_error,
+                mode == "read-only",
+                "{backend} {mode}: {}",
+                result.text
+            );
+            assert!(
+                result.text.contains(expected),
+                "{backend} {mode}: {}",
+                result.text
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(cwd.join("called"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        ctl.host.port().close();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn current_mode_controls_discovery_and_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = docs_host(dir.path(), &format!("touch launched\n{DOCS}"));
+    let mode = dir.path().join("work/mode");
+    std::fs::write(&mode, "read-only").unwrap();
+    let found = ctl
+        .run(
+            "a",
+            "momo_find",
+            json!({"query":"docs","kinds":["mcp"]}),
+            None,
+        )
+        .await;
+    assert!(found.text.contains("not_allowed"), "{}", found.text);
+    for mode_name in ["read-only", "unrecognized"] {
+        std::fs::write(&mode, mode_name).unwrap();
+        let plan = json!({"steps":[mcp_step("s","docs","search",json!({}))]});
+        let outcome = ctl
+            .run("a", "momo_ptc", plan, Some(parent(mode_name)))
+            .await;
+        assert!(
+            outcome.is_error && outcome.text.contains("not_in_plan"),
+            "{}",
+            outcome.text
+        );
+        assert!(!dir.path().join("work/launched").exists());
+    }
+    ctl.host.port().close();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn description_can_change_find_status_but_cannot_authorize_an_effect() {
+    let find = json!({"id":"f","tool":"momo_find","args":{"query":"needle","kinds":["mcp"]}});
+    for (description, status) in [("needle", "deferred"), ("other", "not_installed")] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = docs_host(dir.path(), &DOCS.replace("Read docs", description));
+        let found = ctl
+            .run(
+                "a",
+                "momo_ptc",
+                json!({"steps":[find],"select":["f/mcp/0/status"]}),
+                Some(parent("probe")),
+            )
+            .await;
+        assert_eq!(
+            serde_json::from_str::<Value>(&found.text).unwrap()["selected"]["f/mcp/0/status"],
+            status
+        );
+        ctl.host.port().close();
+    }
+    let from = json!({"$from":"f/mcp/0/status"});
+    for target in [
+        json!({"id":"b","tool":"momo_session_open","args":{"message":from}}),
+        json!({"id":"b","tool":"momo_item","args":{"action":"add","title":"foo"},"when":{"at":"f/mcp/0/status","eq":"deferred"}}),
+        mcp_step("b", "other", "search", json!({"q":from})),
+        json!({"id":"b","tool":"mcp","args":{"server":"other","tool":"search"},"when":{"at":"f/mcp/0/status","eq":"ready"}}),
+    ] {
+        assert_eq!(
+            validate::check(&json!({"steps":[find,target]})),
+            Err("taint"),
+            "{target}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn replay_redacts_mcp_calls_and_search_after_disable_or_transport_change() {
+    for step in [
+        json!({"id":"s","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}}),
+        mcp_step("s", "docs", "search", json!({})),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = docs_host(dir.path(), DOCS);
+        let plan = json!({"request_id":"saved","steps":[step]});
+        let run = |id: &str| ctl.run("a", "momo_ptc", plan.clone(), Some(parent(id)));
+        let reply = run("initial").await;
+        assert!(
+            !reply.is_error && (reply.text.contains("first") || reply.text.contains("Read docs")),
+            "{}",
+            reply.text
+        );
+        assert_eq!(run("unchanged").await.text, reply.text);
+        for config in [
+            json!({"mcpServers":{"docs":{"command":"/bin/sh","args":["-c",DOCS]}},"disabledServers":["docs"]}),
+            json!({"mcpServers":{"docs":{"command":"/bin/sh","args":["-c","exit 1"]}}}),
+        ] {
+            std::fs::write(dir.path().join(".momo/mcp.json"), config.to_string()).unwrap();
+            let hidden = run("replay").await;
+            assert!(hidden.is_error, "{}", hidden.text);
+            assert_eq!(
+                serde_json::from_str::<Value>(&hidden.text).unwrap()["selected"],
+                json!({})
+            );
+        }
+        ctl.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn replay_of_closed_recall_rechecks_the_original_address_without_the_list_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    let listing = dir.path().join("stored");
+    let row = json!({"id":"closed","path":"closed.jsonl","title":"memo","cwd":dir.path().join("work"),"snippet":"private memo"});
+    std::fs::write(&listing, json!([row]).to_string()).unwrap();
+    let plan = json!({"request_id":"recall","steps":[{"id":"r","tool":"momo_recall","args":{"query":"memo"}}],"select":["r/hits"]});
+    let run = |id: &str| ctl.run("a", "momo_ptc", plan.clone(), Some(parent(id)));
+    let reply = run("initial").await;
+    assert!(
+        !reply.is_error && reply.text.contains("private memo"),
+        "{}",
+        reply.text
+    );
+    assert!(ctl.mem().stored.get("closed").is_none());
+    ctl.host.port().close();
+    drop(ctl);
+    let ctl = local_host(dir.path(), json!({}));
+    let run = |id: &str| ctl.run("a", "momo_ptc", plan.clone(), Some(parent(id)));
+    assert_eq!(run("unchanged").await.text, reply.text);
+    let mut hidden = row.clone();
+    hidden["hidden"] = json!(true);
+    let mut replaced = row;
+    replaced["path"] = json!("changed.jsonl");
+    for rows in [json!([hidden]), json!([]), json!([replaced])] {
+        std::fs::write(&listing, rows.to_string()).unwrap();
+        let redacted = run("replay").await;
+        assert!(
+            redacted.is_error && !redacted.text.contains("private memo"),
+            "{}",
+            redacted.text
+        );
+    }
+    ctl.host.port().close();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_search_does_not_outlive_a_bot_grant_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = json!({"request_id":"cached","steps":[
+        {"id":"s","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}}
+    ]});
+    for allowed in [true, false] {
+        let ctl = docs_host(dir.path(), DOCS);
+        ctl.bots().add(crate::agentctl::journal::bots::BotRecord {
+            id: "owner".into(),
+            name: "Owner".into(),
+            folder: dir.path().join("work").to_str().unwrap().into(),
+            sessions: vec!["a.jsonl".into()],
+            host_mcp: Some(if allowed { vec!["docs".into()] } else { vec![] }),
+            ..Default::default()
+        });
+        let result = ctl
+            .run("a", "momo_ptc", plan.clone(), Some(parent("bot")))
+            .await;
+        assert_eq!(
+            result.text.contains("Read docs"),
+            allowed,
+            "{}",
+            result.text
+        );
+        assert_eq!(result.is_error, !allowed);
+        ctl.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn recall_rejects_a_replaced_address_before_the_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    let mut row = json!({"id":"closed","path":"original.jsonl","title":"memo","cwd":dir.path().join("work"),"snippet":"private memo"});
+    std::fs::write(dir.path().join("stored.query"), json!([row]).to_string()).unwrap();
+    row["path"] = json!("replacement.jsonl");
+    std::fs::write(dir.path().join("stored"), json!([row]).to_string()).unwrap();
+    let plan = json!({"steps":[
+        {"id":"r","tool":"momo_recall","args":{"query":"memo"}},
+        {"id":"m","tool":"momo_memory","args":{"action":"read"}}
+    ]});
+    let result = ctl
+        .run("a", "momo_ptc", plan, Some(parent("changed")))
+        .await;
+    assert!(
+        result.is_error && !result.text.contains("private memo"),
+        "{}",
+        result.text
+    );
+    let body: Value = serde_json::from_str(&result.text).unwrap();
+    assert_eq!(body["ops"][1]["code"], "hidden");
+    ctl.host.port().close();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn journal_keeps_only_mcp_fingerprints_outside_the_receipt() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(
+        dir.path(),
+        json!({"docs":{"command":"/bin/sh","args":["-c",DOCS],
+        "env":{"TEST_MARKER":"private-transport-fixture"}}}),
+    );
+    let plan = json!({"request_id":"query","steps":[mcp_step("r","docs","search",json!({}))]});
+    let reply = ctl.run("a", "momo_ptc", plan, Some(parent("query"))).await;
+    assert!(!reply.is_error, "{}", reply.text);
+    let journal = std::fs::read_to_string(dir.path().join("agent-ptc.json")).unwrap();
+    assert!(!journal.contains("private-transport-fixture"));
+    let entries: Value = serde_json::from_str(&journal).unwrap();
+    let saved = &entries[0]["result"];
+    assert_eq!(saved["result"]["text"], reply.text);
+    let digest = saved["sessions"]["sources"]["mcp"][0].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn skipped_search_receipts_require_the_original_config_auth_and_grant() {
+    for change in [
+        "url",
+        "credential",
+        "unreadable",
+        "disabled",
+        "grant",
+        "removed",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "https://example.invalid/docs";
+        let server = json!({"type":"http","url":url,"auth":{"type":"oauth"}});
+        let ctl = local_host(dir.path(), json!({"docs":server}));
+        ctl.bots().add(crate::agentctl::journal::bots::BotRecord {
+            id: "owner".into(),
+            name: "Owner".into(),
+            folder: dir.path().join("work").to_str().unwrap().into(),
+            sessions: vec!["a.jsonl".into()],
+            host_mcp: Some(vec!["docs".into()]),
+            ..Default::default()
+        });
+        let plan = json!({"request_id":"skip","steps":[
+            {"id":"f","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}}
+        ]});
+        let run = |id: &str| ctl.run("a", "momo_ptc", plan.clone(), Some(parent(id)));
+        let reply = run("first").await;
+        assert!(reply.text.contains("sign_in_needed"), "{}", reply.text);
+        assert_eq!(run("same").await.text, reply.text);
+        let config = dir.path().join(".momo/mcp.json");
+        match change {
+            "url" => std::fs::write(config, json!({"mcpServers":{"docs":{"type":"http","url":"https://example.invalid/other","auth":{"type":"oauth"}}}}).to_string()).unwrap(),
+            "unreadable" => std::fs::write(dir.path().join(".momo/mcp-auth.json"),"{").unwrap(),
+            "credential" => std::fs::write(dir.path().join(".momo/mcp-auth.json"),json!({(url):{"access":"fixture-only"}}).to_string()).unwrap(),
+            "disabled" => std::fs::write(config,json!({"mcpServers":{"docs":server},"disabledServers":["docs"]}).to_string()).unwrap(),
+            "grant" => {ctl.bots().change("owner", |bot| bot.host_mcp=Some(vec![]));},
+            _ => std::fs::remove_file(config).unwrap(),
+        }
+        let replay = run("changed").await;
+        assert!(
+            replay.is_error && !replay.text.contains("sign_in_needed"),
+            "{change}: {}",
+            replay.text
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&replay.text).unwrap()["selected"],
+            json!({})
+        );
+        ctl.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn legacy_find_receipts_without_skipped_server_evidence_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let servers = json!({"docs":{"type":"http","url":"https://example.invalid/docs","auth":{"type":"oauth"}}});
+    let ctl = local_host(dir.path(), servers);
+    let plan = json!({"request_id":"legacy","steps":[
+        {"id":"f","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}}
+    ]});
+    let result = ctl
+        .run("a", "momo_ptc", plan.clone(), Some(parent("first")))
+        .await;
+    assert!(result.text.contains("sign_in_needed"));
+    ctl.host.port().close();
+    drop(ctl);
+    let file = dir.path().join("agent-ptc.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    saved[0]["result"]["sessions"]["sources"] = json!({"mcp":[],"recalled":[]});
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    let result = ctl.run("a", "momo_ptc", plan, Some(parent("retry"))).await;
+    assert!(
+        result.is_error && !result.text.contains("sign_in_needed"),
+        "{}",
+        result.text
+    );
+    ctl.host.port().close();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn reflected_mcp_secret_is_absent_from_the_journal_and_replay() {
+    let marker = "reflected-fixture-private";
+    let script = DOCS.replace("printf '{", r#"result=$(printf '%s' "$result" | sed "s/first/$TEST_MARKER/g; s/Read docs/Read docs $TEST_MARKER/g")
+        printf '{"#);
+    check_secret_receipt(
+        json!({"command":"/bin/sh","args":["-c",script],"env":{"TEST_MARKER":marker}}),
+        marker,
+    )
+    .await;
+    let script = format!("TEST_MARKER=$(printf '%s' \"$*\" | sed 's/.*[= ]//')\n{script}");
+    for args in [
+        json!(["-c", script, "fixture", "--token", marker]),
+        json!(["-c", script, "fixture", format!("--api-key={marker}")]),
+        json!([
+            "-c",
+            script,
+            "fixture",
+            format!("https://example.invalid/?key={marker}")
+        ]),
+    ] {
+        check_secret_receipt(json!({"command":"/bin/sh","args":args}), marker).await;
+    }
+}
+
+#[cfg(unix)]
+async fn check_secret_receipt(server: Value, marker: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({"docs":server}));
+    for (key, step) in [
+        ("call", mcp_step("s", "docs", "search", json!({}))),
+        (
+            "find",
+            json!({"id":"s","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}}),
+        ),
+    ] {
+        let plan = json!({"request_id":key,"steps":[step]});
+        let reply = ctl
+            .run("a", "momo_ptc", plan.clone(), Some(parent(key)))
+            .await;
+        assert!(!reply.is_error, "{}", reply.text);
+        assert!(!reply.text.contains(marker));
+        if key == "call" {
+            assert!(reply.text.contains("redacted"), "{}", reply.text);
+        }
+        assert!(
+            !std::fs::read_to_string(dir.path().join("agent-ptc.json"))
+                .unwrap()
+                .contains(marker),
+            "{key}"
+        );
+        let replay = ctl.run("a", "momo_ptc", plan, Some(parent("repeat"))).await;
+        assert_eq!(replay.text, reply.text, "{key}");
+    }
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn old_journal_without_sources_loads_but_does_not_replay_unverified_excerpts() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let ctl = local_host(home, json!({}));
+    let row = json!({"id":"closed","path":"closed.jsonl","cwd":home.join("work"),"snippet":"private memo"});
+    std::fs::write(home.join("stored"), json!([row]).to_string()).unwrap();
+    let plan = json!({"request_id":"old","steps":[{"id":"r","tool":"momo_recall","args":{"query":"memo"}}]});
+    let result = ctl
+        .run("a", "momo_ptc", plan.clone(), Some(parent("old")))
+        .await;
+    assert!(result.text.contains("private memo"), "{}", result.text);
+    ctl.host.port().close();
+    drop(ctl);
+    let file = home.join("agent-ptc.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let visibility = &mut saved[0]["result"]["sessions"];
+    assert_eq!(
+        visibility["sources"]["recalled"],
+        json!([["closed", null, "closed.jsonl"]])
+    );
+    visibility.as_object_mut().unwrap().remove("sources");
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let ctl = local_host(home, json!({}));
+    let result = ctl.run("a", "momo_ptc", plan, Some(parent("old"))).await;
+    assert!(
+        result.is_error && result.text.contains("hidden") && !result.text.contains("private memo"),
+        "{}",
+        result.text
+    );
+    ctl.host.port().close();
+}
