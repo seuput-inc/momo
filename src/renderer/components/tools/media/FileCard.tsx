@@ -3,11 +3,9 @@
  * the Files viewer does for the tab it belongs to (a paired host's tab reads on that host), and
  * only once it nears the screen.
  *
- * - A file with something to look at is a card: its picture, a PDF's first page, a page drawn in an
- *   empty sandbox, a spreadsheet's or CSV's first rows, a presentation's first slide title; under
- *   it the name, "type · rows/slides · size", and its actions.
- * - Any other file (a Word document, an archive, a program, a text file, a folder) is a row: a tile
- *   with its type, the name and meta, and the same actions.
+ * Documents and archives use the thumbnail or excerpt from the file's host. Only local video
+ * posters open a stream. Audio and 3D previews need no file data. A file with nothing to draw
+ * keeps a one-line chip and its actions.
  * - The actions are file-actions.tsx's: one button for the place it lives (show in Finder/Explorer
  *   on this computer, save here from a paired host or to the phone) and a ⋯ menu with the rest; a
  *   right click opens the same menu. A click on the card previews it (the Files viewer; a picture
@@ -19,6 +17,8 @@
 
 import {
 	Archive,
+	AudioLines,
+	Box,
 	File,
 	FileBadge,
 	FileCode,
@@ -27,19 +27,24 @@ import {
 	FileText,
 	Folder,
 	type LucideIcon,
+	Play,
 	Presentation,
+	Video,
 } from "lucide-react";
 import { type MouseEvent, useEffect, useRef, useState } from "react";
+import type { IpcFsFilePreviewCountKind, IpcFsFilePreviewResult } from "../../../../shared/ipc-types";
 import { useNearViewport } from "../../../hooks/use-near-viewport";
 import { basename, formatBytes, uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useLinkMenu } from "../../../lib/link-menu";
+import { markdownPlainText } from "../../../lib/markdown-plain";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
-import { Chip, LinkButton, Tooltip } from "../../common";
+import { Badge, Chip, LinkButton, Tooltip } from "../../common";
 import { parseDelimited } from "../../panels/viewers/delimited";
-import { fileExtension, fileIconKind, viewerKind } from "../../panels/viewers/file-kind";
+import { detailViewerKind, fileExtension, fileIconKind, viewerKind } from "../../panels/viewers/file-kind";
+import { useMediaSource } from "../../panels/viewers/media-source";
 import { lineCount } from "../diff-stats";
-import { FileActions, previewFile } from "./file-actions";
+import { FileActions, previewFile, useFileSurface } from "./file-actions";
 import { ToolImage } from "./ToolImage";
 
 export type FileCardKind =
@@ -47,6 +52,11 @@ export type FileCardKind =
 	| "image"
 	| "pdf"
 	| "html"
+	| "audio"
+	| "video"
+	| "model3d"
+	| "markdown"
+	| "hwpx"
 	| "word"
 	| "spreadsheet"
 	| "presentation"
@@ -57,7 +67,7 @@ export type FileCardKind =
 	| "file";
 
 /** What a card draws above its name: read from the file once it nears the screen. */
-type PreviewSource = "image" | "pdf" | "page" | "sheet" | "slides" | "csv";
+type PreviewSource = "image" | "pdf" | "page" | "host" | "csv" | "audio" | "video" | "model3d" | "markdown";
 
 interface KindSpec {
 	icon: LucideIcon;
@@ -71,12 +81,17 @@ const KINDS: Record<FileCardKind, KindSpec> = {
 	image: { icon: FileImage, preview: "image" },
 	pdf: { icon: FileBadge, preview: "pdf" },
 	html: { icon: FileCode, preview: "page" },
-	word: { icon: FileText, preview: null },
-	spreadsheet: { icon: FileSpreadsheet, preview: "sheet" },
-	presentation: { icon: Presentation, preview: "slides" },
+	audio: { icon: AudioLines, preview: "audio" },
+	video: { icon: Video, preview: "video" },
+	model3d: { icon: Box, preview: "model3d" },
+	markdown: { icon: FileText, preview: "markdown" },
+	hwpx: { icon: FileText, preview: "host" },
+	word: { icon: FileText, preview: "host" },
+	spreadsheet: { icon: FileSpreadsheet, preview: "host" },
+	presentation: { icon: Presentation, preview: "host" },
 	csv: { icon: FileSpreadsheet, preview: "csv" },
-	office: { icon: FileText, preview: null },
-	archive: { icon: Archive, preview: null },
+	office: { icon: FileText, preview: "host" },
+	archive: { icon: Archive, preview: "host" },
 	text: { icon: FileText, preview: null },
 	file: { icon: File, preview: null },
 };
@@ -84,35 +99,45 @@ const KINDS: Record<FileCardKind, KindSpec> = {
 /** The card's type by the Files viewer's extension table. */
 export function fileCardKind(path: string, directory = false): FileCardKind {
 	if (directory) return "folder";
-	switch (viewerKind(path)) {
+	const extension = fileExtension(path);
+	// The detailed viewer has no legacy Hangul or HEIC reader. The host can still draw them.
+	if (extension === "hwp") return "office";
+	if (extension === "heic") return "image";
+	const kind = viewerKind(path);
+	switch (kind) {
 		case "image":
-			return "image";
 		case "pdf":
-			return "pdf";
 		case "html":
-			return "html";
+		case "csv":
+		case "office":
+		case "hwpx":
+		case "model3d":
+		case "audio":
+		case "video":
+		case "markdown":
+			return kind;
 		case "docx":
 			return "word";
 		case "xlsx":
 			return "spreadsheet";
 		case "pptx":
 			return "presentation";
-		case "csv":
-			return "csv";
-		case "office":
-			return "office";
 		case "binary":
 			return fileIconKind(path) === "archive" ? "archive" : "file";
-		case "audio":
-		case "video":
-			return "file";
 		default:
 			return "text";
 	}
 }
 
-/** Files past this stay a card without a preview (the chat's PDF thumbnail ceiling). */
+function previewFor(path: string, kind: FileCardKind): PreviewSource | null {
+	if (kind === "archive" && detailViewerKind(path) !== "archive") return null;
+	if (kind === "image" && fileExtension(path) === "heic") return "host";
+	return KINDS[kind].preview;
+}
+
+/** Keep the existing ceiling for the renderer-side image, PDF, HTML and delimited readers. */
 const PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
+const MARKDOWN_PREVIEW_BYTES = 4096;
 /** Text read for a CSV or page preview and a CSV's row count (the Files viewer's first read). */
 const TEXT_PREVIEW_BYTES = 200_000;
 const PREVIEW_ROWS = 4;
@@ -120,25 +145,36 @@ const PREVIEW_COLUMNS = 4;
 /** CSS width the PDF's first page is drawn at (the card's width, sharp on a 2x screen). */
 const PDF_PAGE_WIDTH = 240;
 
-/** What the meta line counts: `count` of `unit` (`+` when the file holds more than was read). */
+/** A host can return just a size and count, e.g. for an empty archive. Only actual content makes a card. */
+function drawablePreview(file: IpcFsFilePreviewResult) {
+	const title = file.title?.trim();
+	const lines = file.lines?.filter(line => line.trim()) ?? [];
+	const table = file.tableRows?.some(row => row.some(cell => cell.trim())) ? file.tableRows : undefined;
+	// A paired host supplies the metadata. Never turn a URL in it into an external image request.
+	const thumbnail = file.thumbnailDataUrl?.startsWith("data:image/") ? file.thumbnailDataUrl : undefined;
+	if (!thumbnail && !title && !lines.length && !table) return undefined;
+	const count = file.countKind && file.count !== undefined ? { unit: file.countKind, count: file.count } : undefined;
+	return { title, lines, table, thumbnail, count };
+}
+
 interface Count {
-	unit: "slides" | "rows" | "sheets";
+	unit: IpcFsFilePreviewCountKind | "rows";
 	count: number;
-	more?: boolean;
 }
 
 type CardState =
 	| { status: "idle" | "loading" }
 	| { status: "missing" }
 	| { status: "failed" }
-	| { status: "ready"; kind: FileCardKind; size: number };
+	| { status: "ready"; kind: FileCardKind; size: number; preview?: ReturnType<typeof drawablePreview> };
 
 interface PreviewProps {
+	preview?: ReturnType<typeof drawablePreview>;
 	path: string;
 	name: string;
 	tabId: string | undefined;
 	onCount: (count: Count) => void;
-	/** The file cannot be drawn: the card shows its tile instead. */
+	/** The file cannot be drawn. Keep the filename and its actions in a row. */
 	onFailed: () => void;
 }
 
@@ -146,8 +182,8 @@ function readBinaryFor(path: string, tabId: string | undefined) {
 	return tabId ? window.omp.fs.readBinary(path, undefined, tabId) : window.omp.fs.readBinary(path);
 }
 
-function readTextFor(path: string, tabId: string | undefined) {
-	return tabId ? window.omp.fs.read(path, TEXT_PREVIEW_BYTES, tabId) : window.omp.fs.read(path, TEXT_PREVIEW_BYTES);
+function readTextFor(path: string, tabId: string | undefined, limit = TEXT_PREVIEW_BYTES) {
+	return tabId ? window.omp.fs.read(path, limit, tabId) : window.omp.fs.read(path, limit);
 }
 
 /** A load that runs once per path and tab, dropping its answer (and running optional cleanup) when the card leaves. */
@@ -190,7 +226,7 @@ function ImagePreview({ path, name, tabId, onFailed }: PreviewProps) {
 	if (!src) return null;
 	return (
 		<ToolImage
-			className="omp-file-card-image"
+			className={fileExtension(path) === "svg" ? "omp-file-card-image omp-file-card-svg" : "omp-file-card-image"}
 			decoding="async"
 			label={name}
 			path={path}
@@ -268,12 +304,22 @@ function PagePreview({ path, name, tabId, onFailed }: PreviewProps) {
 }
 
 function TablePreview({ rows }: { rows: string[][] }) {
+	const [header, ...body] = rows.slice(0, PREVIEW_ROWS);
 	return (
 		<table aria-hidden className="omp-file-card-table">
+			<thead>
+				<tr>
+					{header?.slice(0, PREVIEW_COLUMNS).map((cell, index) => (
+						<th key={index} scope="col">
+							{cell}
+						</th>
+					))}
+				</tr>
+			</thead>
 			<tbody>
-				{rows.map((row, rowIndex) => (
+				{body.map((row, rowIndex) => (
 					<tr key={rowIndex}>
-						{row.map((cell, cellIndex) => (
+						{row.slice(0, PREVIEW_COLUMNS).map((cell, cellIndex) => (
 							<td key={cellIndex}>{cell}</td>
 						))}
 					</tr>
@@ -281,32 +327,6 @@ function TablePreview({ rows }: { rows: string[][] }) {
 			</tbody>
 		</table>
 	);
-}
-
-function SheetPreview({ path, tabId, onCount, onFailed }: PreviewProps) {
-	const [rows, setRows] = useState<string[][] | null>(null);
-	useLoad(
-		async live => {
-			const file = await readBinaryFor(path, tabId);
-			if (!file.ok) throw file;
-			// Lazy like OfficeViews' loadWorkbook: the OOXML reader loads with the first workbook.
-			const { openWorkbook } = await import("../../panels/viewers/xlsx");
-			const workbook = await openWorkbook(file.data);
-			const first = workbook.sheets.findIndex(sheet => sheet.path !== null);
-			if (first < 0) {
-				if (live()) onCount({ unit: "sheets", count: workbook.sheets.length });
-				throw new Error("no sheet");
-			}
-			const grid = await workbook.readSheet(first);
-			if (!live()) return;
-			setRows(grid.rows.slice(0, PREVIEW_ROWS).map(row => row.slice(0, PREVIEW_COLUMNS).map(cell => cell.text)));
-			onCount({ unit: "rows", count: grid.rows.length, more: grid.clippedRows });
-		},
-		onFailed,
-		path,
-		tabId,
-	);
-	return rows ? <TablePreview rows={rows} /> : null;
 }
 
 function CsvPreview({ path, tabId, onCount, onFailed }: PreviewProps) {
@@ -317,7 +337,8 @@ function CsvPreview({ path, tabId, onCount, onFailed }: PreviewProps) {
 			if (!live()) return;
 			if (!file.ok || file.binary) throw file;
 			const table = parseDelimited(file.content, fileExtension(path) === "tsv" ? "\t" : ",", PREVIEW_ROWS);
-			setRows(table.rows.map(row => row.slice(0, PREVIEW_COLUMNS)));
+			if (!table.rows.length) throw file;
+			setRows(table.rows);
 			if (!file.truncated) onCount({ unit: "rows", count: lineCount(file.content) });
 		},
 		onFailed,
@@ -327,39 +348,141 @@ function CsvPreview({ path, tabId, onCount, onFailed }: PreviewProps) {
 	return rows ? <TablePreview rows={rows} /> : null;
 }
 
-function SlidesPreview({ path, tabId, onCount, onFailed }: PreviewProps) {
-	const [title, setTitle] = useState<string | null>(null);
+function Excerpt({ title, lines, slide = false }: { title?: string; lines: string[]; slide?: boolean }) {
+	const [heading, ...body] = title ? [title, ...lines] : lines;
+	return (
+		<span aria-hidden className="omp-file-card-excerpt" data-slide={slide}>
+			<strong>{heading}</strong>
+			{body.slice(0, 3).map((line, index) => (
+				<span key={index}>{line}</span>
+			))}
+		</span>
+	);
+}
+
+function HostPreview({ preview, onFailed, path }: PreviewProps) {
+	const [broken, setBroken] = useState(false);
+	if (!preview) return null;
+	const { thumbnail, table, title, lines, count } = preview;
+	if (thumbnail && !broken) {
+		return (
+			<img
+				alt=""
+				className="omp-file-card-thumbnail"
+				decoding="async"
+				onError={() => {
+					if (table || title || lines.length) setBroken(true);
+					else onFailed();
+				}}
+				src={thumbnail}
+			/>
+		);
+	}
+	if (table) return <TablePreview rows={table} />;
+	if (lines.length && detailViewerKind(path) === "archive") {
+		return (
+			<span aria-hidden className="omp-file-card-archive">
+				{lines.map((line, index) => {
+					const Icon = line.endsWith("/") ? Folder : File;
+					return (
+						<span key={index}>
+							<Icon />
+							<span>{line}</span>
+						</span>
+					);
+				})}
+			</span>
+		);
+	}
+	return <Excerpt lines={lines} slide={count?.unit === "slides" || viewerKind(path) === "pptx"} title={title} />;
+}
+
+function MarkdownPreview({ path, tabId, onFailed }: PreviewProps) {
+	const [lines, setLines] = useState<string[]>([]);
 	useLoad(
 		async live => {
-			const file = await readBinaryFor(path, tabId);
-			if (!file.ok) throw file;
-			// Lazy like OfficeViews' loadSlides: the presentation reader loads with the first deck.
-			const { readPresentation } = await import("../../panels/viewers/pptx");
-			const slides = await readPresentation(file.data);
+			const file = await readTextFor(path, tabId, MARKDOWN_PREVIEW_BYTES);
 			if (!live()) return;
-			onCount({ unit: "slides", count: slides.length });
-			const text = slides[0]?.title ?? slides[0]?.paragraphs[0]?.text ?? "";
-			if (text) setTitle(text);
-			else onFailed();
+			if (!file.ok || file.binary) throw file;
+			const text: string[] = [];
+			for (const line of file.content.split(/\r?\n/)) {
+				const plain = markdownPlainText(line);
+				if (plain) text.push(plain);
+				if (text.length === 4) break;
+			}
+			if (!text.length) throw file;
+			setLines(text);
 		},
 		onFailed,
 		path,
 		tabId,
 	);
-	return title ? <span className="omp-file-card-slide">{title}</span> : null;
+	return lines.length ? <Excerpt lines={lines} /> : null;
+}
+
+function VideoPoster({ path, tabId, onFailed }: PreviewProps) {
+	const source = useMediaSource(path, tabId, "video");
+	return source.status === "ready" ? (
+		<video muted onError={onFailed} playsInline preload="metadata" src={source.url} />
+	) : null;
+}
+
+function VideoPreview(props: PreviewProps) {
+	// A paired media source would read the full file into a blob. Leave that to the player.
+	const local = useFileSurface(props.tabId ?? null) === "local";
+	const [failed, setFailed] = useState(false);
+	const ref = useRef<HTMLSpanElement>(null);
+	const visible = useNearViewport(ref, { continuous: true });
+
+	return (
+		<span aria-hidden className="omp-file-card-video" ref={ref}>
+			{visible && local && !failed && <VideoPoster {...props} onFailed={() => setFailed(true)} />}
+			<span>
+				<Play fill="currentColor" />
+			</span>
+		</span>
+	);
+}
+
+// One decorative path per card. Opening the viewer is the first time we need any audio bytes.
+const WAVE = [
+	3, 5, 4, 9, 13, 6, 10, 7, 4, 7, 12, 19, 14, 8, 15, 9, 6, 4, 6, 13, 18, 11, 16, 21, 12, 10, 4, 6, 4, 9, 14, 9, 12, 6,
+	4, 3,
+]
+	.map((height, i) => `M${i * 5 + 2.5} ${24 - height}v${2 * height}`)
+	.join(" ");
+
+function AudioPreview() {
+	return (
+		<svg aria-hidden className="omp-file-card-wave" viewBox="0 0 180 48">
+			<path d={WAVE} stroke="currentColor" strokeLinecap="round" strokeWidth="2.5" />
+		</svg>
+	);
+}
+
+function ModelPreview({ path }: PreviewProps) {
+	return (
+		<span aria-hidden className="omp-file-card-model">
+			<Box />
+			<Badge>{fileExtension(path).toUpperCase()}</Badge>
+		</span>
+	);
 }
 
 const PREVIEWS: Record<PreviewSource, (props: PreviewProps) => ReturnType<typeof ImagePreview>> = {
 	image: ImagePreview,
 	pdf: PdfPreview,
 	page: PagePreview,
-	sheet: SheetPreview,
-	slides: SlidesPreview,
+	host: HostPreview,
+	markdown: MarkdownPreview,
+	video: VideoPreview,
+	audio: AudioPreview,
+	model3d: ModelPreview,
 	csv: CsvPreview,
 };
 
-/** Kinds named by their own extension ("ZIP", "MD"): one word for many formats would say less. */
-const BY_EXTENSION = new Set<FileCardKind>(["archive", "file", "text", "office"]);
+/** Kinds named by their own extension ("ZIP", "MP3"): one word for many formats would say less. */
+const BY_EXTENSION = new Set<FileCardKind>(["archive", "file", "text", "office", "audio", "video", "hwpx", "csv"]);
 
 function kindLabel(kind: FileCardKind, path: string, t: ReturnType<typeof useT>): string {
 	const extension = fileExtension(path);
@@ -408,7 +531,7 @@ export interface FileCardProps {
 	hideMissing?: boolean;
 	/** With `onRemove`: a one-line chip with the file's name and no preview (a draft's mention). */
 	compact?: boolean;
-	/** Draw it as a row whatever it holds (a prompt's attachments stay small inside the bubble). */
+	/** Draw it as a row whatever it holds. */
 	row?: boolean;
 	/** The name to show instead of the file's (a markdown embed's alt text). */
 	label?: string;
@@ -418,7 +541,14 @@ export interface FileCardProps {
 	onResolved?: (exists: boolean) => void;
 }
 
-export function FileCard({
+// Reset the reads and their failures together if React reuses an attachment slot for another file or tab.
+export function FileCard(props: FileCardProps) {
+	const tabId = useRuntimeTabId();
+	return <FileCardBody key={`${tabId ?? ""}\0${props.path}`} {...props} runtimeTabId={tabId} />;
+}
+
+function FileCardBody({
+	runtimeTabId,
 	path,
 	hideMissing = false,
 	compact = false,
@@ -426,13 +556,14 @@ export function FileCard({
 	label,
 	onRemove,
 	onResolved,
-}: FileCardProps) {
+}: FileCardProps & { runtimeTabId: string | null }) {
 	const t = useT();
-	const runtimeTabId = useRuntimeTabId();
 	const tabId = runtimeTabId ?? undefined;
 	const linkMenu = useLinkMenu(runtimeTabId);
 	const ref = useRef<HTMLDivElement>(null);
 	const near = useNearViewport(ref);
+	const pathKind = fileCardKind(path);
+	const previewSource = compact || row ? null : previewFor(path, pathKind);
 	const [state, setState] = useState<CardState>({ status: "idle" });
 	const [count, setCount] = useState<Count | undefined>(undefined);
 	const [previewFailed, setPreviewFailed] = useState(false);
@@ -445,6 +576,18 @@ export function FileCard({
 		setPreviewFailed(false);
 		void (async () => {
 			try {
+				// A successful host preview includes the stat. One round trip even on a paired tab.
+				// A directory with an Office suffix or an older host still gets a normal stat below.
+				if (previewSource === "host") {
+					const preview = await window.omp.fs.filePreview(path, tabId).catch(() => null);
+					if (!live) return;
+					if (preview?.ok) {
+						const content = drawablePreview(preview);
+						setCount(content?.count);
+						setState({ status: "ready", kind: pathKind, size: preview.size, preview: content });
+						return;
+					}
+				}
 				const stat = tabId ? await window.omp.fs.stat(path, tabId) : await window.omp.fs.stat(path);
 				if (!live) return;
 				if (!stat.ok) {
@@ -459,7 +602,7 @@ export function FileCard({
 		return () => {
 			live = false;
 		};
-	}, [near, path, tabId]);
+	}, [near, path, tabId, pathKind, previewSource]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the callback is a notification, not an input
 	useEffect(() => {
@@ -468,7 +611,7 @@ export function FileCard({
 	}, [state.status]);
 	if (hideMissing && state.status === "missing") return null;
 	const name = label || basename(path.replace(/[\\/]+$/, "")) || path;
-	const kind = state.status === "ready" ? state.kind : fileCardKind(path);
+	const kind = state.status === "ready" ? state.kind : pathKind;
 	const dir = kind === "folder";
 	const missing = state.status === "missing";
 	const meta = missing
@@ -477,7 +620,7 @@ export function FileCard({
 				kindLabel(kind, path, t),
 				count &&
 					t(`fileCard.count.${count.unit}`, {
-						count: `${count.count.toLocaleString(uiLocale())}${count.more ? "+" : ""}`,
+						count: count.count.toLocaleString(uiLocale()),
 					}),
 				state.status === "ready" && !dir ? formatBytes(state.size) : null,
 			]
@@ -520,10 +663,16 @@ export function FileCard({
 		);
 	}
 
-	const spec = KINDS[kind];
-	const previewSource = row ? null : spec.preview;
+	const sizeLimited =
+		previewSource === "image" || previewSource === "pdf" || previewSource === "page" || previewSource === "csv";
 	const canPreview =
-		previewSource !== null && near && state.status === "ready" && state.size <= PREVIEW_MAX_BYTES && !previewFailed;
+		previewSource !== null &&
+		near &&
+		state.status === "ready" &&
+		!dir &&
+		!previewFailed &&
+		(previewSource !== "host" || state.preview !== undefined) &&
+		(!sizeLimited || state.size <= PREVIEW_MAX_BYTES);
 	const shape: "card" | "row" = canPreview ? "card" : "row";
 	const Preview = previewSource ? PREVIEWS[previewSource] : null;
 	const ChipIcon = chipIconFor(kind, path);
@@ -560,7 +709,7 @@ export function FileCard({
 			role="group"
 		>
 			{shape === "card" ? (
-				<span className="omp-file-card-view" data-preview={canPreview ? previewSource : undefined}>
+				<span className="omp-file-card-view" data-preview={previewSource}>
 					{/* controls-ok: the whole preview opens the file (its own buttons sit in the caption below) */}
 					<button
 						aria-label={t("fileCard.previewName", { name })}
@@ -580,6 +729,7 @@ export function FileCard({
 								onCount={setCount}
 								onFailed={() => setPreviewFailed(true)}
 								path={path}
+								preview={state.preview}
 								tabId={tabId}
 							/>
 						</span>
