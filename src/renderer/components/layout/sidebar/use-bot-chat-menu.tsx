@@ -1,0 +1,128 @@
+import { MoreHorizontal } from "lucide-react";
+import { useState } from "react";
+import type { Bot } from "../../../../shared/bots";
+import type { SessionInfo } from "../../../../shared/ipc-types";
+import { isNativeSessionId, isSessionRef } from "../../../../shared/native-session";
+import { findSessionTab, sameSessionPath } from "../../../../shared/session-path-match";
+import type { RowSession } from "../../../../shared/sidebar-rows";
+import { copyText } from "../../../lib/format";
+import { useT } from "../../../lib/i18n";
+import { sessionDisplayTitle } from "../../../lib/session-title";
+import { performTabClose } from "../../../lib/tab-close";
+import { useBotsStore } from "../../../stores/bots";
+import { sessionPathOptionsForDevice } from "../../../stores/remote";
+import { useTabsStore } from "../../../stores/tabs";
+import { isChatBusy, useBotChatDelete } from "../../bots/use-bot-chat-delete";
+import { ContextMenu, type ContextMenuAnchor, IconButton } from "../../common";
+import { sessionMenuItems } from "./session-menu";
+
+/** Context-menu position under the focused row or its menu button. */
+export const anchorBelow = (element: HTMLElement): ContextMenuAnchor => {
+	const rect = element.getBoundingClientRect();
+	return {
+		x: Number.isFinite(rect.left) ? rect.left : 8,
+		y: (Number.isFinite(rect.bottom) ? rect.bottom : 40) + 4,
+	};
+};
+
+export function SessionRowMenuButton({ onOpen }: { onOpen: (anchor: ContextMenuAnchor) => void }) {
+	const t = useT();
+	return (
+		<IconButton
+			data-sidebar-row-menu
+			icon={<MoreHorizontal />}
+			label={t("sidebar.sessionMenu")}
+			onClick={event => onOpen(anchorBelow(event.currentTarget))}
+			size="sm"
+			tabIndex={-1}
+		/>
+	);
+}
+
+/** A native chat can only be renamed by its live lane. */
+export function canRenameBotChat(path: string, hasTab: boolean) {
+	return isSessionRef(path) && (hasTab || !isNativeSessionId(path));
+}
+
+export interface ChatMenu {
+	anchor: ContextMenuAnchor;
+	bot: Bot;
+	/** Home may have no file or tab yet. */
+	session: RowSession | null;
+}
+
+/** One menu for both computers' bot rows. A bot's folder, archive and ordering are not project actions. */
+export function useBotChatMenu(startRename: (session: SessionInfo) => void) {
+	const t = useT();
+	const [menu, setMenu] = useState<ChatMenu | null>(null);
+	const { askDelete, deleteDialog } = useBotChatDelete();
+
+	const renderMenu = ({ anchor, bot: clicked, session }: ChatMenu) => {
+		const { device } = clicked;
+		const bot = useBotsStore.getState().state.bots.find(row => row.id === clicked.id && row.device === device);
+		if (!bot) return null;
+		const options = sessionPathOptionsForDevice(device);
+		const path = session?.path ?? bot.home;
+		const home = !session || sameSessionPath(path, bot.home, options);
+		const name = home ? t("bots.chats.homeOf", { name: bot.name }) : sessionDisplayTitle(session, "");
+		const title = name || t("bots.chats.untitled");
+		const { tabs } = useTabsStore.getState();
+		const tab =
+			findSessionTab(tabs, path, device, options) ??
+			tabs.find(row => !row.ghost && row.device === device && row.id === session?.liveTabId);
+		// A registered native id can be deleted even without a tab. A tab id alone has no session to delete.
+		const editable = !home && path !== null && isSessionRef(path);
+		const items = sessionMenuItems({
+			facts: {
+				stored: editable,
+				hasTab: !!tab,
+				busy: tab?.status === "running" || !!tab?.compacting || (!!path && isChatBusy(path, device)),
+				canCloseTab: tabs.filter(entry => !entry.ghost).length > 1,
+				tabFocused: false,
+				tabInSplit: false,
+				splitShown: false,
+				unread: false,
+				chat: true,
+				pinned: false,
+				archived: false,
+				agentHidden: false,
+				canMoveUp: false,
+				canMoveDown: false,
+			},
+			actions: {
+				closeTab: tab ? () => performTabClose(tab, { rejectIfBusy: true }) : undefined,
+				rename:
+					!home && canRenameBotChat(session.path, !!tab) ? () => startRename({ ...session, device }) : undefined,
+				copyTitle: () => void copyText(title),
+				remove: editable ? () => askDelete({ bot, path, title }) : undefined,
+			},
+			t,
+			altHint: false,
+		});
+		return (
+			<ContextMenu
+				ariaLabel={title}
+				items={items.map(item => ({
+					...item,
+					onSelect: modifiers => {
+						setMenu(null);
+						item.onSelect(modifiers);
+					},
+				}))}
+				onClose={() => setMenu(null)}
+				x={anchor.x}
+				y={anchor.y}
+			/>
+		);
+	};
+	return {
+		open: setMenu,
+		askDelete,
+		overlays: (
+			<>
+				{menu && renderMenu(menu)}
+				{deleteDialog}
+			</>
+		),
+	};
+}

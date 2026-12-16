@@ -435,6 +435,9 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
             return Err(invalid());
         }
         edit_journal(&ctx, journal, None).await?;
+        if !bot {
+            forget_deleted_bot_chats();
+        }
         notify_deleted(journal, None, None);
         return Ok(());
     } else {
@@ -506,6 +509,11 @@ async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Resu
         None
     };
     deleted::add_of(path, device, backend);
+    // A paired delete runs here on the owning computer too. Its viewer must
+    // never prune a local chat with the same id. Whole-bot cleanup owns its plan.
+    if device.is_none() && !bot {
+        forget_deleted_bot_chats();
+    }
     notify_deleted(path, device, backend);
     closed.0.clear();
     Ok(())
@@ -993,6 +1001,143 @@ pub(super) async fn hand_off(ctx: IpcContext, path: &str, host: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agentctl::{journal, runtime, service};
+
+    fn bot_control(
+        profile: &Path,
+        id: u64,
+    ) -> (
+        std::sync::Arc<crate::ports::Port<service::host::HostState>>,
+        service::AgentControl,
+    ) {
+        let (events, _tx, _frames) = Events::capture();
+        let port =
+            crate::ports::Port::open(&events, id, service::host::HostState::default()).unwrap();
+        let files = service::Files {
+            bots: Some(profile.join("bots.json")),
+            ..Default::default()
+        };
+        let control = service::AgentControl::new(
+            port.clone(),
+            Default::default(),
+            &files,
+            Default::default(),
+            journal::system_clock(),
+        )
+        .unwrap();
+        runtime::start(control.clone(), port.id(), Default::default());
+        (port, control)
+    }
+
+    #[tokio::test]
+    async fn deleted_chats_match_the_live_record_by_alias_and_by_local_stock_id() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let sessions = profile.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let original = sessions.join("2026_alias.jsonl");
+        #[cfg(unix)]
+        let alias = {
+            let link = profile.join("linked");
+            std::os::unix::fs::symlink(&sessions, &link).unwrap();
+            link.join("2026_alias.jsonl").to_string_lossy().into_owned()
+        };
+        #[cfg(windows)]
+        // Vary the verbatim parent, preserving the case of the missing file.
+        let alias = format!(
+            r"{}\.\2026_alias.jsonl",
+            sessions.canonicalize().unwrap().display()
+        );
+        let moved = profile.join("before-move.jsonl");
+        let kept = profile.join("peer-only.jsonl");
+        let file = profile.join("bots.json");
+        fs::write(
+            &file,
+            json!([{
+                "id":"helper", "name":"Helper", "folder":profile.join("bots/helper"),
+                "sessions":[alias, moved, kept],
+                "chatPins":[{"path":moved,"id":"pin-712"},{"path":kept,"id":"peer-712"}]
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let (port, control) = bot_control(profile, 77_713);
+        // The snapshot predates all three deletions. Only the local two may affect this bot.
+        deleted::add_of(&original.to_string_lossy(), None, None);
+        deleted::add_of(
+            &sessions.join("2026_pin-712.jsonl").to_string_lossy(),
+            None,
+            None,
+        );
+        deleted::add_of(
+            &sessions.join("2026_peer-712.jsonl").to_string_lossy(),
+            Some("peer"),
+            None,
+        );
+        runtime::runtime_of(port.id())
+            .unwrap()
+            .forget_deleted_bot_chats();
+        port.close();
+        let bots = control.bots();
+        let bot = bots.find("helper").unwrap();
+        assert_eq!(bot.sessions, [kept.to_string_lossy()]);
+        assert_eq!(bot.chat_pins.len(), 1);
+        assert_eq!(bot.chat_pins[0].id, "peer-712");
+    }
+
+    #[tokio::test]
+    async fn deleting_a_stored_worker_journal_prunes_only_the_local_bot_link() {
+        use crate::agent::backends::direct_api::ConversationMessage;
+        use crate::agent::journal::{JournalEntry, JournalHeader, JournalStore};
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        let id = "cc516dbf-e153-463a-8421-62f2a2d7c712";
+        let path = catalog::journal_ref(backend, id);
+        let store = JournalStore::new(profile.join("agent-journals"));
+        let mut header = JournalHeader::new(id, backend);
+        header.cwd = Some(profile.to_owned());
+        store.create_new(&header).unwrap();
+        store
+            .append_entry(
+                id,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1,
+                    message: ConversationMessage::user("Worker"),
+                },
+            )
+            .unwrap();
+        let file = profile.join("bots.json");
+        fs::write(
+            &file,
+            json!([{
+                "id":"helper", "name":"Helper", "folder":profile.join("bots/helper"),
+                "workers":[{"session":path},{"session":path,"device":"peer"}]
+            }])
+            .to_string(),
+        )
+        .unwrap();
+        let (port, control) = bot_control(profile, 77_714);
+        let previous = INDEX.relock().replace(Binding {
+            control_port: Some(port.id()),
+            profile: Some(profile.into()),
+            bots: Some(json!({"root":profile.join("bots"),"file":file})),
+            ..Binding::default()
+        });
+        let result = super::super::tests::worker_delete(profile, json!({"sessionPath":path})).await;
+        *INDEX.relock() = previous;
+        port.close();
+        result.unwrap();
+        assert!(deleted::has(&path, None));
+        assert_eq!(control.bots().find("helper").unwrap().workers.len(), 1);
+        let reopened = journal::bots::Bots::new(Some(file));
+        let workers = &reopened.find("helper").unwrap().workers;
+        assert_eq!(workers.len(), 1);
+        assert_eq!(workers[0].device.as_deref(), Some("peer"));
+    }
 
     #[tokio::test]
     async fn worker_delete_refreshes_the_owner_catalog_and_the_requesting_devices_feed() {
@@ -1222,7 +1367,15 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        // Warm the paired computer's bot feed before the deletion. Bot-only rows
+        // come from this registry even when there is no session list entry.
+        let (port, control) = bot_control(profile, 77_712);
+        let mut query = json!({"protocol":2,"action":"itemsFeed"});
+        let before = control.items_query_from(&query).unwrap();
+        assert_eq!(before["bots"][0]["sessions"], json!(sessions));
+        query["since"] = before["version"].clone();
         let previous = INDEX.relock().replace(Binding {
+            control_port: Some(port.id()),
             profile: Some(profile.into()),
             bots: Some(json!({"root":profile.join("bots"),"file":profile.join("bots.json")})),
             sessions_root: Some(profile.join("default/sessions")),
@@ -1274,7 +1427,13 @@ mod tests {
             assert!(!deleted::has(&path, None), "{path} kept");
         }
         assert!(foreign_file.exists());
-        assert!(profile.join("bots.json").exists());
+        let after = control.items_query_from(&query).unwrap();
+        port.close();
+        assert_eq!(after["kind"], "seed");
+        assert_eq!(after["bots"][0]["home"], "/s/home.jsonl");
+        assert_eq!(after["bots"][0]["sessions"], json!([foreign, shared]));
+        let reopened = journal::bots::Bots::new(Some(profile.join("bots.json")));
+        assert_eq!(reopened.find("helper").unwrap().sessions, [foreign, shared]);
     }
 
     #[test]

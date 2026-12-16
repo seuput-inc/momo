@@ -370,24 +370,39 @@ impl Runtime {
         }
     }
 
+    /// The session index and the bot feed have separate caches. Prune the registry under
+    /// its lock, then invalidate both local and paired feeds after releasing it.
+    pub(crate) fn forget_deleted_bot_chats(&self) {
+        use super::service::host::{HostState, Tombstones};
+        // A desktop delete records the tombstone before the next host snapshot.
+        // Apply the same path aliases and local stock ids to both revisions.
+        let live = HostState {
+            deleted: Tombstones::of_record(),
+            ..HostState::default()
+        };
+        let bots_pruned = {
+            let mut bots = self.control.bots();
+            let state = self.host().state();
+            bots.forget_sessions(|path, stock_id| {
+                [&live, state.as_ref()].into_iter().any(|snapshot| {
+                    snapshot.deleted_at_path(path, None).is_some()
+                        || stock_id.is_some_and(|id| snapshot.deleted_local_id(id).is_some())
+                }) || (path.starts_with("momo-journal:")
+                    && crate::sessions::deleted::has(path, None))
+            })
+        };
+        if bots_pruned {
+            self.control.bots_changed();
+        }
+    }
+
     /// Drops the closed record of every deleted session (`forgetDeleted`): a deleted session never comes back, and its
     /// record kept it in its opener's family. Also prunes deleted chats from `bots.json` so a deleted bot chat never
     /// stays pinned as `home`/`chatHome` or listed in `sessions`. The ids its opener was given keep naming the deleted
     /// session (`session-fates`); main keeps the list, so the rest goes back to it.
     pub fn forget_deleted(&self) {
         use super::journal::session_fates::{FatedSession, fate_by};
-        let bots_pruned = {
-            let mut bots = self.control.bots();
-            let state = self.host().state();
-            bots.forget_sessions(|path, stock_id| {
-                state.deleted_at_path(path, None).is_some()
-                    || crate::sessions::deleted::has(path, None)
-                    || stock_id.is_some_and(|id| state.deleted_local_id(id).is_some())
-            })
-        };
-        if bots_pruned {
-            self.control.bots_changed();
-        }
+        self.forget_deleted_bot_chats();
         let state = self.host().state();
         let (gone, kept): (Vec<&ClosedChild>, Vec<&ClosedChild>) =
             state.closed_children.iter().partition(|row| {
