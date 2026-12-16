@@ -2,31 +2,34 @@
  * What the desktop status bar holds (the owner's decision of 25 Nov 2026): the registered accounts' usage
  * (`usage/UsageStrip.tsx`) whose click opens the usage popover (its desktop home: a phone or tablet page keeps it in
  * the sidebar footer), Resources (memory and disk per workspace and chat, read only; its
- * popover is a chunk of its own, `resources/ResourcesPopover.tsx`), the paired computers' link, and an app update on
+ * popover is a chunk of its own, `resources/ResourcesPopover.tsx`), Keep awake, the paired computers' link, and an app update on
  * its way. Each item
  * hides from the bar's own context menu (right click, Shift+F10), never in Settings (`sidebarFolds.statusHidden`,
  * device-local). Its own chunk, so the phone's first screen, which has no status bar, never loads it.
  */
-import { ArrowUpCircle, HardDrive, MemoryStick, MonitorSmartphone } from "lucide-react";
+import { ArrowUpCircle, Coffee, HardDrive, MemoryStick, MonitorSmartphone, Moon } from "lucide-react";
 import { Suspense, useRef, useState } from "react";
+import type { KeepAwakeState } from "../../../../shared/ipc-types";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
+import { cycleKeepAwake, useKeepAwake } from "../../../stores/keep-awake";
 import { usePairedHosts } from "../../../stores/remote";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useUiStore } from "../../../stores/ui";
 import { useUpdaterStore } from "../../../stores/updater";
-import { Button, ContextMenu, Popover, StatusDot } from "../../common";
+import { Button, ContextMenu, IconButton, Popover, StatusDot } from "../../common";
 import { UsageStrip } from "../../usage/UsageStrip";
 import { SessionUsage, useBotUsageChat } from "../SessionUsage";
 import type { SegmentProps } from "./StatusBar";
 
-const STATUS_ITEMS = ["usage", "resources", "link", "update", "session"] as const;
+const STATUS_ITEMS = ["usage", "resources", "keepAwake", "link", "update", "session"] as const;
 type StatusItem = (typeof STATUS_ITEMS)[number];
 
 const ITEM_LABEL_KEY: Record<StatusItem, string> = {
 	usage: "sidebar.pin.usage",
 	resources: "statusBar.resources",
+	keepAwake: "statusBar.keepAwake",
 	link: "statusBar.link",
 	update: "statusBar.update",
 	session: "sessionStatus.title",
@@ -79,6 +82,40 @@ function ResourcesItem() {
 				</Suspense>
 			</Popover>
 		</>
+	);
+}
+
+function KeepAwakeItem({ state }: { state: KeepAwakeState }) {
+	const t = useT();
+	const mode = state.manualHold ? "manual" : !state.workingEnabled ? "off" : state.blocking ? "active" : "idle";
+	return (
+		<IconButton
+			className="relative h-5 data-[status-keep-awake=manual]:bg-(--sc-accent-soft) data-[status-keep-awake=manual]:text-(--sc-accent-on-soft)"
+			data-status-keep-awake={mode}
+			icon={
+				<>
+					{mode === "off" ? (
+						<Moon aria-hidden className="text-(--sc-text-muted)" />
+					) : (
+						<Coffee
+							aria-hidden
+							className={cx(state.manualHold && "fill-current", mode === "active" && "text-(--sc-accent)")}
+						/>
+					)}
+					{state.blocking && (
+						<StatusDot
+							decorative
+							tone="working"
+							pulse={false}
+							className="absolute right-0 top-0 ring-1 ring-(--sc-surface-sidebar)"
+						/>
+					)}
+				</>
+			}
+			label={t(`statusBar.keepAwake.${mode}`)}
+			onClick={() => void cycleKeepAwake()}
+			size="sm"
+		/>
 	);
 }
 
@@ -138,6 +175,7 @@ export function StatusBarSegments({ sessionStats, menu, closeMenu }: SegmentProp
 	const t = useT();
 	const hidden = useSidebarFolds(s => s.statusHidden);
 	const usageChat = useBotUsageChat();
+	const awake = useKeepAwake();
 	return (
 		<div className="flex min-w-0 flex-1 items-center gap-3">
 			{hidden.usage !== true && <UsageStrip />}
@@ -146,12 +184,17 @@ export function StatusBarSegments({ sessionStats, menu, closeMenu }: SegmentProp
 			)}
 			<span className="flex-1" />
 			{hidden.resources !== true && <ResourcesItem />}
+			{awake && hidden.keepAwake !== true && <KeepAwakeItem state={awake} />}
 			{hidden.link !== true && <LinkItem />}
 			{hidden.update !== true && <UpdateItem />}
 			{menu && (
 				<ContextMenu
 					ariaLabel={t("statusBar.menu")}
-					items={STATUS_ITEMS.filter(item => (sessionStats && usageChat) || item !== "session").map(item => ({
+					items={STATUS_ITEMS.filter(item => {
+						if (item === "session") return sessionStats && usageChat;
+						if (item === "keepAwake") return awake;
+						return true;
+					}).map(item => ({
 						id: `status-${item}`,
 						label: t(ITEM_LABEL_KEY[item]),
 						checked: hidden[item] !== true,

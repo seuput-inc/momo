@@ -1,8 +1,9 @@
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HostView } from "../../../../shared/ipc-types";
+import { KEEP_AWAKE_WORKING_PREF } from "../../../../shared/desktop-prefs";
+import type { HostView, KeepAwakeState } from "../../../../shared/ipc-types";
 import type { UsageOverview } from "../../../../shared/usage-overview";
 import { resourceUsageFixture } from "../../../dev-harness/fixture-resources";
 import { I18nProvider } from "../../../lib/i18n";
@@ -11,6 +12,7 @@ import { useRemoteStore } from "../../../stores/remote";
 import { useSessionStore } from "../../../stores/session";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useTabsStore } from "../../../stores/tabs";
+import { useToastStore } from "../../../stores/toast";
 import { useUpdaterStore } from "../../../stores/updater";
 import { useUsageOverviewStore } from "../../../stores/usage-overview";
 import { ompEntry, overviewOf, usageWindow } from "../../../test-support/usage-overview";
@@ -62,7 +64,7 @@ function host(deviceId: string, state: HostView["state"]): HostView {
 	return { deviceId, name: deviceId, state } as HostView;
 }
 
-async function mount(botChatId?: string): Promise<void> {
+async function mount(botChatId?: string, page?: ReactNode): Promise<void> {
 	useSessionStore.setState({ status: "ready" });
 	useTabsStore.setState({
 		tabs: [{ id: "t1", botChatId, cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
@@ -74,6 +76,7 @@ async function mount(botChatId?: string): Promise<void> {
 	await act(async () =>
 		root.render(
 			<I18nProvider>
+				{page}
 				<StatusBar sessionStats />
 			</I18nProvider>,
 		),
@@ -83,10 +86,13 @@ async function mount(botChatId?: string): Promise<void> {
 
 afterEach(async () => {
 	await act(async () => root?.unmount());
+	delete document.documentElement.dataset.platform;
+	Reflect.deleteProperty(globalThis.window.omp, "keepAwake");
 	container?.remove();
 	useSidebarFolds.getState().reset();
 	useSessionStore.getState().reset();
 	useTabsStore.getState().reset();
+	useToastStore.setState({ toasts: [] });
 	useRemoteStore.getState().reset();
 	useUpdaterStore.setState({ status: { state: "idle" } });
 	resetUsageOverviewFeedForTest();
@@ -95,9 +101,234 @@ afterEach(async () => {
 	vi.restoreAllMocks();
 });
 
+const idle: KeepAwakeState = { workingEnabled: true, manualHold: false, blocking: false, lidBlocking: false };
+
+function installKeepAwake() {
+	const { omp } = globalThis.window;
+	let state = idle;
+	const stop = vi.fn();
+	const onState = vi.fn((_receive: (next: KeepAwakeState) => void) => stop);
+	const push = (changes: Partial<KeepAwakeState>) => {
+		state = { ...state, ...changes };
+		onState.mock.calls[0]?.[0](state);
+		return state;
+	};
+	const getState = vi.fn(async () => state);
+	const setManualHold = vi.fn(async (manualHold: boolean) => push({ manualHold, blocking: manualHold }));
+	omp.keepAwake = { getState, setManualHold, onState };
+	const set = vi.spyOn(omp.prefs, "set").mockImplementation(async (key: string, value: unknown) => {
+		if (key === KEEP_AWAKE_WORKING_PREF) push({ workingEnabled: value === true });
+	});
+	return { getState, onState, setManualHold, set, push, stop };
+}
+
+function awakeButton() {
+	return container.querySelector<HTMLButtonElement>("[data-status-keep-awake]");
+}
+
+async function mountWithGeneral() {
+	const { GeneralSection } = await import("../../settings/GeneralSection");
+	await mount(undefined, <GeneralSection />);
+	return container.querySelector<HTMLButtonElement>('#setting-gui-keepAwakeWorking [role="switch"]');
+}
+
+describe("Keep awake in the desktop status bar", () => {
+	it("loads once, follows the OS blocker and settings pushes and distinguishes all four looks", async () => {
+		const api = installKeepAwake();
+		await mount();
+		expect(api.getState).toHaveBeenCalledTimes(1);
+		expect(api.onState).toHaveBeenCalledTimes(1);
+		const button = awakeButton();
+		expect(button?.textContent).toBe("");
+		expect(button?.dataset.statusKeepAwake).toBe("idle");
+		expect(button?.getAttribute("aria-label")).toBe("Keep awake · Auto (idle) · Click for always on");
+		expect(button?.querySelector(".lucide-coffee")).not.toBeNull();
+		expect(button?.querySelector("[data-status-dot]")).toBeNull();
+
+		await act(async () => api.push({ blocking: true }));
+		expect(button?.dataset.statusKeepAwake).toBe("active");
+		expect(button?.getAttribute("aria-label")).toBe("Keep awake · Auto (active) · Click for always on");
+		expect(button?.querySelector('[data-status-dot="working"]')).not.toBeNull();
+
+		await act(async () => api.push({ manualHold: true, workingEnabled: false }));
+		expect(button?.dataset.statusKeepAwake).toBe("manual");
+		expect(button?.getAttribute("aria-label")).toBe("Keep awake · Always on · Click to turn off");
+		expect(button?.querySelector(".lucide-coffee")?.classList.contains("fill-current")).toBe(true);
+
+		await act(async () => api.push({ manualHold: false, blocking: false }));
+		expect(button?.dataset.statusKeepAwake).toBe("off");
+		expect(button?.getAttribute("aria-label")).toBe("Keep awake · Off · Click for auto while working");
+		expect(button?.querySelector(".lucide-moon")?.classList.contains("text-(--sc-text-muted)")).toBe(true);
+		await act(async () => root.render(null));
+		expect(api.stop).toHaveBeenCalledTimes(1);
+	});
+
+	it("cycles auto → manual → off → auto and keeps an open General switch in sync both ways", async () => {
+		const api = installKeepAwake();
+		const toggle = await mountWithGeneral();
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+		expect(api.onState).toHaveBeenCalledTimes(1);
+		await act(async () => awakeButton()?.click());
+		expect(api.setManualHold.mock.calls).toEqual([[true]]);
+		expect(api.set).not.toHaveBeenCalled();
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("manual");
+		await act(async () => awakeButton()?.click());
+		expect(api.setManualHold.mock.calls).toEqual([[true], [false]]);
+		expect(api.set.mock.calls).toEqual([[KEEP_AWAKE_WORKING_PREF, false]]);
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("off");
+		expect(toggle?.getAttribute("aria-checked")).toBe("false");
+		await act(async () => awakeButton()?.click());
+		expect(api.set.mock.calls).toEqual([
+			[KEEP_AWAKE_WORKING_PREF, false],
+			[KEEP_AWAKE_WORKING_PREF, true],
+		]);
+		expect(api.setManualHold.mock.calls).toEqual([[true], [false]]);
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("idle");
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+		await act(async () => toggle?.click());
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("off");
+	});
+
+	it("restores General's switch and reports the error when releasing the pin fails", async () => {
+		const api = installKeepAwake();
+		const toggle = await mountWithGeneral();
+		await act(async () => api.push({ manualHold: true, blocking: true }));
+		api.setManualHold.mockRejectedValueOnce(new Error("release failed"));
+		await act(async () => awakeButton()?.click());
+		expect(api.setManualHold.mock.calls).toEqual([[false]]);
+		expect(api.set.mock.calls).toEqual([
+			[KEEP_AWAKE_WORKING_PREF, false],
+			[KEEP_AWAKE_WORKING_PREF, true],
+		]);
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("manual");
+		expect(useToastStore.getState().toasts).toMatchObject([{ variant: "error", detail: "release failed" }]);
+	});
+
+	it("only releases the pin if General's switch is already off", async () => {
+		const api = installKeepAwake();
+		await mount();
+		await act(async () => api.push({ manualHold: true, workingEnabled: false, blocking: true }));
+		await act(async () => awakeButton()?.click());
+		expect(api.setManualHold.mock.calls).toEqual([[false]]);
+		expect(api.set).not.toHaveBeenCalled();
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("off");
+	});
+
+	it("can pin immediately after enabling auto before the preference push arrives", async () => {
+		const api = installKeepAwake();
+		const toggle = await mountWithGeneral();
+		await act(async () => api.push({ workingEnabled: false }));
+		api.set.mockResolvedValueOnce(undefined);
+		api.setManualHold.mockResolvedValueOnce({ ...idle, manualHold: true });
+		await act(async () => awakeButton()?.click());
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("idle");
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+		await act(async () => awakeButton()?.click());
+		expect(api.set.mock.calls).toEqual([[KEEP_AWAKE_WORKING_PREF, true]]);
+		expect(api.setManualHold.mock.calls).toEqual([[true]]);
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("manual");
+	});
+
+	it("keeps a newer blocker push when the preference write finishes", async () => {
+		const api = installKeepAwake();
+		await mount();
+		await act(async () => api.push({ workingEnabled: false }));
+		const save = Promise.withResolvers<void>();
+		api.set.mockReturnValueOnce(save.promise);
+		await act(async () => awakeButton()?.click());
+		await act(async () => api.push({ workingEnabled: true, blocking: true }));
+		await act(async () => save.resolve());
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("active");
+	});
+
+	it("ignores a second click while a pin change is pending", async () => {
+		const api = installKeepAwake();
+		await mount();
+		const reply = Promise.withResolvers<KeepAwakeState>();
+		api.setManualHold.mockReturnValueOnce(reply.promise);
+		await act(async () => awakeButton()?.click());
+		await act(async () => awakeButton()?.click());
+		await act(async () => reply.resolve({ ...idle, manualHold: true }));
+		expect(api.setManualHold.mock.calls).toEqual([[true]]);
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("manual");
+	});
+
+	it("keeps General on the saved preference alone in the web shell", async () => {
+		document.documentElement.dataset.platform = "web";
+		const api = installKeepAwake();
+		vi.spyOn(globalThis.window.omp.prefs, "get").mockImplementation(async key =>
+			key === KEEP_AWAKE_WORKING_PREF ? false : undefined,
+		);
+		const toggle = await mountWithGeneral();
+		expect(awakeButton()).toBeNull();
+		expect(toggle?.getAttribute("aria-checked")).toBe("false");
+		await act(async () => toggle?.click());
+		expect(api.set.mock.calls).toEqual([[KEEP_AWAKE_WORKING_PREF, true]]);
+		expect(toggle?.getAttribute("aria-checked")).toBe("true");
+		expect(api.getState).not.toHaveBeenCalled();
+		expect(api.onState).not.toHaveBeenCalled();
+		expect(api.setManualHold).not.toHaveBeenCalled();
+	});
+
+	it("keeps a newer push when the first read arrives late", async () => {
+		const api = installKeepAwake();
+		const first = Promise.withResolvers<KeepAwakeState>();
+		api.getState.mockReturnValueOnce(first.promise);
+		await mount();
+		expect(awakeButton()).toBeNull();
+		await act(async () => api.push({ workingEnabled: false }));
+		await act(async () => first.resolve(idle));
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("off");
+	});
+
+	it("uses the pin reply while awaiting the OS blocker and never replaces a newer push with a late reply", async () => {
+		const api = installKeepAwake();
+		await mount();
+		api.setManualHold.mockResolvedValueOnce({ ...idle, manualHold: true });
+		await act(async () => awakeButton()?.click());
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("manual");
+		expect(awakeButton()?.querySelector("[data-status-dot]")).toBeNull();
+
+		await act(async () => api.push({ manualHold: true, blocking: true }));
+		expect(awakeButton()?.querySelector('[data-status-dot="working"]')).not.toBeNull();
+		const reply = Promise.withResolvers<KeepAwakeState>();
+		api.setManualHold.mockReturnValueOnce(reply.promise);
+		await act(async () => awakeButton()?.click());
+		await act(async () => api.push({ manualHold: false, workingEnabled: true, blocking: false }));
+		await act(async () => reply.resolve({ ...idle, workingEnabled: false }));
+		expect(awakeButton()?.dataset.statusKeepAwake).toBe("idle");
+	});
+
+	it("can be hidden from the bar's context menu without changing either policy", async () => {
+		const api = installKeepAwake();
+		await mount();
+		const event = Object.assign(new Event("contextmenu", { bubbles: true }), { clientX: 10, clientY: 10 });
+		await act(async () => {
+			container.querySelector("footer")?.dispatchEvent(event as unknown as globalThis.Event);
+		});
+		const item = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemcheckbox"]')].find(
+			row => row.textContent === "Keep awake",
+		);
+		expect(item?.getAttribute("aria-checked")).toBe("true");
+		await act(async () => item?.click());
+		expect(awakeButton()).toBeNull();
+		expect(useSidebarFolds.getState().statusHidden).toEqual({ keepAwake: true });
+		expect(api.setManualHold).not.toHaveBeenCalled();
+		expect(api.set).not.toHaveBeenCalledWith(KEEP_AWAKE_WORKING_PREF, expect.anything());
+	});
+
+	it("omits the control when the desktop call is unsupported", async () => {
+		installKeepAwake().getState.mockRejectedValueOnce(new Error("unsupported"));
+		await mount();
+		expect(awakeButton()).toBeNull();
+	});
+});
+
 describe("the desktop status bar", () => {
 	it("leaves both the bot trigger and its menu item out of an ordinary session", async () => {
 		await mount();
+		expect(awakeButton()).toBeNull();
 		expect(container.querySelector("[data-status-session]")).toBeNull();
 		const menu = Object.assign(new Event("contextmenu", { bubbles: true, cancelable: true }), {
 			clientX: 10,
