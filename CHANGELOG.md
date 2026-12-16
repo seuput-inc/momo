@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.18.9] - 2026-12-16
+
+채팅에서 더 많은 첨부파일을 미리 볼 수 있고, Antigravity에서 큰 이미지를 보낼 때 한도에 걸리는 일이 줄었습니다.
+
+- **문서 미리보기** — 채팅 카드에 HWPX, DOCX, XLSX, OpenDocument(ODT·ODS·ODP), Keynote, Pages, Numbers 파일의 썸네일이나 본문, 표 일부를 보여 줍니다. 대용량 PPTX도 미리 볼 수 있고, 표지에 글이 없으면 표지 그림이나 두 번째 슬라이드의 글을 보여 줍니다. ZIP 카드에는 파일 수와 이름이 표시됩니다.
+- **시스템 썸네일** — 파일에 미리보기 이미지가 없으면 파일이 있는 컴퓨터의 macOS Quick Look이나 Windows 셸에서 썸네일을 받아옵니다. 이 컴퓨터와 페어링된 컴퓨터 모두에서 운영체제가 지원하는 HEIC 사진과 구형 PPT·DOC·XLS·HWP 문서도 미리 볼 수 있습니다.
+- **미디어 카드** — 동영상 카드에는 재생 아이콘과 함께 이 컴퓨터에 있는 영상의 한 장면을 보여 줍니다. 오디오는 파형 아이콘, 3D 모델은 파일 형식으로 구분합니다. 마크다운은 앞부분을 읽고 SVG 이미지는 확대해 볼 수 있습니다.
+- **파일 뷰어** — HWPX 문서의 글과 표를 읽고 그림을 확대하거나 3D 모델을 돌려 볼 수 있습니다. ZIP·JAR·WAR 파일은 압축을 풀지 않고도 파일 경로와 압축 전후 크기를 확인할 수 있습니다. PPTX는 16:9 화면에 표와 이미지를 표시하며, 이미지를 확대하고 발표자 노트를 펼쳐 볼 수 있습니다. 슬라이드가 5장 이상이면 목록에서 원하는 장으로 바로 이동할 수 있습니다. (#731–#734)
+- **Antigravity 이미지** — 메시지와 함께 보내는 봇 메일을 통틀어 같은 이미지는 한 번만 보냅니다. 1 MiB 이상인 정지 이미지는 긴 변이 최대 2048픽셀이 되도록 압축을 시도하고, 용량이 줄어들 때만 전송용 사본을 씁니다. 재시작 후에도 실제로 보낸 용량을 기준으로 한도를 계산합니다. 이미지 한도에 맞춰 새 대화로 이어갈 때는 알림을 띄우지 않고, 전송이나 복구에 실패하면 한국어 또는 영어로 대처 방법을 안내합니다. (#730)
+- **이미지 저장과 복사** — 원격 탭이나 페어링된 웹 화면에서 확대해 본 이미지를 저장하거나 복사할 때 ‘Failed to fetch’ 오류가 나던 문제를 고쳤습니다. (#735)
+- **후속 제안** — 봇이 내부 메일이나 루틴 등의 작업을 답변 없이 마치면 입력창에 이전 답변의 후속 제안이 다시 뜨지 않습니다. (#736)
+- **봇 할일목록** — ‘검토·병합 대기’를 별도 병합 아이콘과 배지로 표시해 진행 중이거나 완료된 작업과 구분합니다. 화면에 보이는 상태 아이콘에 애니메이션을 추가하고 모든 테마에서 색상 대비와 좁은 화면의 정렬을 개선했습니다. (#737)
+- **Windows 테스트** — Git이 빌드 폴더를 무시하는지 확인한 뒤에 상태 조회 결과의 재사용을 검사하도록 바꿔, 파일 변경 알림이 늦게 도착할 때 테스트가 간헐적으로 실패하던 문제를 고쳤습니다. (#728)
+
+<!-- en -->
+
+You can preview more attachments in chat, and large images are less likely to hit Antigravity’s limit.
+
+- **Document previews** — Chat cards show thumbnails, text excerpts or table rows for HWPX, DOCX, XLSX, OpenDocument (ODT, ODS, ODP), Keynote, Pages and Numbers files. Large PPTX files also get previews. If the cover has no text, the card can show a cover image or text from the second slide. ZIP cards show file names and a file count.
+- **System thumbnails** — If a file has no preview image, Momo uses macOS Quick Look or the Windows shell on the computer that holds the file. You can preview HEIC photos and older PPT, DOC, XLS and HWP documents on this computer or a paired computer when its operating system supports them.
+- **Media cards** — Videos show a play icon, audio files show a waveform icon and 3D models show their file format. Videos on this computer also show a preview frame. You can read the opening lines of Markdown files and zoom in on SVG images.
+- **File viewer** — Read text and tables in HWPX documents, zoom in on pictures and rotate 3D models. Inspect file paths and compare original and compressed sizes without unpacking ZIP, JAR or WAR files. PPTX slides now show tables and images in a 16:9 frame. You can enlarge images, expand speaker notes and jump to a slide from a list in presentations with five or more slides. (#731–#734)
+- **Antigravity images** — Momo sends each image only once across a message and its accompanying bot mail. For still images of at least 1 MiB, Momo tries compressing a copy to at most 2048 pixels on the longer side and sends it only if it’s smaller. Even after a restart, only the bytes sent count toward the limit. When the image limit calls for a new conversation, Momo continues the chat silently. If sending images or resuming the chat fails, Momo explains what to try in Korean or English. (#730)
+- **Saving and copying images** — Fixed a “Failed to fetch” error when saving or copying an image from the expanded viewer in a remote tab or on a paired web page. (#735)
+- **Follow-up suggestions** — The composer no longer brings back suggestions from an earlier reply when a bot stays silent or finishes processing internal mail or a routine without posting a reply. (#736)
+- **Bot task board** — A separate merge icon and badge distinguish “Ready to review and merge” from work in progress and completed tasks. Status icons animate while visible, with improved contrast across themes and better alignment on narrow screens. (#737)
+- **Windows tests** — The test for Git status reuse now waits for Git to confirm that it ignores the build folder. This fixes intermittent failures when file change notifications arrive late. (#728)
+
 ## [0.18.8] - 2026-12-16
 
 Windows에서 빌드 로그가 쌓일 때 화면 멈춤과 입력 지연을 줄이고, 하단 상태 표시줄에 절전 방지 버튼을 추가했습니다.
