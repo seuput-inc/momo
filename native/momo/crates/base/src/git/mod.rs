@@ -39,6 +39,7 @@ pub mod triggers;
 mod unlanded;
 pub mod worktree;
 
+pub use fingerprints::forget as forget_fingerprints;
 pub use orphans::momo_made_below;
 #[cfg(any(test, feature = "test-support"))]
 pub use scm::test_support::{repo_at, sh};
@@ -103,6 +104,9 @@ struct FingerprintParams {
     cwd: String,
     root: Option<String>,
     key: Option<String>,
+    /// `git.watchedFingerprint`: read git now instead of answering from the watch, and keep that answer.
+    #[serde(default)]
+    force: bool,
 }
 
 #[derive(Deserialize)]
@@ -533,9 +537,11 @@ pub fn register(registry: &mut Registry) {
             cwd,
             root,
             key,
+            force,
         } = call.params()?;
         let git = Git::new(git, call.scope);
-        fingerprints::read(&git, &cwd, key.as_deref().unwrap_or(&cwd), root.as_deref()).await
+        let key = key.as_deref().unwrap_or(&cwd);
+        fingerprints::read(&git, &cwd, key, root.as_deref(), force).await
     });
     with_git!(registry, "git.routineHead", RoutineHeadParams { git, repo, branch, mark }
         => triggers::routine_head(&git, &repo, &branch, &mark));
