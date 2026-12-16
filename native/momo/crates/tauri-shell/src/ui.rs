@@ -12,6 +12,11 @@ pub fn post(work: impl FnOnce() + Send + 'static) {
     tauri::async_runtime::spawn(async move { run(work) });
 }
 
+#[cfg(target_os = "macos")]
+pub use crate::sys_mac::on_main as menu;
+#[cfg(not(target_os = "macos"))]
+pub use run as menu;
+
 pub fn post_delayed(ms: i64, work: impl FnOnce() + Send + 'static) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(ms as u64)).await;
@@ -27,7 +32,8 @@ pub fn window_handle(id: u64) -> Option<isize> {
         .registry
         .lock()
         .expect("registry")
-        .by_window(id)?
+        .by_window(id)
+        .filter(|page| page.state == crate::registry::PageState::Live)?
         .label
         .clone();
     let Some(window) = runtime.app.get_webview_window(&label) else {

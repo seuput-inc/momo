@@ -49,6 +49,7 @@ pub(crate) fn should_begin_deferred_drag(
 #[cfg(target_os = "macos")]
 mod macos {
     use super::{DoubleClickAction, resolve_double_click_action, should_begin_deferred_drag};
+    use crate::sys_mac::dispatch_main_async;
     use block2::RcBlock;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObjectProtocol};
@@ -57,36 +58,7 @@ mod macos {
     use objc2_foundation::{NSUserDefaults, ns_string};
     use objc2_web_kit::WKWebView;
     use std::cell::{Cell, OnceCell, RefCell};
-    use std::ffi::c_void;
     use std::ptr::NonNull;
-
-    unsafe extern "C" {
-        static _dispatch_main_q: u8;
-        fn dispatch_async_f(
-            queue: *const c_void,
-            context: *mut c_void,
-            work: unsafe extern "C" fn(*mut c_void),
-        );
-    }
-
-    fn dispatch_main_async<F: FnOnce() + 'static>(_mtm: MainThreadMarker, work: F) {
-        unsafe extern "C" fn trampoline<F: FnOnce() + 'static>(ctx: *mut c_void) {
-            // SAFETY: `ctx` was allocated by `Box::into_raw` below and runs once on the main thread.
-            let work = unsafe { Box::from_raw(ctx.cast::<F>()) };
-            // Never unwind across the C ABI boundary into libdispatch.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
-        }
-        let ctx = Box::into_raw(Box::new(work)).cast::<c_void>();
-        // SAFETY: `_dispatch_main_q` is libdispatch's process-global main queue; `trampoline::<F>`
-        // runs once on the main thread and frees `ctx`.
-        unsafe {
-            dispatch_async_f(
-                (&raw const _dispatch_main_q).cast::<c_void>(),
-                ctx,
-                trampoline::<F>,
-            );
-        }
-    }
 
     thread_local! {
         static MONITOR: OnceCell<Retained<AnyObject>> = const { OnceCell::new() };

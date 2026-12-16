@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,8 +33,6 @@ const STOP_KILL: Duration = Duration::from_secs(5);
 /// The longest the owner waits, after a core ended, for its process group to be gone.
 #[cfg(unix)]
 const GROUP_GONE: Duration = Duration::from_secs(3);
-/// How often a running core is checked for its exit.
-const EXIT_POLL: Duration = Duration::from_millis(20);
 
 /// Where events go: the shell's host connection, or `--own`'s stdout.
 pub type Sink = Arc<dyn Fn(&str, Value) + Send + Sync>;
@@ -45,6 +43,8 @@ struct Core {
     pid: u32,
     child: Mutex<Child>,
     stdin: Mutex<Option<ChildStdin>>,
+    exited: Mutex<bool>,
+    done: Condvar,
 }
 
 /// A push a core made to a desktop window (`pages.rs`): `data` is its JSON as the core wrote it.
@@ -68,7 +68,7 @@ pub type Pages = Arc<dyn Fn(PageEvent) + Send + Sync>;
 #[derive(Default)]
 struct State {
     cores: HashMap<u64, Arc<Core>>,
-    /// Generations whose `Command::spawn` is still running off the reader thread, with a cancel flag for `stop`/`abandon`/`end_all`.
+    /// Generations still awaiting a start reply, with a cancel flag while spawning.
     starting: HashMap<u64, Arc<AtomicBool>>,
 }
 
@@ -76,6 +76,7 @@ pub struct Owner {
     sink: Sink,
     pages: Option<Pages>,
     state: Mutex<State>,
+    drained: Condvar,
 }
 
 impl Owner {
@@ -90,6 +91,7 @@ impl Owner {
             sink,
             pages,
             state: Mutex::default(),
+            drained: Condvar::new(),
         })
     }
 
@@ -159,16 +161,17 @@ impl Owner {
         for core in running {
             stop(core);
         }
-        loop {
-            let busy = {
-                let state = self.state.relock();
+        let _idle = self
+            .drained
+            .wait_while(self.state.relock(), |state| {
                 !state.cores.is_empty() || !state.starting.is_empty()
-            };
-            if !busy {
-                break;
-            }
-            thread::sleep(EXIT_POLL);
-        }
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
+    fn start_ended(&self, generation: u64) {
+        self.state.relock().starting.remove(&generation);
+        self.drained.notify_all();
     }
 
     /// Spawns the core off the reader thread and answers `{pid, spawnMs, readyMs, ready}` once it said `ready` (its
@@ -222,13 +225,18 @@ impl Owner {
         let owner = Arc::clone(self);
         let pages = self.pages.clone();
         thread::spawn(move || {
+            // Keep the start counted until its reply is queued. A short-lived core
+            // may even have reported gone before this thread finishes reading ready.
+            let reply = |result| {
+                reply(result);
+                owner.start_ended(generation);
+            };
             let started = Instant::now();
             let mut child = match command.spawn() {
                 Ok(child) => child,
                 Err(error) => {
                     let elapsed_ms =
                         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    owner.state.relock().starting.remove(&generation);
                     (owner.sink)(
                         "core.startFailed",
                         json!({"generation": generation, "error": error.to_string(), "elapsedMs": elapsed_ms}),
@@ -247,7 +255,6 @@ impl Owner {
             else {
                 let _ = child.kill();
                 let _ = child.wait();
-                owner.state.relock().starting.remove(&generation);
                 reply(Err(("failed".into(), "momo-core has no stdio".into())));
                 return;
             };
@@ -255,6 +262,8 @@ impl Owner {
                 pid,
                 child: Mutex::new(child),
                 stdin: Mutex::new(Some(stdin)),
+                exited: Mutex::new(false),
+                done: Condvar::new(),
             });
             let cancelled = {
                 let mut state = owner.state.relock();
@@ -263,7 +272,6 @@ impl Owner {
                     .get(&generation)
                     .is_none_or(|flag| flag.load(Ordering::SeqCst));
                 if !cancelled {
-                    state.starting.remove(&generation);
                     state.cores.insert(generation, Arc::clone(&core));
                 }
                 cancelled
@@ -272,7 +280,6 @@ impl Owner {
                 kill_tree(&core);
                 let _ = core.child.relock().wait();
                 let _ = group_gone(core.pid);
-                owner.state.relock().starting.remove(&generation);
                 reply(Err((
                     "cancelled".into(),
                     format!("generation {generation} was stopped before it started"),
@@ -322,16 +329,9 @@ impl Owner {
 
     /// Waits for the core's exit, reports it, then settles its process group and reports that.
     fn watch(&self, generation: u64, core: Arc<Core>) {
-        let status = loop {
-            // The guard is dropped before the sleep: held across it, this loop starved `stop`'s and `kill_tree`'s
-            // lock of the child on Linux, so a stopped core was never killed.
-            let polled = core.child.relock().try_wait();
-            match polled {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) => thread::sleep(EXIT_POLL),
-                Err(_) => break None,
-            }
-        };
+        let status = core.wait_for_exit().ok();
+        *core.exited.relock() = true;
+        core.done.notify_all();
         let code = status.and_then(|status| status.code());
         #[cfg(unix)]
         let signal =
@@ -343,33 +343,144 @@ impl Owner {
             json!({"generation": generation, "code": code, "signal": signal.map(signal_name)}),
         );
         let empty = group_gone(core.pid);
-        self.state.relock().cores.remove(&generation);
         (self.sink)(
             "core.gone",
             json!({"generation": generation, "empty": empty}),
         );
+        // end_all may already be inspecting the predicate before any notification.
+        self.state.relock().cores.remove(&generation);
+        self.drained.notify_all();
     }
 }
 
-/// Closes the core's stdin (it answers what it holds and exits) and kills its tree if it still runs 5 s later.
+impl Core {
+    /// This thread is the sole reaper. Until it waits the pid cannot be recycled.
+    fn wait_for_exit(&self) -> std::io::Result<std::process::ExitStatus> {
+        #[cfg(target_os = "macos")]
+        if let Ok(Some(watch)) = ExitWatch::register(self.pid) {
+            // Registration can race a very short-lived child. Check once *after* arming, so
+            // even a zombie that never produces a new edge is reaped immediately.
+            if let Some(status) = self.child.relock().try_wait()? {
+                return Ok(status);
+            }
+            let _ = watch.wait();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            #[allow(unsafe_code)]
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+            }
+            let handle = self.child.relock().as_raw_handle();
+            // SAFETY: this Core owns the child throughout. Leave its mutex free for Child::kill.
+            #[allow(unsafe_code)]
+            unsafe {
+                WaitForSingleObject(handle, u32::MAX);
+            }
+        }
+        // Blocking waitpid is also the fallback on Unix if the kernel cannot allocate a
+        // filter. Unix kill_tree signals the group without locking the child.
+        self.child.relock().wait()
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct ExitWatch(std::os::fd::OwnedFd);
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+impl ExitWatch {
+    fn register(pid: u32) -> std::io::Result<Option<Self>> {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        // SAFETY: kqueue returns a fresh descriptor or -1.
+        let fd = unsafe { libc::kqueue() };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: this is the only owner of the new descriptor.
+        let queue = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+        let change = libc::kevent {
+            ident: pid as usize,
+            filter: libc::EVFILT_PROC,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            fflags: libc::NOTE_EXIT,
+            data: 0,
+            udata: std::ptr::null_mut(),
+        };
+        // SAFETY: one live input record, no output. Register once, never retry by pid.
+        if unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &change,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        } < 0
+        {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        Ok(Some(Self(queue)))
+    }
+
+    fn wait(self) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut event = std::mem::MaybeUninit::uninit();
+        loop {
+            // SAFETY: one writable event, no changes, no timeout. Only NOTE_EXIT is armed.
+            if unsafe {
+                libc::kevent(
+                    self.0.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    event.as_mut_ptr(),
+                    1,
+                    std::ptr::null(),
+                )
+            } > 0
+            {
+                return Ok(());
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}
+
+/// Closes stdin once. Exit releases the timer immediately, even on a normal stop.
 fn stop(core: Arc<Core>) {
     if core.stdin.relock().take().is_none() {
         return;
     }
     thread::spawn(move || {
-        let deadline = Instant::now() + STOP_KILL;
-        while Instant::now() < deadline {
-            if !matches!(core.child.relock().try_wait(), Ok(None)) {
-                return;
-            }
-            thread::sleep(EXIT_POLL);
+        let (exited, _) = core
+            .done
+            .wait_timeout_while(core.exited.relock(), STOP_KILL, |done| !*done)
+            .unwrap_or_else(PoisonError::into_inner);
+        if !*exited {
+            terminate(&core);
         }
-        kill_tree(&core);
     });
 }
 
-/// Kills the core and every process it started: its process group on POSIX, the core alone (its job) on Windows.
 fn kill_tree(core: &Core) {
+    let exited = core.exited.relock();
+    if !*exited {
+        terminate(core);
+    }
+}
+
+/// Kills the group on POSIX and the core (its job) on Windows. Caller holds exited.
+fn terminate(core: &Core) {
     #[cfg(unix)]
     {
         // SAFETY: signals a process group this owner made; ESRCH (nothing left) is fine.
@@ -578,6 +689,139 @@ pub fn serve_stdio() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn waiting_core() -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let script = temp.path().join("core");
+        std::fs::write(&script, "#!/bin/sh\necho ready\nread line\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        (temp, script)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn end_all_waits_for_the_last_gone_frame() {
+        let (_temp, script) = waiting_core();
+        let (enter, entered) = std::sync::mpsc::channel();
+        let (release, gate) = std::sync::mpsc::channel();
+        let gate = Mutex::new(gate);
+        let (send, events) = std::sync::mpsc::channel();
+        let frames = send.clone();
+        let owner = Owner::new(Arc::new(move |name, _| {
+            if name == "core.gone" {
+                enter.send(()).unwrap();
+                if gate.relock().recv_timeout(STOP_KILL).is_ok() {
+                    frames.send("gone").unwrap();
+                }
+            }
+        }));
+        let (ready, started) = std::sync::mpsc::channel();
+        owner.start(
+            1,
+            script.to_str().unwrap(),
+            None,
+            &[],
+            Box::new(move |reply| ready.send(reply).unwrap()),
+        );
+        assert_eq!(
+            started.recv_timeout(STOP_KILL).unwrap().unwrap()["ready"],
+            true
+        );
+        let ending = owner.clone();
+        let join = thread::spawn(move || {
+            ending.end_all(); // closes stdin, allowing the child to exit
+            send.send("end").unwrap();
+        });
+        entered.recv_timeout(STOP_KILL).unwrap();
+        let held = owner.state.relock().cores.contains_key(&1);
+        release.send(()).unwrap();
+        join.join().unwrap();
+        assert!(held, "drained before core.gone was queued");
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), ["gone", "end"]);
+    }
+
+    #[test]
+    fn end_all_tracks_a_failed_start_through_its_reply() {
+        let owner = Owner::new(Arc::new(|_, _| {}));
+        let (send, result) = std::sync::mpsc::channel();
+        let replying = owner.clone();
+        owner.start(
+            1,
+            "/nonexistent/momo-core-missing-test",
+            None,
+            &[],
+            Box::new(move |reply| {
+                send.send((
+                    reply.is_err(),
+                    replying.state.relock().starting.contains_key(&1),
+                ))
+                .unwrap();
+            }),
+        );
+        owner.end_all();
+        assert_eq!(result.recv_timeout(STOP_KILL).unwrap(), (true, true));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn exit_filter_observes_a_child_and_does_not_attach_to_a_gone_pid() {
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let watch = ExitWatch::register(child.id()).unwrap().unwrap();
+        drop(child.stdin.take());
+        watch.wait().unwrap();
+        assert!(child.wait().unwrap().success());
+        // A non-existent pid must return immediately, never enter an empty kevent wait.
+        assert!(ExitWatch::register(i32::MAX as u32).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exit_before_watch_and_abandon_while_waiting_both_report_ended_then_gone() {
+        let (_temp, script) = waiting_core();
+        for (generation, binary) in [(1, "/usr/bin/true"), (2, script.to_str().unwrap())] {
+            let (events, seen) = std::sync::mpsc::channel();
+            let owner = Owner::new(Arc::new(move |name, data| {
+                if matches!(name, "core.ended" | "core.gone") {
+                    let _ = events.send((name.to_owned(), data));
+                }
+            }));
+            let (ready, started) = std::sync::mpsc::channel();
+            owner.start(
+                generation,
+                binary,
+                None,
+                &[],
+                Box::new(move |result| {
+                    let _ = ready.send(result);
+                }),
+            );
+            let reply = started.recv_timeout(STOP_KILL).unwrap().unwrap();
+            assert_eq!(reply["ready"], generation == 2);
+            if generation == 2 {
+                owner.handle(
+                    "core.abandon",
+                    &json!({"generation":generation}),
+                    Box::new(|_| {}),
+                );
+            }
+            let (name, status) = seen.recv_timeout(STOP_KILL).unwrap();
+            assert_eq!(name, "core.ended");
+            if generation == 1 {
+                assert_eq!(status["code"], 0);
+            } else {
+                assert_eq!(status["signal"], "SIGKILL");
+            }
+            let (name, group) = seen.recv_timeout(STOP_KILL).unwrap();
+            assert_eq!(name, "core.gone");
+            assert_eq!(group["empty"], true);
+            owner.end_all();
+        }
+    }
 
     #[test]
     fn hands_on_page_pushes_in_order_and_skips_other_frames_with_their_bytes() {

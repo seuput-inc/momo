@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use super::{Body, Chunk, Request, Response};
 
@@ -45,14 +45,9 @@ pub(super) async fn open(request: &Request) -> Result<Response, String> {
         .map(|(_, value)| value.clone());
     let params = json!({"url": request.url, "method": request.method, "range": range});
     let pending = crate::core_ipc::call_method("fs.media.open", params).map_err(refusal)?;
-    // The core's answer is waited for off the async runtime: the call blocks its thread.
-    let (tx, rx) = oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(pending.wait_for(OPEN_TIMEOUT));
-    });
-    let answer = rx
+    let answer = pending
+        .wait_for(OPEN_TIMEOUT)
         .await
-        .map_err(|_| "media answer ended before it came".to_string())?
         .map_err(refusal)?
         .ok_or("media answer is empty")?;
     respond(serde_json::from_value(answer).map_err(|error| error.to_string())?)

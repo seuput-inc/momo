@@ -25,7 +25,6 @@ use crate::runtime;
 use crate::wire::WireError;
 use rules::Clock;
 use serde_json::json;
-use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -66,29 +65,56 @@ fn turn() {
         .lock()
         .expect("registry")
         .watched_labels();
-    let inspected: HashSet<u64> = pages
-        .into_iter()
-        .filter(|(_, label)| {
-            runtime()
-                .app
-                .get_webview_window(label)
-                .is_some_and(|window| window.is_devtools_open())
-        })
-        .map(|(wc, _)| wc)
-        .collect();
-    let steps = runtime()
+    for (wc, label) in pages {
+        if let Some(window) = runtime().app.get_webview_window(&label) {
+            check(&window, wc, step, visible(&window));
+        }
+    }
+}
+
+/// Show, restore, minimize and close-to-tray can all happen between ticks.
+/// A transition consumes no time and affects only this window.
+pub(super) fn visibility_changed(window: &tauri::WebviewWindow) {
+    // A live resize can emit a stream of events. Only query the inspector and
+    // advance the watch when visibility actually changed.
+    let shown = visible(window);
+    let wc = runtime()
         .registry
         .lock()
         .expect("registry")
-        .watch_turn(step, &inspected);
-    for (identity, step) in steps {
-        match step {
-            Step::Probe(probe) => match crate::window_for_wc(identity.wc) {
-                Ok(window) => native::probe(&window, identity.wc, probe),
-                Err(_) => settled(identity.wc, probe, false),
-            },
-            Step::Unresponsive => tell(identity, "unresponsive"),
-        }
+        .by_label(window.label())
+        .filter(|page| {
+            page.watch
+                .as_ref()
+                .is_some_and(|watch| watch.suspended() == shown)
+        })
+        .map(|page| page.identity.wc);
+    if let Some(wc) = wc {
+        check(window, wc, Duration::ZERO, shown);
+    }
+}
+
+fn visible(window: &tauri::WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
+}
+
+fn check(window: &tauri::WebviewWindow, wc: u64, elapsed: Duration, shown: bool) {
+    let activity = if !shown {
+        Activity::Hidden
+    } else if window.is_devtools_open() {
+        Activity::Inspected
+    } else {
+        Activity::Settled
+    };
+    let step = runtime()
+        .registry
+        .lock()
+        .expect("registry")
+        .watch_turn(wc, elapsed, activity);
+    match step {
+        Some((_, Step::Probe(probe))) => native::probe(window, wc, probe),
+        Some((identity, Step::Unresponsive)) => tell(identity, "unresponsive"),
+        None => {}
     }
 }
 

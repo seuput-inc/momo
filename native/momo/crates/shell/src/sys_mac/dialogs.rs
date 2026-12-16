@@ -1,26 +1,18 @@
-// UNVERIFIED on macOS: written against objc2 0.6 / objc2-foundation 0.3 and AppKit's headers; never compiled.
-//! macOS counterpart of `sys::dialogs`: NSAlert for the message box, NSOpenPanel / NSSavePanel for files. AppKit is
-//! reached with runtime `msg_send!` calls (no per-class cargo feature, as in `desk`). Everything runs on the main
-//! thread (the UI thread) and is modal.
+//! Construct AppKit alerts and file panels on the main thread. The shell
+//! presents them asynchronously after resolving the window that owns them.
 #![allow(unsafe_code)]
 
-use block2::RcBlock;
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
+use objc2::{MainThreadMarker, class, msg_send};
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
 use crate::dialog_spec::{
-    DialogCancel, FileDialogSpec, MessageBoxResult, MessageBoxSpec, MessageType, ModalSession,
-    default_extension, split_default_path,
+    FileDialogSpec, MessageBoxSpec, MessageType, default_extension, split_default_path,
 };
 
 fn ns(text: &str) -> Retained<NSString> {
     NSString::from_str(text)
-}
-
-fn string_of(value: Option<Retained<NSString>>) -> String {
-    value.map(|s| s.to_string()).unwrap_or_default()
 }
 
 /// The scrolling box under a long text (`MessageBoxSpec::mac_text`): wide enough for an 80-column script line in the
@@ -70,7 +62,7 @@ unsafe fn scrolling_text(text: &str) -> Retained<AnyObject> {
     }
 }
 
-/// The NSAlert `message_box` runs for `spec`, configured and not yet shown. Main thread only. A detail past what the
+/// An NSAlert configured for `spec` and ready to present. Main thread only. A detail past what the
 /// alert's own text can hold and every `scrollText` go into a fixed-size scrolling box (`accessoryView`), so the alert
 /// and its buttons stay on the screen however long the text is.
 pub fn alert(spec: &MessageBoxSpec) -> Retained<AnyObject> {
@@ -118,62 +110,6 @@ pub fn alert(spec: &MessageBoxSpec) -> Retained<AnyObject> {
             let _: () = msg_send![&*checkbox, setState: state];
         }
         alert
-    }
-}
-
-/// NSAlert, run as an application-modal dialog (the owner `winId` does not get a sheet: `runModal` blocks the app's
-/// main thread until a button is chosen, which is what the caller waits for). A `cancel` queues an `abortModal` on the
-/// main queue (served in the modal run loop's common modes), which runs only while this alert's own `ModalSession` is
-/// live: the session ends on the main thread as soon as `runModal` returned, so a cancel that arrives late can never
-/// end the next alert's session. The answer is `cancelId`.
-pub fn message_box(
-    _owner: isize,
-    spec: &MessageBoxSpec,
-    cancel: &DialogCancel,
-) -> Result<MessageBoxResult, String> {
-    if cancel.is_cancelled() {
-        return Ok(MessageBoxResult {
-            response: spec.cancel_id,
-            checkbox_checked: spec.checkbox_checked,
-        });
-    }
-    let alert = alert(spec);
-    // SAFETY: NSAlert messages on the main thread; every argument is a live object or a plain value of the declared type.
-    unsafe {
-        let session = ModalSession::begin();
-        let queued = session.clone();
-        cancel.arm(move || {
-            let job = RcBlock::new(move || {
-                queued.abort_if_live(|| {
-                    let app: Retained<AnyObject> =
-                        msg_send![class!(NSApplication), sharedApplication];
-                    let _: () = msg_send![&*app, abortModal];
-                });
-            });
-            // `mainQueue` is the process's main operation queue, usable from any thread; it copies the block, which
-            // then runs on the main thread, where `abort_if_live` and `end` are serialised.
-            let main: Retained<AnyObject> = msg_send![class!(NSOperationQueue), mainQueue];
-            let _: () = msg_send![&*main, addOperationWithBlock: &*job];
-        });
-        // NSAlertFirstButtonReturn is 1000; a button's response is 1000 + its index. An aborted session answers
-        // NSModalResponseAbort (-1001), which is `cancelId`.
-        let code: isize = msg_send![&*alert, runModal];
-        session.end();
-        cancel.disarm();
-        let response = usize::try_from(code - 1000)
-            .ok()
-            .filter(|i| *i < spec.buttons.len())
-            .unwrap_or(spec.cancel_id);
-        let mut checked = false;
-        if spec.checkbox_label.is_some() {
-            let checkbox: Retained<AnyObject> = msg_send![&*alert, suppressionButton];
-            let state: isize = msg_send![&*checkbox, state];
-            checked = state == 1;
-        }
-        Ok(MessageBoxResult {
-            response,
-            checkbox_checked: checked,
-        })
     }
 }
 
@@ -240,40 +176,25 @@ unsafe fn configure(panel: &AnyObject, spec: &FileDialogSpec, save: bool) {
     }
 }
 
-/// `Ok(None)` when the user cancelled.
-pub fn open_dialog(_owner: isize, spec: &FileDialogSpec) -> Result<Option<Vec<String>>, String> {
-    // SAFETY: NSOpenPanel messages on the main thread, with arguments of the declared types.
+/// Both kinds of file panel use the same path, filtering and display rules.
+pub fn file_panel(
+    _main: MainThreadMarker,
+    spec: &FileDialogSpec,
+    save: bool,
+) -> Retained<AnyObject> {
+    // SAFETY: the marker witnesses the main thread. NSOpenPanel inherits NSSavePanel.
     unsafe {
+        if save {
+            let panel: Retained<AnyObject> = msg_send![class!(NSSavePanel), savePanel];
+            configure(&panel, spec, true);
+            return panel;
+        }
         let panel: Retained<AnyObject> = msg_send![class!(NSOpenPanel), openPanel];
         configure(&panel, spec, false);
         let files = spec.open_file || !spec.open_directory;
         let _: () = msg_send![&*panel, setCanChooseFiles: files];
         let _: () = msg_send![&*panel, setCanChooseDirectories: spec.open_directory];
         let _: () = msg_send![&*panel, setAllowsMultipleSelection: spec.multi_selections];
-        // NSModalResponseOK is 1.
-        let code: isize = msg_send![&*panel, runModal];
-        if code != 1 {
-            return Ok(None);
-        }
-        let urls: Retained<NSArray<NSURL>> = msg_send![&*panel, URLs];
-        Ok(Some(urls.iter().map(|url| string_of(url.path())).collect()))
-    }
-}
-
-/// `Ok(None)` when the user cancelled.
-pub fn save_dialog(_owner: isize, spec: &FileDialogSpec) -> Result<Option<String>, String> {
-    // SAFETY: NSSavePanel messages on the main thread, with arguments of the declared types.
-    unsafe {
-        let panel: Retained<AnyObject> = msg_send![class!(NSSavePanel), savePanel];
-        configure(&panel, spec, true);
-        let code: isize = msg_send![&*panel, runModal];
-        if code != 1 {
-            return Ok(None);
-        }
-        let url: Option<Retained<NSURL>> = msg_send![&*panel, URL];
-        url.and_then(|u| u.path())
-            .map(|p| p.to_string())
-            .map(Some)
-            .ok_or_else(|| "the save panel returned no file".to_string())
+        panel
     }
 }

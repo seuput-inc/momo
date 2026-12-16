@@ -581,7 +581,13 @@ mod tests {
         );
 
         let steps: Vec<_> = (0..60)
-            .flat_map(|_| registry.watch_turn(Duration::from_secs(1), &Default::default()))
+            .filter_map(|_| {
+                registry.watch_turn(
+                    id.wc,
+                    Duration::from_secs(1),
+                    crate::page_watch::Activity::Settled,
+                )
+            })
             .collect();
         assert_eq!(steps, [(id, Step::Probe(1)), (id, Step::Unresponsive)]);
         assert!(take_drain_batch(&mut registry, id).is_none());

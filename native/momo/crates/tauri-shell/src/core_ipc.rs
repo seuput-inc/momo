@@ -14,7 +14,7 @@ use crate::relock::Relock;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,7 @@ const CONNECT_RETRY_PAUSE: Duration = Duration::from_millis(5);
 
 /// The stamp comes from the connection that answered, including a refusal. Locally failed/queued calls have none.
 type Completion = (Option<AfterPush>, Result<Option<Value>, Value>);
-type Reply = mpsc::Sender<Completion>;
+type Reply = oneshot::Sender<Completion>;
 
 /// What a call sends: a page channel through `ipc.call`, or one of the core's own methods the shell asks itself
 /// (`call_method`: `prefs.update`, `prefs.watch`, `pool.quitRisk`, `disk.writeKept`, `appUpdate.tray`, `appUpdate.run`).
@@ -62,6 +62,16 @@ struct Held {
     reply: Reply,
 }
 
+// ipc.start uses 1. Reserve each subsequent id before promotion so a cancelled
+// receiver can remove its slot regardless of which side of promotion wins.
+const FIRST_CALL: u64 = 2;
+
+fn hold(held: &mut Vec<Held>, pending: &Waiting, item: Held) -> Registration {
+    let id = FIRST_CALL + held.len() as u64;
+    held.push(item);
+    (Arc::downgrade(pending), id)
+}
+
 /// How a waiting id's answer reads: an `ipc.call`'s `result.value` (absent: `undefined`), or a core method's whole
 /// `result` (its raw `bin` tail into the `Tail` when the caller asked for one).
 enum Answered {
@@ -70,7 +80,10 @@ enum Answered {
 }
 
 /// The ids sent on the ready connection whose answer is still to come.
-type Waiting = Arc<Mutex<HashMap<u64, (Reply, Answered)>>>;
+type Slots = Mutex<HashMap<u64, (Reply, Answered)>>;
+type Waiting = Arc<Slots>;
+// A waiter must never keep the map that owns its own sender alive.
+type Registration = (Weak<Slots>, u64);
 
 #[derive(Clone)]
 struct PolicyConfig {
@@ -98,6 +111,7 @@ enum Phase {
         endpoint: Option<Endpoint>,
         shutdown: Option<oneshot::Sender<()>>,
         held: Vec<Held>,
+        pending: Waiting,
     },
     /// Shell connection established and `ipc.start` succeeded for `generation`.
     Ready {
@@ -114,35 +128,50 @@ struct Inner {
     phase: Phase,
 }
 
-/// A core IPC call already enqueued onto `CoreIpc` in arrival order; call `wait()` off the UI thread.
+/// Enqueued in arrival order. Dropping the receiver withdraws interest in the answer
+/// without cancelling the effect (some method calls intentionally discard their receipt).
 pub(crate) struct PendingCall {
     removal: bool,
-    wait: mpsc::Receiver<Completion>,
+    wait: oneshot::Receiver<Completion>,
+    registration: Option<Registration>,
     desktop: bool,
+}
+
+impl Drop for PendingCall {
+    fn drop(&mut self) {
+        if let Some((pending, id)) = self.registration.take() {
+            self.wait.close();
+            if let Some(pending) = pending.upgrade() {
+                pending.relock().remove(&id);
+            }
+        }
+    }
 }
 
 impl PendingCall {
     /// A call already answered with `outcome` (a test's scripted core).
     #[cfg(test)]
     pub(crate) fn answered(outcome: Result<Option<Value>, Value>) -> Self {
-        let (reply, wait) = mpsc::channel();
+        let (reply, wait) = oneshot::channel();
         let _ = reply.send((None, outcome));
         Self {
             wait,
+            registration: None,
             desktop: false,
             removal: false,
         }
     }
 
-    pub(crate) fn wait(self) -> Result<Option<Value>, Value> {
-        let (after, outcome) = self
-            .wait
-            .recv()
+    pub(crate) async fn wait(mut self) -> Result<Option<Value>, Value> {
+        let (after, outcome) = (&mut self.wait)
+            .await
             .map_err(|_| core_exited("momo-core ended"))?;
+        self.registration = None; // deliver_reply already removed it
+
         if self.desktop
             && let Some(after) = after
         {
-            crate::core_pages::wait(after);
+            crate::core_pages::wait(after).await;
         }
         // Do not begin teardown while the core is still producing the removal
         // receipt. A declined removal answers null, a failed one returns an error.
@@ -158,23 +187,20 @@ impl PendingCall {
         outcome
     }
 
-    /// `wait`, giving up after `timeout` with a `timeout` refusal (the call itself still runs).
-    pub(crate) fn wait_for(self, timeout: Duration) -> Result<Option<Value>, Value> {
-        let (after, outcome) = self
-            .wait
-            .recv_timeout(timeout)
-            .map_err(|error| match error {
-                mpsc::RecvTimeoutError::Timeout => {
-                    json!({"code": "timeout", "message": "momo-core did not answer in time"})
-                }
-                mpsc::RecvTimeoutError::Disconnected => core_exited("momo-core ended"),
-            })?;
-        if self.desktop
-            && let Some(after) = after
-        {
-            crate::core_pages::wait(after);
-        }
-        outcome
+    /// Bound both the reply and any push preceding it.
+    pub(crate) async fn wait_for(self, timeout: Duration) -> Result<Option<Value>, Value> {
+        tokio::time::timeout(timeout, self.wait()).await.map_err(
+            |_| json!({"code": "timeout", "message": "momo-core did not answer in time"}),
+        )?
+    }
+
+    /// Synchronous adapters for the dedicated startup, save and shutdown threads only.
+    pub(crate) fn blocking_wait(self) -> Result<Option<Value>, Value> {
+        tauri::async_runtime::block_on(self.wait())
+    }
+
+    pub(crate) fn blocking_wait_for(self, timeout: Duration) -> Result<Option<Value>, Value> {
+        tauri::async_runtime::block_on(self.wait_for(timeout))
     }
 }
 
@@ -238,7 +264,7 @@ pub(crate) struct OrderTicket {
 
 impl OrderTicket {
     pub(crate) async fn wait_turn(mut self) -> OrderGuard {
-        if let Some(prev) = self.prev.take() {
+        if let Some(prev) = self.prev.as_mut() {
             let _ = prev.await;
         }
         OrderGuard {
@@ -259,7 +285,7 @@ impl Drop for OrderTicket {
         let key = std::mem::take(&mut self.key);
         let seq = self.seq;
         if let Some(prev) = self.prev.take() {
-            // Early error/drop before `wait_turn`: wait for `prev` before releasing `done` so a
+            // Cancellation before or during `wait_turn`: wait for `prev` before releasing `done` so a
             // call queued behind us cannot leapfrog one queued ahead of us.
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
@@ -347,6 +373,7 @@ impl CoreIpc {
                 endpoint: None,
                 shutdown: None,
                 held: Vec::new(),
+                pending: Waiting::default(),
             },
         );
         drop(inner);
@@ -410,7 +437,7 @@ impl CoreIpc {
     }
 
     /// Enqueues `channel` onto the running `momo-core` synchronously (preserving exact arrival order)
-    /// without blocking for the reply. Call `PendingCall::wait` off the UI thread for the answer.
+    /// without blocking for the reply. Await `PendingCall::wait` for the answer.
     pub(crate) fn start_call(
         &self,
         caller: &Caller,
@@ -420,13 +447,15 @@ impl CoreIpc {
     ) -> Result<PendingCall, Value> {
         let desktop = matches!(caller, Caller::Page(_));
         let caller = caller_json(caller);
-        let (reply, wait) = mpsc::channel();
-        {
+        let (reply, wait) = oneshot::channel();
+        let registration = {
             let mut inner = self.lock();
             match &mut inner.phase {
                 Phase::Idle => return Err(core_exited("momo-core is not running")),
-                Phase::Starting { held, .. } => {
-                    held.push(Held {
+                Phase::Starting { held, pending, .. } => hold(
+                    held,
+                    pending,
+                    Held {
                         out: Outbound::Ipc {
                             caller,
                             dir,
@@ -434,8 +463,8 @@ impl CoreIpc {
                             args: args.clone(),
                         },
                         reply,
-                    });
-                }
+                    },
+                ),
                 Phase::Ready {
                     writer,
                     pending,
@@ -445,11 +474,13 @@ impl CoreIpc {
                     let id = *next_id;
                     *next_id += 1;
                     dispatch_to_ready(writer, pending, id, caller, dir, channel, args, reply);
+                    (Arc::downgrade(pending), id)
                 }
             }
-        }
+        };
         Ok(PendingCall {
             wait,
+            registration: (dir == Dir::Invoke).then_some(registration),
             desktop,
             removal: desktop && channel == "app:remove-from-computer",
         })
@@ -483,18 +514,22 @@ impl CoreIpc {
         params: Value,
         tail: Option<Tail>,
     ) -> Result<PendingCall, Value> {
-        let (reply, wait) = mpsc::channel();
+        let (reply, wait) = oneshot::channel();
         let mut inner = self.lock();
-        match &mut inner.phase {
+        let registration = match &mut inner.phase {
             Phase::Idle => return Err(core_exited("momo-core is not running")),
-            Phase::Starting { held, .. } => held.push(Held {
-                out: Outbound::Method {
-                    method,
-                    params,
-                    tail,
+            Phase::Starting { held, pending, .. } => hold(
+                held,
+                pending,
+                Held {
+                    out: Outbound::Method {
+                        method,
+                        params,
+                        tail,
+                    },
+                    reply,
                 },
-                reply,
-            }),
+            ),
             Phase::Ready {
                 writer,
                 pending,
@@ -504,10 +539,12 @@ impl CoreIpc {
                 let id = *next_id;
                 *next_id += 1;
                 dispatch_method(writer, pending, id, method, &params, reply, tail);
+                (Arc::downgrade(pending), id)
             }
-        }
+        };
         Ok(PendingCall {
             wait,
+            registration: Some(registration),
             desktop: false,
             removal: false,
         })
@@ -531,7 +568,7 @@ impl CoreIpc {
         channel: &str,
         args: &Value,
     ) -> Result<Option<Value>, Value> {
-        self.start_call(caller, dir, channel, args)?.wait()
+        self.start_call(caller, dir, channel, args)?.blocking_wait()
     }
 
     fn spawn_connect(
@@ -633,21 +670,22 @@ impl CoreIpc {
         }
 
         let (writer, mut write_rx) = async_mpsc::unbounded_channel::<WireFrame>();
-        let pending: Waiting = Arc::default();
-        let promoted = {
+        let pending = {
             let mut inner = self.lock();
             match &mut inner.phase {
                 Phase::Starting {
                     generation: current,
                     shutdown,
                     held,
+                    pending,
                     ..
                 } if *current == generation => {
                     let Some(stop_tx) = shutdown.take() else {
                         return;
                     };
                     let queued = std::mem::take(held);
-                    let mut next_id = 2u64;
+                    let pending = Arc::clone(pending);
+                    let mut next_id = FIRST_CALL;
                     for item in queued {
                         let id = next_id;
                         next_id += 1;
@@ -678,14 +716,11 @@ impl CoreIpc {
                         next_id,
                         _shutdown: stop_tx,
                     };
-                    true
+                    pending
                 }
-                _ => false,
+                _ => return,
             }
         };
-        if !promoted {
-            return;
-        }
         // The core answered: its start counts as a good one (`cores::answered`, the restart rule's reset).
         crate::cores::answered(generation);
 
@@ -945,6 +980,8 @@ fn unpack_bin_refs(value: &mut Value, bin: &[u8]) -> Result<(), Value> {
 enum AskThread {
     Ui,
     Shell,
+    #[cfg(windows)]
+    Clipboard,
     Blocking,
 }
 
@@ -964,6 +1001,7 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
             };
             let _ = window.unminimize();
             let _ = window.show();
+            crate::page_watch::visibility_changed(&window);
             Ok(json!(window.set_focus().is_ok()))
         }),
         "win.open" => (AskThread::Blocking, |_, params| {
@@ -1005,7 +1043,8 @@ fn port_ask(method: &str) -> Option<(AskThread, PortAsk)> {
         method if crate::core_shell::asks(method) => {
             let thread = match method {
                 _ if !cfg!(windows) => AskThread::Ui,
-                "clipboard.writePassword" => AskThread::Blocking,
+                #[cfg(windows)]
+                "clipboard.writePassword" => AskThread::Clipboard,
                 _ => AskThread::Shell,
             };
             (thread, crate::core_shell::run)
@@ -1123,6 +1162,10 @@ impl CoreIpc {
                     }
                 };
                 match thread {
+                    #[cfg(windows)]
+                    AskThread::Clipboard => {
+                        crate::native_services::clipboard::on_worker(move || work(Ok(())))
+                    }
                     AskThread::Shell => crate::native_services::shellops::dispatch(work),
                     AskThread::Ui => {
                         if let Err(error) = crate::runtime()
@@ -1283,7 +1326,14 @@ fn send_waiting(
     reply: Reply,
     answered: Answered,
 ) {
-    pending.relock().insert(id, (reply, answered));
+    {
+        let mut waiting = pending.relock();
+        // Dropped while startup held the call. Serialize with PendingCall::drop so a
+        // concurrent cancellation cannot leave a sender in the map after the drain.
+        if !reply.is_closed() {
+            waiting.insert(id, (reply, answered));
+        }
+    }
     if writer.send(frame).is_err()
         && let Some((reply, _)) = pending.relock().remove(&id)
     {
@@ -1443,6 +1493,89 @@ mod tests {
     use crate::registry::Identity;
     use std::io::{BufRead as _, BufReader as StdBufReader, Read as _, Write as _};
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc;
+
+    #[tokio::test(start_paused = true)]
+    async fn unanswered_calls_yield_and_settle_on_timeout_or_generation_loss() {
+        let ipc = CoreIpc::new();
+        ipc.starting(1);
+        let pending = ipc.call_method("pool.quitRisk", json!({})).unwrap();
+        let expired = ipc.call_method("pool.quitRisk", json!({})).unwrap();
+        let waiting = tokio::spawn(pending.wait());
+        let error = expired.wait_for(Duration::from_secs(1)).await.unwrap_err();
+        assert_eq!(error["code"], "timeout");
+        assert!(!waiting.is_finished());
+        ipc.ended(1);
+        assert_eq!(waiting.await.unwrap().unwrap_err()["code"], "core_exited");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_and_expired_receivers_release_their_slots_even_without_a_reply() {
+        let ipc = CoreIpc::new();
+        let (writer, _rx) = async_mpsc::unbounded_channel();
+        let pending = Waiting::default();
+        let (shutdown, _stopped) = oneshot::channel();
+        ipc.lock().phase = Phase::Ready {
+            generation: 71,
+            writer,
+            pending: pending.clone(),
+            next_id: 2,
+            _shutdown: shutdown,
+        };
+        let first = ipc.call_method("pool.quitRisk", json!({})).unwrap();
+        let second = ipc.call_method("pool.quitRisk", json!({})).unwrap();
+        let third = ipc.call_method("pool.quitRisk", json!({})).unwrap();
+        let cancelled = tokio::spawn(first.wait());
+        cancelled.abort();
+        assert!(cancelled.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            second.wait_for(Duration::from_secs(1)).await.unwrap_err()["code"],
+            "timeout"
+        );
+        assert_eq!(pending.relock().len(), 1);
+        deliver_reply(&pending, 71, json!({"id":4, "ok":true,"result":7}), None);
+        assert_eq!(third.wait().await, Ok(Some(json!(7))));
+        assert!(pending.relock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_ticket_mid_wait_keeps_its_successor_behind_the_first_call() {
+        let order = DispatchOrder::new();
+        let first = order.reserve("page").wait_turn().await;
+        let middle = order.reserve("page");
+        let last = order.reserve("page");
+        let middle = tokio::spawn(middle.wait_turn());
+        tokio::task::yield_now().await;
+        middle.abort();
+        assert!(matches!(middle.await, Err(error) if error.is_cancelled()));
+        let mut waiting = std::pin::pin!(last.wait_turn());
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("cancelled ticket released its successor too soon"),
+            _ = tokio::task::yield_now() => {}
+        }
+        drop(first);
+        drop(waiting.await);
+        assert!(order.state.relock().1.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_receivers_do_not_keep_the_last_senders_alive() {
+        let ipc = CoreIpc::new();
+        let (writer, _rx) = async_mpsc::unbounded_channel();
+        let (shutdown, _stopped) = oneshot::channel();
+        ipc.lock().phase = Phase::Ready {
+            generation: 73,
+            writer,
+            pending: Waiting::default(),
+            next_id: FIRST_CALL,
+            _shutdown: shutdown,
+        };
+        let call = ipc.call_method("pool.quitRisk", json!({})).unwrap();
+        drop(ipc);
+        let error = call.wait_for(Duration::from_secs(1)).await.unwrap_err();
+        assert_eq!(error["code"], "core_exited");
+    }
 
     fn test_addr(tag: &str) -> String {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1556,9 +1689,12 @@ mod tests {
         ] {
             assert_eq!(thread(method), Some(AskThread::Ui), "{method}");
         }
+        #[cfg(windows)]
+        assert_eq!(
+            thread("clipboard.writePassword"),
+            Some(AskThread::Clipboard)
+        );
         for method in [
-            #[cfg(windows)]
-            "clipboard.writePassword",
             "shell.trashItem",
             "fs.saveDestination",
             "fs.osThumbnail",
@@ -1626,14 +1762,15 @@ mod tests {
         let generation = 711;
         let (done, finished) = mpsc::channel();
         for (id, desktop, ok) in [(1, true, true), (2, true, false), (3, false, true)] {
-            let (reply, wait) = mpsc::channel();
+            let (reply, wait) = oneshot::channel();
             let call = PendingCall {
                 wait,
+                registration: None,
                 desktop,
                 removal: false,
             };
             let done = done.clone();
-            thread::spawn(move || done.send((id, call.wait())).unwrap());
+            thread::spawn(move || done.send((id, call.blocking_wait())).unwrap());
             let frame = json!({"id":id, "ok":ok, "result":{"value":id}, "error":{"code":"gone","message":"gone"}, "pushed":4});
             pending.lock().unwrap().insert(id, (reply, Answered::Ipc));
             deliver_reply(&pending, generation, frame, None);
@@ -1660,7 +1797,7 @@ mod tests {
     #[test]
     fn a_method_asking_for_its_tail_gets_the_raw_bin_and_its_whole_result() {
         let pending: Waiting = Arc::default();
-        let (reply, wait) = mpsc::channel();
+        let (reply, wait) = oneshot::channel();
         let tail = Tail::default();
         pending
             .lock()
@@ -1671,10 +1808,14 @@ mod tests {
         deliver_reply(&pending, 1, frame, Some(vec![0, 255, 7]));
         let call = PendingCall {
             wait,
+            registration: None,
             desktop: false,
             removal: false,
         };
-        assert_eq!(call.wait(), Ok(Some(json!({"status": 200, "headers": {}}))));
+        assert_eq!(
+            call.blocking_wait(),
+            Ok(Some(json!({"status": 200, "headers": {}})))
+        );
         assert_eq!(tail.lock().unwrap().as_deref(), Some(&[0, 255, 7][..]));
     }
 
@@ -1740,11 +1881,14 @@ mod tests {
             seen
         });
         ipc.set_policy(json!({}), Path::new("/p"));
-        assert_eq!(page.wait(), Ok(Some(json!("page"))));
-        assert_eq!(method.wait(), Ok(Some(json!({"value": true}))));
+        assert_eq!(page.blocking_wait(), Ok(Some(json!("page"))));
+        assert_eq!(method.blocking_wait(), Ok(Some(json!({"value": true}))));
         assert_eq!(ipc.user_data(), Some(PathBuf::from("/p")));
         // Sent at once on the ready connection; a refusal is the core's error.
-        let refused = ipc.call_method("pool.quitRisk", json!({})).unwrap().wait();
+        let refused = ipc
+            .call_method("pool.quitRisk", json!({}))
+            .unwrap()
+            .blocking_wait();
         assert_eq!(
             refused,
             Err(json!({"code": "internal", "message": "no hub"}))
@@ -2177,10 +2321,7 @@ mod tests {
                     )
                     .unwrap();
                 drop(turn);
-                tokio::task::spawn_blocking(move || pending.wait())
-                    .await
-                    .unwrap()
-                    .unwrap()
+                pending.wait().await.unwrap()
             });
 
             let ipc2 = Arc::clone(&ipc);
@@ -2195,10 +2336,7 @@ mod tests {
                     )
                     .unwrap();
                 drop(turn);
-                tokio::task::spawn_blocking(move || pending.wait())
-                    .await
-                    .unwrap()
-                    .unwrap()
+                pending.wait().await.unwrap()
             });
 
             // Drop the middle ticket early (simulating a validation error or non-Core route) before t1 finishes.
@@ -2220,10 +2358,7 @@ mod tests {
                     )
                     .unwrap();
                 drop(turn);
-                tokio::task::spawn_blocking(move || pending.wait())
-                    .await
-                    .unwrap()
-                    .unwrap()
+                pending.wait().await.unwrap()
             });
 
             h_drop.await.unwrap();
@@ -2268,7 +2403,7 @@ mod tests {
             out.flush().unwrap();
 
             // Expect all 48 sequential paired-page `prefs:set` calls on `connId = "7"` strictly
-            // in arrival order `0..48` even though response waiters run concurrently on `spawn_blocking`.
+            // in arrival order `0..48` even though response waiters run concurrently.
             let mut seen = Vec::with_capacity(COUNT);
             let mut ids = Vec::with_capacity(COUNT);
             for _ in 0..COUNT {
@@ -2295,7 +2430,7 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             // Mirror `main.rs` `dispatch`: synchronously register each `ipc.call` on the receive
-            // loop in arrival order, offloading only `pending.wait()` to `spawn_blocking`.
+            // loop in arrival order, awaiting the answers concurrently.
             let mut waiters = Vec::with_capacity(COUNT);
             for seq in 0..COUNT {
                 let pending = ipc
@@ -2313,7 +2448,7 @@ mod tests {
                         &json!([{"key":"theme","value":seq}]),
                     )
                     .unwrap();
-                waiters.push(tokio::task::spawn_blocking(move || pending.wait()));
+                waiters.push(tokio::spawn(pending.wait()));
             }
             for waiter in waiters.into_iter().rev() {
                 assert_eq!(waiter.await.unwrap().unwrap(), None);

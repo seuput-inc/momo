@@ -46,7 +46,9 @@ fn popup_request(call: Call) {
         (Some(x), Some(y)) => Some((x, y)),
         _ => None,
     };
-    ui::post(move || {
+    #[cfg(target_os = "macos")]
+    let empty = items.is_empty();
+    let show = move || {
         let owner = match win_id {
             Some(id) => match ui::window_handle(id) {
                 Some(handle) => handle,
@@ -58,7 +60,13 @@ fn popup_request(call: Call) {
             Ok(item_id) => call.ok(json!({ "itemId": item_id })),
             Err(message) => call.err("failed", format!("menu.popup: {message}")),
         }
-    });
+    };
+    #[cfg(target_os = "macos")]
+    if !empty {
+        return crate::sys_mac::on_main(show);
+    }
+    // No menu tracking for an empty template. Keep the normal validation and gone reply.
+    ui::post(show);
 }
 
 /// Shows `items` as a popup menu and returns the id of the chosen item (`None`: dismissed), reporting `menu.event`

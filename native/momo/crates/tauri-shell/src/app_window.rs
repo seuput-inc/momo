@@ -15,7 +15,7 @@ use crate::relock::Relock;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::WebviewWindow;
@@ -184,12 +184,21 @@ struct Record {
     url: Option<String>,
     last_reload: Option<Instant>,
     /// The pending stuck-page restart.
-    hang: Option<u64>,
+    hang: Option<tokio::sync::watch::Receiver<()>>,
     crash_offered: bool,
 }
 
 static RECORDS: LazyLock<Mutex<HashMap<u64, Record>>> = LazyLock::new(Mutex::default);
 impl Record {
+    /// Both the timer and the posted UI callback can race a hide or a new
+    /// hang. Never consume a newer timer or restart for a closed channel.
+    fn take_restart(&mut self, timer: &tokio::sync::watch::Receiver<()>) -> bool {
+        self.hang
+            .take_if(|pending| pending.same_channel(timer))
+            .is_some()
+            && timer.has_changed().is_ok()
+    }
+
     /// The `win.op` that first shows the window, and the window; nothing once it was shown, nor for one its launch
     /// keeps in the tray.
     fn show(&mut self, headless: bool) -> Option<(u64, &'static str)> {
@@ -220,7 +229,6 @@ impl Record {
     }
 }
 
-static HANGS: AtomicU64 = AtomicU64::new(0);
 /// One changed-resources prompt per run, even when declined: a page reading stale resources keeps failing.
 static RESOURCES_PROMPTED: AtomicBool = AtomicBool::new(false);
 
@@ -395,21 +403,19 @@ pub fn set_run_progress(state: &str) {
         _ => ("", -1.0),
     };
     let progress = crate::native_ui::progress(value, None);
-    let windows: Vec<u64> = records().values().map(|record| record.win).collect();
     #[cfg(target_os = "macos")]
     {
         crate::sys_mac::app::set_badge(badge);
-        if !windows.is_empty() {
-            use crate::native_ui::{PROGRESS_TOTAL, Progress};
-            crate::sys_mac::window::set_dock_progress(match progress {
-                Progress::Normal(n) => Some(Some(n as f64 / PROGRESS_TOTAL as f64)),
-                _ => None,
-            });
-        }
+        use crate::native_ui::{PROGRESS_TOTAL, Progress};
+        crate::sys_mac::window::set_dock_progress(match progress {
+            Progress::Normal(n) => Some(Some(n as f64 / PROGRESS_TOTAL as f64)),
+            _ => None,
+        });
     }
     #[cfg(windows)]
     {
         let _ = badge;
+        let windows: Vec<u64> = records().values().map(|record| record.win).collect();
         for win in windows {
             if let Some(hwnd) = crate::ui::window_handle(win) {
                 crate::sys::taskbar::set_progress(hwnd, progress);
@@ -455,23 +461,26 @@ pub fn unresponsive(wc: u64) {
         "Renderer stopped responding",
         None,
     );
-    let token = HANGS.fetch_add(1, Ordering::SeqCst) + 1;
-    if with(wc, |record| record.hang = Some(token)).is_none() {
+    let Some(mut timer) = runtime()
+        .registry
+        .lock()
+        .expect("registry")
+        .watched(wc)
+        .and_then(|(_, watch)| watch.restart_timer())
+    else {
+        return;
+    };
+    if with(wc, |record| record.hang = Some(timer.clone())).is_none() {
         return;
     }
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(HANG_RESTART).await;
-        crate::ui::run(move || restart_stuck(wc, token));
+        let _ = tokio::time::timeout(HANG_RESTART, timer.changed()).await;
+        crate::ui::run(move || restart_stuck(wc, timer));
     });
 }
 
-fn restart_stuck(wc: u64, token: u64) {
-    if with(wc, |record| {
-        record.hang.take_if(|pending| *pending == token)
-    })
-    .flatten()
-    .is_none()
-    {
+fn restart_stuck(wc: u64, timer: tokio::sync::watch::Receiver<()>) {
+    if with(wc, |record| record.take_restart(&timer)) != Some(true) {
         return;
     }
     runtime_log(
@@ -504,6 +513,7 @@ pub fn process_gone(wc: u64, details: &Value, killed: bool) {
     // A page ended for being stuck loads again whatever the crash cooldown says: a stuck page is worse than a reload
     // loop, and its restart already waited out the grace.
     let Some(reload) = with(wc, |record| {
+        record.hang = None;
         let reload = killed || should_reload(&reason, record.last_reload, now);
         if reload && !changed {
             record.last_reload = Some(now);
@@ -603,19 +613,11 @@ fn ask_restart(
         crate::native_chrome::dialog::present(
             win,
             format!("window.{kind}"),
-            options,
-            |owner, options| {
-                use shell_core::dialog_spec::{DialogCancel, MessageBoxSpec};
-                #[cfg(windows)]
-                use shell_core::sys::dialogs as native;
-                #[cfg(target_os = "macos")]
-                use shell_core::sys_mac::dialogs as native;
-                let spec = MessageBoxSpec::from_json(options);
-                native::message_box(owner, &spec, &DialogCancel::default())
-                    .map(|shown| json!(shown.response))
-            },
+            crate::native_chrome::dialog::Dialog::Message(
+                shell_core::dialog_spec::MessageBoxSpec::from_json(&options),
+            ),
             move |answer| {
-                if answer == Ok(json!(0)) {
+                if answer.is_ok_and(|value| value["response"] == 0) {
                     restart(asker);
                 }
             },
@@ -676,6 +678,32 @@ mod tests {
             hang: None,
             crash_offered: false,
         }
+    }
+
+    #[test]
+    fn queued_restart_cannot_kill_a_hidden_page_or_consume_its_replacement_timer() {
+        use crate::page_watch::{Activity, Watch};
+
+        let mut record = record(None, Instant::now());
+        let mut watch = Watch::default();
+        watch.document_started();
+        assert!(watch.engine_unresponsive());
+        let old = watch.restart_timer().unwrap();
+        record.hang = Some(old.clone());
+        watch.turn(Duration::ZERO, Activity::Hidden);
+        assert!(!record.take_restart(&old));
+        assert!(record.hang.is_none());
+
+        watch.turn(Duration::ZERO, Activity::Settled);
+        assert!(watch.engine_unresponsive());
+        let fresh = watch.restart_timer().unwrap();
+        record.hang = Some(fresh.clone());
+        assert!(!record.take_restart(&old));
+        assert!(record.take_restart(&fresh));
+        assert!(!record.take_restart(&fresh));
+
+        watch.process_gone();
+        assert!(fresh.has_changed().is_err());
     }
 
     #[test]

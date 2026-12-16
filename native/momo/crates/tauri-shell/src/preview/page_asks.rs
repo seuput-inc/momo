@@ -110,11 +110,6 @@ fn save_options(downloads: &std::path::Path, name: &str) -> Value {
 /// The chosen file, over the window of the asking app page `params.wc`; None when cancelled.
 #[cfg(any(windows, target_os = "macos"))]
 fn save_destination(params: &Value, name: &str) -> Result<Option<String>, WireError> {
-    #[cfg(windows)]
-    use shell_core::sys::dialogs as native;
-    #[cfg(target_os = "macos")]
-    use shell_core::sys_mac::dialogs as native;
-
     let win = params["wc"]
         .as_u64()
         .and_then(|wc| {
@@ -127,30 +122,14 @@ fn save_destination(params: &Value, name: &str) -> Result<Option<String>, WireEr
         })
         .ok_or_else(|| WireError::new("no_window", "No window to show the save dialog in"))?;
     let options = save_options(&runtime().downloads, name);
-    let (send, receive) = std::sync::mpsc::channel();
-    crate::native_chrome::dialog::present(
-        Some(win),
-        "dialog.saveDialog".into(),
-        options,
-        |owner, options| {
-            Ok(native::save_dialog(
-                owner,
-                &shell_core::dialog_spec::FileDialogSpec::from_json(options),
-            )?
-            .map_or(Value::Null, Value::String))
-        },
-        move |result| {
-            let _ = send.send(result);
-        },
-    );
-    let chosen = receive
-        .recv()
-        .map_err(|_| WireError::new("failed", "the dialog could not be shown"))?
-        .map_err(|message| WireError::new("failed", message))?;
-    Ok(chosen
-        .as_str()
-        .filter(|path| !path.is_empty())
-        .map(str::to_owned))
+    crate::page_dialogs::save(win, options).map_err(|error| {
+        WireError::new(
+            "failed",
+            error["message"]
+                .as_str()
+                .unwrap_or("the dialog could not be shown"),
+        )
+    })
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

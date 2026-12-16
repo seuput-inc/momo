@@ -81,11 +81,23 @@ pub(crate) fn write_password(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Win32 can wait for a clipboard owner to render a format. Run the access and any
-/// retry delay on a blocking worker.
+/// Win32 can wait for another owner to render a format. One consumer preserves
+/// submission order across host, core and expiry calls, without occupying a thread
+/// when idle. A panic in one blocking operation does not stop the queue.
 #[cfg(any(windows, test))]
-fn on_worker(work: impl FnOnce() + Send + 'static) {
-    tauri::async_runtime::spawn_blocking(work);
+pub(crate) fn on_worker(work: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static QUEUE: std::sync::LazyLock<tokio::sync::mpsc::UnboundedSender<Job>> =
+        std::sync::LazyLock::new(|| {
+            let (send, mut jobs) = tokio::sync::mpsc::unbounded_channel::<Job>();
+            tauri::async_runtime::spawn(async move {
+                while let Some(job) = jobs.recv().await {
+                    let _ = tauri::async_runtime::spawn_blocking(job).await;
+                }
+            });
+            send
+        });
+    let _ = QUEUE.send(Box::new(work));
 }
 
 #[cfg(test)]
@@ -120,6 +132,28 @@ mod tests {
         assert_eq!(result.try_recv(), Err(mpsc::TryRecvError::Empty));
         release.send(()).unwrap();
         assert_eq!(result.recv().unwrap(), Ok(()));
+    }
+
+    #[test]
+    fn queued_clipboard_reads_follow_every_prior_write() {
+        use std::sync::mpsc;
+        let (send, receive) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        let first = send.clone();
+        super::on_worker(move || {
+            release.recv().unwrap();
+            first.send(0).unwrap();
+        });
+        for n in 1..=64 {
+            let done = send.clone();
+            super::on_worker(move || done.send(n).unwrap());
+        }
+        resume.send(()).unwrap();
+        drop(send);
+        assert_eq!(
+            receive.into_iter().collect::<Vec<_>>(),
+            (0..=64).collect::<Vec<_>>()
+        );
     }
 
     #[test]

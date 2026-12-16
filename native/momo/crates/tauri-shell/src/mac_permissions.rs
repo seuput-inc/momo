@@ -430,7 +430,7 @@ mod os {
             .map_err(|error| error.to_string())
             .and_then(|pending| {
                 pending
-                    .wait_for(Duration::from_secs(10))
+                    .blocking_wait_for(Duration::from_secs(10))
                     .map_err(|e| e.to_string())
             });
             if let Err(error) = written {

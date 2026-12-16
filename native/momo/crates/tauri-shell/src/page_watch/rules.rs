@@ -34,6 +34,7 @@ impl Clock {
 /// What the page is doing at a turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activity {
+    Hidden,
     Settled,
     Loading,
     /// Its Web Inspector is open: a script paused there answers nothing, and that is not a frozen page.
@@ -54,6 +55,8 @@ enum Phase {
     /// No document to ask: before the first load, and after the content process ended.
     #[default]
     Empty,
+    /// Suspended probes have no deadline. Resume with a fresh probe id.
+    Hidden,
     /// No probe is out; the last one was sent `since` ago.
     Resting { since: Duration },
     /// Probe `id` is out and has not answered for `waited`.
@@ -65,13 +68,30 @@ enum Phase {
 pub struct Watch {
     phase: Phase,
     last_probe: u64,
-    /// Node heard `unresponsive` and not yet `responsive`.
-    unresponsive: bool,
+    /// The first probe whose success can report recovery, including late
+    /// answers after hiding. Only the current visible hang can cause a restart.
+    recover_from: Option<u64>,
+    restart: Option<tokio::sync::watch::Sender<()>>,
     /// The host asked for this content process to end (`forcefullyCrashRenderer`).
     killing: bool,
 }
 
 impl Watch {
+    pub fn suspended(&self) -> bool {
+        self.phase == Phase::Hidden
+    }
+
+    /// Closing this channel wakes the grace timer and invalidates a restart
+    /// already posted to the UI thread. Each new hang gets its own channel.
+    pub fn restart_timer(&self) -> Option<tokio::sync::watch::Receiver<()>> {
+        self.restart.as_ref().map(|sender| sender.subscribe())
+    }
+
+    fn begin_hang(&mut self, probe: u64) {
+        self.recover_from = Some(probe);
+        self.restart = Some(tokio::sync::watch::Sender::new(()));
+    }
+
     /// A document started in the page: it is asked from now on.
     pub fn document_started(&mut self) {
         self.killing = false;
@@ -84,14 +104,22 @@ impl Watch {
 
     /// `step` more time passed (see [`Clock::step`]).
     pub fn turn(&mut self, step: Duration, activity: Activity) -> Option<Step> {
+        if self.phase != Phase::Empty && activity == Activity::Hidden {
+            self.restart = None;
+            self.phase = Phase::Hidden;
+            return None;
+        }
+        if self.suspended() && activity != Activity::Inspected {
+            self.phase = Phase::Resting { since: PROBE_EVERY };
+        }
         match &mut self.phase {
-            Phase::Empty => None,
+            Phase::Empty | Phase::Hidden => None,
             Phase::Resting { since } => {
                 *since = since.saturating_add(step);
                 let due = match activity {
                     Activity::Settled => *since >= PROBE_EVERY,
                     Activity::Loading => *since >= LOAD_GRACE,
-                    Activity::Inspected => false,
+                    Activity::Hidden | Activity::Inspected => false,
                 };
                 if !due {
                     return None;
@@ -108,10 +136,10 @@ impl Watch {
                     return None;
                 }
                 *waited = waited.saturating_add(step);
-                if self.unresponsive || *waited < UNRESPONSIVE_AFTER {
+                if self.restart.is_some() || *waited < UNRESPONSIVE_AFTER {
                     return None;
                 }
-                self.unresponsive = true;
+                self.begin_hang(self.last_probe);
                 Some(Step::Unresponsive)
             }
         }
@@ -119,7 +147,18 @@ impl Watch {
 
     /// The page answered probe `id`. True when Node must hear `responsive`.
     pub fn answered(&mut self, id: u64) -> bool {
-        self.settle(id) && std::mem::take(&mut self.unresponsive)
+        self.settle(id);
+        // A show may already have started another probe. Only an answer to
+        // that probe resets its deadline, but either answer proves recovery.
+        if self
+            .recover_from
+            .is_some_and(|first| (first..=self.last_probe).contains(&id))
+        {
+            self.recover_from = None;
+            self.restart = None;
+            return true;
+        }
+        false
     }
 
     /// Probe `id` ended with no answer from the page (the engine refused it, or the content process ended).
@@ -127,20 +166,26 @@ impl Watch {
         self.settle(id);
     }
 
-    fn settle(&mut self, id: u64) -> bool {
-        match self.phase {
-            Phase::Asked { id: out, waited } if out == id => {
-                self.phase = Phase::Resting { since: waited };
-                true
-            }
-            _ => false,
+    fn settle(&mut self, id: u64) {
+        if let Phase::Asked { id: out, waited } = self.phase
+            && out == id
+        {
+            self.phase = Phase::Resting { since: waited };
         }
     }
 
     /// The engine itself reported the page unresponsive (WebView2 only). True when Node must hear `unresponsive`.
     #[cfg_attr(not(any(windows, test)), allow(dead_code))]
     pub fn engine_unresponsive(&mut self) -> bool {
-        self.phase != Phase::Empty && !std::mem::replace(&mut self.unresponsive, true)
+        if self.restart.is_some() {
+            return false;
+        }
+        self.begin_hang(match self.phase {
+            Phase::Empty | Phase::Hidden => return false,
+            Phase::Asked { id, .. } => id,
+            Phase::Resting { .. } => self.last_probe + 1,
+        });
+        true
     }
 
     /// The host is about to end this page's content process; `false` takes back a kill that failed.
@@ -151,7 +196,8 @@ impl Watch {
     /// The content process ended, and its document with it. True when the host ended it itself.
     pub fn process_gone(&mut self) -> bool {
         self.phase = Phase::Empty;
-        self.unresponsive = false;
+        self.restart = None;
+        self.recover_from = None;
         std::mem::take(&mut self.killing)
     }
 }
@@ -173,6 +219,137 @@ mod tests {
         (1..=seconds)
             .filter_map(|second| watch.turn(SECOND, activity).map(|step| (second, step)))
             .collect()
+    }
+
+    #[test]
+    fn hiding_after_webview2_reports_a_hang_between_probes_restarts_the_deadline_on_show() {
+        let mut watch = loaded();
+        watch.turn(PROBE_EVERY, Activity::Settled);
+        assert!(!watch.answered(1));
+        assert!(watch.engine_unresponsive());
+        let old = watch.restart_timer().unwrap();
+        watch.turn(Duration::ZERO, Activity::Hidden);
+        assert!(old.has_changed().is_err());
+        assert!(!watch.engine_unresponsive());
+        assert_eq!(
+            watch.turn(Duration::ZERO, Activity::Settled),
+            Some(Step::Probe(2))
+        );
+        assert_eq!(turns(&mut watch, 19, Activity::Settled), []);
+        assert_eq!(
+            watch.turn(SECOND, Activity::Settled),
+            Some(Step::Unresponsive)
+        );
+    }
+
+    #[test]
+    fn a_failed_timed_out_probe_does_not_leave_a_restart_across_hides() {
+        let mut watch = loaded();
+        for probe in 1..=3 {
+            assert_eq!(
+                watch.turn(PROBE_EVERY, Activity::Settled),
+                Some(Step::Probe(probe))
+            );
+            assert_eq!(
+                watch.turn(UNRESPONSIVE_AFTER, Activity::Settled),
+                Some(Step::Unresponsive)
+            );
+            let timer = watch.restart_timer().unwrap();
+            watch.failed(probe);
+            assert!(timer.has_changed().is_ok());
+            assert_eq!(turns(&mut watch, 60, Activity::Hidden), []);
+            assert!(timer.has_changed().is_err());
+        }
+        assert_eq!(
+            watch.turn(Duration::ZERO, Activity::Settled),
+            Some(Step::Probe(4))
+        );
+        assert!(watch.answered(4));
+    }
+
+    #[test]
+    fn a_second_hide_and_show_gives_webview2_a_fresh_hang_report() {
+        let mut watch = loaded();
+        for id in 1..=3 {
+            watch.turn(Duration::ZERO, Activity::Hidden);
+            assert_eq!(
+                watch.turn(Duration::ZERO, Activity::Settled),
+                Some(Step::Probe(id))
+            );
+            assert!(watch.engine_unresponsive());
+            assert!(!watch.engine_unresponsive());
+        }
+        assert!(!watch.answered(1));
+        assert!(watch.answered(3));
+    }
+
+    #[test]
+    fn a_hidden_page_can_recover_during_the_restart_grace() {
+        let mut watch = loaded();
+        assert_eq!(
+            watch.turn(PROBE_EVERY, Activity::Settled),
+            Some(Step::Probe(1))
+        );
+        assert_eq!(
+            watch.turn(UNRESPONSIVE_AFTER, Activity::Settled),
+            Some(Step::Unresponsive)
+        );
+        assert_eq!(watch.turn(Duration::ZERO, Activity::Hidden), None);
+        assert!(!watch.answered(0));
+        assert!(
+            watch.answered(1),
+            "responsive must cancel the pending restart"
+        );
+        assert!(!watch.answered(1));
+        assert!(watch.suspended());
+        assert_eq!(turns(&mut watch, 60, Activity::Hidden), []);
+        assert_eq!(
+            watch.turn(Duration::ZERO, Activity::Settled),
+            Some(Step::Probe(2))
+        );
+        assert_eq!(
+            watch.turn(UNRESPONSIVE_AFTER, Activity::Settled),
+            Some(Step::Unresponsive)
+        );
+    }
+
+    #[test]
+    fn a_second_hide_does_not_discard_a_newer_probes_recovery() {
+        let mut watch = loaded();
+        turns(&mut watch, 25, Activity::Settled);
+        watch.turn(Duration::ZERO, Activity::Hidden);
+        assert_eq!(
+            watch.turn(Duration::ZERO, Activity::Settled),
+            Some(Step::Probe(2))
+        );
+        watch.turn(Duration::ZERO, Activity::Hidden);
+        assert!(watch.answered(2));
+        assert!(!watch.answered(1));
+    }
+
+    #[test]
+    fn hiding_retires_an_outstanding_probe_and_showing_probes_once_immediately() {
+        let mut watch = loaded();
+        assert_eq!(
+            watch.turn(PROBE_EVERY, Activity::Settled),
+            Some(Step::Probe(1))
+        );
+        assert_eq!(turns(&mut watch, 600, Activity::Hidden), []);
+        assert!(!watch.engine_unresponsive());
+        assert_eq!(
+            watch.turn(Duration::ZERO, Activity::Settled),
+            Some(Step::Probe(2))
+        );
+        assert!(!watch.answered(1));
+        assert_eq!(turns(&mut watch, 10, Activity::Settled), []);
+        assert!(!watch.answered(2));
+        assert_eq!(watch.turn(SECOND, Activity::Hidden), None);
+        assert_eq!(watch.turn(SECOND, Activity::Inspected), None);
+        assert_eq!(
+            watch.turn(Duration::ZERO, Activity::Settled),
+            Some(Step::Probe(3))
+        );
+        assert_eq!(watch.turn(Duration::ZERO, Activity::Settled), None);
     }
 
     #[test]

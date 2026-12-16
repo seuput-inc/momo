@@ -299,31 +299,24 @@ impl Registry {
             .map(|page| (page.identity.wc, page.label.clone()))
             .collect()
     }
-    /// One turn of the watch over the live app pages: what each asks of the host. `inspected` names the pages whose
-    /// Web Inspector is open.
+    /// One periodic turn or visibility change. Only the live document can start an outbox probe.
     pub fn watch_turn(
         &mut self,
+        wc: u64,
         step: Duration,
-        inspected: &HashSet<u64>,
-    ) -> Vec<(Identity, Step)> {
-        self.pages
-            .values_mut()
-            .filter(|page| page.state == PageState::Live)
-            .filter_map(|page| {
-                let activity = if inspected.contains(&page.identity.wc) {
-                    Activity::Inspected
-                } else if page.loading {
-                    Activity::Loading
-                } else {
-                    Activity::Settled
-                };
-                let step = page.watch.as_mut()?.turn(step, activity)?;
-                if let Step::Probe(probe) = step {
-                    page.outbox.probe_started(probe, std::time::Instant::now());
-                }
-                Some((page.identity, step))
-            })
-            .collect()
+        activity: Activity,
+    ) -> Option<(Identity, Step)> {
+        let page = self.pages.get_mut(&wc).filter(|page| page.live_app())?;
+        let activity = if page.loading && activity == Activity::Settled {
+            Activity::Loading
+        } else {
+            activity
+        };
+        let step = page.watch.as_mut()?.turn(step, activity)?;
+        if let Step::Probe(probe) = step {
+            page.outbox.probe_started(probe, std::time::Instant::now());
+        }
+        Some((page.identity, step))
     }
     pub fn set_parent(&mut self, wc: u64, parent: Option<u64>) -> Result<(), &'static str> {
         if parent.is_some_and(|win| {
@@ -436,11 +429,22 @@ mod tests {
 
     /// What `seconds` one-second turns of the watch ask of the host, by page.
     fn watch_turns(registry: &mut Registry, seconds: u64, inspected: &[u64]) -> Vec<(u64, Step)> {
-        let inspected = inspected.iter().copied().collect();
-        (0..seconds)
-            .flat_map(|_| registry.watch_turn(Duration::from_secs(1), &inspected))
-            .map(|(identity, step)| (identity.wc, step))
-            .collect()
+        let mut result = Vec::new();
+        for _ in 0..seconds {
+            for (wc, _) in registry.watched_labels() {
+                let activity = if inspected.contains(&wc) {
+                    Activity::Inspected
+                } else {
+                    Activity::Settled
+                };
+                if let Some((identity, step)) =
+                    registry.watch_turn(wc, Duration::from_secs(1), activity)
+                {
+                    result.push((identity.wc, step));
+                }
+            }
+        }
+        result
     }
     fn load(registry: &mut Registry, wc: u64) {
         registry

@@ -141,8 +141,8 @@ fn native_window_notice(params: Value, answer: Answer) -> RequestRoute {
     match params["kind"].as_str() {
         Some("resources") => {
             let risk = call_core("pool.quitRisk", json!({}));
-            std::thread::spawn(move || {
-                let risk = wait_core("pool.quitRisk", risk).unwrap_or_default();
+            tauri::async_runtime::spawn(async move {
+                let risk = wait_core("pool.quitRisk", risk).await.unwrap_or_default();
                 let count = |key: &str| risk[key].as_u64().unwrap_or(0).to_string();
                 answer(Ok(restart_dialog(
                     lang,
@@ -195,8 +195,11 @@ fn restart_dialog(lang: crate::labels::Lang, working: &str, total: &str) -> Valu
 /// cannot answer fails the request as an unanswered Node did, so the tray logs it and offers a check.
 fn native_tray_update(_params: Value, answer: Answer) -> RequestRoute {
     let started = call_core("appUpdate.tray", json!({}));
-    std::thread::spawn(move || {
-        let outcome = started.and_then(crate::core_ipc::PendingCall::wait);
+    tauri::async_runtime::spawn(async move {
+        let outcome = match started {
+            Ok(call) => call.wait().await,
+            Err(error) => Err(error),
+        };
         answer(match outcome {
             Ok(value) => Ok(value.unwrap_or(Value::Null)),
             Err(error) => Err(WireError::new(
@@ -216,9 +219,7 @@ fn native_tray_update(_params: Value, answer: Answer) -> RequestRoute {
 fn native_tray_run_update(data: Value) -> EventRoute {
     if let Some(action @ ("check" | "download" | "install")) = data["action"].as_str() {
         let started = call_core("appUpdate.run", json!({"action": action}));
-        std::thread::spawn(move || {
-            let _ = wait_core("appUpdate.run", started);
-        });
+        tauri::async_runtime::spawn(wait_core("appUpdate.run", started));
     }
     EventRoute::Handled
 }
@@ -255,7 +256,7 @@ fn native_child_process_gone(data: Value) -> EventRoute {
     let relaunch = relaunch.then(relauncher);
     std::thread::spawn(move || {
         for started in written {
-            if let Err(error) = started.and_then(|call| call.wait_for(RELAUNCH_LOG_WAIT)) {
+            if let Err(error) = started.and_then(|call| call.blocking_wait_for(RELAUNCH_LOG_WAIT)) {
                 log::log(
                     "native_sink.core_failed",
                     json!({"method": "logs.runtime", "error": error}),
@@ -303,9 +304,7 @@ fn native_window_log(data: Value) -> EventRoute {
     let mut context = runtime_log_context();
     context["windowId"] = json!(wc);
     let written = write_runtime_log(context, data["entry"].clone());
-    std::thread::spawn(move || {
-        let _ = wait_core("logs.runtime", written);
-    });
+    tauri::async_runtime::spawn(wait_core("logs.runtime", written));
     EventRoute::Handled
 }
 
@@ -314,15 +313,13 @@ fn native_window_log(data: Value) -> EventRoute {
 /// logged.
 pub(crate) fn write_runtime_line(report: Value) {
     let written = write_runtime_log(runtime_log_context(), report);
-    std::thread::spawn(move || {
-        let _ = wait_core("logs.runtime", written);
-    });
+    tauri::async_runtime::spawn(wait_core("logs.runtime", written));
 }
 
 /// The last quit report must reach the writer before the core's stdin closes.
 pub(crate) fn write_runtime_line_blocking(report: Value, timeout: Duration) {
     if let Err(error) =
-        write_runtime_log(runtime_log_context(), report).and_then(|c| c.wait_for(timeout))
+        write_runtime_log(runtime_log_context(), report).and_then(|c| c.blocking_wait_for(timeout))
     {
         log::log("quit.log_failed", json!({"error":error}));
     }
@@ -352,9 +349,7 @@ pub(crate) fn page_error_report(caller: &crate::ipc_router::Caller, report: &Val
         };
     }
     let written = write_runtime_log(context, report);
-    std::thread::spawn(move || {
-        let _ = wait_core("logs.runtime", written);
-    });
+    tauri::async_runtime::spawn(wait_core("logs.runtime", written));
     Value::Null
 }
 
@@ -390,7 +385,7 @@ fn open_models_config(
         );
     }
     let answer = call_core("models.path", json!({"dir": agent_dir, "create": true}))
-        .and_then(crate::core_ipc::PendingCall::wait)?;
+        .and_then(crate::core_ipc::PendingCall::blocking_wait)?;
     let Some(file) = answer
         .as_ref()
         .and_then(|answer| answer["path"].as_str())
@@ -488,9 +483,16 @@ fn call_core(method: &'static str, params: Value) -> Result<crate::core_ipc::Pen
     crate::core_ipc::call_method(method, params)
 }
 
-/// `call_core`'s answer (blocks: never on the UI thread); a failure is logged and `None`.
-fn wait_core(method: &str, started: Result<crate::core_ipc::PendingCall, Value>) -> Option<Value> {
-    match started.and_then(crate::core_ipc::PendingCall::wait) {
+/// Log a failure even when no caller needs the receipt.
+async fn wait_core(
+    method: &str,
+    started: Result<crate::core_ipc::PendingCall, Value>,
+) -> Option<Value> {
+    let outcome = match started {
+        Ok(call) => call.wait().await,
+        Err(error) => Err(error),
+    };
+    match outcome {
         Ok(value) => value,
         Err(error) => {
             log::log(
