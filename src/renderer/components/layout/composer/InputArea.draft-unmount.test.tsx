@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as ShellMode from "../../../hooks/use-shell-mode";
 import { resetHardwareKeyboardForTests } from "../../../lib/hardware-keyboard";
+import { loadDraft } from "./draft-persistence";
 import { cleanup, mount, typeInto, unmount } from "./InputArea.test-harness";
 
 /** The page's localStorage, in place before InputArea reads it at import. */
@@ -41,11 +42,12 @@ describe("the draft when the composer leaves the screen", () => {
 	it("is saved at once when the composer unmounts before its pause-save ran (a crash at the root, web-boot's stale-page reload)", async () => {
 		await mount();
 		await typeInto("half a thought");
+		const saved = () => loadDraft(localStorage, { session: "local|session|s1" }, Number.POSITIVE_INFINITY)?.text;
 		// Unmounted within the save's pause: nothing is in storage yet.
-		expect(storage.get("omp.composerDrafts")).toBeUndefined();
+		expect(saved()).toBeUndefined();
 		await unmount();
-		expect(JSON.parse(storage.get("omp.composerDrafts") ?? "{}")).toMatchObject({
-			"local|session|s1": { text: "half a thought" },
-		});
+		expect(saved()).toBe("half a thought");
+		// Filed under the session's own entry, not one entry holding every draft.
+		expect(storage.get("omp.composerDraft:local|session|s1")).toBe("half a thought");
 	});
 });

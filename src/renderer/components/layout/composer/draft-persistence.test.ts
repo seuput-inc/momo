@@ -2,6 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import type { ComposerImage } from "../../../stores/composer";
 import { draftKeys, loadDraft, saveDraft } from "./draft-persistence";
 
+/** The values `setItem` stored, in order. */
+function recordWrites(storage: Storage): string[] {
+	const written: string[] = [];
+	const setItem = storage.setItem.bind(storage);
+	storage.setItem = (key, value) => {
+		written.push(value);
+		setItem(key, value);
+	};
+	return written;
+}
+
 function memoryStorage(): Storage {
 	const items = new Map<string, string>();
 	return {
@@ -77,6 +88,83 @@ describe("composer draft persistence", () => {
 		expect(loadDraft(storage, keys, 3)?.text).toBe("fresh");
 	});
 
+	it("writes only the draft that changed, never the other 49 again", () => {
+		const storage = memoryStorage();
+		const text = (i: number) => `draft ${i} `.repeat(200);
+		for (let i = 0; i < 50; i++) saveDraft(storage, { session: `local|session|s${i}` }, text(i), { now: i + 1 });
+		const written = recordWrites(storage);
+		const stringify = vi.spyOn(JSON, "stringify");
+		saveDraft(storage, { session: "local|session|s7" }, "draft 7 edited", { now: 100 });
+		const serialized = stringify.mock.results.map(result => String(result.value)).join("\n");
+		stringify.mockRestore();
+		const stored = written.join("\n");
+		expect(stored).toContain("draft 7 edited");
+		for (let i = 0; i < 50; i++) {
+			if (i === 7) continue;
+			expect(stored).not.toContain(`draft ${i} `);
+			expect(serialized).not.toContain(`draft ${i} `);
+		}
+		// The edit and a few lines of bookkeeping, not 50 drafts of 1,600 characters.
+		expect(stored.length).toBeLessThan(4000);
+		expect(loadDraft(storage, { session: "local|session|s3" }, 200)?.text).toBe(text(3));
+		expect(loadDraft(storage, { session: "local|session|s7" }, 200)?.text).toBe("draft 7 edited");
+		// Saving what is already saved writes nothing.
+		written.length = 0;
+		saveDraft(storage, { session: "local|session|s7" }, "draft 7 edited", { now: 101 });
+		expect(written).toEqual([]);
+	});
+
+	it("moves the drafts of the old single entry to their own on first use, losing none", () => {
+		const storage = memoryStorage();
+		const picture = { id: "p1", name: "p.png", mimeType: "image/png" };
+		const legacy = {
+			"local|session|/s/a.jsonl": { text: "draft a", at: 10 },
+			"local|session|/s/new.jsonl": { text: "typed before quitting", at: 20, images: [picture] },
+			"local|folder|/p": {
+				text: "typed before quitting",
+				at: 20,
+				session: "local|session|/s/new.jsonl",
+				images: [picture],
+			},
+			"studio|session|/s/b.jsonl": { text: "on the host", at: 5 },
+			"local|session|picture-only": { text: "", at: 7, images: [picture] },
+		};
+		storage.setItem("omp.composerDrafts", JSON.stringify(legacy));
+		const a = draftKeys({ sessionFile: "/s/a.jsonl", empty: false });
+		const host = draftKeys({ device: "studio", sessionFile: "/s/b.jsonl", empty: false });
+		const typed = draftKeys({ sessionFile: "/s/new.jsonl", cwd: "/p", empty: true });
+		const next = draftKeys({ sessionFile: "/s/next.jsonl", cwd: "/p", empty: true });
+		if (!a || !host || !typed || !next) throw new Error("keys");
+		expect(loadDraft(storage, a, 100)).toEqual({ text: "draft a", at: 10 });
+		// Moved, so the old entry is no longer read or written.
+		expect(storage.getItem("omp.composerDrafts")).toBeNull();
+		expect(loadDraft(storage, host, 100)).toEqual({ text: "on the host", at: 5 });
+		expect(loadDraft(storage, typed, 100)).toEqual({ text: "typed before quitting", at: 20, images: [picture] });
+		expect(loadDraft(storage, { session: "local|session|picture-only" }, 100)).toEqual({
+			text: "",
+			at: 7,
+			images: [picture],
+		});
+		// The folder copy still goes to the next empty session there after a relaunch, once.
+		expect(loadDraft(storage, next, 100, 150)).toEqual({ text: "typed before quitting", at: 150, images: [picture] });
+		expect(
+			loadDraft(storage, draftKeys({ sessionFile: "/s/other.jsonl", cwd: "/p", empty: true })!, 200),
+		).toBeUndefined();
+		// A draft another window of the old version wrote meanwhile is moved too, and the newer of two copies wins.
+		storage.setItem(
+			"omp.composerDrafts",
+			JSON.stringify({
+				"local|session|/s/a.jsonl": { text: "draft a, later", at: 30 },
+				"local|session|/s/c.jsonl": { text: "draft c", at: 31 },
+				"studio|session|/s/b.jsonl": { text: "older than the moved one", at: 1 },
+			}),
+		);
+		expect(loadDraft(storage, a, 100)?.text).toBe("draft a, later");
+		expect(loadDraft(storage, { session: "local|session|/s/c.jsonl" }, 100)?.text).toBe("draft c");
+		expect(loadDraft(storage, host, 100)?.text).toBe("on the host");
+		expect(storage.getItem("omp.composerDrafts")).toBeNull();
+	});
+
 	describe("pictures", () => {
 		const keys = draftKeys({ sessionFile: "/s/a.jsonl", empty: false });
 		if (!keys) throw new Error("keys");
@@ -99,7 +187,7 @@ describe("composer draft persistence", () => {
 			expect(kept.put).toHaveBeenCalledTimes(1);
 			const [id, content] = kept.put.mock.calls[0] ?? [];
 			expect(content).toBe(shot.content);
-			expect(storage.getItem("omp.composerDrafts")).not.toContain("AAAA");
+			for (let i = 0; i < storage.length; i++) expect(storage.getItem(storage.key(i) ?? "")).not.toContain("AAAA");
 			expect(loadDraft(storage, keys, 3)).toMatchObject({
 				text: "look at this",
 				images: [{ id, name: "shot.png", mimeType: "image/png" }],

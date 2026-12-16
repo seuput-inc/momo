@@ -9,6 +9,7 @@ import {
 	SNAPSHOT_MAX_AGE_MS,
 	SNAPSHOT_VERSION,
 	type SnapshotStorage,
+	type SnapshotWrite,
 	scrub,
 	snapshotNs,
 	TOTAL_MAX_CHARS,
@@ -39,8 +40,30 @@ class MemoryStorage implements SnapshotStorage {
 function make(start = 1_000_000) {
 	const storage = new MemoryStorage();
 	const clock = { t: start };
-	const cache = createSnapshotCache({ storage, now: () => clock.t });
-	return { storage, clock, cache };
+	/** The batch `writeSoon` scheduled, run by the test. */
+	const soon: Array<() => void> = [];
+	const cache = createSnapshotCache({
+		storage,
+		now: () => clock.t,
+		schedule: run => {
+			soon.push(run);
+			return () => soon.splice(soon.indexOf(run), 1);
+		},
+	});
+	return { storage, clock, cache, soon };
+}
+
+const INDEX = `omp.snap.${SNAPSHOT_VERSION}.index`;
+
+/** The keys `setItem` was called with, in order. */
+function recordWrites(storage: MemoryStorage): string[] {
+	const writes: string[] = [];
+	const setItem = storage.setItem.bind(storage);
+	storage.setItem = (key, value) => {
+		writes.push(key);
+		setItem(key, value);
+	};
+	return writes;
 }
 
 describe("snapshot cache", () => {
@@ -220,6 +243,132 @@ describe("snapshot cache", () => {
 			value: [{ path: "/a" }],
 			at: clock.t,
 		});
+	});
+});
+
+describe("batched writes", () => {
+	const rows = (count: number, kind: SnapshotWrite["kind"] = "panel"): SnapshotWrite[] =>
+		Array.from({ length: count }, (_, i) => ({ kind, ns: "local", key: `row:${i}`, value: { i, text: `row ${i}` } }));
+
+	it("stores a hundred entries with one index write, as writing them one by one would", () => {
+		const one = make();
+		const batch = make();
+		for (const { cache } of [one, batch]) cache.write("panel", "local", "head", { bots: 1 });
+		const oneWrites = recordWrites(one.storage);
+		const batchWrites = recordWrites(batch.storage);
+		const writes = rows(100);
+		for (const { kind, ns, key, value } of writes) one.cache.write(kind, ns, key, value);
+		expect(batch.cache.writeBatch(writes)).toBe(true);
+		// One by one: an entry and the whole index per row. Batched: the rows the kind keeps, and the index once.
+		expect(oneWrites.filter(key => key === INDEX)).toHaveLength(100);
+		expect(batchWrites.filter(key => key === INDEX)).toHaveLength(1);
+		expect(batchWrites).toHaveLength(KIND_LIMITS.panel + 1);
+		expect(batchWrites.at(-1)).toBe(INDEX);
+		// The same entries survive: the newest of the kind, nothing written by the batch and evicted by it.
+		const entries = (storage: MemoryStorage) => [...storage.map.entries()].filter(([key]) => key !== INDEX).sort();
+		expect(entries(batch.storage)).toEqual(entries(one.storage));
+		expect(batch.cache.read("panel", "local", "head")).toBeNull();
+		expect(batch.cache.read("panel", "local", "row:35")).toBeNull();
+		expect(batch.cache.read("panel", "local", "row:36")?.value).toEqual({ i: 36, text: "row 36" });
+		expect(batch.cache.totalChars()).toBe(one.cache.totalChars());
+	});
+
+	it("keeps entries of other kinds and stores the last value given for a key", () => {
+		const { cache, storage } = make();
+		cache.write("tabs", "local", "main", ["a"]);
+		const writes = recordWrites(storage);
+		expect(
+			cache.writeBatch([
+				{ kind: "panel", ns: "local", key: "k", value: 1 },
+				{ kind: "usage", ns: "local", key: "u", value: 2 },
+				{ kind: "panel", ns: "local", key: "k", value: 3 },
+			]),
+		).toBe(true);
+		expect(writes).toEqual([
+			`omp.snap.${SNAPSHOT_VERSION}.usage.local.u`,
+			`omp.snap.${SNAPSHOT_VERSION}.panel.local.k`,
+			INDEX,
+		]);
+		expect(cache.read("panel", "local", "k")?.value).toBe(3);
+		expect(cache.read("tabs", "local", "main")?.value).toEqual(["a"]);
+		// An entry too big is refused, the rest still kept.
+		expect(
+			cache.writeBatch([
+				{ kind: "panel", ns: "local", key: "big", value: "x".repeat(ENTRY_MAX_CHARS) },
+				{ kind: "panel", ns: "local", key: "small", value: 4 },
+			]),
+		).toBe(false);
+		expect(cache.read("panel", "local", "big")).toBeNull();
+		expect(cache.read("panel", "local", "small")?.value).toBe(4);
+	});
+
+	it("keeps a batch-written entry the newest without writing it again", () => {
+		const { cache, clock, storage } = make();
+		cache.writeBatch(rows(3, "sessions"));
+		clock.t += 10;
+		const writes = recordWrites(storage);
+		expect(cache.keep("sessions", "local", "row:1")).toBe(true);
+		expect(writes).toEqual([]);
+		clock.t += REWRITE_AFTER_MS;
+		expect(cache.keep("sessions", "local", "row:1")).toBe(false);
+	});
+
+	it("queues soon-writes for one idle batch, and a reader or a flush writes them first", () => {
+		const { cache, storage, soon } = make();
+		const writes = recordWrites(storage);
+		cache.writeSoon("panel", "local", "a", 1);
+		cache.writeSoon("panel", "local", "b", 2);
+		cache.writeSoon("panel", "local", "a", 3);
+		expect(writes).toEqual([]);
+		expect(soon).toHaveLength(1);
+		soon[0]();
+		expect(writes).toEqual([
+			`omp.snap.${SNAPSHOT_VERSION}.panel.local.b`,
+			`omp.snap.${SNAPSHOT_VERSION}.panel.local.a`,
+			INDEX,
+		]);
+		expect(cache.read("panel", "local", "a")?.value).toBe(3);
+		// A read of a queued key sees it (the batch it waited for is no longer scheduled); so does a peek.
+		cache.writeSoon("panel", "local", "c", 4);
+		expect(soon).toHaveLength(1);
+		expect(cache.read("panel", "local", "c")?.value).toBe(4);
+		expect(soon).toHaveLength(0);
+		cache.writeSoon("panel", "local", "d", 5);
+		expect(cache.peek("panel", "local", "d")).toContain('"d":5');
+		cache.writeSoon("panel", "local", "e", 6);
+		cache.flush();
+		expect(cache.read("panel", "local", "e")?.value).toBe(6);
+		// A plain write replaces what was queued for its key.
+		cache.writeSoon("panel", "local", "f", "queued");
+		cache.write("panel", "local", "f", "written");
+		cache.flush();
+		expect(cache.read("panel", "local", "f")?.value).toBe("written");
+	});
+
+	it("never writes a queued entry after it was removed or its namespace forgotten", () => {
+		const { cache, soon } = make();
+		cache.writeSoon("panel", "device:a", "rows", [1]);
+		cache.writeSoon("panel", "device:b", "rows", [2]);
+		cache.writeSoon("panel", "local", "gone", [3]);
+		cache.clearNamespace("device:a");
+		cache.remove("panel", "local", "gone");
+		cache.flush();
+		expect(cache.read("panel", "device:a", "rows")).toBeNull();
+		expect(cache.read("panel", "local", "gone")).toBeNull();
+		expect(cache.read("panel", "device:b", "rows")?.value).toEqual([2]);
+		cache.writeSoon("panel", "local", "late", 1);
+		cache.clearAll();
+		expect(soon).toHaveLength(0);
+		cache.flush();
+		expect(cache.read("panel", "local", "late")).toBeNull();
+	});
+
+	it("has no storage: nothing is queued", () => {
+		const cache = createSnapshotCache({ storage: null, schedule: () => () => {} });
+		cache.writeSoon("tabs", "local", "m", 1);
+		cache.flush();
+		expect(cache.writeBatch([{ kind: "tabs", ns: "local", key: "m", value: 1 }])).toBe(false);
+		expect(cache.read("tabs", "local", "m")).toBeNull();
 	});
 });
 

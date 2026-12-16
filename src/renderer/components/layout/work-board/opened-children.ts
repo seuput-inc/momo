@@ -78,6 +78,20 @@ const ORDER: Record<ChildStatus | "none", number> = {
 	done: 5,
 };
 
+/** Whether `parent`'s agent opened `tab`: it names `parent` as its opener by tab id, or by session file on its computer. */
+export function isOpenedChild(
+	tab: Pick<SessionTab, "id" | "openedBy" | "openedBySession" | "openedByDevice">,
+	parent: Pick<SessionTab, "id" | "sessionPath" | "device">,
+): boolean {
+	return (
+		tab.id !== parent.id &&
+		(tab.openedBy === parent.id ||
+			(tab.openedBySession !== undefined &&
+				tab.openedBySession === parent.sessionPath &&
+				tab.openedByDevice === parent.device))
+	);
+}
+
 /**
  * The children of `parent`: tabs naming it as their opener (by tab id, or by session file after a relaunch gave every
  * tab a new id), then the stored sessions main closed for it. Waiting ones first, the folded "done" ones last.
@@ -94,13 +108,7 @@ export function openedChildRows(input: {
 	const rows: OpenedChildRow[] = [];
 	const shown = new Set<string>();
 	for (const tab of tabs) {
-		const opened =
-			tab.id !== parent.id &&
-			(tab.openedBy === parent.id ||
-				(tab.openedBySession !== undefined &&
-					tab.openedBySession === parent.sessionPath &&
-					tab.openedByDevice === parent.device));
-		if (!opened) continue;
+		if (!isOpenedChild(tab, parent)) continue;
 		const item = review.get(tab.id);
 		const failed =
 			item?.failed === true ||

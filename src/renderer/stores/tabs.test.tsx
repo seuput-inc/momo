@@ -76,6 +76,7 @@ import {
 	restoreTabExtensionUiRequests,
 	type SessionTab,
 	settleTabExtensionUiRequests,
+	statusPushTabsForTest,
 	stripTabsOf,
 	tabChipLabel,
 	tabChipParts,
@@ -2203,6 +2204,43 @@ describe("tabs store applyTabStatus", () => {
 
 		await useTabsStore.getState().switchTab("t1");
 		expect(useTabsStore.getState().tabs.find(tab => tab.id === "t1")?.unreadDone).toBe(false);
+	});
+
+	it("publishes nothing for a push that leaves the tab as it was, and forgets a closed tab's push", async () => {
+		seedTabs();
+		const push: IpcTabStatusPayload = {
+			kind: "agent",
+			tabId: "t1",
+			cwd: "/beta",
+			status: "ready",
+			title: "Beta",
+			lastRun: { id: 3, stopReason: "stop", reply: "Done." },
+		};
+		useTabsStore.getState().applyTabStatus(push);
+		const tabs = useTabsStore.getState().tabs;
+		let published = 0;
+		const stop = useTabsStore.subscribe(() => {
+			published += 1;
+		});
+		// Every frame is a new copy of the same push (fresh nested objects, as IPC delivers them).
+		for (let i = 0; i < 20; i++) useTabsStore.getState().applyTabStatus(structuredClone(push));
+		stop();
+		expect(published).toBe(0);
+		expect(useTabsStore.getState().tabs).toBe(tabs);
+		// A push that does change the tab still lands, and only that tab is a new object.
+		useTabsStore.getState().applyTabStatus({ ...push, title: "Beta renamed" });
+		const changed = useTabsStore.getState().tabs;
+		expect(changed).not.toBe(tabs);
+		expect(changed.find(tab => tab.id === "t1")?.title).toBe("Beta renamed");
+		expect(changed.find(tab => tab.id === "t0")).toBe(tabs.find(tab => tab.id === "t0"));
+
+		expect(statusPushTabsForTest()).toEqual(["t1"]);
+		await useTabsStore.getState().closeTab("t1");
+		expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t2"]);
+		expect(statusPushTabsForTest()).toEqual([]);
+		// A late push for the closed tab adds nothing back.
+		useTabsStore.getState().applyTabStatus(push);
+		expect(statusPushTabsForTest()).toEqual([]);
 	});
 
 	it("marks a tab unread by hand until the next visit", async () => {

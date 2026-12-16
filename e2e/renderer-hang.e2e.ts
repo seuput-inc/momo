@@ -54,7 +54,14 @@ test("a window whose page stops answering is started again with its tabs and dra
 	await input.fill("half-written thought");
 	// The draft is filed under its session before the page is held (draft-persistence.ts saves it after a pause).
 	await expect
-		.poll(() => page.evaluate(() => localStorage.getItem("omp.composerDrafts") ?? ""))
+		.poll(() =>
+			page.evaluate(() =>
+				Object.keys(localStorage)
+					.filter(key => key.startsWith("omp.composerDraft:"))
+					.map(key => localStorage.getItem(key) ?? "")
+					.join("\n"),
+			),
+		)
 		.toContain("half-written thought");
 
 	// Hold the page's main thread for longer than detection and the grace together. The page starts the loop itself

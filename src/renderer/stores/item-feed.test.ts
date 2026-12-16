@@ -98,9 +98,12 @@ it("changes one scoped summary, without reading history, copying the list, or wr
 	const all = Array.from({ length: 70 }, (_, i) => row(i + 1));
 	f.itemsV2.mockResolvedValueOnce(seed(all));
 	const { ensureBots, useBotsStore, listedItem, listedItemByNumber } = await import("./bots");
+	// The launch cache is written in idle batches; the page going (here, the test) writes what is queued.
+	const { snapshots } = await import("../lib/snapshot-cache");
 	ensureBots();
 	await settleFeed();
 	expect(useBotsStore.getState().live).toBe(true);
+	snapshots().flush();
 	const before = useBotsStore.getState().state;
 	const other = listedItem(before, undefined, "row-70");
 	f.storage.getItem.mockClear();
@@ -116,6 +119,7 @@ it("changes one scoped summary, without reading history, copying the list, or wr
 	});
 	f.change(null);
 	await settleFeed();
+	snapshots().flush();
 	expect(listedItemByNumber(useBotsStore.getState().state, undefined, "b", 1)?.version).toBe(2);
 	const after = useBotsStore.getState().state;
 	expect(after.items).toBe(before.items);
@@ -134,6 +138,45 @@ it("changes one scoped summary, without reading history, copying the list, or wr
 	expect(restored.live).toBe(false);
 	expect(restored.state.items[0]).toMatchObject({ id: "row-1", version: 2 });
 	expect(restored.state.items).toHaveLength(70);
+});
+
+it("writes a hundred changed rows to the launch cache in one batch with one index write, after the push", async () => {
+	const f = fixture();
+	const page = new EventTarget();
+	const omp = (window as unknown as { omp: unknown }).omp;
+	vi.stubGlobal("window", Object.assign(page, { omp }));
+	const index = "omp.snap.1.index";
+	const all = Array.from({ length: 100 }, (_, i) => row(i + 1));
+	f.itemsV2.mockResolvedValueOnce(seed(all));
+	const { ensureBots, useBotsStore } = await import("./bots");
+	ensureBots();
+	await settleFeed();
+	expect(useBotsStore.getState().live).toBe(true);
+	page.dispatchEvent(new Event("pagehide"));
+	f.storage.setItem.mockClear();
+	f.itemsV2.mockResolvedValueOnce({
+		protocol: 2,
+		kind: "delta",
+		base: "local.1",
+		version: "local.2",
+		set: all.map(item => ({ ...item, title: `Changed ${item.number}`, version: 2 })),
+		remove: [],
+		counts: {},
+	});
+	f.change(null);
+	await settleFeed();
+	expect(useBotsStore.getState().state.items.every(item => item.version === 2)).toBe(true);
+	// Applying the push writes nothing: the rows go in one batch in an idle moment, or before the page goes.
+	expect(f.storage.setItem).not.toHaveBeenCalled();
+	page.dispatchEvent(new Event("pagehide"));
+	expect(f.storage.setItem.mock.calls.filter(([key]) => key === index)).toHaveLength(1);
+	// More changed rows than patches are worth: the open rows are written again (two pages and the head), not 100 rows.
+	expect(f.storage.setItem).toHaveBeenCalledTimes(4);
+	vi.resetModules();
+	const restored = (await import("./bots")).useBotsStore.getState();
+	expect(restored.live).toBe(false);
+	expect(restored.state.items).toHaveLength(100);
+	expect(restored.state.items.every(item => item.title === `Changed ${item.number}`)).toBe(true);
 });
 
 it("does not install a seed invalidated while in flight, or extend a mismatched base", async () => {
@@ -408,10 +451,14 @@ it("keeps this computer's bots in the launch cache through many row updates (#13
 		});
 		expect(useBotsStore.getState().state.items.some(item => item.version === version)).toBe(true);
 	}
+	(await import("../lib/snapshot-cache")).snapshots().flush();
 	vi.resetModules();
 	const restored = (await import("./bots")).useBotsStore.getState();
 	expect(restored.live).toBe(false);
 	expect(restored.state.bots.map(b => b.id)).toEqual(["b"]);
+	// And its items, each at its last version: the patches never pushed out the pages they patch.
+	expect(restored.state.items).toHaveLength(rows);
+	expect(restored.state.items.every(item => item.version === item.number + 1)).toBe(true);
 });
 
 // #183: a paired device made `화물인` on this computer (`host.bots.command` create), or the CLI did (`momo bot create`).
