@@ -183,6 +183,9 @@ impl Main {
             self.request("hub.sync", json!({})).await;
             tokio::task::yield_now().await;
         }
+        // The last sync above can precede the job that finished the IPC call. Drain that
+        // job's pushes too before a test inspects the receiving window's frames.
+        self.request("hub.sync", json!({})).await;
         task.await.unwrap().unwrap()
     }
 
@@ -2204,6 +2207,373 @@ async fn peer_conversation_reopens_once_even_when_two_windows_request_it_togethe
     assert_eq!(payload["fresh"], false);
     assert_eq!(payload["placeholder"], false);
     assert_eq!(payload["restoredAccount"]["role"], "review");
+}
+
+#[tokio::test]
+async fn hidden_window_suspends_only_its_stream_and_rejoins_with_a_whole_update() {
+    use crate::ipc::tabs::WindowVisibility;
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    main.acquire("b", 1, None, false).await;
+    main.call("attachViewer", json!({"win":2, "tab":"a"})).await;
+    let id = Some(main.instance);
+    let visibility = |visible| WindowVisibility { win: 1, visible }.apply(id);
+    let batch = |text: &str| {
+        json!([
+            {"type":"message_update","message":{"role":"assistant","timestamp":1,"content":[{"type":"text","text":text}]},
+                "assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"."}},
+            {"type":"tool_execution_update","toolName":"bash","toolCallId":"c",
+                "partialResult":{"content":[{"type":"text","text":text}]}}
+        ])
+    };
+    let text = "x".repeat(1024);
+    main.feed_events("a", batch(&text)).await;
+    assert_eq!(main.serve(visibility(false)).await, "hidden");
+    // A background split change must not silently reattach either pane.
+    main.call(
+        "setTabView",
+        json!({"win":1,"focused":"a","visible":["a","b"]}),
+    )
+    .await;
+    main.items.clear();
+    main.feed_events("a", batch(&format!("{text}."))).await;
+    main.feed_events("b", batch("private")).await;
+    let sends = main.sends("EVENTS_BATCH");
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].0, [2]);
+    for (key, frame, background) in [
+        ("BTW_FRAME", json!({"type":"btw_delta","delta":"."}), false),
+        ("BTW_FRAME", json!({"type":"btw_record"}), true),
+        ("LIVE_FRAME", json!({"type":"live_levels"}), false),
+        (
+            "LIVE_FRAME",
+            json!({"type":"live_transcript","final":false}),
+            false,
+        ),
+        (
+            "LIVE_FRAME",
+            json!({"type":"live_transcript","final":true}),
+            true,
+        ),
+        ("LIVE_FRAME", json!({"type":"live_end"}), true),
+    ] {
+        main.feed("a", "pageForward", json!({"key":key,"payload":frame}))
+            .await;
+        let (wins, _) = main.sends(key).pop().unwrap();
+        assert!(wins.contains(&2));
+        assert_eq!(wins.contains(&1), background);
+    }
+    main.feed_events("b", json!([{"type":"agent_start"}])).await;
+    assert!(!main.sends("TAB_STATUS").is_empty());
+    main.feed_events("b", json!([{"type":"notice","message":"notice"},
+        {"type":"agent_end","messages":[{"role":"assistant","content":"private","stopReason":"error","errorMessage":"failed"}]}])).await;
+    let (wins, data) = main.sends("EVENTS_BATCH").pop().unwrap();
+    assert_eq!(wins, [1]);
+    assert_eq!(data["payload"][0]["type"], "notice");
+    assert_eq!(
+        data["payload"][1],
+        json!({"type":"agent_end","messages":[{"role":"assistant","content":"private","stopReason":"error","errorMessage":"failed"}]})
+    );
+    main.feed_question("a", "ask").await;
+    assert!(
+        main.sends("EXTENSION_UI")
+            .iter()
+            .any(|(wins, _)| wins.contains(&1))
+    );
+    assert_eq!(main.serve(visibility(true)).await, "restored");
+    assert_eq!(main.serve(visibility(true)).await, "visible");
+    let tabs = main.call("tabsForWindow", json!({"win":1})).await;
+    assert_eq!(tabs[0]["active"], true);
+    assert_eq!(tabs[1]["visible"], true);
+    main.items.clear();
+    let current = format!("{text}..");
+    main.feed_events("a", batch(&current)).await;
+    let sends = main.sends("EVENTS_BATCH");
+    let payload = &sends.iter().find(|(wins, _)| wins.contains(&1)).unwrap().1["payload"];
+    assert_eq!(payload[0]["message"]["content"][0]["text"], current);
+    assert_eq!(payload[1]["partialResult"]["content"][0]["text"], current);
+}
+
+#[tokio::test]
+async fn hidden_window_rejoins_a_delta_only_reply_before_the_next_token() {
+    use crate::ipc::tabs::WindowVisibility;
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    main.call("attachViewer", json!({"win":2,"tab":"a"})).await;
+    let id = Some(main.instance);
+    let visibility = |visible| WindowVisibility { win: 1, visible }.apply(id);
+    let delta = |token: &str| {
+        json!([
+            {"type":"message_update","messageId":"step-2","message":{"role":"assistant","timestamp":10},
+             "assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":token.to_lowercase()}},
+            {"type":"message_update","messageId":"step-2","message":{"role":"assistant","timestamp":10},
+             "assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":token}}
+        ])
+    };
+    main.feed_events(
+        "a",
+        json!([{"type":"message_start","messageId":"step-2",
+        "message":{"role":"assistant","timestamp":10,"entryId":"entry","content":[]}}]),
+    )
+    .await;
+    main.items.clear();
+    main.feed_events("a", delta("A")).await;
+    assert_eq!(main.serve(visibility(false)).await, "hidden");
+    main.feed_events("a", delta("B")).await;
+    assert_eq!(main.sends("EVENTS_BATCH").last().unwrap().0, [2]);
+    assert_eq!(main.serve(visibility(true)).await, "restored");
+    // No new frame is needed to restore a stalled generation.
+    let (wins, snapshot) = main.sends("EVENTS_BATCH").pop().unwrap();
+    assert_eq!(wins, [1]);
+    let update = &snapshot["payload"][0];
+    assert_eq!(update["messageId"], "step-2");
+    assert_eq!(update["message"]["entryId"], "entry");
+    assert_eq!(update["message"]["content"][0]["thinking"], "ab");
+    assert_eq!(update["message"]["content"][1]["text"], "AB");
+    assert_eq!(main.serve(visibility(true)).await, "visible");
+    main.feed_events("a", delta("C")).await;
+    for win in [1, 2] {
+        let mut text = String::new();
+        for (wins, batch) in main.sends("EVENTS_BATCH") {
+            if wins.contains(&win) {
+                for event in batch["payload"].as_array().unwrap() {
+                    let update = &event["assistantMessageEvent"];
+                    if let Some(full) = event["message"]["content"][1]["text"].as_str() {
+                        text = full.to_owned();
+                    } else if update["type"] == "text_delta" {
+                        text.push_str(update["delta"].as_str().unwrap());
+                    }
+                }
+            }
+        }
+        assert_eq!(text, "ABC");
+    }
+    main.serve(visibility(false)).await;
+    main.feed_events(
+        "a",
+        json!([{"type":"message_end","messageId":"step-2",
+        "message":{"role":"assistant","timestamp":10}}]),
+    )
+    .await;
+    main.items.clear();
+    main.serve(visibility(true)).await;
+    assert!(main.sends("EVENTS_BATCH").is_empty());
+}
+
+#[tokio::test]
+async fn hidden_window_rejoins_thinking_that_closed_as_narration() {
+    use crate::ipc::tabs::WindowVisibility;
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    main.call("attachViewer", json!({"win":2,"tab":"a"})).await;
+    let id = Some(main.instance);
+    let visibility = |visible| WindowVisibility { win: 1, visible }.apply(id);
+    let update = |event: Value| {
+        json!([{"type":"message_update","messageId":"step",
+        "message":{"role":"assistant","timestamp":10},"assistantMessageEvent":event}])
+    };
+    main.feed_events(
+        "a",
+        update(json!({"type":"thinking_delta","contentIndex":0,"delta":"AB"})),
+    )
+    .await;
+    main.serve(visibility(false)).await;
+    let narration = json!({"type":"thinking","thinking":"AB","narration":true});
+    main.feed_events(
+        "a",
+        update(json!({"type":"thinking_end","contentIndex":0,
+        "partial":{"content":[narration]}})),
+    )
+    .await;
+    assert_eq!(main.sends("EVENTS_BATCH").last().unwrap().0, [2]);
+    main.serve(visibility(true)).await;
+    let (wins, snapshot) = main.sends("EVENTS_BATCH").pop().unwrap();
+    assert_eq!(wins, [1]);
+    assert_eq!(snapshot["payload"][0]["message"]["content"][0], narration);
+}
+
+#[tokio::test]
+async fn hidden_window_never_replays_an_earlier_process_on_the_same_lane() {
+    use crate::ipc::tabs::WindowVisibility;
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    let id = Some(main.instance);
+    let lane = format!("restart-{}", main.instance);
+    main.feed("a", "lane", json!(lane)).await;
+    let visibility = |visible| WindowVisibility { win: 1, visible }.apply(id);
+    for name in ["sidecar.spawned", "sidecar.exited"] {
+        main.serve(visibility(false)).await;
+        main.feed_events(
+            "a",
+            json!([{"type":"message_update","message":{"role":"assistant","timestamp":10},
+            "assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"interrupted"}}]),
+        )
+        .await;
+        main.feed(
+            "a",
+            "pageForward",
+            json!({"key":"BTW_FRAME","payload":{"type":"btw_record",
+            "record":{"id":"q","status":"running","answer":"interrupted"}}}),
+        )
+        .await;
+        let lane = lane.clone();
+        crate::hub::post(move || {
+            let (events, _keep, _frames) = crate::server::Events::capture();
+            super::page::lane_event(&lane, name, json!({}), None, false, &events);
+        });
+        main.items.clear();
+        main.serve(visibility(true)).await;
+        assert!(main.sends("EVENTS_BATCH").is_empty(), "{name}");
+        assert!(main.sends("BTW_FRAME").is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn hidden_window_rejoins_the_running_btw_follow_up_in_order() {
+    use crate::ipc::tabs::WindowVisibility;
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    main.call("attachViewer", json!({"win":2,"tab":"a"})).await;
+    let id = Some(main.instance);
+    let visibility = |visible| WindowVisibility { win: 1, visible }.apply(id);
+    let frame = |payload: Value| json!({"key":"BTW_FRAME","payload":payload});
+    let record = |status: &str, answer: &str| {
+        frame(json!({"type":"btw_record","record":{
+        "id":"q","status":"complete","answer":"original","followUps":[{"answer":answer,"status":status}]}}))
+    };
+    let delta = |text: &str| frame(json!({"type":"btw_delta","recordId":"q","delta":text}));
+    main.feed("a", "pageForward", record("running", "")).await;
+    main.feed("a", "pageForward", delta("A")).await;
+    main.serve(visibility(false)).await;
+    main.feed("a", "pageForward", delta("B")).await;
+    assert_eq!(main.sends("BTW_FRAME").last().unwrap().0, [2]);
+    main.serve(visibility(true)).await;
+    let (wins, restored) = main.sends("BTW_FRAME").pop().unwrap();
+    assert_eq!(wins, [1]);
+    assert_eq!(restored["payload"], record("running", "AB")["payload"]);
+    main.feed("a", "pageForward", delta("C")).await;
+    for win in [1, 2] {
+        let mut answer = String::new();
+        for (wins, frame) in main.sends("BTW_FRAME") {
+            if wins.contains(&win) {
+                let payload = &frame["payload"];
+                if let Some(delta) = payload["delta"].as_str() {
+                    answer.push_str(delta);
+                } else {
+                    answer = payload["record"]["followUps"][0]["answer"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned();
+                }
+            }
+        }
+        assert_eq!(answer, "ABC");
+    }
+    main.serve(visibility(false)).await;
+    main.feed("a", "pageForward", record("complete", "ABC"))
+        .await;
+    main.items.clear();
+    main.serve(visibility(true)).await;
+    assert!(main.sends("BTW_FRAME").is_empty());
+
+    // If the initial record only reached the command caller, release just the missed bytes.
+    main.feed("a", "pageForward", delta("A")).await;
+    main.serve(visibility(false)).await;
+    main.feed("a", "pageForward", delta("B")).await;
+    main.feed("a", "pageForward", delta("C")).await;
+    main.items.clear();
+    main.serve(visibility(true)).await;
+    let suffix = main.sends("BTW_FRAME");
+    assert_eq!(suffix.len(), 1);
+    assert_eq!(suffix[0].0, [1]);
+    assert_eq!(suffix[0].1["payload"], delta("BC")["payload"]);
+}
+
+#[tokio::test]
+async fn hidden_window_receives_desktop_handoffs_and_the_final_messages_for_speech() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    let id = Some(main.instance);
+    let visibility = |visible| crate::ipc::tabs::WindowVisibility { win: 1, visible }.apply(id);
+    main.serve(visibility(false)).await;
+    main.items.clear();
+    for holder in [json!({"tabId":"b","lease":2}), Value::Null] {
+        let change = json!({"type":"desktop_slot_update","state":{"holder":holder,"queue":[]}});
+        main.feed_events("a", json!([change])).await;
+        let (wins, update) = main
+            .sends("EVENTS_BATCH")
+            .pop()
+            .expect("desktop slot changed");
+        assert_eq!(wins, [1]);
+        assert_eq!(update["payload"][0], change);
+    }
+    let end = json!({"type":"agent_end","isTerminal":true,"messages":[
+        {"role":"assistant","entryId":"m","content":[{"type":"text","text":"done"}]}]});
+    main.feed_events("a", json!([end])).await;
+    main.serve(visibility(true)).await;
+    let sent = main.sends("EVENTS_BATCH");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2].1["payload"], json!([end]));
+}
+
+#[tokio::test]
+async fn hidden_window_registration_fails_before_the_window_exists() {
+    let main = Main::start(opts()).await;
+    let visibility = crate::ipc::tabs::WindowVisibility {
+        win: 1,
+        visible: false,
+    };
+    let result = visibility.apply(Some(main.instance)).await;
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn hidden_window_does_not_rewire_when_a_previous_start_finishes() {
+    let mut main = Main::start(opts()).await;
+    let (request, start) = main.hold_acquire("slow", "start").await;
+    let visibility = crate::ipc::tabs::WindowVisibility {
+        win: 1,
+        visible: false,
+    };
+    assert_eq!(
+        main.serve(visibility.apply(Some(main.instance))).await,
+        "hidden"
+    );
+    main.reply_ask(&start, default_answer("start", &start))
+        .await;
+    let frame = main.reply_to(request, |_| false).await.unwrap();
+    assert_eq!(frame["result"]["ok"], true);
+    assert!(!main.items.iter().any(|item| item["k"] == "shown"));
+    assert_eq!(main.owner("/s/original", None).await["tabId"], "slow");
+}
+
+#[tokio::test]
+async fn hidden_window_uses_native_visibility_and_minimization_but_never_focus_alone() {
+    use crate::ipc::tabs::WindowVisibility;
+    let mut main = Main::start(opts()).await;
+    main.acquire("a", 1, None, false).await;
+    for (visible, minimized, expected) in [
+        (true, false, "visible"),
+        (false, false, "hidden"),
+        (true, true, "hidden"),
+        (true, false, "restored"),
+    ] {
+        main.answer = Box::new(move |q, item| {
+            if q == "window" && item["view"] == true {
+                json!({"visible":visible,"minimized":minimized,"focused":false})
+            } else {
+                default_answer(q, item)
+            }
+        });
+        let request = WindowVisibility {
+            win: 1,
+            visible: true,
+        };
+        assert_eq!(
+            main.serve(request.apply(Some(main.instance))).await,
+            expected
+        );
+    }
 }
 
 #[tokio::test]

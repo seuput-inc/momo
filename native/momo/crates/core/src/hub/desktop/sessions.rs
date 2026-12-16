@@ -7,8 +7,8 @@ use crate::ipc::{Caller, IpcContext};
 use crate::remote::devices::{self, host_view, notices};
 use crate::sessions::ipc::{self, peer};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::time::Instant;
 
 const ROSTER: u64 = 8;
 const OWNER: &str = "owner";
@@ -19,8 +19,41 @@ pub(super) struct State {
     links: Mutex<HashMap<String, (u64, u64)>>,
     opened: Mutex<Value>,
     held: Mutex<Value>,
-    armed: AtomicBool,
+    refresh_timer: Mutex<Option<mpsc::Sender<Instant>>>,
     refresh: tokio::sync::Mutex<()>,
+}
+
+impl State {
+    // One reader per desktop. While it is busy, retain the first deadline of the next burst.
+    // A dropped reader closes its channel, so a cancelled task never leaves a timer armed.
+    fn arm(&self, invalidate: impl FnOnce() + Send + 'static) -> Option<mpsc::Receiver<Instant>> {
+        hub::post(invalidate);
+        let mut slot = self.refresh_timer.relock();
+        let at = Instant::now() + Duration::from_millis(300);
+        if let Some(sender) = slot.as_ref()
+            && !matches!(
+                sender.try_send(at),
+                Err(mpsc::error::TrySendError::Closed(_))
+            )
+        {
+            return None;
+        }
+        let (send, receive) = mpsc::channel(1);
+        send.try_send(at).expect("new session timer is empty");
+        *slot = Some(send);
+        Some(receive)
+    }
+
+    async fn begin_refresh(timer: &mut mpsc::Receiver<Instant>) -> bool {
+        // Invalidate before signalling. Even a change folded in at the exact timer boundary
+        // precedes this hub barrier. A later signal stays queued throughout the read.
+        let _ = timer.try_recv();
+        let (send, done) = tokio::sync::oneshot::channel();
+        hub::post(move || {
+            let _ = send.send(());
+        });
+        done.await.is_ok()
+    }
 }
 
 pub(crate) fn sessions_changed() {
@@ -144,44 +177,51 @@ impl Services {
     }
 
     fn changed(self: &Arc<Self>, pending: &mut JoinSet<()>, stock: bool) {
-        hub::post(move || {
+        let Some(mut timer) = self.sessions.arm(move || {
             if stock {
                 session_list::invalidate(INDEX, false);
             }
             session_list::invalidate(OWNER, false);
-        });
-        if self.sessions.armed.swap(true, Ordering::AcqRel) {
+        }) else {
             return;
-        }
+        };
         let svc = self.clone();
         pending.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            svc.sessions.armed.store(false, Ordering::Release);
-            let _ = svc.publish_summaries().await;
-            if let Ok(tabs) = crate::pool::ipc_remote_opened(None).await
-                && replace(&svc.sessions.opened, &tabs)
-            {
-                svc.announce_sessions(host_view::REMOTE_OPENED_EVENT, json!({"tabs":tabs}));
-                broadcast("sessions:remote-opened-changed", tabs);
-            }
-            if let Ok(held) = crate::pool::ipc_held_sessions(None).await
-                && replace(&svc.sessions.held, &held)
-            {
-                broadcast("sessions:held-changed", held);
-            }
-            if ipc::ipc_sessions_list(
-                svc.session_context(None),
-                vec![json!({"scope":"global","versioned":true})],
-            )
-            .await
-            .is_err()
-            {
-                // A failed scan may be temporary. No recipient may keep a
-                // version that appears current when the source is unknown.
-                svc.announce_sessions(notices::SESSIONS_CHANGED_EVENT, Value::Null);
-                broadcast("sessions:changed", json!({}));
+            while let Some(at) = timer.recv().await {
+                tokio::time::sleep_until(at).await;
+                if !State::begin_refresh(&mut timer).await {
+                    return;
+                }
+                svc.refresh_sessions().await;
             }
         });
+    }
+
+    async fn refresh_sessions(&self) {
+        let _ = self.publish_summaries().await;
+        if let Ok(tabs) = crate::pool::ipc_remote_opened(None).await
+            && replace(&self.sessions.opened, &tabs)
+        {
+            self.announce_sessions(host_view::REMOTE_OPENED_EVENT, json!({"tabs":tabs}));
+            broadcast("sessions:remote-opened-changed", tabs);
+        }
+        if let Ok(held) = crate::pool::ipc_held_sessions(None).await
+            && replace(&self.sessions.held, &held)
+        {
+            broadcast("sessions:held-changed", held);
+        }
+        if ipc::ipc_sessions_list(
+            self.session_context(None),
+            vec![json!({"scope":"global","versioned":true})],
+        )
+        .await
+        .is_err()
+        {
+            // A failed scan may be temporary. No recipient may keep a
+            // version that appears current when the source is unknown.
+            self.announce_sessions(notices::SESSIONS_CHANGED_EVENT, Value::Null);
+            broadcast("sessions:changed", json!({}));
+        }
     }
 
     pub(super) fn session_event(
@@ -381,6 +421,43 @@ impl Drop for Fixture {
 mod tests {
     use super::*;
     use crate::remote::devices::routes::Loopback;
+
+    #[tokio::test(start_paused = true)]
+    async fn session_changes_during_refresh_rearm_once_without_overlapping_reads() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let state = State::default();
+        let invalidated = Arc::new(AtomicUsize::new(0));
+        let change = || {
+            let count = invalidated.clone();
+            state.arm(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let mut timer = change().unwrap();
+        let delay = Duration::from_millis(300);
+        let first = Instant::now() + delay;
+        assert_eq!(timer.recv().await, Some(first));
+        tokio::time::advance(delay).await;
+        assert!(
+            change().is_none(),
+            "the change at expiry joins the first read"
+        );
+        assert!(State::begin_refresh(&mut timer).await);
+        assert_eq!(invalidated.load(Ordering::SeqCst), 2);
+        assert!(
+            change().is_none(),
+            "a slow refresh must keep its single reader"
+        );
+        tokio::time::advance(delay).await;
+        assert!(change().is_none());
+        assert_eq!(timer.recv().await, Some(first + delay));
+        assert!(State::begin_refresh(&mut timer).await);
+        assert_eq!(invalidated.load(Ordering::SeqCst), 4);
+        assert!(timer.is_empty());
+        drop(timer);
+        assert!(change().is_some(), "a cancelled reader can be replaced");
+    }
 
     async fn publish(events: Events, rows: Value) {
         let (tx, rx) = tokio::sync::oneshot::channel();

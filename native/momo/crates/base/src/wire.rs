@@ -14,6 +14,25 @@ use tokio::io::{
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+/// Most control frames fit in the read buffer. Large JSON (e.g. a 33 MB inline image)
+/// needs a full scan even for a RawValue and must not occupy a runtime worker.
+pub(crate) const LARGE_JSON: usize = 256 * 1024;
+
+/// Keep the connection's order across the blocking boundary. For a large line transfer
+/// the allocation too, so a single attachment doesn't pin its buffer until disconnect.
+pub(crate) async fn decode_line<T: Send + 'static>(
+    line: &mut Vec<u8>,
+    decode: fn(&[u8]) -> serde_json::Result<T>,
+) -> io::Result<serde_json::Result<T>> {
+    if line.len() < LARGE_JSON {
+        return Ok(decode(line));
+    }
+    let bytes = std::mem::take(line);
+    tokio::task::spawn_blocking(move || decode(&bytes))
+        .await
+        .map_err(io::Error::other)
+}
+
 /// A request from main: `{"id", "method", "params"}`, and its `bin` tail when it has one.
 pub struct Request {
     pub id: u64,
@@ -57,9 +76,7 @@ pub async fn read_request<R: AsyncBufRead + Unpin>(
     if reader.read_until(b'\n', line).await? == 0 {
         return Ok(None);
     }
-    let text = line.strip_suffix(b"\n").unwrap_or(line);
-    let text = text.strip_suffix(b"\r").unwrap_or(text);
-    let head: Head = match serde_json::from_slice(text) {
+    let head: Head = match decode_line(line, |bytes| serde_json::from_slice(bytes)).await? {
         Ok(head) => head,
         Err(error) => return Ok(Some(Incoming::Skipped(format!("malformed line: {error}")))),
     };
@@ -245,6 +262,41 @@ mod tests {
             });
         }
         out
+    }
+
+    #[tokio::test]
+    async fn only_large_lines_leave_the_runtime_thread_for_decoding() {
+        let reader = std::thread::current().id();
+        for len in [LARGE_JSON - 1, LARGE_JSON] {
+            let mut line = vec![b' '; len];
+            let decoded_on = decode_line(&mut line, |_| Ok(std::thread::current().id()))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(decoded_on == reader, len < LARGE_JSON);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_large_frame_releases_its_buffer_and_keeps_the_following_frame_aligned() {
+        let size = 33 * 1024 * 1024;
+        let mut input = Vec::with_capacity(size + 128);
+        input.extend_from_slice(br#"{"id":1,"method":"ipc.call","params":[""#);
+        input.resize(input.len() + size, b'a');
+        input.extend_from_slice(b"\"],\"bin\":3}\r\nx\ny{\"cancel\":1}\n");
+        let mut reader = input.as_slice();
+        let mut line = Vec::new();
+        let Some(Incoming::Request(request)) = read_request(&mut reader, &mut line).await.unwrap()
+        else {
+            panic!("missing image request")
+        };
+        assert_eq!(request.params.get().len(), size + 4);
+        assert_eq!(request.bin.as_deref(), Some(&b"x\ny"[..]));
+        assert!(line.capacity() < size);
+        assert!(matches!(
+            read_request(&mut reader, &mut line).await.unwrap(),
+            Some(Incoming::Cancel(1))
+        ));
     }
 
     #[tokio::test]

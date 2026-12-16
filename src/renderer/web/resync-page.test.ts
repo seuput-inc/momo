@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
 	reconcileTabs: vi.fn<(options?: { resync?: boolean }) => Promise<boolean>>(),
@@ -12,9 +12,9 @@ const mocks = vi.hoisted(() => ({
 	capture: vi.fn(() => mocks.captured),
 	settle: vi.fn(() => true),
 	restore: vi.fn(),
-	loadRemoteState: vi.fn(async () => {}),
+	loadRemoteState: vi.fn(async () => true),
 	refreshHeldSessionLists: vi.fn(async () => true),
-	refreshReview: vi.fn(async (_tabId: string) => {}),
+	refreshReview: vi.fn(async (_tabId: string) => true),
 	reloadBotFeeds: vi.fn(),
 }));
 
@@ -30,6 +30,7 @@ vi.mock("../hooks/session-hydration", () => ({
 	recoverTabSession: mocks.recoverTabSession,
 }));
 vi.mock("../stores/remote", () => ({ loadRemoteState: mocks.loadRemoteState }));
+vi.mock("../stores/hosted-sessions", () => ({ loadHostedSessions: async () => true }));
 vi.mock("../stores/session-list", () => ({ refreshHeldSessionLists: mocks.refreshHeldSessionLists }));
 vi.mock("../stores/bots", () => ({ reloadBotFeeds: mocks.reloadBotFeeds }));
 vi.mock("../stores/agent-review", () => ({
@@ -40,10 +41,12 @@ const { resyncPage } = await import("./resync-page");
 
 const openRequests = vi.fn(async () => [{ tabId: "a", request: { id: "ask-1" } }]);
 const shownState = vi.fn(async () => [{ tabId: "a", request: { id: "status-1", method: "setStatus" } }]);
+const syncWindowVisibility = vi.fn(async (visible: boolean) => (visible ? "visible" : "hidden"));
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	(globalThis as { window?: unknown }).window = { omp: { ui: { openRequests, shownState } } };
+	vi.stubGlobal("window", { omp: { ui: { openRequests, shownState }, tabs: { syncWindowVisibility } } });
+	vi.stubGlobal("document", { visibilityState: "hidden" });
 	mocks.reconcileTabs.mockResolvedValue(true);
 	mocks.state.tabs = [
 		{ id: "a", status: "running" },
@@ -53,10 +56,32 @@ beforeEach(() => {
 	];
 	mocks.visible = ["a", "b", "c"];
 });
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
 
 describe("resyncPage (one in-place catch-up pass after a reconnect that missed events)", () => {
+	it("replays a hidden desktop window to the new core before the tab list can rewire its panes", async () => {
+		expect(await resyncPage({ strict: true })).toBe(true);
+		expect(syncWindowVisibility.mock.calls).toEqual([[false]]);
+		expect(syncWindowVisibility).toHaveBeenCalledBefore(mocks.reconcileTabs);
+		expect(mocks.recoverTabSession.mock.calls).toEqual([
+			["a", "all"],
+			["b", "all"],
+		]);
+	});
+
+	it("keeps the reset pending when visibility fails but still recovers the local asks", async () => {
+		syncWindowVisibility.mockRejectedValueOnce(new Error("Window is not registered yet"));
+		expect(await resyncPage({ strict: true })).toBe(false);
+		expect(mocks.settle).toHaveBeenCalledOnce();
+		expect(await resyncPage({ strict: true })).toBe(true);
+		expect(syncWindowVisibility.mock.calls).toEqual([[false], [false]]);
+	});
+
 	it("takes the host's tab list as the whole truth, then re-reads every visible live tab, the asks and the snapshots", async () => {
 		expect(await resyncPage()).toBe(true);
+		expect(syncWindowVisibility).not.toHaveBeenCalled();
 		expect(mocks.reconcileTabs).toHaveBeenCalledWith({ resync: true });
 		// Visible and ready or running: a mid-reply tab merges what it missed; an errored one and a background tab
 		// (which reads its own when shown) are left alone.
@@ -78,6 +103,7 @@ describe("resyncPage (one in-place catch-up pass after a reconnect that missed e
 	it("asks no opened-sessions list of a tab waiting for an account, so its omp-less read cannot fail the pass", async () => {
 		mocks.refreshReview.mockImplementation(async (tabId: string) => {
 			if (tabId === "c") throw new Error("Sidecar not connected");
+			return true;
 		});
 		mocks.state.tabs = [
 			{ id: "a", status: "running" },
@@ -86,7 +112,7 @@ describe("resyncPage (one in-place catch-up pass after a reconnect that missed e
 		];
 		expect(await resyncPage()).toBe(true);
 		expect(mocks.refreshReview.mock.calls.map(call => call[0])).toEqual(["a", "b"]);
-		mocks.refreshReview.mockImplementation(async () => {});
+		mocks.refreshReview.mockResolvedValue(true);
 	});
 
 	it("fails without reading anything else when the host cannot list the tabs (the link dropped again)", async () => {

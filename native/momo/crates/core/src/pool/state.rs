@@ -485,6 +485,10 @@ pub(super) struct Window {
     pub spawn: Option<Value>,
     pub cwd: Option<String>,
     pub closers: Vec<Closer>,
+    /// A hidden desktop window keeps its panes, but has no full stream until it returns.
+    pub streams_paused: bool,
+    /// A native visibility read can outlive the page that asked.
+    pub visibility_check: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -721,6 +725,33 @@ impl Pool {
                     .any(|owner| *owner == entry.seq))
     }
 
+    fn has_pane(&self, win: i64, tab: &str) -> bool {
+        self.visible_by_window
+            .get(&win)
+            .is_some_and(|ids| ids.iter().any(|id| id == tab))
+    }
+
+    pub(super) fn pane_streams(&self, win: i64, tab: &str) -> bool {
+        self.windows
+            .get(&win)
+            .is_some_and(|window| !window.streams_paused)
+            && self.has_pane(win, tab)
+    }
+
+    /// Only the selected panes still receive terminal events while the desktop is hidden.
+    pub(super) fn paused_panes(&self, entry: &Entry) -> impl Iterator<Item = i64> {
+        std::iter::once(entry.win_id)
+            .chain(entry.viewers.iter().copied())
+            .filter(|win| {
+                !entry.preparing
+                    && self
+                        .windows
+                        .get(win)
+                        .is_some_and(|window| window.streams_paused)
+                    && self.has_pane(*win, &entry.tab_id)
+            })
+    }
+
     /// Tabs shown in window `win_id`, in acquisition order.
     pub(super) fn shown_in(&self, win_id: i64) -> Vec<&Entry> {
         self.entries
@@ -806,7 +837,11 @@ impl Pool {
         if entry.status != "ready" || facts["sleep"] != true || entry.session_file.is_none() {
             return false;
         }
-        if entry.full.is_some() || !entry.device_views.is_empty() {
+        // Pausing the page's push channel must not put its selected session to sleep.
+        if entry.full.is_some()
+            || !entry.device_views.is_empty()
+            || self.paused_panes(entry).next().is_some()
+        {
             return false;
         }
         if entry.reject_close_busy() {
@@ -1258,6 +1293,19 @@ impl P {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_window_keeps_the_selected_session_awake() {
+        let mut pool = Pool::default();
+        let mut entry = Entry::new(1, "a".into(), 1, "chat".into(), "ready".into());
+        entry.session_file = Some("/s/a.jsonl".into());
+        pool.entries.push(entry);
+        pool.windows.entry(1).or_default().streams_paused = true;
+        let facts = json!({"sleep": true});
+        assert!(pool.is_quiet("a", &facts));
+        pool.visible_by_window.insert(1, vec!["a".into()]);
+        assert!(!pool.is_quiet("a", &facts));
+    }
 
     #[tokio::test]
     async fn omp_worker_becomes_quiet_and_worker_done_only_after_settled_done_report() {

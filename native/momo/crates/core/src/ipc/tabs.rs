@@ -318,11 +318,26 @@ pub(super) fn ipc_set_backend(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
+/// A desktop view update that leaves the user's focused tab and split layout intact.
+pub(crate) struct WindowVisibility {
+    pub win: i64,
+    pub visible: bool,
+}
+
 /// `{focusedTabId, visibleTabIds, split?, rememberedSplits?}`: false without a window or a focused id and a visible list,
 /// else the pool's answer.
 pub(super) fn ipc_set_view(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let payload = args.first().cloned().unwrap_or(Value::Null);
+        if let Some(visible) = payload["windowVisible"].as_bool() {
+            let Some(win) = ctx.caller.desktop_window() else {
+                return Ok(Some(Value::Bool(false)));
+            };
+            return WindowVisibility { win, visible }
+                .apply(Some(crate::pool::DESKTOP))
+                .await
+                .map(Some);
+        }
         let (Some(focused), Some(visible)) = (
             payload.get("focusedTabId").and_then(Value::as_str),
             payload.get("visibleTabIds").and_then(Value::as_array),
@@ -613,6 +628,8 @@ mod tests {
                 json!({"focusedTabId": "tabs-rs-a", "visibleTabIds": ["tabs-rs-a"]}),
             ),
             (ctx(Some(2), None), json!({"focusedTabId": "tabs-rs-a"})),
+            (ctx(Some(-1), Some("phone")), json!({"windowVisible":false})),
+            (ctx(None, None), json!({"windowVisible":true})),
             (
                 ctx(Some(2), None),
                 json!({"focusedTabId": "tabs-rs-unknown", "visibleTabIds": ["tabs-rs-unknown"]}),

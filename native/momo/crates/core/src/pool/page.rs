@@ -24,7 +24,7 @@
 
 use momo_base::relock::Relock;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
@@ -64,6 +64,8 @@ pub(super) struct PageStream {
     viewers: Vec<Viewer>,
     /// What the wired windows hold of the running calls' output.
     outputs: PageOutputs,
+    /// In-flight output isn't in the committed transcript. Keep it once per tab, in hub order.
+    live: LiveOutput,
     /// The deadline a hub timer waits for.
     armed: Option<Instant>,
 }
@@ -75,6 +77,174 @@ struct Viewer {
     slim: Slimmer,
     /// The output batch it joined at: a call whose last whole update went before it goes whole again.
     joined: u64,
+}
+
+#[derive(Default)]
+struct LiveOutput {
+    reply: Option<LiveReply>,
+    /// Running /btw records, including the current follow-up. A final record retires its copy.
+    btw: HashMap<String, Value>,
+    /// A question's initial record can come from its command response alone. In that case
+    /// each paused window needs just the suffix it missed, applied to its own record.
+    btw_suffixes: HashMap<i64, HashMap<String, String>>,
+}
+
+struct LiveReply {
+    id: Value,
+    message: Value,
+    blocks: BTreeMap<u64, Value>,
+}
+
+impl LiveReply {
+    fn block(&mut self, index: u64, field: &str) -> &mut Value {
+        self.blocks
+            .entry(index)
+            .or_insert_with(|| json!({"type":field,(field):""}))
+    }
+
+    fn snapshot(&self) -> Value {
+        let mut event = json!({
+            "type":"message_update",
+            "message":self.message,
+            "assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":""}
+        });
+        if !self.id.is_null() {
+            event["messageId"] = self.id.clone();
+        }
+        event["message"]["content"] = Value::Array(self.blocks.values().cloned().collect());
+        event
+    }
+
+    // Only append the unseen suffix of a cumulative block. Its classification can
+    // still change on thinking_end, even if the close supplied no more text.
+    fn prefix(&mut self, index: u64, block: &Value) {
+        let Some(field @ ("text" | "thinking")) = block["type"].as_str() else {
+            return;
+        };
+        let Some(full) = block[field].as_str() else {
+            return;
+        };
+        let held = self.block(index, field);
+        if let Value::String(body) = &mut held[field]
+            && let Some(suffix) = full.get(body.len()..)
+        {
+            body.push_str(suffix);
+        }
+        if block["narration"] == true {
+            held["narration"] = Value::Bool(true);
+        }
+    }
+
+    fn update(&mut self, event: &Value) {
+        let update = &event["assistantMessageEvent"];
+        let Some(index) = update["contentIndex"].as_u64() else {
+            return;
+        };
+        // A slimmed close can carry only the narrated block, without a new delta.
+        if update["type"] == "thinking_end"
+            && let Some(block) = update["partial"]["content"].get(index as usize)
+            && block["type"] == "thinking"
+            && block["narration"] == true
+        {
+            self.prefix(index, block);
+            return;
+        }
+        let Some(delta) = update["delta"].as_str() else {
+            return;
+        };
+        let field = match update["type"].as_str() {
+            Some("text_delta") => "text",
+            Some("thinking_delta") => "thinking",
+            _ => return,
+        };
+        if let Value::String(text) = &mut self.block(index, field)[field] {
+            text.push_str(delta);
+        }
+    }
+}
+
+impl LiveOutput {
+    fn observe(&mut self, event: &Value) {
+        let message = &event["message"];
+        match event["type"].as_str() {
+            Some("agent_start" | "agent_end") => self.reply = None,
+            Some("message_end") if message["role"] == "assistant" => self.reply = None,
+            Some("message_start" | "message_update") if message["role"] == "assistant" => {
+                let id = &event["messageId"];
+                if self.reply.as_ref().is_none_or(|reply| {
+                    reply.message["timestamp"] != message["timestamp"]
+                        || (!id.is_null() && !reply.id.is_null() && reply.id != *id)
+                }) {
+                    let mut meta = message.clone();
+                    meta["content"] = Value::Array(Vec::new());
+                    self.reply = Some(LiveReply {
+                        id: id.clone(),
+                        message: meta,
+                        blocks: BTreeMap::new(),
+                    });
+                }
+                let reply = self.reply.as_mut().expect("started above");
+                if reply.id.is_null() && !id.is_null() {
+                    reply.id = id.clone();
+                }
+                // Stock sends the whole prefix. Append only the new bytes, without cloning
+                // the growing body or adding the delta it already contains a second time.
+                if let Some(content) = message["content"]
+                    .as_array()
+                    .filter(|blocks| !blocks.is_empty())
+                {
+                    for (index, block) in content.iter().enumerate() {
+                        reply.prefix(index as u64, block);
+                    }
+                } else {
+                    // A native lane supplies metadata and only the new text or thinking.
+                    reply.update(event);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn btw_frame(&mut self, frame: &Value, paused: &[i64]) {
+        fn latest(record: &mut Value) -> &mut Value {
+            if let Some(index) = record["followUps"]
+                .as_array()
+                .and_then(|turns| turns.len().checked_sub(1))
+            {
+                &mut record["followUps"][index]
+            } else {
+                record
+            }
+        }
+        if let Some(id) = frame["record"]["id"].as_str() {
+            for missed in self.btw_suffixes.values_mut() {
+                missed.remove(id);
+            }
+            let mut record = frame["record"].clone();
+            if latest(&mut record)["status"] == "running" {
+                self.btw.insert(id.to_owned(), record);
+            } else {
+                self.btw.remove(id);
+            }
+        } else if let (Some(id), Some(delta)) =
+            (frame["recordId"].as_str(), frame["delta"].as_str())
+        {
+            if let Some(record) = self.btw.get_mut(id) {
+                if let Value::String(answer) = &mut latest(record)["answer"] {
+                    answer.push_str(delta);
+                }
+            } else {
+                for &win in paused {
+                    self.btw_suffixes
+                        .entry(win)
+                        .or_default()
+                        .entry(id.to_owned())
+                        .or_default()
+                        .push_str(delta);
+                }
+            }
+        }
+    }
 }
 
 impl PageStream {
@@ -95,6 +265,10 @@ impl PageStream {
 
     pub(super) fn unwired(&mut self, win: i64) {
         self.viewers.retain(|viewer| viewer.win != win);
+        if self.viewers.is_empty() {
+            // With no recipients even the call's end will bypass the encoder.
+            self.outputs = PageOutputs::default();
+        }
     }
 }
 
@@ -372,11 +546,17 @@ pub(crate) fn lane_event(
         }
         "sidecar.spawned" | "sidecar.exited" => {
             flush_lane(lane);
-            if name == "sidecar.exited"
-                && let Some((ctx, tab)) = &owner
-            {
-                super::bot_usage::record(ctx, tab, crate::stats::bot::Event::End);
-                ctx.flush_lane_error(tab, lane);
+            if let Some((ctx, tab)) = &owner {
+                if name == "sidecar.exited" {
+                    super::bot_usage::record(ctx, tab, crate::stats::bot::Event::End);
+                    ctx.flush_lane_error(tab, lane);
+                }
+                // A process can restart on the same lane without a terminal message.
+                ctx.with(|pool| {
+                    if let Some(entry) = pool.entry_mut(tab) {
+                        entry.page.live = LiveOutput::default();
+                    }
+                });
             }
             if name == "sidecar.spawned"
                 && let Some((_, tab)) = desktop
@@ -679,6 +859,9 @@ impl Ctx {
     pub(super) fn name_lane(&self, tab: &str, lane: Option<String>) {
         let Some(previous) = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
+            if entry.page.lane != lane {
+                entry.page.live = LiveOutput::default();
+            }
             Some(std::mem::replace(&mut entry.page.lane, lane.clone()))
         }) else {
             return;
@@ -819,6 +1002,39 @@ impl Ctx {
         })
     }
 
+    /// Called in the same hub job as wiring the window, before any newer delta can reach it.
+    pub(super) fn restore_live_output(&self, tab: &str, win: i64) {
+        self.with(|pool| {
+            let Some(entry) = pool.entry_mut(tab) else {
+                return;
+            };
+            let live = &mut entry.page.live;
+            if let Some(reply) = &live.reply {
+                self.send(
+                    vec![win],
+                    "EVENTS_BATCH",
+                    tab_payload(tab, Value::Array(vec![reply.snapshot()])),
+                );
+            }
+            for record in live.btw.values() {
+                self.send(
+                    vec![win],
+                    "BTW_FRAME",
+                    tab_payload(tab, json!({"type":"btw_record","record":record})),
+                );
+            }
+            if let Some(suffixes) = live.btw_suffixes.remove(&win) {
+                for (id, delta) in suffixes {
+                    self.send(
+                        vec![win],
+                        "BTW_FRAME",
+                        tab_payload(tab, json!({"type":"btw_delta","recordId":id,"delta":delta})),
+                    );
+                }
+            }
+        });
+    }
+
     /// The window missed pushes: the next update of each message and each running call of its tabs goes whole.
     pub(super) fn resnapshot(&self, win: i64) {
         self.with(|pool| {
@@ -913,7 +1129,32 @@ impl Ctx {
     fn send_events(&self, tab: &str, mut events: Vec<Value>) {
         type Group = (Vec<i64>, Option<std::sync::Arc<Vec<Value>>>);
         let groups = self.with(|pool| {
-            let entry = pool.entry_mut(tab)?;
+            let index = pool.index(tab)?;
+            let paused: Vec<_> = pool.paused_panes(&pool.entries[index]).collect();
+            let entry = &mut pool.entries[index];
+            for event in &events {
+                entry.page.live.observe(event);
+            }
+            if !paused.is_empty() {
+                let status = if entry.full.is_none() {
+                    // Move the final commit instead of duplicating its messages for an idle desktop.
+                    events.retain(hidden_event);
+                    std::mem::take(&mut events)
+                } else {
+                    events
+                        .iter()
+                        .filter(|event| hidden_event(event))
+                        .cloned()
+                        .collect()
+                };
+                if !status.is_empty() {
+                    self.send(
+                        paused,
+                        "EVENTS_BATCH",
+                        tab_payload(tab, Value::Array(status)),
+                    );
+                }
+            }
             let wins = entry.full.clone()?;
             let page = &mut entry.page;
             for &win in &wins {
@@ -971,8 +1212,40 @@ impl Ctx {
 
     /// `{tabId, payload}` on `key` to every window wired to the tab (`forwardActive`).
     fn send_shown(&self, tab: &str, key: &str, payload: Value) {
-        let wins = self.with(|pool| pool.entry(tab).and_then(|entry| entry.full.clone()));
-        if let Some(wins) = wins {
+        let wins = self.with(|pool| {
+            let Some(index) = pool.index(tab) else {
+                return Vec::new();
+            };
+            let entry = &pool.entries[index];
+            let mut wins = entry.full.clone().unwrap_or_default();
+            if key == "SUBAGENT_FRAMES" {
+                // Unwiring flushes frames queued before the hide for the other viewers.
+                wins.retain(|win| {
+                    !pool
+                        .windows
+                        .get(win)
+                        .is_some_and(|window| window.streams_paused)
+                });
+            } else {
+                // Keep the complete records, status, prompt answers and one-shot notices.
+                let incremental = match payload["type"].as_str() {
+                    Some("live_levels" | "btw_delta") => true,
+                    Some("live_transcript") => payload["final"] == false,
+                    _ => false,
+                };
+                if key == "BTW_FRAME" {
+                    let paused: Vec<_> = pool.paused_panes(entry).collect();
+                    pool.entries[index].page.live.btw_frame(&payload, &paused);
+                    if !incremental {
+                        wins.extend(paused);
+                    }
+                } else if !incremental {
+                    wins.extend(pool.paused_panes(entry));
+                }
+            }
+            wins
+        });
+        if !wins.is_empty() {
             self.send(wins, key, tab_payload(tab, payload));
         }
     }
@@ -988,6 +1261,30 @@ impl Ctx {
         }
         frame
     }
+}
+
+/// Commit the turn once even when hidden. The messages store drives auto-speech from
+/// that commit, never from the history read on restore.
+fn hidden_event(event: &Value) -> bool {
+    matches!(
+        event["type"].as_str(),
+        Some(
+            "agent_start"
+                | "agent_end"
+                | "desktop_slot_update"
+                | "auto_retry_start"
+                | "auto_retry_end"
+                | "retry_fallback_applied"
+                | "retry_fallback_succeeded"
+                | "notice"
+                | "goal_time_limit_reached"
+                | "ttsr_triggered"
+                | "auto_compaction_start"
+                | "auto_compaction_end"
+                | "manual_compaction_start"
+                | "manual_compaction_end"
+        )
+    )
 }
 
 /// Move the payload directly into the frame. json! would serialize the entire batch a second time.
@@ -1015,9 +1312,7 @@ pub(super) fn project_events(events: &[Value]) -> Vec<Value> {
             | "manual_compaction_start"
             | "manual_compaction_end" => kept.push(json!({"type": ty})),
             "agent_end" => {
-                let last = event["messages"]
-                    .as_array()
-                    .and_then(|messages| messages.iter().rev().find(|m| m["role"] == "assistant"));
+                let last = super::run::last_assistant(event.get("messages"));
                 let mut out = Map::new();
                 out.insert("type".into(), json!(ty));
                 defined(&mut out, "isTerminal", event.get("isTerminal"));

@@ -8,6 +8,7 @@ import {
 	hydrateSession,
 	hydrateTabSession,
 	nextPromptPatch,
+	recoverTabSession,
 	refreshModelState,
 	refreshSessionModes,
 	refreshSessionState,
@@ -227,6 +228,43 @@ function goalPatchFromEvent(
 
 /** Failed liveness probes in a row, with no frame between them, before a tab's omp is called unresponsive. */
 const WEDGE_PROBES = 2;
+
+type WindowVisibility = Awaited<ReturnType<typeof window.omp.tabs.syncWindowVisibility>>;
+let visibilityRequest: { again: boolean; resync: boolean; done: Promise<boolean> } | undefined;
+let observeVisibility: ((state: WindowVisibility | undefined, resync: boolean) => void) | undefined;
+
+// A web window can have several connections. Its link and resync protocol owns visibility.
+function desktopVisibilitySync() {
+	return webRuntime() ? undefined : window.omp.tabs?.syncWindowVisibility;
+}
+
+/** One document, one ordered stream of visibility changes. A shell reset may arrive before
+ * the hook mounts or during an older native check. Always send again to the replacement core. */
+export async function syncDesktopVisibility(resync = false): Promise<boolean> {
+	const sync = desktopVisibilitySync();
+	if (!sync) return true;
+	if (visibilityRequest) {
+		visibilityRequest.again = true;
+		visibilityRequest.resync ||= resync;
+		return visibilityRequest.done;
+	}
+	const { promise, resolve } = Promise.withResolvers<boolean>();
+	const request = { again: false, resync, done: promise };
+	visibilityRequest = request;
+	let state: WindowVisibility | undefined;
+	do {
+		request.again = false;
+		try {
+			state = await sync(document.visibilityState !== "hidden");
+		} catch {
+			state = undefined;
+		}
+		observeVisibility?.(state, request.resync);
+	} while (request.again);
+	visibilityRequest = undefined;
+	resolve(state !== undefined);
+	return promise;
+}
 
 /** The tab's rows are still the snapshot's guess: the live read that replaces them has not landed. */
 function awaitsLiveRows(tabId: string): boolean {
@@ -710,10 +748,49 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 			missedProbes.set(tabId, misses);
 			if (misses >= WEDGE_PROBES) session.getState().setSidecarError(translate("events.sidecarNoResponse"));
 		};
+		const syncVisibility = desktopVisibilitySync();
+		let paused: boolean | undefined = false;
+		let needsRecovery = false;
+		const observe = (state: WindowVisibility | undefined, resync: boolean) => {
+			// A lost answer may have already rewired the window. Retry on the next heartbeat.
+			paused = state === undefined ? undefined : state === "hidden";
+			// A strict pass already reads every shown pane after reconciling the replacement core's tab ids.
+			needsRecovery = paused !== false || (!resync && (needsRecovery || state === "restored"));
+		};
+		const checkWindow = async () => {
+			if (disposed || !(await syncDesktopVisibility())) return;
+			if (disposed || paused || !needsRecovery || document.visibilityState === "hidden") return;
+			needsRecovery = false;
+			const tabs = useTabsStore.getState();
+			for (const id of visibleTabIds(tabs)) {
+				const status = tabs.tabs.find(tab => tab.id === id)?.status;
+				if (status !== "ready" && status !== "running") continue;
+				void recoverTabSession(id, "core")
+					.catch(() => false)
+					.then(ok => {
+						if (!ok && !disposed && visibleTabIds(useTabsStore.getState()).includes(id)) needsRecovery = true;
+					});
+			}
+		};
+		if (syncVisibility) {
+			observeVisibility = observe;
+			document.addEventListener("visibilitychange", checkWindow);
+			window.addEventListener("blur", checkWindow);
+			window.addEventListener("focus", checkWindow);
+			window.addEventListener("pageshow", checkWindow);
+			void checkWindow();
+		}
 		const startHeartbeat = () => {
 			if (heartbeat) return;
 			heartbeat = setInterval(() => {
-				if (document.visibilityState === "hidden" || !linkOpen()) return;
+				if (!linkOpen()) return;
+				if (document.visibilityState === "hidden") {
+					if (paused === undefined) void checkWindow();
+					return;
+				}
+				// A native tray hide/show can leave the document visible without a focus change.
+				if (syncVisibility && (needsRecovery || document.hasFocus?.() === false)) void checkWindow();
+				if (paused) return;
 				const ids = visibleTabIds(useTabsStore.getState());
 				if (ids.length === 0) ids.push("");
 				for (const probeTabId of ids) {
@@ -1044,7 +1121,12 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 
 		return () => {
 			disposed = true;
+			if (observeVisibility === observe) observeVisibility = undefined;
 			stopHeartbeat();
+			document.removeEventListener("visibilitychange", checkWindow);
+			window.removeEventListener("blur", checkWindow);
+			window.removeEventListener("focus", checkWindow);
+			window.removeEventListener("pageshow", checkWindow);
 			unsubscribe();
 			unsubStatus();
 			unsubSubagent();

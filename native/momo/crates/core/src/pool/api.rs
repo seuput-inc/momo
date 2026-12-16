@@ -3319,3 +3319,74 @@ impl Ctx {
         }
     }
 }
+
+impl crate::ipc::tabs::WindowVisibility {
+    /// A document can stay visible when its native window is minimized or sent to the tray.
+    /// Never infer visibility from focus: the person can see several windows at once.
+    pub(crate) async fn apply(self, id: Option<u64>) -> R<Value> {
+        super::on_pool(id, move |ctx| {
+            Box::pin(async move {
+                let ctx = ctx.ok_or_else(super::no_desktop)?;
+                let win = self.win;
+                let check = ctx.with(|pool| {
+                    let window = pool.windows.get_mut(&win)?;
+                    window.visibility_check = window.visibility_check.wrapping_add(1);
+                    Some(window.visibility_check)
+                });
+                let Some(check) = check else {
+                    return Err(fault(
+                        "window_closed",
+                        "The desktop window is not registered",
+                    ));
+                };
+                let paused = if self.visible {
+                    let facts = ctx.ask("window", json!({"win": win, "view": true})).await?;
+                    facts["destroyed"] == true
+                        || facts["visible"] == false
+                        || facts["minimized"] == true
+                } else {
+                    true
+                };
+                let set_paused = |paused| {
+                    ctx.with(|pool| {
+                        let window = pool.windows.get_mut(&win)?;
+                        if window.visibility_check != check {
+                            return None;
+                        }
+                        let changed =
+                            std::mem::replace(&mut window.streams_paused, paused) != paused;
+                        // A suspended document may send nothing until it is shown. Update the
+                        // shell's recovery copy before acknowledging, without saving the layout.
+                        if changed && let Some(desktop) = &pool.desktop {
+                            desktop.events.send(
+                                "desktop.snapshot",
+                                &json!({"win":win,"streamsPaused":paused}),
+                            );
+                        }
+                        Some(changed)
+                    })
+                };
+                let Some(changed) = set_paused(paused) else {
+                    return Err(fault(
+                        "stale_view",
+                        "The window visibility check was superseded",
+                    ));
+                };
+                if changed && let Err(error) = ctx.sync_full_wiring(win).await {
+                    // A partial restore must be retried as a restore. A newer visibility check wins.
+                    let _ = set_paused(true);
+                    ctx.sync_full_wiring(win).await?;
+                    return Err(error);
+                }
+                Ok(json!(if paused {
+                    "hidden"
+                } else if changed {
+                    "restored"
+                } else {
+                    "visible"
+                }))
+            })
+        })
+        .await?
+    }
+}

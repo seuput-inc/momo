@@ -1089,9 +1089,13 @@ impl Ctx {
         for win in wins {
             if let Some(cwd) = self.window_cwd(win) {
                 let layout = self.tab_layout_for_window(win).await?;
+                // Include visibility in the first snapshot too: the document may have
+                // reported its state before the shell published this window.
+                let paused =
+                    self.with(|pool| pool.windows.get(&win).is_some_and(|w| w.streams_paused));
                 events.send(
                     "desktop.snapshot",
-                    &json!({"win":win,"cwd":cwd,"layout":layout}),
+                    &json!({"win":win,"cwd":cwd,"layout":layout,"streamsPaused":paused}),
                 );
             }
         }
@@ -1214,6 +1218,15 @@ async fn open_desktop_pool(
             .as_str()
             .ok_or_else(|| Fault::new("invalid_params", "Missing desktop cwd"))?;
         ctx.set_window_cwd(&P(json!({"win":win,"cwd":cwd,"register":true})))?;
+        // Restore the gate before attaching any pane, including the fallback tab.
+        if window["streamsPaused"] == true {
+            ctx.with(|pool| {
+                pool.windows
+                    .get_mut(&win)
+                    .expect("registered")
+                    .streams_paused = true
+            });
+        }
         let mut restored = 0;
         if window["layout"].is_object() {
             restored = ctx.restore_layout(win, &window["layout"]).await?;

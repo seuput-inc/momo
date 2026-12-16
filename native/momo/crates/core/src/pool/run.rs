@@ -645,7 +645,7 @@ fn js_join_text(value: Option<&Value>) -> String {
     }
 }
 
-fn last_assistant(messages: Option<&Value>) -> Option<&Value> {
+pub(super) fn last_assistant(messages: Option<&Value>) -> Option<&Value> {
     messages.and_then(Value::as_array).and_then(|messages| {
         messages
             .iter()
