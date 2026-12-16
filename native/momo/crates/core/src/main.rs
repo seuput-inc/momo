@@ -125,6 +125,9 @@ fn main() -> ExitCode {
     });
     // A preference or a device's counts main changed before it closed stdin are on disk before the process ends
     // (main kills it after 5 s).
+    if let Err(error) = momo_core::usage::book::flush() {
+        eprintln!("momo-core: usage save failed: {}", error.message);
+    }
     momo_core::prefs::flush(std::time::Duration::from_secs(4));
     momo_core::remote::store::flush();
     match served {

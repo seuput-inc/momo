@@ -46,11 +46,11 @@ pub mod wrap;
 #[cfg(test)]
 mod tests;
 
-use crate::relock::Relock;
+use crate::relock::{Relock, RelockRw};
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -70,7 +70,7 @@ use crate::agentctl::journal::attachments::AttachmentStore;
 use crate::agentctl::journal::bots::{BotRecord, Bots};
 use crate::agentctl::journal::call_journal::{CallBegin, CallJournal, CallRecord, CallResult};
 use crate::agentctl::journal::connector_replies::ReplyReceipts as ConnectorReplies;
-use crate::agentctl::journal::items::Items;
+use crate::agentctl::journal::items::{Items, Revocations};
 use crate::agentctl::journal::mail_outbox::MailOutbox;
 use crate::agentctl::journal::pending_cleanups::PendingCleanups;
 use crate::agentctl::journal::rooms::Rooms;
@@ -283,6 +283,7 @@ pub struct Inner {
     pub memory_queue: Mutex<()>,
     skills: Mutex<work::skills::Store>,
     items: Mutex<Items>,
+    revocations: Revocations,
     peer_receipts: Mutex<paired_item::Receipts>,
     /// Result artifacts recalled from paired execution hosts (`paired-artifacts.json` beside `items.json`); taken
     /// after `items`, never before.
@@ -493,6 +494,7 @@ impl AgentControl {
             bot_moves: Default::default(),
             memory_queue: Mutex::new(()),
             skills: Mutex::new(work::skills::Store::new(files.items.as_deref())),
+            revocations: items.revocations.clone(),
             items: Mutex::new(items),
             peer_receipts: Mutex::new(paired_item::Receipts::new(files.items.as_deref())),
             artifacts: Mutex::new(paired_artifacts::Ledger::new(files.items.as_deref())),
@@ -871,11 +873,7 @@ impl AgentControl {
                     return fail(TAB_GONE);
                 };
                 if let Some(tab) = tabs.iter().find(|tab| tab.tab_id == caller_tab_id)
-                    && self.items().revoked_worker(
-                        tab.device.as_deref(),
-                        caller_tab_id,
-                        tab.session_path.as_deref(),
-                    )
+                    && self.worker_revoked(tab)
                 {
                     return fail("This worker assignment was revoked.");
                 }
@@ -1359,11 +1357,7 @@ impl AgentControl {
         let Some(caller) = self.caller_of(&state, caller_tab_id, tabs) else {
             return fail(TAB_GONE);
         };
-        if self.items().revoked_worker(
-            caller.device.as_deref(),
-            &caller.tab_id,
-            caller.session_path.as_deref(),
-        ) {
+        if self.worker_revoked(&caller) {
             return fail("This worker assignment was revoked.");
         }
         fn typed<T: serde::de::DeserializeOwned>(value: Value, tool: Tool) -> R<T> {
@@ -1825,7 +1819,47 @@ pub const TAB_GONE: &str = "This session's tab is gone.";
 
 // ---- the wire ----------------------------------------------------------------------------------------------------
 
-static INSTANCES: LazyLock<Mutex<HashMap<u64, AgentControl>>> = LazyLock::new(Default::default);
+static INSTANCES: LazyLock<Mutex<Instances>> = LazyLock::new(Default::default);
+
+// The service registry can itself wait on the item store during a worker lookup. Mirror only
+// the live snapshot handles so even a request on an unrelated connection can always check.
+static LIVE_REVOCATIONS: RwLock<Vec<Revocations>> = RwLock::new(Vec::new());
+
+#[derive(Default)]
+struct Instances(HashMap<u64, AgentControl>);
+
+impl Deref for Instances {
+    type Target = HashMap<u64, AgentControl>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Instances {
+    fn publish(&self) {
+        *LIVE_REVOCATIONS.rewrite() = self.values().map(|ctl| ctl.revocations.clone()).collect();
+    }
+
+    fn insert(&mut self, id: u64, control: AgentControl) {
+        self.0.insert(id, control);
+        self.publish();
+    }
+
+    fn remove(&mut self, id: &u64) -> Option<AgentControl> {
+        let control = self.0.remove(id);
+        self.publish();
+        control
+    }
+
+    fn remove_closed(&mut self, id: u64, owner: &std::sync::Weak<Inner>) -> Option<AgentControl> {
+        // Test and remove under the same registry lock. A close callback can
+        // outlive even the port that superseded it.
+        if Arc::as_ptr(&self.get(&id)?.0) != owner.as_ptr() {
+            return None;
+        }
+        self.remove(&id)
+    }
+}
 
 /// Resolves the actual running local conversation. The provider never supplies the lane or conversation.
 pub fn native_host(
@@ -1920,11 +1954,12 @@ impl AgentControl {
     }
 
     pub fn worker_revoked(&self, tab: &ControlTab) -> bool {
-        self.items().revoked_worker(
-            tab.device.as_deref(),
-            &tab.tab_id,
-            tab.session_path.as_deref(),
-        )
+        self.revoked(tab, tab.session_path.as_deref())
+    }
+
+    fn revoked(&self, tab: &ControlTab, session: Option<&str>) -> bool {
+        self.revocations
+            .contains(tab.device.as_deref(), &tab.tab_id, session)
     }
 
     pub fn native_tools(&self) -> &[crate::agent::ToolSchema] {
@@ -2054,9 +2089,31 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             .mail_outbox
             .get_or_insert_with(JournalFile::default);
     }
-    let port = Port::<HostState>::open_raw(&call.events, params.port, &params.state)?;
-    start(params, port, None)?;
+    crate::server::on_pool(
+        move || {
+            let port = Port::<HostState>::open_raw(&call.events, params.port, &params.state)?;
+            start(params, port, None)
+        },
+        "Cannot open agent control",
+    )
+    .await??;
     Reply::json(&())
+}
+
+// Serialize the ownership handoff for each port without holding INSTANCES
+// during SQLite close or open. Control requests never acquire these locks.
+fn lifecycle(id: u64) -> MutexGuard<'static, ()> {
+    static PORTS: [Mutex<()>; 64] = [const { Mutex::new(()) }; 64];
+    PORTS[id as usize % PORTS.len()].relock()
+}
+
+fn retire(control: &AgentControl) -> Result<(), Fault> {
+    control.host.port().close();
+    sessions::queue::clear_for(control);
+    control
+        .items()
+        .retire()
+        .map_err(|error| Fault::new("items_store", error.to_string()))
 }
 
 /// Both desktop owners use one set of journals, hooks, tool filters and shutdown rules.
@@ -2065,6 +2122,23 @@ fn start(
     port: Arc<Port<HostState>>,
     invoke: Option<desktop::Invoke>,
 ) -> Result<(), Fault> {
+    let _handoff = lifecycle(params.port);
+    if port.is_closed() {
+        return Err(Fault::new(
+            "superseded",
+            "Agent control port already closed",
+        ));
+    }
+    // Port::open has verified the connection and closed the previous port.
+    // Its until_closed callback deliberately leaves a superseded entry alone.
+    let previous = INSTANCES.relock().get(&params.port).cloned();
+    if let Some(previous) = previous
+        && let Err(error) = retire(&previous)
+    {
+        port.close();
+        INSTANCES.relock().remove(&params.port);
+        return Err(error);
+    }
     let control = AgentControl::new(
         port.clone(),
         params.caps,
@@ -2074,6 +2148,7 @@ fn start(
     )
     .map_err(|error| {
         port.close();
+        INSTANCES.relock().remove(&params.port);
         Fault::new(
             "items_store",
             format!("Could not open the items store: {error}"),
@@ -2097,16 +2172,30 @@ fn start(
         }
         crate::agentctl::runtime::start(control.clone(), params.port, config);
     }
+    let owner = Arc::downgrade(&control.0);
     INSTANCES.relock().insert(params.port, control);
     let id = params.port;
     tokio::spawn(async move {
         port.until_closed().await;
-        // A later open of the same id (main opening again) owns the entry now.
-        if port.is_superseded() {
-            return;
-        }
-        if let Some(control) = INSTANCES.relock().remove(&id) {
-            sessions::queue::clear_for(&control);
+        let release = move || {
+            let _handoff = lifecycle(id);
+            if port.is_superseded() {
+                return false;
+            }
+            let control = INSTANCES.relock().remove_closed(id, &owner);
+            if let Some(control) = control {
+                let _ = retire(&control);
+                return true;
+            }
+            false
+        };
+        let closed = if params.files.items.is_some() {
+            tokio::task::spawn_blocking(release).await.unwrap_or(false)
+        } else {
+            release()
+        };
+        if closed {
+            let _ = flush_usage().await;
         }
     });
     Ok(())
@@ -2117,12 +2206,28 @@ struct PortParams {
     port: u64,
 }
 
+async fn flush_usage() -> Result<(), Fault> {
+    tokio::task::spawn_blocking(momo_agent::usage::book::flush)
+        .await
+        .map_err(|err| Fault::new("usage_flush", err.to_string()))?
+}
+
 async fn close(call: Call) -> Result<Reply, Fault> {
     let params: PortParams = call.params()?;
-    if let Some(control) = INSTANCES.relock().remove(&params.port) {
-        control.host.port().close();
-        sessions::queue::clear_for(&control);
-    }
+    let retired = crate::server::on_pool(
+        move || {
+            let _handoff = lifecycle(params.port);
+            let control = INSTANCES.relock().remove(&params.port);
+            if let Some(control) = control {
+                retire(&control)?;
+            }
+            Ok::<_, Fault>(())
+        },
+        "Cannot close agent control",
+    )
+    .await?;
+    // The automatic close can already have taken the entry and still be saving.
+    retired.and(flush_usage().await)?;
     Reply::json(&())
 }
 
@@ -2489,6 +2594,31 @@ pub fn register(registry: &mut Registry) {
     registry.add("agentControl.close", |call| Box::pin(close(call)));
 }
 
+#[cfg(test)]
+#[test]
+fn closing_the_service_drains_the_hubs_pending_book() {
+    use momo_agent::usage::book::{BOOK_FILE, book_for_dir};
+    let dir = tempfile::tempdir().unwrap();
+    let hub = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let core = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    hub.block_on(async {
+        let book = book_for_dir(dir.path());
+        book.record_assignment("a", 44);
+        book.record_assignment("a", 45);
+    });
+    core.block_on(flush_usage()).unwrap();
+    let contents = std::fs::read(dir.path().join(BOOK_FILE)).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&contents).unwrap()["assignments"]["a"],
+        45
+    );
+    drop(hub);
+}
+
 /// `AgentMessage`s of a session, as the compare and the autoClose read them (kept so a family names one type).
 pub type Transcript = Vec<AgentMessage>;
 
@@ -2553,10 +2683,192 @@ impl AgentControl {
 
 pub fn stopping_worker_tags() -> HashSet<String> {
     let mut tags = HashSet::new();
-    for ctl in INSTANCES.relock().values() {
-        tags.extend(ctl.items().stopping_tags().map(str::to_owned));
+    for snapshot in LIVE_REVOCATIONS.reread().iter() {
+        snapshot.extend_stopping(&mut tags);
     }
     tags
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn journal_boundary_reopening_the_same_port_releases_the_disk_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("items.json");
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let events = crate::server::test_events(&tx);
+    let id = 96778;
+    let request = || Call {
+        params: serde_json::value::to_raw_value(
+            &json!({"port":id,"state":{},"files":{"items":file}}),
+        )
+        .unwrap(),
+        bin: None,
+        scope: crate::server::Scope::detached(),
+        events: events.clone(),
+    };
+    open(request()).await.unwrap();
+    let stale = instance(id).unwrap();
+    let item = json!({
+        "id":"i", "bot":"b", "session":"s", "title":"kept", "status":"working", "number":1
+    });
+    stale
+        .items()
+        .add(serde_json::from_value(item.clone()).unwrap())
+        .unwrap();
+    open(request())
+        .await
+        .expect("same owner can reopen its board");
+    assert!(stale.host.port().is_closed());
+    assert!(
+        stale
+            .items()
+            .add(serde_json::from_value(item).unwrap())
+            .is_err()
+    );
+    tokio::task::yield_now().await;
+    assert!(instance(id).unwrap().items().get("i").is_some());
+    close(request()).await.unwrap();
+    drop(Items::new(Some(file)).unwrap());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn revocation_is_visible_before_the_next_transaction_on_the_same_guard() {
+    let (port, _lines) = tests::port_for(json!({}));
+    let id = port.id();
+    let tag = format!("test-publish-{id}");
+    let ctl = AgentControl::new(
+        port,
+        Caps::default(),
+        &Files::default(),
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap();
+    test_register(id, ctl.clone());
+    let mut items = ctl.items();
+    items
+        .add(
+            serde_json::from_value(json!({
+                "id":"i","bot":"b","session":"s","title":"task","status":"working","number":1,
+                "work":{"generation":1,"requestedBy":"s","effectKey":"e","processTag":tag,
+                        "acceptedTab":"worker","session":"original"}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    items
+        .change("i", |row| row.work.as_mut().unwrap().revoked = true)
+        .unwrap();
+    let mut published = false;
+    items.before_item_commit(|| published = stopping_worker_tags().contains(&tag));
+    items
+        .change("i", |row| row.work.as_mut().unwrap().released = true)
+        .unwrap();
+    let released = !stopping_worker_tags().contains(&tag);
+    items
+        .change("i", |row| row.work.as_mut().unwrap().released = false)
+        .unwrap();
+    drop(items);
+    assert!(stopping_worker_tags().contains(&tag));
+    let (new_port, _lines) = tests::port_for(json!({}));
+    let replacement = AgentControl::new(
+        new_port,
+        Caps::default(),
+        &Files::default(),
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap();
+    test_register(id, replacement.clone());
+    assert!(!stopping_worker_tags().contains(&tag));
+    assert!(
+        INSTANCES
+            .relock()
+            .remove_closed(id, &Arc::downgrade(&ctl.0))
+            .is_none()
+    );
+    assert!(Arc::ptr_eq(&instance(id).unwrap().0, &replacement.0));
+    test_unregister(id);
+    replacement.host.port().close();
+    ctl.host.port().close();
+    assert!(!stopping_worker_tags().contains(&tag));
+    assert!(published, "the next transaction hid a committed revocation");
+    assert!(released);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn items_wal_stop_checks_do_not_queue_behind_an_item_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = Files {
+        items: Some(dir.path().join("items.json")),
+        ..Default::default()
+    };
+    let (port, _lines) = tests::port_for(json!({}));
+    let id = port.id();
+    let tag = format!("test-stopping-{id}");
+    let ctl = AgentControl::new(
+        port,
+        Caps::default(),
+        &files,
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap();
+    let row = serde_json::from_value(json!({
+        "id":"i","bot":"b","session":"s","title":"task","status":"working","number":1,
+        "work":{"generation":1,"requestedBy":"s","effectKey":"e","processTag":tag,
+                "acceptedTab":"worker","session":"original"}
+    }))
+    .unwrap();
+    ctl.items().add(row).unwrap();
+    test_register(id, ctl.clone());
+    assert!(!stopping_worker_tags().contains(&tag));
+    ctl.items()
+        .change("i", |row| row.work.as_mut().unwrap().revoked = true)
+        .unwrap();
+    let tab: ControlTab = serde_json::from_value(json!({
+        "tabId":"worker","status":"ready","sessionPath":"original"
+    }))
+    .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut observed = None;
+    ctl.items().before_item_commit(|| {
+        let reader = ctl.clone();
+        let tab = tab.clone();
+        std::thread::spawn(move || {
+            tx.send((stopping_worker_tags(), reader.worker_revoked(&tab)))
+                .unwrap()
+        });
+        // A watchdog for a deadlock. The reader must finish before the writer is allowed to commit.
+        observed = rx.recv_timeout(Duration::from_secs(3)).ok();
+    });
+    ctl.items().set_fail_writes(true).unwrap();
+    let release = |row: &mut crate::agentctl::journal::items::ItemRecord| {
+        row.work.as_mut().unwrap().released = true;
+    };
+    assert!(ctl.items().change("i", release).is_err());
+    assert!(stopping_worker_tags().contains(&tag));
+    ctl.items().set_fail_writes(false).unwrap();
+    ctl.items().change("i", release).unwrap();
+    assert!(!stopping_worker_tags().contains(&tag));
+    // Release completes teardown, but the lease of this exact conversation remains revoked.
+    for session in [None, Some("original"), Some("other")] {
+        let mut tab = tab.clone();
+        tab.session_path = session.map(str::to_owned);
+        let expected = session != Some("other");
+        assert_eq!(ctl.worker_revoked(&tab), expected);
+        assert_eq!(
+            ctl.items().revoked_worker(None, "worker", session),
+            expected
+        );
+    }
+    test_unregister(id);
+    ctl.host.port().close();
+    let (stopping, revoked) = observed.expect("reader blocked on commit");
+    assert!(stopping.contains(&tag));
+    assert!(revoked);
 }
 
 /// Number of active local worker/session lanes running on this host (minimum 1), used to divide build/memory budgets.
@@ -2661,11 +2973,7 @@ pub fn revoked_native_session(lane: &str, session: Option<&str>) -> bool {
             !t.viewing
                 && t.device.is_none()
                 && t.lane_tab.as_deref() == Some(lane)
-                && ctl.items().revoked_worker(
-                    None,
-                    &t.tab_id,
-                    session.or(t.session_path.as_deref()),
-                )
+                && ctl.revoked(t, session.or(t.session_path.as_deref()))
         })
     })
 }

@@ -4,9 +4,11 @@
 //! account that is gone is dropped (Account-First, #58).
 
 use crate::relock::{Relock, RelockRw};
+use crate::server::Fault;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, RwLock};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +27,8 @@ pub const HISTORY_CAP: usize = 4000;
 const SAMPLE_STEP: f64 = 0.005;
 /// ...unless this long has passed since it.
 const SAMPLE_EVERY_MS: u64 = 15 * 60 * 1000;
+/// A fixed window from the first change. A continuous stream still gets periodic saves.
+const SAVE_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,9 +61,28 @@ struct BookDoc {
     assignments: BTreeMap<String, u64>,
 }
 
-pub struct UsageBook {
+#[derive(Default)]
+struct State {
+    doc: BookDoc,
+    scheduled: bool,
+    dirty: bool,
+    notify: bool,
+    flushing: bool,
+}
+
+#[derive(Default)]
+struct BookStore {
     file: PathBuf,
-    doc: Mutex<Option<BookDoc>>,
+    state: OnceLock<Mutex<State>>,
+    /// Only writers and shutdown wait here. Readers only need the in-memory state.
+    writer: Mutex<()>,
+    wake: Condvar,
+    #[cfg(test)]
+    before_write: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+pub struct UsageBook {
+    store: Arc<BookStore>,
     /// Orders rotation decisions across lanes. The book lock itself is released for
     /// each change notification, whose readers also need the book.
     pub(super) rotation: Mutex<()>,
@@ -78,13 +101,7 @@ pub fn book_for_dir(user_data: &Path) -> Arc<UsageBook> {
         BOOKS
             .rewrite()
             .entry(user_data.to_path_buf())
-            .or_insert_with(|| {
-                Arc::new(UsageBook {
-                    file: user_data.join(BOOK_FILE),
-                    doc: Mutex::new(None),
-                    rotation: Mutex::new(()),
-                })
-            }),
+            .or_insert_with(|| Arc::new(UsageBook::new(user_data))),
     )
 }
 
@@ -98,25 +115,131 @@ pub fn omp_key(account_id: &str, provider: &str, credential: Option<&str>) -> St
     format!("{account_id}/{provider}/{}", credential.unwrap_or("-"))
 }
 
-impl UsageBook {
-    fn lock(&self) -> MutexGuard<'_, Option<BookDoc>> {
-        let mut guard = self.doc.relock();
-        if guard.is_none() {
-            // A missing or unreadable book starts empty: it only holds what the next reads measure again.
-            *guard = Some(
-                std::fs::read(&self.file)
+/// Drain the books before core exit, even when the hub's runtime remains alive.
+/// Publishing a change can look the book up again, so don't hold the process map here.
+pub fn flush() -> Result<(), Fault> {
+    let books: Vec<_> = BOOKS.reread().values().cloned().collect();
+    // One bad profile must not prevent a different book from reaching disk.
+    let mut result = Ok(());
+    for book in books {
+        result = result.and(book.store.flush());
+    }
+    result
+}
+
+impl Drop for UsageBook {
+    fn drop(&mut self) {
+        if let Err(error) = self.store.flush() {
+            eprintln!("usage: final save failed: {}", error.message);
+        }
+    }
+}
+
+impl BookStore {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
+            .get_or_init(|| {
+                // A missing or unreadable book starts empty: it only holds what the next reads measure again.
+                let doc = std::fs::read(&self.file)
                     .ok()
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                    .unwrap_or_default(),
-            );
+                    .unwrap_or_default();
+                Mutex::new(State {
+                    doc,
+                    ..Default::default()
+                })
+            })
+            .relock()
+    }
+
+    fn flush(&self) -> Result<(), Fault> {
+        let Some(state) = self.state.get() else {
+            return Ok(());
+        };
+        let mut guard = state.relock();
+        if !guard.scheduled && !guard.dirty {
+            return Ok(());
         }
-        guard
+        guard.flushing = true;
+        self.wake.notify_all();
+        drop(guard);
+        // Join an active save or take over a queued one. A late task sees a clean book.
+        self.save(false)
+    }
+
+    fn save(&self, batch: bool) -> Result<(), Fault> {
+        let _writer = self.writer.relock();
+        let mut guard = self.lock();
+        while guard.dirty {
+            if batch {
+                guard = self
+                    .wake
+                    .wait_timeout_while(guard, SAVE_INTERVAL, |state| !state.flushing)
+                    .unwrap_or_else(|err| err.into_inner())
+                    .0;
+            }
+            // An explicit retry after an error has no scheduled task. Concurrent
+            // shutdowns must still join it while its snapshot is outside the lock.
+            guard.scheduled = true;
+            guard.dirty = false;
+            let snapshot = guard.doc.clone();
+            let notify = std::mem::take(&mut guard.notify);
+            drop(guard);
+            // Publishing an overview can read registered accounts from disk, too.
+            if notify {
+                crate::accounts::ipc::notify_usage_changed_for_file(&self.file);
+            }
+            #[cfg(test)]
+            if let Some(before_write) = &self.before_write {
+                before_write();
+            }
+            let saved = serde_json::to_vec(&snapshot)
+                .map_err(Fault::internal)
+                .and_then(|bytes| {
+                    crate::disk::saves::write_kept(&self.file, &bytes, Some(0o600), 0o700)
+                })
+                .and_then(|saved| {
+                    saved
+                        .then_some(())
+                        .ok_or_else(|| Fault::new("usage_flush", "Usage file was not replaced."))
+                });
+            guard = self.lock();
+            // A newer mutation owns the next snapshot. Otherwise leave a failed
+            // save dirty for the next change or explicit flush, without spinning.
+            if let Err(error) = saved
+                && !guard.dirty
+            {
+                guard.dirty = true;
+                guard.scheduled = false;
+                guard.flushing = false;
+                return Err(Fault::new("usage_flush", error.message));
+            }
+        }
+        guard.scheduled = false;
+        guard.flushing = false;
+        Ok(())
+    }
+}
+
+impl UsageBook {
+    fn new(user_data: &Path) -> Self {
+        Self {
+            store: Arc::new(BookStore {
+                file: user_data.join(BOOK_FILE),
+                ..Default::default()
+            }),
+            rotation: Mutex::new(()),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.store.lock()
     }
 
     /// Only single-provider readings use the registered account ID as their key.
     pub fn account_plan_tier(&self, account_id: &str) -> Option<String> {
         let guard = self.lock();
-        let stored = guard.as_ref()?.readings.get(account_id)?;
+        let stored = guard.doc.readings.get(account_id)?;
         if stored.account_id != account_id
             || !matches!(
                 stored.reading.source,
@@ -128,22 +251,29 @@ impl UsageBook {
         super::normalize::account_tier(stored.reading.plan.as_ref()?)
     }
 
-    fn save(&self, doc: &BookDoc) {
-        if let Ok(bytes) = serde_json::to_vec(doc) {
-            // A full disk keeps the book in memory and retries (`write_kept`); nothing here waits on it.
-            let _ = crate::disk::saves::write_kept(&self.file, &bytes, Some(0o600), 0o700);
+    /// One writer per book. A change during serialization or disk I/O only requests another
+    /// snapshot. Taking the snapshot and retiring the writer use the same lock as mutations.
+    fn changed(&self, mut guard: MutexGuard<'_, State>, notify: bool) {
+        guard.notify |= notify;
+        guard.dirty = true;
+        if guard.scheduled {
+            return;
+        }
+        guard.scheduled = true;
+        drop(guard);
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let store = Arc::clone(&self.store);
+            runtime.spawn_blocking(move || store.save(true));
+        } else {
+            // Outside a runtime, finish the save here before returning to the caller.
+            let _ = self.store.save(false);
         }
     }
 
     fn mutate<R>(&self, apply: impl FnOnce(&mut BookDoc) -> R) -> R {
-        let out = {
-            let mut guard = self.lock();
-            let doc = guard.get_or_insert_with(BookDoc::default);
-            let out = apply(doc);
-            self.save(doc);
-            out
-        };
-        crate::accounts::ipc::notify_usage_changed_for_file(&self.file);
+        let mut guard = self.lock();
+        let out = apply(&mut guard.doc);
+        self.changed(guard, true);
         out
     }
 
@@ -311,9 +441,7 @@ impl UsageBook {
 
     pub(super) fn clear_failure(&self, account_id: &str, auth_only: bool) -> bool {
         let mut guard = self.lock();
-        let Some(doc) = guard.as_mut() else {
-            return false;
-        };
+        let doc = &mut guard.doc;
         let stale = doc.failures.get(account_id).is_some_and(|f| {
             if auth_only {
                 f.auth || f.message == "renews_on_run"
@@ -326,7 +454,7 @@ impl UsageBook {
             return false;
         }
         doc.failures.remove(account_id);
-        self.save(doc);
+        self.changed(guard, false);
         true
     }
 
@@ -354,32 +482,24 @@ impl UsageBook {
 
     /// Snapshot of persisted LRU assignment timestamps (`account_id -> last_assigned_ms`).
     pub fn assignments_snapshot(&self) -> BTreeMap<String, u64> {
-        let guard = self.lock();
-        guard
-            .as_ref()
-            .map(|doc| doc.assignments.clone())
-            .unwrap_or_default()
+        self.lock().doc.assignments.clone()
     }
 
     /// Snapshot of active cooldowns (`account_id -> scope -> until_ms`) strictly after `now_ms`.
     pub fn active_cooldowns(&self, now_ms: u64) -> BTreeMap<String, BTreeMap<String, u64>> {
-        let guard = self.lock();
-        guard
-            .as_ref()
-            .map(|doc| {
-                doc.cooldowns
+        self.lock()
+            .doc
+            .cooldowns
+            .iter()
+            .filter_map(|(acct, scopes)| {
+                let live: BTreeMap<String, u64> = scopes
                     .iter()
-                    .filter_map(|(acct, scopes)| {
-                        let live: BTreeMap<String, u64> = scopes
-                            .iter()
-                            .filter(|(_, end)| **end > now_ms)
-                            .map(|(k, v)| (k.clone(), *v))
-                            .collect();
-                        (!live.is_empty()).then(|| (acct.clone(), live))
-                    })
-                    .collect()
+                    .filter(|(_, end)| **end > now_ms)
+                    .map(|(k, v)| (k.clone(), *v))
+                    .collect();
+                (!live.is_empty()).then(|| (acct.clone(), live))
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     /// Every enabled registered account, measured or not, in `sort` order. Readings of accounts no longer registered
@@ -401,7 +521,7 @@ impl UsageBook {
         request: Option<&super::rotation::Request>,
     ) -> UsageOverview {
         let mut guard = self.lock();
-        let doc = guard.get_or_insert_with(BookDoc::default);
+        let doc = &mut guard.doc;
         let registered: HashMap<&str, &RegisteredAccount> = accounts
             .iter()
             .map(|account| (account.id.as_str(), account))
@@ -411,10 +531,10 @@ impl UsageBook {
             .retain(|_, stored| registered.contains_key(stored.account_id.as_str()));
         doc.failures
             .retain(|account, _| registered.contains_key(account.as_str()));
-        if (doc.readings.len(), doc.failures.len()) != before {
+        let removed = (doc.readings.len(), doc.failures.len()) != before;
+        if removed {
             doc.samples
                 .retain(|sample| registered.contains_key(account_of(&sample.key)));
-            self.save(doc);
         }
         let mut entries = Vec::new();
         let enabled: Vec<&RegisteredAccount> =
@@ -527,6 +647,9 @@ impl UsageBook {
             }
             sort_entries(&mut entries, sort);
         }
+        if removed {
+            self.changed(guard, false);
+        }
         UsageOverview {
             entries,
             account_count: enabled.len(),
@@ -548,19 +671,16 @@ impl UsageBook {
             .filter(|account| account.enabled)
             .map(|account| account.id.as_str())
             .collect();
-        let guard = self.lock();
-        let samples = guard
-            .as_ref()
-            .map(|doc| {
-                doc.samples
-                    .iter()
-                    .filter(|sample| enabled.contains(account_of(&sample.key)))
-                    .filter(|sample| sample.at_ms >= since_ms)
-                    .filter(|sample| key.is_none_or(|key| sample.key == key))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let samples = self
+            .lock()
+            .doc
+            .samples
+            .iter()
+            .filter(|sample| enabled.contains(account_of(&sample.key)))
+            .filter(|sample| sample.at_ms >= since_ms)
+            .filter(|sample| key.is_none_or(|key| sample.key == key))
+            .cloned()
+            .collect();
         UsageHistory { samples, since_ms }
     }
 }
@@ -893,4 +1013,130 @@ pub fn sort_entries(entries: &mut [UsageEntry], sort: UsageSort) {
             .then_with(|| name(a).cmp(&name(b)))
             .then_with(|| a.key.cmp(&b.key))
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    #[test]
+    fn journal_boundary_retry_saves_latest_usage_after_write_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut book = UsageBook::new(dir.path());
+        let file = book.store.file.clone();
+        std::fs::create_dir(&file).unwrap();
+        book.record_assignment("a", 41);
+        book.record_assignment("a", 42);
+        assert_eq!(book.store.flush().unwrap_err().code, "usage_flush");
+        std::fs::remove_dir(file).unwrap();
+        let (entered, writing) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        Arc::get_mut(&mut book.store).unwrap().before_write = Some(Box::new(move || {
+            entered.send(()).unwrap();
+            held.relock().recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        std::thread::scope(|scope| {
+            let retry = scope.spawn(|| book.store.flush());
+            writing.recv_timeout(Duration::from_secs(5)).unwrap();
+            let joining = book.lock().scheduled;
+            release.send(()).unwrap();
+            retry.join().unwrap().unwrap();
+            assert!(
+                joining,
+                "another flush could return while the retry was writing"
+            );
+        });
+        let saved = UsageBook::new(dir.path());
+        assert_eq!(saved.assignments_snapshot().get("a"), Some(&42));
+    }
+
+    #[test]
+    fn shutdown_flushes_the_process_book_before_the_first_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let book = book_for_dir(dir.path());
+        runtime.block_on(async {
+            book.cool_down("a", "codex", 100);
+            book.cool_down("a", "codex", 200);
+        });
+        flush().unwrap();
+        let bytes = std::fs::read(&book.store.file).expect("shutdown left the book pending");
+        let saved: BookDoc = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved.cooldowns["a"]["codex"], 200);
+    }
+
+    #[test]
+    fn immediate_drop_flushes_the_last_change_while_the_hub_is_still_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let file = dir.path().join(BOOK_FILE);
+        let book = UsageBook::new(dir.path());
+        runtime.block_on(async {
+            book.record_assignment("a", 41);
+            book.record_assignment("a", 42);
+        });
+        // The hub has its own runtime and outlives the service. Shutdown must drain
+        // this book before returning, without relying on runtime shutdown.
+        drop(book);
+        let bytes = std::fs::read(file).expect("usage book still waiting for its first batch");
+        let saved: BookDoc = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(saved.assignments["a"], 42);
+    }
+
+    #[test]
+    fn codex_burst_during_a_slow_save_coalesces_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let reader = std::thread::current().id();
+        let (entered, writing) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let held = Mutex::new(held);
+        let count = Arc::new(AtomicUsize::new(0));
+        let writes = Arc::clone(&count);
+        let mut book = UsageBook::new(dir.path());
+        Arc::get_mut(&mut book.store).unwrap().before_write = Some(Box::new(move || {
+            assert_ne!(
+                reader,
+                std::thread::current().id(),
+                "disk work on the reader"
+            );
+            if writes.fetch_add(1, Ordering::Relaxed) == 0 {
+                entered.send(()).unwrap();
+                held.relock().recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        }));
+        let record = |percent: u64| {
+            let params = serde_json::json!({"rateLimits": {
+                "primary": {"usedPercent": percent, "windowDurationMins": 300}
+            }});
+            let reading = crate::usage::normalize::codex_reading(&params, percent).unwrap();
+            book.record_reading("a", reading, percent);
+        };
+        {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let _reader = runtime.enter();
+            record(1);
+            writing.recv_timeout(Duration::from_secs(5)).unwrap();
+            for percent in 2..=50 {
+                record(percent);
+            }
+            assert_eq!(book.lock().doc.samples.len(), 50);
+            assert_eq!(count.load(Ordering::Relaxed), 1);
+            release.send(()).unwrap();
+        }
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        let reopened = book_for_dir(dir.path());
+        let persisted = reopened.lock();
+        let persisted = &persisted.doc;
+        assert_eq!(persisted.samples, book.lock().doc.samples);
+        assert_eq!(persisted.readings["a"].reading.windows[0].used, Some(0.5));
+    }
 }

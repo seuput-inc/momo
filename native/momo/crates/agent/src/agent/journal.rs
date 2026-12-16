@@ -5,6 +5,7 @@
 //! restarts and idle hibernation with crash-safe corrupt-tail recovery.
 
 use crate::relock::Relock;
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, OpenOptions};
@@ -800,21 +801,49 @@ fn is_interrupted_notice(message: &ConversationMessage) -> bool {
         && message.content == INTERRUPTED_TURN_NOTICE
 }
 
-/// Fixed number of striped mutexes serializing per-journal filesystem operations so memory
-/// stays permanently O(1) regardless of how many session journals are opened over a process's life.
+/// Fixed lock count, regardless of how many journals the process has ever opened.
+/// Each stripe keeps handles only for its currently dirty journals.
 const JOURNAL_LOCK_STRIPES: usize = 128;
 
-static JOURNAL_LOCK_TABLE: LazyLock<[Mutex<()>; JOURNAL_LOCK_STRIPES]> =
-    LazyLock::new(|| std::array::from_fn(|_| Mutex::new(())));
+static JOURNAL_LOCK_TABLE: LazyLock<[Mutex<JournalFiles>; JOURNAL_LOCK_STRIPES]> =
+    LazyLock::new(|| std::array::from_fn(|_| Mutex::default()));
+
+/// Any store that replaces a file must first release its open append handle,
+/// particularly on Windows. Keep both operations under the same stripe.
+#[derive(Default)]
+struct JournalFiles {
+    dirty: BTreeMap<PathBuf, (fs::File, JournalStamp)>,
+}
+
+impl JournalFiles {
+    fn close(&mut self, path: &Path) -> Result<(), AgentError> {
+        if let Some((file, _)) = self.dirty.remove(journal_key(path).as_ref()) {
+            file.sync_data()?;
+        }
+        Ok(())
+    }
+}
+
+/// A store opened with a relative path shares its stripe, queue and file
+/// handle with another store using the absolute spelling.
+fn journal_key(path: &Path) -> Cow<'_, Path> {
+    if path.is_absolute() {
+        Cow::Borrowed(path)
+    } else {
+        std::path::absolute(path)
+            .map(Cow::Owned)
+            .unwrap_or(Cow::Borrowed(path))
+    }
+}
 
 fn journal_stripe_index(path: &Path) -> usize {
-    let key = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let key = journal_key(path);
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
     (hasher.finish() as usize) % JOURNAL_LOCK_STRIPES
 }
 
-fn journal_lock_for(path: &Path) -> &'static Mutex<()> {
+fn journal_lock_for(path: &Path) -> &'static Mutex<JournalFiles> {
     &JOURNAL_LOCK_TABLE[journal_stripe_index(path)]
 }
 
@@ -877,6 +906,207 @@ impl CatalogHeaders {
     }
 }
 
+/// The last complete JSONL line of this handle is ours. A rename (catalog title, repair),
+/// another writer (mail), or an external edit invalidates it. Only an active turn
+/// keeps an open handle. A durable boundary closes it again.
+#[derive(Default)]
+pub(super) struct JournalWriter {
+    open: Option<PathBuf>,
+}
+
+impl JournalWriter {
+    pub(super) fn sync(&mut self) -> Result<(), AgentError> {
+        if let Some(path) = &self.open {
+            JournalFiles::enter(path)?.close(path)?;
+            self.open = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn append(
+        &mut self,
+        store: &JournalStore,
+        journal_id: &str,
+        entries: &[JournalEntry],
+        durable: bool,
+    ) -> Result<(), AgentError> {
+        let Some(entry) = entries.first() else {
+            return if durable { self.sync() } else { Ok(()) };
+        };
+        let path = store.path_for(journal_id)?;
+        let line = encode_batch(entries)?;
+        if self.open.as_ref().is_some_and(|old| old != &path) {
+            self.sync()?;
+        }
+        let mut files = JournalFiles::enter(&path)?;
+        files.append(&path, entry, line, durable)?;
+        let dirty = files.dirty.contains_key(journal_key(&path).as_ref());
+        self.open = dirty.then_some(path);
+        Ok(())
+    }
+}
+
+fn encode_batch(entries: &[JournalEntry]) -> Result<Vec<u8>, AgentError> {
+    let mut line = Vec::new();
+    for item in entries {
+        encode_jsonl_line(&mut line, item)?;
+    }
+    Ok(line)
+}
+
+impl JournalFiles {
+    /// Take the disk lock before claiming queued entries. A replay either waits
+    /// for the active write or performs it itself, even on a saturated pool.
+    /// The queue mutex is never held across file I/O.
+    fn enter(path: &Path) -> Result<std::sync::MutexGuard<'static, Self>, AgentError> {
+        let lock = journal_lock_for(path);
+        let mut files = journal_lock(lock);
+        let key = journal_key(path);
+        let queue = CLI_QUEUES
+            .relock()
+            .get(key.as_ref())
+            .and_then(std::sync::Weak::upgrade);
+        if let Some(queue) = queue {
+            journal_io(|| files.drain(path, &queue))?;
+        }
+        Ok(files)
+    }
+
+    fn drain(&mut self, path: &Path, queue: &Queue) -> Result<(), AgentError> {
+        let entries = std::mem::take(&mut queue.relock().entries);
+        let Some(first) = entries.first() else {
+            return Ok(());
+        };
+        if let Err(error) =
+            encode_batch(&entries).and_then(|line| self.append(path, first, line, false))
+        {
+            let mut pending = queue.relock();
+            pending.scheduled = false;
+            pending.entries.splice(..0, entries);
+            return Err(error);
+        }
+        queue.relock().error = None;
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        path: &Path,
+        entry: &JournalEntry,
+        mut line: Vec<u8>,
+        durable: bool,
+    ) -> Result<(), AgentError> {
+        // Every path here came from path_for, with a validated UTF-8 stem.
+        let root = path.parent().expect("journal folder");
+        let clean_id = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .expect("journal id");
+        let key = journal_key(path);
+        if let Some((file, stamp)) = self.dirty.get_mut(key.as_ref()) {
+            if fs::metadata(path).is_ok_and(|m| *stamp == JournalStamp::of(&m)) {
+                append_bytes_with_rollback(file, stamp.len, &line, durable)?;
+                if durable {
+                    self.dirty.remove(key.as_ref());
+                } else if let Ok(meta) = file.metadata() {
+                    *stamp = JournalStamp::of(&meta);
+                } else {
+                    self.close(path)?;
+                }
+                return Ok(());
+            }
+            self.close(path)?;
+        }
+        fs::create_dir_all(root)?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
+        let orig_len = file.metadata()?.len();
+        if orig_len > 0 {
+            let last = read_last_non_empty_line(&mut file, orig_len)?;
+            let tail = last
+                .as_deref()
+                .and_then(|line| serde_json::from_slice::<JournalEntry>(line).ok());
+            // The first user entry and its bounded display label become visible in the same write.
+            // Only replace a file consisting of its own header and the final newline.
+            let tail_valid = tail.is_some();
+            if let Some(JournalEntry::Header(mut header)) = tail
+                && header.version == JOURNAL_FORMAT_VERSION
+                && header.journal_id == clean_id
+                && last.is_some_and(|bytes| bytes.len() as u64 + 1 == orig_len)
+                && let JournalEntry::Message { message, .. } = entry
+                && message.role == ConversationRole::User
+                && let Some(title) = crate::hooks::catalog_prompt_title(&message.content)
+            {
+                header.metadata.insert("firstPromptTitle".into(), title);
+                let mut bytes = Vec::new();
+                encode_jsonl_line(&mut bytes, &JournalEntry::Header(header))?;
+                bytes.extend_from_slice(&line);
+                drop(file);
+                return write_bytes_atomic(root, path, &bytes);
+            }
+            if !tail_valid {
+                file.rewind()?;
+                let (_, end) = replay_journal(clean_id, &mut file)?;
+                let mut clean_bytes = repair_prefix(file, end.unwrap_or(orig_len))?;
+                clean_bytes.extend_from_slice(&line);
+                return write_bytes_atomic(root, path, &clean_bytes);
+            }
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0u8; 1];
+            file.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                line.insert(0, b'\n');
+            }
+        }
+        append_bytes_with_rollback(&mut file, orig_len, &line, durable)?;
+        if !durable {
+            if let Ok(meta) = file.metadata() {
+                self.dirty
+                    .insert(key.into_owned(), (file, JournalStamp::of(&meta)));
+            } else {
+                file.sync_data()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for JournalWriter {
+    fn drop(&mut self) {
+        if self.open.is_some() {
+            journal_io(|| {
+                if let Err(error) = self.sync() {
+                    eprintln!("journal: final sync failed: {error}");
+                }
+            });
+        }
+    }
+}
+
+pub(super) fn journal_lock<T>(lock: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match lock.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => journal_io(|| lock.relock()),
+    }
+}
+
+/// CLI callbacks are synchronous. At a durability barrier give the core runtime
+/// back its worker while this thread waits. Also supports offline journal tools.
+pub(super) fn journal_io<T>(work: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|rt| rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(work)
+    } else {
+        work()
+    }
+}
+
 /// Filesystem-backed store for Direct API JSONL session journals.
 #[derive(Debug, Clone)]
 pub struct JournalStore {
@@ -918,8 +1148,7 @@ impl JournalStore {
 
     fn create(&self, header: &JournalHeader, allow_existing: bool) -> Result<PathBuf, AgentError> {
         let path = self.path_for(&header.journal_id)?;
-        let lock = journal_lock_for(&path);
-        let _guard = lock.relock();
+        let _guard = JournalFiles::enter(&path)?;
         fs::create_dir_all(&self.root)?;
         let mut line = Vec::new();
         encode_jsonl_line(&mut line, &JournalEntry::Header(header.clone()))?;
@@ -960,68 +1189,9 @@ impl JournalStore {
     /// or syncing fails partway, the file is truncated back to its pre-write offset so no
     /// half-written line remains on disk.
     pub fn append_entry(&self, journal_id: &str, entry: &JournalEntry) -> Result<(), AgentError> {
-        let clean_id = validate_journal_id(journal_id)?;
-        let path = self.root.join(format!("{clean_id}.jsonl"));
-        let lock = journal_lock_for(&path);
-        let _guard = lock.relock();
-        fs::create_dir_all(&self.root)?;
-        let mut line = Vec::new();
-        encode_jsonl_line(&mut line, entry)?;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?;
-        let orig_len = file.metadata()?.len();
-        let needs_leading_newline = if orig_len > 0 {
-            let last = read_last_non_empty_line(&mut file, orig_len)?;
-            let tail = last
-                .as_deref()
-                .and_then(|line| serde_json::from_slice::<JournalEntry>(line).ok());
-            // The first user entry and its bounded display label become visible in the same write.
-            // Only replace a file consisting of its own header and the final newline.
-            let tail_valid = tail.is_some();
-            if let Some(JournalEntry::Header(mut header)) = tail
-                && header.version == JOURNAL_FORMAT_VERSION
-                && header.journal_id == clean_id
-                && last.is_some_and(|bytes| bytes.len() as u64 + 1 == orig_len)
-                && let JournalEntry::Message { message, .. } = entry
-                && message.role == ConversationRole::User
-                && let Some(title) = crate::hooks::catalog_prompt_title(&message.content)
-            {
-                header.metadata.insert("firstPromptTitle".into(), title);
-                let mut bytes = Vec::new();
-                encode_jsonl_line(&mut bytes, &JournalEntry::Header(header))?;
-                bytes.extend_from_slice(&line);
-                drop(file);
-                return write_bytes_atomic(&self.root, &path, &bytes);
-            }
-            if !tail_valid {
-                file.rewind()?;
-                let (_, end) = replay_journal(clean_id, &mut file)?;
-                let mut clean_bytes = repair_prefix(file, end.unwrap_or(orig_len))?;
-                clean_bytes.extend_from_slice(&line);
-                write_bytes_atomic(&self.root, &path, &clean_bytes)?;
-                return Ok(());
-            }
-            file.seek(SeekFrom::End(-1))?;
-            let mut last = [0u8; 1];
-            file.read_exact(&mut last)?;
-            last[0] != b'\n'
-        } else {
-            false
-        };
-        let payload = if needs_leading_newline {
-            let mut combined = Vec::with_capacity(line.len() + 1);
-            combined.push(b'\n');
-            combined.extend_from_slice(&line);
-            combined
-        } else {
-            line
-        };
-        append_bytes_with_rollback(&mut file, orig_len, &payload)?;
-        Ok(())
+        journal_io(|| {
+            JournalWriter::default().append(self, journal_id, std::slice::from_ref(entry), true)
+        })
     }
 
     /// Replays a journal from disk, tolerating a truncated or corrupt trailing tail.
@@ -1031,8 +1201,7 @@ impl JournalStore {
     pub fn load(&self, journal_id: &str) -> Result<JournalSnapshot, AgentError> {
         let clean_id = validate_journal_id(journal_id)?;
         let path = self.root.join(format!("{clean_id}.jsonl"));
-        let lock = journal_lock_for(&path);
-        let _guard = lock.relock();
+        let _guard = JournalFiles::enter(&path)?;
         Ok(replay_journal(clean_id, fs::File::open(path)?)?.0)
     }
 
@@ -1041,8 +1210,8 @@ impl JournalStore {
     pub fn load_and_repair(&self, journal_id: &str) -> Result<JournalSnapshot, AgentError> {
         let clean_id = validate_journal_id(journal_id)?;
         let path = self.root.join(format!("{clean_id}.jsonl"));
-        let lock = journal_lock_for(&path);
-        let _guard = lock.relock();
+        let mut files = JournalFiles::enter(&path)?;
+        files.close(&path)?;
         let mut file = fs::File::open(&path)?;
         let (snapshot, repair) = replay_journal(clean_id, &mut file)?;
         if let Some(end) = repair {
@@ -1054,58 +1223,66 @@ impl JournalStore {
 
     /// Closes the turn a crash left open in `snapshot` (just loaded from this store): appends the messages of
     /// [`interrupted_turn_repair`], then a [`TurnCheckpoint::Finished`] record with
-    /// [`TurnCheckpointOutcome::Interrupted`], and applies both to `snapshot`. Nothing is re-run or re-sent. Each record
-    /// lands in `snapshot` only once written, so a failure part-way leaves it as the journal on disk is, and the next
-    /// open finishes the job without adding anything twice. Returns how many messages it added.
+    /// [`TurnCheckpointOutcome::Interrupted`], and applies both to `snapshot` after the batch succeeds. Nothing
+    /// is re-run or re-sent. Returns how many messages it added.
     pub fn close_interrupted_turn(
         &self,
         snapshot: &mut JournalSnapshot,
     ) -> Result<usize, AgentError> {
+        let Some(open) = &snapshot.open_turn else {
+            return Ok(0);
+        };
+        // Another checkpoint can register between load_and_repair and this
+        // close. Re-read only an interrupted turn and hold the stripe through
+        // its repair so a second closer cannot duplicate the recovery.
+        let path = self.path_for(&snapshot.journal_id)?;
+        let mut files = JournalFiles::enter(&path)?;
+        let latest = replay_journal(&snapshot.journal_id, fs::File::open(&path)?)?.0;
+        let same_turn = latest.open_turn.as_ref().is_some_and(|current| {
+            current.turn_id == open.turn_id
+                && current.turn_gen == open.turn_gen
+                && current.message_index == open.message_index
+        });
+        *snapshot = latest;
+        if !same_turn {
+            return Ok(0);
+        }
         let Some(messages) = interrupted_turn_repair(snapshot) else {
             return Ok(0);
         };
-        let journal_id = snapshot.journal_id.clone();
         let added = messages.len();
+        let mut seq = snapshot.last_seq;
+        let mut entries = Vec::with_capacity(added + 1);
         for message in messages {
-            let seq = snapshot.last_seq.saturating_add(1);
-            let ts = now_unix_ms();
-            self.append_entry(
-                &journal_id,
-                &JournalEntry::Message {
-                    seq,
-                    timestamp_ms: ts,
-                    message: message.clone(),
-                },
-            )?;
-            snapshot.last_seq = seq;
-            snapshot.messages.push(message);
-            snapshot.message_timestamps.push(ts);
-        }
-        let seq = snapshot.last_seq.saturating_add(1);
-        self.append_entry(
-            &journal_id,
-            &JournalEntry::Checkpoint {
+            seq = seq.saturating_add(1);
+            entries.push(JournalEntry::Message {
                 seq,
                 timestamp_ms: now_unix_ms(),
-                message_count: snapshot.messages.len(),
-                total_usage: TokenUsage::default(),
-                turn: Some(TurnCheckpoint::Finished {
-                    outcome: TurnCheckpointOutcome::Interrupted,
-                    recovered: true,
-                }),
-            },
-        )?;
-        snapshot.last_seq = seq;
-        snapshot.open_turn = None;
-        snapshot.last_turn_outcome = Some(TurnCheckpointOutcome::Interrupted);
+                message,
+            });
+        }
+        entries.push(JournalEntry::Checkpoint {
+            seq: seq.saturating_add(1),
+            timestamp_ms: now_unix_ms(),
+            message_count: snapshot.messages.len() + added,
+            total_usage: TokenUsage::default(),
+            turn: Some(TurnCheckpoint::Finished {
+                outcome: TurnCheckpointOutcome::Interrupted,
+                recovered: true,
+            }),
+        });
+        files.append(&path, &entries[0], encode_batch(&entries)?, true)?;
+        for entry in entries {
+            apply_entry(snapshot, entry);
+        }
         Ok(added)
     }
 
     /// Atomically rewrites an entire [`JournalSnapshot`] to disk via temp-file + rename.
     pub fn save_snapshot_atomic(&self, snapshot: &JournalSnapshot) -> Result<PathBuf, AgentError> {
         let path = self.path_for(&snapshot.journal_id)?;
-        let lock = journal_lock_for(&path);
-        let _guard = lock.relock();
+        let mut files = JournalFiles::enter(&path)?;
+        files.close(&path)?;
         let mut buf = Vec::new();
 
         if let Some(backend) = snapshot.backend {
@@ -1402,6 +1579,11 @@ impl JournalStore {
     /// A verified header with the same handle rewound for replay or a streaming statistics read.
     /// A rename during the read cannot substitute another journal after identity verification.
     pub fn catalog_file(&self, id: &str) -> Result<(JournalHeader, fs::File), AgentError> {
+        let _files = JournalFiles::enter(&self.path_for(id)?)?;
+        self.verified_catalog_file(id)
+    }
+
+    fn verified_catalog_file(&self, id: &str) -> Result<(JournalHeader, fs::File), AgentError> {
         let missing = || AgentError::InvalidSpec {
             message: "Session journal unavailable".into(),
         };
@@ -1412,7 +1594,8 @@ impl JournalStore {
     }
 
     pub fn catalog_history(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
-        let (_, file) = self.catalog_file(id)?;
+        let _files = JournalFiles::enter(&self.path_for(id)?)?;
+        let (_, file) = self.verified_catalog_file(id)?;
         Ok(replay_journal(id, file)?.0)
     }
 
@@ -1429,8 +1612,8 @@ impl JournalStore {
             });
         }
         let path = self.path_for(id)?;
-        let lock = journal_lock_for(&path);
-        let _guard = lock.relock();
+        let mut files = JournalFiles::enter(&path)?;
+        files.close(&path)?;
         let Some(file) = self.open_catalog_file(id)? else {
             return Ok(());
         };
@@ -1545,8 +1728,8 @@ impl JournalStore {
         source: JournalDeleteSource,
     ) -> Result<Option<JournalHeader>, AgentError> {
         let path = self.path_for(journal_id)?;
-        let lock = journal_lock_for(&path);
-        let _guard = lock.relock();
+        let mut files = JournalFiles::enter(&path)?;
+        files.close(&path)?;
         if !self.trusted_root()? {
             return Ok(None);
         }
@@ -1756,12 +1939,13 @@ fn append_bytes_with_rollback(
     file: &mut fs::File,
     orig_len: u64,
     payload: &[u8],
+    durable: bool,
 ) -> std::io::Result<()> {
     file.seek(SeekFrom::End(0))?;
     let write_res = file
         .write_all(payload)
         .and_then(|()| file.flush())
-        .and_then(|()| file.sync_data());
+        .and_then(|()| if durable { file.sync_data() } else { Ok(()) });
     if let Err(err) = write_res {
         let _ = file.set_len(orig_len);
         let _ = file.sync_data();
@@ -2145,6 +2329,105 @@ const PROVIDER_MEDIA_FROM_KEY: &str = "providerMediaFrom";
 /// ([`CliTranscriptJournal::handoff_delivered`]). The latest entry holds.
 const PROVIDER_HANDOFF_KEY: &str = "providerHandoffPending";
 
+/// Registration must never wait for a disk operation. The producer owns the
+/// queue until its turn is durable. Readers in any store can find it by path.
+type Queue = Mutex<CliQueue>;
+static CLI_QUEUES: Mutex<BTreeMap<PathBuf, std::sync::Weak<Queue>>> = Mutex::new(BTreeMap::new());
+
+#[derive(Default)]
+struct CliQueue {
+    entries: Vec<JournalEntry>,
+    scheduled: bool,
+    error: Option<AgentError>,
+}
+
+impl CliQueue {
+    fn register(path: &Path) -> Arc<Queue> {
+        let key = journal_key(path);
+        let mut queues = CLI_QUEUES.relock();
+        if let Some(queue) = queues.get(key.as_ref()).and_then(std::sync::Weak::upgrade) {
+            return queue;
+        }
+        queues.retain(|_, queue| queue.strong_count() > 0);
+        let queue = Arc::new(Mutex::default());
+        queues.insert(key.into_owned(), Arc::downgrade(&queue));
+        queue
+    }
+
+    fn run(path: PathBuf, queue: Arc<Queue>) {
+        loop {
+            let mut files = journal_lock_for(&path).relock();
+            if !queue.relock().scheduled {
+                return;
+            }
+            let result = files.drain(&path, &queue);
+            let mut pending = queue.relock();
+            if result.is_err() || pending.entries.is_empty() {
+                pending.scheduled = false;
+                pending.error = result.err();
+                return;
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct CliWrites {
+    writer: JournalWriter,
+    queue: Option<Arc<Queue>>,
+}
+
+impl CliWrites {
+    const MAX_PENDING: usize = 128;
+
+    fn sync(&mut self) -> Result<(), AgentError> {
+        self.writer.sync()?;
+        self.queue = None;
+        Ok(())
+    }
+
+    fn append(
+        &mut self,
+        store: &JournalStore,
+        id: &str,
+        entries: Vec<JournalEntry>,
+        durable: bool,
+    ) -> Result<(), AgentError> {
+        if !durable && tokio::runtime::Handle::try_current().is_ok() {
+            let path = store.path_for(id)?;
+            let queue = self.queue.get_or_insert_with(|| CliQueue::register(&path));
+            let mut pending = queue.relock();
+            if let Some(error) = pending.error.take() {
+                return Err(error);
+            }
+            if pending.entries.len().saturating_add(entries.len()) <= Self::MAX_PENDING {
+                // Only the most recent reading between lifecycle records is meaningful.
+                let reading = |entry: &JournalEntry| matches!(entry, JournalEntry::Metadata { key, .. } if key == ContextReading::JOURNAL_KEY);
+                if entries.first().is_some_and(reading)
+                    && pending.entries.last().is_some_and(reading)
+                {
+                    pending.entries.pop();
+                }
+                pending.entries.extend(entries);
+                self.writer.open = Some(path.clone());
+                if !pending.scheduled {
+                    pending.scheduled = true;
+                    drop(pending);
+                    let queue = Arc::clone(queue);
+                    tokio::task::spawn_blocking(move || CliQueue::run(path, queue));
+                }
+                return Ok(());
+            }
+        }
+        // The same barrier covers backpressure, handoff and a durable turn end.
+        journal_io(|| self.writer.append(store, id, &entries, durable))?;
+        if durable {
+            self.queue = None;
+        }
+        Ok(())
+    }
+}
+
 /// Shared transcript recorder and [`JournalStore`] persister for Provider CLI adapters
 /// (`ClaudeCliAdapter`, `CodexCliAdapter`, `AntigravityCliAdapter`) so restored CLI sessions
 /// hydrate their prior user/assistant/tool history through `session_messages` and
@@ -2167,6 +2450,7 @@ pub struct CliTranscriptJournal {
     model: Option<String>,
     store: Option<Arc<JournalStore>>,
     journal_id: Option<String>,
+    writes: CliWrites,
     /// The conversation id `journal_id` is named after.
     native_id: Option<String>,
     /// The journals of conversation ids the conversation moved off: a Momo-named one ([`is_pending_native_id`]) the
@@ -2220,6 +2504,7 @@ impl CliTranscriptJournal {
             model: model.as_deref().and_then(concrete_model).map(str::to_owned),
             store,
             journal_id: None,
+            writes: CliWrites::default(),
             native_id: None,
             retired_native_ids: Vec::new(),
             media_from: 0,
@@ -2319,6 +2604,7 @@ impl CliTranscriptJournal {
         let jid = cli_journal_id(self.backend, trimmed);
         let mut mail = BTreeMap::new();
         if self.journal_id.as_deref() != Some(jid.as_str()) {
+            journal_io(|| self.writes.sync())?;
             // A Momo-named conversation the CLI just named, or one it continues in a new conversation: its journal
             // goes once this turn has ended.
             if self
@@ -2343,10 +2629,14 @@ impl CliTranscriptJournal {
             self.pending_checkpoints.clone_from(&self.turn_log);
         }
         self.flush_to_disk()?;
-        if let (Some(store), Some(id)) = (&self.store, &self.journal_id) {
-            for report in mail.into_values() {
-                store.append_entry(id, &report.entry()?)?;
-            }
+        if !mail.is_empty()
+            && let (Some(store), Some(id)) = (&self.store, &self.journal_id)
+        {
+            let entries = mail
+                .values()
+                .map(SessionMail::entry)
+                .collect::<Result<_, _>>()?;
+            self.writes.append(store, id, entries, true)?;
         }
         Ok(())
     }
@@ -2895,62 +3185,67 @@ impl CliTranscriptJournal {
         {
             return Ok(());
         }
-        let header = self.header(jid);
-        store.create_if_absent(&header)?;
-        while self.persisted_count < self.history.len() {
-            let seq = self.next_seq;
+        let durable = !self.turn_open
+            || self.persisted_count < self.history.len()
+            || self.handoff_dirty
+            || self.pending_checkpoints.iter().any(|turn| {
+                matches!(
+                    turn,
+                    TurnCheckpoint::InputAccepted { .. } | TurnCheckpoint::Finished { .. }
+                )
+            });
+        if self.persisted_count == 0 {
+            journal_io(|| store.create_if_absent(&self.header(jid)))?;
+        }
+        let mut entries = Vec::new();
+        let mut seq = self.next_seq;
+        for index in self.persisted_count..self.history.len() {
             let timestamp_ms = self
                 .message_timestamps
-                .get(self.persisted_count)
+                .get(index)
                 .copied()
                 .unwrap_or_else(now_unix_ms);
-            let entry = JournalEntry::Message {
+            entries.push(JournalEntry::Message {
                 seq,
                 timestamp_ms,
-                message: self.history[self.persisted_count].clone(),
-            };
-            store.append_entry(jid, &entry)?;
-            self.next_seq = self.next_seq.saturating_add(1);
-            self.persisted_count += 1;
+                message: self.history[index].clone(),
+            });
+            seq = seq.saturating_add(1);
         }
         if self.context_dirty {
-            store.append_entry(
-                jid,
-                &JournalEntry::Metadata {
-                    seq: self.next_seq,
-                    timestamp_ms: now_unix_ms(),
-                    key: ContextReading::JOURNAL_KEY.into(),
-                    value: serde_json::to_string(&self.context_reading)?,
-                },
-            )?;
-            self.next_seq = self.next_seq.saturating_add(1);
-            self.context_dirty = false;
+            entries.push(JournalEntry::Metadata {
+                seq,
+                timestamp_ms: now_unix_ms(),
+                key: ContextReading::JOURNAL_KEY.into(),
+                value: serde_json::to_string(&self.context_reading)?,
+            });
+            seq = seq.saturating_add(1);
         }
         if self.handoff_dirty {
-            store.append_entry(
-                jid,
-                &JournalEntry::Metadata {
-                    seq: self.next_seq,
-                    timestamp_ms: now_unix_ms(),
-                    key: PROVIDER_HANDOFF_KEY.into(),
-                    value: if self.handoff_pending { "1" } else { "0" }.into(),
-                },
-            )?;
-            self.next_seq = self.next_seq.saturating_add(1);
-            self.handoff_dirty = false;
+            entries.push(JournalEntry::Metadata {
+                seq,
+                timestamp_ms: now_unix_ms(),
+                key: PROVIDER_HANDOFF_KEY.into(),
+                value: if self.handoff_pending { "1" } else { "0" }.into(),
+            });
+            seq = seq.saturating_add(1);
         }
-        while let Some(turn) = self.pending_checkpoints.first() {
-            let entry = JournalEntry::Checkpoint {
-                seq: self.next_seq,
+        for turn in &self.pending_checkpoints {
+            entries.push(JournalEntry::Checkpoint {
+                seq,
                 timestamp_ms: now_unix_ms(),
                 message_count: self.history.len(),
                 total_usage: TokenUsage::default(),
                 turn: Some(turn.clone()),
-            };
-            store.append_entry(jid, &entry)?;
-            self.next_seq = self.next_seq.saturating_add(1);
-            self.pending_checkpoints.remove(0);
+            });
+            seq = seq.saturating_add(1);
         }
+        self.writes.append(store, jid, entries, durable)?;
+        self.next_seq = seq;
+        self.persisted_count = self.history.len();
+        self.context_dirty = false;
+        self.handoff_dirty = false;
+        self.pending_checkpoints.clear();
         Ok(())
     }
 
@@ -2961,8 +3256,9 @@ impl CliTranscriptJournal {
         let (Some(store), Some(jid)) = (&self.store, &self.journal_id) else {
             return Ok(());
         };
-        let header = self.header(jid);
-        store.create_if_absent(&header)?;
+        if self.persisted_count == 0 {
+            journal_io(|| store.create_if_absent(&self.header(jid)))?;
+        }
         let entry = JournalEntry::Checkpoint {
             seq: self.next_seq,
             timestamp_ms: now_unix_ms(),
@@ -2970,7 +3266,7 @@ impl CliTranscriptJournal {
             total_usage: TokenUsage::default(),
             turn: None,
         };
-        store.append_entry(jid, &entry)?;
+        self.writes.append(store, jid, vec![entry], true)?;
         self.next_seq = self.next_seq.saturating_add(1);
         Ok(())
     }
@@ -4098,6 +4394,289 @@ mod tests {
             Some(Arc::clone(store)),
             Some(CRASH_NATIVE_ID),
         )
+    }
+
+    // A busy blocking pool can leave a successfully submitted checkpoint in memory
+    // until after another store replays the same journal. Hold the first worker
+    // at startup so the read always wins that race, independent of scheduling.
+    fn with_queued_tool(
+        read: impl FnOnce(&JournalStore, &str, JournalSnapshot),
+    ) -> JournalSnapshot {
+        let gate = Arc::new(Mutex::new(()));
+        let worker = Arc::clone(&gate);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .on_thread_start(move || drop(worker.relock()))
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let mut producer = open_cli(&store);
+        producer
+            .record_user("read note", &[], None, Some(1))
+            .unwrap();
+        let id = cli_journal_id(crash_backend(), CRASH_NATIVE_ID);
+        let before = store.load(&id).unwrap();
+        let held = gate.relock();
+        producer
+            .observe_event(
+                &AgentEvent::ToolCallStarted {
+                    call_id: "call".into(),
+                    name: "Read".into(),
+                    arguments: Some(Box::new(json!({"path":"note"}))),
+                },
+                Some(1),
+            )
+            .unwrap();
+        producer
+            .observe_event(
+                &AgentEvent::ToolCallFinished {
+                    call_id: "call".into(),
+                    name: None,
+                    output: Some("confirmed".into()),
+                    is_error: false,
+                },
+                Some(1),
+            )
+            .unwrap();
+        let reader = JournalStore::new(dir.path());
+        read(&reader, &id, before);
+        drop(held);
+        drop(producer);
+        reader.load(&id).unwrap()
+    }
+
+    #[test]
+    fn another_store_replays_registered_checkpoints_before_the_worker_runs() {
+        for load in [JournalStore::load, JournalStore::catalog_history] {
+            with_queued_tool(|reader, id, _| {
+                let open = load(reader, id).unwrap().open_turn.unwrap();
+                assert_eq!(open.tools.len(), 1, "the reader overtook the queued tool");
+                assert_eq!(
+                    open.tools[0].result,
+                    Some((false, "confirmed".into(), false))
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn recovery_keeps_a_queued_confirmed_result_once() {
+        for stale in [false, true] {
+            let snapshot = with_queued_tool(|reader, id, before| {
+                let mut snapshot = if stale {
+                    before
+                } else {
+                    reader.load_and_repair(id).unwrap()
+                };
+                reader.close_interrupted_turn(&mut snapshot).unwrap();
+            });
+            assert!(snapshot.open_turn.is_none());
+            let results = snapshot
+                .messages
+                .iter()
+                .filter(|message| message.tool_call_id.as_deref() == Some("call"))
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(results, ["confirmed"]);
+        }
+    }
+
+    fn hold_journal(path: PathBuf) -> impl FnOnce() {
+        // A competing disk operation owns the stripe until the producer has accepted the burst.
+        // The timeout only breaks a deadlock in a synchronous writer.
+        let (sent, received) = std::sync::mpsc::channel();
+        let (locked, ready) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _guard = journal_lock_for(&path).relock();
+            locked.send(()).unwrap();
+            received
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok()
+        });
+        ready.recv().unwrap();
+        move || {
+            let _ = sent.send(());
+            assert!(holder.join().unwrap(), "the disk stalled the event reader");
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_journal_yields_the_runtime_until_the_write_completes() {
+        use crate::agent::adapter::AgentAdapter;
+        use crate::agent::backends::direct_api::{DirectApiAdapter, NoopToolExecutor};
+        use crate::agent::types::SessionSpec;
+        let dir = tempfile::tempdir().unwrap();
+        let adapter =
+            DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(NoopToolExecutor))
+                .with_journal_dir(dir.path());
+        let session = adapter
+            .start(SessionSpec::new("direct-test", dir.path()))
+            .await
+            .unwrap();
+        let store = JournalStore::new(dir.path());
+        let id = &session.resume_handle().unwrap().native_id;
+        let release = hold_journal(store.path_for(id).unwrap());
+        let mut write = adapter.steer(&session, TurnInput::text("hello"));
+        let initial = write
+            .as_mut()
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        release();
+        assert!(initial.is_pending());
+        write.await.unwrap();
+        assert_eq!(store.load(id).unwrap().messages[0].content, "hello");
+    }
+
+    #[tokio::test]
+    async fn queued_cli_updates_keep_reading_while_the_journal_is_busy_and_reopen_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let mut journal = open_cli(&store);
+        journal.record_user("start", &[], None, Some(1)).unwrap();
+        let id = cli_journal_id(crash_backend(), CRASH_NATIVE_ID);
+        let path = store.path_for(&id).unwrap();
+
+        let release = hold_journal(path);
+        for n in 1..=100 {
+            journal
+                .observe_event(
+                    &AgentEvent::Usage {
+                        usage: TokenUsage {
+                            context_tokens: Some(n),
+                            ..Default::default()
+                        },
+                    },
+                    Some(1),
+                )
+                .unwrap();
+        }
+        journal
+            .observe_event(
+                &AgentEvent::ToolCallStarted {
+                    call_id: "call".into(),
+                    name: "Read".into(),
+                    arguments: Some(Box::new(json!({"path":"note"}))),
+                },
+                Some(1),
+            )
+            .unwrap();
+        journal
+            .observe_event(
+                &AgentEvent::ToolCallFinished {
+                    call_id: "call".into(),
+                    name: None,
+                    output: Some("data".into()),
+                    is_error: false,
+                },
+                Some(1),
+            )
+            .unwrap();
+        release();
+
+        journal
+            .observe_event(
+                &AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+                Some(1),
+            )
+            .unwrap();
+        let fresh = JournalStore::new(dir.path());
+        let snap = fresh.load(&id).unwrap();
+        assert_eq!(snap.context_reading().unwrap().tokens, Some(100));
+        assert_eq!(
+            snap.last_turn_outcome,
+            Some(TurnCheckpointOutcome::Completed)
+        );
+        assert!(snap.open_turn.is_none());
+        assert_eq!(
+            call_ids(&snap.messages),
+            (vec!["call".to_owned()], vec!["call".to_owned()])
+        );
+        assert!(matches!(
+            &lifecycle_records(&fresh, &id)[..],
+            [
+                TurnCheckpoint::InputAccepted { .. },
+                TurnCheckpoint::ToolStarted { .. },
+                TurnCheckpoint::ToolResult { .. },
+                TurnCheckpoint::Finished { .. },
+            ]
+        ));
+        let lines = fs::read_to_string(fresh.path_for(&id).unwrap()).unwrap();
+        assert!(lines.matches(ContextReading::JOURNAL_KEY).count() <= 2);
+    }
+
+    #[test]
+    fn a_warm_journal_detects_replacements_and_torn_appends_before_the_durable_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let backend = crash_backend();
+        let id = "active";
+        store.create_new(&JournalHeader::new(id, backend)).unwrap();
+        let mut writer = JournalWriter::default();
+        let usage = |seq| JournalEntry::Usage {
+            seq,
+            timestamp_ms: seq,
+            usage: TokenUsage {
+                input_tokens: seq,
+                ..Default::default()
+            },
+        };
+        writer
+            .append(&store, id, &[usage(1), usage(2)], false)
+            .unwrap();
+        assert!(writer.open.is_some());
+        store.set_catalog_title(id, backend, "New title").unwrap();
+        writer.append(&store, id, &[usage(3)], false).unwrap();
+        append_torn_line(&store, id);
+        writer.append(&store, id, &[usage(4)], true).unwrap();
+        assert!(writer.open.is_none());
+        let reopened = JournalStore::new(dir.path()).load(id).unwrap();
+        assert_eq!(reopened.metadata["sessionTitle"], "New title");
+        assert!(!reopened.recovered_corrupt_tail);
+        assert_eq!(reopened.usage_records.len(), 4);
+        assert_eq!(reopened.total_usage.input_tokens, 10);
+    }
+
+    #[tokio::test]
+    async fn a_failed_background_write_reaches_the_checkpoint_and_retries_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let mut journal = open_cli(&store);
+        journal.record_user("start", &[], None, Some(1)).unwrap();
+        let id = cli_journal_id(crash_backend(), CRASH_NATIVE_ID);
+        let path = store.path_for(&id).unwrap();
+        let backup = path.with_extension("bak");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        journal
+            .observe_event(
+                &AgentEvent::Usage {
+                    usage: TokenUsage {
+                        context_tokens: Some(99),
+                        ..Default::default()
+                    },
+                },
+                Some(1),
+            )
+            .unwrap();
+        assert!(journal.flush_checkpoint(CRASH_NATIVE_ID).is_err());
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&backup, &path).unwrap();
+        journal.flush_checkpoint(CRASH_NATIVE_ID).unwrap();
+        assert_eq!(
+            store.load(&id).unwrap().context_reading().unwrap().tokens,
+            Some(99)
+        );
+        assert_eq!(
+            fs::read_to_string(path)
+                .unwrap()
+                .matches(ContextReading::JOURNAL_KEY)
+                .count(),
+            1
+        );
     }
 
     fn lifecycle_records(store: &JournalStore, jid: &str) -> Vec<TurnCheckpoint> {

@@ -10,8 +10,7 @@
 //! decoder forgets its base), and when the lane tears its omp down (`Lane::cleanup`), which every command main fences
 //! a frame out on (`restart`, `kill`, `sleep`, `dispose`) does first. A new lane (a new core) starts with a new one.
 
-use std::borrow::Cow;
-
+use super::frames::Decoded;
 use serde_json::Value;
 
 use crate::remote::events::js;
@@ -28,29 +27,43 @@ impl Stream {
         self.slim.reset();
     }
 
-    /// The frame as main gets it: omp's line as it wrote it, or the slimmed frame's JSON text.
-    pub fn frame(&mut self, raw: Vec<u8>, ty: Option<&str>) -> Vec<u8> {
-        match ty {
+    /// Only receivers that read bytes need a wire encoding. The routed pool reads the value
+    /// directly and keeps its own slimmer for each viewer, including viewers that just joined.
+    pub fn frame(&mut self, frame: &mut Decoded) -> Vec<u8> {
+        match frame.ty.as_deref() {
             Some("message_update") => {
-                let Ok(frame) = serde_json::from_slice::<Value>(&raw) else {
-                    return raw;
-                };
-                let trimmed = without_frame_bookkeeping(&frame);
-                let changed = trimmed.is_some();
-                let frame = trimmed.unwrap_or(frame);
-                match self.slim.slim(std::slice::from_ref(&frame)) {
-                    Cow::Owned(slimmed) => slimmed
-                        .first()
-                        .map_or(raw, |slimmed| js::stringify(slimmed).into_bytes()),
-                    Cow::Borrowed(_) if changed => js::stringify(&frame).into_bytes(),
-                    Cow::Borrowed(_) => raw,
+                if let std::borrow::Cow::Owned(slimmed) =
+                    self.slim.slim(std::slice::from_ref(&frame.value))
+                {
+                    return js::stringify(&slimmed[0]).into_bytes();
                 }
             }
-            Some("message_end" | "agent_end") => {
-                self.slim.reset();
-                raw
+            Some("message_end" | "agent_end") => self.slim.reset(),
+            _ => {}
+        }
+        frame.wire()
+    }
+}
+
+impl Decoded {
+    /// Strip the remaining bookkeeping before handing a value to a receiver. A changed
+    /// value invalidates its wire bytes. The stream decoder already compacted updates.
+    pub(super) fn prepare(&mut self) {
+        if self.ty.as_deref() == Some("message_update") {
+            if self.value["assistantMessageEvent"]["partial"]["usage"]["output"].is_u64() {
+                crate::remote::events::slim::compact_update(&mut self.value);
             }
-            _ => raw,
+        } else if let Some(trimmed) = without_frame_bookkeeping(&self.value) {
+            self.value = trimmed;
+            self.raw.clear();
+        }
+    }
+
+    pub(super) fn wire(&mut self) -> Vec<u8> {
+        if self.raw.is_empty() {
+            js::stringify(&self.value).into_bytes()
+        } else {
+            std::mem::take(&mut self.raw)
         }
     }
 }
@@ -79,6 +92,7 @@ pub fn without_bookkeeping(raw: Vec<u8>) -> Vec<u8> {
 mod tests {
     use serde_json::{Value, json};
 
+    use super::super::frames::Decoder;
     use super::{Stream, without_bookkeeping};
 
     fn update(timestamp: u64, kind: &str, text: &str) -> Value {
@@ -93,8 +107,90 @@ mod tests {
     }
 
     fn pass(stream: &mut Stream, frame: &Value) -> Value {
-        let ty = frame["type"].as_str();
-        serde_json::from_slice(&stream.frame(frame.to_string().into_bytes(), ty)).unwrap()
+        serde_json::from_slice(&wire(stream, frame.to_string().as_bytes())).unwrap()
+    }
+
+    fn wire(stream: &mut Stream, raw: &[u8]) -> Vec<u8> {
+        let mut frame = Decoder::default().line(raw).unwrap();
+        frame.prepare();
+        stream.frame(&mut frame)
+    }
+
+    #[test]
+    fn a_late_viewer_gets_the_only_snapshot_and_tool_deltas_stay_incremental() {
+        let mut first = Stream::default();
+        let mut late = Stream::default();
+        let raw = br#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"b","partial":{"timestamp":1,"role":"assistant","content":[{"type":"text","text":"ab"}],"requestControls":{}}}}"#;
+        let only = Decoder::default().line(raw).unwrap().value;
+        assert_eq!(only["message"]["content"][0]["text"], "ab");
+        assert!(only["message"].get("requestControls").is_none());
+        assert!(only["assistantMessageEvent"].get("partial").is_none());
+        pass(&mut first, &only);
+        let mut event = update(1, "toolcall_delta", "ab");
+        let block = json!({"type":"toolCall","id":"t","name":"read","arguments":{"path":"file"}});
+        event["message"]["content"][0] = block.clone();
+        event["assistantMessageEvent"]["partial"] = event["message"].clone();
+        let mut arguments = String::new();
+        for delta in [r#"{"path":"#, r#""file"}"#] {
+            event["assistantMessageEvent"]["delta"] = json!(delta);
+            let incremental = pass(&mut first, &event);
+            assert!(incremental["message"].get("content").is_none());
+            assert_eq!(
+                incremental["assistantMessageEvent"]["partial"]["content"][0]["id"],
+                "t"
+            );
+            arguments.push_str(
+                incremental["assistantMessageEvent"]["delta"]
+                    .as_str()
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(&arguments).unwrap(),
+            block["arguments"]
+        );
+        assert_eq!(pass(&mut late, &event)["message"]["content"][0], block);
+        let unknown = br#"{ "type": "future_event", "partial": {"unrecognized": true} }"#;
+        assert_eq!(wire(&mut first, unknown), unknown);
+    }
+
+    #[test]
+    fn first_snapshot_keeps_one_copy_and_only_the_block_needed_by_a_delta() {
+        let mut stream = Stream::default();
+        let text = "x".repeat(128 * 1024);
+        let first = pass(&mut stream, &update(1, "text_delta", &text));
+        assert_eq!(first["message"]["content"][0]["text"], text);
+        assert!(first["assistantMessageEvent"].get("partial").is_none());
+        assert!(first.to_string().len() < text.len() + 512);
+
+        for (kind, block, expected) in [
+            (
+                "toolcall_delta",
+                json!({"type":"toolCall","id":"abc","name":"read","arguments":{"a":1}}),
+                json!({"type":"toolCall","id":"abc","name":"read","arguments":{}}),
+            ),
+            (
+                "thinking_end",
+                json!({"type":"thinking","thinking":"plan","narration":true,"signature":"omit"}),
+                json!({"type":"thinking","thinking":"plan","narration":true}),
+            ),
+        ] {
+            stream.reset();
+            let mut event = update(2, kind, "text");
+            event["message"]["content"]
+                .as_array_mut()
+                .unwrap()
+                .push(block);
+            event["assistantMessageEvent"]["contentIndex"] = json!(1);
+            event["assistantMessageEvent"]["partial"] = event["message"].clone();
+            for _ in 0..2 {
+                let sent = pass(&mut stream, &event);
+                assert_eq!(
+                    sent["assistantMessageEvent"]["partial"],
+                    json!({"role":"assistant","content":[null, expected]})
+                );
+            }
+        }
     }
 
     #[test]
@@ -127,12 +223,9 @@ mod tests {
     fn a_frame_with_nothing_to_slim_crosses_as_omp_wrote_it() {
         let mut stream = Stream::default();
         let raw = br#"{ "type": "message_update", "message": {"role":"assistant","content":[],"timestamp":1}, "assistantMessageEvent": {"type":"start","contentIndex":0} }"#;
-        assert_eq!(stream.frame(raw.to_vec(), Some("message_update")), raw);
+        assert_eq!(wire(&mut stream, raw), raw);
         let raw = br#"{ "type": "tool_execution_update", "toolCallId": "t" }"#;
-        assert_eq!(
-            stream.frame(raw.to_vec(), Some("tool_execution_update")),
-            raw
-        );
+        assert_eq!(wire(&mut stream, raw), raw);
     }
 
     #[test]
@@ -161,7 +254,7 @@ mod tests {
         pass(&mut stream, &update(3, "text_start", "a"));
         let frame = json!({ "type": "subagent_event", "payload": { "id": "0-Explore", "event": update(3, "text_delta", "ab") } });
         let raw = frame.to_string().into_bytes();
-        assert_eq!(stream.frame(raw.clone(), Some("subagent_event")), raw);
+        assert_eq!(wire(&mut stream, &raw), raw);
         let own = pass(&mut stream, &update(3, "text_delta", "ab"));
         assert!(own["message"].get("content").is_none());
     }

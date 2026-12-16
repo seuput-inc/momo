@@ -197,8 +197,8 @@ pub(super) fn candidate_events(
     rx
 }
 
-/// An event of a routed lane, on the hub thread in the lane's order. `bin` is omp's line as it wrote it; `agent`: the
-/// frame is one of the lane's agent events.
+/// An event of a routed lane, on the hub thread in the lane's order. The lane moves its
+/// decoded frame into the envelope. Only raw wire receivers also need a binary payload.
 pub(crate) fn lane_event(
     lane: &str,
     name: &str,
@@ -301,22 +301,28 @@ pub(crate) fn lane_event(
         stream.candidate = None;
         stream.events = desktop.is_none().then(|| events.clone());
     });
+    // Consume the private payload before forwarding metadata to any wire receiver.
+    let frame = if name == "sidecar.frame" {
+        let frame = data
+            .as_object_mut()
+            .and_then(|data| data.shift_remove("frame"));
+        // The pool's original wire replay injects binary frames directly, bypassing the lane.
+        #[cfg(test)]
+        let frame = frame.or_else(|| serde_json::from_slice(bin.as_deref()?).ok());
+        frame.filter(Value::is_object)
+    } else {
+        None
+    };
     match name {
         "sidecar.frame" if data.get("desktopSpawnId").is_some() => {
             if let Some((ctx, tab)) = desktop
                 && let Some(spawn) = data["desktopSpawnId"].as_u64()
-                && let Some(frame) = bin
-                    .as_deref()
-                    .and_then(|b| serde_json::from_slice::<Value>(b).ok())
+                && let Some(frame) = frame
             {
                 super::desktop_slot::frame(ctx, tab, lane, spawn, &frame);
             }
         }
         "sidecar.frame" => {
-            let frame = bin
-                .as_deref()
-                .and_then(|raw| serde_json::from_slice::<Value>(raw).ok())
-                .filter(Value::is_object);
             if let Some(frame) = frame {
                 if agent {
                     if let Some((ctx, tab)) = desktop {
@@ -1571,4 +1577,30 @@ fn a_lane_keeps_only_a_calls_latest_output_while_a_stock_omp_runs_on_it() {
     spawned(json!({"executionHost": "agent"}));
     assert_eq!(kept(), 2, "agent backend");
     STREAMS.with(|streams| streams.borrow_mut().remove(lane));
+}
+
+#[cfg(test)]
+#[test]
+fn a_routed_update_reaches_the_batch_as_a_value_without_wire_bytes() {
+    let (events, _keep, _frames) = crate::server::Events::capture();
+    let lane = "decoded-update";
+    let update =
+        json!({"type":"message_update","message":{"role":"assistant","timestamp":7,"content":[]}});
+    let data = json!({"cmd":3,"frame":update});
+    let snapshot = data["frame"]["message"]["role"].as_str().unwrap().as_ptr();
+    lane_event(lane, "sidecar.frame", data, None, true, &events);
+    let mut received = vec![];
+    with_stream(lane, |stream| {
+        stream.drain.flush_events(&mut |batch| {
+            if let Batch::Events(frames) = batch {
+                received.extend(frames);
+            }
+        })
+    });
+    STREAMS.with(|streams| streams.borrow_mut().remove(lane));
+    assert_eq!(received, [update]);
+    assert_eq!(
+        snapshot,
+        received[0]["message"]["role"].as_str().unwrap().as_ptr()
+    );
 }

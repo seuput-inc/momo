@@ -8,7 +8,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use tokio::sync::mpsc;
 
 use super::adapter::AgentSession;
-use super::journal::{CliTranscriptJournal, JournalStore, TurnCheckpointOutcome};
+use super::journal::{
+    CliTranscriptJournal, JournalStore, TurnCheckpointOutcome, journal_io, journal_lock,
+};
 use super::types::{
     AgentError, AgentEvent, BackendId, ResumeHandle, SessionLifecycleState, SessionSpec, TurnInput,
 };
@@ -108,16 +110,18 @@ fn open_cli_transcript(
     store: Option<Arc<JournalStore>>,
     handle: Option<&ResumeHandle>,
 ) -> CliTranscriptJournal {
-    let transcript = CliTranscriptJournal::new(
-        backend,
-        spec.cwd.clone(),
-        spec.model.take(),
-        store,
-        handle
-            .or(spec.resume.as_ref())
-            .map(|h| h.native_id.as_str()),
-    )
-    .with_account(spec.account_id.clone());
+    let transcript = journal_io(|| {
+        CliTranscriptJournal::new(
+            backend,
+            spec.cwd.clone(),
+            spec.model.take(),
+            store,
+            handle
+                .or(spec.resume.as_ref())
+                .map(|h| h.native_id.as_str()),
+        )
+        .with_account(spec.account_id.clone())
+    });
     spec.model = transcript.model().map(str::to_owned);
     transcript
 }
@@ -136,6 +140,12 @@ impl CliJournal {
         }
     }
 
+    /// The common case (including text deltas) only updates memory. A
+    /// simultaneous turn boundary can still hold the lock while it syncs.
+    fn transcript(&self) -> std::sync::MutexGuard<'_, CliTranscriptJournal> {
+        journal_lock(&self.transcript)
+    }
+
     fn current_resume_handle(&self) -> Option<ResumeHandle> {
         self.resume_handle.relock().clone()
     }
@@ -151,29 +161,27 @@ impl CliJournal {
             handle.set_account_id(acct.clone());
         }
         *self.resume_handle.relock() = Some(handle.clone());
-        self.transcript.relock().bind_native_id(&handle.native_id)
+        journal_io(|| self.transcript().bind_native_id(&handle.native_id))
     }
 
     /// Publish the hibernation handle only after the checkpoint succeeds.
     fn flush_checkpoint(&self, handle: &ResumeHandle) -> Result<(), AgentError> {
-        self.transcript
-            .relock()
-            .flush_checkpoint(&handle.native_id)?;
+        self.transcript().flush_checkpoint(&handle.native_id)?;
         *self.resume_handle.relock() = Some(handle.clone());
         Ok(())
     }
 
     /// Record both the message and the start of the turn for crash recovery.
     fn record_user(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript.relock().record_input(input)
+        self.transcript().record_input(input)
     }
 
     fn record_steer(&self, input: &TurnInput) -> Result<(), AgentError> {
-        self.transcript.relock().record_steer(input)
+        self.transcript().record_steer(input)
     }
 
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
-        self.transcript.relock().observe_event(event, turn_gen)
+        self.transcript().observe_event(event, turn_gen)
     }
 
     /// Close the turn if its message never reached the CLI.
@@ -183,13 +191,11 @@ impl CliJournal {
         outcome: TurnCheckpointOutcome,
         turn_gen: Option<u64>,
     ) -> Result<(), AgentError> {
-        self.transcript
-            .relock()
-            .record_not_sent(notice, outcome, turn_gen)
+        self.transcript().record_not_sent(notice, outcome, turn_gen)
     }
 
     fn transcript_messages(&self) -> Vec<Value> {
-        self.transcript.relock().omp_messages()
+        self.transcript().omp_messages()
     }
 }
 

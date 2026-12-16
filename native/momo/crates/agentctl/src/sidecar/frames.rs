@@ -3,9 +3,10 @@
 //!
 //! A line is one JSON object. A frame whose `type` is `rpc_chunk` is one piece of a bigger frame (protocol v2): the
 //! server writes the pieces of one frame contiguously, so a sequence is rejected as a whole when anything else comes
-//! between its pieces, and only one frame's pieces are ever held. A frame is passed on as the bytes omp wrote.
+//! between its pieces, and only one frame's pieces are ever held. The lane and hub share one decoded value.
 
 pub use momo_base::vt::strip_vt_control_characters;
+use serde::de::DeserializeSeed;
 use std::borrow::Cow;
 
 use serde::Deserialize;
@@ -300,6 +301,151 @@ impl ChunkReassembler {
     }
 }
 
+/// Stock writes the frame type and message before the increment. On this common path skip
+/// the second snapshot directly in serde, including its nested content and bookkeeping.
+/// Reordered fields still get the same reduction in `compact_update`. A tool call or a
+/// narration may need the block at contentIndex, and some frames only report usage here.
+enum Object {
+    Frame,
+    Increment { need_usage: bool },
+    Message,
+}
+
+#[derive(Deserialize)]
+struct PartialMeter {
+    usage: Option<Value>,
+}
+
+impl<'de> DeserializeSeed<'de> for Object {
+    type Value = Value;
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        match self {
+            Self::Frame => deserializer.deserialize_map(self),
+            _ => deserializer.deserialize_any(self),
+        }
+    }
+}
+
+impl<'de> Visitor<'de> for Object {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an RPC object")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Value, M::Error> {
+        let mut fields = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let value = match (&self, key.as_str()) {
+                (Self::Frame, "message")
+                    if fields.get("type").and_then(Value::as_str) == Some("message_update") =>
+                {
+                    map.next_value_seed(Self::Message)?
+                }
+                (Self::Message, field)
+                    if crate::remote::events::slim::REQUEST_BOOKKEEPING.contains(&field) =>
+                {
+                    map.next_value::<IgnoredAny>()?;
+                    Value::Null
+                }
+                (Self::Frame, "assistantMessageEvent")
+                    if fields.get("type").and_then(Value::as_str) == Some("message_update")
+                        && fields.get("message").is_some_and(Value::is_object) =>
+                {
+                    map.next_value_seed(Self::Increment {
+                        need_usage: !fields
+                            .get("message")
+                            .is_some_and(|m| m["usage"]["output"].is_u64()),
+                    })?
+                }
+                (Self::Increment { need_usage }, "partial")
+                    if matches!(
+                        fields.get("type").and_then(Value::as_str),
+                        Some("text_delta" | "thinking_delta" | "text_start" | "thinking_start")
+                    ) =>
+                {
+                    // Null marks the source bytes stale even when the meter needs nothing.
+                    let mut partial = Value::Null;
+                    if *need_usage {
+                        if let Some(usage) = map
+                            .next_value::<Option<PartialMeter>>()?
+                            .and_then(|p| p.usage)
+                        {
+                            partial["usage"] = usage;
+                        }
+                    } else {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                    partial
+                }
+                _ => map.next_value()?,
+            };
+            fields.insert(key, value);
+        }
+        Ok(Value::Object(fields))
+    }
+}
+
+fn decode(text: &str) -> Option<Value> {
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let frame = Object::Frame.deserialize(&mut reader).ok()?;
+    reader.end().ok()?;
+    Some(frame)
+}
+
+/// One decoded stdout event. Retain original bytes only where a raw RPC answer, a tap or
+/// an unchanged wire frame may need them. Count the original length even after reduction.
+#[derive(Debug)]
+pub struct Decoded {
+    pub ty: Option<String>,
+    pub value: Value,
+    pub bytes: usize,
+    pub raw: Vec<u8>,
+}
+
+impl Decoded {
+    pub(super) fn from_value<'a>(mut value: Value, raw: impl Into<Cow<'a, [u8]>>) -> Self {
+        let raw = raw.into();
+        let ty = value.get("type").and_then(Value::as_str).map(str::to_owned);
+        let update = ty.as_deref() == Some("message_update");
+        // Some providers report usage only on the duplicate. Keep just its output
+        // counter until observation, including on frames with reordered fields.
+        let output = update
+            .then(|| value["assistantMessageEvent"]["partial"]["usage"]["output"].as_u64())
+            .flatten();
+        let changed = update && crate::remote::events::slim::compact_update(&mut value);
+        if let Some(output) = output
+            && !value["message"]["usage"]["output"].is_u64()
+        {
+            value["assistantMessageEvent"]["partial"]["usage"]["output"] = Value::from(output);
+        }
+        Self {
+            ty,
+            value,
+            bytes: raw.len(),
+            raw: if changed {
+                Vec::new()
+            } else {
+                raw.into_owned()
+            },
+        }
+    }
+}
+
+impl From<Frame> for Decoded {
+    fn from(frame: Frame) -> Self {
+        let value = serde_json::from_slice(&frame.raw).unwrap_or(Value::Null);
+        let mut decoded = Self::from_value(value, frame.raw);
+        decoded.ty = frame.ty;
+        decoded
+    }
+}
+
 /// Turns the lines of one omp's stdout into frames (`attachNdjsonParser`).
 #[derive(Default)]
 pub struct Decoder {
@@ -307,49 +453,26 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// One line (its terminator already cut off). A line that is no JSON object, an invalid chunk and a chunk
-    /// sequence a normal frame interrupted give nothing.
-    pub fn line(&mut self, line: &[u8]) -> Option<Frame> {
+    /// Decode each object once, including each chunk envelope and the completed payload.
+    pub fn line(&mut self, line: &[u8]) -> Option<Decoded> {
         let text = String::from_utf8_lossy(line);
         let trimmed = js_trim(&text);
         if trimmed.is_empty() {
             return None;
         }
-        let Some((ty, _)) = head_of(trimmed) else {
+        let Some(frame) = decode(trimmed) else {
             self.reassembler.clear();
             return None;
         };
-        if ty.as_deref() == Some("rpc_chunk") {
-            return self.chunk(trimmed);
+        if frame["type"] == "rpc_chunk" {
+            let whole = self.reassembler.feed(&frame).ok()??;
+            let text = std::str::from_utf8(&whole).ok()?;
+            let event = decode(text)?;
+            return Some(Decoded::from_value(event, whole));
         }
-        // Protocol v2 sequences are contiguous. A normal frame interrupts and invalidates an incomplete sequence,
-        // but remains independently usable.
+        // A normal frame interrupts and invalidates an incomplete v2 sequence.
         self.reassembler.clear();
-        Some(Frame {
-            raw: trimmed.as_bytes().to_vec(),
-            ty,
-        })
-    }
-
-    fn chunk(&mut self, text: &str) -> Option<Frame> {
-        let Ok(frame) = serde_json::from_str::<Value>(text) else {
-            self.reassembler.clear();
-            return None;
-        };
-        let whole = match self.reassembler.feed(&frame) {
-            Ok(Some(whole)) => whole,
-            Ok(None) => return None,
-            Err(_) => return None,
-        };
-        let Ok(text) = String::from_utf8(whole) else {
-            return None;
-        };
-        // An object only: anything else the sequence held is dropped, as `onFrame` was never called for it.
-        let (ty, _) = head_of(&text)?;
-        Some(Frame {
-            raw: text.into_bytes(),
-            ty,
-        })
+        Some(Decoded::from_value(frame, trimmed.as_bytes()))
     }
 }
 
@@ -536,6 +659,46 @@ mod tests {
         ] {
             assert!(decode_base64(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn streaming_decode_discards_the_duplicate_before_the_lane_queues_it() {
+        let raw = br#"{"type":"message_update","message":{"role":"assistant","content":[],"usage":{"output":9},"contextSnapshot":{"s":1}},"assistantMessageEvent":{"type":"text_delta","delta":"hi","partial":{"content":[{"text":"duplicate"}]}}}"#;
+        let text = std::str::from_utf8(raw).unwrap();
+        assert_eq!(
+            decode(text).unwrap()["assistantMessageEvent"]["partial"],
+            Value::Null
+        );
+        let mut decoder = Decoder::default();
+        let event = decoder.line(raw).unwrap();
+        assert_eq!(event.bytes, raw.len());
+        assert!(event.raw.is_empty());
+        assert_eq!(event.value["message"]["usage"]["output"], 9);
+        assert_eq!(event.value["assistantMessageEvent"]["delta"], "hi");
+        assert!(event.value["message"].get("contextSnapshot").is_none());
+        assert!(
+            event.value["assistantMessageEvent"]
+                .get("partial")
+                .is_none()
+        );
+        assert!(decoder.line(b"{}{}").is_none());
+    }
+
+    #[test]
+    fn only_the_meter_sees_usage_reported_on_the_duplicate() {
+        let raw = br#"{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","partial":{"content":[{"thinking":"duplicate"}],"usage":{"output":7}}},"message":{"role":"assistant","content":[]}}"#;
+        let mut event = Decoder::default().line(raw).unwrap();
+        assert_eq!(
+            event.value["assistantMessageEvent"]["partial"],
+            json!({"usage":{"output":7}})
+        );
+        event.prepare();
+        assert!(
+            event.value["assistantMessageEvent"]
+                .get("partial")
+                .is_none()
+        );
+        assert!(event.raw.is_empty());
     }
 
     #[test]

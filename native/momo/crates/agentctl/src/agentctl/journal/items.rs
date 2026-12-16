@@ -8,9 +8,11 @@
 //! What an item does not hold is read when the state is listed (`service/work/items.rs`): `stale`, `limitUntil` and
 //! each linked session's `state`.
 
-use std::collections::{BTreeMap, HashMap};
+use crate::relock::RelockRw;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -408,8 +410,34 @@ impl Drop for MarkerLock {
     }
 }
 
+/// A control connection can retain this view without retaining the SQLite
+/// connection or its writer lock. Each store has its own committed view.
+#[derive(Clone, Default)]
+pub(crate) struct Revocations(Arc<RwLock<RevokedWorkers>>);
+
+#[derive(Default)]
+struct RevokedWorkers {
+    stopping: HashSet<String>,
+    bindings: Vec<RevokedWorker>,
+}
+
+impl Revocations {
+    pub(crate) fn extend_stopping(&self, tags: &mut HashSet<String>) {
+        tags.extend(self.0.reread().stopping.iter().cloned());
+    }
+
+    pub(crate) fn contains(&self, device: Option<&str>, tab: &str, session: Option<&str>) -> bool {
+        self.0
+            .reread()
+            .bindings
+            .iter()
+            .any(|w| w.matches(device, tab, session))
+    }
+}
+
 /// The items.
 pub struct Items {
+    pub(crate) revocations: Revocations,
     db: rusqlite::Connection,
     // Fields drop in order. Keep the writer lock through SQLite connection close.
     _writer: Option<MarkerLock>,
@@ -435,6 +463,20 @@ fn worker_session_key(device: Option<&str>, session: &str) -> String {
 }
 
 impl Items {
+    /// A closed port can still be referenced by a running request or timer. Close
+    /// SQLite before releasing its marker and reject writes from those stale owners.
+    pub(crate) fn retire(&mut self) -> std::io::Result<()> {
+        if self._writer.is_some() {
+            let empty = Self::new(None)?;
+            empty
+                .db
+                .execute_batch("PRAGMA query_only=ON")
+                .map_err(storage::sql)?;
+            *self = empty;
+        }
+        Ok(())
+    }
+
     pub fn stored_at(&self, file: &std::path::Path) -> bool {
         self.file.as_deref() == Some(file)
     }
@@ -449,6 +491,22 @@ impl Items {
                 || tab.is_some_and(|t| work.accepted_tab.as_deref() == Some(t));
             bound.then_some((item.id.as_str(), work.generation))
         })
+    }
+
+    /// Build from the updated cache after commit, then swap before the next transaction.
+    /// Neither a database write nor a scan of the board holds the readers' lock.
+    fn publish_revocations(&self) {
+        let next = RevokedWorkers {
+            stopping: self.stopping_tags().map(str::to_owned).collect(),
+            bindings: self
+                .items
+                .iter()
+                .filter_map(|row| row.work.as_ref())
+                .flat_map(ItemWork::revoked_workers_for_successor)
+                .collect(),
+        };
+        let old = std::mem::replace(&mut *self.revocations.0.rewrite(), next);
+        drop(old);
     }
 
     pub fn stopping_tags(&self) -> impl Iterator<Item = &str> {
@@ -571,20 +629,7 @@ impl Items {
     }
 
     pub fn revoked_worker(&self, device: Option<&str>, tab: &str, session: Option<&str>) -> bool {
-        self.items
-            .iter()
-            .filter_map(|item| item.work.as_ref())
-            .any(|w| {
-                w.revoked_workers
-                    .iter()
-                    .any(|old| old.matches(device, tab, session))
-                    || (w.revoked
-                        && w.device.as_deref() == device
-                        && match (w.session.as_deref(), session) {
-                            (Some(old), Some(current)) => old == current,
-                            _ => w.accepted_tab.as_deref() == Some(tab),
-                        })
-            })
+        self.revocations.contains(device, tab, session)
     }
 
     #[cfg(any(test, feature = "test-support"))]

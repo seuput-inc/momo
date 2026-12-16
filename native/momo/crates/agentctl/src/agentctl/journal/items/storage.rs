@@ -117,6 +117,15 @@ fn update(
 
 #[cfg(any(test, feature = "test-support"))]
 impl Items {
+    #[cfg(test)]
+    pub(crate) fn before_item_commit(&mut self, inspect: impl FnOnce()) {
+        let tx = self.db.transaction().unwrap();
+        tx.execute("UPDATE item SET current_json=current_json", [])
+            .unwrap();
+        inspect();
+        tx.commit().unwrap();
+    }
+
     /// Refuse every mail insert on this connection until it closes.
     pub fn fail_next_owner_mail(&self) -> io::Result<()> {
         self.db
@@ -250,6 +259,9 @@ impl Items {
         self.by_id.insert(item.id.clone(), self.items.len());
         let result = item.clone();
         self.items.push(item);
+        if result.work.is_some() {
+            self.publish_revocations();
+        }
         Ok(result)
     }
 
@@ -270,7 +282,11 @@ impl Items {
         let tx = self.db.transaction().map_err(|e| sql(e).to_string())?;
         save_row(&tx, &mut updated, start, false).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| sql(e).to_string())?;
+        let changed = self.items[at].work != updated.work;
         self.items[at] = updated;
+        if changed {
+            self.publish_revocations();
+        }
         Ok(())
     }
 
@@ -351,6 +367,7 @@ impl Items {
             self.feed.change(Some(&self.items[at]), Some(&row));
             self.items[at] = row;
         }
+        self.publish_revocations();
         Ok(true)
     }
 
@@ -397,7 +414,11 @@ impl Items {
         self.feed.change(Some(old), Some(&item));
         self.last_event = next;
         let result = item.clone();
+        let changed = old.work != item.work;
         self.items[at] = item;
+        if changed {
+            self.publish_revocations();
+        }
         Ok(Some(result))
     }
 
@@ -508,10 +529,15 @@ impl Items {
             io::Error::new(error.kind(), format!("commit item batch: {error}"))
         })?;
         self.last_event = next;
+        let mut changed = false;
         for item in changes {
             let at = self.by_id[&item.id];
+            changed |= self.items[at].work != item.work;
             self.feed.change(Some(&self.items[at]), Some(&item));
             self.items[at] = item;
+        }
+        if changed {
+            self.publish_revocations();
         }
         Ok(())
     }
@@ -614,6 +640,7 @@ impl Items {
             for (at, item) in self.items.iter().enumerate() {
                 *self.by_id.get_mut(&item.id).expect("indexed item") = at;
             }
+            self.publish_revocations();
         }
         Ok(())
     }
