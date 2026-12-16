@@ -54,6 +54,11 @@ fn omp(method: &str, args: &Value) -> Result<Value, String> {
                     Ok(
                         match (command["path"].as_str(), command["image"].as_u64()) {
                             (Some("/w/shot.png"), _) | (_, Some(1)) => png("shot.png"),
+                            (_, Some(i @ 2..=18)) => {
+                                let mut bytes = PNG.to_vec();
+                                bytes.push(i as u8);
+                                json!({"success":true, "data":{"name":format!("{i}.png"), "mimeType":"image/png","dataBase64":b64(&bytes)}})
+                            }
                             (Some("/w/doc.pdf"), _) => pdf("doc.pdf"),
                             (Some("/w/same.pdf"), _) => pdf("same.pdf"),
                             (Some(path), _)
@@ -614,4 +619,55 @@ async fn pictures_for_a_paired_device_stay_under_the_links_frame_cap() {
         );
         control.host.port().close();
     }
+}
+
+#[tokio::test]
+async fn mail_batch_a_report_lands_overflow_before_delivery_and_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let (control, asked) = rig(
+        9_721,
+        state(vec![tab("a"), tab("b")]),
+        Caps::default(),
+        &files_in(dir.path()),
+        omp,
+    );
+    let attachments: Vec<_> = (1..=18).map(|i| json!({"image":i})).collect();
+    let done = control
+        .run(
+            "b",
+            "momo_report",
+            json!({"kind":"done","text":"shots","attachments":attachments}),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    let mails = asked_with(&asked, "mail");
+    let blocks = mails[0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 7);
+    assert_eq!(
+        blocks[0]["text"]
+            .as_str()
+            .unwrap()
+            .matches("Attached: /up/")
+            .count(),
+        12
+    );
+    let kept: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("mail-outbox.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        kept[0]["attachments"]["images"].as_array().unwrap().len(),
+        6
+    );
+    assert_eq!(
+        kept[0]["attachments"]["files"].as_array().unwrap().len(),
+        12
+    );
+    let saved = crate::agentctl::journal::mail_outbox::parse_entry(&kept[0]).unwrap();
+    control.host.redeliver_mail("a", &saved).await;
+    assert_eq!(
+        asked_with(&asked, "mail")[1]["content"],
+        mails[0]["content"]
+    );
+    control.host.port().close();
 }

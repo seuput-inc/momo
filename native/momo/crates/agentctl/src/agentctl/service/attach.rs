@@ -23,8 +23,8 @@ use super::js::one_line;
 use super::text::saved_id_of_path;
 use super::types::{Attachment, ControlTab, RpcResponse};
 use crate::agentctl::journal::attachments::{
-    ATTACHMENT_MAX_BYTES, AttachedSet, AttachmentRef, LandedCache, LandedFile, Problem, Resolved,
-    dedupe_by_sha, image_block, move_paths, move_paths_deep, plan, sha256_hex, shas_sig,
+    ATTACHMENT_MAX_BYTES, AttachedSet, AttachmentRef, Inline, LandedCache, LandedFile, Problem,
+    Resolved, dedupe_by_sha, image_block, move_paths, move_paths_deep, plan, sha256_hex, shas_sig,
 };
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::journal::send_outbox::OutboxSend;
@@ -476,7 +476,7 @@ impl AgentControl {
         tab_id: &str,
         device: Option<&str>,
         resolved: Vec<Resolved>,
-        inline: bool,
+        inline: Inline,
         remember: bool,
     ) -> R<Carried> {
         let (images, to_land) = plan(resolved, inline);
@@ -651,7 +651,7 @@ impl AgentControl {
                 &target.tab_id,
                 target.device.as_deref(),
                 resolved,
-                true,
+                Inline::Report,
                 true,
             )
             .await?;
