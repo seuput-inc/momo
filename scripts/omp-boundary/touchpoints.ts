@@ -1047,10 +1047,14 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-coding-agent/ui/overlays/settings/pages",
 			"@oh-my-pi/pi-utils",
 			"orderedSettings",
+			"ModelRegistry.contextWindowTiers",
 			"Model.accountAccess / AuthStorage.oauth.accounts / refreshDiscoverableProviders",
 			"AuthStorage.sessions.pin",
 		],
-		tests: ["src/renderer/components/dialogs/ModelPicker.test.tsx"],
+		tests: [
+			"src/renderer/components/dialogs/ModelPicker.test.tsx",
+			"scripts/tooling/bridge-extended-context.test.ts",
+		],
 	},
 	{
 		id: "B30",

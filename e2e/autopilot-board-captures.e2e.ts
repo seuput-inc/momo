@@ -170,8 +170,8 @@ if (SHOTS) {
 					await fs.mkdir(SHOTS, { recursive: true });
 					const file = (name: string) => path.join(SHOTS, `${LABEL}-${name}-${theme}-${lang}.png`);
 					await page.screenshot({ path: file(layout) });
-					// What the composer's "open" button shows: the old build's side panel, or the board itself.
-					const open = page.locator("[data-autopilot-chip-open]").first();
+					// Open the board through the work rail where it is available.
+					const open = page.locator("[data-work-chip], [data-rail-open-sheet]").first();
 					if (await open.isVisible().catch(() => false)) {
 						await open.click();
 						await page.waitForTimeout(700);

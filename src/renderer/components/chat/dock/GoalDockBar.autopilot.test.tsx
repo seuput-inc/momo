@@ -68,11 +68,12 @@ afterEach(async () => {
 	useSessionStore.getState().reset();
 	useTabsStore.getState().reset();
 	resetTabRoute();
-	useUiStore.setState({ panelVisible: false, panelTab: "diff" });
+	useUiStore.setState({ panelVisible: false, panelTab: "diff", displayPreferences: {} });
 });
 
 describe("GoalDockBar for an Autopilot run", () => {
-	it("shows the run's strip instead of the plain Goal controls", async () => {
+	it("keeps the run controls available when goal status is hidden", async () => {
+		useUiStore.setState({ displayPreferences: { goalStatusInFooter: false } });
 		useAutopilotStore.getState().apply({ active: true, state: "running", cycle: 4, now: { n: 4, startedAt: 1 } });
 		await mount();
 		expect(container.querySelector("[data-autopilot-dock]")).not.toBeNull();

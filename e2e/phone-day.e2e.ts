@@ -36,7 +36,7 @@ import { type ElectronApplication, _electron as electron } from "playwright";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { ServeProxy, serveSites } from "./fixture/phone-serve";
 import { expectRunningSteer } from "./fixture/steer";
-import { closeBrowser, exitApp, fixtureOmp, launchBrowser } from "./harness";
+import { closeBrowser, exitApp, fixtureOmp, launchBrowser, openSessionMode } from "./harness";
 import { type Issue, type Look, measure, safeInsets } from "./responsive-audit";
 
 const OUT = process.env.MOMO_PHONE_DAY;
@@ -621,12 +621,9 @@ async function runDay(browser: Browser, rig: Rig, device: DeviceSpec): Promise<S
 		await expect(p.locator('.omp-live-step[data-outcome="true"]').last()).toBeVisible({ timeout: 20_000 });
 	});
 
-	// 5. Autopilot: the start sheet from the Run chip.
+	// 5. Autopilot: the start sheet from the command palette.
 	await live.step("autopilot", async notes => {
-		await live.tap(p.locator("[data-run-settings-trigger]"));
-		const tab = p.getByRole("tab", { name: /Autopilot/ });
-		await expect(tab).toBeVisible();
-		await live.tap(tab);
+		await openSessionMode(p, "autopilot", control => live.tap(control));
 		const start = p.getByRole("button", { name: /^Start/ });
 		await expect(start.first()).toBeVisible();
 		notes.startVisible = await start.first().isVisible();

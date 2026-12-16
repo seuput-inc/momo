@@ -102,6 +102,7 @@ afterEach(async () => {
 	useModelStore.getState().reset();
 	useSettingsStore.setState({ sttEnabled: false });
 	useTabsStore.getState().reset();
+	useUiStore.getState().closeRunSettings();
 });
 
 /** Hover the element past the tooltip delay and return the bubble's text. */

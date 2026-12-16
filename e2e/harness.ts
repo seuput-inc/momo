@@ -492,6 +492,40 @@ export async function openSettingsAdvanced(section: Locator, { tap = false } = {
 	await expect.poll(() => fold.evaluate(element => (element as HTMLDetailsElement).open)).toBe(true);
 }
 
+type ActivateControl = (control: Locator) => Promise<void>;
+const clickControl: ActivateControl = control => control.click();
+
+/** Reach the palette through the sidebar or phone drawer, or by shortcut on a collapsed desktop. */
+export async function clickCommandPalette(page: Page, activate: ActivateControl = clickControl): Promise<void> {
+	const entry = page.locator("[data-command-center-entry]:visible").first();
+	if (!(await entry.isVisible())) {
+		const drawer = page.getByRole("button", { name: /^(Open menu|메뉴 열기)$/ }).first();
+		if (!(await drawer.isVisible())) {
+			await pressShortcutUntilVisible(
+				page,
+				"ControlOrMeta+k",
+				page.locator('[role="dialog"]:has([data-palette-index])'),
+			);
+			return;
+		}
+		await activate(drawer);
+	}
+	await activate(entry);
+}
+
+/** Open the session's modes from the command palette, also reachable on touch screens. */
+export async function openSessionMode(
+	page: Page,
+	mode: "goal" | "autopilot" | "modes",
+	activate: ActivateControl = clickControl,
+): Promise<void> {
+	await clickCommandPalette(page, activate);
+	const palette = page.locator('[role="dialog"]:has([data-palette-index])');
+	await palette.getByRole("combobox").fill(mode);
+	await activate(palette.locator(`[data-command-name="${mode}"]`));
+	await expect(page.locator("[data-composer-modes-section]")).toBeVisible();
+}
+
 /**
  * Show a view of the desktop's docked panel (`aside[data-docked]`), as a person reaches it. The panel's own buttons
  * (`data-inspector-tab`) are the inspector views (Explorer for files, Agents, Source Control for diff, Checks); the

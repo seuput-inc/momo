@@ -27,7 +27,7 @@ import {
 	waitForStatus,
 	writeGate,
 } from "./autopilot-harness";
-import { captureTo, exitApp, variants } from "./harness";
+import { captureTo, exitApp, openSessionMode, variants } from "./harness";
 
 const RELEASE_CYCLE = {
 	tools: [
@@ -254,8 +254,8 @@ for (const language of variants(["en", "ko"] as const))
 		const { app, page } = await launchAp(profile);
 		const text = SHEET[language];
 		try {
-			await page.locator("[data-run-settings-trigger]").click();
-			await page.getByRole("tab", { name: text.tab }).click();
+			await openSessionMode(page, "autopilot");
+			await expect(page.getByRole("tab", { name: text.tab })).toHaveAttribute("aria-selected", "true");
 			await expect(page.locator("[data-autopilot-sheet]")).toBeVisible();
 			// The Branch row sits in the sheet's one Advanced disclosure.
 			await page.locator("[data-autopilot-sheet] [data-settings-advanced] summary").click();

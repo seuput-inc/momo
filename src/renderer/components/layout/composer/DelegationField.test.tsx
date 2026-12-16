@@ -1,6 +1,6 @@
 /**
- * Delegation in the Run popover: reads the tab's strength from the gui-bridge (`get_delegation`), shows a glyph on
- * the Run chip while it is not "your settings" (and spells it in the chip's name), switches the live tab through
+ * Delegation in the Run popover: reads the tab's strength from the gui-bridge (`get_delegation`), names it on
+ * the Run shield, switches the live tab through
  * `set_delegation`, remembers the choice for new tabs (prefs `delegationMode`), and leaves the section out on an
  * omp that cannot hold a strength.
  */
@@ -14,6 +14,7 @@ import type { RpcResponse } from "../../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { useSessionStore } from "../../../stores/session";
 import { useToastStore } from "../../../stores/toast";
+import { useUiStore } from "../../../stores/ui";
 
 const { document, window, Event, HTMLElement, Element, Node, PointerEvent } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -89,6 +90,7 @@ afterEach(async () => {
 	prefs.set.mockClear();
 	useSessionStore.getState().reset();
 	useToastStore.setState({ toasts: [] });
+	useUiStore.getState().closeRunSettings();
 });
 
 describe("Delegation in the Run popover", () => {
@@ -166,7 +168,7 @@ describe("Delegation in the Run popover", () => {
 		await act(async () => trigger()?.click());
 		expect(section()).toBeNull();
 		// The rest of the popover is there.
-		expect(document.querySelector("[data-composer-modes-section]")).not.toBeNull();
+		expect(document.querySelector("[data-approval-mode]")).not.toBeNull();
 	});
 
 	it("keeps the chip focusable while a switch is in flight, so focus is not lost", async () => {

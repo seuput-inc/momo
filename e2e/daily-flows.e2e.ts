@@ -1162,7 +1162,7 @@ test("daily flow e: deleting sessions out of a 3-pane split keeps the split sane
 /**
  * Daily flow F: one session with a prompt → Settings (theme, language, persisted in prefs) → the composer model
  * picker → the diagnostics preview and the saved bundles (no planted secret in any member) → Autopilot started
- * from the Mode popover and ended with Stop → relaunch keeps the theme and the language.
+ * from the command palette and ended with Stop → relaunch keeps the theme and the language.
  */
 const FLOW_F_TOKEN = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
 const FLOW_F_HOME = "/Users/janedoe/secret-project";
@@ -1244,7 +1244,7 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 			await flowFRawKeys(page);
 			await expect.poll(() => page.evaluate(() => window.omp.prefs.get("language"))).toBe("ko");
 			await flowFCloseSettings(page);
-			await expect(page.locator("[data-run-settings-trigger]")).toContainText("실행 설정");
+			await expect(page.locator("[data-run-settings-trigger]")).toHaveAccessibleName(/^실행 설정/);
 			await flowFRawKeys(page);
 
 			settings = await flowFOpenSettings(page, "general");
@@ -1254,7 +1254,7 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 			await flowFRawKeys(page);
 			await expect.poll(() => page.evaluate(() => window.omp.prefs.get("language"))).toBe("en");
 			await flowFCloseSettings(page);
-			await expect(page.locator("[data-run-settings-trigger]")).toContainText("Run settings");
+			await expect(page.locator("[data-run-settings-trigger]")).toHaveAccessibleName(/^Run settings/);
 		});
 
 		await test.step("the composer model picker changes the model: chip and get_state follow", async () => {
@@ -1315,16 +1315,16 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 			await flowFCloseSettings(page);
 		});
 
-		await test.step("Autopilot starts from the Mode popover and ends with Stop", async () => {
+		await test.step("Autopilot starts from the command palette and ends with Stop", async () => {
 			const run = await startFromSheet(page, "en");
 			// No panel opens: the run's section of the work board comes into view, docked beside the composer or
-			// through the composer's "show the run".
+			// through the work rail.
 			const runSection = await showRun(page);
 			await expect(page.locator("[data-autopilot-state]").first()).toHaveAttribute(
 				"data-autopilot-state",
 				"running",
 			);
-			await expect(page.locator("[data-run-settings-trigger]")).toContainText(/Cycle \d/);
+			await expect(page.locator("[data-board-autopilot-text]").first()).toContainText(/Cycle \d/);
 			await waitForStatus(page, run.tabId, s => s.state === "running", "the run is running");
 			expect((await activeTools(page, run.tabId)).includes("autopilot")).toBe(true);
 
@@ -1361,7 +1361,7 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 		await test.step("after a relaunch the theme and the language stand", async () => {
 			({ app, page } = await launchAp(profile));
 			await expect.poll(() => flowFThemeName(page)).toBe("github-dark");
-			await expect(page.locator("[data-run-settings-trigger]").first()).toContainText("실행 설정");
+			await expect(page.locator("[data-run-settings-trigger]").first()).toHaveAccessibleName(/^실행 설정/);
 			const settings = await flowFOpenSettings(page, "general");
 			await expect(settings.locator('[data-settings-section="general"]')).toContainText("일반");
 			await flowFRawKeys(page);

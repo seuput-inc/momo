@@ -96,14 +96,21 @@ async function openRun(page: Page): Promise<Locator> {
 	await expect(page.locator("[data-approval-mode]").first()).toBeVisible();
 	const sheet = sheetOf(page);
 	await settled(sheet);
+	await expect(sheet.locator("[data-composer-modes-section], [data-tab-id]")).toHaveCount(0);
 	return sheet;
 }
 
-/** Advanced always starts closed: open it, so every row of the sheet is on screen (a click: the desktop popover has no touch). */
-async function openAdvanced(page: Page): Promise<void> {
-	const advanced = sheetOf(page).locator("button[aria-expanded]", { hasText: /Advanced|고급/ });
-	if ((await advanced.getAttribute("aria-expanded")) === "false") await advanced.click();
-	await expect(advanced).toHaveAttribute("aria-expanded", "true");
+/** Session choices are visible without another disclosure. */
+async function expectManualChoices(page: Page): Promise<void> {
+	const dialog = sheetOf(page);
+	await expect(dialog.locator("[data-run-sheet-row]")).toBeVisible();
+	await expect(dialog.locator("[data-context-size], [data-composer-modes-section]")).toHaveCount(0);
+	await expect(dialog).not.toContainText(
+		/Advanced|Compaction|Compact at|Auto-retry|고급|자동 압축|압축 시점|자동 재시도/i,
+	);
+	for (const label of [/Prewalk|사전 탐색/, /Batch steers|추가 지시 묶음/, /Interrupt|즉시 중단/]) {
+		await expect(dialog.locator("[data-switch-tile] label").filter({ hasText: label })).toBeVisible();
+	}
 }
 
 async function capture(page: Page, state: string, opts: PhoneOptions): Promise<void> {
@@ -229,7 +236,7 @@ for (const width of WIDTHS) {
 			const page = await openPhone({ lang, width, height: 1000 });
 			try {
 				const sheet = await openRun(page);
-				await openAdvanced(page);
+				await expectManualChoices(page);
 				const report = await sheet.evaluate(node => {
 					const box = (element: Element) => element.getBoundingClientRect();
 					const tiles = Array.from(node.querySelectorAll("[data-switch-tile]"));
@@ -264,10 +271,9 @@ for (const width of WIDTHS) {
 				expect(report.paragraphs, "no paragraph").toBe(0);
 				for (const label of report.tileLabels) {
 					expect(label.lines, `${label.text} stays on one line`).toBeLessThanOrEqual(1);
-					// A tile label may truncate on the narrowest phone only where it is long; the short ones never.
-					if (width >= 390) expect(label.clipped, `${label.text} is not cut at ${width}`).toBe(false);
+					expect(label.clipped, `${label.text} is not cut at ${width}`).toBe(false);
 				}
-				// Two tiles share a row: Fast | Slow, and in Advanced the pairs.
+				// Speed tiers and session choices each pair their tiles.
 				expect(
 					report.pairs.every(shared => shared >= 1),
 					"every grid pairs its tiles",
@@ -326,15 +332,9 @@ for (const lang of ["ko", "en"] as const) {
 				await expect(sheetOf(page)).toHaveCount(0);
 				await page.setViewportSize({ width: 390, height: 1100 });
 				await openRun(page);
-				await openAdvanced(page);
+				await expectManualChoices(page);
 				await captureSheet(page, "sheet-full", opts);
-				for (const [id, name] of [
-					["goal", /Goal|목표/],
-					["autopilot", /Autopilot|오토파일럿/],
-				] as const) {
-					await page.getByRole("tab", { name }).tap();
-					await captureSheet(page, `sheet-${id}`, opts);
-				}
+				await expect(sheetOf(page).locator("[data-composer-modes-section], [data-tab-id]")).toHaveCount(0);
 			} finally {
 				await page.context().close();
 			}
@@ -380,7 +380,7 @@ for (const engine of ["pixel8", "webkit"] as const) {
 		try {
 			// The Run sheet is taller than 844 px of phone: the sheet itself scrolls, nothing inside it does.
 			await openRun(page);
-			await openAdvanced(page);
+			await expectManualChoices(page);
 			const run = await sheetScrollers(page);
 			expect(run.scrolling, "the Run sheet has exactly one scroller").toHaveLength(1);
 			expect(
@@ -548,7 +548,7 @@ for (const lang of ["ko", "en"] as const) {
 				await page.locator(".omp-composer-box [data-run-settings-trigger]").click();
 				const popover = sheetOf(page);
 				await expect(popover).toBeVisible();
-				await openAdvanced(page);
+				await expectManualChoices(page);
 				await expect(popover.locator("[data-setting-desc]")).toHaveCount(0);
 				await expect(popover.locator("p")).toHaveCount(0);
 				await expect(popover.locator("[data-choice-row]")).toHaveCount(2);

@@ -4,8 +4,8 @@
  * language with MOMO_VARIANTS=1); Stop (the current cycle finishes, children's queues are emptied and their
  * tabs closed, ended:user); the approval cards and the questions an unattended run never gets;
  * the usage limit (a quota wait with an automatic booking that retries after the reset); the project guide. ■ and
- * its release confirmation are unit-tested (autopilot.test.ts, AutopilotBoard.test.tsx). Runs start from the Mode
- * popover's sheet (the user's own path) unless the spec needs options the sheet does not offer.
+ * its release confirmation are unit-tested (autopilot.test.ts, AutopilotBoard.test.tsx). Runs start from the session
+ * modes dialog (the user's own path) unless the spec needs options the sheet does not offer.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -29,8 +29,8 @@ import {
 	waitForRunTab,
 	waitForStatus,
 } from "./autopilot-harness";
-import { capture, captureTo, exitApp, variants } from "./harness";
-import { openWorkBoard } from "./work-rail";
+import { capture, captureTo, exitApp, openSessionMode, variants } from "./harness";
+import { closeWorkBoard, openWorkBoard } from "./work-rail";
 
 const TEXT = {
 	en: { running: /Cycle \d/, close: "Close side panel", autopilot: "Autopilot", docOnly: "docs only" },
@@ -76,11 +76,11 @@ for (const language of variants(["en", "ko"] as const))
 				expect(git(cwd, "log", "--format=%s", "main..HEAD").split("\n").length).toBeGreaterThanOrEqual(3);
 
 				// The run's home is the work board, the composer work rail's (#48): in a window the side panel does not
-				// open in by itself, the composer's "show the run" expands it above the composer.
+				// open in by itself, the work rail expands the board above the composer.
 				await page.setViewportSize({ width: 1000, height: 820 });
 				await expect(page.getByRole("button", { name: TEXT[language].close })).toHaveCount(0);
 				await expect(page.locator("[data-work-chip]").first()).toContainText(TEXT[language].running);
-				await page.locator("[data-autopilot-chip-open]").click();
+				await openWorkBoard(page);
 				const strip = page.locator("[data-work-strip-panel]");
 				await expect(strip.locator("[data-autopilot-ship-stop]")).toBeVisible();
 				await expect(strip.locator("[data-autopilot-cycle-live], [data-autopilot-between]").first()).toBeVisible();
@@ -123,13 +123,14 @@ for (const language of variants(["en", "ko"] as const))
 				const captures = process.env.MOMO_AUTOPILOT_CAPTURES;
 				await captureTo(captures, page, `autopilot-board-${language}-${theme}`);
 
-				// The Mode popover shows the run instead of the sheet.
-				await page.locator("[data-run-settings-trigger]").click();
+				// The Autopilot command shows the live run.
+				await closeWorkBoard(page);
+				await openSessionMode(page, "autopilot");
 				await expect(page.locator("[data-autopilot-run]")).toBeVisible();
 				await capture(page, `${language}-${theme}-mode`);
 				await page.keyboard.press("Escape");
-				// And the composer chip names the cycle and the area.
-				await expect(page.locator("[data-run-settings-trigger]")).toContainText(TEXT[language].running);
+				// Run settings stay independent of cycle progress.
+				await expect(page.locator("[data-run-settings-trigger]")).toHaveText("");
 
 				// The worktree's folder (`gui-<date>-<hash>`) never shows: the project and the kind do, the path is the tooltip.
 				const project = path.basename(profile.project);
@@ -290,7 +291,7 @@ test("a usage limit waits for the quota in main, wakes at the reset and retries 
 		expect(waiting.cycles?.length).toBe(1);
 		expect((await page.evaluate(() => window.omp.tabs.list())).some(tab => tab.scheduledRetry)).toBe(false);
 		await showRun(page);
-		await expect(page.locator("[data-run-settings-trigger]")).toContainText(/quota|until|\d{2}:\d{2}/i);
+		await expect(page.locator("[data-board-autopilot-text]").first()).toContainText(/quota|until|\d{2}:\d{2}/i);
 		await capture(page, "quota-wait");
 		// After the reset stock `retry` runs, cycle 2 completes and the run goes on.
 		await waitForStatus(page, tabId, s => (s.cycles?.length ?? 0) >= 3, "the run resumes after the reset", 90_000);
@@ -308,8 +309,7 @@ test("the project guide: Start builds one from the repo's facts (its Release sec
 	const profile = await makeApProfile({ script: { cycleMs: 900 } });
 	const { app, page } = await launchAp(profile);
 	try {
-		await page.locator("[data-run-settings-trigger]").click();
-		await page.getByRole("tab", { name: /^(Autopilot|오토파일럿)/ }).click();
+		await openSessionMode(page, "autopilot");
 		// Nobody edits the guide in the sheet: the app owns it.
 		await expect(page.locator("[data-autopilot-sheet]")).toBeVisible();
 		await expect(page.locator("[data-autopilot-guide]")).toHaveCount(0);

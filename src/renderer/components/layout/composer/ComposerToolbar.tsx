@@ -1,7 +1,7 @@
 /**
- * The composer's toolbar row: + (attach, photos, history, expand, goal, skills), the Run chip (modes, thinking,
- * approval, delegation, orchestration) and its conditional extras, the `!`/`$` and queue badges, then the send cluster: the
- * model chip (`Model · Thinking`), the context ring, mic, and ONE action button. Send and Stop share that button
+ * The composer starts with Add and the approval shield for Run settings. Shell and queue badges
+ * precede the send cluster, which holds the model chip (`Model · Thinking`), context ring, mic
+ * and one action button. Send and Stop share that button
  * (`send-slot.ts`): Stop while a turn runs with an empty draft, Send otherwise; nothing is reserved beside it, and a
  * state change swaps its icon and name in the same box. While a turn runs and the button is Send, a long press (touch)
  * or right click opens a one-item menu whose Stop keeps the draft, and a small ■ on the button says so; Esc still stops
@@ -9,7 +9,7 @@
  * `omp-toolbar` container), never by the window's.
  *
  * On a phone the composer is always open: the field is a full-width row and this toolbar is one compact row under it,
- * inside the box, with every control the tablet has (+, the Run chip for mode, thinking, approval and delegation, the
+ * inside the box, with every control the tablet has (+, the approval shield, the
  * model chip, the context ring, Send/Stop), labels folded to icons by the toolbar's width and any overflow scrolling
  * sideways inside the row (mobile.css); nothing folds the composer away. The idle, empty button is the mic while
  * dictation is on (while Stop holds the button the mic moves into the row). Touch controls keep focus in the field
@@ -76,7 +76,7 @@ import {
 import { ProviderMark } from "../../settings/providers/ProviderMark";
 import { chatModelLabel, stockModelCompany } from "../../settings/providers/provider-marks";
 import { ComposerSend } from "./ComposerLive";
-import { ComposerModeExtras } from "./ComposerModes";
+import { ComposerModes } from "./ComposerModes";
 import { ContextUsagePopover } from "./ContextUsagePopover";
 import type { DictationPhase } from "./DictationOverlay";
 import { keepFocus } from "./keep-focus";
@@ -533,7 +533,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 			<input ref={fileInputRef} type="file" multiple className="hidden" onChange={onFilesPicked} />
 
 			<RunChip />
-			<ComposerModeExtras />
+			<ComposerModes />
 
 			{composerMode && (
 				<Tooltip content={composerMode === "bash" ? t("input.mode.bash.title") : t("input.mode.python.title")}>

@@ -26,6 +26,7 @@ export function commandContext(
 		openBenchmark: () => {},
 		openHandoffDialog: () => {},
 		openThemePicker: () => {},
+		openRunSettings: () => {},
 		openModes: () => {},
 		openAgents: () => {},
 		openInsights: () => {},

@@ -75,9 +75,7 @@ describe("narrow composer toolbar", () => {
 			expect(containerBlocks(query)).not.toContain(".omp-composer");
 	});
 
-	it("folds the labels by the toolbar's width: run chip, glyphs, then the model's effort and name only when tight", () => {
-		expect(containerBlocks("omp-toolbar (max-width: 660px)")).toContain(".omp-composer-fold-2");
-		expect(containerBlocks("omp-toolbar (max-width: 620px)")).toContain(".omp-composer-glyphs");
+	it("folds the model's effort and name only when the toolbar is tight", () => {
 		// A 490 px composer (the owner's screenshot, 4 Dec 2026) has room for the name and effort: neither folds there.
 		for (const width of [620, 500, 440]) {
 			const block = containerBlocks(`omp-toolbar (max-width: ${width}px)`);
@@ -90,15 +88,6 @@ describe("narrow composer toolbar", () => {
 		// In between the name truncates: the chip and its cluster can shrink (Button's own `shrink-0` overridden).
 		expect(inputArea).toMatch(/omp-composer-chip omp-composer-fold-4 min-w-0 max-w-64 shrink!/);
 		expect(inputArea).toMatch(/omp-composer-send-cluster flex min-w-0 shrink /);
-	});
-
-	it("paints an active chip by data-active, never by a utility class", () => {
-		expect(stylesheet).toMatch(
-			/\.omp-composer-chip\[data-active\][\s\S]{0,120}background:\s*var\(--sc-accent-soft\)/,
-		);
-		expect(inputArea + readFileSync(new URL("./RunChip.tsx", import.meta.url), "utf8")).not.toContain(
-			"bg-(--sc-accent-soft)",
-		);
 	});
 
 	it("keeps an empty composer's placeholder on one clipped line", () => {

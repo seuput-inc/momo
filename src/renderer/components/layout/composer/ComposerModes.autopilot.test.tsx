@@ -1,8 +1,4 @@
-/**
- * The Autopilot tab of the composer's Mode popover: the chip names the run (cycle, area, ending, the pause reason, a
- * quota wait) and replaces the Goal chip of the Goal it is made of, "open screen" shows the side panel view, and the
- * start sheet explains why it cannot start or sends explicit values to `set_autopilot`.
- */
+/** The Autopilot command opens the start form or the live run independently of Run settings. */
 
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
@@ -22,18 +18,7 @@ import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import { flushTimeout as flush } from "../../../test-support/clock";
 import { createDomRoot, mountWithI18n } from "../../../test-support/dom-fixture";
-import { ComposerModeExtras } from "./ComposerModes";
-import { RunChip } from "./RunChip";
-
-/** The Run chip with its conditional extras (Autopilot's "open screen" button), as the toolbar renders them. */
-function ComposerModes() {
-	return (
-		<>
-			<RunChip />
-			<ComposerModeExtras />
-		</>
-	);
-}
+import { ComposerModes } from "./ComposerModes";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 
@@ -101,12 +86,6 @@ afterEach(async () => {
 	useUiStore.setState({ modesOpen: false, modesTab: null, panelVisible: false, panelTab: "diff" });
 });
 
-function trigger(): TestElement {
-	const button = document.querySelector("button[data-run-settings-trigger]") as unknown as TestElement | null;
-	if (!button) throw new Error("Run chip missing");
-	return button;
-}
-
 function $(selector: string): TestElement | null {
 	return document.querySelector(selector) as unknown as TestElement | null;
 }
@@ -125,54 +104,6 @@ function live(status: AutopilotStatus): void {
 	useSessionStore.setState({ goal: { objective: "Autopilot: keep developing" }, goalState: { status: "active" } });
 }
 
-describe("Autopilot chip", () => {
-	it("names the cycle and area, and shows no separate Goal", async () => {
-		installMockOmp();
-		live(running);
-		await mount(<ComposerModes />);
-		const text = `${translate("input.modes.name.autopilot")} · ${translate("autopilot.cycleArea", { n: 7, area: translate("autopilot.area.performance") })}`;
-		expect(trigger().textContent).toBe(text);
-		expect(trigger().textContent).not.toContain(translate("input.modes.name.goal"));
-	});
-
-	it("says ending, the pause reason and a quota wait", async () => {
-		installMockOmp();
-		live({ ...running, state: "stopping" });
-		await mount(<ComposerModes />);
-		expect(trigger().textContent).toContain(translate("autopilot.stopping"));
-
-		await act(async () => useAutopilotStore.getState().apply({ ...running, state: "paused", reason: "cycles" }));
-		expect(trigger().textContent).toContain(translate("autopilot.reason.cycles"));
-
-		await act(async () => useAutopilotStore.getState().apply({ ...running, state: "waiting_quota" }));
-		expect(trigger().textContent).toContain(translate("autopilot.state.waiting_quota"));
-	});
-
-	it("shows the run on the work board from the small button beside the chip, never the side panel", async () => {
-		installMockOmp();
-		live(running);
-		await mount(<ComposerModes />);
-		const before = useUiStore.getState().workBoardReveal?.seq ?? 0;
-		await act(async () => $("button[data-autopilot-chip-open]")?.click());
-		expect(useUiStore.getState().workBoardReveal?.seq).toBe(before + 1);
-		expect(useUiStore.getState().panelVisible).toBe(false);
-	});
-
-	it("has no chip button for a session that is no run", async () => {
-		installMockOmp();
-		await mount(<ComposerModes />);
-		expect($("button[data-autopilot-chip-open]")).toBeNull();
-		expect(trigger().textContent).toBe(translate("input.runSettings.title"));
-	});
-
-	it("an ended run shows no chip", async () => {
-		installMockOmp();
-		useAutopilotStore.getState().apply({ active: true, state: "ended", reason: "user" });
-		await mount(<ComposerModes />);
-		expect(trigger().textContent).toBe(translate("input.runSettings.title"));
-	});
-});
-
 describe("Autopilot start sheet", () => {
 	async function openSheet(): Promise<void> {
 		await act(async () => useUiStore.getState().openModes("autopilot"));
@@ -180,6 +111,18 @@ describe("Autopilot start sheet", () => {
 		await act(() => vi.dynamicImportSettled());
 		await flush();
 	}
+
+	it("shows a live run on the work board from the Autopilot command", async () => {
+		installMockOmp();
+		live(running);
+		await mount(<ComposerModes />);
+		await openSheet();
+		const before = useUiStore.getState().workBoardReveal?.seq ?? 0;
+		await act(async () => $("button[data-autopilot-open-screen]")?.click());
+		expect(useUiStore.getState().workBoardReveal?.seq).toBe(before + 1);
+		expect(useUiStore.getState().panelVisible).toBe(false);
+		expect(useUiStore.getState().modesOpen).toBe(false);
+	});
 
 	it("sends only what the user chose: Start on the closed sheet leaves shipping, fan-out and ceilings to main", async () => {
 		installMockOmp();

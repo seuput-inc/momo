@@ -13,7 +13,7 @@ import { _electron as electron } from "playwright";
 import { makeApProfile } from "./autopilot-harness";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { exitApp, fixtureOmp } from "./harness";
+import { exitApp, fixtureOmp, openSessionMode } from "./harness";
 
 test("a phone says a live run's state once: the strip, not the dock row or the Run chip", async () => {
 	test.setTimeout(180_000);
@@ -56,8 +56,7 @@ test("a phone says a live run's state once: the strip, not the dock row or the R
 		await phone.evaluate(cwd => window.omp.tabs.spawn({ cwd, kind: "agent" }), ap.project);
 		await phone.reload();
 		await expect(phone.locator("[data-composer-input]").first()).toBeVisible({ timeout: 60_000 });
-		await phone.locator("[data-run-settings-trigger]").click();
-		await phone.locator("[data-tab-id='autopilot']").click();
+		await openSessionMode(phone, "autopilot");
 		await phone.locator("[data-autopilot-start]").click();
 		// A run is its rocket at the end of the phone's rail line; its state is read aloud beside it (WorkRail's
 		// `PhoneLine`, #121: the line is the one way into the work sheet).
@@ -65,9 +64,8 @@ test("a phone says a live run's state once: the strip, not the dock row or the R
 		await expect(phone.locator("[data-rail-open-sheet] [data-rail-run]")).toBeVisible();
 		// The dock row is in the DOM (the desktop shows it) but gives way beside the strip.
 		await expect(phone.locator("[data-autopilot-dock]")).toBeHidden();
-		// The Run chip keeps its glyph; its label no longer repeats the state.
-		const chipLabel = phone.locator("[data-run-settings-trigger] .omp-composer-control-label");
-		await expect(chipLabel).toBeHidden();
+		// The approval shield stays compact while the run is active.
+		await expect(phone.locator("[data-run-settings-trigger]")).toHaveText("");
 		const said = await phone.evaluate(
 			() =>
 				[...document.querySelectorAll<HTMLElement>("body *")].filter(

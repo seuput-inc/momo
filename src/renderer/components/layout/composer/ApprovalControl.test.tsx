@@ -15,6 +15,7 @@ import type { ApprovalMode } from "../../../../shared/tool-approval";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { useSettingsStore } from "../../../stores/settings";
 import { useToastStore } from "../../../stores/toast";
+import { useUiStore } from "../../../stores/ui";
 import { RunChip } from "./RunChip";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -52,7 +53,6 @@ const command = vi.fn(
 			: { type: "response", command: req.type, success: true, data: { provenance: {} } },
 );
 
-// The popover also hosts the Mode section (prefs, sidecar events), which mounts with it.
 const events = new Proxy({}, { get: () => vi.fn(() => () => {}) });
 Object.assign(window as unknown as Record<string, unknown>, {
 	omp: { rpc: { command }, prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) }, events },
@@ -113,6 +113,7 @@ afterEach(async () => {
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	useToastStore.setState({ toasts: [] });
 	command.mockClear();
+	useUiStore.getState().closeRunSettings();
 });
 
 describe("Run settings tool approval", () => {

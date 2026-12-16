@@ -12,8 +12,9 @@ import { type ElectronApplication, expect, type Locator, type Page, test } from 
 import type { AutopilotStatus } from "../resources/gui-bridge/modes/autopilot-contracts";
 import { writeShellGh } from "./fixture/shell-gh";
 import { desktopPid } from "./fixture/shell-launch";
-import { launchApp, readRecords } from "./harness";
+import { launchApp, openSessionMode, readRecords } from "./harness";
 import { processesBelow, waitForProcessesToExit } from "./process-tree";
+import { openWorkBoardZone } from "./work-rail";
 
 export type Language = "en" | "ko";
 export type Theme = "light" | "dark";
@@ -365,25 +366,18 @@ export async function settledStatus(page: Page, tabId: string): Promise<Autopilo
 
 const AUTOPILOT_TAB: Record<Language, RegExp> = { en: /^Autopilot/, ko: /^오토파일럿/ };
 
-/** Start a run the way a user does: Mode popover > Autopilot > Start. The run's tab opens focused; resolves with it. */
+/** Start a run the way a user does: Command palette > Autopilot > Start. The run's tab opens focused; resolves with it. */
 export async function startFromSheet(page: Page, language: Language): Promise<RunTab> {
-	await page.locator("[data-run-settings-trigger]").click();
-	await page.getByRole("tab", { name: AUTOPILOT_TAB[language] }).click();
+	await openSessionMode(page, "autopilot");
+	await expect(page.getByRole("tab", { name: AUTOPILOT_TAB[language] })).toHaveAttribute("aria-selected", "true");
 	await page.locator("[data-autopilot-start]").click();
 	return waitForRunTab(page);
 }
 
-/**
- * Bring the run's section of the work board into view the way a user does. A board docked with that section open
- * already shows it beside the composer (the composer's "show the run" gives way there): nothing to click. Otherwise
- * the composer's "show the run" reveals it. Resolves with the section.
- */
+/** Reveal the live run in the work board, using the rail when the section is hidden. */
 export async function showRun(page: Page): Promise<Locator> {
 	const section = page.locator('[data-board-section="autopilot"]').first();
-	const open = page.locator("[data-autopilot-chip-open]");
-	await expect(async () => {
-		if (!(await section.isVisible())) await open.click({ timeout: 1_000 });
-		await expect(section).toBeVisible({ timeout: 1_000 });
-	}).toPass({ timeout: 15_000 });
+	if (!(await section.isVisible())) await openWorkBoardZone(page, "autopilot");
+	await expect(section).toBeVisible();
 	return section;
 }

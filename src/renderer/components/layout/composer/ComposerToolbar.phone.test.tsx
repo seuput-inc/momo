@@ -1,7 +1,7 @@
 /**
  * The toolbar on a phone: one row under the full-width field, every control inside the box (+, the Run chip, the model
- * chip, the context ring, the one Send/Stop button) and no ⋯ fold toggle; Thinking and Delegation live in the Run
- * sheet, never as icons of their own; the idle, empty button is the mic while dictation is on (1 tap); a long press on
+ * chip, the context ring, the one Send/Stop button) and no ⋯ fold toggle; Thinking lives in the model picker and
+ * Delegation in the Run sheet. The idle, empty button is the mic while dictation is on (1 tap). A long press on
  * Send while a turn runs stops it and keeps the draft (touch has no Esc); every touch control keeps focus
  * in the field (a cancelled `mousedown`). The layout itself (grid, 44 px reach) is
  * measured in e2e/mobile-composer.e2e.ts.
@@ -114,7 +114,7 @@ afterEach(async () => {
 	useModelStore.getState().reset();
 	useSettingsStore.setState({ sttEnabled: false, approvalMode: "yolo" });
 	useTabsStore.getState().reset();
-	useUiStore.setState({ modelPickerOpen: false, modesOpen: false });
+	useUiStore.setState({ modelPickerOpen: false, modesOpen: false, runSettingsOpen: false });
 });
 
 async function cancelsMouseDown(element: Element | null): Promise<boolean> {
@@ -272,10 +272,13 @@ describe("phone toolbar", () => {
 		expect(q(".lucide-network")).toBeNull();
 		const run = q("[data-run-settings-trigger]");
 		expect(run?.getAttribute("aria-label")).toContain(translate("input.delegation.mode.assisted"));
+		expect(run?.textContent).toBe("");
+		expect(run?.querySelectorAll("svg")).toHaveLength(1);
 		expect(run?.getAttribute("aria-label")).not.toContain(translate("input.thinking.name.medium"));
 		expect(q("[data-model-chip]")?.textContent).toContain(translate("input.thinking.name.medium"));
 		await act(async () => run?.click());
 		expect(document.querySelector("[data-delegation-option]")).not.toBeNull();
+		expect(document.querySelector("[data-composer-modes-section]")).toBeNull();
 		expect(document.querySelector("[data-thinking-level]")).toBeNull();
 		expect(q("[data-model-chip] [data-provider-mark]")).not.toBeNull();
 	});

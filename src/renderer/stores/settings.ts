@@ -26,7 +26,7 @@ export interface SettingsStore {
 	showTokenUsage: boolean;
 	/** Agent `display.collapseCompacted` setting: fold pre-compaction history behind an expander. */
 	collapseCompacted: boolean;
-	/** Agent `goal.statusInFooter` setting: goal status chip in the composer. */
+	/** Agent `goal.statusInFooter` setting: default visibility of the goal strip above the input. */
 	goalStatusInFooter: boolean;
 	/** Agent `speech.enabled` setting: speak assistant output. */
 	speechEnabled: boolean;
