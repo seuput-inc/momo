@@ -694,10 +694,16 @@ mod tests {
         let folder = |_: &str| true;
         fresh(&mut watch);
         // Not judged yet: the change moves the sample and the folder waits for git.
-        watch.note(Place::Tree, &names(&["target/debug/app"]), folder);
+        watch.note(Place::Tree, &names(&["target/probe"]), folder);
         assert!(!kept(&mut watch));
         let (epoch, asked) = watch.folders.asked().unwrap();
         assert_eq!(asked, ["target"]);
+        // Windows can report the file again and its parent in later batches while git is still deciding.
+        for late in ["target/probe", "target"] {
+            fresh(&mut watch);
+            watch.note(Place::Tree, &names(&[late]), folder);
+            assert!(!kept(&mut watch), "{late} kept a sample before the verdict");
+        }
         let quiet = HashSet::from(["target".to_owned()]);
         watch.folders.settle(epoch, asked, &quiet);
         assert!(watch.folders.asked().is_none());
@@ -910,8 +916,7 @@ mod tests {
             let watch = entry.watch.lock().unwrap();
             watch.as_ref().unwrap().sample.is_some()
         };
-        // A stream misses what changes in the moment it starts. It reports in order: once it named a probe, nothing
-        // written before can still come.
+        // A stream can miss changes as it starts. Seeing the probe means at least one batch reached the watch.
         let mut started = false;
         for probe in 0..20 {
             let name = format!("target/probe-{probe}");
@@ -923,8 +928,19 @@ mod tests {
         }
         assert!(started, "the watch never reported");
         assert!(!kept());
+        // This read waits for git's verdict, but ReadDirectoryChangesW can deliver another batch for the
+        // probe before then and invalidate the read. Take the baseline only once all such events are quiet.
+        assert_eq!(fingerprint().await, first);
+        {
+            let watch = entry.watch.lock().unwrap();
+            assert!(
+                watch.as_ref().unwrap().folders.quiet.contains("target"),
+                "git did not mark target as quiet"
+            );
+        }
         let before = fingerprint().await;
         assert_eq!(before, first);
+        assert!(kept(), "missing sample before the build");
         let reads = statuses(&trace);
         for (at, name) in ["target/debug/a", "target/debug/b", "target/c"]
             .iter()
@@ -939,8 +955,13 @@ mod tests {
         std::fs::write(repo.join("README.md"), "edited\n").unwrap();
         assert!(wait("README.md", 30).await);
         assert!(!kept(), "a source edit kept the sample");
+        // Drain the edit through a later, quiet name so a second README event cannot stand in for the index.
+        let marker = "target/after-edit";
+        std::fs::write(repo.join(marker), "").unwrap();
+        assert!(wait(marker, 30).await, "the watch never reported {marker}");
         let edited = fingerprint().await;
         assert_ne!(edited, before);
+        assert!(kept(), "missing sample before staging");
         sh(&repo, &["add", "README.md"]);
         assert!(wait(".git/index", 30).await);
         assert!(!kept(), "the index kept the sample");
