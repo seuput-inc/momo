@@ -4,17 +4,18 @@
  * docx-preview for Word, JSZip-based readers in xlsx.ts and pptx.ts for the
  * others. Nothing a document references outside its own package is fetched.
  */
-import { ChevronRight } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type InlineFailure, inlineFailure } from "../../../lib/error-detail";
 import { useT } from "../../../lib/i18n";
-import { Tabs } from "../../common";
+import { Badge, Card, Collapse, DisclosureButton, Select, Tabs } from "../../common";
+import { DocumentImage, DocumentTable } from "./DocumentContent";
 import type { DocxLayout } from "./docx-runtime";
 import type { Slide } from "./pptx";
 import { useParsed } from "./use-file-read";
 import {
 	BinaryFileFrame,
 	DataTable,
+	ParsedBinaryFile,
 	useFitZoom,
 	ViewerEmpty,
 	ViewerFailure,
@@ -28,11 +29,6 @@ import type { SheetGrid, WorkbookFile } from "./xlsx";
 interface OfficeViewProps {
 	path: string;
 	tabId: string | undefined;
-}
-
-function Parsed<T>(p: { data: Uint8Array; parse: (data: Uint8Array) => Promise<T>; render: (v: T) => ReactNode }) {
-	const state = useParsed(p.data, p.parse);
-	return state.status === "ready" ? p.render(state.value) : viewerStatusFallback(state);
 }
 
 // ---------------------------------------------------------------------------
@@ -200,9 +196,9 @@ function WorkbookView({ workbook }: { workbook: WorkbookFile }) {
 }
 
 export const XlsxView = ({ path, tabId }: OfficeViewProps) => (
-	<BinaryFileFrame path={path} tabId={tabId}>
-		{data => <Parsed data={data} parse={loadWorkbook} render={workbook => <WorkbookView workbook={workbook} />} />}
-	</BinaryFileFrame>
+	<ParsedBinaryFile path={path} tabId={tabId} parse={loadWorkbook}>
+		{workbook => <WorkbookView workbook={workbook} />}
+	</ParsedBinaryFile>
 );
 
 // ---------------------------------------------------------------------------
@@ -210,31 +206,49 @@ export const XlsxView = ({ path, tabId }: OfficeViewProps) => (
 
 const loadSlides = async (data: Uint8Array): Promise<Slide[]> => (await import("./pptx")).readPresentation(data);
 
-function SlideImages({ slide }: { slide: Slide }) {
+function slideBody(slide: Slide) {
+	const body: ReactNode[] = [];
+	let table = 0;
+	for (let i = 0; i <= slide.paragraphs.length; i++) {
+		while (slide.tables[table]?.afterParagraph === i) {
+			const { rows, header } = slide.tables[table++];
+			body.push(<DocumentTable key={`table-${table}`} rows={rows} header={header} cell={value => value} />);
+		}
+		const paragraph = slide.paragraphs[i];
+		if (paragraph) {
+			body.push(
+				<p
+					className="whitespace-pre-wrap"
+					key={i}
+					style={paragraph.level ? { paddingInlineStart: `${Math.min(paragraph.level, 8) * 1.25}em` } : undefined}
+				>
+					{paragraph.text}
+				</p>,
+			);
+		}
+	}
+	return body;
+}
+
+function SpeakerNotes({ notes }: { notes: string[] }) {
 	const t = useT();
-	const [urls, setUrls] = useState<string[]>([]);
-	useEffect(() => {
-		const next = slide.images.map(img =>
-			URL.createObjectURL(new Blob([img.data as Uint8Array<ArrayBuffer>], { type: img.mime })),
-		);
-		setUrls(next);
-		return () => {
-			for (const url of next) URL.revokeObjectURL(url);
-			setUrls([]);
-		};
-	}, [slide]);
-	if (urls.length === 0) return null;
+	const [open, setOpen] = useState(false);
 	return (
-		<div className="mt-3 flex flex-wrap gap-2">
-			{urls.map((url, index) => (
-				<img
-					alt={t("fileViewer.slideImage", { slide: slide.number, index: index + 1 })}
-					className="max-h-64 max-w-full rounded-(--sc-radius-sm) border border-(--sc-line) object-contain"
-					data-slide-image
-					key={url}
-					src={url}
-				/>
-			))}
+		<div data-slide-notes>
+			<DisclosureButton
+				className="min-h-(--sc-control-md) px-1 text-sc-xs text-(--sc-text-muted) hover:text-(--sc-text)"
+				open={open}
+				onToggle={() => setOpen(!open)}
+			>
+				{t("fileViewer.slideNotes")}
+			</DisclosureButton>
+			<Collapse open={open}>
+				<div className="flex flex-col gap-1 px-2 pb-2 text-sc-sm whitespace-pre-wrap wrap-anywhere text-(--sc-text)">
+					{notes.map((note, i) => (
+						<p key={i}>{note}</p>
+					))}
+				</div>
+			</Collapse>
 		</div>
 	);
 }
@@ -242,62 +256,72 @@ function SlideImages({ slide }: { slide: Slide }) {
 function SlideCard({ slide }: { slide: Slide }) {
 	const t = useT();
 	const label = t("fileViewer.slide", { number: slide.number });
-	const empty = slide.title === null && slide.paragraphs.length === 0 && slide.images.length === 0;
+	const body = slideBody(slide);
+	const hasText = Boolean(slide.title || body.length);
+	const hasImages = Boolean(slide.cover || slide.images.length);
 	return (
 		<li>
-			<article
-				aria-label={label}
-				className="rounded-(--sc-radius-md) border border-(--sc-line) p-3"
-				data-slide={slide.number}
-			>
-				<p className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)">
-					<span className="tabular-nums">{label}</span>
-					{slide.hidden && (
-						<span className="rounded-(--sc-radius-sm) border border-(--sc-line) px-1">
-							{t("fileViewer.slideHidden")}
-						</span>
-					)}
-				</p>
-				{slide.title !== null && (
-					<h3 className="mt-1 text-sc-md font-semibold whitespace-pre-wrap break-words text-(--sc-text)">
-						{slide.title}
-					</h3>
-				)}
-				{slide.paragraphs.length > 0 && (
-					<div className="mt-2 flex flex-col gap-1 text-sc-sm break-words text-(--sc-text)">
-						{slide.paragraphs.map((p, i) => (
-							<p
-								className="whitespace-pre-wrap"
-								key={i}
-								style={p.level > 0 ? { paddingInlineStart: `${p.level * 1.25}rem` } : undefined}
+			<article aria-label={label} data-slide={slide.number}>
+				<Card
+					className="@container relative aspect-video w-full overflow-hidden"
+					padding="none"
+					surface="2"
+					data-slide-frame
+				>
+					<div className="absolute inset-0 flex flex-col">
+						<div className="flex shrink-0 items-center gap-1.5 px-2 pt-2">
+							<Badge className="tabular-nums" variant="accent" data-slide-number>
+								{label}
+							</Badge>
+							{slide.hidden && <Badge>{t("fileViewer.slideHidden")}</Badge>}
+						</div>
+						{/* Dense slides scroll within their frame. The notes stay outside it. */}
+						<div className="flex min-h-0 flex-1 flex-col overflow-auto px-[5%] py-2 text-(--sc-text)">
+							<div
+								className={
+									hasText && hasImages
+										? "my-auto grid shrink-0 grid-cols-2 items-center gap-2 @min-[19rem]:gap-3"
+										: "my-auto shrink-0"
+								}
 							>
-								{p.text}
-							</p>
-						))}
+								{hasText && (
+									<div className="flex min-w-0 flex-col gap-1.5 text-sc-sm wrap-anywhere @min-[30rem]:text-sc-md">
+										{slide.title && (
+											<h3 className="text-sc-lg font-semibold whitespace-pre-wrap @min-[30rem]:text-sc-xl">
+												{slide.title}
+											</h3>
+										)}
+										{body}
+									</div>
+								)}
+								{hasImages && (
+									<div className="flex min-w-0 flex-wrap items-center justify-center gap-2">
+										{slide.cover && (
+											<DocumentImage cover alt={t("fileViewer.slideCover")} image={slide.cover} />
+										)}
+										{slide.images.map((image, i) => (
+											<DocumentImage
+												alt={t("fileViewer.slideImage", { slide: slide.number, index: i + 1 })}
+												key={i}
+												image={image}
+												slide
+											/>
+										))}
+									</div>
+								)}
+								{!hasText && !hasImages && (
+									<p className="text-center text-sc-sm text-(--sc-text-muted)">{t("fileViewer.slideEmpty")}</p>
+								)}
+							</div>
+						</div>
 					</div>
-				)}
-				{empty && <p className="mt-1 text-sc-sm text-(--sc-text-muted)">{t("fileViewer.slideEmpty")}</p>}
-				<SlideImages slide={slide} />
+				</Card>
 				{slide.skippedImages > 0 && (
-					<p className="mt-2 text-sc-xs text-(--sc-text-muted)">
+					<p className="mt-1 text-sc-xs text-(--sc-text-muted)">
 						{t("fileViewer.slideImagesSkipped", { count: slide.skippedImages })}
 					</p>
 				)}
-				{slide.notes.length > 0 && (
-					<details className="group/notes mt-3 border-t border-(--sc-line) pt-2" data-slide-notes>
-						<summary className="flex min-h-(--sc-control-sm) cursor-pointer list-none items-center gap-1 rounded-(--sc-radius-sm) text-sc-xs text-(--sc-text-muted) hover:text-(--sc-text) focus-visible:outline-(length:--sc-focus-width) focus-visible:outline-(--sc-focus-ring) [&::-webkit-details-marker]:hidden">
-							<ChevronRight aria-hidden className="size-(--sc-icon-sm) group-open/notes:rotate-90" />
-							{t("fileViewer.slideNotes")}
-						</summary>
-						<div className="mt-1 flex flex-col gap-1 text-sc-sm break-words text-(--sc-text)">
-							{slide.notes.map((note, i) => (
-								<p className="whitespace-pre-wrap" key={i}>
-									{note}
-								</p>
-							))}
-						</div>
-					</details>
-				)}
+				{slide.notes.length > 0 && <SpeakerNotes notes={slide.notes} />}
 			</article>
 		</li>
 	);
@@ -305,33 +329,51 @@ function SlideCard({ slide }: { slide: Slide }) {
 
 function SlidesView({ slides }: { slides: Slide[] }) {
 	const t = useT();
+	const list = useRef<HTMLOListElement>(null);
+	if (!slides.length) return <ViewerEmpty>{t("fileViewer.presentationEmpty")}</ViewerEmpty>;
+	const jump = t("fileViewer.slideJump");
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-viewer="pptx">
 			<ViewerToolbar>
-				<span className="ps-1 text-sc-xs text-(--sc-text-muted)" data-slides-simplified>
-					{t("fileViewer.slidesSimplified")}
-				</span>
-				<span className="ms-auto pe-1 text-sc-xs text-(--sc-text-muted) tabular-nums">
+				{slides.length >= 5 && (
+					<div className="min-w-0 max-w-full flex-1">
+						<Select
+							aria-label={jump}
+							controlSize="sm"
+							value=""
+							onChange={event => {
+								const target = list.current?.children[Number(event.target.value) - 1];
+								target?.scrollIntoView({ block: "start" });
+							}}
+						>
+							<option value="" disabled>
+								{jump}
+							</option>
+							{slides.map(slide => (
+								<option key={slide.number} value={slide.number}>
+									{[t("fileViewer.slide", { number: slide.number }), slide.title].filter(Boolean).join(" · ")}
+								</option>
+							))}
+						</Select>
+					</div>
+				)}
+				<span className="ms-auto px-1 text-sc-xs text-(--sc-text-muted) tabular-nums" data-slides-simplified>
 					{t("fileViewer.slideCount", { count: slides.length })}
 				</span>
 			</ViewerToolbar>
-			<div className="min-h-0 flex-1 overflow-auto p-3">
-				{slides.length === 0 ? (
-					<p className="text-omp-sm text-(--sc-text-subtle)">{t("fileViewer.presentationEmpty")}</p>
-				) : (
-					<ol className="flex flex-col gap-3">
-						{slides.map(slide => (
-							<SlideCard key={slide.number} slide={slide} />
-						))}
-					</ol>
-				)}
+			<div className="min-h-0 flex-1 overflow-auto scroll-pt-3 p-3">
+				<ol className="mx-auto flex max-w-5xl flex-col gap-3" ref={list}>
+					{slides.map(slide => (
+						<SlideCard key={slide.number} slide={slide} />
+					))}
+				</ol>
 			</div>
 		</div>
 	);
 }
 
 export const PptxView = ({ path, tabId }: OfficeViewProps) => (
-	<BinaryFileFrame path={path} tabId={tabId}>
-		{data => <Parsed data={data} parse={loadSlides} render={slides => <SlidesView slides={slides} />} />}
-	</BinaryFileFrame>
+	<ParsedBinaryFile path={path} tabId={tabId} parse={loadSlides}>
+		{slides => <SlidesView slides={slides} />}
+	</ParsedBinaryFile>
 );

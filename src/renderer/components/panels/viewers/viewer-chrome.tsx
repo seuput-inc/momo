@@ -22,7 +22,7 @@ import { useFocusedTabDevice, useHostView } from "../../../stores/remote";
 import { toastError } from "../../../stores/toast";
 import { Banner, Button, Card, IconButton, InlineNotice, Skeleton } from "../../common";
 import { PathLink } from "../../tools/media/PathLink";
-import { useBinaryFile } from "./use-file-read";
+import { useBinaryFile, useParsed } from "./use-file-read";
 
 export interface FileInfo {
 	size: number;
@@ -160,6 +160,30 @@ export function BinaryFileFrame(p: {
 	const state = useBinaryFile(p.path, p.tabId);
 	useReportStateInfo(state);
 	return state.status === "ready" ? p.children(state.data) : viewerStatusFallback(state, p.path);
+}
+
+interface ParserProps<T> {
+	parse: (data: Uint8Array) => Promise<T>;
+	fallbackKey?: string;
+	children: (value: T) => ReactNode;
+}
+
+function Parsed<T>({ data, parse, fallbackKey, children }: ParserProps<T> & { data: Uint8Array }) {
+	const state = useParsed(data, parse, fallbackKey);
+	return state.status === "ready" ? children(state.value) : viewerStatusFallback(state);
+}
+
+/** Load a reader only after the host returned a complete file. */
+export function ParsedBinaryFile<T>({
+	path,
+	tabId,
+	...props
+}: ParserProps<T> & { path: string; tabId: string | undefined }) {
+	return (
+		<BinaryFileFrame path={path} tabId={tabId}>
+			{data => <Parsed {...props} data={data} />}
+		</BinaryFileFrame>
+	);
 }
 
 /** Shown under a text view read as a prefix; offers the rest up to main's cap. */

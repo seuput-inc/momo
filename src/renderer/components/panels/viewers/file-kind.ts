@@ -5,6 +5,8 @@
  * icons share one table.
  */
 
+import { MODEL3D_FORMATS } from "../../../../../resources/gui-bridge/modes/a2ui-model3d-contracts";
+
 export type ViewerKind =
 	| "markdown"
 	| "code"
@@ -20,6 +22,8 @@ export type ViewerKind =
 	| "docx"
 	| "xlsx"
 	| "pptx"
+	| "hwpx"
+	| "model3d"
 	| "office"
 	| "binary";
 
@@ -32,13 +36,14 @@ export type FileIconKind =
 	| "video"
 	| "audio"
 	| "pdf"
+	| "model3d"
 	| "archive"
 	| "table"
 	| "json"
 	| "file";
 
 function expandGroups<T extends string>(groups: Partial<Record<T, string>>): Readonly<Record<string, T>> {
-	const map: Record<string, T> = {};
+	const map: Record<string, T> = Object.create(null);
 	for (const [kind, list] of Object.entries(groups) as [T, string | undefined][]) {
 		if (!list) continue;
 		for (const ext of list.split(" ")) map[ext] = kind;
@@ -46,7 +51,8 @@ function expandGroups<T extends string>(groups: Partial<Record<T, string>>): Rea
 	return map;
 }
 
-const ARCHIVE_EXTS = "zip gz tgz tar 7z rar bz2 xz zst jar war dmg iso";
+const ZIP_EXTS = ["zip", "jar", "war"];
+const ARCHIVE_EXTS = `${ZIP_EXTS.join(" ")} gz tgz tar 7z rar bz2 xz zst dmg iso`;
 
 /** Extensions with a dedicated viewer; anything absent is read as text (`code`). */
 const KIND_BY_EXT = expandGroups<ViewerKind>({
@@ -63,6 +69,8 @@ const KIND_BY_EXT = expandGroups<ViewerKind>({
 	docx: "docx",
 	xlsx: "xlsx",
 	pptx: "pptx",
+	hwpx: "hwpx",
+	model3d: MODEL3D_FORMATS.join(" "),
 	// Office formats without an in-app reader (binary or OpenDocument/iWork): the fallback card.
 	office: "doc xls ppt odt ods odp key pages numbers",
 	// Known non-text formats skip the text read and go straight to the hex view.
@@ -85,7 +93,8 @@ const ICON_BY_KIND = expandGroups<FileIconKind>({
 	audio: "audio",
 	video: "video",
 	json: "json",
-	text: "docx",
+	text: "docx hwpx",
+	model3d: "model3d",
 });
 
 /** Lowercased extension without the dot; "" when the name has none (dotfiles count as none). */
@@ -97,6 +106,11 @@ export function fileExtension(path: string): string {
 
 export function viewerKind(path: string): ViewerKind {
 	return KIND_BY_EXT[fileExtension(path)] ?? "code";
+}
+
+/** Chat treats archives as binary file links. Only the detailed viewer opens the ZIP directory. */
+export function detailViewerKind(path: string): ViewerKind | "archive" {
+	return ZIP_EXTS.includes(fileExtension(path)) ? "archive" : viewerKind(path);
 }
 
 export function fileIconKind(path: string): FileIconKind {

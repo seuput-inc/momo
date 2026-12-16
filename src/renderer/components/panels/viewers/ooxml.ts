@@ -1,5 +1,5 @@
 /**
- * Shared reading for the Office Open XML viewers (xlsx, pptx): the zip
+ * Shared reading for Office Open XML (xlsx, pptx) and HWPX: the zip
  * package through JSZip, a small XML scanner, and part relationships.
  * Imported only from the lazily loaded office readers, so JSZip stays out of
  * the startup bundle.
@@ -74,23 +74,34 @@ export function scanXml(xml: string, handler: XmlHandler): void {
 	}
 }
 
+/** A bounded reader requires a complete tree and may share a node budget across parts. */
+export interface XmlBudget {
+	nodesLeft: number;
+	maxDepth: number;
+}
+
 /** The whole part as a tree; for the small parts (workbook, rels, slides). */
-export function parseXml(xml: string): XmlElement {
+export function parseXml(xml: string, budget?: XmlBudget): XmlElement {
 	const root: XmlElement = { name: "#document", attrs: {}, children: [] };
 	const stack: XmlElement[] = [root];
+	const append = (node: XmlNode) => {
+		if (budget && --budget.nodesLeft < 0) throw new RangeError("XML node limit");
+		stack[stack.length - 1].children.push(node);
+	};
 	scanXml(xml, {
 		open: (name, attrs) => {
+			if (budget && stack.length > budget.maxDepth) throw new RangeError("XML depth limit");
 			const el: XmlElement = { name, attrs, children: [] };
-			stack[stack.length - 1].children.push(el);
+			append(el);
 			stack.push(el);
 		},
-		close: () => {
+		close: name => {
+			if (budget && stack[stack.length - 1].name !== name) throw new Error("Mismatched XML tag");
 			if (stack.length > 1) stack.pop();
 		},
-		text: text => {
-			stack[stack.length - 1].children.push(text);
-		},
+		text: append,
 	});
+	if (budget && (stack.length !== 1 || childElements(root).length !== 1)) throw new Error("Invalid XML part");
 	return root;
 }
 
@@ -175,7 +186,8 @@ export interface OfficePackage {
 	paths(): string[];
 	text(path: string, maxBytes?: number): Promise<{ text: string; complete: boolean } | null>;
 	xml(path: string, maxBytes?: number): Promise<XmlElement | null>;
-	bytes(path: string): Promise<Uint8Array | null>;
+	/** A bounded read returns null for an oversized part, never partial bytes. */
+	bytes(path: string, maxBytes?: number): Promise<Uint8Array | null>;
 	rels(part: string): Promise<Map<string, Relationship>>;
 }
 
@@ -188,36 +200,44 @@ type ZipStream = {
 	pause(): ZipStream;
 };
 
-function readPrefix(entry: JSZip.JSZipObject, maxBytes: number): Promise<{ text: string; complete: boolean }> {
+/** Bound actual inflated bytes even if the archive's declared size is wrong. */
+function readPrefix(entry: JSZip.JSZipObject, maxBytes: number, append: (chunk: Uint8Array) => void): Promise<boolean> {
 	const stream = (entry as JSZip.JSZipObject & { internalStream(type: "uint8array"): ZipStream }).internalStream(
 		"uint8array",
 	);
-	const decoder = new TextDecoder();
-	let text = "";
 	let bytes = 0;
-	let settled = false;
-	const { promise, resolve, reject } = Promise.withResolvers<{ text: string; complete: boolean }>();
-	const settle = (fn: () => void) => {
-		if (settled) return;
-		settled = true;
-		fn();
-	};
+	const { promise, resolve, reject } = Promise.withResolvers<boolean>();
 	stream
 		.on("data", chunk => {
-			if (settled) return;
+			if (bytes > maxBytes) return;
+			append(chunk.subarray(0, maxBytes - bytes));
 			bytes += chunk.length;
-			text += decoder.decode(chunk, { stream: true });
-			if (bytes >= maxBytes) {
-				settle(() => {
-					stream.pause();
-					resolve({ text, complete: false });
-				});
+			if (bytes > maxBytes) {
+				stream.pause();
+				resolve(false);
 			}
 		})
-		.on("error", error => settle(() => reject(error)))
-		.on("end", () => settle(() => resolve({ text: text + decoder.decode(), complete: true })))
+		.on("error", reject)
+		.on("end", () => resolve(true))
 		.resume();
 	return promise;
+}
+
+async function readBytes(entry: JSZip.JSZipObject, maxBytes: number): Promise<Uint8Array | null> {
+	const chunks: Uint8Array[] = [];
+	let size = 0;
+	const complete = await readPrefix(entry, maxBytes, chunk => {
+		chunks.push(chunk);
+		size += chunk.length;
+	});
+	if (!complete) return null;
+	const data = new Uint8Array(size);
+	let offset = 0;
+	for (const chunk of chunks) {
+		data.set(chunk, offset);
+		offset += chunk.length;
+	}
+	return data;
 }
 
 /** Package part names are case-insensitive; zips store whatever case the writer used. */
@@ -231,7 +251,14 @@ export async function openPackage(data: Uint8Array): Promise<OfficePackage> {
 	const relsCache = new Map<string, Promise<Map<string, Relationship>>>();
 	const text = async (path: string, maxBytes = PART_TEXT_CAP) => {
 		const found = entry(path);
-		return found ? readPrefix(found, maxBytes) : null;
+		if (!found) return null;
+		let text = "";
+		const decoder = new TextDecoder();
+		const complete = await readPrefix(found, maxBytes, chunk => {
+			text += decoder.decode(chunk, { stream: true });
+		});
+		if (complete) text += decoder.decode();
+		return { text, complete };
 	};
 	const xml = async (path: string, maxBytes?: number) => {
 		const source = await text(path, maxBytes);
@@ -259,7 +286,11 @@ export async function openPackage(data: Uint8Array): Promise<OfficePackage> {
 		paths: () => [...entries.values()].map(found => found.name),
 		text,
 		xml,
-		bytes: async path => entry(path)?.async("uint8array") ?? null,
+		bytes: async (path, maxBytes) => {
+			const found = entry(path);
+			if (!found) return null;
+			return maxBytes === undefined ? found.async("uint8array") : readBytes(found, maxBytes);
+		},
 		rels: part => {
 			let cached = relsCache.get(part);
 			if (!cached) {
@@ -296,4 +327,23 @@ const IMAGE_MIME: Readonly<Record<string, string>> = Object.fromEntries(
 export function imageMime(path: string): string | null {
 	const ext = fileExtension(path);
 	return Object.hasOwn(IMAGE_MIME, ext) ? IMAGE_MIME[ext] : null;
+}
+
+export interface PackageImage {
+	name: string;
+	mime: string;
+	data: Uint8Array;
+}
+
+export function rasterMime(path: string): string | null {
+	const mime = imageMime(path);
+	return mime === "image/svg+xml" ? null : mime;
+}
+
+/** Optional embedded raster. A broken picture must not hide the rest of the document. */
+export async function readRaster(pkg: OfficePackage, path: string, limit: number): Promise<PackageImage | null> {
+	const mime = rasterMime(path);
+	if (!mime) return null;
+	const data = await pkg.bytes(path, limit).catch(() => null);
+	return data?.length ? { name: path.slice(path.lastIndexOf("/") + 1), mime, data } : null;
 }

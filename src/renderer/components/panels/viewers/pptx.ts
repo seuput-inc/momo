@@ -1,5 +1,5 @@
 /**
- * PowerPoint (.pptx) reading for the Files drawer's simplified preview: slides
+ * PowerPoint (.pptx) reading for the Files drawer's preview: slides
  * in presentation order with titles, paragraphs, table cells, embedded images,
  * and speaker notes. Loaded lazily with JSZip.
  */
@@ -14,7 +14,10 @@ import {
 	mainPart,
 	type OfficePackage,
 	openPackage,
+	type PackageImage,
 	parseXml,
+	rasterMime,
+	readRaster,
 	relIs,
 	type XmlElement,
 } from "./ooxml";
@@ -24,17 +27,22 @@ export interface SlideParagraph {
 	level: number;
 }
 
-export interface SlideImage {
-	name: string;
-	mime: string;
-	data: Uint8Array;
+export interface SlideTable {
+	/** Position in the text flow, including tables inside groups. */
+	afterParagraph: number;
+	header: boolean;
+	rows: string[][];
 }
+
+export type SlideImage = PackageImage;
 
 export interface Slide {
 	number: number;
 	title: string | null;
 	paragraphs: SlideParagraph[];
+	tables: SlideTable[];
 	images: SlideImage[];
+	cover?: SlideImage;
 	skippedImages: number;
 	notes: string[];
 	hidden: boolean;
@@ -43,7 +51,9 @@ export interface Slide {
 export interface SlideText {
 	title: string | null;
 	paragraphs: SlideParagraph[];
+	tables: SlideTable[];
 	imageIds: string[];
+	backgroundId?: string;
 	linkedImages: number;
 	hidden: boolean;
 }
@@ -70,6 +80,7 @@ export function extractSlideText(xml: string, placeholder?: string): SlideText {
 	const root = parseXml(xml);
 	const slide = findFirst(root, "sld") ?? findFirst(root, "notes") ?? root;
 	const titles: string[] = [];
+	const tables: SlideTable[] = [];
 	const paragraphs: SlideParagraph[] = [];
 
 	const visit = (container: XmlElement) => {
@@ -88,14 +99,18 @@ export function extractSlideText(xml: string, placeholder?: string): SlideText {
 				if (type && TITLE_TYPES.has(type)) titles.push(text.map(p => p.text).join(" "));
 				else paragraphs.push(...text);
 			} else if (shape.name === "graphicFrame" && placeholder === undefined) {
-				for (const row of findAll(shape, "tr")) {
-					const cells = childElements(row, "tc").map(cell =>
-						findAll(cell, "p")
-							.map(paragraphText)
-							.filter(text => text.trim())
-							.join(" "),
+				for (const table of findAll(shape, "tbl")) {
+					const rows = childElements(table, "tr").map(row =>
+						childElements(row, "tc").map(cell => findAll(cell, "p").map(paragraphText).join("\n")),
 					);
-					if (cells.some(Boolean)) paragraphs.push({ text: cells.join(" | "), level: 0 });
+					if (rows.some(row => row.length)) {
+						const firstRow = attr(childElements(table, "tblPr")[0], "firstRow");
+						tables.push({
+							afterParagraph: paragraphs.length,
+							header: firstRow === "1" || firstRow === "true",
+							rows,
+						});
+					}
 				}
 			}
 		}
@@ -113,10 +128,13 @@ export function extractSlideText(xml: string, placeholder?: string): SlideText {
 			} else if (attr(blip, "link")) linkedImages++;
 		}
 	}
+	const background = findFirst(slide, "bg");
 	return {
 		title: titles.filter(t => t.trim()).join(" ") || null,
 		paragraphs,
+		tables,
 		imageIds,
+		backgroundId: background && attr(findFirst(background, "blip"), "embed"),
 		linkedImages,
 		hidden: attr(slide, "show") === "0",
 	};
@@ -128,7 +146,8 @@ async function slidePaths(pkg: OfficePackage): Promise<string[]> {
 	if (presentation) {
 		const rels = await pkg.rels(presentationPath);
 		const ordered = findAll(presentation, "sldId")
-			.map(id => rels.get(attr(id, "id") ?? ""))
+			// A slide has both a numeric id and a relationship id. Only the latter gives the order.
+			.map(id => rels.get(Object.entries(id.attrs).find(([key]) => key.endsWith(":id"))?.[1] ?? id.attrs.id))
 			.flatMap(rel => (relIs(rel, "slide") ? [rel.target] : []));
 		if (ordered.length > 0) return ordered;
 	}
@@ -146,9 +165,11 @@ async function readSlide(pkg: OfficePackage, path: string, number: number): Prom
 	const xml = await pkg.text(path);
 	const text = xml ? extractSlideText(xml.text) : null;
 	const rels = await pkg.rels(path);
+	const cover = number === 1 && text ? await readCover(pkg, text) : undefined;
 	const images: SlideImage[] = [];
 	let skippedImages = text?.linkedImages ?? 0;
 	for (const id of text?.imageIds ?? []) {
+		if (cover && id === text?.backgroundId) continue;
 		const rel = rels.get(id);
 		const mime = rel && !rel.external ? imageMime(rel.target) : null;
 		const data = rel && mime ? await pkg.bytes(rel.target) : null;
@@ -161,11 +182,22 @@ async function readSlide(pkg: OfficePackage, path: string, number: number): Prom
 		number,
 		title: text?.title ?? null,
 		paragraphs: text?.paragraphs ?? [],
+		tables: text?.tables ?? [],
 		images,
+		cover,
 		skippedImages,
 		notes: notesXml ? extractSlideText(notesXml.text, "body").paragraphs.map(p => p.text) : [],
 		hidden: text?.hidden ?? false,
 	};
+}
+
+/** A cover made mostly of drawings/backgrounds can leave only its heading in the text preview. */
+async function readCover(pkg: OfficePackage, first: SlideText): Promise<SlideImage | undefined> {
+	if (first.imageIds.some(id => id !== first.backgroundId) || first.tables.length || first.paragraphs.length > 1)
+		return;
+	if ((first.paragraphs[0]?.text.length ?? 0) > 80) return;
+	const path = pkg.paths().find(name => /^docProps\/thumbnail\.\w+$/i.test(name) && rasterMime(name));
+	if (path) return (await readRaster(pkg, path, 2 * 1024 * 1024)) ?? undefined;
 }
 
 export async function readPresentation(data: Uint8Array): Promise<Slide[]> {
