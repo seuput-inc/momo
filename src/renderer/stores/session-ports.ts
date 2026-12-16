@@ -2,8 +2,10 @@
  * What each open tab's processes listen on (`get_session_ports`: the tab's computer lists the TCP ports of the
  * processes carrying its session tag, core `procs.ports`). Orca scans a workspace's listening ports every 30 s while
  * its window shows (`components/ports/WorkspacePortScanner.tsx:25`, `WORKSPACE_PORT_SCAN_INTERVAL_MS`); here the
- * sidebar's rows and the Preview's start page read the tabs they hold the same way, and main answers every tab from
- * one scan (`PORTS_FRESH_MS`). A tab whose computer cannot say (an older paired host, no tag yet) reads none.
+ * sidebar's rows and the Preview's start page read the tabs they hold the same way, and the computer answers every
+ * tab asking while a scan runs from that one scan (the core's `procs/port_scans.rs`), whichever window or device asks.
+ * An answer equal to what a tab holds leaves the store as it is. A tab whose computer cannot say (an older paired
+ * host, no tag yet) reads none.
  * Reading, ending and opening live in `lib/session-port-actions.ts`, loaded on first use: the phone's first screen
  * holds the sidebar.
  */

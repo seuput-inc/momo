@@ -12,7 +12,27 @@ import { hostPortUrl } from "./host-ports";
 /** The read under way for each tab: a second ask joins it. */
 const reads = new Map<string, Promise<void>>();
 
-/** Reads `tabId`'s listening processes; a failed read keeps what was known. */
+/** Whether two answers name the same processes, each with the same start, name and ports, in the same order. */
+function sameProcesses(known: readonly SessionPortProcess[], read: readonly SessionPortProcess[]): boolean {
+	return (
+		known.length === read.length &&
+		known.every((process, index) => {
+			const other = read[index];
+			return (
+				process.pid === other.pid &&
+				process.startedMs === other.startedMs &&
+				process.name === other.name &&
+				process.ports.length === other.ports.length &&
+				process.ports.every((port, at) => port === other.ports[at])
+			);
+		})
+	);
+}
+
+/**
+ * Reads `tabId`'s listening processes; a failed read keeps what was known. An answer equal to what the tab holds
+ * changes nothing in the store, so the 30 s poll of every tab redraws no sidebar row while nothing listens anew.
+ */
 export function readSessionPorts(tabId: string): Promise<void> {
 	const running = reads.get(tabId);
 	if (running) return running;
@@ -23,6 +43,8 @@ export function readSessionPorts(tabId: string): Promise<void> {
 			response => {
 				if (!response?.success || !Array.isArray(response.data)) return;
 				const ports = response.data as SessionPortProcess[];
+				const known = useSessionPortsStore.getState().byTab[tabId];
+				if (known && sameProcesses(known, ports)) return;
 				useSessionPortsStore.setState(state => ({ byTab: { ...state.byTab, [tabId]: ports } }));
 			},
 			() => undefined,
@@ -40,6 +62,8 @@ export async function endSessionPort(tabId: string, process: SessionPortProcess)
 		pid: process.pid,
 		startedMs: process.startedMs,
 	});
+	// A read begun before the end may still list what it ended: the tab is read anew once it is done.
+	await reads.get(tabId);
 	await readSessionPorts(tabId);
 	return response.success && (response.data as { ended?: unknown } | undefined)?.ended === true;
 }
