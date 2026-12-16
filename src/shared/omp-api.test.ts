@@ -151,6 +151,28 @@ describe("createOmpApi", () => {
 		]);
 	});
 
+	it("delivers the original subagent batch once and still supports individual frame listeners", () => {
+		const { api, emit } = recording();
+		const batches: [unknown, string][] = [];
+		const singles: [unknown, string][] = [];
+		const off = api.events.onTabSubagentBatch((frames, tabId) => batches.push([frames, tabId]));
+		api.events.onTabSubagentFrame((frame, tabId) => singles.push([frame, tabId]));
+		const payload = ["started", "completed"].map(status => ({
+			type: "subagent_lifecycle",
+			payload: { id: "a", index: 0, agent: "task", agentSource: "bundled", status },
+		}));
+		emit(IPC_EVENTS.SUBAGENT_FRAMES, { tabId: "one", payload });
+		off();
+		emit(IPC_EVENTS.SUBAGENT_FRAMES, { tabId: "two", payload: [payload[0]] });
+		expect(batches).toEqual([[payload, "one"]]);
+		expect(batches[0][0]).toBe(payload);
+		expect(singles).toEqual([
+			[payload[0], "one"],
+			[payload[1], "one"],
+			[payload[0], "two"],
+		]);
+	});
+
 	it("hands both batch listeners a running call's whole output, rebuilt once, also for a tab that is not active", async () => {
 		const { api, emit, answers } = recording();
 		const focused: unknown[] = [];

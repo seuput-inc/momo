@@ -145,7 +145,12 @@ function deletedSessions(deleted: unknown): BotDeletedSession[] {
 }
 
 /** `window.omp` without `fs.pathForFile`, which only the Electron preload can answer. */
-export type TransportOmpApi = Omit<OmpApi, "fs"> & { fs: Omit<OmpApi["fs"], "pathForFile"> };
+export type TransportOmpApi = Omit<OmpApi, "fs"> & {
+	fs: Omit<OmpApi["fs"], "pathForFile">;
+	events: {
+		onTabSubagentBatch(callback: (frames: SubagentFrame[], tabId: string) => void): () => void;
+	};
+};
 
 export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChrome"]["native"]): TransportOmpApi {
 	const rpcCommand = (cmd: RpcCommand, timeoutMs?: number): Promise<RpcResponse> =>
@@ -209,6 +214,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		(channel: string) =>
 		<T>(callback: (data: T, tabId: string) => void): (() => void) =>
 			subscribe<IpcActiveTabEnvelope<T>>(channel, envelope => callback(envelope.payload, envelope.tabId));
+	const onTabSubagentBatch = onTab(IPC_EVENTS.SUBAGENT_FRAMES)<SubagentFrame[]>;
 	/**
 	 * A tab's event batches with each running call's output whole again (`tool-output-delta.ts`): every batch is
 	 * rebuilt once, before any listener filters it, and each listener of the same push gets that one result.
@@ -452,8 +458,9 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			onWorktreeWait: on(IPC_EVENTS.WORKTREE_WAIT),
 			onTabBatch: onEvents,
 			onTabSidecarStatus: onTab(IPC_EVENTS.SIDECAR_STATUS),
+			onTabSubagentBatch,
 			onTabSubagentFrame: callback =>
-				onTab(IPC_EVENTS.SUBAGENT_FRAMES)<SubagentFrame[]>((frames, tabId) => {
+				onTabSubagentBatch((frames, tabId) => {
 					for (const frame of frames) callback(frame, tabId);
 				}),
 			onTabModelCatalogUpdate: onTab(IPC_EVENTS.MODEL_CATALOG_UPDATE),

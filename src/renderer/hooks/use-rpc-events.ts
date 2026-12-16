@@ -23,6 +23,7 @@ export * from "./session-hydration";
 import { useEffect } from "react";
 import type { IpcSidecarStatusPayload } from "../../shared/ipc-types";
 import { isNativeSessionId } from "../../shared/native-session";
+import type { TransportOmpApi } from "../../shared/omp-api";
 import {
 	type AgentSessionEvent,
 	type CommandOutputFrame,
@@ -930,22 +931,33 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				// Status pushes and GET_TABS remain authoritative when this read fails.
 			});
 
-		const handleSubagent = (frame: SubagentFrame, tabId: string) => {
-			if (!openTabFrame(tabId)) return;
-			const hidden = isHiddenTab(tabId);
-			const throttle = hidden ? backgroundThrottle() : null;
+		const handleSubagents = (frames: SubagentFrame[], tabId: string) => {
+			if (!frames.length || !openTabFrame(tabId)) return;
+			const apply = (batch: SubagentFrame[]) =>
+				withSessionRuntime(tabId, () => useSubagentsStore.getState().applyFrames(batch));
+			const throttle = isHiddenTab(tabId) ? backgroundThrottle() : null;
 			if (!throttle) {
-				withSessionRuntime(tabId, () => useSubagentsStore.getState().applyFrame(frame));
+				apply(frames);
 				return;
 			}
-			const consumers =
-				sessionRuntimeStore<ReturnType<typeof useSubagentsStore.getState>>(tabId, "subagents")?.getState()
-					.eventConsumers ?? 0;
-			throttle.dispatchSubagent(tabId, frame, true, consumers > 0, next => {
-				withSessionRuntime(tabId, () => useSubagentsStore.getState().applyFrame(next));
-			});
+			const runtime = sessionRuntime(tabId);
+			const consumers = withSessionRuntime(tabId, () => useSubagentsStore.getState().eventConsumers);
+			// A hidden tab's throttler can keep a progress callback until its next timer or focus.
+			// Batch only synchronous deliveries and release the array before that callback can run.
+			let immediate: SubagentFrame[] | null = [];
+			const deliver = (frame: SubagentFrame) => {
+				if (immediate) immediate.push(frame);
+				else if (sessionRuntime(tabId) === runtime) apply([frame]);
+			};
+			for (const frame of frames) throttle.dispatchSubagent(tabId, frame, true, consumers > 0, deliver);
+			const ready = immediate;
+			immediate = null;
+			if (ready.length) apply(ready);
 		};
-		const unsubSubagent = window.omp.events.onTabSubagentFrame(handleSubagent);
+		const { onTabSubagentBatch }: Partial<TransportOmpApi["events"]> = window.omp.events;
+		const unsubSubagent = onTabSubagentBatch
+			? onTabSubagentBatch(handleSubagents)
+			: window.omp.events.onTabSubagentFrame((frame, tabId) => handleSubagents([frame], tabId));
 
 		const handleModelCatalog = (frame: ModelCatalogUpdateFrame, tabId: string) => {
 			if (!openTabFrame(tabId)) return;
