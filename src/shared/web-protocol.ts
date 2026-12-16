@@ -12,9 +12,11 @@ import type { IpcErrorCode } from "./ipc-error-codes";
  * transcript reaches the page as `ImageContent.blobUrl`, not as bytes inside a frame (main/web/page-images.ts); an
  * older page would draw such a picture as unavailable. 4: metered invokes need a logical request id. 5:
  * `web:device.uiPrefs.set` takes one key (`{key, value}`), not the whole record: an older host would store the pair as
- * the record and lose the device's other prefs, and a newer host refuses an older page's whole record.
+ * the record and lose the device's other prefs, and a newer host refuses an older page's whole record. 6: a running
+ * call's output after its first update reaches the page as what follows the output it holds (`{"~output": …}` in place
+ * of `partialResult.content`, tool-output-delta.ts); an older page would draw that output as empty.
  */
-export const WEB_PROTOCOL_VERSION = 5;
+export const WEB_PROTOCOL_VERSION = 6;
 
 /** Where a paired page fetches what the host keeps for it instead of sending it in a frame (`/blob/<token>`). */
 export const WEB_BLOB_URL_PREFIX = "/blob/";

@@ -151,6 +151,94 @@ describe("createOmpApi", () => {
 		]);
 	});
 
+	it("hands both batch listeners a running call's whole output, rebuilt once, also for a tab that is not active", async () => {
+		const { api, emit, answers } = recording();
+		const focused: unknown[] = [];
+		const perTab: unknown[] = [];
+		api.events.onBatch(events => focused.push(events));
+		api.events.onTabBatch(events => perTab.push(events));
+		answers.set(IPC_COMMANDS.SET_ACTIVE_TAB, true);
+		await api.tabs.setActive("b");
+		const update = (seq: number, content: unknown) => ({
+			type: "tool_execution_update",
+			toolCallId: "c1",
+			toolName: "bash",
+			args: {},
+			partialResult: { content },
+			"~seq": seq,
+		});
+		const head = "x".repeat(300);
+		emit(IPC_EVENTS.EVENTS_BATCH, { tabId: "a", payload: [update(1, [{ type: "text", text: head }])] });
+		emit(IPC_EVENTS.EVENTS_BATCH, {
+			tabId: "a",
+			payload: [update(2, { "~output": { base: 1, from: 0, add: "y" } })],
+		});
+		await api.tabs.setActive("a");
+		emit(IPC_EVENTS.EVENTS_BATCH, {
+			tabId: "a",
+			payload: [update(3, { "~output": { base: 2, from: 0, add: "z" } })],
+		});
+		const whole = (text: string) => [
+			{
+				type: "tool_execution_update",
+				toolCallId: "c1",
+				toolName: "bash",
+				args: {},
+				partialResult: { content: [{ type: "text", text }] },
+			},
+		];
+		expect(perTab).toEqual([whole(head), whole(`${head}y`), whole(`${head}yz`)]);
+		expect(focused).toEqual([whole(`${head}yz`)]);
+		expect(focused[0]).toBe(perTab[2]);
+	});
+
+	it("forgets a tab's running output once the window closed it or main's list no longer names it", async () => {
+		const { api, emit, answers, listeners } = recording();
+		const perTab: Array<[unknown, string]> = [];
+		const update = (seq: number, content: unknown) => ({
+			type: "tool_execution_update",
+			toolCallId: "c1",
+			toolName: "bash",
+			args: {},
+			partialResult: { content },
+			"~seq": seq,
+		});
+		const head = "x".repeat(300);
+		// The list is followed from the first batch listener on, once, and kept when that listener goes.
+		expect(listeners.get(IPC_EVENTS.TAB_LIST_CHANGED)).toBeUndefined();
+		api.events.onBatch(() => undefined)();
+		api.events.onTabBatch((events, tabId) => perTab.push([events, tabId]));
+		expect(listeners.get(IPC_EVENTS.TAB_LIST_CHANGED)?.size).toBe(1);
+		for (const [index, tabId] of ["a", "b", "c"].entries())
+			emit(IPC_EVENTS.EVENTS_BATCH, { tabId, payload: [update(index + 1, [{ type: "text", text: head }])] });
+		const next = (tabId: string, seq: number, base: number) => {
+			perTab.length = 0;
+			emit(IPC_EVENTS.EVENTS_BATCH, { tabId, payload: [update(seq, { "~output": { base, from: 0, add: "!" } })] });
+			return perTab[0]?.[0];
+		};
+		expect(next("a", 4, 1)).toHaveLength(1);
+		// Main refuses a close (busy): the tab keeps what it holds.
+		answers.set(IPC_COMMANDS.CLOSE_TAB, false);
+		expect(await api.tabs.close("b", undefined, { rejectIfBusy: true })).toBe(false);
+		expect(next("b", 5, 2)).toHaveLength(1);
+		answers.set(IPC_COMMANDS.CLOSE_TAB, true);
+		expect(await api.tabs.close("b")).toBe(true);
+		expect(next("b", 6, 5)).toEqual([]);
+		// Its owner closed tab "a" from another window: main's list for this one no longer names it. Nothing here
+		// listens to the list (`onTabListChanged`); the API follows it all the same.
+		emit(IPC_EVENTS.TAB_LIST_CHANGED, { tabs: [{ tabId: "c", cwd: "/", status: "idle" }] });
+		expect(next("a", 7, 4)).toEqual([]);
+		expect(next("c", 8, 3)).toEqual([
+			{
+				type: "tool_execution_update",
+				toolCallId: "c1",
+				toolName: "bash",
+				args: {},
+				partialResult: { content: [{ type: "text", text: `${head}!` }] },
+			},
+		]);
+	});
+
 	it("keeps the active tab when main refuses the switch", async () => {
 		const { api, emit, answers } = recording();
 		const focused: unknown[] = [];

@@ -949,8 +949,8 @@ describe("WsTransport", () => {
 		expect(last().framesOf("inv")).toEqual([]);
 	});
 
-	it("speaks protocol 5, and neither a v4 page on a v5 host nor a v5 page on a v4 host writes a device pref", async () => {
-		expect(WEB_PROTOCOL_VERSION).toBe(5);
+	it("speaks protocol 6, and a page one protocol apart from its host (v4/v5: device prefs, v5/v6: tool output deltas) sends nothing", async () => {
+		expect(WEB_PROTOCOL_VERSION).toBe(6);
 		const hello = (version: number): WebServerFrame => ({
 			...(HELLO() as Extract<WebServerFrame, { t: "hello" }>),
 			protocol: version,
@@ -959,6 +959,8 @@ describe("WsTransport", () => {
 		for (const [page, host] of [
 			[4, 5],
 			[5, 4],
+			[5, 6],
+			[6, 5],
 		] as const) {
 			const { transport, last, log, clock } = setup({ protocol: page });
 			transport.start();
