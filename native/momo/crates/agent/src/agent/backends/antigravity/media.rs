@@ -10,8 +10,8 @@
 //!   the conversation held nothing but this message), it ends with [`REFUSED`].
 
 use crate::agent::attachments::{InlineImageSet, InlineMedia, decoded, decoded_len};
-use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole};
-use crate::agent::types::{AgentError, HistoryMessage, TurnAttachment, TurnInput};
+use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole, excerpt};
+use crate::agent::types::{self, AgentError, HistoryMessage, TurnAttachment, TurnInput};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io::Write;
 
@@ -24,8 +24,10 @@ pub(super) const REQUEST_LIMIT: u64 = 24 * MIB;
 pub(super) const CONVERSATION_BUDGET: u64 = 16 * MIB;
 /// Leave room for agy's own tools even with many small screenshots.
 const CONVERSATION_IMAGES: usize = 12;
-/// The most text (UTF-8 bytes) of earlier messages a new conversation gets, newest first.
-const HISTORY_BYTES: usize = 200_000;
+/// agy can silently cut the tail of a replay before the model sees it. Use the conservative
+/// UTF-8 limit from stock's antigravity-cli/reconcile.ts (replayPrompt). This native ACP
+/// client also reserves the session's appended instructions, which agy can count as input.
+pub(super) const REPLAY_BYTES: usize = 150_000;
 /// The most of one earlier message a new conversation gets.
 const MESSAGE_CHARS: usize = 8_000;
 
@@ -210,14 +212,26 @@ pub(super) fn over_budget(held: InlineMedia, incoming: InlineMedia) -> bool {
             || held.count.saturating_add(incoming.count) >= CONVERSATION_IMAGES)
 }
 
-/// What a new conversation is sent in place of `prompt`: the earlier messages as text, then the message itself.
-/// `cut_off`: an attempt at this message had started (and may have acted) when agy refused it.
-pub(super) fn continuation_prompt(
-    earlier: &[ConversationMessage],
+/// Only history may shrink. Even when a message alone exceeds the replay budget, send it as typed.
+fn history_budget(limit: usize, intro: &str, prompt: &str) -> usize {
+    limit.saturating_sub(intro.len() + types::CURRENT_MESSAGE.len() + prompt.len())
+}
+
+pub(super) fn account_handoff_prompt(
+    earlier: Vec<HistoryMessage>,
     prompt: &str,
-    cut_off: bool,
+    limit: usize,
 ) -> String {
-    let (history, left_out) = text_history(earlier);
+    let budget = history_budget(limit, types::ACCOUNT_SWITCH_INTRO, prompt);
+    let messages = earlier
+        .into_iter()
+        .rev()
+        .filter(|m| !m.content.trim().is_empty());
+    let (history, _) = history_window(messages, budget);
+    types::format_history_handoff_prompt(&history, prompt)
+}
+
+fn intro(left_out: usize) -> String {
     let mut intro = String::from(
         "Continue this conversation seamlessly. It moved to a new conversation because the earlier one held more \
          images than one request can carry: those images are not available here, each is marked where it was.",
@@ -228,6 +242,17 @@ pub(super) fn continuation_prompt(
         ));
     }
     intro.push_str(" Prior conversation history:\n");
+    intro
+}
+
+/// What a new conversation is sent in place of `prompt`: the earlier messages as text, then the message itself.
+/// `cut_off`: an attempt at this message had started (and may have acted) when agy refused it.
+pub(super) fn continuation_prompt(
+    earlier: &[ConversationMessage],
+    prompt: &str,
+    cut_off: bool,
+    limit: usize,
+) -> String {
     let prompt = if cut_off {
         format!(
             "[An attempt at this message was cut off after it had started. Steps it took may already have run: check \
@@ -236,32 +261,55 @@ pub(super) fn continuation_prompt(
     } else {
         prompt.to_owned()
     };
-    crate::agent::types::format_history_prompt(&intro, &history, &prompt)
+    // Reserve even the longest possible omission notice before selecting any messages.
+    let budget = history_budget(limit, &intro(earlier.len()), &prompt);
+    if budget == 0 {
+        return prompt;
+    }
+    let (history, left_out) = text_history(earlier, budget);
+    types::format_history_prompt(&intro(left_out), &history, &prompt)
 }
 
-/// The newest earlier messages that fit [`HISTORY_BYTES`] as text, and how many with text were left out: the person's
+/// The newest earlier messages that fit as text, and how many with text were left out: the person's
 /// messages with a placeholder per image, the answers without an envelope agy appended, Momo's own notices and tool
 /// results left out.
-fn text_history(earlier: &[ConversationMessage]) -> (Vec<HistoryMessage>, usize) {
-    let first = history_window(earlier, false);
+fn text_history(earlier: &[ConversationMessage], budget: usize) -> (Vec<HistoryMessage>, usize) {
+    let window = |compact| {
+        history_window(
+            earlier.iter().rev().filter_map(|m| as_text(m, compact)),
+            budget,
+        )
+    };
+    let first = window(false);
     // Even many short progress reports can push a decision out of the overall history budget.
     if first.1 > 0 && earlier.iter().any(|m| m.content.contains("[momo-mail:")) {
-        history_window(earlier, true)
+        window(true)
     } else {
         first
     }
 }
 
-fn history_window(earlier: &[ConversationMessage], compact: bool) -> (Vec<HistoryMessage>, usize) {
+/// Take whole lines newest first. Only shorten a line to fit if even the newest one is too large.
+fn history_window(
+    mut texts: impl Iterator<Item = HistoryMessage>,
+    mut remaining: usize,
+) -> (Vec<HistoryMessage>, usize) {
     let mut kept = Vec::new();
-    let mut used = 0;
-    let mut texts = earlier.iter().rev().filter_map(|m| as_text(m, compact));
-    for message in texts.by_ref() {
-        used += message.content.len();
-        if used > HISTORY_BYTES {
+    for mut message in texts.by_ref() {
+        let framing = message.framing_bytes();
+        let body = message.content.trim();
+        let bytes = framing + body.len();
+        if bytes > remaining {
+            // Leave space for the excerpt marker and readable text on both sides.
+            if kept.is_empty() && remaining >= framing + 64 {
+                message.content = excerpt(body, remaining - framing);
+                kept.push(message);
+                return (kept, texts.count());
+            }
             kept.reverse();
             return (kept, 1 + texts.count());
         }
+        remaining -= bytes;
         kept.push(message);
     }
     kept.reverse();
@@ -346,10 +394,14 @@ fn clip_user(text: &str, compact: bool) -> String {
 }
 
 fn clip(text: &str) -> String {
-    match text.char_indices().nth(MESSAGE_CHARS) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_owned(),
+    let half = MESSAGE_CHARS / 2;
+    let mut chars = text.char_indices();
+    if let Some((head, _)) = chars.nth(half)
+        && let Some((tail, _)) = chars.nth_back(half - 1)
+    {
+        return format!("{}…{}", &text[..head], &text[tail..]);
     }
+    text.to_owned()
 }
 
 #[cfg(test)]
@@ -541,7 +593,7 @@ mod tests {
             ConversationMessage::tool_result("1", "read_file", "SECRET OUTPUT", false),
             notice,
         ];
-        let prompt = continuation_prompt(&earlier, "and now?", false);
+        let prompt = continuation_prompt(&earlier, "and now?", false, REPLAY_BYTES);
         assert!(
             prompt.contains(
                 "User: look at these\n[image left out: a.png]\n[image left out: b.png]\n\
@@ -561,8 +613,11 @@ mod tests {
             assert!(!prompt.contains(hidden), "{hidden}: {prompt}");
         }
         assert!(!prompt.contains("oldest messages"), "{prompt}");
-        assert_eq!(continuation_prompt(&[], "only", false), "only");
-        let cut = continuation_prompt(&earlier, "and now?", true);
+        assert_eq!(
+            continuation_prompt(&[], "only", false, REPLAY_BYTES),
+            "only"
+        );
+        let cut = continuation_prompt(&earlier, "and now?", true, REPLAY_BYTES);
         assert!(
             cut.ends_with("check before repeating any.]\n\nand now?"),
             "{cut}"
@@ -575,7 +630,12 @@ mod tests {
             "[momo-mail:1]\n<momo-mail from=\"kid\" kind=\"progress\">\n{}\n</momo-mail>\n\n[momo-mail:2]\n<momo-mail from=\"kid\" kind=\"done\">\nAPPROVE final answer\n</momo-mail>",
             "old".repeat(MESSAGE_CHARS)
         );
-        let prompt = continuation_prompt(&[ConversationMessage::user(batch)], "now", false);
+        let prompt = continuation_prompt(
+            &[ConversationMessage::user(batch)],
+            "now",
+            false,
+            REPLAY_BYTES,
+        );
         assert!(prompt.contains("APPROVE final answer"));
         assert!(prompt.len() < MESSAGE_CHARS + 1_000);
     }
@@ -591,10 +651,67 @@ mod tests {
                 "busy".repeat(1_500)
             ))
         }));
-        let prompt = continuation_prompt(&earlier, "last", false);
+        let prompt = continuation_prompt(&earlier, "last", false, REPLAY_BYTES);
         assert!(prompt.contains("CHANGES_REQUESTED"));
         assert!(!prompt.contains("busy"));
         assert_eq!(prompt.matches("next").count(), 40);
+    }
+
+    #[test]
+    fn agy_account_handoff_budgets_the_same_layout_as_other_cli_backends() {
+        let history = vec![
+            HistoryMessage {
+                role: "user".into(),
+                content: "한".repeat(60_000),
+            },
+            HistoryMessage {
+                role: "assistant".into(),
+                content: "마지막 답변📎".into(),
+            },
+        ];
+        let current = "  첨부파일에 vcard.vcf 이거는 뭐야?\n";
+        let full = types::format_history_handoff_prompt(&history, current);
+        assert!(full.ends_with(&format!("\nCurrent user message:\n{current}")));
+        let recent = types::format_history_handoff_prompt(&history[1..], current);
+        assert_eq!(
+            account_handoff_prompt(history, current, REPLAY_BYTES),
+            recent
+        );
+    }
+
+    #[test]
+    fn agy_media_handoff_counts_labels_and_reserves_the_current_message() {
+        let mut earlier = vec![ConversationMessage::user("oldest")];
+        earlier.extend((0..12_000).map(|_| ConversationMessage::assistant("ok")));
+        earlier.push(ConversationMessage::user("문서 확인"));
+        earlier.push(ConversationMessage::assistant("마지막 답변📎"));
+        let current = format!("  {}\n ", "한글🙂".repeat(400));
+        let prompt = continuation_prompt(&earlier, &current, true, REPLAY_BYTES);
+        assert!(prompt.len() <= 150_000, "sent {} bytes", prompt.len());
+        assert!(!prompt.contains("User: oldest"));
+        assert!(prompt.contains("User: 문서 확인\nAssistant: 마지막 답변📎\n"));
+        assert!(prompt.ends_with(&format!("check before repeating any.]\n\n{current}")));
+    }
+
+    #[test]
+    fn agy_media_handoff_shortens_only_overlong_history_at_utf8_boundaries() {
+        for padding in 0..7 {
+            let earlier = [ConversationMessage::assistant(format!(
+                "시작{}{}끝",
+                "x".repeat(padding),
+                "한🙂".repeat(4_000)
+            ))];
+            let current = format!("{}질문📎", "한".repeat(49_000));
+            let prompt = continuation_prompt(&earlier, &current, false, REPLAY_BYTES);
+            assert!(prompt.len() <= 150_000, "sent {} bytes", prompt.len());
+            assert!(prompt.contains("Assistant: 시작"));
+            assert!(prompt.ends_with(&format!("끝\n\nCurrent user message:\n{current}")));
+            let current = "질문📎".repeat(20_000);
+            assert_eq!(
+                continuation_prompt(&earlier, &current, false, REPLAY_BYTES),
+                current
+            );
+        }
     }
 
     #[test]
@@ -603,17 +720,17 @@ mod tests {
         let earlier: Vec<_> = (0..60)
             .map(|i| ConversationMessage::user(format!("m{i} {long}")))
             .collect();
-        let (history, left_out) = text_history(&earlier);
+        let (history, left_out) = text_history(&earlier, REPLAY_BYTES);
         assert!(
             history
                 .iter()
                 .all(|m| m.content.chars().count() == MESSAGE_CHARS + 1)
         );
         assert_eq!(history.len() + left_out, 60);
-        assert!(history.iter().map(|m| m.content.len()).sum::<usize>() <= HISTORY_BYTES);
+        assert!(history.iter().map(|m| m.content.len()).sum::<usize>() <= REPLAY_BYTES);
         assert!(history.last().unwrap().content.starts_with("m59 "));
-        let prompt = continuation_prompt(&earlier, "now", false);
+        let prompt = continuation_prompt(&earlier, "now", false, REPLAY_BYTES);
         assert!(prompt.contains(&format!("The {left_out} oldest messages are not included.")));
-        assert!(prompt.len() < HISTORY_BYTES + 1_000);
+        assert!(prompt.len() <= REPLAY_BYTES);
     }
 }

@@ -645,14 +645,29 @@ pub struct HistoryMessage {
     pub content: String,
 }
 
+impl HistoryMessage {
+    fn label(&self) -> &str {
+        match self.role.as_str() {
+            "user" => "User",
+            "assistant" => "Assistant",
+            other => other,
+        }
+    }
+
+    /// Bytes around the body in a nonempty line of `format_history_prompt`.
+    pub(crate) fn framing_bytes(&self) -> usize {
+        self.label().len() + ": \n".len()
+    }
+}
+
+pub(crate) const ACCOUNT_SWITCH_INTRO: &str =
+    "Continue this conversation seamlessly. Prior conversation history before account switch:\n";
+pub(crate) const CURRENT_MESSAGE: &str = "\nCurrent user message:\n";
+
 /// Formats prior profile-neutral conversation turns into a concise handoff preamble prepended to
 /// the first prompt sent to a newly started Provider CLI thread after an account switch.
 pub fn format_history_handoff_prompt(history: &[HistoryMessage], user_prompt: &str) -> String {
-    format_history_prompt(
-        "Continue this conversation seamlessly. Prior conversation history before account switch:\n",
-        history,
-        user_prompt,
-    )
+    format_history_prompt(ACCOUNT_SWITCH_INTRO, history, user_prompt)
 }
 
 /// `intro`, one `Role: text` line per prior turn, then the current message: the layout every history handoff sends.
@@ -662,21 +677,16 @@ pub fn format_history_prompt(intro: &str, history: &[HistoryMessage], user_promp
     }
     let mut out = String::from(intro);
     for msg in history {
-        let role = match msg.role.as_str() {
-            "user" => "User",
-            "assistant" => "Assistant",
-            other => other,
-        };
         let text = msg.content.trim();
         if text.is_empty() {
             continue;
         }
-        out.push_str(role);
+        out.push_str(msg.label());
         out.push_str(": ");
         out.push_str(text);
         out.push('\n');
     }
-    out.push_str("\nCurrent user message:\n");
+    out.push_str(CURRENT_MESSAGE);
     out.push_str(user_prompt);
     out
 }

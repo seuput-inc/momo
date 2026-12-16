@@ -3155,16 +3155,21 @@ async fn apply_acp_effort(handle: &mut AcpSessionHandle, effort: &str) -> Result
     Ok(())
 }
 
-/// What a new conversation that continues the chat is sent in place of `prompt` ([`media`]): the journal's messages
-/// before this turn's (`turn_input`) as text, then the message.
+/// A media rollover uses the journal up to this turn and the original input, never a rendered handoff.
 fn continuation_prompt(
     runtime: &AntigravitySessionRuntime,
     turn_input: usize,
-    prompt: &str,
+    input: &TurnInput,
     cut_off: bool,
+    limit: usize,
 ) -> String {
     let transcript = runtime.journal.transcript.relock();
-    media::continuation_prompt(transcript.messages_before(turn_input), prompt, cut_off)
+    media::continuation_prompt(
+        transcript.messages_before(turn_input),
+        &input.prompt,
+        cut_off,
+        limit,
+    )
 }
 
 /// Which conversation [`ensure_acp_session`] opens when it has no live session for the tab.
@@ -3175,6 +3180,12 @@ enum Opening {
     /// A new conversation that continues the tab's in text ([`media`]): the live session (and its conversation) is
     /// closed first, and the new one holds the media of journal message `media_from` on.
     Continue { media_from: usize },
+}
+
+fn standing_instructions<'a>(spec: &'a SessionSpec, turn: &'a TurnInput) -> Option<&'a str> {
+    turn.system_prompt
+        .as_deref()
+        .or(spec.system_prompt.as_deref())
 }
 
 /// Ensures a live leased `agy acp` session matching the runtime's current approval mode, applies
@@ -3194,10 +3205,7 @@ async fn ensure_acp_session(
         .map(str::to_owned);
 
     // ACP exposes standing instructions on open. Reopen the same conversation only when they change.
-    let system_prompt = turn
-        .system_prompt
-        .as_deref()
-        .or(runtime.spec.system_prompt.as_deref());
+    let system_prompt = standing_instructions(&runtime.spec, turn);
 
     // Acquire ACP lock BEFORE reading `desired_mode` so a concurrent `set_approval_policy`
     // cannot race between reading the mode and checking/leasing the shared server (#9).
@@ -4091,8 +4099,8 @@ impl AgentAdapter for AntigravityCliAdapter {
             let turn_input = runtime.journal.transcript.relock().turn_input();
 
             let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
-            let effective_prompt =
-                crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
+            let replay_limit = media::REPLAY_BYTES
+                .saturating_sub(standing_instructions(&runtime.spec, &input).map_or(0, str::len));
 
             // Signal any previous turn's pending permissions / cancel before taking the next slot.
             runtime.cancel_pending_permissions();
@@ -4280,16 +4288,16 @@ impl AgentAdapter for AntigravityCliAdapter {
                     let _ = send_tagged(&tx, my_gen, &runtime_bg, started).await;
                 }
 
-                let mut prompt_text = effective_prompt.clone();
                 // At most one new conversation per turn: refused there too, the turn ends.
                 let mut continued = opening != Opening::Current;
-                if continued {
+                let mut prompt_text = if continued {
                     eprintln!(
                         "[antigravity] continuing with text history (pending={handoff_pending}, held={held_media:?}, incoming={turn_media:?})"
                     );
-                    prompt_text =
-                        continuation_prompt(&runtime_bg, turn_input, &effective_prompt, false);
-                }
+                    continuation_prompt(&runtime_bg, turn_input, &input, false, replay_limit)
+                } else {
+                    media::account_handoff_prompt(handoff, &input.prompt, replay_limit)
+                };
                 let mut attachments = input.attachments.as_slice();
                 let mut recoveries = 0;
                 let mut closing: Vec<AgentEvent> = Vec::new();
@@ -4362,7 +4370,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                                         *runtime_bg.guard_refusals.relock() = BotRefusals::default();
                                         eprintln!("[antigravity] retrying with text history after media refusal (held={held_media:?}, incoming={turn_media:?})");
                                         prompt_text = continuation_prompt(
-                                            &runtime_bg, turn_input, &effective_prompt, cut_off,
+                                            &runtime_bg, turn_input, &input, cut_off, replay_limit,
                                         );
                                         attachments = input.attachments.as_slice();
                                         closing.clear();
@@ -9013,7 +9021,7 @@ while IFS= read -r line; do
   sid=$(printf '%s\n' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
   case "$line" in
     *'"method":"initialize"'*)
-      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{\"promptCapabilities\":{{\"image\":true}}}}}}}}"
+      echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{\"promptCapabilities\":{{\"image\":true}},\"_meta\":{{\"antigravity\":{{\"systemPrompt\":{{\"append\":true}}}}}}}}}}}}"
       ;;
     *'"method":"session/new"'*)
       seq=$((seq + 1))
@@ -9405,6 +9413,60 @@ done"#,
         assert!(error_codes(&seen).is_empty(), "{seen:?}");
         assert_eq!(finished_handle(&seen).0, TurnFinishReason::Completed);
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_media_handoff_keeps_the_image_question_within_agys_text_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path().join("journals")));
+        let adapter = AntigravityCliAdapter::with_binary(media_limit_agy(dir.path(), false))
+            .with_journal_store(Arc::clone(&store));
+        let mut journal = crate::agent::journal::CliTranscriptJournal::new(
+            adapter.id(),
+            dir.path().into(),
+            None,
+            Some(store),
+            Some("conv-full"),
+        );
+        for i in 0..11 {
+            let text = if i == 10 {
+                "직전 대화".into()
+            } else {
+                "한".repeat(8_000)
+            };
+            journal
+                .record_user(&text, &[numbered_image(i)], None, None)
+                .unwrap();
+        }
+        drop(journal);
+
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), Some("conv-full")).await;
+        let question = "[Image #1] 첨부파일에 vcard.vcf 이거는 뭐야?";
+        let mut turn = media_turn(question, 1, vec![numbered_image(11)]);
+        let instructions = "지침".repeat(10_000);
+        turn.system_prompt = Some(instructions.clone());
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        adapter.stop(&mut session).await.unwrap();
+        assert!(error_codes(&seen).is_empty(), "{seen:?}");
+        let frames = prompts_sent(dir.path());
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0]["params"]["sessionId"], "conv-fresh-1");
+        let blocks = frames[0]["params"]["prompt"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[1]["data"], numbered_image(11).data_base64.unwrap());
+        let text = blocks[0]["text"].as_str().unwrap();
+        // agy clips the combined request at 192,000 bytes, even if ACP received it whole.
+        let visible = &text[..text.floor_char_boundary(192_000 - instructions.len())];
+        assert!(
+            visible.ends_with(&format!("\nCurrent user message:\n{question}")),
+            "sent {} text bytes",
+            text.len()
+        );
+        assert_eq!(text.matches(question).count(), 1);
+        assert!(visible.contains("User: 직전 대화"));
+        assert!(!visible.contains("shot0.png"));
     }
 
     #[cfg(unix)]

@@ -1741,7 +1741,7 @@ struct ContextProjection {
     pruned: usize,
 }
 
-fn excerpt(text: &str, limit: usize) -> String {
+pub(super) fn excerpt(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_owned();
     }
