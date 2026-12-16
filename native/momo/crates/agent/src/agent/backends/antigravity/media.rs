@@ -1,7 +1,7 @@
 //! agy resolves every image its conversation holds into each request and refuses a request whose inline media passes
 //! 24 MiB (`mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824`). The
-//! conversation keeps its images, so once it is over the limit every later turn fails the same way. ACP cannot take
-//! images out of a conversation: the chat goes on in a new agy conversation that gets the earlier messages as text,
+//! conversation can keep refusing every subsequent turn. ACP cannot selectively remove old images, and compaction
+//! may retain recent attachments without reporting which ones. A continuation gets the earlier messages as text,
 //! each image as a short placeholder, and the current message (with its own images) goes there again.
 //!
 //! - Before a turn: keep the same bounded set of images through recovery. Count these and their decoded bytes
@@ -9,9 +9,10 @@
 //! - After agy refused a turn for its media: the turn goes on in a new conversation once; refused there too (or when
 //!   the conversation held nothing but this message), it ends with [`REFUSED`].
 
-use crate::agent::attachments::{InlineMedia, decoded, decoded_len};
+use crate::agent::attachments::{InlineImageSet, InlineMedia, decoded, decoded_len};
 use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole};
 use crate::agent::types::{AgentError, HistoryMessage, TurnAttachment, TurnInput};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io::Write;
 
 const MIB: u64 = 1024 * 1024;
@@ -30,13 +31,10 @@ const MESSAGE_CHARS: usize = 8_000;
 
 /// The code of a turn agy refused for its media; an error.
 pub(super) const LIMIT_CODE: &str = "antigravity_media_limit";
-/// The code of the notice that the chat went on in a new conversation; information.
-pub(super) const CONTINUED_CODE: &str = "antigravity_media_continued_notice";
-
+/// A continuation itself failed. Keep the underlying diagnostic for Details.
+pub(super) const RECOVERY_CODE: &str = "antigravity_media_recovery_failed";
 pub(super) const REFUSED: &str =
-    "Antigravity could not take this request's images. Send fewer or smaller images.";
-pub(super) const CONTINUED: &str = "This chat continues in a new Antigravity conversation to stay within the image \
-     limits. Earlier messages are included as text without their images.";
+    "Antigravity couldn't take this request's images. Send fewer or smaller images.";
 
 fn image_reference(image: &TurnAttachment) -> String {
     let name = image.name.trim();
@@ -46,17 +44,93 @@ fn image_reference(image: &TurnAttachment) -> String {
     }
 }
 
+/// A screenshot's transport copy only. The ACP adapter runs outside omp, so stock's
+/// Bun-based resizeImage cannot run here. Never rasterize animation or drop transparency.
+fn smaller_image(bytes: &[u8]) -> Option<(image::ImageFormat, Vec<u8>)> {
+    use image::{DynamicImage, ImageDecoder, ImageFormat, codecs::jpeg::JpegEncoder};
+    const EDGE: u32 = 2048;
+    let reader = crate::agent::attachments::image_reader(bytes).ok()?;
+    let format = reader.format()?;
+    // The generic reader returns only the first frame. Err on the side of keeping the original.
+    if (format == ImageFormat::Png && bytes.windows(4).any(|chunk| chunk == b"acTL"))
+        || (format == ImageFormat::WebP && bytes.windows(4).any(|chunk| chunk == b"ANIM"))
+    {
+        return None;
+    }
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    // Bound the working raster as well as the reader's allocations. A JPEG or WebP
+    // already within our target size gains little from another lossy encoding.
+    if decoder.total_bytes() > 80 * MIB || (format != ImageFormat::Png && width.max(height) <= EDGE)
+    {
+        return None;
+    }
+    let orientation = decoder.orientation().ok()?;
+    let mut picture = DynamicImage::from_decoder(decoder).ok()?;
+    picture.apply_orientation(orientation);
+    if width.max(height) > EDGE {
+        picture = picture.resize(EDGE, EDGE, image::imageops::FilterType::Triangle);
+    }
+    let mut output = Vec::new();
+    let transparent = picture.as_rgba8().map_or_else(
+        || picture.color().has_alpha(),
+        |rgba| rgba.pixels().any(|p| p[3] != 255),
+    );
+    let output_format = if transparent {
+        picture
+            .write_to(&mut std::io::Cursor::new(&mut output), ImageFormat::WebP)
+            .ok()?;
+        ImageFormat::WebP
+    } else {
+        JpegEncoder::new_with_quality(&mut output, 88)
+            .encode_image(&picture.into_rgb8())
+            .ok()?;
+        ImageFormat::Jpeg
+    };
+    (output.len() < bytes.len()).then_some((output_format, output))
+}
+
 /// The old 24 MiB diagnostic still applies if even removing all file-backed images cannot help.
 /// A smaller paste without a path gets a private file only if it does not fit inline.
 pub(super) fn prepare(input: &mut TurnInput) -> Result<Vec<tempfile::TempPath>, AgentError> {
+    let mut seen = InlineImageSet::default();
+    input.attachments.retain(|image| seen.insert(image));
+
+    // Choose the wire copies before checking even the hard limit. Bound the number
+    // of raster decodes, and leave original bytes intact for every file fallback.
+    let mut used = InlineMedia::default();
+    let mut inline = Vec::new();
+    let mut attempts = 0;
+    for (index, image) in input.attachments.iter_mut().enumerate() {
+        if used.count == InlineMedia::TURN_LIMIT.count {
+            break;
+        }
+        let size = decoded_len(image);
+        if size >= MIB && attempts < InlineMedia::TURN_LIMIT.count {
+            attempts += 1;
+            if let Some((format, data)) = smaller_image(&decoded(image)?)
+                && used.admit(data.len() as u64, InlineMedia::TURN_LIMIT)
+            {
+                image.mime_type = format.to_mime_type().to_owned();
+                image.data_base64 = Some(STANDARD.encode(data));
+                inline.push(index);
+                continue;
+            }
+        }
+        if image.data_base64.is_some() && used.admit(size, InlineMedia::TURN_LIMIT) {
+            inline.push(index);
+        }
+    }
     let inline_only = InlineMedia::images(input.attachments.iter().filter(|a| a.path.is_none()));
     if inline_only.bytes > REQUEST_LIMIT {
         return Ok(Vec::new());
     }
     let mut files = Vec::new();
-    let mut used = InlineMedia::default();
-    for mut image in std::mem::take(&mut input.attachments) {
-        if image.data_base64.is_some() && used.admit(decoded_len(&image), InlineMedia::TURN_LIMIT) {
+    for (index, mut image) in std::mem::take(&mut input.attachments)
+        .into_iter()
+        .enumerate()
+    {
+        if inline.contains(&index) {
             input.attachments.push(image);
             continue;
         }
@@ -331,7 +405,11 @@ mod tests {
         large.path = Some("shots/large.png".into());
         large.data_base64 = Some("AAAA".repeat((InlineMedia::TURN_LIMIT.bytes / 3 + 1) as usize));
         input.attachments.push(large);
-        input.attachments.extend(vec![image("paste.png"); 7]);
+        input.attachments.extend((0..7).map(|i| {
+            let mut paste = image("paste.png");
+            paste.data_base64 = Some(STANDARD.encode([i]));
+            paste
+        }));
         let files = prepare(&mut input).unwrap();
         assert_eq!(input.attachments.len(), 6);
         assert!(
@@ -341,16 +419,63 @@ mod tests {
         );
         assert_eq!(files.len(), 1);
         assert!(input.prompt.contains(&files[0].display().to_string()));
-        assert_eq!(
-            std::fs::read(&files[0]).unwrap(),
-            decoded(&image("paste.png")).unwrap()
-        );
+        assert_eq!(std::fs::read(&files[0]).unwrap(), [6]);
         let first = input.clone();
         assert!(prepare(&mut input).unwrap().is_empty());
         assert_eq!(
             input, first,
             "a repeated attempt must not duplicate references"
         );
+    }
+
+    #[test]
+    fn repeated_images_do_not_crowd_out_distinct_attachments() {
+        let mut input = TurnInput::text("compare");
+        let mut other = image("different.png");
+        other.data_base64 = Some("Yg==".into());
+        let first = image("original.png");
+        input.attachments.push(first.clone());
+        input.attachments.extend(vec![image("copy.png"); 6]);
+        input.attachments.push(other.clone());
+        let files = prepare(&mut input).unwrap();
+        assert!(files.is_empty());
+        assert_eq!(input.attachments, [first, other]);
+    }
+
+    #[test]
+    fn compression_keeps_transparency_and_rejects_a_larger_encoding() {
+        use image::{ImageFormat, Rgba, RgbaImage};
+        let png = |size, alpha| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            RgbaImage::from_pixel(size, size, Rgba([30, 60, 90, alpha]))
+                .write_to(&mut bytes, ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let (format, bytes) = smaller_image(&png(256, 127)).unwrap();
+        assert_eq!(format, ImageFormat::WebP);
+        let decoded = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        assert_eq!(decoded.get_pixel(1, 1)[3], 127);
+        assert!(smaller_image(&png(1, 255)).is_none());
+    }
+
+    #[test]
+    fn broken_and_unsupported_pictures_keep_their_bytes_and_mime() {
+        let mut input = TurnInput::text("check");
+        for (mime, prefix) in [
+            ("image/png", &b"\x89PNG\r\n\x1a\n"[..]),
+            ("image/gif", b"GIF89a"),
+        ] {
+            let mut bytes = prefix.to_vec();
+            bytes.resize(MIB as usize, 0);
+            let mut picture = image("original");
+            picture.mime_type = mime.into();
+            picture.data_base64 = Some(STANDARD.encode(bytes));
+            input.attachments.push(picture);
+        }
+        let original = input.clone();
+        assert!(prepare(&mut input).unwrap().is_empty());
+        assert!(input == original);
     }
 
     #[test]

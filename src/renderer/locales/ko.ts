@@ -7109,6 +7109,7 @@ export const ko: Record<string, string> = {
 	"events.noticeFrom": "에이전트 알림 · {source}",
 	"events.providerNotice": "{provider} 알림",
 	"events.providerWarning": "{provider} 경고",
+	"events.antigravityMediaRecoveryFailed": "이미지 한도에 도달한 뒤 대화를 이어가지 못했어요. 다시 시도하세요.",
 	"events.providerError": "{provider} 오류",
 	"events.providerApproval": "{provider} 승인 요청",
 	"events.providerTimeout": "{provider} 응답이 시간 제한에 걸려 일부만 출력됐어요.",
@@ -7333,6 +7334,8 @@ export const ko: Record<string, string> = {
 	"turnError.connection.title": "연결할 수 없음",
 	"turnError.connection.guidance":
 		"프로바이더에 연결하지 못했어요. 네트워크나 프로바이더 주소를 확인한 뒤 다시 시도하세요.",
+	"turnError.antigravityMedia.title": "Antigravity 이미지 한도 초과",
+	"turnError.antigravityMedia.guidance": "이미지 수나 용량을 줄여서 다시 보내세요.",
 	"turnError.contextOverflow.title": "세션이 너무 길어요",
 	"turnError.contextOverflow.guidance":
 		"이 세션이 모델의 컨텍스트 창을 넘었어요. 컨텍스트를 압축하거나 컨텍스트 창이 더 큰 모델로 바꾸세요.",

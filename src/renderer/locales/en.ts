@@ -7130,6 +7130,8 @@ export const en: Record<string, string> = {
 	"events.noticeFrom": "Agent notice · {source}",
 	"events.providerNotice": "{provider} notice",
 	"events.providerWarning": "{provider} warning",
+	"events.antigravityMediaRecoveryFailed":
+		"Antigravity couldn't continue the chat after reaching the image limit. Try again.",
 	"events.providerError": "{provider} error",
 	"events.providerApproval": "{provider} approval",
 	"events.providerTimeout": "{provider} stopped at its time limit; the answer may be partial.",
@@ -7354,6 +7356,8 @@ export const en: Record<string, string> = {
 	"turnError.connection.title": "Can't connect",
 	"turnError.connection.guidance":
 		"The provider couldn't be reached. Check your network or the provider address, then try again.",
+	"turnError.antigravityMedia.title": "Antigravity image limit",
+	"turnError.antigravityMedia.guidance": "Send fewer images or reduce their size and try again.",
 	"turnError.contextOverflow.title": "Session too long",
 	"turnError.contextOverflow.guidance":
 		"This session is longer than the model's context window. Compact the context or switch to a model with a larger window.",
