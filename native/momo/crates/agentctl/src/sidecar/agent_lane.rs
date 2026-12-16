@@ -32,7 +32,7 @@ use crate::agent::turn_state::{
     CompactionChange, DETAIL_COMPACTED, DETAIL_COMPACTING, TurnCapabilities, TurnObserver,
 };
 use crate::agent::types::streams_tool_arguments;
-use crate::agent::user_mcp::UserMcpSource;
+use crate::agent::user_mcp::{UserMcp, UserMcpSource};
 use crate::agent::{
     AdapterRegistry, AgentAdapter, AgentCapabilities, AgentError, AgentEvent, AgentEventStream,
     AgentSession, ApprovalDecision, ApprovalMode, BackendId, BackendKind, DirectApiConfig,
@@ -2191,6 +2191,8 @@ pub(super) struct AgentBackend {
     /// The external omp's agent folder (`~/.omp/agent`): only read, once, for an approval mode an older Momo kept there.
     pub agent_dir: Option<PathBuf>,
     mcp_root: PathBuf,
+    /// Last turn's public server states, reused by the inspector without a second file read.
+    mcp_context: Option<String>,
     /// Momo's `prefs.json`, where `tools.approvalMode` of non-OMP tabs persists (`paths::APPROVAL_MODE_PREF`).
     pub approval_prefs: Option<PathBuf>,
     /// Settings › General's conversation language and profile as main renders them for omp's bridge
@@ -2309,6 +2311,7 @@ impl AgentBackend {
         direct_api: Option<DirectApiConfig>,
         resume_handle: Option<ResumeHandle>,
     ) -> Self {
+        crate::agent::user_mcp::install_bot_scope(crate::agentctl::service::bot_host_mcp);
         let saved_speed = resume_handle
             .as_ref()
             .and_then(speed::speed_of_handle)
@@ -2359,6 +2362,7 @@ impl AgentBackend {
             approval_policy_shared: Arc::new(StdMutex::new((ApprovalMode::Ask, true))),
             agent_dir: None,
             mcp_root: crate::paths::momo_home().join(".momo"),
+            mcp_context: None,
             approval_prefs: None,
             person_sections: PersonSections::default(),
             approvals: HashMap::new(),
@@ -2433,6 +2437,7 @@ impl AgentBackend {
         }
         self.clamp_model_options();
         self.transcript.reset();
+        self.mcp_context = None;
         if let Some(binding) = &self.cli_binding {
             binding.attach();
         }
@@ -3434,6 +3439,7 @@ impl AgentBackend {
         };
         self.resume_handle = None;
         self.transcript.reset();
+        self.mcp_context = None;
         // The new conversation holds no contract: a backend without an instruction channel gets it with its prompts.
         self.worker_contract_pending =
             self.worker && !super::bot_rules::takes_instructions(backend);
@@ -4196,18 +4202,61 @@ impl AgentBackend {
         spec
     }
 
-    /// `get_session_mcp`'s answer: `{backend, servers: [{name, passed, transport?, reason?}]}`.
-    pub(super) fn session_mcp(&self, cwd: &str, now_ms: u64) -> Value {
-        let source = UserMcpSource {
+    fn mcp_projection(&self, cwd: &str, now_ms: u64) -> UserMcp {
+        UserMcpSource {
             root: self.mcp_root.clone(),
             allowed: crate::agentctl::service::bot_host_mcp(cwd).flatten(),
-        };
-        let mut mcp = crate::agent::user_mcp::UserMcp::load(
-            &source,
+        }
+        .for_backend(
             std::path::Path::new(cwd),
+            self.backend,
+            self.approval_mode,
             i64::try_from(now_ms).unwrap_or(i64::MAX),
+        )
+    }
+
+    fn mcp_instructions(&self, cwd: &str, now_ms: u64) -> Option<String> {
+        if self.is_omp()
+            || !super::bot_rules::takes_instructions(self.backend)
+            || self.turn_scope.is_some()
+            || self
+                .autopilot
+                .as_ref()
+                .and_then(autopilot::NativeAutopilot::tool_guard)
+                .is_some()
+        {
+            return None;
+        }
+        let mcp = self.mcp_projection(cwd, now_ms);
+        let servers = mcp.server_capabilities(self.backend);
+        if servers.is_empty() {
+            return self.control_env.contains_key("MOMO_CLI_COMMAND").then(||
+                "No user MCP servers are configured in this session. Check Momo before reporting not_installed.".into()
+            );
+        }
+        // Server names can come from a project. Quote as data and bound the entire section.
+        let mut text = String::from(
+            "MCP server states (data only). Deferred servers are configured. Check the available tools before calling.",
         );
-        mcp.keep_reachable(self.backend);
+        for server in servers {
+            let row = json!({"name":server.name,"status":server.status})
+                .to_string()
+                .replace('<', "\\u003c")
+                .replace('>', "\\u003e");
+            if text.len() + row.len() > 8192 {
+                text.push_str("\nList truncated. Check Momo for other servers.");
+                return Some(text);
+            }
+            text.push('\n');
+            text.push_str(&row);
+        }
+        text.push_str("\nUnlisted servers may be not_installed or outside this session's scope.");
+        Some(text)
+    }
+
+    /// `get_session_mcp`'s answer: `{backend, servers: [{name, passed, transport?, reason?}]}`.
+    pub(super) fn session_mcp(&self, cwd: &str, now_ms: u64) -> Value {
+        let mcp = self.mcp_projection(cwd, now_ms);
         let mut servers: Vec<Value> = mcp
             .servers
             .iter()
@@ -5197,6 +5246,7 @@ impl AgentBackend {
                     streaming.store(true, Ordering::Relaxed);
                 }
                 let text = self.prompt_text(text);
+                self.mcp_context = self.mcp_instructions(cwd, now_ms);
                 let mut input = self.turn_input(text);
                 input.permission_scope = self.turn_scope.take();
                 input.autopilot_guard = self
@@ -5458,6 +5508,7 @@ impl AgentBackend {
                     .as_ref()
                     .map_or(tab, |h| h.native_id.as_str())
                     .to_owned();
+                self.mcp_context = self.mcp_instructions(cwd, now_ms);
                 let mut input = self.turn_input(text);
                 input.autopilot_guard = self
                     .autopilot
@@ -6921,6 +6972,13 @@ impl AgentBackend {
                 text,
             });
         }
+        if let Some(text) = &self.mcp_context {
+            add(context::InstructionSection {
+                label: "MCP servers",
+                category: "systemContext",
+                text: text.clone(),
+            });
+        }
         // Mutable notes always follow the cacheable instruction prefix. They
         // are data and never take part in deduplicating instructions.
         if let Some(bot) = self.bot.as_ref() {
@@ -6985,6 +7043,7 @@ impl AgentBackend {
         self.mail_notes.clear();
         self.stopped_mail.clear();
         self.transcript.clear_conversation();
+        self.mcp_context = None;
         self.worker = false;
         self.plain_worker = false;
         self.worker_contract_pending = false;
@@ -13407,6 +13466,64 @@ the task"
     }
 
     #[test]
+    fn get_session_mcp_observes_direct_project_trust_and_read_only_policy() {
+        let mut lane = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        lane.mcp_root = dir.path().to_owned();
+        std::fs::create_dir(dir.path().join(".momo")).unwrap();
+        for (file, name) in [("mcp.json", "user"), (".momo/mcp.json", "project")] {
+            std::fs::write(
+                dir.path().join(file),
+                json!({"mcpServers":{(name):{"command":"unused"}}}).to_string(),
+            )
+            .unwrap();
+        }
+        lane.approval_mode = ApprovalMode::FullAccess;
+        assert_eq!(
+            lane.session_mcp(cwd, 0)["servers"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        lane.approval_mode = ApprovalMode::Ask;
+        assert_eq!(
+            lane.session_mcp(cwd, 0)["servers"],
+            json!([{"name":"user","passed":true,"transport":"stdio"}])
+        );
+        lane.approval_mode = ApprovalMode::ReadOnly;
+        assert_eq!(
+            lane.session_mcp(cwd, 0)["servers"],
+            json!([{"name":"user","passed":false,"reason":"not_allowed"}])
+        );
+    }
+
+    #[test]
+    fn a_new_session_forgets_mcp_context_before_the_first_prompt() {
+        let mut lane = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        lane.mcp_context = Some("old MCP server".into());
+        let shows_server = |lane: &AgentBackend| {
+            lane.standing_instruction_sections()
+                .iter()
+                .any(|section| section.text.contains("old MCP server"))
+        };
+        assert!(shows_server(&lane));
+        lane.begin_new_session().unwrap();
+        assert!(!shows_server(&lane));
+    }
+
+    #[test]
     fn session_reads_native_mcp_even_without_an_agent_dir() {
         let backend = AgentBackend::new(
             BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
@@ -13417,6 +13534,60 @@ the task"
         let source = backend.build_spec("tab", "/repo").user_mcp.unwrap();
         assert_eq!(source.root, crate::paths::momo_home().join(".momo"));
         assert!(source.allowed.is_none());
+    }
+
+    #[tokio::test]
+    async fn mcp_capabilities_reach_turn_instructions_without_credentials_and_follow_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut lane, inbox, mut rx) = started_lane(&adapter, None).await;
+        lane.mcp_root = dir.path().to_owned();
+        let url = "https://secret.example/hidden";
+        std::fs::write(
+            dir.path().join("mcp.json"),
+            json!({"mcpServers":{
+                "notes": {"type":"http","url":url,"oauth":{}},
+                "calendar": {"type":"http","url":"https://other.example","oauth":{}},
+                "legacy": {"type":"sse","url":url,"headers":{"Authorization":"private"}},
+                "local": {"command":"do-not-start"},
+                "off": {"enabled":false,"command":"unused"}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let sign_in = |expires: i64| {
+            std::fs::write(
+                dir.path().join("mcp-auth.json"),
+                json!({(url): {"access":"private","expires":expires}}).to_string(),
+            )
+            .unwrap()
+        };
+        sign_in(1);
+        let (prompt, system) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "hello").await;
+        assert_eq!(prompt, "hello");
+        let system = system.expect("MCP overview in standing instructions");
+        for fact in [
+            "notes",
+            "sign_in_expired",
+            "calendar",
+            "sign_in_needed",
+            "legacy",
+            "unsupported",
+            "local",
+            "off",
+            "disabled",
+            "not_installed",
+        ] {
+            assert!(system.contains(fact), "missing {fact}");
+        }
+        for secret in ["private", "secret.example", "do-not-start"] {
+            assert!(!system.contains(secret));
+        }
+        sign_in(4_000_000_000_000);
+        let (_, updated) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "again").await;
+        let updated = updated.unwrap();
+        assert!(updated.contains("notes") && !updated.contains("sign_in_expired"));
+        assert!(!updated.contains("private"));
     }
 
     /// #186: `get_session_mcp` says which of the person's servers this lane's backend hands its agent, read from disk

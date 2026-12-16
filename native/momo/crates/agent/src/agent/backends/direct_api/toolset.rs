@@ -3,9 +3,12 @@
 use super::{
     ApprovalMode, SessionSpec, ToolExecutionResult, ToolSchema, TurnInput, is_read_only_tool,
 };
+use crate::agent::user_mcp::{Capability, DirectMcp};
 use crate::agent::{effort::Role, permission_scope};
+use crate::relock::Relock;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 const LOAD: &str = "load_tools";
 
@@ -27,7 +30,6 @@ struct Profile {
     bot: bool,
     scoped: Option<crate::agent::types::TurnPermissionScope>,
     autopilot: bool,
-    catalog_len: usize,
 }
 
 impl Profile {
@@ -69,6 +71,11 @@ impl Profile {
     }
 }
 
+/// Selected wire name and its original MCP server, if any. Provider aliases
+/// can be truncated or hashed, so the server cannot be inferred from the name.
+/// Shared only by one live runtime. No schemas or approval grants.
+pub(super) type SessionTools = Arc<Mutex<BTreeMap<String, Option<String>>>>;
+
 /// One turn, including its MCP discovery and steers. Only rebuild schemas and the context
 /// reservation when the projection changes. Never copy a deferred tool's JSON into a request.
 #[derive(Default)]
@@ -76,10 +83,18 @@ pub(super) struct Toolset {
     pub schemas: Vec<ToolSchema>,
     profile: Option<Profile>,
     deferred: BTreeSet<String>,
-    loaded: BTreeSet<String>,
+    loaded: SessionTools,
+    catalog_names: Vec<String>,
 }
 
 impl Toolset {
+    pub(super) fn new(loaded: SessionTools) -> Self {
+        Self {
+            loaded,
+            ..Self::default()
+        }
+    }
+
     pub fn refresh(
         &mut self,
         catalog: &[ToolSchema],
@@ -103,16 +118,31 @@ impl Toolset {
             bot: spec.bot_coordinator,
             scoped: input.permission_scope,
             autopilot: input.autopilot_guard.is_some(),
-            catalog_len: catalog.len(),
         };
-        if self.profile == Some(profile) {
+        if self.profile == Some(profile)
+            && self
+                .catalog_names
+                .iter()
+                .eq(catalog.iter().map(|tool| &tool.name))
+        {
             return false;
+        }
+        self.catalog_names = catalog.iter().map(|tool| tool.name.clone()).collect();
+        let mut loaded = self.loaded.relock();
+        // The local budget has no MCP schemas yet. Stop or a restricted turn can
+        // skip discovery entirely, so only a completed listing may prune those names.
+        if !profile.read_only && profile.scoped.is_none() && !profile.autopilot {
+            loaded.retain(|name, _| {
+                (spec.user_mcp.is_some() && name.starts_with("mcp__"))
+                    || self.catalog_names.contains(name)
+            });
         }
         self.profile = Some(profile);
         self.schemas.clear();
         self.deferred.clear();
         // Don't shadow a custom tool. A lone schema is cheaper than a round trip.
         let defer = catalog.len() > 1 && !catalog.iter().any(|t| t.name == LOAD);
+        let mut descriptions = String::new();
         for tool in catalog {
             let name = tool.name.as_str();
             if spec.disable_tools
@@ -132,17 +162,20 @@ impl Toolset {
             if !defer
                 || input.permission_scope.is_some()
                 || profile.primary(name)
-                || self.loaded.contains(name)
+                || loaded.contains_key(name)
             {
                 self.schemas.push(tool.clone());
             } else {
+                use std::fmt::Write as _;
                 self.deferred.insert(name.to_owned());
+                let summary = Capability::summary(&tool.description);
+                let _ = write!(descriptions, "\n{name} — {summary}");
             }
         }
         if !self.deferred.is_empty() {
             self.schemas.push(ToolSchema {
                 name: LOAD.into(),
-                description: "Load these tools for the next step of this turn. Does not run them.".into(),
+                description: format!("Load tools for this session without running them.{descriptions}"),
                 input_schema: json!({
                     "type":"object", "additionalProperties":false, "required":["names"],
                     "properties":{"names":{"type":"array","minItems":1,"items":{"type":"string","enum":self.deferred}}}
@@ -152,12 +185,22 @@ impl Toolset {
         true
     }
 
+    pub fn finish_discovery(&self, catalog: &[ToolSchema], mcp: &DirectMcp) {
+        self.loaded.relock().retain(|name, server| {
+            if catalog.iter().any(|tool| tool.name == *name) {
+                return mcp.server_for(name) == server.as_deref();
+            }
+            // An outage keeps the selection, never a schema or a callable route.
+            server.as_deref().is_some_and(|s| mcp.discovery_failed(s))
+        });
+    }
+
     pub fn is_loader(&self, name: &str) -> bool {
         name == LOAD && !self.deferred.is_empty()
     }
 
     /// Only the local catalog changes. Each subsequent actual call takes the normal authorization path.
-    pub fn load(&mut self, args: &Value) -> ToolExecutionResult {
+    pub fn load(&mut self, args: &Value, mcp: &DirectMcp) -> ToolExecutionResult {
         let names = args["names"].as_array().map_or(&[][..], Vec::as_slice);
         if names.is_empty()
             || !names
@@ -169,12 +212,16 @@ impl Toolset {
                 output: "Choose tools from the names in the schema.".into(),
             };
         }
-        self.loaded
-            .extend(names.iter().filter_map(Value::as_str).map(str::to_owned));
+        self.loaded.relock().extend(
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|name| (name.to_owned(), mcp.server_for(name).map(str::to_owned))),
+        );
         self.profile = None;
         ToolExecutionResult {
             is_error: false,
-            output: "Tools loaded for this turn.".into(),
+            output: "Tools loaded for this session.".into(),
         }
     }
 }
@@ -202,7 +249,10 @@ mod tests {
         tools.refresh(&catalog, &spec, &turn, Stage::Start);
         assert!(
             tools
-                .load(&json!({"names":["mcp__files__write_file"]}))
+                .load(
+                    &json!({"names":["mcp__files__write_file"]}),
+                    &DirectMcp::default()
+                )
                 .is_error
         );
         for provider in [
@@ -262,7 +312,9 @@ mod tests {
                 // Each one is offered, or the loader lists it and loading it offers it.
                 if !deferred.is_empty() {
                     assert!(
-                        !tools.load(&json!({ "names": deferred })).is_error,
+                        !tools
+                            .load(&json!({ "names": deferred }), &DirectMcp::default())
+                            .is_error,
                         "{deferred:?}"
                     );
                     tools.refresh(&catalog, &spec, &turn, stage);
@@ -287,7 +339,7 @@ mod tests {
         let mut tools = Toolset::default();
         tools.refresh(&catalog, &spec, &turn, Stage::Start);
         assert!(!has(&tools.schemas, "momo_ptc"));
-        assert!(!tools.load(&load).is_error);
+        assert!(!tools.load(&load, &DirectMcp::default()).is_error);
         tools.refresh(&catalog, &spec, &turn, Stage::Work);
         assert!(has(&tools.schemas, "momo_ptc"));
 
@@ -299,7 +351,7 @@ mod tests {
             let tools = &mut coordinator;
             tools.refresh(&catalog, spec, turn, Stage::Start);
             assert!(!has(&tools.schemas, "momo_ptc"));
-            assert!(tools.load(&load).is_error);
+            assert!(tools.load(&load, &DirectMcp::default()).is_error);
         };
         spec.disable_tools = true;
         restricted(&spec, &turn);
@@ -346,17 +398,28 @@ mod tests {
         assert!(tools.refresh(&catalog, &spec, &turn, Stage::Work));
         assert!(
             tools
-                .load(&json!({"names":["mcp__notes__get", "unknown"]}))
+                .load(
+                    &json!({"names":["mcp__notes__get", "unknown"]}),
+                    &DirectMcp::default()
+                )
                 .is_error
         );
-        assert!(tools.loaded.is_empty());
-        assert!(!tools.load(&json!({"names":["mcp__notes__get"]})).is_error);
+        assert!(tools.loaded.relock().is_empty());
+        assert!(
+            !tools
+                .load(&json!({"names":["mcp__notes__get"]}), &DirectMcp::default())
+                .is_error
+        );
         tools.refresh(&catalog, &spec, &turn, Stage::Work);
         assert!(has(&tools.schemas, "mcp__notes__get"));
         spec.approval_mode = ApprovalMode::ReadOnly;
         tools.refresh(&catalog, &spec, &turn, Stage::Recovery);
         assert!(tools.schemas.iter().all(|t| is_read_only_tool(&t.name)));
-        assert!(tools.load(&json!({"names":["run_command"]})).is_error);
+        assert!(
+            tools
+                .load(&json!({"names":["run_command"]}), &DirectMcp::default())
+                .is_error
+        );
 
         turn.permission_scope = Some(TurnPermissionScope::MemoryUpkeep);
         spec.approval_mode = ApprovalMode::FullAccess;
@@ -369,12 +432,305 @@ mod tests {
         assert!(scoped.deferred.is_empty());
     }
 
+    #[test]
+    fn deferred_mcp_summary_is_one_line_and_at_most_96_characters() {
+        let mut catalog = builtin_tool_schemas(true);
+        let name = "mcp__notes__find";
+        catalog.push(ToolSchema {
+            name: name.into(),
+            description: format!("  Find\n  notes\t{}end", "한".repeat(99)),
+            input_schema: json!({"type":"object","title":"hidden-schema"}),
+        });
+        let mut tools = Toolset::default();
+        tools.refresh(
+            &catalog,
+            &SessionSpec::new("description", "."),
+            &TurnInput::text("go"),
+            Stage::Start,
+        );
+        let loader = tools.schemas.iter().find(|tool| tool.name == LOAD).unwrap();
+        let summary = loader
+            .description
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap();
+        assert_eq!(
+            summary.split_once("Find").unwrap().1,
+            format!(" notes {}", "한".repeat(85))
+        );
+        assert!(!json!(loader).to_string().contains("hidden-schema"));
+    }
+
+    #[test]
+    fn mcp_load_survives_local_budgeting_and_restricted_turns_until_removed() {
+        let local = builtin_tool_schemas(true);
+        let mut catalog = local.clone();
+        let name = "mcp__notes__find";
+        let mut tool = catalog[0].clone();
+        tool.name = name.into();
+        catalog.push(tool);
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = crate::agent::user_mcp::tests::hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        let input = TurnInput::text("start");
+        let session = SessionTools::default();
+        let mut first = Toolset::new(session.clone());
+        first.refresh(&local, &spec, &input, Stage::Start);
+        first.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(
+            !first
+                .load(&json!({"names":[name]}), &DirectMcp::default())
+                .is_error
+        );
+
+        let mut scoped = input.clone();
+        scoped.permission_scope = Some(TurnPermissionScope::MemoryUpkeep);
+        let mut restricted = Toolset::new(session.clone());
+        restricted.refresh(&local, &spec, &scoped, Stage::Start);
+        assert!(!has(&restricted.schemas, name));
+
+        let mut next = Toolset::new(session.clone());
+        next.refresh(&local, &spec, &input, Stage::Start);
+        next.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(has(&next.schemas, name));
+
+        // A removed server adds no schemas and hence causes no second refresh.
+        let mut missing = Toolset::new(session.clone());
+        missing.refresh(&local, &spec, &input, Stage::Start);
+        missing.finish_discovery(&local, &DirectMcp::default());
+        drop(missing);
+        let mut restored = Toolset::new(session);
+        restored.refresh(&local, &spec, &input, Stage::Start);
+        restored.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(!has(&restored.schemas, name));
+    }
+
+    #[test]
+    fn replacing_a_tool_even_at_the_same_catalog_size_forgets_loaded_names() {
+        let mut catalog = builtin_tool_schemas(true);
+        let name = "mcp__notes__find";
+        let mut tool = catalog[0].clone();
+        tool.name = name.into();
+        catalog.push(tool);
+        let spec = SessionSpec::new("replaced", ".");
+        let input = TurnInput::text("start");
+        let mut tools = Toolset::default();
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(
+            !tools
+                .load(&json!({"names":[name]}), &DirectMcp::default())
+                .is_error
+        );
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(has(&tools.schemas, name));
+        catalog.last_mut().unwrap().name = "mcp__notes__new".into();
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(!has(&tools.schemas, name));
+        catalog.last_mut().unwrap().name = name.into();
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(!has(&tools.schemas, name));
+    }
+
+    #[cfg(unix)]
+    const FIND: &str = "mcp__local__find";
+
+    #[cfg(unix)]
+    fn offers_find(request: &DirectApiHttpRequest) -> bool {
+        request.body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == FIND)
+    }
+
+    #[cfg(unix)]
+    async fn loaded_mcp_session(
+        mut rounds: Vec<String>,
+    ) -> (
+        tempfile::TempDir,
+        DirectApiAdapter,
+        AgentSession,
+        Arc<ScriptedSseTransport>,
+    ) {
+        use crate::agent::user_mcp::tests::{LIST_NOTES, agent_dir, hosted_spec};
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",LIST_NOTES]}}}),
+            &[],
+        );
+        let mut first = vec![
+            scripted_round(&[("load", LOAD, r#"{"names":["mcp__local__find"]}"#)]),
+            scripted_round(&[]),
+        ];
+        first.append(&mut rounds);
+        let transport = Arc::new(ScriptedSseTransport::new(first));
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(dir.path())),
+        )
+        .with_api_key("test")
+        .with_transport(transport.clone());
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        spec.approval_mode = ApprovalMode::AutoApprove;
+        spec.bot_coordinator = true;
+        spec.user_mcp.as_mut().unwrap().allowed = Some(vec!["local".into(), "other".into()]);
+        let mut session = adapter.start(spec).await.unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("load"))
+            .await
+            .unwrap();
+        finished_turn(session.events_mut().unwrap()).await;
+        assert!(offers_find(&transport.captured()[1]));
+        (dir, adapter, session, transport)
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
-    async fn loading_exposes_a_schema_for_one_turn_and_never_grants_approval() {
+    async fn bot_mcp_revocation_blocks_the_next_turn_and_forgets_its_loaded_tool() {
+        let (dir, adapter, mut session, transport) = loaded_mcp_session(vec![
+            scripted_round(&[("stale", FIND, "{}")]),
+            scripted_round(&[]),
+            scripted_round(&[]),
+        ])
+        .await;
+        let permissions = crate::agent::user_mcp::tests::bot_permissions(dir.path());
+        // An already discovered route must also honor a revocation before its call.
+        let mut spec = crate::agent::user_mcp::tests::hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        spec.bot_coordinator = true;
+        let mut pending = DirectMcp::discover(&spec, adapter.id(), &mut vec![]).await;
+        assert!(pending.has_tools());
+        std::fs::write(&permissions, "[]").unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("revoked"))
+            .await
+            .unwrap();
+        let events = finished_turn(session.events_mut().unwrap()).await;
+        let stale = pending.call(FIND, &json!({})).await.unwrap();
+        std::fs::write(&permissions, "null").unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("restored"))
+            .await
+            .unwrap();
+        finished_turn(session.events_mut().unwrap()).await;
+        adapter.stop(&mut session).await.unwrap();
+        let requests = transport.captured();
+        assert!(stale.is_error && stale.output.contains("not_allowed"));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ToolCallFinished {
+            is_error: true, output: Some(output), ..
+        } if output.contains("not_allowed")))
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("launches"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(!requests[2].body["tools"].to_string().contains(FIND));
+        assert!(requests[4].body["tools"].to_string().contains(FIND));
+        assert!(!offers_find(&requests[4]));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn transient_mcp_failure_hides_tools_but_only_a_confirmed_removal_forgets_them() {
+        let (dir, adapter, mut session, transport) =
+            loaded_mcp_session(vec![scripted_round(&[]); 4]).await;
+        let path = dir.path().join("mcp.json");
+        let original = std::fs::read(&path).unwrap();
+        let offline = json!({"command":"/bin/sh","args":["-c","exit 1"]});
+        let bad_list = dir.path().join("bad-list");
+        std::fs::write(&bad_list, "").unwrap();
+        crate::agent::user_mcp::tests::expire_stdio_listing(dir.path());
+        // Another unavailable server must not mask a confirmed removal from local.
+        let empty = crate::agent::user_mcp::tests::LIST_NOTES.replace(
+            "read -r list",
+            r#"read -r list
+            echo '{"jsonrpc":"2.0","id":3,"result":{"tools":[]}}'
+            exit"#,
+        );
+        let removed = json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",empty]},"other":offline}}).to_string();
+        for (turn, config) in [
+            original.as_slice(),
+            &original,
+            removed.as_bytes(),
+            &original,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if turn == 1 {
+                std::fs::remove_file(&bad_list).unwrap();
+            }
+            std::fs::write(&path, config).unwrap();
+            adapter
+                .send_turn(&session, TurnInput::text("next"))
+                .await
+                .unwrap();
+            finished_turn(session.events_mut().unwrap()).await;
+        }
+        adapter.stop(&mut session).await.unwrap();
+        let requests = transport.captured();
+        assert!(!requests[2].body["tools"].to_string().contains(FIND));
+        assert!(offers_find(&requests[3]));
+        assert!(!offers_find(&requests[5]));
+        assert!(requests[5].body["tools"].to_string().contains(FIND));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_during_mcp_discovery_preserves_the_last_loaded_selection() {
+        let (dir, adapter, mut session, transport) =
+            loaded_mcp_session(vec![scripted_round(&[])]).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let path = dir.path().join("mcp.json");
+        let original = std::fs::read(&path).unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        std::fs::write(
+            &path,
+            json!({"mcpServers":{"local":{"type":"http","url":url}}}).to_string(),
+        )
+        .unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("cancel"))
+            .await
+            .unwrap();
+        let _connection =
+            tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        adapter.interrupt(&session).await.unwrap();
+        let events = finished_turn(session.events_mut().unwrap()).await;
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::TurnFinished {
+                reason: TurnFinishReason::Interrupted,
+                ..
+            })
+        ));
+        std::fs::write(path, original).unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("resume"))
+            .await
+            .unwrap();
+        finished_turn(session.events_mut().unwrap()).await;
+        adapter.stop(&mut session).await.unwrap();
+        assert!(offers_find(&transport.captured()[2]));
+    }
+
+    #[tokio::test]
+    async fn loading_exposes_a_schema_across_turns_and_never_grants_approval() {
         let dir = tempfile::tempdir().unwrap();
         let transport = Arc::new(ScriptedSseTransport::new(vec![
             scripted_round(&[("load", LOAD, r#"{"names":["write_file"]}"#)]),
             scripted_round(&[("write", "write_file", r#"{"path":"blocked","content":"x"}"#)]),
+            scripted_round(&[]),
+            scripted_round(&[]),
             scripted_round(&[]),
             scripted_round(&[]),
         ]));
@@ -416,8 +772,20 @@ mod tests {
         }
         assert_eq!(approvals, ["write_file"]);
         assert!(!dir.path().join("blocked").exists());
+        adapter.send_turn(&session, turn.clone()).await.unwrap();
+        finished_turn(&mut events).await;
+        // Replacement and original can overlap, even with identical session specs.
+        let mut replacement = adapter
+            .start(SessionSpec::new("review", dir.path()))
+            .await
+            .unwrap();
+        let mut other_events = replacement.take_events().unwrap();
+        adapter.send_turn(&replacement, turn.clone()).await.unwrap();
+        finished_turn(&mut other_events).await;
+        adapter.stop(&mut replacement).await.unwrap();
         adapter.send_turn(&session, turn).await.unwrap();
         finished_turn(&mut events).await;
+        adapter.stop(&mut session).await.unwrap();
         let offered: Vec<_> = transport
             .captured()
             .iter()
@@ -429,6 +797,6 @@ mod tests {
                     .any(|t| t["name"] == "write_file")
             })
             .collect();
-        assert_eq!(offered, [false, true, true, false]);
+        assert_eq!(offered, [false, true, true, true, false, true]);
     }
 }
