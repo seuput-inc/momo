@@ -66,11 +66,11 @@ import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import { Button, Card, IconButton, LinkButton, MenuButton, PathText, TextArea } from "../../common";
 import { openBotChat } from "../bot-launch";
-import { botChatHome } from "../bot-view";
+import { botChatHome, itemWorkerIndex } from "../bot-view";
 import { formatSnooze } from "./BotItemDialogs";
 import { moveMenu, useItemMoves } from "./BotItems";
 import { ItemAnswerEditor } from "./ItemAnswerEditor";
-import { ItemStatusIcon, itemLive, itemWorkerDone, statusName } from "./ItemStatusIcon";
+import { ItemReviewBadge, ItemStatusIcon, itemIndicator, statusName } from "./ItemStatusIcon";
 import {
 	answersText,
 	type DecisionAnswer,
@@ -182,6 +182,8 @@ export function BotItemPage({
 	const next = at >= 0 ? order[at + 1] : undefined;
 	const now = Date.now();
 	const open = !isClosed(item.status);
+	const worker = item.status === "working" && bot.workers?.length ? itemWorkerIndex(bot.workers)(item) : undefined;
+	const indicator = itemIndicator(item, worker, t);
 	const question = item.status === "needs_you" ? item.question : undefined;
 
 	// Reply ↑/↓ shows only while the question's card is off screen.
@@ -263,20 +265,16 @@ export function BotItemPage({
 					<div className="flex min-w-0 flex-wrap items-center gap-1">
 						<MenuButton
 							items={moveMenu([item], moves, t, item.status)}
+							aria-description={indicator.label}
 							label={t("bots.items.view.statusLabel")}
 							size="sm"
 							variant="ghost"
 						>
 							<span className="flex items-center gap-1.5" data-bot-item-status={item.status}>
-								<ItemStatusIcon live={itemLive(item)} status={item.status} />
-								{statusName(item.status, t)}
+								<ItemStatusIcon live={indicator.live} status={indicator.status} />
+								{indicator.status === "review" ? <ItemReviewBadge label={indicator.label} /> : indicator.label}
 							</span>
 						</MenuButton>
-						{itemWorkerDone(item) && (
-							<span className="text-sc-xs font-medium text-(--sc-success)" data-bot-item-worker-done>
-								{t("bots.items.status.workerDone")}
-							</span>
-						)}
 						{"events" in item &&
 							item.links.map(link => (
 								<LinkChip key={`${link.kind}:${link.ref}`} link={link} device={item.device} />
@@ -443,14 +441,14 @@ function SessionChip({ link, device }: { link: ItemLink; device?: string }) {
 		s.tabs.find(entry => entry.device === device && (entry.sessionPath === link.ref || entry.id === link.ref)),
 	);
 	const state = link.state ?? "done";
-	const glyph =
-		state === "working" || state === "waiting" ? (
-			<ItemStatusIcon live status="working" />
-		) : state === "failed" || state === "stopped" ? (
-			<CircleX aria-hidden className="size-(--sc-icon-sm) text-(--sc-danger)" />
-		) : (
-			<CircleCheck aria-hidden className="size-(--sc-icon-sm) text-(--sc-success)" />
-		);
+	// A finished session can still belong to an open item. Reserve the emerald seal for the item itself.
+	const glyph = (
+		<ItemStatusIcon
+			live
+			muted={state === "done"}
+			status={state === "stopped" || state === "gone" ? "canceled" : state}
+		/>
+	);
 	const name = link.title ?? tab?.title ?? t("bots.items.link.session");
 	return (
 		<Button

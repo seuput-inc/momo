@@ -38,23 +38,13 @@ import { useRemoteStore } from "../../stores/remote";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
-import {
-	Badge,
-	Banner,
-	Button,
-	ConfirmDialog,
-	IconButton,
-	ListRow,
-	Modal,
-	SectionLabel,
-	Spinner,
-	StatusDot,
-} from "../common";
+import { Badge, Banner, Button, ConfirmDialog, IconButton, ListRow, Modal, SectionLabel, Spinner } from "../common";
 import { useBotHostName } from "./BotOwner";
 import { automationName, type BotAutomation, botAutomations, useSchedulesOf } from "./bot-automations";
 import { toastFailure, useBusy, useShowMore } from "./bot-kit";
 import { type LaunchStep, openBotHome, retryKickoff, useBotLaunch } from "./bot-launch";
 import { canOpenWorker, openBotWorker, workerDisplayTitle } from "./bot-workers";
+import { ItemStatusIcon, WorkerStatusIcon } from "./items/ItemStatusIcon";
 import {
 	lastTidy,
 	legacyRun,
@@ -182,7 +172,8 @@ export function NeedsYou({ bot }: { bot: Bot }) {
 					actionsOnHover
 					description={row.detail}
 					key={row.key}
-					leading={<StatusDot decorative tone="attention" />}
+					rowProps={{ "data-item-tone": "needs_you" }}
+					leading={<ItemStatusIcon live status="needs_you" />}
 					meta={
 						<Badge size="xs" variant={row.source === "approval" ? "attention" : "default"}>
 							{t(row.source === "approval" ? "attention.approval" : "attention.question")}
@@ -230,8 +221,8 @@ function AccessAsk({ row }: { row: Extract<QuestionRow, { source: "access" }> })
 				</>
 			}
 			description={row.detail}
-			leading={<StatusDot decorative tone="attention" />}
-			rowProps={{ "data-bot-access-ask": row.service }}
+			leading={<ItemStatusIcon live status="needs_you" />}
+			rowProps={{ "data-bot-access-ask": row.service, "data-item-tone": "needs_you" }}
 			size="sm"
 			title={row.title}
 		/>
@@ -258,12 +249,7 @@ export function Workers({ bot }: { bot: Bot }) {
 						</span>
 					}
 					key={worker.session}
-					leading={
-						<StatusDot
-							decorative
-							tone={worker.state === "working" ? "working" : worker.state === "idle" ? "success" : "neutral"}
-						/>
-					}
+					leading={<WorkerStatusIcon worker={worker} />}
 					meta={
 						<Badge size="xs" variant={worker.state === "closed" ? "muted" : "default"}>
 							{t(`bots.workers.state.${worker.state}`)}

@@ -900,6 +900,34 @@ describe("the bot Home's items in progress (#79)", () => {
 		vi.useRealTimers();
 	});
 
+	it("keeps a distinct mark and accessible state for each row, pausing the live cues when hidden", async () => {
+		const plan = item("plan-5", 5, { status: "planned" });
+		const running = { ...runner, state: "working" as const };
+		const row = await show({ ...bot, workers: [running] }, [asking, linked, waiting, plan, done]);
+		const needs = document.querySelector("[data-inspector-needs-you]");
+		const closed = document.querySelector("[data-inspector-done-item]");
+		for (const [entry, status, label] of [
+			[needs, "needs_you", "Needs you"],
+			[row(linked.id), "working", "Working"],
+			[row(waiting.id), "waiting", "Waiting"],
+			[row(plan.id), "planned", "Planned"],
+			[closed, "done", "Done"],
+		] as const) {
+			const icon = entry?.querySelector("[data-item-glyph]");
+			expect(icon?.getAttribute("data-item-glyph")).toBe(status);
+			expect(icon?.getAttribute("aria-hidden")).toBe("true");
+			expect(entry?.querySelector("[data-row-hit]")?.getAttribute("aria-description")).toBe(label);
+			expect(icon?.hasAttribute("data-live")).toBe(status !== "done" && status !== "planned");
+		}
+		expect(row(linked.id)?.querySelector("[data-working-arc]")).not.toBeNull();
+		expect(closed?.querySelector("[data-item-tone], [data-bot-item-worker-done]")).toBeNull();
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+		await act(async () => {
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		expect(document.querySelector("[data-item-glyph][data-live]")).toBeNull();
+	});
+
 	it.each([undefined, "paired-host"])(
 		"draws one in two lines from the host-authoritative botHome snapshot (%s): running clock, live activity, model then plan progress, while waiting and done rows keep one line",
 		async device => {
@@ -1097,6 +1125,8 @@ describe("the bot Home's items in progress (#79)", () => {
 			await act(async () => vi.advanceTimersByTimeAsync(1000));
 		}
 		expect(row(linked.id)?.getAttribute("data-inspector-item-state")).toBe("review");
+		expect(row(linked.id)?.querySelector('[data-item-glyph="review"]')).not.toBeNull();
+		expect(row(linked.id)?.querySelector('[data-working-arc], [data-item-glyph="done"]')).toBeNull();
 		expect(row(linked.id)?.querySelector("[data-inspector-item-rate]")).toBeNull();
 		expect(row(linked.id)?.querySelector("[data-particles]")).toBeNull();
 	});
@@ -1589,6 +1619,8 @@ describe("the bot Home's items in progress (#79)", () => {
 			);
 			expect(row(idle.id)?.getAttribute("data-inspector-item-state")).toBe("review");
 			expect(activity()).toBe("Worker done · Pending review");
+			expect(row(idle.id)?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe(activity());
+			expect(row(idle.id)?.querySelector('[data-item-glyph="review"]')).not.toBeNull();
 			expect(row(idle.id)?.querySelector("[data-inspector-item-elapsed], [data-particles]")).toBeNull();
 			expect(row(waiting.id)?.textContent).toContain("Waiting");
 			expect(document.querySelector(`[data-inspector-needs-you="${asking.id}"]`)).not.toBeNull();
@@ -1601,7 +1633,11 @@ describe("the bot Home's items in progress (#79)", () => {
 		if (sheet) await click('[data-panel-section="items"] [data-row-hit]');
 		const line = row("work-2");
 		expect(line?.getAttribute("data-inspector-item-state")).toBe("review");
-		expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("Ready to review and merge");
+		expect(line?.querySelector("[data-inspector-item-activity] [data-bot-item-worker-done]")?.textContent).toBe(
+			"Ready to review and merge",
+		);
+		expect(line?.querySelector('[data-item-glyph="review"]')).not.toBeNull();
+		expect(line?.querySelector("[data-row-hit]")?.getAttribute("aria-description")).toBe("Ready to review and merge");
 		expect(line?.querySelector("[data-inspector-item-tokens]")?.textContent).toBe("18.4k");
 		expect(line?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
 		const buttons = [...(line?.querySelectorAll("button") ?? [])].map(

@@ -3,7 +3,7 @@
  * the bot's operations, in body type and two-line rows, under four sections parted by one hairline each
  * (`PanelSection`):
  *
- * - Needs you (N): its items waiting on the owner's answer, one line each (dot, number, the question's first line);
+ * - Needs you (N): its items waiting on the owner's answer, one line each (attention mark, number, the question's first line);
  *   left out while nothing waits. A question opens its card over the chat's composer (`BotQuestionsDock`, one question
  *   at a time, its quick replies in full and Reply yourself); an item without one opens in place.
  * - Items (`할일목록` in Korean): open items by state, then by number (`homeItemOrder`, #323: ready to review and
@@ -27,7 +27,6 @@
 import {
 	ArrowUpRight,
 	Brain,
-	Check,
 	ChevronDown,
 	ChevronRight,
 	CircleAlert,
@@ -61,19 +60,20 @@ import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
-import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, StatusDot, WorkingArc } from "../common";
+import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, WorkingArc } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
 import { ChatModelLabel } from "../settings/ModelLabel";
 import { modelRefOf } from "../settings/providers/provider-marks";
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
-import { type HomeWork, homeItemOrder } from "./bot-home-order";
+import { homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
 import { botPageKey, openBotFile, openBotFileInPanel } from "./bot-page";
 import { roundedBotRate } from "./bot-rate";
+import { itemLive, itemWork, itemWorkerIndex, workerMark } from "./bot-view";
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemParticles } from "./ItemParticles";
 import { ItemInspector } from "./items/ItemInspector";
-import { ItemStatusIcon, itemLive, itemWorkerDone } from "./items/ItemStatusIcon";
+import { ItemReviewBadge, ItemStatusIcon, reviewName, statusName, WorkerStatusIcon } from "./items/ItemStatusIcon";
 import { isClosed, questionLine } from "./items/item-model";
 import { itemPlace, panelItemsOwner, parseItemPlace } from "./items/item-place";
 import { openItem, useItemsUi } from "./items/item-store";
@@ -150,7 +150,7 @@ function useDoneItems(
 }
 
 /**
- * One item waiting on the owner, one line (the owner's ask, 9 Dec 2026: questions fold): the attention dot, its number
+ * One item waiting on the owner, one line (the owner's ask, 9 Dec 2026: questions fold): the attention mark, its number
  * and its question's first line. A question opens its card over the chat's composer (`BotQuestionsDock`), one at a
  * time; an item marked Needs you without a question opens in place.
  */
@@ -168,13 +168,17 @@ function NeedRow({ bot, item, onQuestion }: { bot: Bot; item: ListedItem; onQues
 	return (
 		<li data-inspector-needs-you={item.id}>
 			<ListRow
-				leading={<StatusDot decorative tone="attention" />}
+				className="min-h-8"
+				buttonProps={{ "aria-description": statusName("needs_you", t) }}
+				rowProps={{ "data-item-tone": "needs_you" }}
+				leading={<ItemStatusIcon status="needs_you" live />}
 				meta={<ChevronRight aria-hidden className="size-(--sc-icon-sm) text-(--sc-text-subtle)" />}
 				onClick={open}
 				size="sm"
 				title={
 					<>
-						<span className="tabular-nums text-(--sc-text-subtle)">#{item.number}</span> {line}
+						<span className="tabular-nums text-(--sc-text-muted)">#{item.number}</span>{" "}
+						<span className="font-medium">{line}</span>
 					</>
 				}
 				titleText={`#${item.number} ${line}`}
@@ -365,7 +369,6 @@ function WorkerRow({
 }) {
 	const t = useT();
 	const working = worker.state === "working";
-	const finished = worker.state === "idle";
 	// Host-resolved item title first, then legacy item link, then session title (#71, #140).
 	const title = workerDisplayTitle(worker, itemTitle, t("bots.chats.untitled"));
 	const liveStep = working ? (callLine(worker.live) ?? phaseLabel(worker.live?.phase, t)) : null;
@@ -374,17 +377,12 @@ function WorkerRow({
 	const compactModel = model.id ? <ChatModelLabel {...model} /> : null;
 	return (
 		<li
-			className="flex min-h-11 min-w-0 items-center gap-1 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
+			data-item-tone={workerMark(worker)}
+			className="relative flex min-h-11 min-w-0 items-center gap-1 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
 			data-bot-worker={worker.state}
 		>
-			<span className="mr-1.5 flex w-3.5 shrink-0 justify-center text-sc-sm">
-				{working ? (
-					<WorkingArc state="turn" />
-				) : finished ? (
-					<Check aria-hidden className="size-3.5 text-(--sc-success)" />
-				) : (
-					<StatusDot decorative tone="neutral" />
-				)}
+			<span className="mr-1 flex w-(--sc-icon-md) shrink-0 justify-center text-sc-sm">
+				<WorkerStatusIcon worker={worker} />
 			</span>
 			<span className="min-w-0 flex-1">
 				<span className="block truncate text-sc-sm font-medium text-(--sc-text)">{title}</span>
@@ -426,29 +424,11 @@ function itemLinks(items: readonly ListedItem[], done: readonly ListedItem[]) {
 /** Index the links once for sorting and rendering. An item can name several workers, and a worker
  * may match several rows. Prefer the last working match across all keys, then the last other match. */
 function homeWorkers({ ids, refs, open }: ReturnType<typeof itemLinks>, workers: readonly BotWorker[]) {
-	const byId = new Map<string, number>();
-	const byRef = new Map<string, number>();
-	function preferred(a: number | undefined, b: number | undefined) {
-		if (a === undefined) return b;
-		if (b === undefined) return a;
-		const working = workers[a].state === "working";
-		if (working !== (workers[b].state === "working")) return working ? a : b;
-		return Math.max(a, b);
-	}
-	function remember(index: Map<string, number>, key: string | undefined, i: number) {
-		if (key !== undefined && preferred(index.get(key), i) === i) index.set(key, i);
-	}
-	for (const [i, worker] of workers.entries()) {
-		if (worker.state === "closed") continue;
-		remember(byId, worker.itemId, i);
-		remember(byRef, worker.session, i);
-		remember(byRef, worker.tabId, i);
-	}
+	const findWorker = itemWorkerIndex(workers);
 	const linked = new Map<ListedItem, BotWorker>();
 	for (const [item, links] of open) {
-		let best = byId.get(item.id);
-		for (const ref of links) best = preferred(best, byRef.get(ref));
-		if (best !== undefined) linked.set(item, workers[best]);
+		const worker = findWorker(item, links);
+		if (worker) linked.set(item, worker);
 	}
 	// Also hide the non-selected matches and those linked only to archived items.
 	const unlinked = workers
@@ -463,14 +443,6 @@ function homeWorkers({ ids, refs, open }: ReturnType<typeof itemLinks>, workers:
 	const rank = (worker: BotWorker) => (worker.state === "working" ? 0 : worker.state === "idle" ? 1 : 2);
 	unlinked.sort((a, b) => rank(a) - rank(b));
 	return { linked, unlinked };
-}
-
-/** Sort and draw the same state. A live session takes precedence over an earlier worker's result.
- * A branchless worker needs a done report before its idle row can be ready for review. */
-function itemWork(item: ListedItem, worker: BotWorker | undefined, live: boolean): HomeWork | undefined {
-	if (live || worker?.state === "working") return "running";
-	if ((worker?.state === "idle" && worker.branch) || itemWorkerDone(item)) return "review";
-	return undefined;
 }
 
 const GENERIC_PATH_ROOTS = new Set(["users", "home", "tmp", "var", "private", "opt", "etc"]);
@@ -543,7 +515,7 @@ function ItemTokens({ total, rate, estimated }: { total?: number; rate?: number;
 		<>
 			{total != null && total > 0 && (
 				<span
-					className="hidden shrink-0 text-sc-xs text-(--sc-text-subtle) tabular-nums @min-[205px]/item:inline"
+					className="hidden shrink-0 text-right text-sc-xs text-(--sc-text-muted) tabular-nums @min-[205px]/item:inline @min-[320px]/item:min-w-[5.5ch]"
 					data-inspector-item-tokens
 					title={t("chat.meter.tokens", { tokens: total })}
 				>
@@ -552,7 +524,7 @@ function ItemTokens({ total, rate, estimated }: { total?: number; rate?: number;
 			)}
 			{rate !== undefined && (
 				<span
-					className="shrink-0 whitespace-nowrap text-sc-xs text-(--sc-text-subtle) tabular-nums"
+					className="shrink-0 whitespace-nowrap text-right text-sc-xs font-medium text-(--sc-text-secondary) tabular-nums @min-[320px]/item:min-w-[8ch]"
 					data-inspector-item-rate
 					title={estimated ? t("chat.meter.estimatedTitle") : undefined}
 				>
@@ -575,7 +547,7 @@ const epochOf = (iso: string): number | undefined => Date.parse(iso) || undefine
  * An item in progress, in two lines (#79, centralized in #140). Over: its mark, number and title, and at the end how
  * long it has run (from the host's live clock, else since the worker/item started); under the pointer that clock gives
  * its place to the worker's Open and Stop. Under: what the worker does now in one line (from the host's live snapshot)
- * and its plan's progress or its model. A worker ready for review shows the done mark with no clock.
+ * and its plan's progress or its model. A worker ready for review shows the merge mark and a badge with no clock.
  * While it is at work its background carries `ItemParticles`, a field
  * that moves by the row's tok/s and fills by its token total; a row ready to merge has none.
  */
@@ -618,15 +590,13 @@ function WorkingItemRow({
 	const since = review
 		? undefined
 		: (line?.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
+	const status = review ? "review" : "working";
+	const label = review ? reviewName(!!worker?.branch, t) : statusName("working", t);
 	const activity = review
-		? t(worker?.branch ? "bots.inspector.itemReview" : "bots.items.status.workerDone")
+		? label
 		: (callLine(mergedLive) ??
 			phaseLabel(mergedLive.phase, t) ??
-			(atWork || line
-				? t("bots.inspector.itemWorking")
-				: worker
-					? t("bots.workers.state.idle")
-					: t("bots.inspector.itemWorking")));
+			(worker && !atWork && !line ? t("bots.workers.state.idle") : t("bots.inspector.itemWorking")));
 	const progress = mergedLive.progress ?? null;
 	const side = review ? null : (progress ?? compactModel);
 	const canStop =
@@ -635,77 +605,75 @@ function WorkingItemRow({
 	const total = Math.max(line?.usageTotal ?? workerLive?.usageTotal ?? 0, item.usageTotal ?? 0);
 	return (
 		<li
-			className="@container/item group/row relative isolate flex min-w-0 gap-2 rounded-(--sc-radius-sm) px-2 py-1 hover:bg-(--sc-hover)"
-			data-inspector-item-state={review ? "review" : "working"}
+			className="@container/item group/row relative isolate grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 rounded-(--sc-radius-sm) px-2 py-1.5 hover:bg-(--sc-hover)"
+			data-item-tone={status}
+			data-inspector-item-state={status}
 			data-inspector-open-item={item.id}
 		>
-			{/* At work only: a row ready to merge is as still as the waiting and done ones. */}
+			{/* The field and elapsed clock belong only to work in progress. */}
 			{!review && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />}
-			<span className="flex h-lh shrink-0 items-center text-sc-sm">
-				{review ? (
-					<Check aria-hidden className="size-3.5 text-(--sc-success)" />
-				) : (
-					<ItemStatusIcon live={atWork || line !== undefined || itemLive(item)} status="working" />
+			<ItemStatusIcon live={review || atWork || line !== undefined || itemLive(item)} status={status} />
+			<span className="flex min-w-0 items-center gap-2">
+				{/* The row's one click target: its `after` covers both lines; the controls sit above it. */}
+				<LinkButton
+					aria-description={label}
+					className="block min-w-0 flex-1 truncate text-sc-sm font-medium text-(--sc-text)! no-underline! after:absolute after:inset-0 after:rounded-(--sc-radius-sm)"
+					data-row-hit=""
+					onClick={onOpen}
+					title={name}
+					tone="inherit"
+				>
+					<span className="font-normal text-(--sc-text-muted) tabular-nums">#{item.number}</span> {item.title}
+				</LinkButton>
+				{(since !== undefined || quick) && (
+					// One cell for the clock and the actions that take its place: as wide as the wider, so nothing moves.
+					<span className="grid h-lh shrink-0 content-center items-center justify-items-end text-sc-sm">
+						{since !== undefined && (
+							<span
+								className={cx(
+									"[grid-area:1/1] text-sc-xs text-(--sc-text-muted) tabular-nums",
+									quick && "group-hover/row:invisible group-has-[:focus-visible]/row:invisible",
+								)}
+							>
+								<Elapsed since={since} />
+							</span>
+						)}
+						{quick && worker && (
+							<span
+								className={cx(
+									"relative z-(--sc-z-raised) -mr-1.5 flex items-center gap-0.5 [grid-area:1/1]",
+									since !== undefined &&
+										"pointer-events-none opacity-0 transition-opacity duration-(--sc-duration-fast) group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-[:focus-visible]/row:pointer-events-auto group-has-[:focus-visible]/row:opacity-100",
+								)}
+								data-inspector-item-actions
+							>
+								<WorkerActions bot={bot} online={online} worker={worker} />
+							</span>
+						)}
+					</span>
 				)}
 			</span>
-			<span className="min-w-0 flex-1">
-				<span className="flex min-w-0 items-center gap-2">
-					{/* The row's one click target: its `after` covers both lines; the controls sit above it. */}
-					<LinkButton
-						className="block min-w-0 flex-1 truncate text-sc-sm text-(--sc-text)! no-underline! after:absolute after:inset-0 after:rounded-(--sc-radius-sm)"
-						data-row-hit=""
-						onClick={onOpen}
-						title={name}
-						tone="inherit"
+			<span className="col-start-2 mt-0.5 flex min-w-0 items-center gap-1.5 text-sc-xs text-(--sc-text-muted) @min-[350px]/item:gap-2">
+				<span
+					className="min-w-0 flex-1 truncate"
+					data-inspector-item-activity
+					title={review ? undefined : activity}
+				>
+					{review ? <ItemReviewBadge label={activity} /> : activity}
+				</span>
+				{side && (
+					// What it does now is the line; a long model name gives way first.
+					<span
+						className={cx(
+							"truncate text-right text-(--sc-text-secondary) tabular-nums",
+							rate ? "max-w-1/4 @min-[350px]/item:max-w-2/5" : "max-w-2/5 flex-none",
+						)}
+						data-inspector-item-side
 					>
-						<span className="text-(--sc-text-subtle) tabular-nums">#{item.number}</span> {item.title}
-					</LinkButton>
-					{(since !== undefined || quick) && (
-						// One cell for the clock and the actions that take its place: as wide as the wider, so nothing moves.
-						<span className="grid h-lh shrink-0 content-center items-center justify-items-end text-sc-sm">
-							{since !== undefined && (
-								<span
-									className={cx(
-										"[grid-area:1/1] text-sc-xs text-(--sc-text-subtle) tabular-nums",
-										quick && "group-hover/row:invisible group-has-[:focus-visible]/row:invisible",
-									)}
-								>
-									<Elapsed since={since} />
-								</span>
-							)}
-							{quick && worker && (
-								<span
-									className={cx(
-										"relative z-(--sc-z-raised) -mr-1.5 flex items-center gap-0.5 [grid-area:1/1]",
-										since !== undefined &&
-											"pointer-events-none opacity-0 transition-opacity duration-(--sc-duration-fast) group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-has-[:focus-visible]/row:pointer-events-auto group-has-[:focus-visible]/row:opacity-100",
-									)}
-									data-inspector-item-actions
-								>
-									<WorkerActions bot={bot} online={online} worker={worker} />
-								</span>
-							)}
-						</span>
-					)}
-				</span>
-				<span className="flex min-w-0 items-center gap-2 text-sc-xs text-(--sc-text-muted)">
-					<span className="min-w-0 flex-1 truncate" data-inspector-item-activity>
-						{activity}
+						{side}
 					</span>
-					{side && (
-						// What it does now is the line; a long model name gives way first.
-						<span
-							className={cx(
-								"truncate text-(--sc-text-subtle) tabular-nums",
-								rate ? "max-w-1/4 @min-[350px]/item:max-w-2/5" : "max-w-2/5 flex-none",
-							)}
-							data-inspector-item-side
-						>
-							{side}
-						</span>
-					)}
-					<ItemTokens total={total} rate={rate} estimated={meter?.estimatedRate} />
-				</span>
+				)}
+				<ItemTokens total={total} rate={rate} estimated={meter?.estimatedRate} />
 			</span>
 		</li>
 	);
@@ -871,11 +839,13 @@ const StaticItemRow = memo(function StaticItemRow({ bot, item }: { bot: Bot; ite
 	return (
 		<li className="@container/item">
 			<ListRow
-				leading={<ItemStatusIcon live={itemLive(item)} status={item.status} />}
+				className="min-h-8"
+				buttonProps={{ "aria-description": statusName(item.status, t) }}
+				leading={<ItemStatusIcon live status={item.status} />}
 				// A done row's mark says it: it carries no status word, and its title steps back.
 				meta={
 					!closed || item.usageTotal ? (
-						<span className="flex items-center gap-2 text-sc-xs text-(--sc-text-subtle)">
+						<span className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)">
 							{!closed && t(`bots.items.status.${item.status}`)}
 							<ItemTokens total={item.usageTotal} />
 						</span>
@@ -886,7 +856,7 @@ const StaticItemRow = memo(function StaticItemRow({ bot, item }: { bot: Bot; ite
 				size="sm"
 				title={
 					<span className={closed ? "text-(--sc-text-muted)" : undefined}>
-						<span className="text-(--sc-text-subtle) tabular-nums">#{item.number}</span> {item.title}
+						<span className="font-normal text-(--sc-text-muted) tabular-nums">#{item.number}</span> {item.title}
 					</span>
 				}
 				titleText={`#${item.number} ${item.title}`}
@@ -1070,7 +1040,7 @@ export function BotInspectorHome({
 	const itemRows = hasRows ? (
 		<>
 			{(rest.length > 0 || unlinkedWorkers.length > 0) && (
-				<ul className="-mx-2 flex flex-col" data-inspector-items>
+				<ul className="-mx-2 flex flex-col gap-0.5" data-inspector-items>
 					{rest.map(itemRow)}
 					{unlinkedWorkers.map(worker => (
 						<WorkerRow
@@ -1084,7 +1054,10 @@ export function BotInspectorHome({
 				</ul>
 			)}
 			{recentDone.length > 0 && (
-				<ul className="-mx-2 flex flex-col" data-inspector-done-items>
+				<ul
+					className="-mx-2 mt-1 flex flex-col border-t border-(--sc-line) pt-1 first:mt-0 first:border-t-0 first:pt-0"
+					data-inspector-done-items
+				>
 					{recentDone.map(itemRow)}
 				</ul>
 			)}
@@ -1126,7 +1099,7 @@ export function BotInspectorHome({
 		shownItems.length + shownWorkers.length > 0
 			? (more: () => void) => (
 					<div className="px-2 pb-2">
-						<ul className="-mx-2 flex flex-col" data-inspector-at-work>
+						<ul className="-mx-2 flex flex-col gap-0.5" data-inspector-at-work>
 							{shownItems.map(itemRow)}
 							{shownWorkers.map(worker => (
 								<WorkerRow
@@ -1162,7 +1135,7 @@ export function BotInspectorHome({
 			{sheetHead}
 			{needs.length > 0 && (
 				<PanelSection figure={needs.length} label={t("bots.needs.title")} name="needs">
-					<ul className="-mx-2 flex flex-col" data-inspector-needs>
+					<ul className="-mx-2 flex flex-col gap-0.5" data-inspector-needs>
 						{needs.map(item => (
 							<NeedRow bot={bot} item={item} key={item.id} onQuestion={onQuestion} />
 						))}

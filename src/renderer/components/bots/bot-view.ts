@@ -12,7 +12,7 @@ import {
 	botRowOwners,
 	inBotRoot,
 } from "../../../shared/bot-row-owners";
-import type { Bot } from "../../../shared/bots";
+import type { Bot, BotWorker } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
 import { isNativeSessionId } from "../../../shared/native-session";
@@ -27,8 +27,9 @@ import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
 import type { RowGroup, RowSession } from "../../../shared/sidebar-rows";
 import { reorderProjects } from "../../lib/project-order";
 import { sessionHasContent } from "../../lib/session-title";
-import { sessionWork, type WorkRow } from "../../lib/session-work";
+import { itemSessionRefs, sessionWork, type WorkRow } from "../../lib/session-work";
 import type { SessionTab } from "../../stores/tabs";
+import type { HomeWork } from "./bot-home-order";
 import { botPageKey } from "./bot-page";
 import { botWorkersOf } from "./bot-workers";
 
@@ -136,6 +137,49 @@ export function itemWorkerDone(item: ListedItem): boolean {
 		item.links.some(link => link.kind === "session" && link.state === "done") &&
 		item.events.some(event => event.kind === "worker" && event.state === "done")
 	);
+}
+
+/** One index per bot. A running match wins across the item id, session and tab, then the newest match. */
+export function itemWorkerIndex(workers: readonly BotWorker[]) {
+	const byId = new Map<string, number>();
+	const byRef = new Map<string, number>();
+	function preferred(a: number | undefined, b: number | undefined) {
+		if (a === undefined) return b;
+		if (b === undefined) return a;
+		const working = workers[a].state === "working";
+		if (working !== (workers[b].state === "working")) return working ? a : b;
+		return Math.max(a, b);
+	}
+	function remember(index: Map<string, number>, key: string | undefined, i: number) {
+		if (key !== undefined && preferred(index.get(key), i) === i) index.set(key, i);
+	}
+	for (const [i, worker] of workers.entries()) {
+		if (worker.state === "closed") continue;
+		remember(byId, worker.itemId, i);
+		remember(byRef, worker.session, i);
+		remember(byRef, worker.tabId, i);
+	}
+	return (item: ListedItem, links = itemSessionRefs(item)) => {
+		let best = byId.get(item.id);
+		for (const ref of links) best = preferred(best, byRef.get(ref));
+		return best === undefined ? undefined : workers[best];
+	};
+}
+
+/** An idle worker can have a branch awaiting review even before its report reaches the item feed. */
+export function workerMark(worker: BotWorker | undefined) {
+	if (worker?.state === "working") return "working";
+	if (worker?.state === "idle" && worker.branch) return "review";
+	return undefined;
+}
+
+/** Sort and draw the same state. A live session takes precedence over an earlier worker's result.
+ * A branchless worker needs a done report before its idle row can be ready for review. */
+export function itemWork(item: ListedItem, worker: BotWorker | undefined, live: boolean): HomeWork | undefined {
+	const mark = workerMark(worker);
+	if (live || mark === "working") return "running";
+	if (mark === "review" || itemWorkerDone(item)) return "review";
+	return undefined;
 }
 
 /** The bot face includes its chats as well as their workers. Older item feeds may only report a live link. */

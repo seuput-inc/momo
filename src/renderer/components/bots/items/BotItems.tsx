@@ -18,7 +18,7 @@
 import { Check, Clock, ListChecks, ListFilter, MoreHorizontal, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { Bot, ItemStatus } from "../../../../shared/bots";
+import type { Bot, BotWorker, ItemStatus } from "../../../../shared/bots";
 import { activityAt } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { cx, formatTimeAgo } from "../../../lib/format";
@@ -38,8 +38,9 @@ import {
 } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { botPageKey } from "../bot-page";
+import { itemWorkerIndex } from "../bot-view";
 import { formatSnooze, presetName, SnoozeDialog, WaitDialog } from "./BotItemDialogs";
-import { ItemStatusIcon, itemLive, itemWorkerDone, statusName } from "./ItemStatusIcon";
+import { ItemReviewBadge, ItemStatusIcon, itemIndicator, statusName } from "./ItemStatusIcon";
 import { ArchiveReader, type ArchiveSlice } from "./item-archive";
 import {
 	filterItems,
@@ -214,7 +215,15 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 	const moves = useItemMoves(() => setSelected(new Set()));
 	const now = Date.now();
 	const items = bots.flatMap(bot => listedBotItems(state, bot.device, bot.id));
-	const botOf = (item: ListedItem) => bots.find(bot => bot.id === item.bot && bot.device === item.device);
+	const byBot = new Map(
+		bots.map(bot => [
+			botPageKey(bot.id, bot.device),
+			{ bot, find: bot.workers?.length ? itemWorkerIndex(bot.workers) : undefined },
+		]),
+	);
+	const sourceOf = (item: ListedItem) => byBot.get(botPageKey(item.bot, item.device));
+	const workerOf = (item: ListedItem) => sourceOf(item)?.find?.(item);
+	const botOf = (item: ListedItem) => sourceOf(item)?.bot;
 	const seenOf = (item: ListedItem) =>
 		seen?.get(botPageKey(item.bot, item.device)) ??
 		(item.device && hosts?.some(host => host.device === item.device && !host.online)
@@ -440,6 +449,7 @@ export function BotItems({ bots, group, active = true, onOpen, onOrder }: BotIte
 					{ITEM_GROUPS.map(id => (
 						<ItemGroup
 							botOf={group ? botOf : undefined}
+							workerOf={workerOf}
 							archive={
 								id === "closed"
 									? {
@@ -514,6 +524,7 @@ function ItemGroup({
 	now,
 	moves,
 	botOf,
+	workerOf,
 	onOpen,
 	onSelect,
 	onCancelAll,
@@ -525,6 +536,7 @@ function ItemGroup({
 	seenOf: (item: ListedItem) => number;
 	now: number;
 	moves: ItemMoves;
+	workerOf: (item: ListedItem) => BotWorker | undefined;
 	botOf?: (item: ListedItem) => Bot | undefined;
 	onOpen: (item: ListedItem) => void;
 	onSelect: (item: ListedItem, on: boolean, range: boolean) => void;
@@ -566,10 +578,11 @@ function ItemGroup({
 				)}
 			</div>
 			{open && (
-				<div className="flex flex-col" role="list">
+				<div className="@container/items flex flex-col gap-0.5" role="list">
 					{drawn.map(item => (
 						<ItemRow
 							face={botOf?.(item)}
+							worker={item.status === "working" ? workerOf(item) : undefined}
 							item={item}
 							key={rowPlace(item)}
 							moves={moves}
@@ -613,6 +626,7 @@ function ItemGroup({
 function ItemRow({
 	item,
 	face,
+	worker,
 	muted,
 	unseen,
 	selected,
@@ -624,6 +638,7 @@ function ItemRow({
 }: {
 	item: ListedItem;
 	face?: Bot;
+	worker?: BotWorker;
 	muted: boolean;
 	unseen: boolean;
 	selected: boolean;
@@ -636,6 +651,9 @@ function ItemRow({
 	const t = useT();
 	const closed = isClosed(item.status);
 	const snoozed = isSnoozed(item, now);
+	const { status, live, label } = itemIndicator(item, worker, t);
+	const review = status === "review" && !snoozed;
+	const tone = !muted && (status === "review" || status === "working" || status === "needs_you") ? status : undefined;
 	const tip =
 		!muted && item.status === "needs_you" && item.question
 			? [item.question.text, ...(item.question.decisions ?? []).map(decision => decision.question)]
@@ -685,11 +703,13 @@ function ItemRow({
 					)
 				}
 				actionsOnHover
-				buttonProps={{ "data-bot-item-open": item.id }}
+				buttonProps={{ "data-bot-item-open": item.id, "aria-description": review ? undefined : label }}
+				className="min-h-8"
+				rowProps={{ "data-item-tone": tone }}
 				leading={
 					<span className="relative z-(--sc-z-raised) flex size-4 items-center justify-center">
 						<span className={cx("flex", selecting || selected ? "hidden" : "group-hover/row:hidden")}>
-							<ItemStatusIcon live={itemLive(item)} muted={muted} status={item.status} />
+							<ItemStatusIcon live={live} muted={muted} status={status} />
 						</span>
 						<Checkbox
 							aria-label={t("bots.items.row.select", { title: item.title })}
@@ -713,11 +733,6 @@ function ItemRow({
 								role="img"
 							/>
 						)}
-						{!closed && !snoozed && itemWorkerDone(item) && (
-							<span className="text-(--sc-success)" data-bot-item-worker-done>
-								{t("bots.items.status.workerDone")}
-							</span>
-						)}
 						{snoozed && item.snoozedUntil
 							? t("bots.items.snooze.rowUntil", { when: formatSnooze(Date.parse(item.snoozedUntil), now) })
 							: item.limitUntil && !closed
@@ -729,10 +744,18 @@ function ItemRow({
 				selected={selected}
 				size="sm"
 				title={
-					<span className={cx("flex min-w-0 items-center gap-1.5", closed && "text-(--sc-text-muted)")}>
-						{face && <BotAvatar bot={face} size={16} />}
-						<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">#{item.number}</span>
-						<span className="min-w-0 truncate">{item.title}</span>
+					<span className="flex min-w-0 flex-col items-start gap-0.5 @min-[480px]/items:flex-row @min-[480px]/items:items-center @min-[480px]/items:gap-2">
+						<span
+							className={cx(
+								"flex min-w-0 max-w-full items-center gap-1.5",
+								(muted || closed) && "text-(--sc-text-muted)",
+							)}
+						>
+							{face && <BotAvatar bot={face} size={16} />}
+							<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">#{item.number}</span>
+							<span className={cx("min-w-0 truncate", tone && "font-medium")}>{item.title}</span>
+						</span>
+						{review && <ItemReviewBadge label={label} />}
 					</span>
 				}
 				tooltip={tip}

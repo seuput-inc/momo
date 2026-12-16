@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -103,6 +104,75 @@ afterEach(async () => {
 	resetBotsForTest();
 	useItemsUi.setState({ open: {}, order: {}, drafts: {} });
 	vi.unstubAllGlobals();
+});
+
+it("keeps a reported worker in review on the paired list and detail until a session resumes", async () => {
+	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
+	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/worker" });
+	publish();
+	await mount();
+	const row = '[data-bot-item="7"]';
+	const mark = (where: string) =>
+		document.querySelector(`${where} [data-item-glyph]`)?.getAttribute("data-item-glyph");
+	expect(mark(row)).toBe("review");
+	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)?.textContent).toBe(
+		"Worker done · Pending review",
+	);
+	expect(itemsV2).not.toHaveBeenCalled();
+	await click('[data-bot-item-open="i"]');
+	const detail = '[data-bot-item-status="working"]';
+	expect(mark(detail)).toBe("review");
+	expect(document.querySelector(`${detail} [data-bot-item-worker-done]`)).not.toBeNull();
+	await click("[data-bot-item-back]");
+	await act(async () => {
+		item.version++;
+		item.links.push({ kind: "session", ref: "/running", state: "working" });
+		publish();
+	});
+	expect(mark(row)).toBe("working");
+	expect(document.querySelector(`${row} [data-working-arc]`)).not.toBeNull();
+	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)).toBeNull();
+});
+
+it("uses the danger color for a failed session mark", () => {
+	const css = readFileSync(new URL("./item-status.css", import.meta.url), "utf8");
+	expect(css).toMatch(/\.bot-item-mark\[data-item-glyph="failed"\]\s*\{[^}]*color:\s*var\(--sc-danger\)/);
+});
+
+it("distinguishes an idle branch from a completed item or failed session on its detail page", async () => {
+	const worker = {
+		session: "/worker",
+		state: "idle" as const,
+		branch: "feature",
+		title: "Build",
+		cwd: "/bot",
+		since: at,
+	};
+	const ownerBot = { ...bot, workers: [worker] };
+	item.links = [
+		{ kind: "session", ref: "/worker" },
+		{ kind: "session", ref: "/broken", state: "failed" },
+	];
+	const show = () =>
+		act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotItemPage bot={ownerBot} item={item} onBack={() => {}} onStep={() => {}} order={[]} />
+				</I18nProvider>,
+			),
+		);
+	await show();
+	expect(document.querySelector('[data-bot-item-status] [data-item-glyph="review"]')).not.toBeNull();
+	expect(document.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("Ready to review and merge");
+	expect(document.querySelector('[data-bot-item-link="session"] [data-item-glyph="failed"]')).not.toBeNull();
+	for (const status of ["done", "canceled"] as const) {
+		item = { ...item, status, closedAt: at };
+		await show();
+		expect(document.querySelector("[data-bot-item-status] [data-item-glyph]")?.getAttribute("data-item-glyph")).toBe(
+			status,
+		);
+		expect(document.querySelector("[data-bot-item-worker-done]")).toBeNull();
+	}
 });
 
 it("requests no history for the list, and only newer events while the inspector is open", async () => {
