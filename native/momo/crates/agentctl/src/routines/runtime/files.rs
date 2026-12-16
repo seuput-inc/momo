@@ -1,16 +1,16 @@
 use std::collections::{HashMap, hash_map::Entry};
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::{
     Timing,
-    watch::{self, Event},
+    watch::{self, Inbox},
 };
 use crate::routines::{files, text::clip};
 use crate::schedules::triggers::Context;
@@ -81,6 +81,31 @@ impl Burst {
     }
 }
 
+/// One take from the watch's inbox: each name joins the burst unless the trigger is quiet, and the path is to be listed
+/// again once the changes settle (the answer). Names the inbox dropped at its cap count as "anything changed": the burst
+/// says something changed, and that one listing reads the whole path again.
+fn absorb(
+    burst: &mut Burst,
+    names: Vec<String>,
+    overflowed: bool,
+    quiet: bool,
+    now: Instant,
+    config: Timing,
+) -> Option<Instant> {
+    if names.is_empty() && !overflowed {
+        return None;
+    }
+    if !quiet {
+        if overflowed {
+            burst.note(String::new(), now, config);
+        }
+        for name in names {
+            burst.note(name, now, config);
+        }
+    }
+    Some(now + Duration::from_millis(config.file_debounce_ms))
+}
+
 pub(super) async fn run(
     path: String,
     mark: Option<Value>,
@@ -88,7 +113,7 @@ pub(super) async fn run(
     scope: &Scope,
     config: Timing,
 ) {
-    let (events, mut changes) = mpsc::unbounded_channel();
+    let inbox = Arc::new(Inbox::default());
     let mut watcher = None;
     let mut retry = Some(Instant::now());
     let mut list_due = Some(Instant::now());
@@ -108,7 +133,7 @@ pub(super) async fn run(
             if let Some(old) = watcher.take() {
                 drop(old);
             }
-            match watch::start(PathBuf::from(&path), events.clone(), scope.clone()).await {
+            match watch::start(PathBuf::from(&path), inbox.clone(), scope.clone()).await {
                 Ok(attached) => {
                     sink.failure(&watch_key, None);
                     watcher = Some(attached);
@@ -127,7 +152,8 @@ pub(super) async fn run(
                 let path = path.clone();
                 let mut mark = before.take();
                 listing = Some(tokio::task::spawn_blocking(move || {
-                    (files::scan(&path, &watch::IGNORED, &mut mark), mark)
+                    let skipped = files::skipped_folders(Path::new(&path));
+                    (files::scan(&path, &skipped, &mut mark), mark)
                 }));
             }
         }
@@ -156,26 +182,20 @@ pub(super) async fn run(
                 }
                 if again { again = false; list_due = Some(Instant::now()); }
             }
-            event = changes.recv() => match event {
-                Some(Event::Lost(error)) => {
+            pending = inbox.take() => {
+                let quiet = sink.quiet();
+                if let Some(due) = absorb(&mut burst, pending.names, pending.overflowed, quiet, Instant::now(), config) {
+                    list_due = Some(due);
+                }
+                if let Some(error) = pending.lost {
                     if let Some(old) = watcher.take() { drop(old); }
                     sink.failure(&watch_key, Some(&error));
                     retry = Some(Instant::now() + Duration::from_millis(config.file_retry_ms));
                 }
-                Some(Event::Names(names)) => {
-                    for name in names {
-                        let name = if name.contains('\\') { name.replace('\\', "/") } else { name };
-                        if name.split('/').any(|part| watch::IGNORED.iter().any(|ignore| ignore == part)) { continue; }
-                        list_due = Some(Instant::now() + Duration::from_millis(config.file_debounce_ms));
-                        if !sink.quiet() { burst.note(name, Instant::now(), config); }
-                    }
-                }
-                None => break,
             },
             _ = until(deadline) => {}
         }
     }
-    drop(changes);
     if let Some(watcher) = watcher {
         drop(watcher);
     }
@@ -227,5 +247,57 @@ mod tests {
             "a.txt, b1.txt, b2.txt, b3.txt, b4.txt, b5.txt, b6.txt, b7.txt, b8.txt, b9.txt changed"
         );
         assert!(burst.take("/work").is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_overflowed_inbox_is_recovered_by_one_listing_of_the_whole_path() {
+        let config = Timing::default();
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().to_string_lossy().into_owned();
+        let skipped = files::skipped_folders(project.path());
+        // A checkout rewrites more source files than the inbox holds while `cargo build` fills `target/`.
+        let sources: Vec<String> = (0..watch::INBOX_MAX + 500)
+            .map(|n| format!("src/file-{n:04}.rs"))
+            .collect();
+        for name in &sources {
+            let file = project.path().join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "x").unwrap();
+        }
+        let build = project.path().join("target/debug/deps");
+        std::fs::create_dir_all(&build).unwrap();
+        for n in 0..3_000 {
+            std::fs::write(build.join(format!("libmomo-{n}.rlib")), "x").unwrap();
+        }
+        let inbox = Inbox::default();
+        inbox.push(sources.iter().cloned());
+        let pending = inbox.take().await;
+        assert!(pending.overflowed);
+        assert_eq!(pending.names.len(), watch::INBOX_MAX);
+
+        let now = Instant::now();
+        let mut burst = Burst::new();
+        let due = absorb(&mut burst, pending.names, true, false, now, config);
+        assert_eq!(
+            due,
+            Some(now + Duration::from_millis(config.file_debounce_ms))
+        );
+        let line = burst.take(&path).unwrap();
+        assert!(line.starts_with("src/file-0000.rs, "), "{line}");
+        // The one listing at `due` holds every source file, the ones the inbox dropped too, and nothing of `target/`.
+        let scan = files::scan(&path, &skipped, &mut None).unwrap();
+        let listing = scan.listing.unwrap();
+        assert!(listing.complete);
+        let listed: Vec<&String> = listing.entries.keys().collect();
+        assert_eq!(listed, sources.iter().collect::<Vec<_>>());
+
+        // A quiet trigger fires nothing, and still lists the path again; nothing taken asks for nothing.
+        let mut quiet = Burst::new();
+        assert!(absorb(&mut quiet, vec!["src/a.rs".into()], true, true, now, config).is_some());
+        assert!(quiet.take(&path).is_none());
+        assert_eq!(
+            absorb(&mut quiet, Vec::new(), false, false, now, config),
+            None
+        );
     }
 }
