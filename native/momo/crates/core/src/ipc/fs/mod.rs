@@ -1,6 +1,7 @@
 //! Resolve a filesystem request against the calling window's shown tab, once.
 //! No page supplies a host, an owner id, the formatter environment or a dialog target.
 mod notebook;
+mod os_thumbnail;
 mod peer;
 pub(super) use notebook::request as notebook;
 pub(crate) use peer::read as read_peer;
@@ -267,25 +268,19 @@ pub(super) fn file_preview(ctx: IpcContext, args: Vec<Value>) -> Handled {
     })
 }
 
-/// The card, with the computer's own thumbnail when the file carried no picture.
+/// The card, with the computer's own thumbnail (`os_thumbnail.rs`: Quick Look on macOS, the shell's thumbnail
+/// handlers on Windows) when the file carried no picture; without one the card shows the file's text, or a chip.
 async fn drawn(preview: workspace::FilePreview) -> Value {
     let workspace::FilePreview {
         mut answer,
-        os_thumbnail,
+        os_thumbnail: unpictured,
     } = preview;
-    if let Some(path) = os_thumbnail
-        && let Some(url) = os_thumbnail_url(&path).await
+    if let Some(path) = unpictured
+        && let Some(url) = os_thumbnail::url(&path, &answer).await
     {
         answer["thumbnailDataUrl"] = url.into();
     }
     answer
-}
-
-/// The computer's own thumbnail of a file that carries no picture (a legacy Office or Hangul file, a HEIC photo, a
-/// deck saved without one): Quick Look on macOS, the shell's thumbnail cache on Windows. The shell's thumbnailer
-/// plugs in here; until then the card shows the file's text, or a chip.
-async fn os_thumbnail_url(_path: &str) -> Option<String> {
-    None
 }
 
 pub(super) fn read_binary(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -> HandledBin {

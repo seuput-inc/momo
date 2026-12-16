@@ -844,6 +844,39 @@ fn a_picture_file_is_drawn_small_and_a_huge_one_is_left_to_the_computer() {
 }
 
 #[test]
+fn the_computers_own_thumbnail_is_drawn_as_the_files_picture_and_only_from_a_png() {
+    // A Quick Look or shell thumbnail larger than the card, half transparent: fitted, laid on white, a small JPEG.
+    let mut drawn = Cursor::new(Vec::new());
+    RgbaImage::from_fn(960, 1200, |x, _| {
+        if x < 480 {
+            Rgba([20, 40, 200, 255])
+        } else {
+            Rgba([0, 0, 0, 0])
+        }
+    })
+    .write_to(&mut drawn, ImageFormat::Png)
+    .unwrap();
+    let card = Preview {
+        thumbnail_data_url: os_thumbnail_picture(drawn.get_ref()),
+        ..Preview::default()
+    };
+    let image = thumbnail(&card).into_rgb8();
+    assert_eq!(image.dimensions(), (240, 300));
+    let [red, _, blue] = image.get_pixel(60, 150).0;
+    assert!(red < 80 && blue > 150, "{red} {blue}");
+    assert!(image.get_pixel(200, 150).0.iter().all(|c| *c > 240));
+
+    // Anything else the shell might hand over is not drawn: another format, a cut PNG, nothing.
+    let png = picture_bytes(64, 40, ImageFormat::Png);
+    assert!(os_thumbnail_picture(&png).is_some());
+    assert!(os_thumbnail_picture(&picture_bytes(64, 40, ImageFormat::Jpeg)).is_none());
+    assert!(os_thumbnail_picture(&png[..png.len() / 2]).is_none());
+    assert!(os_thumbnail_picture(b"").is_none());
+    // More pixels than the decoder may hold.
+    assert!(os_thumbnail_picture(&picture_bytes(PICTURE_SIDE + 1, 2, ImageFormat::Png)).is_none());
+}
+
+#[test]
 fn an_unchanged_file_answers_nothing_new_and_a_missing_one_is_a_fault() {
     let dir = tempfile::tempdir().unwrap();
     let path = file(

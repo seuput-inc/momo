@@ -313,3 +313,87 @@ fn copy_names_accept_either_host_separator() {
     assert_eq!(copy_name("/home/me/folder/"), "folder");
     assert_eq!(copy_name("/"), "file");
 }
+
+/// The next ask the core sent on the shell's port.
+async fn next_ask(frames: &mut tokio::sync::mpsc::UnboundedReceiver<crate::wire::Frame>) -> Value {
+    let frame = frames.recv().await.unwrap();
+    serde_json::from_slice::<Value>(frame.parts().0).unwrap()["data"].take()
+}
+
+#[tokio::test]
+async fn a_file_without_a_picture_gets_the_computers_thumbnail_and_one_it_cannot_draw_waits() {
+    use crate::ipc::windows;
+    use crate::server::Events;
+    let _guard = crate::ipc::TEST_LOCK.lock().await;
+    let dir = tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let root = dir.path().join("notes");
+    std::fs::create_dir(&root).unwrap();
+    let deck = root.join("deck.ppt");
+    std::fs::write(&deck, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1legacy").unwrap();
+    let blob = root.join("blob.unknownbin");
+    std::fs::write(&blob, b"\x00\x01\x02").unwrap();
+    let card =
+        |path: &str| file_preview(ctx.clone(), vec![json!({"tabId":"~scratch","path":path})]);
+
+    // No shell attached (a core without one): the card goes without a picture, and nothing is remembered.
+    windows::SHELL.send_replace(None);
+    let plain = card("deck.ppt").await.unwrap().unwrap();
+    assert_eq!(plain["ok"], true, "{plain}");
+    assert!(plain["thumbnailDataUrl"].is_null());
+
+    let (events, _tx, mut frames) = Events::capture();
+    windows::attach(&events).unwrap();
+    let port = windows::SHELL.borrow().clone().unwrap();
+    let drawn = tokio::spawn(card("deck.ppt"));
+    let ask = next_ask(&mut frames).await;
+    assert_eq!(ask["method"], "fs.osThumbnail");
+    assert_eq!(
+        ask["args"],
+        json!({"path":files::disk::spelled(&deck.canonicalize().unwrap()),"width":480,"height":300})
+    );
+    // A 1×1 PNG, as the shell answers it.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    crate::ports::apply_answer(
+        &port,
+        ask["ask"].as_u64().unwrap(),
+        Ok(&json!({"png":png}).to_string()),
+    );
+    let drawn = drawn.await.unwrap().unwrap().unwrap();
+    assert_eq!(drawn["ok"], true, "{drawn}");
+    assert!(
+        drawn["thumbnailDataUrl"]
+            .as_str()
+            .is_some_and(|url| url.starts_with("data:image/jpeg;base64,")),
+        "{drawn}"
+    );
+
+    // A file the shell has no thumbnail for is asked for once, then left alone while it stays the same.
+    let missed = tokio::spawn(card("blob.unknownbin"));
+    let ask = next_ask(&mut frames).await;
+    crate::ports::apply_answer(&port, ask["ask"].as_u64().unwrap(), Ok("null"));
+    assert!(missed.await.unwrap().unwrap().unwrap()["thumbnailDataUrl"].is_null());
+    let again = card("blob.unknownbin").await.unwrap().unwrap();
+    assert_eq!(again["ok"], true, "{again}");
+    assert!(again["thumbnailDataUrl"].is_null());
+    assert!(
+        frames.try_recv().is_err(),
+        "asked again for an unchanged miss"
+    );
+
+    // Changed, it is asked for again; a refusal of the shell's own (no turn free) is not remembered.
+    std::fs::write(&blob, b"\x00\x01\x02\x03").unwrap();
+    for answer in [Err(("no turn free", Some("busy"))), Ok("{}")] {
+        let changed = tokio::spawn(card("blob.unknownbin"));
+        let ask = next_ask(&mut frames).await;
+        assert_eq!(ask["method"], "fs.osThumbnail");
+        crate::ports::apply_answer(&port, ask["ask"].as_u64().unwrap(), answer);
+        assert!(changed.await.unwrap().unwrap().unwrap()["thumbnailDataUrl"].is_null());
+    }
+    assert!(card("blob.unknownbin").await.unwrap().unwrap()["thumbnailDataUrl"].is_null());
+    assert!(
+        frames.try_recv().is_err(),
+        "an answer without a picture is a miss"
+    );
+    windows::SHELL.send_replace(None);
+}

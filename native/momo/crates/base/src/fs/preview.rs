@@ -864,6 +864,13 @@ fn plain(line: &str, max: usize) -> Option<String> {
     clean(&line.replace('&', "&amp;"), max)
 }
 
+/// The card's picture from the PNG the computer's own thumbnailer drew for a file without one ([`Preview::os_thumbnail`],
+/// the shell's `fs.osThumbnail`): the same bounds, fit, white ground and JPEG as a picture the file carries. None for
+/// anything but a PNG this build decodes.
+pub fn os_thumbnail_picture(png: &[u8]) -> Option<String> {
+    picture(png, Some(ImageFormat::Png))
+}
+
 /// The card's picture: a raster the build decodes, under the decoder's bounds, drawn again to fit the card, turned
 /// as its EXIF orientation says (a phone's portrait photo is stored on its side), and encoded as a JPEG on white (a
 /// transparent picture's background), which carries no EXIF.

@@ -19,6 +19,8 @@ mod core_pages;
 mod core_shell;
 mod cores;
 mod diagnostic_bundle_name;
+#[cfg(any(windows, test))]
+mod dib;
 mod entry;
 mod evaluate;
 mod external_editor;
@@ -40,6 +42,7 @@ mod native_sink;
 mod native_ui;
 mod netmap;
 mod network;
+mod os_thumbnail;
 #[cfg(feature = "test-automation")]
 mod test_driver;
 
