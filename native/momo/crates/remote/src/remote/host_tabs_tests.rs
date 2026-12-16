@@ -26,8 +26,7 @@ fn event(tab: u64, name: &str, arg: Option<&Value>) -> TabCommand {
     TabCommand::Event {
         tab,
         rtab: "t1".into(),
-        name: name.into(),
-        arg: arg.map(|arg| serde_json::to_vec(arg).unwrap()),
+        event: Event::new(name.into(), arg.cloned()),
     }
 }
 
@@ -394,4 +393,188 @@ fn leaves_an_answer_as_it_is_with_no_chain_no_capability_or_an_unchanged_tail() 
     );
     assert!(encode_read(902, &slim, &tail, Some(&json!({"messages": []})), false).is_some());
     forget_reads(902);
+}
+
+#[test]
+fn host_event_shares_the_argument_across_views_with_independent_slimmers() {
+    use super::super::{forget_link, host_event, link, next_id, state};
+    let ids = [next_id(), next_id()];
+    let mut queues = ids.map(|id| {
+        let (handle, queue) = link::channel();
+        state().links.insert(id, handle);
+        queue
+    });
+    let update = json!([{"type":"message_update","message":{"timestamp":7,"content":[{"type":"text","text":"hi"}]}}]);
+    host_event(ids.map(|id| (id, 1, "t1")), "events", &update);
+    for id in ids {
+        forget_link(id);
+    }
+    let [a, b] = queues.each_mut().map(|queue| {
+        let link::Command::HostTab(event) = queue.try_recv().unwrap() else {
+            panic!()
+        };
+        event
+    });
+    let arg = |event: &TabCommand| match event {
+        TabCommand::Queued(queue) => Arc::as_ptr(
+            queue
+                .relock()
+                .items
+                .front()
+                .unwrap()
+                .event
+                .arg
+                .as_ref()
+                .unwrap(),
+        ),
+        _ => panic!(),
+    };
+    assert_eq!(arg(&a), arg(&b), "one immutable allocation for both links");
+    let mut warm = link(slim_progress(false));
+    let mut fresh = link(slim_progress(false));
+    let now = Instant::now();
+    run(&mut warm, event(1, "events", Some(&update)), now);
+    assert!(
+        run(&mut warm, a, now)[0]["data"]["arg"][0]["message"]
+            .get("content")
+            .is_none()
+    );
+    assert_eq!(run(&mut fresh, b, now)[0]["data"]["arg"], update);
+}
+
+#[test]
+fn stalled_host_event_queue_bounds_stream_bytes_and_restarts_whole() {
+    use super::super::{forget_link, host_event, link, next_id, state};
+    let id = next_id();
+    let (handle, mut queue) = link::channel();
+    state().links.insert(id, handle);
+    let update = json!([{"type":"message_update",
+        "message":{"role":"assistant","timestamp":7,"content":[{"type":"text","text":"x".repeat(512 * 1024)}]},
+        "assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"x"}}]);
+    for _ in 0..40 {
+        host_event([(id, 1, "t1")], "events", &update);
+    }
+    let controls = [
+        ("resumeHandle", json!({"nativeId":"r"})),
+        ("fileEditReport", json!({"dirtyTabId":"tab"})),
+        ("openAsks", json!([{"id":"approve"}])),
+        (
+            "events",
+            json!([{"type":"notice","source":"approval","message":"approve"}]),
+        ),
+        ("extensionUi", json!({"type":"ApprovalRequested"})),
+        (
+            "events",
+            json!([{"type":"message_update"},{"type":"ApprovalRequested"},{"type":"agent_end","hostTurn":{"turn":1}}]),
+        ),
+        ("sessionSettled", json!({"ok":true})),
+        ("viewEnded", Value::Null),
+    ];
+    let queued = queue.len();
+    for (name, data) in &controls {
+        host_event([(id, 1, "t1")], name, data);
+    }
+    forget_link(id);
+    assert!(queued < 20, "queued {queued} half-MiB snapshots");
+    let mut tabs = link(slim_progress(false));
+    let mut sent = vec![];
+    while let Ok(command) = queue.try_recv() {
+        let link::Command::HostTab(event) = command else {
+            panic!()
+        };
+        sent.extend(run(&mut tabs, event, Instant::now()));
+    }
+    let (stream, protected) = sent.split_at(sent.len() - controls.len());
+    let last = &stream.last().unwrap()["data"]["arg"][0];
+    assert_eq!(last["message"], update[0]["message"]);
+    let text = stream
+        .iter()
+        .map(|frame| {
+            frame["data"]["arg"][0]["assistantMessageEvent"]["delta"]
+                .as_str()
+                .unwrap()
+        })
+        .collect::<String>();
+    assert_eq!(text, "x".repeat(40));
+    for (frame, (name, data)) in protected.iter().zip(controls) {
+        assert_eq!(frame["data"]["name"], name);
+        assert_eq!(frame["data"]["arg"], data);
+    }
+}
+
+#[test]
+fn a_full_queue_resets_only_the_affected_tab_and_keeps_control_order() {
+    use super::super::link::{Command, channel};
+    let (handle, mut queue) = channel();
+    let mut tabs = link(slim_progress(false));
+    let now = Instant::now();
+    let frame = progress_frame("worker", 1, 20);
+    let update = json!([{"type":"message_update","message":{"timestamp":1,"content":[]}}]);
+    for tab in [1, 2] {
+        run(&mut tabs, event(tab, EVENTS, Some(&update)), now);
+    }
+    let large = json!([{"type":"tool_execution_update","toolCallId":"call","data":"x".repeat(STREAM_BYTES / 3)}]);
+    for _ in 0..30 {
+        handle.command(Command::HostTab(event(1, EVENTS, Some(&large))));
+    }
+    // Exactly two fit. Later failures share one reset until this tab can send again.
+    assert_eq!(queue.len(), 3);
+    let mut next = || match queue.try_recv().unwrap() {
+        Command::HostTab(cmd) => cmd,
+        _ => panic!(),
+    };
+    let first = next();
+    let TabCommand::Queued(backlog) = &first else {
+        panic!()
+    };
+    let held = backlog.clone();
+    assert!(held.relock().bytes <= STREAM_BYTES);
+    run(&mut tabs, first, now);
+    run(&mut tabs, next(), now);
+    assert_eq!(held.relock().bytes, 0);
+    let reset = next();
+    assert!(matches!(reset, TabCommand::Resnapshot { tab: 1, .. }));
+    // A frame still held at the time of a gap precedes the reset.
+    run(&mut tabs, event(1, SUBAGENT_FRAME, Some(&frame)), now);
+    assert_eq!(delivered(&run(&mut tabs, reset, now)), [frame]);
+    assert_eq!(
+        run(&mut tabs, event(1, EVENTS, Some(&update)), now)[0]["data"]["arg"],
+        update
+    );
+    assert!(
+        run(&mut tabs, event(2, EVENTS, Some(&update)), now)[0]["data"]["arg"][0]["message"]
+            .get("content")
+            .is_none()
+    );
+
+    let approval =
+        json!({"type":"subagent_event","payload":{"event":{"type":"ApprovalRequested"}}});
+    handle.command(Command::HostTab(event(1, SUBAGENT_FRAME, Some(&approval))));
+    handle.command(Command::HostTab(TabCommand::Flush { tab: 1 }));
+    handle.command(Command::Send(b"response".to_vec()));
+    handle.command(Command::HostTab(TabCommand::Drop { tab: 1 }));
+    assert!(run(&mut tabs, next(), now).is_empty());
+    assert_eq!(delivered(&run(&mut tabs, next(), now)), [approval]);
+    assert!(matches!(queue.try_recv(), Ok(Command::Send(bytes)) if bytes == b"response"));
+    assert!(matches!(
+        queue.try_recv(),
+        Ok(Command::HostTab(TabCommand::Drop { tab: 1 }))
+    ));
+}
+
+#[test]
+fn an_oversized_mixed_batch_keeps_approval_and_end_even_when_the_stream_cannot_fit() {
+    use super::super::link::{Command, channel};
+    let (handle, mut queue) = channel();
+    let approval = json!({"type":"notice","source":"approval","message":"allow?"});
+    let end = json!({"type":"agent_end","hostTurn":{"omp":"a","turn":5}});
+    let batch = json!([approval, {"type":"message_update","message":{"content":["x".repeat(STREAM_BYTES)]}}, end]);
+    handle.command(Command::HostTab(event(1, EVENTS, Some(&batch))));
+    let Command::HostTab(cmd) = queue.try_recv().unwrap() else {
+        panic!()
+    };
+    let mut tabs = link(slim_progress(false));
+    let sent = run(&mut tabs, cmd, Instant::now());
+    assert_eq!(sent[0]["data"]["arg"], json!([approval, end]));
+    assert!(queue.is_empty());
 }

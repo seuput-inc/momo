@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::mem;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -216,7 +217,7 @@ pub const SUBAGENT_FRAME: &str = "subagentFrame";
 pub struct Sender {
     options: Options,
     encoder: Encoder,
-    held: Vec<Value>,
+    held: Vec<Arc<Value>>,
     timer: Option<u64>,
     generation: u64,
 }
@@ -240,16 +241,42 @@ impl Sender {
         }
     }
 
+    /// A gap in the live updates invalidates their bases. Keep the references
+    /// to completed messages and tool results: their frames were never skipped
+    /// and a terminal agent_end can depend on them to fit on the wire.
+    pub(crate) fn resnapshot(&mut self, send: &mut Send) {
+        self.flush(send);
+        self.encoder = Encoder {
+            ends: self.encoder.ends.take(),
+            tools: self.encoder.tools.take(),
+            status: self.encoder.status.take(),
+            ..Encoder::new(self.options)
+        };
+    }
+
     /// An omp `events` batch; the subagent frames held back go first, as they came.
     pub fn events(&mut self, batch: &[Value], send: &mut Send) {
         self.flush(send);
-        let out = self.encoder.events(batch).into_owned();
-        self.deliver(EVENTS, Value::Array(out), send);
+        self.send_batch(batch, |out| send(EVENTS, Value::Array(out.into_owned())));
+    }
+
+    /// After a flush, a link can serialize an unchanged batch straight from
+    /// the shared input. The replay harness above takes ownership instead.
+    pub(crate) fn send_batch(
+        &mut self,
+        batch: &[Value],
+        send: impl FnOnce(Cow<'_, [Value]>) -> bool,
+    ) {
+        debug_assert!(self.held.is_empty());
+        if !send(self.encoder.events(batch)) {
+            self.encoder = Encoder::new(self.options);
+        }
     }
 
     /// A subagent frame: sent at once to a device that reads no batches, else held. `Some(generation)`: start the
     /// batch timer for it.
-    pub fn subagent_frame(&mut self, frame: Value, send: &mut Send) -> Option<u64> {
+    pub fn subagent_frame(&mut self, frame: impl Into<Arc<Value>>, send: &mut Send) -> Option<u64> {
+        let frame = frame.into();
         if !self.options.batches {
             let out = self.encoder.subagent_frame(&frame).into_owned();
             self.deliver(SUBAGENT_FRAME, out, send);

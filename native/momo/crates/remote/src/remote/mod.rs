@@ -89,16 +89,25 @@ fn forget_link(id: u64) {
     crate::remotebytes::link_ended(id);
 }
 
-/// The desktop writes on the link task's existing ordered encoder queue.
-pub fn host_event(link: u64, tab: u64, rtab: &str, name: &str, arg: &Value) {
-    let event = host_tabs::TabCommand::Event {
-        tab,
-        rtab: rtab.to_owned(),
-        name: name.to_owned(),
-        arg: serde_json::to_vec(arg).ok(),
-    };
-    if let Some(handle) = state().links.get(&link) {
-        handle.command(Command::HostTab(event));
+/// An in-process fan-out borrows the pool's batch just once. Only the destination and
+/// encoder state belong to a view. Even the size estimate is shared.
+pub fn host_event<'a>(
+    views: impl IntoIterator<Item = (u64, u64, &'a str)>,
+    name: &str,
+    arg: &Value,
+) {
+    let mut event = None;
+    for (link, tab, rtab) in views {
+        let handle = state().links.get(&link).cloned();
+        if let Some(handle) = handle {
+            let event = event
+                .get_or_insert_with(|| host_tabs::Event::new(name.to_owned(), Some(arg.clone())));
+            handle.command(Command::HostTab(host_tabs::TabCommand::Event {
+                tab,
+                rtab: rtab.to_owned(),
+                event: event.clone(),
+            }));
+        }
     }
 }
 pub fn drop_view(link: u64, tab: u64) {
@@ -240,14 +249,19 @@ pub fn register(registry: &mut Registry) {
         let Some(TabEventParams { tab, rtab, name }) = params(&push) else {
             return;
         };
-        let arg = push.bin.take();
+        let arg = match push.bin.take() {
+            Some(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(value) => Some(value),
+                Err(_) => return,
+            },
+            None => None,
+        };
         on_link(
             &push,
             Command::HostTab(host_tabs::TabCommand::Event {
                 tab,
                 rtab,
-                name,
-                arg,
+                event: host_tabs::Event::new(name, arg),
             }),
         );
     });

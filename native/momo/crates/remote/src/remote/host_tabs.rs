@@ -12,9 +12,9 @@
 //! encoded, {} when it goes as it is. `tab` is main's number for one hosted tab (`HostTab`), never reused.
 
 use momo_base::relock::Relock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -27,22 +27,259 @@ use super::events::encoder::{BATCH_INTERVAL, EVENTS, Options, SUBAGENT_FRAME, Se
 use super::events::js;
 use crate::server::{Call, Fault, Registry, Reply};
 
+/// A tab event before a link has encoded it. Undefined (no argument) differs from JSON null.
+#[derive(Debug, Clone)]
+pub struct Event {
+    name: String,
+    arg: Option<Arc<Value>>,
+    stream_bytes: usize,
+}
+
+impl Event {
+    pub fn new(name: String, arg: Option<Value>) -> Self {
+        let stream_bytes = arg
+            .as_ref()
+            .filter(|arg| contains_stream(&name, arg))
+            .map_or(0, retained_bytes);
+        Self {
+            name,
+            arg: arg.map(Arc::new),
+            stream_bytes,
+        }
+    }
+}
+
+/// The only events that may be skipped. A batch with even one such update
+/// must be charged, while the rest of it must get through even at the cap.
+fn update(event: &Value) -> bool {
+    matches!(
+        js::type_of(event),
+        Some("message_update" | "tool_execution_update")
+    )
+}
+
+fn contains_stream(name: &str, arg: &Value) -> bool {
+    match name {
+        EVENTS => arg.as_array().is_some_and(|batch| batch.iter().any(update)),
+        SUBAGENT_FRAME => match js::type_of(arg) {
+            Some("subagent_progress") => true,
+            Some("subagent_event") => update(&arg["payload"]["event"]),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Budget retained data without serializing it. Count the value slots as well as
+/// text, including keys and space for the ordered map's index.
+fn retained_bytes(value: &Value) -> usize {
+    size_of::<Value>()
+        + match value {
+            Value::String(text) => text.capacity(),
+            Value::Array(items) => items.iter().map(retained_bytes).sum(),
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(key, item)| {
+                    size_of::<String>()
+                        + 2 * size_of::<usize>()
+                        + key.capacity()
+                        + retained_bytes(item)
+                })
+                .sum(),
+            _ => 0,
+        }
+}
+
+/// A later progress snapshot or tool output can replace the earlier one.
+/// Text and thinking updates also owe the old increment to windows that
+/// already saw this message (their own slimmer removes the snapshot).
+fn prefix<'a>(previous: &'a Event, next: &Event) -> Option<&'a str> {
+    if previous.name != next.name {
+        return None;
+    }
+    let (old, new) = (previous.arg.as_deref()?, next.arg.as_deref()?);
+    if next.name == SUBAGENT_FRAME {
+        return (new["type"] == "subagent_progress"
+            && old["type"] == "subagent_progress"
+            && new["payload"]["progress"]["id"].is_string()
+            && new["payload"]["progress"]["id"] == old["payload"]["progress"]["id"])
+            .then_some("");
+    }
+    let ([a], [b]) = (old.as_array()?.as_slice(), new.as_array()?.as_slice()) else {
+        return None;
+    };
+    if a["type"] != b["type"] {
+        return None;
+    }
+    if a["type"] == "tool_execution_update" {
+        use super::events::refs::output_text;
+        return (a["toolCallId"].is_string()
+            && a["toolCallId"] == b["toolCallId"]
+            && output_text(b)?.starts_with(output_text(a)?))
+        .then_some("");
+    }
+    let x = &a["assistantMessageEvent"];
+    let y = &b["assistantMessageEvent"];
+    if a["message"]["timestamp"] != b["message"]["timestamp"]
+        || a["messageId"] != b["messageId"]
+        || x["contentIndex"] != y["contentIndex"]
+        || !matches!(js::type_of(x), Some("text_delta" | "thinking_delta"))
+        || x["type"] != y["type"]
+        || !y["delta"].is_string()
+    {
+        return None;
+    }
+    x["delta"].as_str()
+}
+
+/// Each Queued command occupies the same position in the command FIFO as the
+/// data it names. Only the contiguous tail can be replaced under pressure.
+/// Leave half the budget for a growing snapshot, other views and new calls.
+pub(super) const STREAM_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Default, Debug)]
+pub(super) struct StreamQueue {
+    items: VecDeque<Pending>,
+    bytes: usize,
+    adjacent: bool,
+    missed: HashSet<u64>,
+}
+
+#[derive(Debug)]
+struct Pending {
+    tab: u64,
+    rtab: String,
+    event: Event,
+    resnapshot: bool,
+    prefix: String,
+}
+
+impl Pending {
+    fn bytes(&self) -> usize {
+        self.event.stream_bytes
+            + self.prefix.capacity()
+            + self.rtab.capacity()
+            + self.event.name.capacity()
+            + size_of::<Self>()
+            + size_of::<super::Command>()
+    }
+}
+
+impl StreamQueue {
+    pub fn enqueue(
+        &mut self,
+        command: super::Command,
+        shared: &Arc<Mutex<Self>>,
+    ) -> Option<super::Command> {
+        let adjacent = std::mem::take(&mut self.adjacent);
+        if let super::Command::HostTab(TabCommand::Drop { tab }) = &command {
+            self.missed.remove(tab);
+        }
+        let super::Command::HostTab(TabCommand::Event { tab, rtab, event }) = command else {
+            return Some(command);
+        };
+        if event.stream_bytes == 0 {
+            if event.name == EVENTS || event.name == SUBAGENT_FRAME {
+                self.missed.remove(&tab);
+            }
+            return Some(super::Command::HostTab(TabCommand::Event {
+                tab,
+                rtab,
+                event,
+            }));
+        }
+        let mut next = Pending {
+            tab,
+            rtab,
+            event,
+            resnapshot: false,
+            prefix: String::new(),
+        };
+        if adjacent
+            && self.bytes + next.bytes() > STREAM_BYTES / 2
+            && let Some(prev) = self.items.back_mut()
+            && prev.tab == tab
+            && prev.rtab == next.rtab
+            && let Some(delta) = prefix(&prev.event, &next.event)
+            && self.bytes - prev.bytes()
+                + next.bytes()
+                + 2 * (prev.prefix.capacity() + delta.len() + 8)
+                <= STREAM_BYTES
+        {
+            self.bytes -= prev.bytes();
+            next.prefix = std::mem::take(&mut prev.prefix);
+            next.prefix.push_str(delta);
+            self.bytes += next.bytes();
+            next.resnapshot = true;
+            *prev = next;
+            self.adjacent = true;
+            return None;
+        }
+        if self.bytes + next.bytes() > STREAM_BYTES {
+            // Preserve every non-stream item of a mixed batch in place. In
+            // particular a final burst may include approvals and agent_end.
+            let protected = next
+                .event
+                .arg
+                .as_deref()
+                .and_then(Value::as_array)
+                .map(|batch| {
+                    batch
+                        .iter()
+                        .filter(|item| !update(item))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .filter(|batch| !batch.is_empty())
+                .map(|batch| (next.rtab, batch));
+            if protected.is_some() {
+                self.missed.remove(&tab);
+            } else if !self.missed.insert(tab) {
+                // Only one reset is needed until this tab sends data again.
+                return None;
+            }
+            return Some(super::Command::HostTab(TabCommand::Resnapshot {
+                tab,
+                protected,
+            }));
+        }
+        self.missed.remove(&tab);
+        self.bytes += next.bytes();
+        self.items.push_back(next);
+        self.adjacent = true;
+        Some(super::Command::HostTab(TabCommand::Queued(shared.clone())))
+    }
+
+    fn pop(&mut self) -> Pending {
+        let item = self.items.pop_front().expect("one command per stream item");
+        self.bytes -= item.bytes();
+        item
+    }
+}
+
 /// What main asks of a host link's tabs, in the order of the link's other commands.
 #[derive(Debug)]
 pub enum TabCommand {
     /// The device's hello: what it reads beyond whole frames (`LinkSlim`). Sent before main hears of the link.
     Slim(Value),
-    /// One tab event; `arg` is its argument's JSON, `None` for `undefined`.
     Event {
         tab: u64,
         rtab: String,
-        name: String,
-        arg: Option<Vec<u8>>,
+        event: Event,
+    },
+    Queued(Arc<Mutex<StreamQueue>>),
+    Resnapshot {
+        tab: u64,
+        protected: Option<(String, Vec<Value>)>,
     },
     /// A response the omp is about to give: the subagent frames held back for a batch leave first.
-    Flush { tab: u64 },
+    Flush {
+        tab: u64,
+    },
     /// The tab left this link (its device is away or back on another, or it ended): what it holds back is not sent.
-    Drop { tab: u64 },
+    Drop {
+        tab: u64,
+    },
 }
 
 /// What one tab sent on this link.
@@ -51,7 +288,7 @@ struct Wire {
     rtab: String,
     sender: Option<Sender>,
     /// The last `commandsUpdate` list (JSON): stock repeats an unchanged list, which goes no further.
-    commands: Option<Option<Vec<u8>>>,
+    commands: Option<Option<Arc<Value>>>,
 }
 
 /// One host link's tabs: the encoder and sender of each (one per tab and connection), and the batch timers due.
@@ -70,12 +307,27 @@ impl HostTabs {
             TabCommand::Slim(slim) => {
                 self.options = js::truthy(slim.get("events")).then(|| Options::from_value(&slim));
             }
-            TabCommand::Event {
-                tab,
-                rtab,
-                name,
-                arg,
-            } => self.event(tab, rtab, &name, arg, now, out),
+            TabCommand::Event { tab, rtab, event } => self.event(tab, rtab, event, now, out),
+            TabCommand::Queued(queue) => {
+                let mut pending = queue.relock().pop();
+                if !pending.prefix.is_empty() {
+                    let batch = Arc::make_mut(pending.event.arg.as_mut().unwrap());
+                    let delta = &mut batch[0]["assistantMessageEvent"]["delta"];
+                    pending.prefix.push_str(delta.as_str().unwrap());
+                    *delta = Value::String(pending.prefix);
+                }
+                if pending.resnapshot {
+                    self.resnapshot(pending.tab, out);
+                }
+                self.event(pending.tab, pending.rtab, pending.event, now, out)
+            }
+            TabCommand::Resnapshot { tab, protected } => {
+                self.resnapshot(tab, out);
+                if let Some((rtab, batch)) = protected {
+                    let event = Event::new(EVENTS.into(), Some(Value::Array(batch)));
+                    self.event(tab, rtab, event, now, out);
+                }
+            }
             TabCommand::Flush { tab } => {
                 if let Some(wire) = self.tabs.get_mut(&tab)
                     && let Some(sender) = wire.sender.as_mut()
@@ -109,15 +361,26 @@ impl HostTabs {
         }
     }
 
+    /// Flush earlier subagent frames before forgetting the bases. The next
+    /// snapshot is sent whole even if its timestamp or call id stayed the same.
+    fn resnapshot(&mut self, tab: u64, out: &mut dyn FnMut(Vec<u8>)) {
+        if let Some(wire) = self.tabs.get_mut(&tab)
+            && let Some(sender) = wire.sender.as_mut()
+        {
+            sender.resnapshot(&mut encoded(&wire.rtab, out));
+            self.timers.retain(|(_, of, _)| *of != tab);
+        }
+    }
+
     fn event(
         &mut self,
         tab: u64,
         rtab: String,
-        name: &str,
-        arg: Option<Vec<u8>>,
+        Event { name, arg, .. }: Event,
         now: Instant,
         out: &mut dyn FnMut(Vec<u8>),
     ) {
+        let name = name.as_str();
         let wire = self.tabs.entry(tab).or_insert_with(|| Wire {
             rtab: rtab.clone(),
             sender: None,
@@ -130,27 +393,34 @@ impl HostTabs {
             }
             wire.commands = Some(arg.clone());
         }
-        let text = arg.as_deref().map(String::from_utf8_lossy);
         let Some(options) = self.options else {
-            send_tab_event(&wire.rtab, name, text.as_deref(), out);
+            send_whole(&wire.rtab, name, arg.as_deref(), out);
             return;
         };
         let sender = wire.sender.get_or_insert_with(|| Sender::new(options));
         let mut send = encoded(&wire.rtab, out);
         match name {
             EVENTS | SUBAGENT_FRAME => {
-                let Some(Ok(value)) = text.as_deref().map(serde_json::from_str::<Value>) else {
+                let Some(value) = arg else {
                     eprintln!(
                         "momo-core: [remote-host] dropped tab.event {name}: no JSON argument"
                     );
                     return;
                 };
                 if name == EVENTS {
-                    let Value::Array(batch) = value else {
+                    let Some(batch) = value.as_array() else {
                         eprintln!("momo-core: [remote-host] dropped tab.event events: not a batch");
                         return;
                     };
-                    sender.events(&batch, &mut send);
+                    sender.flush(&mut send);
+                    drop(send);
+                    sender.send_batch(batch, |events| {
+                        let arg = match events {
+                            std::borrow::Cow::Borrowed(_) => js::stringify(&value),
+                            std::borrow::Cow::Owned(events) => js::stringify(&Value::Array(events)),
+                        };
+                        send_tab_event(&wire.rtab, EVENTS, Some(&arg), out)
+                    });
                 } else if let Some(generation) = sender.subagent_frame(value, &mut send) {
                     self.timers.push((now + BATCH_INTERVAL, tab, generation));
                 }
@@ -159,10 +429,15 @@ impl HostTabs {
                 // The subagent frames held back for a batch came first and leave first.
                 sender.flush(&mut send);
                 drop(send);
-                send_tab_event(&wire.rtab, name, text.as_deref(), out);
+                send_whole(&wire.rtab, name, arg.as_deref(), out);
             }
         }
     }
+}
+
+fn send_whole(rtab: &str, name: &str, arg: Option<&Value>, out: &mut dyn FnMut(Vec<u8>)) {
+    let json = arg.map(|value| serde_json::to_string(value).expect("JSON value"));
+    send_tab_event(rtab, name, json.as_deref(), out);
 }
 
 /// The sender's `send`: one encoded tab event of `rtab`; false when some of it did not go out.

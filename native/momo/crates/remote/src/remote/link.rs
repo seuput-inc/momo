@@ -8,7 +8,9 @@
 //! `remote.listen`, `remote.check`, `remote.close`, `remote.destroy` (pushes, in the order main sent them). The link
 //! tells main `remote.message` (the JSON as the event's bytes), `remote.checked` and `remote.closed`.
 
+use momo_base::relock::Relock;
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -16,7 +18,7 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 
 use super::codec::{self, FrameDecoder, Incoming, Opener, Outgoing, Sealer};
@@ -229,7 +231,8 @@ impl Conn {
         options: LinkOptions,
     ) -> Link {
         let (link, receiver) = channel();
-        self.run(id, events, liveness, options, receiver);
+        let (task, writer) = self.task(id, events, liveness, options);
+        task.start(writer, receiver, Some(link.signals.clone()));
         link
     }
 
@@ -242,6 +245,17 @@ impl Conn {
         options: LinkOptions,
         receiver: mpsc::UnboundedReceiver<Command>,
     ) {
+        let (task, writer) = self.task(id, events, liveness, options);
+        task.start(writer, receiver, None);
+    }
+
+    fn task(
+        self,
+        id: u64,
+        events: Events,
+        liveness: Liveness,
+        options: LinkOptions,
+    ) -> (Task, OwnedWriteHalf) {
         let Conn {
             reader,
             writer,
@@ -276,7 +290,7 @@ impl Conn {
             last_received: Instant::now(),
             host_tabs: HostTabs::default(),
         };
-        tokio::spawn(task.run(writer, receiver));
+        (task, writer)
     }
 
     /// Turns deflating on before the link runs (the host, after its hello).
@@ -328,18 +342,74 @@ pub type Router = std::sync::Arc<dyn Fn(&str, &mut Vec<u8>) -> bool + Send + Syn
 /// A link's handle and the queue its task will read.
 pub fn channel() -> (Link, mpsc::UnboundedReceiver<Command>) {
     let (commands, receiver) = mpsc::unbounded_channel();
-    (Link { commands }, receiver)
+    (
+        Link {
+            commands,
+            stream: Default::default(),
+            signals: Default::default(),
+        },
+        receiver,
+    )
+}
+
+/// These deadlines and destruction must reach the link even while the
+/// ordered command queue is paused behind a full socket writer.
+#[derive(Default)]
+struct Signals {
+    changed: Notify,
+    pending: Mutex<PendingSignals>,
+}
+
+#[derive(Default)]
+struct PendingSignals {
+    destroy: Option<Reason>,
+    close: Option<Instant>,
+    check: Option<Instant>,
+    replies: Vec<oneshot::Sender<bool>>,
 }
 
 /// A running link's handle.
 #[derive(Clone)]
 pub struct Link {
     commands: mpsc::UnboundedSender<Command>,
+    stream: Arc<Mutex<host_tabs::StreamQueue>>,
+    signals: Arc<Signals>,
 }
 
 impl Link {
     pub fn command(&self, command: Command) {
-        let _ = self.commands.send(command);
+        if self.commands.is_closed() {
+            return;
+        }
+        match command {
+            Command::Destroy(reason) => {
+                self.signals.pending.relock().destroy.get_or_insert(reason);
+                self.signals.changed.notify_one();
+                return;
+            }
+            Command::Check { window, reply } => {
+                let mut pending = self.signals.pending.relock();
+                pending.check.get_or_insert(Instant::now() + window);
+                pending.replies.extend(reply);
+                self.signals.changed.notify_one();
+                return;
+            }
+            Command::Close => {
+                // Arm the grace deadline immediately. The FIFO marker still
+                // flushes all earlier commands before shutting down the writer.
+                self.signals
+                    .pending
+                    .relock()
+                    .close
+                    .get_or_insert(Instant::now() + CLOSE_GRACE);
+                self.signals.changed.notify_one();
+            }
+            _ => {}
+        }
+        let mut stream = self.stream.relock();
+        if let Some(command) = stream.enqueue(command, &self.stream) {
+            let _ = self.commands.send(command);
+        }
     }
 
     /// Resolves once the link's task is gone: its end told (`link_ended`, and what that wrote) and its commands
@@ -351,8 +421,7 @@ impl Link {
     /// A link whose commands the test reads instead of a socket.
     #[cfg(test)]
     pub fn detached() -> (Link, mpsc::UnboundedReceiver<Command>) {
-        let (commands, read) = mpsc::unbounded_channel();
-        (Link { commands }, read)
+        channel()
     }
 }
 
@@ -428,8 +497,36 @@ struct Task {
 }
 
 impl Task {
-    async fn run(mut self, writer: OwnedWriteHalf, mut commands: mpsc::UnboundedReceiver<Command>) {
-        let (frames, writer) = spawn_writer(writer);
+    fn start(
+        self,
+        writer: OwnedWriteHalf,
+        commands: mpsc::UnboundedReceiver<Command>,
+        signals: Option<Arc<Signals>>,
+    ) {
+        tokio::spawn(async move {
+            // The host publishes the link before hello and starts us under
+            // the registry lock. Read that handle only on the spawned task.
+            let signals = signals
+                .or_else(|| {
+                    super::state()
+                        .links
+                        .get(&self.id)
+                        .map(|link| link.signals.clone())
+                })
+                .unwrap_or_default();
+            let (frames, writer) =
+                spawn_writer(writer, Duration::from_millis(self.liveness.dead_ms));
+            self.run(frames, writer, commands, signals).await;
+        });
+    }
+
+    async fn run(
+        mut self,
+        frames: Frames,
+        mut writer: tokio::task::JoinHandle<()>,
+        mut commands: mpsc::UnboundedReceiver<Command>,
+        signals: Arc<Signals>,
+    ) {
         let mut traffic = self.traffic.as_ref().map(|_| LinkTraffic::new());
         let mut traffic_since = crate::clock::now_ms();
         let every = self.traffic.as_ref().map(|options| options.every);
@@ -438,16 +535,50 @@ impl Task {
         let mut ping = tokio::time::interval_at(Instant::now() + ping_every, ping_every);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut frames = Some(frames);
+        let mut pending = VecDeque::new();
+        let mut heartbeats = Heartbeats::default();
         let mut chunk = vec![0u8; 64 * 1024];
         let reason = 'link: loop {
             if self.listening
-                && let Some(reason) = self.drain(frames.as_ref(), traffic.as_mut())
+                && let Some(reason) = self.drain(&mut heartbeats, traffic.as_mut())
             {
                 break 'link reason;
             }
             let far = Instant::now() + Duration::from_secs(86_400);
+            // Seal at most one command or batch flush ahead. While awaiting
+            // space, only inbound traffic and control work can advance.
+            if pending.is_empty()
+                && self.closing.is_none()
+                && let Some((json, kind)) = heartbeats.next()
+            {
+                let bytes = send(&mut self.sender, &mut pending, traffic.as_mut(), json);
+                self.wire(true, bytes, Some(kind));
+            }
+            let blocked = !pending.is_empty();
             let batch = self.host_tabs.deadline();
             tokio::select! {
+                _ = signals.changed.notified() => {
+                    let signal = std::mem::take(&mut *signals.pending.relock());
+                    if let Some(reason) = signal.destroy {
+                        break 'link reason;
+                    }
+                    if let Some(deadline) = signal.close {
+                        self.closing.get_or_insert(deadline);
+                    }
+                    if let Some(deadline) = signal.check {
+                        self.check_replies.extend(signal.replies);
+                        if self.check.is_none() {
+                            self.check = Some(deadline);
+                            heartbeats.ping = true;
+                        }
+                    }
+                }
+                _ = &mut writer, if frames.is_some() => break 'link Reason::Closed,
+                queued = async { frames.as_ref().unwrap().enqueue(&mut pending).await }, if blocked => {
+                    if !queued {
+                        break 'link Reason::Closed;
+                    }
+                }
                 read = self.reader.reader.read(&mut chunk), if !self.reader.ended => match read {
                     Ok(0) | Err(_) => {
                         self.reader.ended = true;
@@ -458,11 +589,11 @@ impl Task {
                         Err(_) => break 'link Reason::Protocol,
                     },
                 },
-                command = commands.recv() => match command {
+                command = commands.recv(), if !blocked => match command {
                     None => break 'link Reason::Local,
                     Some(Command::Send(json)) => {
-                        if self.closing.is_none() {
-                            let bytes = send(&mut self.sender, frames.as_ref(), traffic.as_mut(), &json);
+                        if frames.is_some() {
+                            let bytes = send(&mut self.sender, &mut pending, traffic.as_mut(), &json);
                             self.wire(true, bytes, None);
                         }
                     }
@@ -483,41 +614,31 @@ impl Task {
                             ping.reset();
                         }
                     }
-                    Some(Command::Check { window, reply }) => {
-                        self.check_replies.extend(reply);
-                        if self.check.is_none() {
-                            self.check = Some(Instant::now() + window);
-                            let bytes = send(&mut self.sender, frames.as_ref(), traffic.as_mut(), PING);
-                            self.wire(true, bytes, Some("ping"));
-                        }
-                    }
+                    Some(Command::Check { .. } | Command::Destroy(_)) => unreachable!("sent via signals"),
                     Some(Command::Close) => {
-                        if self.closing.is_none() {
-                            self.closing = Some(Instant::now() + CLOSE_GRACE);
-                            // The writer flushes what is queued, then ends the socket.
-                            frames = None;
-                        }
+                        self.closing.get_or_insert(Instant::now() + CLOSE_GRACE);
+                        frames = None;
                     }
-                    Some(Command::Destroy(reason)) => break 'link reason,
                     Some(Command::HostTab(command)) => {
                         let mut out = Vec::new();
                         self.host_tabs.command(command, Instant::now(), &mut |json| out.push(json));
-                        self.send_host(frames.as_ref(), traffic.as_mut(), out);
+                        if frames.is_some() {
+                            self.send_host(&mut pending, traffic.as_mut(), out);
+                        }
                     }
                 },
-                () = sleep_until(batch.unwrap_or(far)), if batch.is_some() => {
+                () = sleep_until(batch.unwrap_or(far)), if !blocked && batch.is_some() => {
                     let mut out = Vec::new();
                     self.host_tabs.due(Instant::now(), &mut |json| out.push(json));
-                    self.send_host(frames.as_ref(), traffic.as_mut(), out);
+                    if frames.is_some() {
+                        self.send_host(&mut pending, traffic.as_mut(), out);
+                    }
                 },
                 _ = ping.tick(), if self.listening => {
                     if self.last_received.elapsed() >= Duration::from_millis(self.liveness.dead_ms) {
                         break 'link Reason::Dead;
                     }
-                    if self.closing.is_none() {
-                        let bytes = send(&mut self.sender, frames.as_ref(), traffic.as_mut(), PING);
-                        self.wire(true, bytes, Some("ping"));
-                    }
+                    heartbeats.ping = true;
                 },
                 () = sleep_until(self.check.unwrap_or(far)), if self.check.is_some() => break 'link Reason::Dead,
                 () = sleep_until(self.closing.unwrap_or(far)), if self.closing.is_some() => break 'link Reason::Local,
@@ -547,7 +668,7 @@ impl Task {
     /// Delivers what is pending; `Some` when a frame was bad (the link ends `protocol`).
     fn drain(
         &mut self,
-        frames: Option<&mpsc::UnboundedSender<Vec<u8>>>,
+        heartbeats: &mut Heartbeats,
         mut traffic: Option<&mut LinkTraffic>,
     ) -> Option<Reason> {
         while let Some(payload) = self.reader.pending.pop_front() {
@@ -586,10 +707,7 @@ impl Task {
             match kind.as_str() {
                 "ping" => {
                     self.wire(false, wire_bytes, Some("ping"));
-                    if self.closing.is_none() {
-                        let bytes = send(&mut self.sender, frames, traffic.as_deref_mut(), PONG);
-                        self.wire(true, bytes, Some("pong"));
-                    }
+                    heartbeats.pongs = heartbeats.pongs.saturating_add(1);
                 }
                 "pong" => self.wire(false, wire_bytes, Some("pong")),
                 kind if self
@@ -614,15 +732,12 @@ impl Task {
     /// main never had it.
     fn send_host(
         &mut self,
-        frames: Option<&mpsc::UnboundedSender<Vec<u8>>>,
+        pending: &mut VecDeque<Vec<u8>>,
         mut traffic: Option<&mut LinkTraffic>,
         out: Vec<Vec<u8>>,
     ) {
         for json in out {
-            if self.closing.is_some() {
-                return;
-            }
-            let bytes = send(&mut self.sender, frames, traffic.as_deref_mut(), &json);
+            let bytes = send(&mut self.sender, pending, traffic.as_deref_mut(), &json);
             if host_tabs::echoes() {
                 self.events.send_bin(
                     "remote.hostSent",
@@ -693,11 +808,10 @@ async fn maybe_sleep(sleep: &mut Option<TrafficSleep>) {
 /// bytes, 0 when nothing was sent.
 fn send(
     conn: &mut Sender,
-    frames: Option<&mpsc::UnboundedSender<Vec<u8>>>,
+    pending: &mut VecDeque<Vec<u8>>,
     traffic: Option<&mut LinkTraffic>,
     json: &[u8],
 ) -> usize {
-    let Some(frames) = frames else { return 0 };
     let body = match conn.outgoing.body(json) {
         Ok(body) => body,
         Err(error) => {
@@ -718,23 +832,93 @@ fn send(
         }
     };
     let bytes = frame.len();
+    pending.push_back(frame);
     if let Some(traffic) = traffic {
         traffic.record(Direction::Tx, json, bytes);
     }
-    if frames.send(frame).is_ok() && in_context {
+    if in_context {
         conn.outgoing.commit(json);
     }
     bytes
 }
 
+// While the socket stalls, retain heartbeat work as counters, never a
+// growing list of encrypted frames. Each incoming ping still earns a pong.
+#[derive(Default)]
+struct Heartbeats {
+    ping: bool,
+    pongs: usize,
+}
+
+impl Heartbeats {
+    fn next(&mut self) -> Option<(&'static [u8], &'static str)> {
+        if self.pongs > 0 {
+            self.pongs -= 1;
+            Some((PONG, "pong"))
+        } else if std::mem::take(&mut self.ping) {
+            Some((PING, "ping"))
+        } else {
+            None
+        }
+    }
+}
+
+// A sealed frame can never be discarded: the next one may already rely on
+// its deflate dictionary. Wait here, so a slow socket puts pressure on the
+// unencoded events. A single legal frame larger than the budget goes alone.
+const WRITE_BYTES: usize = 4 * 1024 * 1024;
+struct Frames {
+    bytes: Arc<Semaphore>,
+    queue: mpsc::Sender<(Vec<u8>, OwnedSemaphorePermit)>,
+}
+
+impl Frames {
+    fn new() -> (Self, mpsc::Receiver<(Vec<u8>, OwnedSemaphorePermit)>) {
+        let (queue, read) = mpsc::channel(128);
+        (
+            Self {
+                bytes: Arc::new(Semaphore::new(WRITE_BYTES)),
+                queue,
+            },
+            read,
+        )
+    }
+
+    // Cancellation safe: the frame remains at the front until both
+    // reservations are held. The link may select a read or a timer instead.
+    async fn enqueue(&self, pending: &mut VecDeque<Vec<u8>>) -> bool {
+        let charge = pending[0].len().min(WRITE_BYTES) as u32;
+        let Ok(permit) = self.bytes.clone().acquire_many_owned(charge).await else {
+            return false;
+        };
+        let Ok(slot) = self.queue.reserve().await else {
+            return false;
+        };
+        slot.send((pending.pop_front().unwrap(), permit));
+        true
+    }
+
+    #[cfg(test)]
+    async fn fill(&self, frame: Vec<u8>) -> bool {
+        self.enqueue(&mut VecDeque::from([frame])).await
+    }
+}
+
 fn spawn_writer(
     mut writer: OwnedWriteHalf,
-) -> (mpsc::UnboundedSender<Vec<u8>>, tokio::task::JoinHandle<()>) {
-    let (frames, mut queue) = mpsc::unbounded_channel::<Vec<u8>>();
+    timeout: Duration,
+) -> (Frames, tokio::task::JoinHandle<()>) {
+    let (frames, mut queue) = Frames::new();
     let task = tokio::spawn(async move {
-        while let Some(frame) = queue.recv().await {
-            if writer.write_all(&frame).await.is_err() {
-                return;
+        while let Some((frame, _permit)) = queue.recv().await {
+            // Enqueue can be waiting for this write's permit. Bound a
+            // stalled socket, allowing a large frame to keep making progress.
+            let mut rest = frame.as_slice();
+            while !rest.is_empty() {
+                match tokio::time::timeout(timeout, writer.write(rest)).await {
+                    Ok(Ok(n)) if n > 0 => rest = &rest[n..],
+                    _ => return,
+                }
             }
         }
         let _ = writer.shutdown().await;
@@ -751,6 +935,17 @@ mod tests {
     const KEY_AB: [u8; 32] = [7; 32];
     const KEY_BA: [u8; 32] = [9; 32];
 
+    async fn sockets() -> (Conn, Conn) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (dialed, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
+        let mut a = Conn::new(dialed.unwrap());
+        let mut b = Conn::new(accepted.unwrap().0);
+        a.secure(&KEY_AB, &KEY_BA);
+        b.secure(&KEY_BA, &KEY_AB);
+        (a, b)
+    }
+
     /// A link (`a`, run as main holds it) and the raw other end (`b`), sealed both ways.
     async fn pair(
         liveness: Liveness,
@@ -760,13 +955,7 @@ mod tests {
         mpsc::UnboundedReceiver<Frame>,
         mpsc::UnboundedSender<Frame>,
     ) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (dialed, accepted) = tokio::join!(TcpStream::connect(address), listener.accept());
-        let mut a = Conn::new(dialed.unwrap());
-        let mut b = Conn::new(accepted.unwrap().0);
-        a.secure(&KEY_AB, &KEY_BA);
-        b.secure(&KEY_BA, &KEY_AB);
+        let (a, b) = sockets().await;
         let (events, keep, frames) = Events::capture();
         let link = a.into_link(1, events, liveness, LinkOptions::default());
         (link, b, frames, keep)
@@ -787,6 +976,132 @@ mod tests {
                 return head["data"]["reason"].as_str().unwrap().to_owned();
             }
         }
+    }
+
+    // Hold the writer's receiver instead of guessing the OS socket buffer
+    // size or how long it will take to fill. The read side is real TCP.
+    async fn stalled_writer(fill_bytes: bool) {
+        let (conn, mut peer) = sockets().await;
+        let (events, _keep, mut received) = Events::capture();
+        let (task, _socket) = conn.task(
+            super::super::next_id(),
+            events,
+            Liveness::default(),
+            LinkOptions {
+                listen: true,
+                ..Default::default()
+            },
+        );
+        let (frames, _stalled) = Frames::new();
+        if fill_bytes {
+            assert!(frames.fill(vec![0; WRITE_BYTES]).await);
+        } else {
+            for _ in 0..frames.queue.max_capacity() {
+                assert!(frames.fill(vec![0]).await);
+            }
+        }
+        let (link, commands) = channel();
+        let stop = tokio::spawn(std::future::pending());
+        let run = task.run(frames, stop, commands, link.signals.clone());
+        tokio::pin!(run);
+        link.command(Command::Send(br#"{"t":"queued"}"#.to_vec()));
+        assert!(futures_util::poll!(&mut run).is_pending());
+        let (reply, alive) = oneshot::channel();
+        link.command(Command::Check {
+            window: Duration::from_secs(5),
+            reply: Some(reply),
+        });
+        assert!(futures_util::poll!(&mut run).is_pending());
+        let control = async {
+            peer.send_json(PING).await.unwrap();
+            peer.send_json(br#"{"t":"res","id":7}"#).await.unwrap();
+            assert!(alive.await.unwrap());
+            assert_eq!(
+                event(&received.recv().await.unwrap()).0["event"],
+                "remote.checked"
+            );
+            let (header, body) = event(&received.recv().await.unwrap());
+            assert_eq!(header["event"], "remote.message");
+            assert_eq!(body.unwrap(), br#"{"t":"res","id":7}"#);
+            link.command(Command::Destroy(Reason::Local));
+            assert_eq!(closed(&mut received).await, "local");
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(run, control);
+        })
+        .await
+        .expect("input and destroy must not wait for the socket writer");
+    }
+
+    #[tokio::test]
+    async fn stalled_writer_at_byte_limit_allows_inbound_response_and_destroy() {
+        stalled_writer(true).await;
+    }
+
+    #[tokio::test]
+    async fn stalled_writer_at_frame_limit_allows_inbound_response_and_destroy() {
+        stalled_writer(false).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_writer_does_not_hold_up_check_or_close_deadlines() {
+        for (command, deadline, reason) in [
+            (
+                Command::Check {
+                    window: Duration::from_secs(3),
+                    reply: None,
+                },
+                Duration::from_secs(3),
+                "dead",
+            ),
+            (Command::Close, CLOSE_GRACE, "local"),
+        ] {
+            let (conn, _peer) = sockets().await;
+            let (events, _keep, mut received) = Events::capture();
+            let (task, _socket) = conn.task(
+                super::super::next_id(),
+                events,
+                Liveness::default(),
+                LinkOptions::default(),
+            );
+            let (frames, _stalled) = Frames::new();
+            assert!(frames.fill(vec![0; WRITE_BYTES]).await);
+            let (link, commands) = channel();
+            let writer = tokio::spawn(std::future::pending());
+            let run = task.run(frames, writer, commands, link.signals.clone());
+            tokio::pin!(run);
+            link.command(Command::Send(PING.to_vec()));
+            assert!(futures_util::poll!(&mut run).is_pending());
+            let start = Instant::now();
+            link.command(command);
+            tokio::time::timeout(deadline + Duration::from_millis(100), run)
+                .await
+                .unwrap();
+            assert!(start.elapsed() >= deadline);
+            assert_eq!(closed(&mut received).await, reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn writer_keeps_its_byte_charge_through_the_write_and_admits_a_large_frame_alone() {
+        let (frames, mut queue) = Frames::new();
+        assert!(frames.fill(vec![1; WRITE_BYTES - 3]).await);
+        let writing = queue.recv().await.unwrap();
+        assert_eq!(frames.bytes.available_permits(), 3);
+        let next = frames.fill(vec![2; 4]);
+        tokio::pin!(next);
+        assert!(futures_util::poll!(&mut next).is_pending());
+        assert!(queue.try_recv().is_err());
+        drop(writing);
+        assert!(next.await);
+        let large = frames.fill(vec![3; WRITE_BYTES + 1]);
+        tokio::pin!(large);
+        assert!(futures_util::poll!(&mut large).is_pending());
+        assert_eq!(queue.recv().await.unwrap().0, [2; 4]);
+        assert!(large.await);
+        assert_eq!(frames.bytes.available_permits(), 0);
+        assert_eq!(queue.recv().await.unwrap().0.len(), WRITE_BYTES + 1);
+        assert_eq!(frames.bytes.available_permits(), WRITE_BYTES);
     }
 
     #[tokio::test(start_paused = true)]
