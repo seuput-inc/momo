@@ -39,6 +39,16 @@ const WRAPPING_QUOTES = /^(?:"([^"]*)"|“([^“”]*)”|`([^`]*)`|'([^']*)')$/
 const LIST_MARKER = /^(?:\d{1,2}[.)]|[-*•])\s+/;
 const CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 
+/** Reject stranded markers and dotted token prefixes. Only apply the short-word check to dotted ASCII tokens. */
+function candidateFragment(text: string): boolean {
+	// Older suggestions may already have lost the final period in "v0.".
+	if (/^(?:v\d*|\d{1,2}[):])$/i.test(text)) return true;
+	if (!text.endsWith(".")) return false;
+	const stem = text.replace(/\.+$/, "");
+	if (/^(?:[a-z]?[\d.]+|e\.g|i\.e)$/i.test(stem)) return true;
+	return /^[a-z\d]{1,3}$/i.test(stem) && !/^(?:go|do|ok|no|yes|run|try|fix|add|ask|why|how)$/i.test(stem);
+}
+
 /** Collapse whitespace, drop control characters; the single-line form every candidate takes. */
 export function oneLine(text: string): string {
 	return text.replace(CONTROL_CHARS, "").replace(/\s+/g, " ").trim();
@@ -353,6 +363,8 @@ export function cleanCandidateLine(line: string, register?: KoreanRegister, voic
 	if (text.endsWith(":")) return undefined;
 	// Checked on the whole line: one sentence in the assistant's voice means the model was answering, not predicting.
 	if (isAssistantVoice(text) || PROMPT_WORDS.test(text)) return undefined;
+	// Check while the period still distinguishes a list marker ("1.") from an answer ("1").
+	if (candidateFragment(text)) return undefined;
 	if (voice) text = inUserVoice(text, voice);
 	// Before the length limit: 반말 is shorter, so a converted line may fit where the polite one did not.
 	const voiced = matchRegister(text, register);
@@ -362,9 +374,9 @@ export function cleanCandidateLine(line: string, register?: KoreanRegister, voic
 /** A chip can be sent directly. Reject commands, even in an old host's cached results. Ignore spacing
  * between CJK characters, while preserving word boundaries and punctuation in names like C++ and C#. */
 export function candidateKey(text: string): string {
-	const line = oneLine(text)
-		.toLowerCase()
-		.replace(/[\s.!?。！？]+$/u, "");
+	const original = oneLine(text);
+	if (candidateFragment(original)) return "";
+	const line = original.toLowerCase().replace(/[\s.!?。！？]+$/u, "");
 	if (line === "none" || commandPrefix(line) || !/[\p{L}\p{N}]/u.test(line)) return "";
 	return line.replace(/ /gu, (space, index: number) =>
 		CJK.test(line[index - 1] ?? "") && CJK.test(line[index + 1] ?? "") ? "" : space,
@@ -594,6 +606,24 @@ export interface CleanOptions {
 	max?: number;
 }
 
+/** Some models wrap the requested lines in JSON. Never show the envelope or a partially written array. */
+function candidateLines(reply: string): string[] {
+	const body = reply
+		.trim()
+		.replace(/^```(?:json)?\s*/i, "")
+		.replace(/```$/, "")
+		.trim();
+	// A label such as "[CI] ..." still starts an ordinary line.
+	if (!/^[[{]/.test(body) || /^\[[^"\]\n]+\]\s/.test(body)) return reply.split(/\r?\n/);
+	try {
+		const parsed: unknown = JSON.parse(body);
+		const items = parsed && typeof parsed === "object" && "candidates" in parsed ? parsed.candidates : parsed;
+		return Array.isArray(items) ? items.filter(item => typeof item === "string" && !/[\r\n]/.test(item)) : [];
+	} catch {
+		return [];
+	}
+}
+
 /**
  * The model's reply → ranked candidates: best first, one line each, in the user's register, deduplicated, none
  * restating a message the user already sent, at most {@link MAX_CANDIDATES}. A reply that starts with NONE, or has
@@ -601,7 +631,7 @@ export interface CleanOptions {
  */
 export function cleanCandidates(reply: string, options: CleanOptions = {}): string[] {
 	const max = options.max ?? MAX_CANDIDATES;
-	const lines = reply.split(/\r?\n/).filter(line => line.trim() !== "");
+	const lines = candidateLines(reply).filter(line => line.trim() !== "");
 	const first = lines[0];
 	if (first === undefined || /^\s*none\.?\s*$/i.test(first)) return [];
 	const seen = new Set<string>();

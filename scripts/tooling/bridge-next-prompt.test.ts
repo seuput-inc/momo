@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { NextPromptState, NextPromptUpdate } from "../../resources/gui-bridge/modes/next-prompt-contracts";
 import {
+	NEXT_PROMPT_ENTRY,
+	type NextPromptState,
+	type NextPromptUpdate,
+} from "../../resources/gui-bridge/modes/next-prompt-contracts";
+import {
+	cleanCandidateLine,
 	cleanCandidates,
 	renderTranscript,
 	SentMessages,
@@ -48,7 +53,7 @@ function rig() {
 			if (frame.type === "next_prompt_update") updates.push(frame);
 		},
 	};
-	const calls: Array<{ signal: AbortSignal; answer(text: string): void }> = [];
+	const calls: Array<{ signal: AbortSignal; answer(text: string, stopReason?: string): void }> = [];
 	const model = { provider: "test", id: "smol" };
 	setNextPromptStock({
 		shouldSkipHistory: draft => draft.startsWith("secret"),
@@ -59,7 +64,7 @@ function rig() {
 			// Even when the provider ignores cancellation the bridge must drop its late answer.
 			calls.push({
 				signal: (options as { signal: AbortSignal }).signal,
-				answer: text => pending.resolve({ content: [{ type: "text", text }] }),
+				answer: (text, stopReason) => pending.resolve({ content: [{ type: "text", text }], stopReason }),
 			});
 			return pending.promise;
 		},
@@ -227,6 +232,70 @@ it("filters command chips and formatting duplicates without merging C++ and C#",
 		"Check C#",
 	];
 	expect(cleanCandidates(lines.join("\n"))).toEqual(["로그 보여줘", "Check C++", "Check C#"]);
+});
+
+it("keeps dots in versions, filenames and decimals even when only the first sentence fits", () => {
+	for (const first of [
+		"v0.18.10 배포 진행 상황 알려줘",
+		"0.18.9 변경 사항 알려줘",
+		"file.ts 수정해줘",
+		"Compare 1.25 and 2.5",
+	]) {
+		expect(cleanCandidates(first)).toEqual([first]);
+		const tail = "word ".repeat(20);
+		expect(cleanCandidates(`${first}. ${tail}`)).toEqual([`${first}.`]);
+		expect(cleanCandidates(`${first} ${tail}`)).toEqual([]);
+	}
+});
+
+it("promotes a complete request before publishing and remembering a suggestion", async () => {
+	const { run, calls, session, updates, state } = rig();
+	session.messages = [{ role: "assistant", content: "v0.18.10 배포" }];
+	await run("next_prompt_refresh", { reason: "switch" });
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	const status = "v0.18.10 배포 진행 상황 알려줘";
+	calls[0].answer(`1. "v0."\r\n2. ${status}\r\n3. 테스트 돌려줘`);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(updates[0]?.candidates).toEqual([status, "테스트 돌려줘"]);
+	expect((await state()).last?.candidates).toEqual(updates[0].candidates);
+});
+
+it("only keeps finished lines when the model runs out of tokens", async () => {
+	const { run, calls, updates } = rig();
+	await run("next_prompt_refresh", { reason: "switch" });
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	calls[0].answer("Show the logs\nCheck the relea", "length");
+	await vi.advanceTimersByTimeAsync(0);
+	expect(updates[0]?.candidates).toEqual(["Show the logs"]);
+});
+
+it("filters earlier fragments when reading a journaled suggestion", async () => {
+	const { session, state } = rig();
+	session.sessionManager.getBranch = () => [
+		{ type: "custom", customType: NEXT_PROMPT_ENTRY, data: { candidates: ["v0.", "v0", "Continue"], at: 1 } },
+	];
+	expect((await state()).last?.candidates).toEqual(["Continue"]);
+});
+
+it("drops fragments before the limit without rejecting short instructions", () => {
+	expect(cleanCandidateLine('1. "v0."')).toBeUndefined();
+	const lines = "v0.\n1.\nV12.\nv0.18.\netc.\nab.\nabc.\n- 계속해\nContinue\nGo ahead";
+	expect(cleanCandidates(lines)).toEqual(["계속해", "Continue", "Go ahead"]);
+	expect(cleanCandidates(lines, { style: ["확인해줘"] })).toEqual(["계속해", "Continue", "Go ahead"]);
+	expect(cleanCandidates("진행해\n테스트 돌려줘\nRun.")).toEqual(["진행해", "테스트 돌려줘", "Run."]);
+	expect(cleanCandidates("진행해\nGo ahead\nContinue", { decisionPending: true })).toEqual([
+		"진행해",
+		"Go ahead",
+		"Continue",
+	]);
+});
+
+it("cleans each message in a structured reply and ignores incomplete JSON", () => {
+	const candidates = [null, "v0.", 1, "/reset", "계속해", "Continue"];
+	expect(cleanCandidates(JSON.stringify(candidates))).toEqual(["계속해", "Continue"]);
+	expect(cleanCandidates(`\`\`\`json\n${JSON.stringify({ candidates })}\n\`\`\``)).toEqual(["계속해", "Continue"]);
+	expect(cleanCandidates('["v0.", "Che')).toEqual([]);
+	expect(cleanCandidates("[CI] 로그 확인해줘\nContinue")).toEqual(["[CI] 로그 확인해줘", "Continue"]);
 });
 
 it("keeps weighted subsequence scores with repeated and reordered units", () => {

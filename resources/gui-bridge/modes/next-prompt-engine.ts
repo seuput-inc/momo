@@ -51,6 +51,7 @@ import {
 	buildAppState,
 	buildInlineRequest,
 	buildSuggestionRequest,
+	candidateKey,
 	classifyFailure,
 	cleanCandidates,
 	cleanInlineReply,
@@ -397,7 +398,9 @@ function journaled(data: unknown): Kept | null {
 	if (typeof data !== "object" || data === null) return null;
 	const value = data as Record<string, unknown>;
 	if (!Array.isArray(value.candidates) || typeof value.at !== "number") return null;
-	const candidates = value.candidates.filter((text): text is string => typeof text === "string" && text.trim() !== "");
+	const candidates = value.candidates.filter(
+		(text): text is string => typeof text === "string" && candidateKey(text) !== "",
+	);
 	const used = value.used as Record<string, unknown> | undefined;
 	return {
 		...(typeof value.id === "string" ? { id: value.id } : {}),
@@ -669,7 +672,9 @@ async function generate(trigger: NextPromptTrigger, signal: AbortSignal): Promis
 		}
 		lastModel = resolved.used;
 		const decisionPending = awaitsDecision(messages, judged);
-		const candidates = cleanCandidates(text, {
+		// At the output limit the last line may end in the middle of a word.
+		const complete = message.stopReason === "length" ? text.slice(0, text.lastIndexOf("\n") + 1) : text;
+		const candidates = cleanCandidates(complete, {
 			register,
 			sent: new SentMessages(sent),
 			work: new WorkInHand(workInHandTexts(messages, sessionExtras(session), decisionPending), sent),

@@ -560,9 +560,38 @@ fn assistant_voice(line: &str) -> bool {
     .any(|lead| lower.starts_with(lead))
 }
 
+/// Match `candidateFragment` in the bridge. Short commands can be complete even with a period.
+fn fragment(text: &str) -> bool {
+    let stem = text.trim_end_matches('.');
+    if stem
+        .strip_prefix(['v', 'V'])
+        .is_some_and(|rest| rest.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return true;
+    }
+    if stem == text {
+        return false;
+    }
+    let digits = stem
+        .strip_prefix(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(stem);
+    if digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return true;
+    }
+    match stem.to_ascii_lowercase().as_str() {
+        "go" | "do" | "ok" | "no" | "yes" | "run" | "try" | "fix" | "add" | "ask" | "why"
+        | "how" => false,
+        "e.g" | "i.e" => true,
+        _ => stem.len() <= 3 && stem.bytes().all(|b| b.is_ascii_alphanumeric()),
+    }
+}
+
 /// Match the bridge's `candidateKey`. Preserve meaningful punctuation (C++ vs C#) and word boundaries.
 /// A suggestion can be sent directly, so never return a composer command or queue shorthand.
 fn candidate_key(text: &str) -> Option<String> {
+    if fragment(text) {
+        return None;
+    }
     let text = text.trim_end_matches(['.', '!', '?', '。', '！', '？', ' ']);
     if text.starts_with(['/', '!', '$'])
         || text.starts_with("->")
@@ -595,10 +624,46 @@ fn fit(line: &str) -> Option<String> {
     }
     let end = line
         .char_indices()
-        .find(|(_, c)| matches!(c, '.' | '?' | '!' | '。' | '？' | '！'))
+        .find(|&(at, c)| {
+            matches!(c, '。' | '？' | '！')
+                || (matches!(c, '.' | '?' | '!') && line[at + 1..].starts_with(char::is_whitespace))
+        })
         .map(|(at, c)| at + c.len_utf8())?;
     let first = line[..end].trim();
     (first.chars().count() <= max && !first.is_empty()).then(|| first.to_owned())
+}
+
+/// Like the bridge's `candidateLines`, accept an array of messages but never show JSON as a suggestion.
+fn candidate_lines(reply: &str) -> Vec<String> {
+    let body = reply.trim();
+    let body = if body.starts_with("```") {
+        body.split_once('\n')
+            .map_or("", |(_, rest)| rest.trim_end_matches("```").trim())
+    } else {
+        body
+    };
+    // A label such as "[CI] ..." still starts an ordinary line.
+    let label = body
+        .strip_prefix('[')
+        .and_then(|line| line.split_once(']'))
+        .is_some_and(|(tag, rest)| {
+            !tag.contains(['"', '\n']) && rest.starts_with(char::is_whitespace)
+        });
+    if !body.starts_with(['[', '{']) || label {
+        return reply.lines().map(str::to_owned).collect();
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let Some(items) = parsed.get("candidates").unwrap_or(&parsed).as_array() else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|line| !line.contains(['\n', '\r']))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The model's reply → up to [`MAX_CANDIDATES`] one-line candidates, best first, deduplicated (`cleanCandidates` in
@@ -617,7 +682,7 @@ pub(super) fn candidates(
     let register = register(history);
     let mut out: Vec<String> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
-    for raw in reply.lines() {
+    for raw in candidate_lines(reply) {
         let mut line = raw.trim();
         if line.starts_with("->") || line.starts_with("```") {
             continue;
@@ -625,9 +690,15 @@ pub(super) fn candidates(
         line = line
             .trim_start_matches(['-', '*', '•', '·', '>'])
             .trim_start();
-        // A numbered line ("1." "2)") loses its number.
+        // A dot needs a separator: "1. ..." is numbered, "0.18.9" is a version.
         let digits = line.chars().take_while(char::is_ascii_digit).count();
-        if digits > 0 && digits < 3 && line[digits..].starts_with(['.', ')', ':']) {
+        let rest = &line[digits..];
+        if (1..=2).contains(&digits)
+            && (rest.starts_with([')', ':'])
+                || rest
+                    .strip_prefix('.')
+                    .is_some_and(|after| after.starts_with(char::is_whitespace)))
+        {
             line = line[digits + 1..].trim_start();
         }
         let line = line
@@ -775,6 +846,56 @@ mod tests {
         assert_eq!(
             candidates(reply, &[], &[]),
             vec!["로그 보여줘", "Check C++", "Check C#"]
+        );
+    }
+
+    #[test]
+    fn a_dot_inside_a_version_file_or_decimal_never_ends_a_suggestion() {
+        let history = said(&[("assistant", "v0.18.10 배포")]);
+        let status = "v0.18.10 배포 진행 상황 알려줘";
+        assert_eq!(candidates(status, &history, &[]), [status]);
+        for first in [
+            status,
+            "0.18.9 변경 사항 알려줘",
+            "file.ts 수정해줘",
+            "Compare 1.25 and 2.5",
+        ] {
+            let tail = "word ".repeat(20);
+            assert_eq!(
+                candidates(&format!("{first}. {tail}"), &history, &[]),
+                [format!("{first}.")]
+            );
+            assert!(candidates(&format!("{first} {tail}"), &history, &[]).is_empty());
+        }
+    }
+
+    #[test]
+    fn fragments_make_room_for_the_next_complete_request() {
+        let lines =
+            "1. \"v0.\"\r\n2.\r\nV12.\nv0.18.\netc.\nab.\nabc.\n- 계속해\nContinue\nGo ahead";
+        assert_eq!(
+            candidates(lines, &[], &[]),
+            ["계속해", "Continue", "Go ahead"]
+        );
+        assert_eq!(
+            candidates("진행해\n테스트 돌려줘\nRun.", &[], &[]),
+            ["진행해", "테스트 돌려줘", "Run."]
+        );
+    }
+
+    #[test]
+    fn structured_answers_are_cleaned_one_message_at_a_time() {
+        let lines = json!([null, "v0.", 1, "/reset", "계속해", "Continue"]);
+        for reply in [
+            lines.to_string(),
+            format!("```json\n{}\n```", json!({ "candidates": lines })),
+        ] {
+            assert_eq!(candidates(&reply, &[], &[]), ["계속해", "Continue"]);
+        }
+        assert!(candidates(r#"["v0.", "Che"#, &[], &[]).is_empty());
+        assert_eq!(
+            candidates("[CI] 로그 확인해줘\nContinue", &[], &[]),
+            ["[CI] 로그 확인해줘", "Continue"]
         );
     }
 
