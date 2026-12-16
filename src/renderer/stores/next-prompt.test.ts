@@ -26,6 +26,14 @@ describe("next-prompt store", () => {
 		expect(texts()).toEqual({ "/a.jsonl": ["first"], "/b.jsonl": ["second"] });
 	});
 
+	it("ignores a version fragment from a legacy widget", () => {
+		const store = useNextPromptStore.getState();
+		store.recordWidget("s1", widget("v0."));
+		expect(texts()).toEqual({});
+		store.recordWidget("s1", widget("Continue"));
+		expect(texts()).toEqual({ s1: ["Continue"] });
+	});
+
 	it("records one widget publication once, so a consumed suggestion never comes back", () => {
 		const lines = widget("once");
 		useNextPromptStore.getState().recordWidget("/a.jsonl", lines);
@@ -46,6 +54,8 @@ describe("next-prompt store", () => {
 	it("offers distinct plain messages from both live and restored suggestions", () => {
 		const store = useNextPromptStore.getState();
 		const candidates = [
+			"v0.",
+			"1.",
 			"  Run the tests  ",
 			"run  the tests?",
 			"  !git status",

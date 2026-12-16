@@ -163,7 +163,7 @@ export const useNextPromptStore = create<NextPromptStore>()((set, get) => {
 			if (!lines || recorded.has(lines)) return;
 			recorded.add(lines);
 			const text = parseNextPrompt(lines);
-			if (text === undefined) return;
+			if (text === undefined || !suggestionKey(text)) return;
 			set({
 				suggestions: remember(get().suggestions, sessionKey, { candidates: [text], at: Date.now(), widget: true }),
 			});

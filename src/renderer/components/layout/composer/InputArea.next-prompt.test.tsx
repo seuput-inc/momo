@@ -701,6 +701,18 @@ describe("InputArea suggestions of a tab on another backend", () => {
 		);
 	}
 
+	it("skips a truncated first suggestion when displaying and accepting the placeholder", async () => {
+		await mount();
+		await setBuiltin(LANE);
+		const status = "v0.18.10 배포 진행 상황 알려줘";
+		await laneSuggests("v0.", status, "계속해");
+		expect(placeholder()).toBe(status);
+		expect(chipButtons()).toHaveLength(1);
+		expect(chipButtons()[0].textContent).toContain("계속해");
+		await press({ key: "Tab" });
+		expect(useComposerStore.getState().draft).toBe(status);
+	});
+
 	it("shows the best one after the turn ends and Tab accepts it", async () => {
 		await mount();
 		await setBuiltin(LANE);
