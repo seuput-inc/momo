@@ -1,18 +1,27 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
 
+const GITHUB = join(import.meta.dirname, "../.github");
 function workflow(name: string) {
-	return parse(readFileSync(join(import.meta.dirname, "../.github/workflows", `${name}.yml`), "utf8")).jobs;
+	return parse(readFileSync(join(GITHUB, "workflows", `${name}.yml`), "utf8")).jobs;
+}
+function action(name: string): Step[] {
+	return parse(readFileSync(join(GITHUB, "actions", name, "action.yml"), "utf8")).runs.steps;
 }
 interface Step {
+	id?: string;
 	name?: string;
 	uses?: string;
 	if?: string;
 	run?: string;
+	env?: Record<string, string>;
+	"continue-on-error"?: boolean;
 	with?: Record<string, string>;
 }
+const RUN_ARTIFACT = "./.github/actions/run-artifact";
+const isDownload = (step: Step) => step.uses?.startsWith("actions/download-artifact@") || step.uses === RUN_ARTIFACT;
 const release = workflow("release");
 const windows = workflow("windows-app-set");
 const steps: Step[] = windows["win-e2e"].steps;
@@ -26,7 +35,7 @@ it("checks same-run inputs on Windows without compiling another release copy", (
 	const uploads = producer.strategy.matrix.include.filter((entry: { path?: string }) => entry.path);
 	const kinds = uploads.map((entry: { kind: string }) => entry.kind);
 	expect(kinds).toEqual(["core", "test-automation", "memory"]);
-	const downloads = steps.filter(step => step.uses?.startsWith("actions/download-artifact@"));
+	const downloads = steps.filter(isDownload);
 	expect(downloads.map(step => step.with)).toEqual([
 		{ name: "out", path: "out" },
 		...uploads.map(({ kind, path }: { kind: string; path: string }) => ({ name: `windows-app-${kind}`, path })),
@@ -35,6 +44,8 @@ it("checks same-run inputs on Windows without compiling another release copy", (
 	const join = steps.findIndex(step => step.name === "Join the Windows binary producers");
 	expect(join).toBeGreaterThan(steps.indexOf(downloads[0]));
 	expect(steps[join + 1]).toBe(downloads[1]);
+	// `out` comes through `needs`; the producers' uploads only through the join, so their downloads wait out a miss.
+	expect(downloads.map(step => step.uses === RUN_ARTIFACT)).toEqual([false, true, true, true]);
 	expect(steps[join].if).toBe("inputs.release_set");
 	expect(steps[join].run).toContain(`for leg in ${kinds.join(" ")}; do`);
 	expect(steps[join].run).toContain('bash scripts/ci-wait-job.sh "bins-win (windows, $leg)" 2700 --require-success');
@@ -59,6 +70,66 @@ it("requires a successful memory build before the Windows package downloads it",
 	expect(packaging[download - 1].run).toBe(
 		'bash scripts/ci-wait-job.sh "bins-win (windows, memory)" 900 --require-success',
 	);
+	expect(packaging[download].uses).toBe(RUN_ARTIFACT);
+});
+
+// Run 49679378404: `win-update-real (feed)` read "Artifact not found for name: momo-win" 2 s after `win`'s upload
+// step succeeded, while `installer` downloaded it 0.75 s later.
+it("tries a download of an artifact another job just uploaded again after short waits, and fails on the last miss", () => {
+	const tries = action("run-artifact");
+	const downloads = tries.filter(step => step.uses?.startsWith("actions/download-artifact@"));
+	const pinned = workflow("release").publish.steps.find((step: Step) =>
+		step.uses?.startsWith("actions/download-artifact@"),
+	).uses;
+	expect(downloads.length).toBeGreaterThanOrEqual(3);
+	expect(downloads.length).toBeLessThanOrEqual(4);
+	const input = (name: string) => `\${{ inputs.${name} }}`;
+	const waits: number[] = [];
+	downloads.forEach((download, i) => {
+		expect(download.uses).toBe(pinned);
+		expect(download.with).toEqual({ name: input("name"), path: input("path") });
+		expect(download.id).toBe(`try-${i + 1}`);
+		const last = i === downloads.length - 1;
+		// Every try but the last may miss; the last one's failure is the job's.
+		expect(download["continue-on-error"] ?? false).toBe(!last);
+		if (i === 0) {
+			expect(download.if).toBeUndefined();
+			return;
+		}
+		const missed = `steps.try-${i}.outcome == 'failure'`;
+		expect(download.if).toBe(missed);
+		const wait = tries[tries.indexOf(download) - 1];
+		expect(wait.if).toBe(missed);
+		const seconds = Number(wait.run?.match(/&& sleep (\d+)$/)?.[1]);
+		expect(seconds).toBeGreaterThan(0);
+		waits.push(seconds);
+	});
+	// Short, growing waits: the miss lasted about a second.
+	expect(waits).toEqual([...waits].sort((a, b) => a - b));
+	expect(waits.reduce((sum, s) => sum + s, 0)).toBeLessThanOrEqual(60);
+	expect(tries.filter(step => step.run).every(step => !step.run?.includes("${{"))).toBe(true);
+});
+
+it("downloads through run-artifact wherever a step waited on another job's upload with ci-wait-job", () => {
+	const lists: [string, Step[]][] = [];
+	for (const file of readdirSync(join(GITHUB, "workflows")).filter(name => name.endsWith(".yml"))) {
+		const jobs = workflow(file.slice(0, -4)) ?? {};
+		for (const [name, job] of Object.entries<{ steps?: Step[] }>(jobs))
+			if (job.steps) lists.push([`${file} ${name}`, job.steps]);
+	}
+	for (const name of readdirSync(join(GITHUB, "actions"))) lists.push([`actions/${name}`, action(name) ?? []]);
+	let joins = 0;
+	for (const [where, steps] of lists) {
+		steps.forEach((step, i) => {
+			if (!step.run?.includes("ci-wait-job.sh")) return;
+			const next = steps[i + 1];
+			if (!next || !isDownload(next)) return;
+			joins++;
+			expect(next.uses, `${where}: the download after step ${i}`).toBe(RUN_ARTIFACT);
+		});
+	}
+	// update-candidate (mac and win), the Windows package's memory binary, the Windows app set's join.
+	expect(joins).toBe(3);
 });
 
 it("requires three independent reports before publishing and keeps diagnostic grep separate", () => {

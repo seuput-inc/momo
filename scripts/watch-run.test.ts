@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { changedLines, errorLines, jobState, type WatchedJob } from "./watch-run";
+import { WATCH_MIN_INTERVAL_S } from "../resources/gui-bridge/gh-guard-core";
+import { changedLines, errorLines, jobState, parseArgs, type WatchedJob } from "./watch-run";
 
 const job = (name: string, status: string, conclusion = ""): WatchedJob => ({
 	databaseId: 1,
@@ -63,5 +64,38 @@ describe("watch-run: the first error lines of a job log", () => {
 		const many = Array.from({ length: 40 }, (_, i) => `FAIL test ${i}`).join("\n");
 		expect(errorLines(many, 15)).toHaveLength(15);
 		expect(errorLines("one\ntwo\nthree", 2)).toEqual(["two", "three"]);
+	});
+});
+
+describe("watch-run: the command line", () => {
+	it("takes a run id, or --release with an optional --sha, each with --interval", () => {
+		expect(parseArgs(["49679378404"])).toEqual({ runId: 49679378404, intervalS: WATCH_MIN_INTERVAL_S });
+		expect(parseArgs(["--release"])).toEqual({ release: true, sha: undefined, intervalS: WATCH_MIN_INTERVAL_S });
+		expect(parseArgs(["--release", "--sha", "d70482d"])).toEqual({
+			release: true,
+			sha: "d70482d",
+			intervalS: WATCH_MIN_INTERVAL_S,
+		});
+		expect(parseArgs(["--sha", "d70482d", "--release", "--interval", "600"])).toEqual({
+			release: true,
+			sha: "d70482d",
+			intervalS: 600,
+		});
+		// Never faster than the shared quota allows.
+		expect(parseArgs(["49679378404", "--interval", "5"])).toEqual({
+			runId: 49679378404,
+			intervalS: WATCH_MIN_INTERVAL_S,
+		});
+	});
+
+	it("refuses a run id with --release, the call the release steps once led to (run 49679378404)", () => {
+		const both = "give a run id or --release, not both or neither";
+		expect(parseArgs(["49679378404", "--release", "--sha", "d70482d"])).toBe(both);
+		expect(parseArgs(["--release", "49679378404"])).toBe(both);
+		expect(parseArgs([])).toBe(both);
+		expect(parseArgs(["49679378404", "--sha", "d70482d"])).toBe("--sha goes with --release");
+		expect(parseArgs(["--release", "--sha"])).toBe("--sha needs a commit");
+		expect(parseArgs(["--interval", "0", "1"])).toBe("--interval needs seconds above 0");
+		expect(parseArgs(["--run", "1"])).toBe("unknown argument --run");
 	});
 });

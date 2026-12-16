@@ -2,6 +2,7 @@ use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 mod system;
 #[cfg(test)]
@@ -77,8 +78,18 @@ fn io_error(op: &str, path: &Path, error: std::io::Error) -> Failure {
     }
 }
 
-type Run<'a> = dyn Fn(&str, &[&OsStr]) -> Option<String> + 'a;
+/// Runs a system tool: its trimmed stdout on success, otherwise why it failed (the start of its stderr, its exit).
+type Run<'a> = dyn Fn(&str, &[&OsStr]) -> Result<String, String> + 'a;
+/// Waits before the next try of a failed attach (`thread::sleep`; the tests record it instead).
+type Pause<'a> = dyn Fn(Duration) + 'a;
 const HDIUTIL: &str = "/usr/bin/hdiutil";
+/// The waits before each new `hdiutil attach` after a failed one: hdiutil now and then refuses an attach for a moment
+/// (a hosted macOS runner attaching an image it had just written, run 49679378404).
+const ATTACH_RETRY_PAUSES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
 const COMPATIBILITY: &str = include_str!("../../../../../../src/shared/app-compatibility.json");
 
 #[derive(serde::Deserialize)]
@@ -117,6 +128,7 @@ fn plist(run: &Run<'_>, app: &Path, key: &str) -> Option<String> {
             app.join("Contents/Info.plist").as_os_str(),
         ],
     )
+    .ok()
 }
 
 /// The first `.app` folder (never a link) at the image's root, as Node's sorted readdir found it.
@@ -142,12 +154,71 @@ fn find_bundle(mount: &Path, dmg: &Path) -> Result<OsString, Failure> {
     })
 }
 
+/// The mount point is still the empty plain folder made for it, with nothing mounted on it.
+fn untouched(mount: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(mount) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let parent = mount.parent().and_then(|p| fs::symlink_metadata(p).ok());
+        if parent.is_none_or(|p| p.dev() != meta.dev()) {
+            return false;
+        }
+    }
+    meta.is_dir() && fs::read_dir(mount).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+/// Attaches `dmg` read-only on `mount`. A failed attach is tried again after each of `ATTACH_RETRY_PAUSES`, only
+/// while `mount` is still the empty folder made for it, so a retry never mounts over what a failed try left there.
+/// The failure names hdiutil's reason for every try.
+fn attach(dmg: &Path, mount: &Path, run: &Run<'_>, pause: &Pause<'_>) -> Result<(), Failure> {
+    let mut reasons = Vec::new();
+    let mut pauses = ATTACH_RETRY_PAUSES.into_iter();
+    loop {
+        match run(
+            HDIUTIL,
+            &[
+                "attach".as_ref(),
+                "-nobrowse".as_ref(),
+                "-readonly".as_ref(),
+                "-noautoopen".as_ref(),
+                "-mountpoint".as_ref(),
+                mount.as_os_str(),
+                dmg.as_os_str(),
+            ],
+        ) {
+            Ok(_) => return Ok(()),
+            Err(why) => reasons.push(why),
+        }
+        match pauses.next() {
+            Some(wait) if untouched(mount) => pause(wait),
+            _ => break,
+        }
+    }
+    let why = match reasons.as_slice() {
+        [why] => why.clone(),
+        _ => reasons
+            .iter()
+            .enumerate()
+            .map(|(i, why)| format!("try {}: {why}", i + 1))
+            .collect::<Vec<_>>()
+            .join("; "),
+    };
+    Err(Failure::new(
+        "mount",
+        format!("hdiutil could not attach {}: {why}", dmg.display()),
+    ))
+}
+
 /// Attaches `dmg` read-only on a fresh folder under `temp_root`, runs `body` on the mount, then detaches (forced if
 /// it must) and removes the folder. A failed detach or removal is reported with `body`'s own failure.
 fn with_mount<T>(
     dmg: &Path,
     temp_root: &Path,
     run: &Run<'_>,
+    pause: &Pause<'_>,
     body: impl FnOnce(&Path) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
     // TempDir's destructor recursively removes its contents. Never give it an attached volume.
@@ -156,49 +227,35 @@ fn with_mount<T>(
         .tempdir_in(temp_root)
         .map_err(|e| io_error("mkdtemp", temp_root, e))?
         .keep();
-    let attached = run(
-        HDIUTIL,
-        &[
-            "attach".as_ref(),
-            "-nobrowse".as_ref(),
-            "-readonly".as_ref(),
-            "-noautoopen".as_ref(),
-            "-mountpoint".as_ref(),
-            mount.as_os_str(),
-            dmg.as_os_str(),
-        ],
-    )
-    .is_some();
-    let result = if attached {
-        let result = body(&mount);
-        if run(HDIUTIL, &["detach".as_ref(), mount.as_os_str()]).is_none()
-            && run(
-                HDIUTIL,
-                &["detach".as_ref(), "-force".as_ref(), mount.as_os_str()],
-            )
-            .is_none()
-        {
-            let errors = result
-                .err()
-                .into_iter()
-                .chain(["detach", "detach -force"].map(|verb| {
-                    Failure::new(
-                        "mount",
-                        format!("hdiutil {verb} {} failed", mount.display()),
+    let result = match attach(dmg, &mount, run, pause) {
+        Ok(()) => {
+            let result = body(&mount);
+            if let Err(plain) = run(HDIUTIL, &["detach".as_ref(), mount.as_os_str()])
+                && let Err(forced) = run(
+                    HDIUTIL,
+                    &["detach".as_ref(), "-force".as_ref(), mount.as_os_str()],
+                )
+            {
+                let errors = result
+                    .err()
+                    .into_iter()
+                    .chain(
+                        [("detach", plain), ("detach -force", forced)].map(|(verb, why)| {
+                            Failure::new(
+                                "mount",
+                                format!("hdiutil {verb} {} failed: {why}", mount.display()),
+                            )
+                        }),
                     )
-                }))
-                .collect();
-            return Err(Failure::aggregate(
-                "Could not detach the update disk image",
-                errors,
-            ));
+                    .collect();
+                return Err(Failure::aggregate(
+                    "Could not detach the update disk image",
+                    errors,
+                ));
+            }
+            result
         }
-        result
-    } else {
-        Err(Failure::new(
-            "mount",
-            format!("hdiutil could not attach {}", dmg.display()),
-        ))
+        Err(error) => Err(error),
     };
     if let Err(e) = fs::remove_dir(&mount) {
         let cleanup = io_error("rmdir", &mount, e);
@@ -246,11 +303,11 @@ impl Image<'_> {
         self.remove_stage()?;
         fs::create_dir(&self.stage).map_err(|e| io_error("mkdir", &self.stage, e))?;
         let staged = self.stage.join(&name);
-        run("/usr/bin/ditto", &[mounted.as_os_str(), staged.as_os_str()]).ok_or_else(|| {
+        run("/usr/bin/ditto", &[mounted.as_os_str(), staged.as_os_str()]).map_err(|why| {
             Failure::new(
                 "copy",
                 format!(
-                    "ditto could not copy {} out of the DMG",
+                    "ditto could not copy {} out of the DMG: {why}",
                     name.to_string_lossy()
                 ),
             )
@@ -267,10 +324,9 @@ impl Image<'_> {
                 "--strict".as_ref(),
                 staged.as_os_str(),
             ],
-        )
-        .is_some();
+        );
         let id = plist(run, staged, "CFBundleIdentifier");
-        if signed
+        if signed.is_ok()
             && id.as_deref().is_some_and(|s| !s.is_empty())
             && id == plist(run, self.own, "CFBundleIdentifier")
             && plist(run, staged, "CFBundleShortVersionString").as_deref() == Some(self.version)
@@ -278,10 +334,14 @@ impl Image<'_> {
             return Ok(());
         }
         self.remove_stage()?;
+        let signature = signed
+            .err()
+            .map(|why| format!(": codesign refused it: {why}"))
+            .unwrap_or_default();
         Err(Failure::new(
             "verify",
             format!(
-                "The bundle in {} is not an intact Momo {}",
+                "The bundle in {} is not an intact Momo {}{signature}",
                 self.dmg.display(),
                 self.version
             ),
@@ -296,8 +356,10 @@ fn stage_with(
     version: &str,
     own: &Path,
     run: &Run<'_>,
+    pause: &Pause<'_>,
 ) -> Result<PathBuf, Failure> {
     let system = run("/usr/bin/sw_vers", &["-productVersion".as_ref()])
+        .ok()
         .as_deref()
         .and_then(os_version);
     let floor = serde_json::from_str::<Compatibility<'_>>(COMPATIBILITY)
@@ -349,7 +411,9 @@ fn stage_with(
     {
         return Err(Failure::new("mount", "Invalid update staging path"));
     }
-    let staged = with_mount(dmg, temp_root, run, |mount| image.copy(mount, macos, run))?;
+    let staged = with_mount(dmg, temp_root, run, pause, |mount| {
+        image.copy(mount, macos, run)
+    })?;
     image.verify(&staged, run)?;
     Ok(staged)
 }
@@ -455,6 +519,7 @@ fn inspect_with(
     temp_root: &Path,
     dmg: &Path,
     run: &Run<'_>,
+    pause: &Pause<'_>,
 ) -> Result<Inspected, Failure> {
     let updates = user_data.join("updates");
     if !user_data.is_absolute()
@@ -473,11 +538,13 @@ fn inspect_with(
     if temp.starts_with(&updates) {
         return Err(Failure::new("mount", "Invalid local build image path"));
     }
-    with_mount(dmg, temp_root, run, |mount| read_bundle(mount, dmg, run))
+    with_mount(dmg, temp_root, run, pause, |mount| {
+        read_bundle(mount, dmg, run)
+    })
 }
 
 pub(crate) fn inspect(user_data: &Path, temp_root: &Path, dmg: &Path) -> InspectReply {
-    match inspect_with(user_data, temp_root, dmg, &system::run) {
+    match inspect_with(user_data, temp_root, dmg, &system::run, &std::thread::sleep) {
         Ok(inspected) => InspectReply::Inspected { inspected },
         Err(error) => InspectReply::Failed { error },
     }
@@ -490,7 +557,15 @@ pub(crate) fn stage(
     version: &str,
     own_bundle: &Path,
 ) -> StageReply {
-    match stage_with(user_data, temp_root, dmg, version, own_bundle, &system::run) {
+    match stage_with(
+        user_data,
+        temp_root,
+        dmg,
+        version,
+        own_bundle,
+        &system::run,
+        &std::thread::sleep,
+    ) {
         Ok(staged) => StageReply::Staged { staged },
         Err(error) => StageReply::Failed { error },
     }

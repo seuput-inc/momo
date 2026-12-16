@@ -1,8 +1,9 @@
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use tempfile::{TempDir, tempdir};
 
 const VERSION: &str = "0.18.0";
+const BUSY: &str = "hdiutil: attach failed - Resource busy (exit status: 16)";
 const ID: &str = "com.seuput.momo";
 
 struct Fixture {
@@ -17,6 +18,10 @@ struct Fixture {
     own_id: Option<&'static str>,
     has_app: bool,
     failures: &'static [&'static str],
+    /// How many attaches fail before one succeeds, as a runner still scanning a fresh image refuses them.
+    busy: Cell<usize>,
+    /// A failed attach leaves this file in the mount point.
+    attach_leaves: Option<&'static str>,
     refuse_cleanup: bool,
     calls: RefCell<Vec<String>>,
 }
@@ -40,6 +45,8 @@ impl Fixture {
             own_id: Some(ID),
             has_app: true,
             failures: &[],
+            busy: Cell::new(0),
+            attach_leaves: None,
             refuse_cleanup: false,
             calls: RefCell::default(),
         }
@@ -64,10 +71,15 @@ impl Fixture {
             VERSION,
             &self.own,
             &|tool, args| self.tool(tool, args),
+            &|wait| self.pause(wait),
         )
     }
 
-    fn tool(&self, tool: &str, args: &[&OsStr]) -> Option<String> {
+    fn pause(&self, wait: Duration) {
+        self.calls.borrow_mut().push(format!("pause {wait:?}"));
+    }
+
+    fn tool(&self, tool: &str, args: &[&OsStr]) -> Result<String, String> {
         let args: Vec<_> = args.iter().map(|s| s.to_str().unwrap()).collect();
         let op = match (tool, args.as_slice()) {
             (
@@ -91,15 +103,26 @@ impl Fixture {
             _ => panic!("unexpected tool: {tool} {args:?}"),
         };
         self.calls.borrow_mut().push(op.to_string());
+        let refused = || format!("{tool}: {op} refused (exit status: 1)");
+        if op == "attach" {
+            let mount = Path::new(args[5]);
+            assert_eq!(mount.parent(), Some(self.temp.as_path()));
+            assert_eq!(Path::new(args[6]), self.dmg);
+            if let Some(name) = self.attach_leaves {
+                fs::write(mount.join(name), []).unwrap();
+            }
+            if self.busy.get() > 0 {
+                self.busy.set(self.busy.get() - 1);
+                return Err(BUSY.to_string());
+            }
+        }
         if self.failures.contains(&op) {
-            return None;
+            return Err(refused());
         }
         match op {
-            "system" => self.system.map(str::to_string),
+            "system" => self.system.map(str::to_string).ok_or_else(refused),
             "attach" => {
                 let mount = Path::new(args[5]);
-                assert_eq!(mount.parent(), Some(self.temp.as_path()));
-                assert_eq!(Path::new(args[6]), self.dmg);
                 #[cfg(unix)]
                 std::os::unix::fs::symlink(self.home.path(), mount.join("Alias.app")).unwrap();
                 if self.has_app {
@@ -107,7 +130,7 @@ impl Fixture {
                     fs::create_dir_all(&contents).unwrap();
                     fs::write(contents.join("marker"), b"new").unwrap();
                 }
-                Some(String::new())
+                Ok(String::new())
             }
             "copy" => {
                 let contents = Path::new(args[1]).join("Contents");
@@ -117,7 +140,7 @@ impl Fixture {
                     contents.join("marker"),
                 )
                 .unwrap();
-                Some(String::new())
+                Ok(String::new())
             }
             "detach" | "force" => {
                 let mount = Path::new(args.last().unwrap());
@@ -129,23 +152,23 @@ impl Fixture {
                 if self.refuse_cleanup {
                     fs::write(mount.join("did not disappear"), []).unwrap();
                 }
-                Some(String::new())
+                Ok(String::new())
             }
             "sign" => {
                 assert_eq!(Path::new(args[3]), self.folder().join("Momo.app"));
-                Some(String::new())
+                Ok(String::new())
             }
             "LSMinimumSystemVersion" => {
                 assert!(Path::new(args[5]).starts_with(&self.temp));
-                self.minimum.map(str::to_string)
+                self.minimum.map(str::to_string).ok_or_else(refused)
             }
             "CFBundleIdentifier" => {
                 let plist = Path::new(args[5]);
                 if plist == self.own.join("Contents/Info.plist") {
-                    self.own_id.map(str::to_string)
+                    self.own_id.map(str::to_string).ok_or_else(refused)
                 } else {
                     assert_eq!(plist, self.folder().join("Momo.app/Contents/Info.plist"));
-                    self.bundle_id.map(str::to_string)
+                    self.bundle_id.map(str::to_string).ok_or_else(refused)
                 }
             }
             "CFBundleShortVersionString" => {
@@ -153,7 +176,7 @@ impl Fixture {
                     Path::new(args[5]),
                     self.folder().join("Momo.app/Contents/Info.plist")
                 );
-                self.version.map(str::to_string)
+                self.version.map(str::to_string).ok_or_else(refused)
             }
             _ => panic!("unexpected operation: {op}"),
         }
@@ -281,6 +304,103 @@ fn reports_mount_missing_and_copy_refusals_and_cleans_the_mountpoint() {
 }
 
 #[test]
+fn retries_a_refused_attach_after_short_pauses_and_then_stages_the_same_way() {
+    for busy in [1, 3] {
+        let f = Fixture::new();
+        f.busy.set(busy);
+        let staged = f.stage().unwrap();
+        assert_eq!(staged, f.folder().join("Momo.app"));
+        assert_eq!(fs::read(staged.join("Contents/marker")).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&f.temp).unwrap().count(), 0);
+        let retries = [
+            "attach", "pause 1s", "attach", "pause 2s", "attach", "pause 4s",
+        ];
+        let mut expected = vec!["system"];
+        expected.extend(&retries[..busy * 2]);
+        expected.extend([
+            "attach",
+            "LSMinimumSystemVersion",
+            "copy",
+            "detach",
+            "sign",
+            "CFBundleIdentifier",
+            "CFBundleIdentifier",
+            "CFBundleShortVersionString",
+        ]);
+        assert_eq!(*f.calls.borrow(), expected);
+    }
+}
+
+#[test]
+fn an_attach_refused_on_every_try_names_each_reason_and_touches_nothing() {
+    let f = Fixture::new();
+    f.busy.set(usize::MAX);
+    let old = f.sentinel();
+    let error = f.stage().unwrap_err();
+    assert_eq!(error.reason, Some("mount"));
+    assert_eq!(
+        error.message,
+        format!(
+            "hdiutil could not attach {}: try 1: {BUSY}; try 2: {BUSY}; try 3: {BUSY}; try 4: {BUSY}",
+            f.dmg.display()
+        )
+    );
+    assert_eq!(
+        *f.calls.borrow(),
+        [
+            "system", "attach", "pause 1s", "attach", "pause 2s", "attach", "pause 4s", "attach"
+        ]
+    );
+    assert_eq!(fs::read(old).unwrap(), b"old");
+    assert_eq!(fs::read_dir(&f.temp).unwrap().count(), 0);
+}
+
+#[test]
+fn never_retries_an_attach_over_a_mount_point_a_failed_try_changed() {
+    let mut f = Fixture::new();
+    f.failures = &["attach"];
+    f.attach_leaves = Some("left by hdiutil");
+    let error = f.stage().unwrap_err();
+    assert_eq!(*f.calls.borrow(), ["system", "attach"]);
+    assert_eq!(error.message, "Update staging and mount cleanup failed");
+    assert_eq!(error.errors[0].reason, Some("mount"));
+    assert_eq!(
+        error.errors[0].message,
+        format!(
+            "hdiutil could not attach {}: {HDIUTIL}: attach refused (exit status: 1)",
+            f.dmg.display()
+        )
+    );
+    assert!(error.errors[1].message.contains("rmdir"));
+}
+
+#[test]
+fn copy_and_signature_refusals_carry_the_tools_reason() {
+    let mut f = Fixture::new();
+    f.failures = &["copy"];
+    let error = f.stage().unwrap_err();
+    assert_eq!(error.reason, Some("copy"));
+    assert!(
+        error
+            .message
+            .ends_with("out of the DMG: /usr/bin/ditto: copy refused (exit status: 1)"),
+        "{}",
+        error.message
+    );
+    let mut f = Fixture::new();
+    f.failures = &["sign"];
+    let error = f.stage().unwrap_err();
+    assert_eq!(error.reason, Some("verify"));
+    assert!(
+        error
+            .message
+            .ends_with(": codesign refused it: /usr/bin/codesign: sign refused (exit status: 1)"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
 fn failed_detaches_leave_the_mounted_image_intact_and_follow_any_copy_error() {
     for minimum in ["15", "14"] {
         let mut f = Fixture::new();
@@ -297,6 +417,16 @@ fn failed_detaches_leave_the_mounted_image_intact_and_follow_any_copy_error() {
             reasons
         );
         assert!(err.errors.last().unwrap().message.contains("detach -force"));
+        // Each refusal carries what hdiutil said.
+        for (failure, op) in err.errors.iter().rev().zip(["force", "detach"]) {
+            assert!(
+                failure
+                    .message
+                    .ends_with(&format!("failed: {HDIUTIL}: {op} refused (exit status: 1)")),
+                "{}",
+                failure.message
+            );
+        }
         let mount = fs::read_dir(&f.temp)
             .unwrap()
             .next()
@@ -348,6 +478,7 @@ fn refuses_paths_outside_updates_and_reserved_names_without_mounting() {
             version,
             &f.own,
             &|tool, args| f.tool(tool, args),
+            &|wait| f.pause(wait),
         );
         assert_eq!(result.unwrap_err().reason, Some("mount"));
     }
@@ -359,6 +490,7 @@ fn refuses_paths_outside_updates_and_reserved_names_without_mounting() {
         VERSION,
         &f.own,
         &|tool, args| f.tool(tool, args),
+        &|wait| f.pause(wait),
     );
     assert_eq!(result.unwrap_err().reason, Some("mount"));
     assert!(!nested.exists());
@@ -498,7 +630,9 @@ fn reads_thin_and_universal_mach_o_cpu_types() {
 #[test]
 fn inspect_refuses_images_outside_updates_or_behind_links_without_mounting() {
     let f = Fixture::new();
-    let never = |tool: &str, _: &[&OsStr]| -> Option<String> { panic!("{tool} must not run") };
+    let never =
+        |tool: &str, _: &[&OsStr]| -> Result<String, String> { panic!("{tool} must not run") };
+    let still = |wait: Duration| panic!("nothing to wait {wait:?} for");
     let outside = f.home.path().join("momo-local.dmg");
     fs::write(&outside, "image").unwrap();
     let not_image = f.home.path().join("updates").join("momo-local.exe");
@@ -508,17 +642,17 @@ fn inspect_refuses_images_outside_updates_or_behind_links_without_mounting() {
         &not_image,
         &f.home.path().join("updates/missing.dmg"),
     ] {
-        let error = inspect_with(f.home.path(), &f.temp, dmg, &never).unwrap_err();
+        let error = inspect_with(f.home.path(), &f.temp, dmg, &never, &still).unwrap_err();
         assert_eq!(error.reason, Some("mount"), "{dmg:?}");
     }
     let nested = f.home.path().join("updates").join("mnt");
-    let error = inspect_with(f.home.path(), &nested, &f.dmg, &never).unwrap_err();
+    let error = inspect_with(f.home.path(), &nested, &f.dmg, &never, &still).unwrap_err();
     assert_eq!(error.reason, Some("mount"));
     #[cfg(unix)]
     {
         let link = f.home.path().join("updates").join("momo-0.0.0-local.dmg");
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        let error = inspect_with(f.home.path(), &f.temp, &link, &never).unwrap_err();
+        let error = inspect_with(f.home.path(), &f.temp, &link, &never, &still).unwrap_err();
         assert_eq!(error.reason, Some("mount"));
     }
     assert!(!f.temp.exists());

@@ -1,0 +1,57 @@
+name: Download an artifact this run just uploaded
+description: >-
+  actions/download-artifact for an artifact another job of this run uploaded, tried again after a short wait while
+  GitHub does not list it yet. A finished upload can stay invisible for a few seconds: in run 49679378404
+  `win-update-real (feed)` got "Artifact not found for name: momo-win" 2 s after `win`'s upload step succeeded, and
+  `installer` downloaded it 0.75 s later. The last try still fails the job, so a missing artifact is never passed over.
+inputs:
+  name:
+    description: The artifact's name
+    required: true
+  path:
+    description: Where to extract it
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: try-1
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+    - if: steps.try-1.outcome == 'failure'
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.name }}
+      run: echo "::notice::$ARTIFACT is not downloadable yet; trying again in 5 s" && sleep 5
+    - id: try-2
+      if: steps.try-1.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+    - if: steps.try-2.outcome == 'failure'
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.name }}
+      run: echo "::notice::$ARTIFACT is not downloadable yet; trying again in 10 s" && sleep 10
+    - id: try-3
+      if: steps.try-2.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+    - if: steps.try-3.outcome == 'failure'
+      shell: bash
+      env:
+        ARTIFACT: ${{ inputs.name }}
+      run: echo "::notice::$ARTIFACT is not downloadable yet; trying again in 20 s" && sleep 20
+    - id: try-4
+      if: steps.try-3.outcome == 'failure'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
