@@ -17,4 +17,7 @@ mod watch;
 pub use sys::disk_space;
 #[cfg(windows)]
 pub use sys::windows_memory_pressure;
+/// macOS memory and processes read in this process: `momo-agent`'s memory sampler and session processes.
+#[cfg(target_os = "macos")]
+pub use sys::{MemorySysctl, ProcessInfo, memory_sysctl, process_info};
 pub use watch::{PauseControl, Watch};

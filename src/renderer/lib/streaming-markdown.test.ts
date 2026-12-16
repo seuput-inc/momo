@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderableTail, segmentStreamingMarkdown } from "./streaming-markdown";
+import { openFenceStart, renderableTail, segmentStreamingMarkdown } from "./streaming-markdown";
 
 describe("streaming Markdown segmentation", () => {
 	it("promotes complete paragraphs while leaving the unfinished tail mutable", () => {
@@ -100,5 +100,20 @@ describe("renderable streaming tail", () => {
 		expect(renderableTail("Plain words")).toBe("Plain words");
 		expect(renderableTail("Price 2")).toBe("Price 2");
 		expect(renderableTail("Done.\n")).toBe("Done.\n");
+	});
+});
+
+describe("the fence a stream ends inside", () => {
+	it("names where the unclosed fence opens, and nothing once every fence closed", () => {
+		const intro = "Intro\n\n```ts\nconst a = 1;\n```\n\nThen:\n";
+		expect(openFenceStart(`${intro}~~~py\nprint(1)\n`)).toBe(intro.length);
+		expect(openFenceStart(`${intro}  \`\`\`\nstill open`)).toBe(intro.length);
+		expect(openFenceStart(intro)).toBeNull();
+		expect(openFenceStart("```ts\nconst a = 1;\n```")).toBeNull();
+		// A shorter or different marker does not close it; a longer one does.
+		expect(openFenceStart("````\ncode\n```\n")).toBe(0);
+		expect(openFenceStart("~~~\ncode\n```\n")).toBe(0);
+		expect(openFenceStart("```\ncode\n`````\n")).toBeNull();
+		expect(openFenceStart("Plain words with ``` inside")).toBeNull();
 	});
 });

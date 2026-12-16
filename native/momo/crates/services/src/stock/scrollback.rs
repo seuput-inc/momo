@@ -1,6 +1,7 @@
 //! One output reader per worker generation. A worker hands off only the chunks since its previous
 //! reply; it owns the PTY handles and names only the rows the caller may read. The side panel's saved terminals
-//! (`crate::termhistory`) are written here too, from the scrollback this reader keeps, in the worker's order.
+//! (`crate::termhistory`) are taken here too, from the scrollback this reader keeps, in the worker's order, and handed
+//! to the history writer (`history_writer.rs`), which writes them off this reader.
 mod text;
 
 use momo_base::handle;
@@ -8,11 +9,13 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use super::history_writer::{self, HistoryWriter, Job};
 use crate::server::{Fault, Registry, Reply};
 use crate::termhistory::{self, Record};
 use text::{Read, State};
@@ -21,10 +24,15 @@ const LIMIT: usize = 1_000_000;
 /// How much of a terminal's output a checkpoint keeps (UTF-16 units).
 const HISTORY: usize = 256 * 1024;
 
-/// Each terminal's retained output, and the terminals whose saved history was removed in this generation: a
-/// checkpoint taken before the close never writes one back.
+/// Each terminal's retained output, the terminals whose saved history was removed in this generation (a checkpoint
+/// taken before the close never writes one back) and the writer its history goes to (the core's, from the first
+/// frame that carries history).
 #[derive(Default)]
-pub(super) struct Scrollback(HashMap<String, VecDeque<u16>>, HashSet<String>);
+pub(super) struct Scrollback(
+    HashMap<String, VecDeque<u16>>,
+    HashSet<String>,
+    Option<Arc<HistoryWriter>>,
+);
 
 #[derive(Deserialize)]
 struct Frame<'a> {
@@ -195,30 +203,28 @@ impl Scrollback {
         Ok(reply)
     }
 
-    /// Removes closed terminals' files and writes the checkpoints with each terminal's newest output, here on the
-    /// reader, so a removal and a save land in the order the worker wrote them. Best effort: a failure is logged and
-    /// the terminal's output still reaches its viewers.
+    /// Hands the writer the closed terminals' removals, then the checkpoints with each terminal's newest output, in
+    /// the order the worker wrote them; the writer keeps that order per terminal and writes off this reader.
     fn keep(&mut self, kept: Kept) {
         let dir = kept.user_data.join(termhistory::FOLDER);
-        self.1.extend(kept.drop.iter().cloned());
-        let records: Vec<Record> = kept
-            .save
-            .into_iter()
-            .filter(|record| !self.1.contains(&record.id))
-            .map(|record| Record {
-                history: self.0.get(&record.id).map(tail).unwrap_or_default(),
-                ..record
-            })
-            .collect();
-        let done = termhistory::drop_ids(&dir, &kept.drop)
-            .and_then(|()| termhistory::save(&dir, &records));
-        if let Err(fault) = done {
-            eprintln!(
-                "momo-core: couldn't keep terminal history in {}: {}",
-                dir.display(),
-                fault.message
-            );
+        let writer = self.2.get_or_insert_with(history_writer::shared);
+        for id in kept.drop {
+            self.1.insert(id.clone());
+            writer.submit(&dir, Job::Drop(id));
         }
+        for record in kept.save {
+            if self.1.contains(&record.id) {
+                continue;
+            }
+            let history = self.0.get(&record.id).map(tail).unwrap_or_default();
+            writer.submit(&dir, Job::Save(Record { history, ..record }));
+        }
+    }
+
+    /// A reader whose history goes to `writer` instead of the core's.
+    #[cfg(test)]
+    fn writing_to(writer: Arc<HistoryWriter>) -> Self {
+        Self(HashMap::new(), HashSet::new(), Some(writer))
     }
 }
 
@@ -254,6 +260,13 @@ fn write_units(out: &mut Vec<u8>, units: impl Iterator<Item = u16>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use momo_base::relock::Relock;
+    use std::path::Path;
+    use std::sync::{Condvar, Mutex, mpsc};
+    use std::time::Duration;
+
+    /// Bounds a flush that would otherwise hang a broken test; a passing one returns as soon as the writer is done.
+    const SETTLE: Duration = Duration::from_secs(60);
 
     #[test]
     fn a_checkpoint_saves_the_scrollback_tail_and_a_closed_terminal_is_never_written_back() {
@@ -262,8 +275,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&user_data);
         let dir = user_data.join(termhistory::FOLDER);
         let user = serde_json::to_string(&user_data).unwrap();
-        let saved = || termhistory::list(&dir, "/s/a.jsonl", std::time::SystemTime::now());
-        let mut history = Scrollback::default();
+        let writer = Arc::new(HistoryWriter::new(Box::new(history_writer::write)));
+        let saved = || {
+            assert!(writer.flush(SETTLE));
+            termhistory::list(&dir, "/s/a.jsonl", std::time::SystemTime::now())
+        };
+        let mut history = Scrollback::writing_to(writer.clone());
         let record = r#"{"session":"/s/a.jsonl","id":"t1","order":1,"cwd":"/w","exited":false}"#;
         let checkpoint = |id: u64| {
             format!(
@@ -287,6 +304,110 @@ mod tests {
             saved().is_empty(),
             "a checkpoint taken before the close wrote it back"
         );
+        let _ = std::fs::remove_dir_all(&user_data);
+    }
+
+    /// The reader never waits on the disk: a checkpoint is written on the history writer's thread, which here is
+    /// held at a gate. What piles up meanwhile is written once, newest first; a close cancels a terminal's unwritten
+    /// checkpoint and lands after the one being written, and nothing of a closed terminal is written back.
+    #[test]
+    fn checkpoints_are_written_off_the_reader_newest_only_and_a_close_lands_after_them() {
+        let user_data = std::env::temp_dir().join(format!(
+            "momo-core-scrollback-writer-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&user_data);
+        let dir = user_data.join(termhistory::FOLDER);
+        let user = serde_json::to_string(&user_data).unwrap();
+        let reader = std::thread::current().id();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started, jobs) = mpsc::channel::<String>();
+        let held = gate.clone();
+        let writer = Arc::new(HistoryWriter::new(Box::new(
+            move |dir: &Path, job: &Job| {
+                assert_ne!(
+                    std::thread::current().id(),
+                    reader,
+                    "terminal history was written on the worker's reader"
+                );
+                let _ = started.send(match job {
+                    Job::Save(record) => format!("save {} {}", record.id, record.history),
+                    Job::Drop(id) => format!("drop {id}"),
+                });
+                let (open, opened) = &*held;
+                let mut open = open.relock();
+                while !*open {
+                    open = opened.wait(open).unwrap();
+                }
+                drop(open);
+                history_writer::write(dir, job)
+            },
+        )));
+        let set_gate = |open: bool| {
+            *gate.0.relock() = open;
+            gate.1.notify_all();
+        };
+        let mut history = Scrollback::writing_to(writer.clone());
+        let mut project = |line: String| {
+            history.project(line.as_bytes()).unwrap();
+        };
+        let row = |id: &str, offset: u64, delta: &str| {
+            format!(
+                r#"{{"id":"{id}","offset":{offset},"exited":false,"cols":80,"rows":24,"delta":"{delta}"}}"#
+            )
+        };
+        let save = |frame: u64, rows: &[String]| {
+            let records = rows
+                .iter()
+                .map(|row| {
+                    let id = &serde_json::from_str::<serde_json::Value>(row).unwrap()["id"];
+                    format!(r#"{{"session":"/s/a.jsonl","id":{id},"order":1,"cwd":"/w"}}"#)
+                })
+                .collect::<Vec<_>>();
+            format!(
+                r#"{{"id":{frame},"terminal":{{"rows":[{}],"history":{{"userData":{user},"save":[{}]}}}}}}"#,
+                rows.join(","),
+                records.join(",")
+            )
+        };
+        let close = |frame: u64, id: &str| {
+            format!(
+                r#"{{"id":{frame},"terminal":{{"rows":[],"forget":["{id}"],"history":{{"userData":{user},"drop":["{id}"]}}}}}}"#
+            )
+        };
+        let saved = || termhistory::list(&dir, "/s/a.jsonl", std::time::SystemTime::now());
+
+        project(save(1, &[row("t1", 2, "l1")]));
+        assert_eq!(jobs.recv().unwrap(), "save t1 l1");
+        assert!(saved().is_empty(), "the writer's gate is still closed");
+        // Two more passes while the first write waits: only the newest of each terminal is written.
+        project(save(2, &[row("t1", 4, "l2"), row("t2", 2, "m1")]));
+        project(save(3, &[row("t1", 6, "l3"), row("t2", 4, "m2")]));
+        project(close(4, "t2"));
+        set_gate(true);
+        assert!(writer.flush(SETTLE));
+        assert_eq!(
+            jobs.try_iter().collect::<Vec<_>>(),
+            ["drop t2", "save t1 l1l2l3"]
+        );
+        let kept = saved();
+        assert_eq!(
+            kept.iter()
+                .map(|r| (r.id.as_str(), r.history.as_str()))
+                .collect::<Vec<_>>(),
+            [("t1", "l1l2l3")]
+        );
+
+        // A close while the terminal's checkpoint is being written removes the file after that write.
+        set_gate(false);
+        project(save(5, &[row("t1", 8, "l4")]));
+        assert_eq!(jobs.recv().unwrap(), "save t1 l1l2l3l4");
+        project(close(6, "t1"));
+        project(save(7, &[row("t1", 1, "z")]));
+        set_gate(true);
+        assert!(writer.flush(SETTLE));
+        assert_eq!(jobs.try_iter().collect::<Vec<_>>(), ["drop t1"]);
+        assert!(saved().is_empty(), "a closed terminal was written back");
         let _ = std::fs::remove_dir_all(&user_data);
     }
 

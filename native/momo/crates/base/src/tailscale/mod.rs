@@ -31,7 +31,10 @@ pub use service::{
 pub use text::version_in;
 pub use version::compare as compare_versions;
 
-use std::collections::BTreeMap;
+use crate::relock::Relock;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -274,17 +277,55 @@ struct StatusAnswer {
     https_problem: Option<&'static str>,
 }
 
+/// The last `status --json` run of each CLI (by its binary and arguments) and when it ended.
+type StatusRuns = HashMap<String, (Instant, Arc<Ran>)>;
+
+/// Every run is kept here; only a reader that may take an answer this old reuses it (`read_status_within`: computer
+/// sharing's tailnet reads). Mobile web's tick decides its phase from what it reads, so it always runs the CLI, and its
+/// run then serves sharing's 15 s poll and 5 s scan, which had each started the CLI on timers of their own (#757).
+static LAST_STATUS: LazyLock<Mutex<StatusRuns>> = LazyLock::new(Mutex::default);
+/// More CLIs than this kept (only tests' stand-ins make more than one or two) and the record starts over.
+const LAST_STATUS_MAX: usize = 16;
+
+/// `status --json` of `runner`'s CLI: the last run of it when that ended at most `reuse` ago, else a new one.
+async fn status_run(runner: Runner, scope: Scope, reuse: Duration) -> Result<Arc<Ran>, Fault> {
+    let key = format!("{}\0{}", runner.bin, runner.args.join("\0"));
+    if !reuse.is_zero()
+        && let Some((at, ran)) = LAST_STATUS.relock().get(&key)
+        && at.elapsed() <= reuse
+    {
+        return Ok(Arc::clone(ran));
+    }
+    let ran = Arc::new(
+        Cli::new(runner, scope)
+            .run(&["status", "--json"], None)
+            .await?,
+    );
+    let mut last = LAST_STATUS.relock();
+    if last.len() >= LAST_STATUS_MAX && !last.contains_key(&key) {
+        last.clear();
+    }
+    last.insert(key, (Instant::now(), Arc::clone(&ran)));
+    Ok(ran)
+}
+
 async fn status(params: CliParams, scope: Scope) -> Result<StatusAnswer, Fault> {
-    let read = Cli::new(params.tailscale, scope)
-        .run(&["status", "--json"], None)
-        .await?;
+    status_within(params.tailscale, scope, Duration::ZERO).await
+}
+
+async fn status_within(
+    runner: Runner,
+    scope: Scope,
+    reuse: Duration,
+) -> Result<StatusAnswer, Fault> {
+    let read = status_run(runner, scope, reuse).await?;
     let status = status::parse(&read.stdout);
     Ok(StatusAnswer {
         line: read.line(),
         https_problem: status.as_ref().and_then(status::Status::https_problem),
         status,
         code: read.code,
-        spawn_error: read.spawn_error,
+        spawn_error: read.spawn_error.clone(),
     })
 }
 
@@ -312,7 +353,13 @@ async fn whois(params: WhoisParams, scope: Scope) -> Result<Option<whois::Peer>,
 /// printed one, as the JSON main's `TailscaleStatus` types; none otherwise (a failed or unreadable run is the same to
 /// it, and so is a cancelled one).
 pub async fn read_status(runner: Runner, scope: Scope) -> Option<Value> {
-    let answer = status(CliParams { tailscale: runner }, scope).await.ok()?;
+    read_status_within(runner, scope, Duration::ZERO).await
+}
+
+/// `read_status`, taking the last run of the same CLI (whoever ran it: Mobile web's tick, another reader) when it ended
+/// at most `reuse` ago.
+pub async fn read_status_within(runner: Runner, scope: Scope, reuse: Duration) -> Option<Value> {
+    let answer = status_within(runner, scope, reuse).await.ok()?;
     if answer.code != Some(0) {
         return None;
     }
@@ -813,6 +860,53 @@ mod tests {
     #[cfg(unix)]
     fn shell(script: &str, timeout_ms: u64, max_bytes: usize) -> Runner {
         runner("/bin/sh", &["-c", script], timeout_ms, max_bytes)
+    }
+
+    /// Mobile web's tick runs the CLI every time; a reader that may take an older answer (computer sharing's tailnet
+    /// reads) takes the last run of the same CLI while it is that fresh, so the two loops do not each run it (#757).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_status_run_serves_the_readers_that_may_take_an_older_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let script = format!(
+            r#"echo run >> '{}'; echo '{{"BackendState":"Running","Version":"1.104.1","Self":{{"ID":"n","HostName":"h","DNSName":"h.t.ts.net.","UserID":1}},"User":{{"1":{{"LoginName":"a@b"}}}},"Peer":{{}}}}'"#,
+            calls.display()
+        );
+        let cli = shell(&script, 10_000, 1 << 20);
+        let runs = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let tick = || {
+            status(
+                CliParams {
+                    tailscale: cli.clone(),
+                },
+                Scope::detached(),
+            )
+        };
+        let read = tick().await.unwrap();
+        assert_eq!(read.code, Some(0));
+        tick().await.unwrap();
+        assert_eq!(runs(), 2, "Mobile web's tick always reads afresh");
+        let minute = Duration::from_secs(60);
+        let shared = read_status_within(cli.clone(), Scope::detached(), minute).await;
+        assert!(shared.is_some());
+        assert_eq!(runs(), 2, "the tick's run serves a reader that may take it");
+        let fresh = read_status(cli.clone(), Scope::detached()).await;
+        assert_eq!(
+            runs(),
+            3,
+            "a reader that takes no older answer runs the CLI"
+        );
+        assert_eq!(shared, fresh);
+        // Another CLI (here: the same binary with other arguments) never answers for this one.
+        let other = shell(&format!("{script} # other"), 10_000, 1 << 20);
+        read_status_within(other, Scope::detached(), minute).await;
+        assert_eq!(runs(), 4);
     }
 
     #[cfg(unix)]

@@ -15,6 +15,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use super::text::pretty;
+use crate::aimemory::stamp::{self, Stamped};
 use crate::fs::path::{normalize_parts, normalize_win32};
 use crate::json::whole_surrogates;
 
@@ -27,6 +28,11 @@ const SERVER_NAME: &str = "ai-memory";
 /// Folder names below `<home>/.agents/skills` that ai-memory manages start with this.
 const SKILL_PREFIX: &str = "ai-memory-";
 
+/// What `read_wiring` took from each agent dir's files, read again only when a file changed (`stamp.rs`): whether the
+/// extension is ai-memory's, and the MCP entry's signature and command (not the rest of the person's `mcp.json`).
+static EXTENSIONS: Stamped<bool> = Stamped::new();
+static MCP_ENTRIES: Stamped<(bool, Option<String>)> = Stamped::new();
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Wiring {
     pub extension: bool,
@@ -37,14 +43,24 @@ pub struct Wiring {
 
 /// A file's text as `readFile(file, "utf8")` reads it, or none.
 pub fn read_text(file: &Path) -> Option<String> {
-    fs::read(file)
+    stamp::read(file)
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// A JSON file holding an object, or none (missing, not JSON, not an object).
 pub fn read_mcp(file: &Path) -> Option<Map<String, Value>> {
-    match serde_json::from_str(&whole_surrogates(&read_text(file)?)).ok()? {
+    mcp_of(&read_text(file)?)
+}
+
+/// `read_mcp` of a file's bytes: a read that failed stays a failure, so a cache never keeps it (`Stamped::read`).
+pub fn read_mcp_kept(file: &Path) -> std::io::Result<Option<Map<String, Value>>> {
+    Ok(mcp_of(&String::from_utf8_lossy(&stamp::read(file)?)))
+}
+
+/// A text holding a JSON object, or none.
+fn mcp_of(text: &str) -> Option<Map<String, Value>> {
+    match serde_json::from_str(&whole_surrogates(text)).ok()? {
         Value::Object(config) => Some(config),
         _ => None,
     }
@@ -86,13 +102,15 @@ fn is_ai_memory_entry(entry: Option<&Value>) -> bool {
     }
 }
 
-fn generated_extension(file: &Path) -> bool {
-    read_text(file).is_some_and(|text| text.starts_with(GENERATED_HEADER))
+/// The file's text (`read_text`) starts with the generated header. Only the header's length is read: the header is
+/// ASCII, and a text decoded with U+FFFD for bytes that are no UTF-8 starts with it exactly when the bytes do.
+fn generated_extension(file: &Path) -> std::io::Result<bool> {
+    Ok(stamp::read_prefix(file, GENERATED_HEADER.len())? == GENERATED_HEADER.as_bytes())
 }
 
-pub fn read_wiring(agent_dir: &Path) -> Wiring {
-    let extension = generated_extension(&agent_dir.join(EXTENSION_FILE));
-    let config = read_mcp(&agent_dir.join(MCP_FILE));
+/// Whether `mcp.json` holds the `ai-memory` entry ai-memory's installer writes, and the command it runs.
+fn wired_entry(file: &Path) -> std::io::Result<(bool, Option<String>)> {
+    let config = read_mcp_kept(file)?;
     let entry = config
         .as_ref()
         .and_then(|config| config.get("mcpServers"))
@@ -103,6 +121,17 @@ pub fn read_wiring(agent_dir: &Path) -> Wiring {
         .and_then(Value::as_str)
         .filter(|_| mcp)
         .map(str::to_owned);
+    Ok((mcp, command))
+}
+
+pub fn read_wiring(agent_dir: &Path) -> Wiring {
+    // A file that cannot be read now reads as not wired, as before; only a read that succeeded is kept.
+    let extension = EXTENSIONS
+        .read(&agent_dir.join(EXTENSION_FILE), generated_extension)
+        .unwrap_or(false);
+    let (mcp, command) = MCP_ENTRIES
+        .read(&agent_dir.join(MCP_FILE), wired_entry)
+        .unwrap_or((false, None));
     Wiring {
         extension,
         mcp,
@@ -169,14 +198,22 @@ pub fn legacy_owned(wiring: &Wiring, owned: &[String]) -> bool {
 }
 
 /// Remove the extension and the MCP entry ai-memory wrote into `agent_dir`, and nothing else: other MCP servers and
-/// every other key of `mcp.json` stay (the file goes only when nothing is left in it).
+/// every other key of `mcp.json` stay (the file goes only when nothing is left in it). Reads the disk, never what
+/// `read_wiring` kept, and has it forget both files afterwards, however far the removal came.
 pub fn remove_wiring(agent_dir: &Path) -> std::io::Result<()> {
     let extension = agent_dir.join(EXTENSION_FILE);
-    if generated_extension(&extension) {
-        remove_file(&extension)?;
-    }
     let file = agent_dir.join(MCP_FILE);
-    let Some(mut config) = read_mcp(&file) else {
+    let removed = remove_entries(&extension, &file);
+    EXTENSIONS.forget(&extension);
+    MCP_ENTRIES.forget(&file);
+    removed
+}
+
+fn remove_entries(extension: &Path, file: &Path) -> std::io::Result<()> {
+    if generated_extension(extension).unwrap_or(false) {
+        remove_file(extension)?;
+    }
+    let Some(mut config) = read_mcp(file) else {
         return Ok(());
     };
     let Some(Value::Object(servers)) = config.get_mut("mcpServers") else {
@@ -190,9 +227,9 @@ pub fn remove_wiring(agent_dir: &Path) -> std::io::Result<()> {
         config.shift_remove("mcpServers");
     }
     if config.is_empty() {
-        remove_file(&file)
+        remove_file(file)
     } else {
-        fs::write(&file, pretty(&Value::Object(config)))
+        fs::write(file, pretty(&Value::Object(config)))
     }
 }
 

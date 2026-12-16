@@ -5090,6 +5090,34 @@ fn relocations(asked: &Asked) -> usize {
         .count()
 }
 
+/// A computer with no bot runs no bot pass every 10 s: nothing to move, remember or feed, nor the host line only a
+/// bot's context carries, whose read goes through the heavy pool's files (#757). The first bot brings the pass back.
+#[tokio::test]
+async fn a_tick_without_a_bot_feeds_nothing_and_the_first_bot_brings_its_pass_back() {
+    let root = Scratch::new();
+    let folder = root.0.join("ada").to_string_lossy().into_owned();
+    let (control, _asked) = rig_files(
+        bot_world(&folder),
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    let feeds = || super::bots::FEEDS.with(std::cell::Cell::get);
+    let before = feeds();
+    control.bots_tick().await;
+    control.bots_tick().await;
+    assert_eq!(feeds(), before, "no bot, no feed");
+    let (text, is_error) = run(
+        &control,
+        "momo_bot",
+        json!({ "action": "create", "name": "Ada" }),
+    )
+    .await;
+    assert!(!is_error, "{text}");
+    control.bots_tick().await;
+    assert_eq!(feeds(), before + 1, "a bot is fed");
+}
+
 #[tokio::test]
 async fn a_new_bot_speaks_first_once_and_its_first_run_ends_with_the_owners_first_turn() {
     let root = Scratch::new();

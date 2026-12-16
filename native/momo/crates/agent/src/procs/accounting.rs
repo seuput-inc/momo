@@ -197,8 +197,8 @@ async fn measure(params: FootprintsParams, scope: Scope) -> Result<SessionFootpr
 
     let timeout_ms = params.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     let args_of: HashSet<String> = params.sessions.iter().map(|s| s.tag.clone()).collect();
-    // The dashboard offers Stop with this exact start time. macOS ps only gives
-    // whole seconds elapsed, so use the same kernel timestamp as end(only).
+    // The dashboard offers Stop with this exact start time: the same kernel timestamp as end(only). The macOS scan
+    // reads it in-process since #757, so asking for it again there changes nothing.
     let rows = scan(env, timeout_ms, scope, args_of, cfg!(target_os = "macos")).await?;
     let cpu_ms: Vec<Option<u64>> = rows
         .iter()

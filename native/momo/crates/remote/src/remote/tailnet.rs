@@ -3,10 +3,14 @@
 //! nodes) and who an address belongs to (`whois`), and the address test the gate uses. The CLI runs and what they
 //! print are `crate::tailscale`'s; what is kept here is computer sharing's own state: the CLI it found, a status for
 //! 3 s (one read in flight is shared by whoever asks meanwhile) and a successful whois for 60 s, up to 256 of them,
-//! then all of them start over (one per connection would cost a CLI call each).
+//! then all of them start over (one per connection would cost a CLI call each). A status read takes the last run of
+//! the same CLI when it is fresh enough (`crate::tailscale::read_status_within`): 3 s for these reads, almost a poll
+//! period for the devices' own 15 s poll (`phase_within`), so Mobile web's tick serves it instead of a second run.
 //!
 //! Sharing uses the same Tailscale lookup as Mobile web, even when the page is turned off. Only an injected test
-//! runner uses `remote.ask` `locate`. A found CLI is kept. A miss retries on the next lookup.
+//! runner uses `remote.ask` `locate`. A found CLI is kept. A miss is looked for again `MISSING_RETRY_MS` later,
+//! twice as long after each miss in a row up to `MISSING_RETRY_MAX_MS`: a computer without Tailscale had searched
+//! the disk for it on every 15 s poll and 5 s scan (#757).
 //!
 //! Time is the caller's (`now`, ms: a TypeScript client built with a clock passes its own, so a test moves it) or,
 //! without one, `clock::now_ms()`. A cache entry is stamped when its read ends, as the TypeScript did, so a caller
@@ -28,11 +32,14 @@ use crate::run::Runner;
 use crate::server::{Call, Events, Fault, Registry, Reply, Scope};
 
 /// How long a status read is kept.
-const STATUS_CACHE_MS: u64 = 3_000;
+pub(crate) const STATUS_CACHE_MS: u64 = 3_000;
 /// How long a successful whois is kept.
 const WHOIS_CACHE_MS: u64 = 60_000;
 /// How many whois answers are kept before the cache starts over.
 const WHOIS_CACHE_MAX: usize = 256;
+/// How long a missing CLI is taken as missing, doubling with each miss in a row up to the second.
+const MISSING_RETRY_MS: u64 = 15_000;
+const MISSING_RETRY_MAX_MS: u64 = 60_000;
 
 /// What an address is, as node's `isIP` says.
 #[derive(Debug, PartialEq)]
@@ -109,15 +116,21 @@ impl<T: Clone + Send + Sync + 'static> Flight<T> {
 trait Reads: Send + Sync + 'static {
     /// How to run the CLI (a `Runner` as JSON); none when Tailscale is not installed.
     fn locate(&self) -> impl Future<Output = Option<Value>> + Send;
-    /// The status document when the CLI exited 0 and printed one.
-    fn status(&self, runner: &Value) -> impl Future<Output = Option<Value>> + Send;
+    /// The status document when the CLI exited 0 and printed one; the last run of the CLI when it ended at most
+    /// `reuse_ms` ago.
+    fn status(&self, runner: &Value, reuse_ms: u64) -> impl Future<Output = Option<Value>> + Send;
     /// `{nodeId, nodeName, login}` of an address; none when the CLI did not say.
     fn whois(&self, runner: &Value, ip: &str) -> impl Future<Output = Option<Value>> + Send;
 }
 
 enum Cli {
-    /// Not found yet, or not installed when last looked for.
+    /// Not looked for yet.
     Unknown,
+    /// Not installed when last looked for, `misses` times in a row: not looked for again before `retry_at` (ms).
+    Missing {
+        retry_at: u64,
+        misses: u32,
+    },
     Locating(Flight<Option<Value>>),
     Found(Value),
 }
@@ -163,29 +176,51 @@ impl<R: Reads> Tailnet<R> {
         self.state.relock()
     }
 
-    /// The CLI's runner; located once, and a missing CLI is looked for again next time. Callers that ask while one
-    /// lookup is out share its answer.
-    async fn cli(self: &Arc<Self>) -> Option<Value> {
+    /// The CLI's runner; located once, and a missing CLI is looked for again once its retry is due. Callers that ask
+    /// while one lookup is out share its answer.
+    async fn cli(self: &Arc<Self>, now: Option<u64>) -> Option<Value> {
         let flight = {
             let mut state = self.lock();
             match &state.cli {
                 Cli::Found(runner) => return Some(runner.clone()),
+                Cli::Missing { retry_at, .. } if stamp(now) < *retry_at => return None,
                 Cli::Locating(flight) => flight.clone(),
-                Cli::Unknown => {
-                    let this = Arc::clone(self);
-                    let flight = Flight::spawn(async move {
-                        let found = this.reads.locate().await;
-                        this.lock().cli = match &found {
-                            Some(runner) => Cli::Found(runner.clone()),
-                            None => Cli::Unknown,
-                        };
-                        found
-                    });
-                    state.cli = Cli::Locating(flight.clone());
-                    flight
+                Cli::Missing { misses, .. } => {
+                    let misses = *misses;
+                    self.locate(&mut state, now, misses)
                 }
+                Cli::Unknown => self.locate(&mut state, now, 0),
             }
         };
+        self.wait_cli(flight).await
+    }
+
+    /// Looks for the CLI (after `misses` lookups in a row found none), as the lookup under way.
+    fn locate(
+        self: &Arc<Self>,
+        state: &mut State,
+        now: Option<u64>,
+        misses: u32,
+    ) -> Flight<Option<Value>> {
+        let this = Arc::clone(self);
+        let flight = Flight::spawn(async move {
+            let found = this.reads.locate().await;
+            let retry = (MISSING_RETRY_MS << misses.min(4)).min(MISSING_RETRY_MAX_MS);
+            this.lock().cli = match &found {
+                Some(runner) => Cli::Found(runner.clone()),
+                None => Cli::Missing {
+                    retry_at: stamp(now) + retry,
+                    misses: misses.saturating_add(1),
+                },
+            };
+            found
+        });
+        state.cli = Cli::Locating(flight.clone());
+        flight
+    }
+
+    /// The answer of a lookup under way; one that ended without an answer (it panicked) is looked for afresh next time.
+    async fn wait_cli(self: &Arc<Self>, flight: Flight<Option<Value>>) -> Option<Value> {
         let found = flight.wait().await;
         if found.is_none() {
             let mut state = self.lock();
@@ -196,8 +231,9 @@ impl<R: Reads> Tailnet<R> {
         found.flatten()
     }
 
-    /// The status document, or none when Tailscale is missing or does not answer.
-    async fn status(self: &Arc<Self>, now: Option<u64>) -> Option<Value> {
+    /// The status document, or none when Tailscale is missing or does not answer. A read takes the last run of the CLI
+    /// when it ended at most `reuse_ms` ago (`Reads::status`).
+    async fn status(self: &Arc<Self>, now: Option<u64>, reuse_ms: u64) -> Option<Value> {
         let flight = {
             let mut state = self.lock();
             if let Some(cached) = &state.status
@@ -210,9 +246,9 @@ impl<R: Reads> Tailnet<R> {
                 None => {
                     let this = Arc::clone(self);
                     let flight = Flight::spawn(async move {
-                        let cli = this.cli().await;
+                        let cli = this.cli(now).await;
                         let value = match &cli {
-                            Some(runner) => this.reads.status(runner).await,
+                            Some(runner) => this.reads.status(runner, reuse_ms).await,
                             None => None,
                         };
                         let mut state = this.lock();
@@ -240,8 +276,8 @@ impl<R: Reads> Tailnet<R> {
     }
 
     /// Where sharing stands: Tailscale missing, not answering, signed out, or up.
-    async fn phase(self: &Arc<Self>, now: Option<u64>) -> &'static str {
-        let status = self.status(now).await;
+    async fn phase(self: &Arc<Self>, now: Option<u64>, reuse_ms: u64) -> &'static str {
+        let status = self.status(now, reuse_ms).await;
         let backend = status
             .as_ref()
             .and_then(|status| status.get("backend"))
@@ -275,7 +311,7 @@ impl<R: Reads> Tailnet<R> {
                 return Some(peer.clone());
             }
         }
-        let runner = self.cli().await?;
+        let runner = self.cli(now).await?;
         let peer = self.reads.whois(&runner, address).await?;
         let mut state = self.lock();
         if state.whois.len() >= WHOIS_CACHE_MAX {
@@ -305,9 +341,10 @@ impl Reads for Live {
         Some(answer)
     }
 
-    async fn status(&self, runner: &Value) -> Option<Value> {
+    async fn status(&self, runner: &Value, reuse_ms: u64) -> Option<Value> {
         let runner = serde_json::from_value(runner.clone()).ok()?;
-        crate::tailscale::read_status(runner, Scope::detached()).await
+        let reuse = std::time::Duration::from_millis(reuse_ms);
+        crate::tailscale::read_status_within(runner, Scope::detached(), reuse).await
     }
 
     async fn whois(&self, runner: &Value, ip: &str) -> Option<Value> {
@@ -340,13 +377,18 @@ pub fn close_desktop(id: u64) {
 
 /// The status document (`TailscaleStatus` as main's `status.ts` types it), or none.
 pub async fn status(tailnet: u64, now: Option<u64>) -> Option<Value> {
-    instance(tailnet)?.status(now).await
+    instance(tailnet)?.status(now, STATUS_CACHE_MS).await
 }
 
 /// `not-installed`, `not-running`, `needs-login` or `ready`.
 pub async fn phase(tailnet: u64, now: Option<u64>) -> &'static str {
+    phase_within(tailnet, now, STATUS_CACHE_MS).await
+}
+
+/// `phase`, from the last run of the CLI when it ended at most `reuse_ms` ago (the devices' periodic poll).
+pub async fn phase_within(tailnet: u64, now: Option<u64>, reuse_ms: u64) -> &'static str {
     match instance(tailnet) {
-        Some(tailnet) => tailnet.phase(now).await,
+        Some(tailnet) => tailnet.phase(now, reuse_ms).await,
         None => "not-running",
     }
 }
@@ -512,7 +554,7 @@ mod tests {
             (*self.installed.lock().unwrap()).then(|| json!({"bin": "/fake/tailscale"}))
         }
 
-        async fn status(&self, _runner: &Value) -> Option<Value> {
+        async fn status(&self, _runner: &Value, _reuse_ms: u64) -> Option<Value> {
             self.statuses.fetch_add(1, Ordering::SeqCst);
             clock::sleep(self.slow).await;
             self.status.lock().unwrap().clone()
@@ -575,39 +617,43 @@ mod tests {
     #[tokio::test]
     async fn a_status_is_kept_three_seconds_and_phase_reads_the_backend() {
         let (fake, tailnet) = rig();
-        let status = tailnet.status(Some(1_000)).await.expect("status");
+        let status = tailnet.status(Some(1_000), 0).await.expect("status");
         assert_eq!(status["selfIps"], json!(["100.64.0.5"]));
-        tailnet.status(Some(1_000 + STATUS_CACHE_MS - 1)).await;
+        tailnet.status(Some(1_000 + STATUS_CACHE_MS - 1), 0).await;
         assert_eq!(fake.statuses.load(Ordering::SeqCst), 1);
         fake.set_backend("needs-login");
         assert_eq!(
-            tailnet.phase(Some(1_000 + STATUS_CACHE_MS - 1)).await,
+            tailnet.phase(Some(1_000 + STATUS_CACHE_MS - 1), 0).await,
             "ready"
         );
         assert_eq!(
-            tailnet.phase(Some(1_000 + STATUS_CACHE_MS)).await,
+            tailnet.phase(Some(1_000 + STATUS_CACHE_MS), 0).await,
             "needs-login"
         );
         assert_eq!(fake.statuses.load(Ordering::SeqCst), 2);
         fake.set_backend("stopped");
-        assert_eq!(tailnet.phase(Some(10_000)).await, "not-running");
+        assert_eq!(tailnet.phase(Some(10_000), 0).await, "not-running");
     }
 
     #[tokio::test]
     async fn a_missing_cli_is_told_from_one_that_does_not_answer_and_is_looked_for_again() {
         let (fake, tailnet) = rig();
         *fake.installed.lock().unwrap() = false;
-        assert_eq!(tailnet.phase(Some(1_000)).await, "not-installed");
+        assert_eq!(tailnet.phase(Some(1_000), 0).await, "not-installed");
         *fake.installed.lock().unwrap() = true;
         fake.down();
+        // Taken as missing until its retry is due: no lookup on every read.
         assert_eq!(
-            tailnet.phase(Some(1_000 + STATUS_CACHE_MS)).await,
-            "not-running"
+            tailnet.phase(Some(1_000 + STATUS_CACHE_MS), 0).await,
+            "not-installed"
         );
+        assert_eq!(fake.located.load(Ordering::SeqCst), 1);
+        let retry = 1_000 + MISSING_RETRY_MS;
+        assert_eq!(tailnet.phase(Some(retry), 0).await, "not-running");
         assert_eq!(fake.located.load(Ordering::SeqCst), 2);
         *fake.status.lock().unwrap() = Some(json!({"backend": "running"}));
         assert_eq!(
-            tailnet.phase(Some(1_000 + 2 * STATUS_CACHE_MS)).await,
+            tailnet.phase(Some(retry + STATUS_CACHE_MS), 0).await,
             "ready"
         );
         // Found once, kept.
@@ -615,12 +661,55 @@ mod tests {
         assert_eq!(fake.statuses.load(Ordering::SeqCst), 2);
     }
 
+    /// Each miss in a row waits twice as long before the next lookup, up to a minute (#757).
     #[tokio::test]
-    async fn a_whois_without_a_cli_is_none_and_asks_again_next_time() {
+    async fn a_cli_that_stays_missing_is_looked_for_less_and_less_often() {
+        let (fake, tailnet) = rig();
+        *fake.installed.lock().unwrap() = false;
+        let located = || fake.located.load(Ordering::SeqCst);
+        let mut at = 1_000;
+        let mut lookups = Vec::new();
+        tailnet.whois("100.64.0.9", Some(at)).await;
+        for _ in 0..5 {
+            let before = located();
+            let mut waited = 0;
+            while located() == before {
+                waited += 1_000;
+                tailnet.whois("100.64.0.9", Some(at + waited)).await;
+            }
+            lookups.push(waited);
+            at += waited;
+        }
+        assert_eq!(
+            lookups,
+            [
+                MISSING_RETRY_MS,
+                30_000,
+                MISSING_RETRY_MAX_MS,
+                60_000,
+                60_000
+            ]
+        );
+        *fake.installed.lock().unwrap() = true;
+        tailnet
+            .whois("100.64.0.9", Some(at + MISSING_RETRY_MAX_MS))
+            .await;
+        assert!(matches!(tailnet.lock().cli, Cli::Found(_)));
+    }
+
+    #[tokio::test]
+    async fn a_whois_without_a_cli_is_none_and_looks_again_once_its_retry_is_due() {
         let (fake, tailnet) = rig();
         *fake.installed.lock().unwrap() = false;
         assert_eq!(tailnet.whois("100.64.0.9", Some(1)).await, None);
         assert_eq!(tailnet.whois("100.64.0.9", Some(1)).await, None);
+        assert_eq!(fake.located.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            tailnet
+                .whois("100.64.0.9", Some(1 + MISSING_RETRY_MS))
+                .await,
+            None
+        );
         assert_eq!(fake.located.load(Ordering::SeqCst), 2);
         assert_eq!(fake.whoises.load(Ordering::SeqCst), 0);
     }
@@ -629,8 +718,8 @@ mod tests {
     async fn callers_that_ask_together_share_one_lookup_and_one_read() {
         let (fake, tailnet) = rig();
         let (a, b, c) = tokio::join!(
-            tailnet.status(Some(1_000)),
-            tailnet.status(Some(1_000)),
+            tailnet.status(Some(1_000), 0),
+            tailnet.status(Some(1_000), 0),
             tailnet.whois("100.64.0.9", Some(1_000)),
         );
         assert!(a.is_some() && a == b && c.is_some());
@@ -645,7 +734,7 @@ mod tests {
         let tailnet = Tailnet::new(Fake::new(Duration::from_millis(2_000)));
         let read = tokio::spawn({
             let tailnet = Arc::clone(&tailnet);
-            async move { tailnet.status(None).await }
+            async move { tailnet.status(None, 0).await }
         });
         for _ in 0..16 {
             tokio::task::yield_now().await;
@@ -655,12 +744,12 @@ mod tests {
         // Stamped at 12 000: still kept at 14 999, read again at 15 000.
         clock::advance(2_999).await;
         let calls = || tailnet.reads.statuses.load(Ordering::SeqCst);
-        tailnet.status(None).await;
+        tailnet.status(None, 0).await;
         assert_eq!(calls(), 1);
         clock::advance(1).await;
         let again = tokio::spawn({
             let tailnet = Arc::clone(&tailnet);
-            async move { tailnet.status(None).await }
+            async move { tailnet.status(None, 0).await }
         });
         for _ in 0..16 {
             tokio::task::yield_now().await;

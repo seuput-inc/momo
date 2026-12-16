@@ -1,5 +1,5 @@
-//! The crate's only unsafe code: this computer's RAM, the stop signals a command holder passes on, a detached
-//! runner's own session, and on Windows the desktop a check runs on.
+//! The crate's only unsafe code: this computer's RAM and, on macOS, its processes, the stop signals a command holder
+//! passes on, a detached runner's own session, and on Windows the desktop a check runs on.
 #![allow(unsafe_code)]
 
 use std::ffi::OsStr;
@@ -101,43 +101,88 @@ fn memory_status() -> std::io::Result<MemoryStatus> {
     Ok(status)
 }
 
+/// One `sysctlbyname` value: an integer, or `xsw_usage` (`Swap`).
+#[cfg(target_os = "macos")]
+fn sysctl<T>(name: &std::ffi::CStr, value: &mut T) -> std::io::Result<()> {
+    let mut size = size_of::<T>();
+    // SAFETY: `value` is valid for writes of `size` bytes, the most the call writes; the callers pass the kernel's
+    // integer or `xsw_usage` layout for `name`; nothing is set (null, 0).
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (value as *mut T).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || size != size_of::<T>() {
+        return Err(std::io::Error::other(format!(
+            "{} unknown",
+            name.to_string_lossy()
+        )));
+    }
+    Ok(())
+}
+
+/// `struct xsw_usage` (`vm.swapusage`).
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Default)]
+struct Swap {
+    total: u64,
+    available: u64,
+    used: u64,
+    page_size: u32,
+    encrypted: i32,
+}
+
+/// What macOS says of its memory, read in this process instead of by running `sysctl` (the memory sampler,
+/// `momo-agent`'s `memory.reading`, and `pressure`).
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemorySysctl {
+    /// `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warn, 4 critical (the level `memory_pressure` and the
+    /// kernel's jetsam act on).
+    pub pressure_level: i32,
+    /// `kern.memorystatus_level`: the "memory free percentage" `memory_pressure` prints; a C `int`.
+    pub free_percent: i32,
+    /// `hw.memsize`.
+    pub total_bytes: u64,
+    /// `vm.swapusage`: the swap in use and its size now; none when it cannot be read.
+    pub swap_used: Option<u64>,
+    pub swap_total: Option<u64>,
+}
+
+/// The four values now; an error when one of the first three cannot be read.
+#[cfg(target_os = "macos")]
+pub fn memory_sysctl() -> std::io::Result<MemorySysctl> {
+    let mut pressure_level = 0i32;
+    sysctl(c"kern.memorystatus_vm_pressure_level", &mut pressure_level)?;
+    let mut free_percent = 0i32;
+    sysctl(c"kern.memorystatus_level", &mut free_percent)?;
+    let mut total_bytes = 0u64;
+    sysctl(c"hw.memsize", &mut total_bytes)?;
+    let mut swap = Swap::default();
+    let swap = sysctl(c"vm.swapusage", &mut swap).ok().map(|()| swap);
+    Ok(MemorySysctl {
+        pressure_level,
+        free_percent,
+        total_bytes,
+        swap_used: swap.as_ref().map(|swap| swap.used),
+        swap_total: swap.as_ref().map(|swap| swap.total),
+    })
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Pressure> {
     use crate::heavy::Pressure;
-    use std::ffi::CStr;
     use std::io::Error;
 
-    #[repr(C)]
-    #[derive(Default)]
-    struct Swap {
-        total: u64,
-        available: u64,
-        used: u64,
-        page_size: u32,
-        encrypted: i32,
-    }
-
-    fn read<T>(name: &CStr, value: &mut T) -> std::io::Result<()> {
-        let mut size = size_of::<T>();
-        // SAFETY: the two callers pass the kernel's corresponding integer or xsw_usage layout.
-        let rc = unsafe {
-            libc::sysctlbyname(
-                name.as_ptr(),
-                (value as *mut T).cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if rc != 0 || size != size_of::<T>() {
-            return Err(Error::other(format!("{} unknown", name.to_string_lossy())));
-        }
-        Ok(())
-    }
-    let mut level = 0u32;
-    read(c"kern.memorystatus_vm_pressure_level", &mut level)?;
-    let mut swap = Swap::default();
-    read(c"vm.swapusage", &mut swap)?;
+    let memory = memory_sysctl()?;
+    let swap = memory
+        .swap_used
+        .ok_or_else(|| Error::other("vm.swapusage unknown"))?;
     let busy = sample_load && {
         let mut load = 0.0;
         // SAFETY: the output points to one double and the requested count is one.
@@ -146,26 +191,197 @@ pub(crate) fn pressure(sample_load: bool) -> std::io::Result<crate::heavy::Press
         }
         load >= std::thread::available_parallelism()?.get() as f64
     };
-    let mut total_bytes = 0u64;
-    read(c"hw.memsize", &mut total_bytes)?;
-    let mut available_percent = 0i32;
-    read(c"kern.memorystatus_level", &mut available_percent)?;
+    let total_bytes = memory.total_bytes;
     let available_bytes = ((u128::from(total_bytes)
-        * u128::from(available_percent.clamp(0, 100) as u64))
+        * u128::from(memory.free_percent.clamp(0, 100) as u64))
         / 100) as u64;
     Ok(Pressure {
         jobs: crate::heavy::jobs_for_memory(available_bytes, total_bytes, crate::heavy::cores()),
         available_bytes,
         total_bytes,
         cpu: busy,
-        critical: level == 4,
-        warning: match level {
+        critical: memory.pressure_level == 4,
+        warning: match memory.pressure_level {
             1 => false,
             2 | 4 => true,
             _ => return Err(Error::other("memory pressure unknown")),
         },
-        swap: swap.used,
+        swap,
     })
+}
+
+/// One process as the kernel keeps it, read in this process (`proc_pidinfo`) instead of by running `ps` (the memory
+/// sampler's and the session processes' listings, `momo-agent`'s `memory.processes` and `procs`).
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessInfo {
+    pub ppid: u32,
+    /// Its executable's name as the kernel keeps it: up to 32 bytes (`p_name`), 16 (`p_comm`) for a process this
+    /// user may not read.
+    pub name: String,
+    /// When it started, in ms since the Unix epoch, to the microsecond the kernel keeps.
+    pub started_ms: Option<u64>,
+    /// Resident bytes, what `ps` prints as `rss`.
+    pub resident_bytes: Option<u64>,
+    /// The processor time it used so far, user and system, in ns.
+    pub cpu_ns: Option<u64>,
+}
+
+/// `pid` now; none when it is gone. The kernel gives a process's `PROC_PIDTBSDINFO` and `PROC_PIDTASKINFO` only to
+/// its own user and root (`ps` is setuid root); of another user's process (launchd, a system daemon) anyone may read
+/// the parent and short name (`PROC_PIDT_SHORTBSDINFO`), so that one is listed with no start, size or time. A zombie
+/// has no task: no size or time.
+#[cfg(target_os = "macos")]
+pub fn process_info(pid: u32) -> Option<ProcessInfo> {
+    let id = libc::c_int::try_from(pid).ok()?;
+    let (ppid, name, started_ms) = match pid_info::<libc::proc_bsdinfo>(id, libc::PROC_PIDTBSDINFO)
+    {
+        Some(bsd) => {
+            let name = Some(c_name(&bsd.pbi_name))
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| c_name(&bsd.pbi_comm));
+            let started = bsd
+                .pbi_start_tvsec
+                .checked_mul(1000)
+                .and_then(|ms| ms.checked_add(bsd.pbi_start_tvusec / 1000));
+            (bsd.pbi_ppid, name, started)
+        }
+        None => {
+            let short = pid_info::<libc::proc_bsdshortinfo>(id, libc::PROC_PIDT_SHORTBSDINFO)?;
+            (short.pbsi_ppid, c_name(&short.pbsi_comm), None)
+        }
+    };
+    let task = pid_info::<libc::proc_taskinfo>(id, libc::PROC_PIDTASKINFO);
+    Some(ProcessInfo {
+        ppid,
+        name,
+        started_ms,
+        resident_bytes: task.as_ref().map(|task| task.pti_resident_size),
+        cpu_ns: task
+            .and_then(|task| mach_ns(task.pti_total_user.checked_add(task.pti_total_system)?)),
+    })
+}
+
+/// `proc_pidinfo` of one flavor, whole or none: a process this user may not read, or one that is gone, has none.
+#[cfg(target_os = "macos")]
+fn pid_info<T>(pid: libc::c_int, flavor: libc::c_int) -> Option<T> {
+    let size = libc::c_int::try_from(size_of::<T>()).ok()?;
+    let mut info = std::mem::MaybeUninit::<T>::zeroed();
+    // SAFETY: `info` is valid for writes of `size` bytes, the most the call writes; the callers pass the kernel's
+    // `proc_*info` structure of `flavor`, plain integers and arrays for which all zeroes or what the kernel wrote is a
+    // value.
+    let read = unsafe { libc::proc_pidinfo(pid, flavor, 0, info.as_mut_ptr().cast(), size) };
+    // SAFETY: as above; the call wrote the whole structure.
+    (read == size).then(|| unsafe { info.assume_init() })
+}
+
+/// A kernel name up to its NUL.
+#[cfg(target_os = "macos")]
+fn c_name(chars: &[libc::c_char]) -> String {
+    let bytes: Vec<u8> = chars
+        .iter()
+        .map(|&unit| unit as u8)
+        .take_while(|&byte| byte != 0)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Mach time units (`PROC_PIDTASKINFO`'s times) in ns: 1 on Intel, 125/3 on Apple silicon (`mach_timebase_info`,
+/// read once).
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc points to the mach2 crate for `mach_timebase_info`; one call does not earn the crate.
+fn mach_ns(ticks: u64) -> Option<u64> {
+    static BASE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    let (numer, denom) = (*BASE.get_or_init(|| {
+        let mut base = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: `base` is a live `mach_timebase_info`, which the call fills.
+        let read = unsafe { libc::mach_timebase_info(&raw mut base) };
+        (read == 0 && base.denom != 0).then_some((base.numer, base.denom))
+    }))?;
+    u64::try_from(u128::from(ticks) * u128::from(numer) / u128::from(denom)).ok()
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use super::*;
+
+    /// This process as the kernel keeps it: its parent, name, start, size and processor time, the time in ns as
+    /// `getrusage` counts it (the kernel's are Mach time units).
+    #[test]
+    fn reads_this_process() {
+        let used = || {
+            let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+            // SAFETY: `usage` is a live `rusage`, which the call fills.
+            assert_eq!(
+                unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) },
+                0
+            );
+            // SAFETY: all of `rusage` is integers, zeroed was already a value, and the call filled it.
+            let usage = unsafe { usage.assume_init() };
+            let micros = |time: libc::timeval| time.tv_sec as u64 * 1_000_000 + time.tv_usec as u64;
+            (micros(usage.ru_utime) + micros(usage.ru_stime)) * 1000
+        };
+        // Enough processor time that a unit read wrong (Mach's 125/3 ns as 1) shows.
+        let busy = std::time::Instant::now();
+        while used() < 200_000_000 && busy.elapsed() < std::time::Duration::from_secs(20) {}
+        let me = process_info(std::process::id()).expect("this process runs");
+        let used_ns = used();
+
+        assert_eq!(me.ppid, std::os::unix::process::parent_id());
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe.file_name().unwrap().to_string_lossy();
+        assert!(!me.name.is_empty() && exe.starts_with(&me.name), "{me:?}");
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        assert!(
+            me.started_ms.is_some_and(|started| started <= now_ms),
+            "{me:?}"
+        );
+        assert!(
+            me.resident_bytes.is_some_and(|bytes| bytes >= 1 << 20),
+            "{me:?}"
+        );
+        let cpu = me.cpu_ns.unwrap();
+        assert!(cpu >= 200_000_000, "{me:?}");
+        assert!(
+            cpu.abs_diff(used_ns) <= 50_000_000 + used_ns / 10,
+            "{me:?} getrusage {used_ns} ns"
+        );
+    }
+
+    /// Root's launchd: anyone may read its parent and name, only root its start, size and time.
+    #[test]
+    fn reads_another_users_process_by_its_parent_and_name() {
+        let launchd = process_info(1).expect("launchd runs");
+        assert_eq!((launchd.ppid, launchd.name.as_str()), (0, "launchd"));
+        // SAFETY: getuid takes nothing and cannot fail.
+        if unsafe { libc::getuid() } != 0 {
+            assert_eq!(
+                (launchd.started_ms, launchd.resident_bytes, launchd.cpu_ns),
+                (None, None, None)
+            );
+        }
+        // macOS gives no process an id past 99999.
+        assert_eq!(process_info(i32::MAX as u32), None);
+        assert_eq!(process_info(u32::MAX), None);
+    }
+
+    #[test]
+    fn reads_memory() {
+        let memory = memory_sysctl().unwrap();
+        assert!(memory.total_bytes >= 1 << 30, "{memory:?}");
+        assert!([1, 2, 4].contains(&memory.pressure_level), "{memory:?}");
+        assert!((0..=100).contains(&memory.free_percent), "{memory:?}");
+        assert!(
+            memory
+                .swap_used
+                .zip(memory.swap_total)
+                .is_some_and(|(used, total)| used <= total),
+            "{memory:?}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

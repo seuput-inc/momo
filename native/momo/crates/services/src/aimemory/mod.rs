@@ -9,11 +9,11 @@
 //! a retirement) is one round trip from main, and main can never ask for a route of its own making with the token
 //! on it.
 //!
-//! The token: the root bearer token `init` wrote into `<data dir>/auth-tokens/default` is read here at each
-//! request and goes into the `authorization` header of that request to the server main named, nowhere else. It is
-//! in no fault (`Client::fault` blanks it in the words a server answered; the transport's own failures carry no
-//! request data at all) and the core logs no request. `aimemory.token` answers it to main, which copies it to the
-//! clipboard as the web console's password.
+//! The token: the root bearer token `init` wrote into `<data dir>/auth-tokens/default` is taken here at each
+//! request (from the file again only when it changed, `stamp.rs`) and goes into the `authorization` header of that
+//! request to the server main named, nowhere else. It is in no fault (`Client::fault` blanks it in the words a server
+//! answered; the transport's own failures carry no request data at all) and the core logs no request.
+//! `aimemory.token` answers it to main, which copies it to the clipboard as the web console's password.
 //!
 //! Names: `memory.*` is this computer's RAM (`memory/`), so the memory server's methods are `aimemory.*`.
 
@@ -21,6 +21,7 @@ pub mod client;
 pub mod ipc;
 pub mod ops;
 pub mod service;
+mod stamp;
 pub mod value;
 
 use serde::Serialize;

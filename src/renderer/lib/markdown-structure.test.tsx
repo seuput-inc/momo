@@ -227,6 +227,34 @@ describe("code fences", () => {
 		expect(page.querySelector("[data-figure-mode]")).toBeNull();
 		expect(page.body.textContent).toContain("graph TD");
 	});
+
+	it("draws the fence a stream ends inside as plain text in a light block, the full block once it closes", () => {
+		const live = (content: string) =>
+			parseHTML(
+				`<html><body>${renderToStaticMarkup(
+					<I18nProvider>
+						<MarkdownRenderer codeLineNumbers content={content} streaming />
+					</I18nProvider>,
+				)}</body></html>`,
+			).document as unknown as Document;
+		const open = live("Intro\n\n```ts\nconst x = 1;\nconst y");
+		const light = open.querySelector("[data-code-streaming]");
+		expect(light?.querySelector("pre code")?.textContent).toBe("const x = 1;\nconst y");
+		expect(light?.querySelector("[data-figure-title]")?.textContent).toBe("TypeScript");
+		// No highlight, gutter or actions: each chunk changes one text node.
+		expect(light?.querySelector("[class^='hljs-']")).toBeNull();
+		expect(light?.querySelector('div[aria-hidden="true"]')).toBeNull();
+		expect(light?.querySelector("button")).toBeNull();
+		// A fence the same source already closed keeps its full block beside it.
+		const both = live("```sh\nls\n```\n\n```ts\nconst y");
+		expect(both.querySelectorAll("[data-code-streaming]")).toHaveLength(1);
+		expect(both.querySelectorAll("[data-code-wrap]")).toHaveLength(1);
+		expect(both.querySelector("[data-code-streaming]")?.textContent).toContain("const y");
+		const closed = live("Intro\n\n```ts\nconst x = 1;\n```\n");
+		expect(closed.querySelector("[data-code-streaming]")).toBeNull();
+		expect(closed.querySelector("[data-code-wrap]")).not.toBeNull();
+		expect(doc("Intro\n\n```ts\nconst x = 1;\nconst y").querySelector("[data-code-streaming]")).toBeNull();
+	});
 });
 
 // ── Interactive (linkedom DOM) ─────────────────────────────────────────────

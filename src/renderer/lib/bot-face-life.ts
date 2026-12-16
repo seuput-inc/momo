@@ -291,6 +291,26 @@ export class FaceLife {
 		this.#homing = true;
 	}
 
+	/**
+	 * Seconds until it next decides something its eyes show (a glance, the head's turn, a blink): 0 while a blink is
+	 * under way or about to start, Infinity when nothing is coming (asleep). The rig steps a settled face on a timer
+	 * timed to this, so no glance or blink starts late.
+	 */
+	get due(): number {
+		const lag = Math.abs(this.#character.lidLag);
+		if (this.#pulses.some(pulse => this.#clock - lag < pulse.at + pulse.close + pulse.hold + pulse.open)) return 0;
+		if (this.#mood === "asleep") return Number.POSITIVE_INFINITY;
+		let due = TEMPER[this.#mood].blinkEvery > 0 ? Math.max(0, this.#blinkIn) : Number.POSITIVE_INFINITY;
+		if (this.#attention) {
+			const joins = (0.22 * this.#character.tempo) / this.#character.curiosity;
+			if (this.#held <= joins) due = Math.min(due, joins - this.#held);
+		} else {
+			due = Math.min(due, Math.max(0, this.#dwell));
+			if (this.#headIn > 0) due = Math.min(due, this.#headIn);
+		}
+		return due;
+	}
+
 	step(seconds: number): void {
 		const dt = clamp(seconds, 0, 0.1);
 		this.#clock += dt;

@@ -8,8 +8,9 @@
 
 use crate::relock::Relock;
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -70,7 +71,7 @@ fn trimmed(output: &Output) -> String {
 }
 
 /// `git status --porcelain` lines of tracked changes and the untracked count.
-#[derive(Debug, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Dirt {
     tracked: usize,
     untracked: usize,
@@ -91,6 +92,64 @@ fn count_dirt(output: &str) -> Dirt {
 async fn dirtiness(git: &Git, cwd: &str) -> Result<Dirt, Fault> {
     let args = ["status", "--porcelain=v1", "--untracked-files=all"];
     Ok(count_dirt(&git.text_with(cwd, &args, slow()).await?))
+}
+
+/// Reads of one parent checkout that several children ask for at once: the review sweep reads every child of an
+/// opener together, every 10 s, and their worktrees share one base, so each child ran the base's `git status` and
+/// refs of its own (#757). One run serves every caller that asks while it runs; nothing is kept once it ended, so a
+/// read that starts later sees the checkout as it is then. A caller that only joined and got a failure (the runner's
+/// request cancelled, its timeout) reads for itself.
+struct Flights<T> {
+    running: Mutex<HashMap<String, Flight<T>>>,
+}
+
+/// One read under way: the first caller's run, which every other caller awaits.
+type Flight<T> = Arc<tokio::sync::OnceCell<Result<T, Fault>>>;
+
+impl<T: Clone> Flights<T> {
+    fn new() -> Self {
+        Self {
+            running: Mutex::default(),
+        }
+    }
+
+    async fn run<F: Future<Output = Result<T, Fault>>>(
+        &self,
+        cwd: &str,
+        read: impl Fn() -> F,
+    ) -> Result<T, Fault> {
+        let key = cwd.to_owned();
+        let flight = Arc::clone(self.running.relock().entry(key.clone()).or_default());
+        let mut ran = false;
+        let answer = flight
+            .get_or_init(|| {
+                ran = true;
+                read()
+            })
+            .await
+            .clone();
+        {
+            let mut running = self.running.relock();
+            if running
+                .get(&key)
+                .is_some_and(|now| Arc::ptr_eq(now, &flight))
+            {
+                running.remove(&key);
+            }
+        }
+        match answer {
+            Err(_) if !ran => read().await,
+            answer => answer,
+        }
+    }
+}
+
+static BASE_DIRT: LazyLock<Flights<Dirt>> = LazyLock::new(Flights::new);
+static BASES: LazyLock<Flights<Base>> = LazyLock::new(Flights::new);
+
+/// `dirtiness` of a parent checkout, one run for every child that asks at once.
+async fn base_dirtiness(git: &Git, base_cwd: &str) -> Result<Dirt, Fault> {
+    BASE_DIRT.run(base_cwd, || dirtiness(git, base_cwd)).await
 }
 
 /// A tracked file that differs from where the branch left the parent. The one definition, for git and for agent
@@ -144,14 +203,20 @@ async fn resolve(git: &Git, cwd: &str, rev: &str) -> Result<Option<String>, Faul
 /// What a child's work lands in: the parent checkout's branch (none while detached) and HEAD, and the tip of that
 /// branch's `@{upstream}`, else of `origin`'s default branch as last fetched. Agents push there while the parent's own
 /// checkout stays where it was, so only this ref knows their work landed.
+#[derive(Clone)]
 struct Base {
     branch: Option<String>,
     head: String,
     upstream: Option<String>,
 }
 
-/// Reads the parent's base refs; never fetches or moves anything.
+/// Reads the parent's base refs; never fetches or moves anything. One run for every child that asks at once
+/// (`Flights`).
 async fn read_base(git: &Git, base_cwd: &str) -> Result<Base, Fault> {
+    BASES.run(base_cwd, || read_base_now(git, base_cwd)).await
+}
+
+async fn read_base_now(git: &Git, base_cwd: &str) -> Result<Base, Fault> {
     let symbolic = git
         .raw(base_cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
         .await?;
@@ -445,7 +510,7 @@ pub async fn facts(git: &Git, worktree: &WorktreeRef) -> Result<BranchFacts, Fau
         created_at(git, &worktree.base_cwd, &worktree.branch),
         text(git, &worktree.path, &numstat_args),
         dirtiness(git, &worktree.path),
-        dirtiness(git, &worktree.base_cwd),
+        base_dirtiness(git, &worktree.base_cwd),
     )?;
     let mut files = numstat(&numstat_text);
     let files_truncated = files.len() > MAX_FILES;
@@ -1684,6 +1749,87 @@ pub mod tests {
         );
         let late = facts(&git, &late).await.unwrap();
         assert_eq!((late.merged, late.commits_behind), (true, 3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Children of one opener share a base: the review sweep reads them together, and their base's `git status` and
+    /// refs run once for all of them, not once per child (#757). Nothing is kept after the run, and a joiner whose run
+    /// failed under someone else's request reads for itself.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn children_reading_one_base_at_once_share_one_run_of_it() {
+        use crate::run::test_support::shell;
+        use crate::server::Scope;
+        let dir =
+            std::env::temp_dir().join(format!("momo-core-base-flight-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let calls = dir.join("calls");
+        let up = dir.join("up");
+        let cwd = dir.to_string_lossy().into_owned();
+        // A stand-in git: counts each run, says it started, takes its time, prints one change and one new file.
+        let stand_in = || {
+            let mut runner = shell(60_000, 1 << 20);
+            runner.args = vec![
+                "-c".into(),
+                format!(
+                    "echo \"$0\" >> '{}'; touch '{}'; sleep 0.3; printf ' M a\\n?? b\\n'",
+                    calls.display(),
+                    up.display()
+                ),
+            ];
+            runner
+        };
+        let runs = || {
+            std::fs::read_to_string(&calls)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        let git = Git::new(stand_in(), Scope::detached());
+        let dirt = Dirt {
+            tracked: 1,
+            untracked: 1,
+        };
+
+        let read = crate::run::join_all((0..4).map(|_| base_dirtiness(&git, &cwd)).collect()).await;
+        assert!(read.iter().all(|one| one.as_ref() == Ok(&dirt)), "{read:?}");
+        assert_eq!(runs(), 1, "four children, one status of their base");
+        base_dirtiness(&git, &cwd).await.unwrap();
+        assert_eq!(runs(), 2, "a read after the run ran again");
+
+        let before = runs();
+        let bases = crate::run::join_all((0..4).map(|_| read_base(&git, &cwd)).collect()).await;
+        assert!(bases.iter().all(Result::is_ok));
+        let one_read = runs() - before;
+        let before = runs();
+        read_base(&git, &cwd).await.unwrap();
+        assert_eq!(
+            runs() - before,
+            one_read,
+            "four children read the base's refs as one does"
+        );
+
+        let scope = Scope::detached();
+        let cancelled = Git::new(stand_in(), scope.clone());
+        let _ = std::fs::remove_file(&up);
+        let before = runs();
+        let (first, joined, ()) = tokio::join!(
+            base_dirtiness(&cancelled, &cwd),
+            async {
+                tokio::task::yield_now().await;
+                base_dirtiness(&git, &cwd).await
+            },
+            async {
+                while !up.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                scope.cancel();
+            }
+        );
+        assert_eq!(first.unwrap_err(), Fault::cancelled());
+        assert_eq!(joined.unwrap(), dirt, "the joiner read for itself");
+        assert_eq!(runs() - before, 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

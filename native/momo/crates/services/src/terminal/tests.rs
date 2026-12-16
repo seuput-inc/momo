@@ -44,6 +44,12 @@ impl Worker for Shared {
         }
         Box::pin(async { Ok(json!([])) })
     }
+
+    /// Recorded and answered as the pseudo-method `history.settle`: settled unless a test's answer says otherwise.
+    fn settle(&self, limit: Duration) -> Settled {
+        let answer = self.request("history.settle", Value::Null, limit);
+        Box::pin(async move { answer.await.is_ok() })
+    }
 }
 
 static DIRS: AtomicUsize = AtomicUsize::new(0);
@@ -219,6 +225,102 @@ async fn a_quit_takes_a_last_pass_over_every_terminal_and_keeps_their_history() 
     settle().await;
     assert!(fake.asked("terminal.dispose").is_empty());
     assert!(terminals.owners().is_empty());
+}
+
+/// The last pass answers once its checkpoints are handed to the history writer, not written: the quit returns only
+/// after the writer has them on disk.
+#[tokio::test]
+async fn a_quit_returns_only_once_the_last_pass_s_history_is_on_disk() {
+    let (fake, terminals, _) = setup(true);
+    fake.answer("terminal.checkpoints", |params| {
+        let all = params["all"] == true;
+        Box::pin(async move {
+            if !all {
+                std::future::pending::<()>().await;
+            }
+            Ok(json!([]))
+        })
+    });
+    let (written, on_disk) = oneshot::channel::<()>();
+    let on_disk = Arc::new(Mutex::new(Some(on_disk)));
+    fake.answer("history.settle", move |_| {
+        let on_disk = on_disk.relock().take();
+        Box::pin(async move {
+            if let Some(on_disk) = on_disk {
+                let _ = on_disk.await;
+            }
+            Ok(json!(true))
+        })
+    });
+    ask(
+        &terminals,
+        local("1:w", Some("/s/a.jsonl")),
+        json!({"action": "list"}),
+    )
+    .await;
+    settle().await;
+    let quit = {
+        let terminals = terminals.clone();
+        tokio::spawn(async move { terminals.save_for_quit().await })
+    };
+    settle().await;
+    assert!(
+        !quit.is_finished(),
+        "the quit returned before the last pass's history was on disk"
+    );
+    let methods = fake.methods();
+    assert_eq!(
+        methods[methods.len() - 2..],
+        ["terminal.checkpoints", "history.settle"]
+    );
+    written.send(()).unwrap();
+    quit.await.unwrap();
+}
+
+/// A writer that never settles holds the quit no longer than its bound, the last pass's time included.
+#[tokio::test(start_paused = true)]
+async fn a_quit_waits_for_the_history_writer_no_longer_than_its_bound() {
+    let (fake, terminals, _) = setup(true);
+    fake.answer("terminal.checkpoints", |params| {
+        let all = params["all"] == true;
+        Box::pin(async move {
+            if all {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+            Ok(json!([]))
+        })
+    });
+    fake.answer("history.settle", |_| {
+        Box::pin(async {
+            std::future::pending::<()>().await;
+            Ok(json!(true))
+        })
+    });
+    ask(
+        &terminals,
+        local("1:b", Some("/s/a.jsonl")),
+        json!({"action": "list"}),
+    )
+    .await;
+    settle().await;
+    let started = tokio::time::Instant::now();
+    terminals.save_for_quit().await;
+    assert_eq!(fake.asked("history.settle").len(), 1);
+    assert_eq!(started.elapsed(), QUIT_SAVE);
+}
+
+/// With no pass running (the last terminal of a session closed) the quit still waits for the history writer: the
+/// removal of that terminal's file may be all it holds.
+#[tokio::test]
+async fn a_quit_without_a_pass_still_waits_for_the_history_writer() {
+    let (fake, terminals, _) = setup(true);
+    terminals.save_for_quit().await;
+    assert!(fake.asked("terminal.checkpoints").is_empty());
+    assert_eq!(fake.asked("history.settle").len(), 1);
+    terminals.save_for_quit().await;
+    assert_eq!(fake.asked("history.settle").len(), 1, "one quit, one wait");
 }
 
 #[tokio::test]

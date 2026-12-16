@@ -146,7 +146,7 @@ export function BtwDialog() {
 				<InlineNotice live title={failure} tone="danger" />
 			) : turn?.answer ? (
 				<div className="max-h-[55vh] overflow-y-auto pr-1">
-					<MarkdownRenderer content={turn.answer} />
+					<MarkdownRenderer content={turn.answer} streaming={running} />
 					{cancelled && <div className="mt-2 text-sc-sm text-(--sc-text-muted)">{t("btw.cancelled")}</div>}
 				</div>
 			) : running ? (

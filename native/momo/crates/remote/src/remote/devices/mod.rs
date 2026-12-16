@@ -55,6 +55,10 @@ use naming::HOST_ENABLED_KEY;
 
 /// Tailscale's side is read this often.
 pub const TAILNET_POLL_MS: u64 = 15_000;
+/// The poll takes the CLI's last `status --json` run when it is younger than this: with Mobile web on, its own 15 s
+/// tick has always just run it, so the two loops cost one run (`tailnet::phase_within`, #757). Shorter than the poll
+/// period, so a poll never takes the run of the poll before it.
+const POLL_REUSE_MS: u64 = TAILNET_POLL_MS - 1_000;
 /// The tailnet's computers are probed this often while a view shows them.
 pub const TAILNET_SCAN_MS: u64 = 5_000;
 const PROBE_CONCURRENCY: usize = 8;
@@ -138,6 +142,12 @@ struct Inner {
     /// Whether each known host's node was online in the last poll.
     node_online: HashMap<String, bool>,
     computers: Vec<Map<String, Value>>,
+    /// The tailnet's computers as last pushed (`push_computers`).
+    computers_told: Option<Vec<Map<String, Value>>>,
+    /// The state as last pushed (`tell`), and the peers' quota ledgers and day the poll last pushed with
+    /// (`tell_changed`).
+    told: Option<Value>,
+    told_usage: Option<super::quota::UsageStamp>,
     watchers: HashSet<i64>,
     poll_timer: Option<AbortHandle>,
     scan_timer: Option<AbortHandle>,
@@ -337,9 +347,14 @@ impl Devices {
         }
     }
 
-    async fn phase(&self) -> String {
+    /// Tailscale's phase, from a `status --json` run of the CLI up to `reuse_ms` old (the poll's, `POLL_REUSE_MS`).
+    async fn phase(&self, reuse_ms: u64) -> String {
         match self.source {
-            Source::Core(tailnet) => tailnet::phase(tailnet, None).await.to_owned(),
+            Source::Core(tailnet) => {
+                tailnet::phase_within(tailnet, None, reuse_ms.max(tailnet::STATUS_CACHE_MS))
+                    .await
+                    .to_owned()
+            }
             Source::Main => super::ask(
                 &self.events,
                 "tailnet",
@@ -366,7 +381,29 @@ impl Devices {
 
     /// What main mirrors, after every change.
     fn tell(&self) {
-        self.events.send("remote.devices.state", &self.snapshot());
+        let snapshot = self.snapshot();
+        self.events.send("remote.devices.state", &snapshot);
+        self.inner().told = Some(snapshot);
+    }
+
+    /// The poll's push: only when the state, a peer's quota ledger or the day it counts changed since the last push.
+    /// Each push has every window re-read the peers' ledgers (`remote:state`), which a quiet tailnet had done every
+    /// 15 s (#757). A ledger is rewritten by every reservation, refund and recorded reply, so its usage still shows
+    /// by the next poll.
+    fn tell_changed(&self) -> bool {
+        let snapshot = self.snapshot();
+        let peers = self.peers.relock().list();
+        let usage = super::quota::peer_usage_stamp(&self.user_data, &peers);
+        {
+            let mut inner = self.inner();
+            if inner.told.as_ref() == Some(&snapshot) && inner.told_usage.as_ref() == Some(&usage) {
+                return false;
+            }
+            inner.told_usage = Some(usage);
+        }
+        self.events.send("remote.devices.state", &snapshot);
+        self.inner().told = Some(snapshot);
+        true
     }
 
     fn snapshot(&self) -> Value {
@@ -412,7 +449,7 @@ impl Devices {
         if self.inner().disposed {
             return;
         }
-        let phase = self.phase().await;
+        let phase = self.phase(POLL_REUSE_MS).await;
         let status = if phase == "ready" {
             self.status().await
         } else {
@@ -450,7 +487,7 @@ impl Devices {
         if changed && phase == "ready" {
             self.wake("tailnet");
         }
-        self.tell();
+        self.tell_changed();
     }
 
     /// A host whose node was offline in the last poll and is online now: its link checks or retries at once.
@@ -892,11 +929,17 @@ impl Devices {
             }
         }
         self.inner().computers = computers;
-        self.mark_computers();
+        self.push_computers(true);
     }
 
     /// Mark the computers this device already uses, and push the list.
     fn mark_computers(&self) {
+        self.push_computers(false);
+    }
+
+    /// `mark_computers`; `quiet` (a scan's) pushes only a list that changed: a view that starts watching has the list
+    /// from its own call, and every 5 s scan had broadcast the same list to every window (#757).
+    fn push_computers(&self, quiet: bool) {
         let nodes: HashSet<String> = self
             .hosts
             .relock()
@@ -913,6 +956,10 @@ impl Devices {
                     .is_some_and(|node| nodes.contains(node));
                 computer.insert("connected".into(), connected.into());
             }
+            if quiet && inner.computers_told.as_ref() == Some(&inner.computers) {
+                return;
+            }
+            inner.computers_told = Some(inner.computers.clone());
             inner.computers.clone()
         };
         self.events.send(
@@ -1373,6 +1420,9 @@ async fn open(call: Call) -> Result<Reply, Fault> {
             found: HashMap::new(),
             node_online: HashMap::new(),
             computers: Vec::new(),
+            computers_told: None,
+            told: None,
+            told_usage: None,
             watchers: HashSet::new(),
             poll_timer: None,
             scan_timer: None,
@@ -1831,6 +1881,88 @@ mod tests {
         let (third, enabled) = launch(dir.path(), &prefs, &events).await;
         assert!(!enabled, "turned off by the user stays off");
         result(dispose(call(json!({"devices": third}), &events)).await);
+    }
+
+    /// How many `event` frames were pushed since the last read.
+    fn pushed(
+        frames: &mut tokio::sync::mpsc::UnboundedReceiver<crate::wire::Frame>,
+        event: &str,
+    ) -> usize {
+        let mut count = 0;
+        while let Ok(frame) = frames.try_recv() {
+            let head: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            count += usize::from(head["event"] == event);
+        }
+        count
+    }
+
+    /// The poll pushes the state only when it, a peer's quota ledger or the day changed, and a scan pushes only a
+    /// computers list that changed: a quiet tailnet had every window re-read the peers' ledgers every 15 s and get
+    /// the same list every 5 s (#757). A call's own push still goes out each time.
+    #[tokio::test]
+    async fn the_poll_and_the_scan_push_only_what_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
+        let (events, _keep, mut frames) = Events::capture();
+        let (id, _) = launch(dir.path(), &prefs, &events).await;
+        let devices = instance(id).unwrap();
+        pushed(&mut frames, "");
+        const STATE: &str = "remote.devices.state";
+
+        assert!(devices.tell_changed(), "the first poll pushes");
+        assert!(!devices.tell_changed(), "nothing changed");
+        devices.inner().phase = "ready";
+        assert!(devices.tell_changed(), "the phase changed");
+        let peer = json!({"deviceId": "laptop", "name": "Laptop", "staticPub": "key", "nodeId": "node", "pairedAt": 1});
+        devices
+            .peers
+            .relock()
+            .put(peer.as_object().unwrap().clone())
+            .unwrap();
+        assert!(devices.tell_changed(), "a computer paired");
+        assert!(!devices.tell_changed());
+        assert_eq!(pushed(&mut frames, STATE), 3);
+
+        super::super::quota::reserve(
+            dir.path(),
+            super::super::quota::Which::Peers,
+            "laptop",
+            "r1",
+            1,
+        )
+        .unwrap();
+        assert!(devices.tell_changed(), "its ledger was written");
+        assert!(!devices.tell_changed());
+        devices.tell();
+        assert!(!devices.tell_changed(), "a call's push counts as told");
+        assert_eq!(pushed(&mut frames, STATE), 2);
+
+        const COMPUTERS: &str = "remote.devices.computers";
+        let mut computer = Map::new();
+        computer.insert("nodeId".into(), json!("n1"));
+        devices.inner().computers = vec![computer];
+        devices.push_computers(true);
+        devices.push_computers(true);
+        assert_eq!(
+            pushed(&mut frames, COMPUTERS),
+            1,
+            "a scan of the same list stays quiet"
+        );
+        devices.mark_computers();
+        assert_eq!(
+            pushed(&mut frames, COMPUTERS),
+            1,
+            "a change of what this computer uses pushes"
+        );
+        devices.inner().computers.clear();
+        devices.push_computers(true);
+        assert_eq!(
+            pushed(&mut frames, COMPUTERS),
+            1,
+            "a scan that lost a computer pushes"
+        );
+
+        result(dispose(call(json!({"devices": id}), &events)).await);
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 
+use super::stamp::{self, Stamped};
 use super::value::{get, rows, text};
 use crate::fs::order::js_trim;
 use crate::http::{self, Request};
@@ -38,7 +39,21 @@ pub struct Server {
     pub data_dir: Option<String>,
 }
 
-/// One request's view of the server. The token is read once per request of the core, at its first use.
+/// Each data folder's root token, shared by every `Client`: a request (and every poll's status read) takes it without
+/// reading the file again until the file changed, as when `init` wrote a new one (`stamp.rs`).
+static TOKENS: Stamped<Option<String>> = Stamped::new();
+
+/// The token in `file`, trimmed; none when it holds nothing else. A read that failed stays a failure, so the cache
+/// never keeps it (`Stamped::read`).
+fn read_token(file: &Path) -> std::io::Result<Option<String>> {
+    let bytes = stamp::read(file)?;
+    Ok(
+        Some(js_trim(&String::from_utf8_lossy(&bytes)).to_owned())
+            .filter(|token| !token.is_empty()),
+    )
+}
+
+/// One request's view of the server. The token is taken once per request of the core, at its first use.
 pub struct Client {
     server: Server,
     token: OnceCell<Option<String>>,
@@ -106,12 +121,9 @@ impl Client {
                 let file = Path::new(self.server.data_dir.as_deref()?)
                     .join("auth-tokens")
                     .join("default");
-                let bytes = tokio::task::spawn_blocking(move || std::fs::read(file))
+                tokio::task::spawn_blocking(move || TOKENS.read(&file, read_token).ok().flatten())
                     .await
                     .ok()?
-                    .ok()?;
-                Some(js_trim(&String::from_utf8_lossy(&bytes)).to_owned())
-                    .filter(|token| !token.is_empty())
             })
             .await
             .as_deref()
@@ -295,6 +307,41 @@ mod tests {
             url: Some(url.to_owned()),
             data_dir: Some(dir.to_string_lossy().into_owned()),
         })
+    }
+
+    #[tokio::test]
+    async fn reads_an_unchanged_token_once_across_clients() {
+        use crate::aimemory::stamp::{long_ago, reads};
+        let dir = data_dir(Some("token-one-0001"));
+        let file = dir.join("auth-tokens").join("default");
+        long_ago(&file, 0);
+        async fn token_in(dir: &Path) -> Option<String> {
+            client("http://127.0.0.1:1", dir)
+                .token()
+                .await
+                .map(str::to_owned)
+        }
+        for _ in 0..3 {
+            assert_eq!(token_in(&dir).await.as_deref(), Some("token-one-0001"));
+        }
+        assert_eq!(reads(&file), 1);
+
+        // A new token of the same length, written later, is read again.
+        std::fs::write(&file, "token-two-0002").unwrap();
+        long_ago(&file, 5);
+        assert_eq!(token_in(&dir).await.as_deref(), Some("token-two-0002"));
+        assert_eq!(reads(&file), 2);
+
+        // One written just now is read by every client until its time is safely past.
+        std::fs::write(&file, "token-three-03").unwrap();
+        for _ in 0..2 {
+            assert_eq!(token_in(&dir).await.as_deref(), Some("token-three-03"));
+        }
+        assert_eq!(reads(&file), 4);
+
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(token_in(&dir).await, None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

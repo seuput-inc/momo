@@ -765,6 +765,140 @@ fn reads_the_terminal_wiring_by_its_signatures() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// The terminal omp's wiring and Momo's extension root, each file last changed long ago.
+struct WiredFiles {
+    agent: PathBuf,
+    root: PathBuf,
+    extension: PathBuf,
+    mcp: PathBuf,
+    root_mcp: PathBuf,
+}
+
+impl WiredFiles {
+    fn new() -> WiredFiles {
+        let agent = temp();
+        let root = temp().join("omp-ext");
+        let files = WiredFiles {
+            extension: agent.join(terminal::EXTENSION_FILE),
+            mcp: agent.join(terminal::MCP_FILE),
+            root_mcp: root.join(".mcp.json"),
+            agent,
+            root,
+        };
+        write(
+            &files.extension,
+            &format!("{}`\nexport default 1;\n", terminal::GENERATED_HEADER),
+        );
+        files.write_mcp("/a/ai-memory", 0);
+        write(&files.root.join("index.ts"), "// ext\n");
+        write(&files.root.join("skills/s/SKILL.md"), "s");
+        files.write_root_mcp(&hub(), 0);
+        crate::aimemory::stamp::long_ago(&files.extension, 0);
+        files
+    }
+
+    fn write_mcp(&self, command: &str, at: u64) {
+        let config =
+            json!({ "mcpServers": { "ai-memory": { "command": command, "args": ["mcp"] } } });
+        write(&self.mcp, &config.to_string());
+        crate::aimemory::stamp::long_ago(&self.mcp, at);
+    }
+
+    fn write_root_mcp(&self, entry: &Value, at: u64) {
+        write(
+            &self.root_mcp,
+            &json!({ "mcpServers": { "momo-memory": entry } }).to_string(),
+        );
+        crate::aimemory::stamp::long_ago(&self.root_mcp, at);
+    }
+
+    fn wired(command: &str) -> Wiring {
+        Wiring {
+            extension: true,
+            mcp: true,
+            command: Some(command.to_owned()),
+        }
+    }
+}
+
+impl Drop for WiredFiles {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.agent);
+        let _ = fs::remove_dir_all(self.root.parent().unwrap());
+    }
+}
+
+#[test]
+fn reads_unchanged_wiring_files_from_the_disk_once() {
+    use crate::aimemory::stamp::reads;
+    let files = WiredFiles::new();
+    for _ in 0..3 {
+        assert_eq!(
+            terminal::read_wiring(&files.agent),
+            WiredFiles::wired("/a/ai-memory")
+        );
+        assert!(root::root_complete(&files.root, &hub()));
+    }
+    assert_eq!(
+        (
+            reads(&files.extension),
+            reads(&files.mcp),
+            reads(&files.root_mcp)
+        ),
+        (1, 1, 1)
+    );
+}
+
+#[test]
+fn reads_a_wiring_file_again_once_it_changed_and_never_trusts_one_written_just_now() {
+    use crate::aimemory::stamp::reads;
+    let files = WiredFiles::new();
+    assert_eq!(
+        terminal::read_wiring(&files.agent),
+        WiredFiles::wired("/a/ai-memory")
+    );
+    assert!(root::root_complete(&files.root, &hub()));
+
+    // Same length, new bytes, a later time: read again.
+    files.write_mcp("/b/ai-memory", 5);
+    assert_eq!(
+        terminal::read_wiring(&files.agent),
+        WiredFiles::wired("/b/ai-memory")
+    );
+    let mut moved = hub();
+    moved["url"] = json!("${MOMO_MCP_HUB}/memorx");
+    files.write_root_mcp(&moved, 5);
+    assert!(!root::root_complete(&files.root, &hub()));
+    assert!(root::root_complete(&files.root, &moved));
+
+    // A file changed just now may change again within the same tick of its clock at the same length: every read
+    // goes to the disk until its time is safely past.
+    let before = reads(&files.mcp);
+    write(
+        &files.mcp,
+        &json!({ "mcpServers": { "ai-memory": { "command": "/c/ai-memory", "args": ["mcp"] } } })
+            .to_string(),
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            terminal::read_wiring(&files.agent),
+            WiredFiles::wired("/c/ai-memory")
+        );
+    }
+    assert_eq!(reads(&files.mcp), before + 2);
+    files.write_mcp("/a/ai-memory", 10);
+    assert_eq!(
+        terminal::read_wiring(&files.agent),
+        WiredFiles::wired("/a/ai-memory")
+    );
+
+    // Removing the wiring is never answered from what was read before it.
+    terminal::remove_wiring(&files.agent).unwrap();
+    assert_eq!(terminal::read_wiring(&files.agent), Wiring::default());
+    fs::remove_file(&files.root_mcp).unwrap();
+    assert!(!root::root_complete(&files.root, &moved));
+}
+
 #[test]
 fn takes_back_only_the_shared_skills_setup_newly_created() {
     let home = temp();

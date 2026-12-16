@@ -30,7 +30,7 @@ import ReactMarkdown, { type Components, defaultUrlTransform, type ExtraProps, t
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { CodeBlock as SharedCodeBlock } from "../components/chat/CodeBlock";
+import { CodeBlock as SharedCodeBlock, StreamingCodeBlock } from "../components/chat/CodeBlock";
 import { LinkPeek } from "../components/chat/LinkPeek";
 import { MermaidBlock } from "../components/chat/MermaidBlock";
 import { SvgBlock } from "../components/chat/SvgBlock";
@@ -76,6 +76,7 @@ import { remarkLatexMath } from "./remark-latex-math";
 import { remarkListItemNumbers } from "./remark-list-item-numbers";
 import { remarkLocalImage } from "./remark-local-image";
 import { remarkSoftBreaks } from "./remark-soft-breaks";
+import { openFenceStart } from "./streaming-markdown";
 import { useTabRpc } from "./tab-rpc";
 
 interface MarkdownRendererProps {
@@ -99,8 +100,10 @@ interface MarkdownRendererProps {
 	codeLineNumbers?: boolean;
 	/**
 	 * Source still streaming (the live tail): fences stay plain code — no
-	 * highlighting, no diagram or figure — until the block is complete, and
-	 * the render skips the shared cache it would only churn.
+	 * highlighting, no diagram or figure — until the block is complete, the
+	 * fence the source ends inside is a light block of plain text
+	 * (`StreamingCodeBlock`), and the render skips the shared cache it would
+	 * only churn.
 	 */
 	streaming?: boolean;
 }
@@ -591,8 +594,11 @@ export async function setCodeLineNumbersPref(next: boolean): Promise<boolean> {
 /** MarkdownRenderer prop → Pre, threading around the static components map. */
 const CodeLineNumbersOverride = createContext<boolean | undefined>(undefined);
 
-/** The MarkdownRenderer `streaming` prop → Pre: fences stay plain until complete. */
-const MarkdownStreaming = createContext(false);
+/**
+ * The MarkdownRenderer `streaming` prop → Pre: null for finished source. While streaming, fences stay plain until
+ * complete, and the one the source ends inside (from `openFence`, the offset `openFenceStart` gives) is a light block.
+ */
+const MarkdownStreaming = createContext<{ openFence: number | null } | null>(null);
 
 function useCodeLineNumbers(): boolean {
 	const override = useContext(CodeLineNumbersOverride);
@@ -726,9 +732,13 @@ function MermaidFence({ code, showLineNumbers }: { code: string; showLineNumbers
 
 const FENCE_LANGUAGE_RE = /(?:^|\s)language-(\S+)/;
 
-function Pre({ children }: ComponentPropsWithoutRef<"pre">) {
+function Pre({
+	children,
+	node,
+}: ComponentPropsWithoutRef<"pre"> & { node?: { position?: { start?: { offset?: number } } } }) {
 	const showLineNumbers = useCodeLineNumbers();
-	const streaming = useContext(MarkdownStreaming);
+	const live = useContext(MarkdownStreaming);
+	const streaming = live !== null;
 	// Every fence renders through the shared CodeBlock: same language badge,
 	// copy button, gutter, and lazy highlighting as the tool cards. The fence's
 	// trailing newline never paints a visible line — strip it.
@@ -738,6 +748,14 @@ function Pre({ children }: ComponentPropsWithoutRef<"pre">) {
 			: "";
 	const language = FENCE_LANGUAGE_RE.exec(codeClass)?.[1] ?? "plaintext";
 	const code = textOf(children).replace(/\n$/, "");
+	// The fence the stream ends inside changes with every chunk: plain text in a light block until it closes. A fence
+	// with no source position (none is expected) counts as open, the cheaper side.
+	const start = node?.position?.start?.offset;
+	if (live?.openFence != null && (start === undefined || start >= live.openFence)) {
+		return (
+			<StreamingCodeBlock className="my-2" code={code} language={language} maxHeightClass={PREVIEW_SCROLL_CODE} />
+		);
+	}
 	if (!streaming) {
 		// A mermaid fence draws its diagram with its own chrome, not boxed like code.
 		if (MERMAID_CLASS.test(codeClass)) return <MermaidFence code={code} showLineNumbers={showLineNumbers} />;
@@ -1227,6 +1245,8 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 	// A streaming tail changes every frame: its renders would only evict the
 	// cached history replies, so it builds outside the cache.
 	const fade = streaming ? fadeFrom : undefined;
+	const openFence = useMemo(() => (streaming ? openFenceStart(content) : null), [streaming, content]);
+	const live = useMemo(() => (streaming ? { openFence } : null), [streaming, openFence]);
 	const holdFrom = fadeHold?.from;
 	const holdTo = fadeHold?.to;
 	const element = useMemo(
@@ -1245,7 +1265,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
 	);
 	return (
 		<div className="markdown-body text-[1em] leading-[1.5]" data-word-fade={fade === undefined ? undefined : ""}>
-			<MarkdownStreaming.Provider value={streaming}>
+			<MarkdownStreaming.Provider value={live}>
 				<CodeLineNumbersOverride.Provider value={codeLineNumbers}>{element}</CodeLineNumbersOverride.Provider>
 			</MarkdownStreaming.Provider>
 		</div>

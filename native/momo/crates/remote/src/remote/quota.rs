@@ -269,6 +269,31 @@ pub(super) fn peer_views(dir: &Path, peers: &[Map<String, Value>]) -> Result<Vec
         .collect()
 }
 
+/// What the peers' quota rows in Settings are read from, without reading a ledger: the local day and each peer's ledger
+/// file as the file system tells it (size, change time; none while there is no ledger). The devices' 15 s poll pushes
+/// the state again only when this or the state changed (`Devices::tell_changed`, #757).
+#[derive(Debug, PartialEq)]
+pub(super) struct UsageStamp {
+    day: String,
+    ledgers: Vec<Option<(u64, Option<std::time::SystemTime>)>>,
+}
+
+pub(super) fn peer_usage_stamp(dir: &Path, peers: &[Map<String, Value>]) -> UsageStamp {
+    let path = dir.join(Which::Peers.file());
+    let ledgers = peers
+        .iter()
+        .map(|peer| {
+            let id = peer["deviceId"].as_str().unwrap_or_default();
+            let meta = std::fs::metadata(ledger_path(&path, id)).ok()?;
+            Some((meta.len(), meta.modified().ok()))
+        })
+        .collect();
+    UsageStamp {
+        day: today(),
+        ledgers,
+    }
+}
+
 /// Settings uses the same journal and day boundary as a web quota reservation.
 pub(crate) fn web_view(dir: &Path, id: &str) -> Result<Value, Fault> {
     Quota::new(Which::Web, dir).run(id, Action::View, &today())
@@ -434,36 +459,50 @@ pub fn record_tokens(dir: &Path, which: Which, device: &str, tokens: u64) -> Res
     )
 }
 
+/// A ledger call locks, reads, writes and syncs files, so it runs on the blocking pool and the hub thread answers it
+/// later (#757); main waits for each call as before.
 fn call(id: u64, method: &str, raw: &RawValue) -> Outcome {
-    let run = || -> Result<Value, Fault> {
+    let opened = || -> Result<(Arc<Quota>, Args), Fault> {
         let quota = INSTANCES
             .relock()
             .get(&id)
             .cloned()
             .ok_or_else(|| Fault::new("no_instance", "No such quota instance"))?;
-        let args: Args = params(raw)?;
-        let action = match method {
-            "reserve" => Action::Reserve {
-                id: required_id(args.reservation_id.as_deref(), "reservationId")?,
-                attempt: required_id(args.attempt_id.as_deref(), "attemptId")?,
-                requests: args.requests.ok_or_else(|| {
-                    Fault::new("invalid_params", "a reservation needs a request count")
-                })?,
-            },
-            "refund" => Action::Refund {
-                id: required_id(args.reservation_id.as_deref(), "reservationId")?,
-            },
-            "record" => Action::Record {
-                requests: args.requests.unwrap_or(0),
-                tokens: args.tokens.unwrap_or(0),
-            },
-            "setLimits" => Action::SetLimits(args.limits.unwrap_or_default()),
-            "view" => Action::View,
-            _ => return Err(Fault::new("no_method", format!("quota has no {method}"))),
-        };
-        quota.run(&args.device_id, action, &today())
+        Ok((quota, params(raw)?))
     };
-    Outcome::Now(run())
+    let (quota, args) = match opened() {
+        Ok(opened) => opened,
+        Err(fault) => return Outcome::Now(Err(fault)),
+    };
+    let method = method.to_owned();
+    Outcome::Later(Box::pin(async move {
+        tokio::task::spawn_blocking(move || run_call(&quota, &method, &args))
+            .await
+            .map_err(Fault::internal)?
+    }))
+}
+
+fn run_call(quota: &Quota, method: &str, args: &Args) -> Result<Value, Fault> {
+    let action = match method {
+        "reserve" => Action::Reserve {
+            id: required_id(args.reservation_id.as_deref(), "reservationId")?,
+            attempt: required_id(args.attempt_id.as_deref(), "attemptId")?,
+            requests: args.requests.ok_or_else(|| {
+                Fault::new("invalid_params", "a reservation needs a request count")
+            })?,
+        },
+        "refund" => Action::Refund {
+            id: required_id(args.reservation_id.as_deref(), "reservationId")?,
+        },
+        "record" => Action::Record {
+            requests: args.requests.unwrap_or(0),
+            tokens: args.tokens.unwrap_or(0),
+        },
+        "setLimits" => Action::SetLimits(args.limits.unwrap_or_default()),
+        "view" => Action::View,
+        _ => return Err(Fault::new("no_method", format!("quota has no {method}"))),
+    };
+    quota.run(&args.device_id, action, &today())
 }
 
 #[cfg(test)]

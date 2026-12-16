@@ -3,19 +3,20 @@
 //! parent, resident bytes and processor time (`memory.processes`). `memory.watchProcesses` adds the release facts
 //! from that same listing. Main drives the watch timer; the hibernation engine tracks quiet time and selects releases.
 //! When something stalls, `machine-state.ts` reads Windows' commit charge, processor and disk queues (`sys.rs`
-//! `queues`, PDH), or macOS' swap (`vm.swapusage`, on the same `sysctl`).
+//! `queues`, PDH), or macOS' swap (`vm.swapusage`).
 //!
-//! macOS reads through the two programs the TypeScript ran: one `sysctl` for `kern.memorystatus_vm_pressure_level`
-//! (1 normal, 2 warn, 4 critical: the level `memory_pressure` and the kernel's jetsam act on),
-//! `kern.memorystatus_level` (the "memory free percentage" `memory_pressure` prints) and `hw.memsize`, and one
-//! `ps -axo pid=,ppid=,rss=,time=`, each process this user may read then counted by its `phys_footprint` (`sys.rs`), not
-//! its rss. Windows has no pressure level: `GlobalMemoryStatusEx`'s available physical memory and
+//! macOS reads what the TypeScript's `sysctl` and `ps -axo pid=,ppid=,rss=,time=` printed in this process
+//! (`momo_checks::memory_sysctl` and `momo_checks::process_info`), with no program started on each tick of the
+//! watch: `kern.memorystatus_vm_pressure_level` (1 normal, 2 warn, 4 critical: the level `memory_pressure` and the
+//! kernel's jetsam act on), `kern.memorystatus_level` (the "memory free percentage" `memory_pressure` prints),
+//! `hw.memsize` and `vm.swapusage`, and every process, each one this user may read counted by its `phys_footprint`
+//! (`sys.rs`), not its rss. Windows has no pressure level: `GlobalMemoryStatusEx`'s available physical memory and
 //! the OS memory resource notifications decide it, and the processes come from a Toolhelp32 snapshot with each one's
 //! working set (`sys.rs`; no WMI, which answers "call cancelled" on a loaded machine). Any other system (the Linux
 //! that runs the tests) reads `/proc/meminfo` as a fallback and runs `ps`.
 //!
-//! `timeoutMs` is main's (`SAMPLE_TIMEOUT_MS`): how long `sysctl` or `ps` may run. A read that fails is a fault, which
-//! main counts as no sample, never as memory being fine.
+//! `timeoutMs` is main's (`SAMPLE_TIMEOUT_MS`): how long `ps` may run where it runs. A read that fails is a fault,
+//! which main counts as no sample, never as memory being fine.
 
 pub mod hibernate;
 mod idle;
@@ -67,9 +68,10 @@ pub struct Machine {
 pub struct ProcessRow {
     pub pid: u32,
     pub ppid: u32,
-    /// Resident bytes; on macOS the footprint of a process this user may read (`with_footprints`).
+    /// Resident bytes; on macOS the footprint of a process this user may read (`with_footprints`), and 0 for one of
+    /// another user, whose size only root reads (the setuid `ps` did).
     pub bytes: u64,
-    /// Image name (`conhost.exe`), Windows only: `ps` names none.
+    /// Image name (`conhost.exe`), Windows only: `ps` named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Processor time used so far, kernel and user, in ms; absent where the system would not say.
@@ -124,38 +126,57 @@ pub fn digits<T: std::str::FromStr>(text: &str) -> Option<T> {
     text.parse().ok()
 }
 
-/// `sysctl -n kern.memorystatus_vm_pressure_level kern.memorystatus_level hw.memsize vm.swapusage`, one value a line;
-/// none when one of the first three is missing. The percentage is a C `int`, so it may carry a minus sign: below zero
-/// is zero.
+/// macOS' reading from its `sysctl` values: `level` is `kern.memorystatus_vm_pressure_level` (anything but 2 and 4 is
+/// normal), `percent` `kern.memorystatus_level` up to 100 and `total_bytes` `hw.memsize` (none when 0).
 #[cfg(any(target_os = "macos", test))]
-fn mac_reading(text: &str) -> Option<Reading> {
-    let mut values = text.split_whitespace();
-    let (level, percent, memsize) = (values.next()?, values.next()?, values.next()?);
-    let total_bytes = digits::<u64>(memsize).filter(|total| *total > 0)?;
-    let percent = match percent.strip_prefix('-') {
-        Some(below) => digits::<u64>(below).map(|_| 0)?,
-        None => digits::<u64>(percent)?.min(100),
-    };
-    Some(Reading {
+fn mac_values(
+    level: Option<i64>,
+    percent: u64,
+    total_bytes: u64,
+    swap_bytes: Option<u64>,
+    swap_total_bytes: Option<u64>,
+) -> Option<Reading> {
+    (total_bytes > 0).then(|| Reading {
         total_bytes,
         // `Math.round` of the same doubles.
-        available_bytes: (total_bytes as f64 * percent as f64 / 100.0).round() as u64,
+        available_bytes: (total_bytes as f64 * percent.min(100) as f64 / 100.0).round() as u64,
         pressure: match level {
-            "2" => Pressure::Warn,
-            "4" => Pressure::Critical,
+            Some(2) => Pressure::Warn,
+            Some(4) => Pressure::Critical,
             _ => Pressure::Normal,
         },
         machine: Machine {
-            swap_bytes: swap_bytes(text, "used"),
-            swap_total_bytes: swap_bytes(text, "total"),
+            swap_bytes,
+            swap_total_bytes,
             ..Machine::default()
         },
     })
 }
 
+/// What `sysctl -n kern.memorystatus_vm_pressure_level kern.memorystatus_level hw.memsize vm.swapusage` prints, one
+/// value a line, as `mac_values` reads it; none when one of the first three is missing. The percentage is a C `int`,
+/// so it may carry a minus sign: below zero is zero. What the TypeScript read, kept to pin `reading` to it.
+#[cfg(test)]
+fn mac_reading(text: &str) -> Option<Reading> {
+    let mut values = text.split_whitespace();
+    let (level, percent, memsize) = (values.next()?, values.next()?, values.next()?);
+    let total_bytes = digits::<u64>(memsize)?;
+    let percent = match percent.strip_prefix('-') {
+        Some(below) => digits::<u64>(below).map(|_| 0)?,
+        None => digits::<u64>(percent)?,
+    };
+    mac_values(
+        digits(level),
+        percent,
+        total_bytes,
+        swap_bytes(text, "used"),
+        swap_bytes(text, "total"),
+    )
+}
+
 /// One amount of `vm.swapusage` (`total = 2048.00M  used = 1250.50M  free = 797.50M  (encrypted)`) in bytes; none
 /// when the line does not name it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 fn swap_bytes(text: &str, name: &str) -> Option<u64> {
     let mut words = text.split_whitespace().skip_while(|word| *word != name);
     let (_, equals, amount) = (words.next()?, words.next()?, words.next()?);
@@ -195,7 +216,7 @@ fn share_reading(total_kb: u64, free_kb: u64) -> Option<Reading> {
 
 /// Processor time as `ps` prints it: macOS `12:34.56` (minutes, seconds), procps `[1-]02:03:04` (days, hours,
 /// minutes, seconds), in ms. A plain number is none of them.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn cpu_time_ms(text: &str) -> Option<u64> {
     let (days, clock) = match text.split_once('-') {
         Some((days, clock)) => (digits::<u64>(days)?, clock),
@@ -217,7 +238,7 @@ fn cpu_time_ms(text: &str) -> Option<u64> {
 }
 
 /// `ps -axo pid=,ppid=,rss=,time=` (rss in KB); a line that does not start with three numbers is no row.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn parse_ps(text: &str) -> Vec<ProcessRow> {
     text.split('\n')
         .filter_map(|line| {
@@ -234,6 +255,11 @@ fn parse_ps(text: &str) -> Vec<ProcessRow> {
         .collect()
 }
 
+/// How many programs `program` started: the tests' proof that sampling on macOS starts none.
+#[cfg(all(test, unix))]
+pub(crate) static PROGRAM_RUNS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
 /// Runs `bin` as `execFile` did: no shell, in main's folder with main's environment (this process has both from
 /// main), its output up to `max_bytes`. A non-zero exit, a cut output and a run past `timeout_ms` are faults.
 #[cfg(unix)]
@@ -246,6 +272,8 @@ pub async fn program(
 ) -> Result<String, Fault> {
     use crate::run::{Exec, Opts, Runner};
 
+    #[cfg(test)]
+    PROGRAM_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let runner = Runner {
         bin: bin.to_owned(),
         args: Vec::new(),
@@ -317,25 +345,18 @@ fn physical() -> std::io::Result<(u64, u64, Machine)> {
     Ok((total_kb, free_kb, Machine::default()))
 }
 
-/// The OS's reading now; none when its values are missing.
+/// The OS's reading now, read in this process; none when it reports no memory. One of the level, the percentage and
+/// the memory size that cannot be read is a fault; the swap that cannot be read is none.
 #[cfg(target_os = "macos")]
-pub async fn reading(timeout_ms: u64, scope: Scope) -> Result<Option<Reading>, Fault> {
-    let text = program(
-        "/usr/sbin/sysctl",
-        &[
-            "-n",
-            "kern.memorystatus_vm_pressure_level",
-            "kern.memorystatus_level",
-            "hw.memsize",
-            "vm.swapusage",
-        ],
-        // `execFile`'s default `maxBuffer`.
-        1024 * 1024,
-        timeout_ms,
-        scope,
-    )
-    .await?;
-    Ok(mac_reading(&text))
+pub async fn reading(_timeout_ms: u64, _scope: Scope) -> Result<Option<Reading>, Fault> {
+    let memory = blocking(momo_checks::memory_sysctl).await?;
+    Ok(mac_values(
+        Some(i64::from(memory.pressure_level)),
+        u64::from(memory.free_percent.clamp(0, 100).unsigned_abs()),
+        memory.total_bytes,
+        memory.swap_used,
+        memory.swap_total,
+    ))
 }
 
 #[cfg(windows)]
@@ -401,8 +422,8 @@ fn meminfo_in_use(text: &str) -> Option<u64> {
     Some(total.saturating_sub(available).saturating_mul(1024))
 }
 
-/// The system process listing with the columns each sampler reads.
-#[cfg(unix)]
+/// The system process listing with the columns each sampler reads (macOS lists in this process, `listed`).
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(super) async fn ps(columns: &str, timeout_ms: u64, scope: Scope) -> Result<String, Fault> {
     program(
         "/bin/ps",
@@ -414,17 +435,52 @@ pub(super) async fn ps(columns: &str, timeout_ms: u64, scope: Scope) -> Result<S
     .await
 }
 
-/// Every process with its parent and resident bytes (on macOS its footprint, `with_footprints`).
-#[cfg(unix)]
-async fn processes(timeout_ms: u64, scope: Scope) -> Result<Vec<ProcessRow>, Fault> {
-    let text = ps("pid=,ppid=,rss=,time=", timeout_ms, scope).await?;
-    Ok(with_footprints(parse_ps(&text)))
+/// Every process the kernel lists now (`sys::pids`) as `momo_checks::process_info` reads it, what `ps -ax` listed:
+/// not the kernel's own (pid 0), which `ps` leaves out, nor one gone since. A list that cannot be read is an error. Of
+/// another user's process only its parent and short name can be read (the kernel gives the rest only to root, which
+/// the setuid `ps` was): it is listed with no start, size or time.
+#[cfg(target_os = "macos")]
+pub(super) fn listed() -> std::io::Result<Vec<(u32, momo_checks::ProcessInfo)>> {
+    let pids = crate::sys::pids()
+        .ok_or_else(|| std::io::Error::other("the process list cannot be read"))?;
+    Ok(pids
+        .into_iter()
+        .filter(|&pid| pid != 0)
+        .filter_map(|pid| Some((pid, momo_checks::process_info(pid)?)))
+        .collect())
 }
 
-/// macOS: each process this user may read counts its `phys_footprint` instead of `ps`'s resident size. As macOS
+/// Every process with its parent, resident bytes (0 for another user's) and processor time, read in this process,
+/// each one this user may read counted by its footprint (`with_footprints`).
+#[cfg(target_os = "macos")]
+async fn processes(_timeout_ms: u64, _scope: Scope) -> Result<Vec<ProcessRow>, Fault> {
+    blocking(|| {
+        let rows = listed()?
+            .into_iter()
+            .map(|(pid, process)| ProcessRow {
+                pid,
+                ppid: process.ppid,
+                bytes: process.resident_bytes.unwrap_or(0),
+                name: None,
+                cpu_ms: process.cpu_ns.map(|ns| ns / 1_000_000),
+            })
+            .collect();
+        Ok(with_footprints(rows))
+    })
+    .await
+}
+
+/// Every process with its parent, resident bytes and processor time.
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn processes(timeout_ms: u64, scope: Scope) -> Result<Vec<ProcessRow>, Fault> {
+    let text = ps("pid=,ppid=,rss=,time=", timeout_ms, scope).await?;
+    Ok(parse_ps(&text))
+}
+
+/// macOS: each process this user may read counts its `phys_footprint` instead of its resident size. As macOS
 /// compresses a process's pages its rss drops and its footprint does not: the `memory short` lines named Main's omp
 /// at 136 to 486 MB in hours it held about 1.9 GB (Mac mini, 19-20 Nov 2026), so they pointed elsewhere and idle
-/// release took a smaller quiet tab first. Another user's process keeps its rss. About 1 ms for 500 processes.
+/// release took a smaller quiet tab first. Another user's process keeps its bytes. About 1 ms for 500 processes.
 #[cfg(target_os = "macos")]
 fn with_footprints(mut rows: Vec<ProcessRow>) -> Vec<ProcessRow> {
     for row in &mut rows {
@@ -432,12 +488,6 @@ fn with_footprints(mut rows: Vec<ProcessRow>) -> Vec<ProcessRow> {
             row.bytes = bytes;
         }
     }
-    rows
-}
-
-/// Any other system: `ps`'s resident size.
-#[cfg(all(unix, not(target_os = "macos")))]
-fn with_footprints(rows: Vec<ProcessRow>) -> Vec<ProcessRow> {
     rows
 }
 
@@ -651,6 +701,92 @@ mod tests {
                 "{machine:?}"
             );
         }
+    }
+
+    /// Sampling on macOS reads the kernel in this process: neither `sysctl` nor `ps` is started (each was a fork and
+    /// exec, `ps` a setuid one, on every tick of the idle-release watch).
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn samples_without_starting_a_program() {
+        use std::sync::atomic::Ordering;
+        let before = PROGRAM_RUNS.load(Ordering::SeqCst);
+        reading(4_000, Scope::detached()).await.unwrap().unwrap();
+        processes(4_000, Scope::detached()).await.unwrap();
+        assert_eq!(PROGRAM_RUNS.load(Ordering::SeqCst), before);
+    }
+
+    /// The reading says what `sysctl` prints: the same memory and level, the free share and the swap within what moves
+    /// between the two reads.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn reads_what_sysctl_prints() {
+        let output = std::process::Command::new("/usr/sbin/sysctl")
+            .args([
+                "-n",
+                "kern.memorystatus_vm_pressure_level",
+                "kern.memorystatus_level",
+                "hw.memsize",
+                "vm.swapusage",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let printed = mac_reading(&String::from_utf8(output.stdout).unwrap()).unwrap();
+        let read = reading(4_000, Scope::detached()).await.unwrap().unwrap();
+        assert_eq!(read.total_bytes, printed.total_bytes);
+        assert_eq!(read.pressure, printed.pressure);
+        let near = |a: Option<u64>, b: Option<u64>, slack: u64| {
+            a.zip(b).is_some_and(|(a, b)| a.abs_diff(b) <= slack)
+        };
+        // `kern.memorystatus_level` may move a point or two.
+        assert!(
+            near(
+                Some(read.available_bytes),
+                Some(printed.available_bytes),
+                read.total_bytes / 20
+            ),
+            "{read:?} {printed:?}"
+        );
+        // `sysctl` prints swap in hundredths of a MB.
+        let (read, printed) = (read.machine, printed.machine);
+        assert!(
+            near(read.swap_total_bytes, printed.swap_total_bytes, 1 << 20),
+            "{read:?} {printed:?}"
+        );
+        assert!(
+            near(read.swap_bytes, printed.swap_bytes, 256 << 20),
+            "{read:?} {printed:?}"
+        );
+    }
+
+    /// The listing says what `ps` printed of this process: its parent, its size and its processor time (in Mach time
+    /// units in the kernel, converted); another user's process (root's launchd) is listed too, the kernel's own not.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn lists_what_ps_prints() {
+        let busy = std::time::Instant::now();
+        while busy.elapsed() < std::time::Duration::from_millis(300) {
+            std::hint::black_box(busy.elapsed());
+        }
+        let me = std::process::id();
+        let output = std::process::Command::new("/bin/ps")
+            .args(["-o", "pid=,ppid=,rss=,time=", "-p", &me.to_string()])
+            .output()
+            .unwrap();
+        let printed = parse_ps(&String::from_utf8(output.stdout).unwrap())
+            .pop()
+            .unwrap();
+        let rows = processes(4_000, Scope::detached()).await.unwrap();
+        let own = rows.iter().find(|row| row.pid == me).unwrap();
+        assert_eq!(own.ppid, printed.ppid);
+        assert_eq!(own.ppid, std::os::unix::process::parent_id());
+        assert!(own.bytes >= 1 << 20, "{own:?}");
+        // Read after `ps`, which prints hundredths of a second.
+        let (time, printed_time) = (own.cpu_ms.unwrap(), printed.cpu_ms.unwrap());
+        assert!(time + 10 >= printed_time, "{own:?} {printed:?}");
+        let launchd = rows.iter().find(|row| row.pid == 1).unwrap();
+        assert_eq!(launchd.ppid, 0, "{launchd:?}");
+        assert!(rows.iter().all(|row| row.pid != 0));
     }
 
     #[cfg(target_os = "macos")]

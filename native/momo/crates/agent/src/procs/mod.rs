@@ -19,11 +19,12 @@
 //!
 //! Reading another process's environment and command line: Windows reads the process's own memory (its PEB's
 //! `RTL_USER_PROCESS_PARAMETERS`, `sys.rs`), macOS asks `sysctl(KERN_PROCARGS2)`, Linux (tests and CI) reads
-//! `/proc/<pid>/environ` and `cmdline`. The list is a Toolhelp32 snapshot on Windows and
-//! `ps -axo pid=,ppid=,rss=,etime=,comm=` elsewhere. A process this user may not read (another user's, an elevated or
-//! a protected one), a zombie and one that exited have no readable environment and so no tag: never a target, and a
-//! target that becomes one counts as gone. macOS and Linux show the environment a process was started with, Windows
-//! the one it holds now.
+//! `/proc/<pid>/environ` and `cmdline`. The list is a Toolhelp32 snapshot on Windows, the kernel's read in this
+//! process on macOS (`memory::listed`: what `ps -axo pid=,ppid=,rss=,etime=,comm=` printed, with no `ps` started on
+//! each of the port and memory panels' polls) and that `ps` elsewhere. A process this user may not read (another
+//! user's, an elevated or a protected one), a zombie and one that exited have no readable environment and so no tag:
+//! never a target, and a target that becomes one counts as gone. macOS and Linux show the environment a process was
+//! started with, Windows the one it holds now.
 //!
 //! `procs.consoles` (Windows) lists the console windows a person sees and whose each new one is: Momo starts every
 //! program without a window, so one that shows is a start that missed that, a tool's own doing, or not Momo's.
@@ -158,13 +159,13 @@ struct Row {
     adopted: bool,
     pid: u32,
     ppid: u32,
-    /// Resident bytes (Windows: the working set); 0 when unreadable.
+    /// Resident bytes (Windows: the working set); 0 when unreadable (on macOS another user's process).
     bytes: u64,
-    /// When it started, in ms since the Unix epoch: to the millisecond on Windows and, for the tags asked, on macOS;
-    /// else to the second.
+    /// When it started, in ms since the Unix epoch: to the millisecond on Windows and macOS (where another user's
+    /// process has none); else to the second.
     #[serde(skip_serializing_if = "Option::is_none")]
     started_ms: Option<u64>,
-    /// Its executable's file name.
+    /// Its executable's file name (macOS: that of its `argv[0]` where it can be read, as `ps -o comm=` named it).
     name: String,
     /// The asked variable's value in its environment, when that could be read and holds one; on macOS, for a process
     /// whose environment the system hides, the tag of the session it was found to belong to (`hidden.rs`).
@@ -1295,7 +1296,7 @@ impl Ender {
 
 /// Every process of this computer with `env`'s value from its environment, and the command line of each whose tag is
 /// in `args_of`, with its working folder, its start to the millisecond and whether its output has a reader when
-/// `detail`. `timeout_ms` is how long `ps` may run (Unix).
+/// `detail`. `timeout_ms` is how long `ps` may run (Linux).
 async fn scan(
     env: &str,
     timeout_ms: u64,
@@ -1347,7 +1348,7 @@ impl Asked {
 }
 
 /// Every process of this computer with `env`'s value from its environment, and what `asked` names of the tagged ones.
-/// `timeout_ms` is how long `ps` may run.
+/// `timeout_ms` is how long `ps` may run (Linux).
 #[cfg(unix)]
 async fn scan_asked(
     env: &str,
@@ -1355,18 +1356,31 @@ async fn scan_asked(
     scope: Scope,
     asked: Asked,
 ) -> Result<Vec<Row>, Fault> {
-    let text = crate::memory::ps("pid=,ppid=,rss=,etime=,comm=", timeout_ms, scope).await?;
-    let now_ms = crate::clock::wall_ms();
+    #[cfg(not(target_os = "macos"))]
+    let (text, now_ms) = (
+        crate::memory::ps("pid=,ppid=,rss=,etime=,comm=", timeout_ms, scope).await?,
+        crate::clock::wall_ms(),
+    );
+    #[cfg(target_os = "macos")]
+    let _ = (timeout_ms, scope);
     let env = env.to_owned();
     blocking(move || {
         let mut reader = Reader::default();
+        #[cfg(not(target_os = "macos"))]
         let mut rows = parse_ps(&text, now_ms);
+        #[cfg(target_os = "macos")]
+        let mut rows = listed_rows()?;
         #[cfg(target_os = "macos")]
         {
             let mut hidden = Vec::new();
             for (at, row) in rows.iter_mut().enumerate() {
-                let (tag, unseen) = reader.tag_or_hidden(row.pid, &env);
+                let (tag, unseen, command) = reader.tag_or_hidden(row.pid, &env);
                 row.tag = tag;
+                if let Some(command) = command.as_deref().map(str::trim)
+                    && !command.is_empty()
+                {
+                    row.name = command_name(command).to_owned();
+                }
                 if unseen {
                     hidden.push(at);
                 }
@@ -1397,6 +1411,23 @@ async fn scan_asked(
         Ok(rows)
     })
     .await
+}
+
+/// Every process of this computer as the kernel lists it (`memory::listed`), each named by its executable until its
+/// `argv[0]` is read (`scan_asked`).
+#[cfg(target_os = "macos")]
+fn listed_rows() -> std::io::Result<Vec<Row>> {
+    Ok(crate::memory::listed()?
+        .into_iter()
+        .map(|(pid, process)| Row {
+            pid,
+            ppid: process.ppid,
+            bytes: process.resident_bytes.unwrap_or(0),
+            started_ms: process.started_ms,
+            name: process.name,
+            ..Row::default()
+        })
+        .collect())
 }
 
 /// How long the checks of whose output has a reader may take in one scan: a check waits behind a write another process
@@ -1498,16 +1529,24 @@ impl Reader {
         tag_in(self.procargs(pid)?.environment.iter().copied(), env)
     }
 
-    /// `tag`, and whether the system hides the process's environment: its arguments read but no environment at all
-    /// (macOS 27 for Apple's own programs).
-    fn tag_or_hidden(&mut self, pid: u32, env: &str) -> (Option<String>, bool) {
+    /// `tag`, whether the system hides the process's environment: its arguments read but no environment at all
+    /// (macOS 27 for Apple's own programs), and its `argv[0]` (what `ps -o comm=` prints).
+    fn tag_or_hidden(&mut self, pid: u32, env: &str) -> (Option<String>, bool, Option<String>) {
         let Some(procargs) = self.procargs(pid) else {
-            return (None, false);
+            return (None, false, None);
         };
+        let command = procargs
+            .arguments
+            .first()
+            .map(|arg| String::from_utf8_lossy(arg).into_owned());
         if procargs.environment.is_empty() {
-            return (None, true);
+            return (None, true, command);
         }
-        (tag_in(procargs.environment.iter().copied(), env), false)
+        (
+            tag_in(procargs.environment.iter().copied(), env),
+            false,
+            command,
+        )
     }
 
     pub fn arguments(&mut self, pid: u32) -> Vec<String> {
@@ -1709,7 +1748,7 @@ fn parse_procargs(buffer: &[u8]) -> Option<Procargs<'_>> {
 }
 
 /// `ps`'s `etime`, `[[dd-]hh:]mm:ss`, in seconds.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn elapsed_secs(etime: &str) -> Option<u64> {
     use crate::memory::digits;
     let (days, clock) = match etime.split_once('-') {
@@ -1732,16 +1771,26 @@ fn elapsed_secs(etime: &str) -> Option<u64> {
 }
 
 /// The first whitespace-separated word of `text` and what follows it.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn word(text: &str) -> Option<(&str, &str)> {
     let text = text.trim_start();
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
     (end > 0).then(|| text.split_at(end))
 }
 
+/// The name `ps -o comm=` gives a process: what follows the last `/` of its command (`argv[0]`), or the whole command
+/// when nothing does.
+#[cfg(any(unix, test))]
+fn command_name(command: &str) -> &str {
+    match command.rsplit_once('/') {
+        Some((_, name)) if !name.is_empty() => name,
+        _ => command,
+    }
+}
+
 /// `ps -axo pid=,ppid=,rss=,etime=,comm=` (rss in KB; `comm` last, as it may hold spaces, and a path on macOS); a line
 /// without the three numbers, an elapsed time and a command is no row. `now_ms` is when `ps` ran.
-#[cfg(any(unix, test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn parse_ps(text: &str, now_ms: u64) -> Vec<Row> {
     use crate::memory::digits;
     text.lines()
@@ -1754,10 +1803,7 @@ fn parse_ps(text: &str, now_ms: u64) -> Vec<Row> {
             if command.is_empty() {
                 return None;
             }
-            let name = match command.rsplit_once('/') {
-                Some((_, name)) if !name.is_empty() => name,
-                _ => command,
-            };
+            let name = command_name(command);
             Some(Row {
                 pid: digits(pid)?,
                 ppid: digits(ppid)?,
@@ -3151,5 +3197,64 @@ mod tests {
                 (46, 612, 8 * 1024, None, "node"),
             ]
         );
+    }
+
+    /// A scan on macOS lists the processes in this process: `ps` is not started.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn scans_without_starting_a_program() {
+        use std::sync::atomic::Ordering;
+        let before = crate::memory::PROGRAM_RUNS.load(Ordering::SeqCst);
+        let env = new_env();
+        scan(&env, 10_000, Scope::detached(), HashSet::new(), false)
+            .await
+            .unwrap();
+        assert_eq!(crate::memory::PROGRAM_RUNS.load(Ordering::SeqCst), before);
+    }
+
+    /// The scan names a process as `ps -o comm=` did, by its `argv[0]`, and says what `ps` said of its parent and
+    /// start, the start to the millisecond.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn scans_what_ps_prints() {
+        use std::os::unix::process::CommandExt;
+        let mut child = Command::new("/bin/sleep")
+            .arg0("/renamed/-sleeper")
+            .arg("30")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let output = Command::new("/bin/ps")
+            .args(["-o", "pid=,ppid=,rss=,etime=,comm=", "-p", &pid.to_string()])
+            .output();
+        let printed = output.map(|output| {
+            parse_ps(
+                &String::from_utf8_lossy(&output.stdout),
+                crate::clock::wall_ms(),
+            )
+        });
+        let rows = scan(&new_env(), 10_000, Scope::detached(), HashSet::new(), false).await;
+        let kernel_start = crate::sys::started_ms(pid);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let printed = printed.unwrap().pop().unwrap();
+        let rows = rows.unwrap();
+        let row = rows.iter().find(|row| row.pid == pid).unwrap();
+        assert_eq!(
+            (row.name.as_str(), row.ppid),
+            (printed.name.as_str(), printed.ppid)
+        );
+        assert_eq!(
+            (row.name.as_str(), row.ppid),
+            ("-sleeper", std::process::id())
+        );
+        assert!(row.bytes > 0, "{row:?}");
+        assert!(kernel_start.is_some() && row.started_ms == kernel_start);
+        let elapsed = row
+            .started_ms
+            .unwrap()
+            .abs_diff(printed.started_ms.unwrap());
+        assert!(elapsed <= 2_000, "{row:?} {printed:?}");
     }
 }

@@ -34,6 +34,7 @@
 //! core: their stdin is the core's pipe, the core's job object holds them on Windows and main kills its process
 //! group on POSIX.
 
+pub(crate) mod history_writer;
 mod host;
 pub use host::{Installation, desktop, desktop_env, observe_install, set_runtime};
 mod install_stamp;

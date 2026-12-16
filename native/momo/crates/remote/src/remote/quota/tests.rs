@@ -612,3 +612,45 @@ fn a_window_sets_or_clears_a_paired_computers_limits_and_a_bad_payload_or_device
     let fault = set_peer_limits(store, &json!({"deviceId": "nobody", "limits": {}})).unwrap_err();
     assert_eq!(fault.code, "remote_unknown_device");
 }
+
+/// A ledger call locks, reads, writes and syncs files, so the hub thread answers it later, from the blocking pool
+/// (#757), with the answer it gave before; a call without an instance or with bad arguments is refused at once.
+#[tokio::test(flavor = "current_thread")]
+async fn a_ledger_call_runs_off_the_hub_thread_and_answers_as_before() {
+    let dir = tempdir().unwrap();
+    seed(dir.path(), Which::Peers, json!({}));
+    let id = u64::MAX - 757;
+    INSTANCES
+        .relock()
+        .insert(id, Arc::new(Quota::new(Which::Peers, dir.path())));
+    let raw = |value: Value| RawValue::from_string(value.to_string()).unwrap();
+    let later = |method: &str, value: Value| match call(id, method, &raw(value)) {
+        Outcome::Later(answer) => answer,
+        Outcome::Now(answer) => panic!("{method} answered on the hub thread: {answer:?}"),
+    };
+
+    let reserve =
+        json!({"deviceId": "laptop", "reservationId": "r1", "attemptId": "a1", "requests": 2});
+    assert_eq!(
+        later("reserve", reserve).await.unwrap(),
+        json!({"ok": true})
+    );
+    let view = later("view", json!({"deviceId": "laptop"})).await.unwrap();
+    assert_eq!(view["usage"]["requests"], 2, "{view}");
+    assert_eq!(
+        later("nothing", json!({"deviceId": "laptop"}))
+            .await
+            .unwrap_err()
+            .code,
+        "no_method"
+    );
+    assert!(matches!(
+        call(id, "view", &raw(json!({}))),
+        Outcome::Now(Err(_))
+    ));
+    INSTANCES.relock().remove(&id);
+    assert!(matches!(
+        call(id, "view", &raw(json!({"deviceId": "laptop"}))),
+        Outcome::Now(Err(fault)) if fault.code == "no_instance"
+    ));
+}

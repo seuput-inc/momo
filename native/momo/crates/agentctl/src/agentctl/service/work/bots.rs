@@ -233,6 +233,12 @@ pub(super) fn validate_item_batch(request: &Value) -> R<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many bot passes handed out contexts (`feed_bots`) on this test's thread.
+    pub(crate) static FEEDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl AgentControl {
     // ---- the registry ------------------------------------------------------------------------------------------------
 
@@ -907,8 +913,14 @@ impl AgentControl {
         }
         loop {
             self.observe_bots();
-            self.finish_moves().await;
-            self.memory_pass().await;
+            // With no bot there is nothing to move, remember or feed, nor a context to carry the host line, whose read
+            // goes through the heavy pool's files and the memory probe every 10 s (#757). The workers' and items'
+            // part runs as before, and so does the routines' sync, which drops a removed bot's upkeep.
+            let any_bot = !self.bots().all().is_empty();
+            if any_bot {
+                self.finish_moves().await;
+                self.memory_pass().await;
+            }
             self.drain_item_mail().await;
             {
                 let bots = self.bots();
@@ -916,7 +928,9 @@ impl AgentControl {
                     crate::schedules::sync_memory_upkeep(&file, bots.all());
                 }
             }
-            self.feed_bots().await;
+            if any_bot {
+                self.feed_bots().await;
+            }
             let mut mem = self.mem();
             if !mem.bot_tick_again {
                 mem.bot_ticking = false;
@@ -981,6 +995,8 @@ impl AgentControl {
     /// The context each bot chat's omp is handed (`BotContext`), sent only when it differs from the last one that
     /// omp took; a tab whose omp is not up forgets what it was sent, so its next omp is told again.
     async fn feed_bots(&self) {
+        #[cfg(test)]
+        FEEDS.with(|feeds| feeds.set(feeds.get() + 1));
         crate::agentctl::service::sessions::queue::refresh_host_line();
         let state = self.host.state();
         let now = self.now();

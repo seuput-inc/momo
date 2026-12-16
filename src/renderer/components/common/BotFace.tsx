@@ -22,7 +22,9 @@
  *
  * Still under reduced motion (its state's eyes, no movement), and at rest in test runs (the `botFaces` pref is `"rest"`: main sets it under
  * MOMO_HEADLESS unless MOMO_TEST_BOT_FACES=1, the dev harness unless `?faces=1`), so captures stay the same. Off
- * screen or in a hidden window it keeps no timer and asks for no frame. Decorative: whoever draws it names the bot.
+ * screen or in a hidden window it keeps no timer and asks for no frame; settled between glances, or in an unfocused
+ * window, it breathes on a ten-a-second step and asks for no frame either (`lib/bot-face-rig.ts`). Decorative: whoever
+ * draws it names the bot.
  */
 import { type CSSProperties, useEffect, useId, useMemo, useRef } from "react";
 import { AVATAR_SHAPES, type AvatarShape } from "../../../shared/bot-avatar";

@@ -5,6 +5,12 @@
  * fast, the head and its light softly behind them) and the result is written straight to the DOM, never through React.
  * Contours are redrawn only while a spring or a lid moves; breath, sway and the eyes' drift are transforms. A hidden,
  * off-screen or motion-reduced face leaves the loop, and the loop stops with the last one.
+ *
+ * The loop asks for animation frames only while a face moves (a glance, the head's turn, a blink, a reaction to its
+ * state, a pointer or a press) in a focused window. A settled face only breathes, sways and drifts, by a pixel or less
+ * at the sizes faces are drawn, so it steps on a timer every `CUE_STEP_MS`, or sooner when its next glance or blink is
+ * due (`FaceLife.due`), and an unfocused window steps every face that way, as every loop there does (`cue-clock.ts`).
+ * An idle face then wakes the page ten times a second instead of at every vsync (perf audit, Dec 2026).
  */
 
 import { clamp, type FacePose, type FacePresence, type FaceTraits, faceDrawing, REST_FACE_POSE } from "./bot-face";
@@ -123,31 +129,75 @@ export class AvatarDynamics {
 	}
 }
 
-type FrameTask = (seconds: number) => void;
+/** A face's step: 0 while it moves, else the seconds until its next glance or blink (`FaceLife.due`). */
+type FrameTask = (seconds: number) => number;
 const frameTasks = new Set<FrameTask>();
+/** Faces that moved on their last step, or were just woken or nudged: they want animation frames. */
+const moving = new Set<FrameTask>();
 let frameId: number | null = null;
+let stepTimer: ReturnType<typeof setTimeout> | null = null;
+/** The soonest a settled face's next glance or blink is due, in ms. */
+let quietFor = CUE_STEP_MS;
 let lastFrame = 0;
 /** Like every loop (`cue-clock.ts`): ten frames a second in an unfocused window or under software compositing. */
 function held(): boolean {
 	return document.hasFocus?.() === false || document.documentElement?.dataset.gpu === "software";
 }
-function tick(now: number) {
-	frameId = requestAnimationFrame(tick);
-	if (lastFrame && held() && now - lastFrame < CUE_STEP_MS - 4) return;
+function run(now: number) {
 	const elapsed = lastFrame ? (now - lastFrame) / 1000 : 1 / 60;
 	lastFrame = now;
-	for (const task of frameTasks) task(elapsed);
+	let due = Number.POSITIVE_INFINITY;
+	for (const task of frameTasks) {
+		const next = task(elapsed);
+		if (next > 0) {
+			moving.delete(task);
+			due = Math.min(due, next);
+		} else moving.add(task);
+	}
+	// One more millisecond, so the step lands just past the decision instead of just short of it.
+	quietFor = Math.min(CUE_STEP_MS, Math.ceil(due * 1000) + 1);
+	schedule();
+}
+function tick(now: number) {
+	frameId = null;
+	run(now);
+}
+function step() {
+	stepTimer = null;
+	run(performance.now());
+}
+/** Animation frames while a face moves in a focused window; otherwise one timed step. */
+function schedule() {
+	if (frameTasks.size === 0) {
+		if (frameId !== null) cancelAnimationFrame(frameId);
+		if (stepTimer !== null) clearTimeout(stepTimer);
+		frameId = stepTimer = null;
+		lastFrame = 0;
+		return;
+	}
+	if (moving.size > 0 && !held()) {
+		if (stepTimer !== null) clearTimeout(stepTimer);
+		stepTimer = null;
+		frameId ??= requestAnimationFrame(tick);
+		return;
+	}
+	if (frameId !== null) cancelAnimationFrame(frameId);
+	frameId = null;
+	stepTimer ??= setTimeout(step, held() ? CUE_STEP_MS : quietFor);
+}
+/** `task` moves from now on (it woke, or something happened to it): frames from the next one. */
+function nudge(task: FrameTask) {
+	moving.add(task);
+	schedule();
 }
 function wake(task: FrameTask) {
 	frameTasks.add(task);
-	if (frameId === null) frameId = requestAnimationFrame(tick);
+	nudge(task);
 }
 function sleep(task: FrameTask) {
 	frameTasks.delete(task);
-	if (frameTasks.size > 0) return;
-	if (frameId !== null) cancelAnimationFrame(frameId);
-	frameId = null;
-	lastFrame = 0;
+	moving.delete(task);
+	schedule();
 }
 
 /** Faces in the frame loop: hidden, off-screen and motion-reduced faces must have left it. */
@@ -155,9 +205,9 @@ export function activeFaceCount(): number {
 	return frameTasks.size;
 }
 
-/** Whether the one shared loop is asking for frames. */
+/** Whether the one shared loop is running: asking for a frame, or waiting for its next timed step. */
 export function faceLoopRunning(): boolean {
-	return frameId !== null;
+	return frameId !== null || stepTimer !== null;
 }
 
 const fixed = (value: number, digits: number) => String(Number(value.toFixed(digits)));
@@ -246,11 +296,13 @@ export function createAvatarRig(node: HTMLElement, traits: FaceTraits, character
 		if (turned || moving || lids || redraw) draw();
 		redraw = moving || lids;
 		ambient();
+		return turned || moving || lids ? 0 : life.due;
 	};
 	return {
 		update(next: FacePresence) {
 			director.update(next, active);
 			if (!active) draw();
+			else nudge(frame);
 		},
 		/** Awake faces live in the frame loop; the others show their state's eyes, straight ahead and still. */
 		setActive(next: boolean) {
@@ -266,10 +318,10 @@ export function createAvatarRig(node: HTMLElement, traits: FaceTraits, character
 			draw();
 		},
 		notice() {
-			if (active) director.notice();
+			if (active && director.notice()) nudge(frame);
 		},
 		touch() {
-			if (active) director.touch();
+			if (active && director.touch()) nudge(frame);
 		},
 		dispose() {
 			sleep(frame);

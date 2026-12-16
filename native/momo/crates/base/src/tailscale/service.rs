@@ -35,6 +35,8 @@ use crate::server::{Call, Events, Fault, Registry, Reply, Scope};
 /// The poll's delay, and while Settings watches or a step waits on the user or the OS.
 const POLL_MS: u64 = 15_000;
 const FAST_POLL_MS: u64 = 2_000;
+/// The longest a tick that keeps finding Tailscale missing, failing or not started waits for the next (`poll_ms`).
+const BACKOFF_MAX_MS: u64 = 120_000;
 const LOGIN_TIMEOUT_MS: i64 = 10 * 60 * 1000;
 /// Tailscale that stays unreachable or `Starting` this long after it was started waits on the OS (approval).
 const OS_APPROVAL_AFTER_MS: i64 = 20_000;
@@ -525,6 +527,8 @@ struct Inner {
     setup_item: Option<Value>,
     blocked: Option<Blocked>,
     watching: bool,
+    /// Ticks in a row that ended in the same phase waiting on the world (`backs_off`): each doubles the next delay.
+    idle_ticks: u32,
     last_emitted: String,
     seq: u64,
 }
@@ -563,6 +567,7 @@ impl Inner {
             setup_item: None,
             blocked: None,
             watching: false,
+            idle_ticks: 0,
             last_emitted: String::new(),
             seq: 0,
         }
@@ -600,7 +605,10 @@ impl Inner {
         }
     }
 
-    /// The delay to the next poll; none while off or closed.
+    /// The delay to the next poll; none while off or closed. Unwatched, a phase that waits on the world (`backs_off`)
+    /// doubles it with every tick that found it again, up to `BACKOFF_MAX_MS`: a computer without Tailscale, or with
+    /// its app stopped, had been asked every 15 s or 2 s for as long as the app ran (#757). Settings watching, a step
+    /// of the person's and any other phase poll at the usual pace again.
     fn poll_ms(&self) -> Option<u64> {
         if !self.enabled || self.disposed {
             return None;
@@ -614,7 +622,20 @@ impl Inner {
                     | Phase::Detecting
                     | Phase::Starting
             );
-        Some(if fast { FAST_POLL_MS } else { POLL_MS })
+        let ms = if fast { FAST_POLL_MS } else { POLL_MS };
+        if self.watching || !backs_off(self.phase) {
+            return Some(ms);
+        }
+        Some((ms << self.idle_ticks.min(8)).clamp(ms, BACKOFF_MAX_MS))
+    }
+
+    /// A tick ended in `before`'s place or elsewhere: count it while the phase waits on the world, else start over.
+    fn ticked(&mut self, before: Phase) {
+        self.idle_ticks = if backs_off(self.phase) && self.phase == before {
+            self.idle_ticks.saturating_add(1)
+        } else {
+            0
+        };
     }
 
     fn snapshot(&mut self) -> Snapshot {
@@ -708,6 +729,14 @@ impl Inner {
             Phase::NeedsLogin
         };
     }
+}
+
+/// A phase only the world ends (Tailscale installed, started, approved, back from an error): the poll backs off in it.
+fn backs_off(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::NotInstalled | Phase::Error | Phase::AppNotRunning | Phase::NeedsOsApproval
+    )
 }
 
 #[derive(Serialize)]
@@ -1152,6 +1181,7 @@ impl<P: WebServerPort> Service<P> {
         if !self.with(|inner| inner.enabled && !inner.disposed) {
             return Ok(());
         }
+        let before = self.with(|inner| inner.phase);
         match self.evaluate(step).await {
             Ok(()) => {}
             Err(fault) if fault.code == "cancelled" => return Err(fault),
@@ -1161,6 +1191,7 @@ impl<P: WebServerPort> Service<P> {
                 inner.detail = Some(fault.message);
             }),
         }
+        self.with(|inner| inner.ticked(before));
         self.emit(&step.events);
         Ok(())
     }
@@ -2036,6 +2067,10 @@ async fn step(call: Call) -> Result<Reply, Fault> {
 }
 
 async fn run_step(service: &Svc, step: &Step, action: StepAction) -> Result<Done, Fault> {
+    if !matches!(action, StepAction::Tick) {
+        // The person acted: the poll keeps up with what they started.
+        service.with(|inner| inner.idle_ticks = 0);
+    }
     let schedule = match action {
         StepAction::Enable => service.enable(step).await?,
         StepAction::Disable => service.disable(step).await?,
@@ -2092,7 +2127,10 @@ async fn run_act(service: &Arc<Svc>, step: &Step, request: Act) -> Result<(), Fa
                 .await?;
             service.emit(&step.events);
         }
-        Act::Watch { on } => service.with(|inner| inner.watching = on),
+        Act::Watch { on } => service.with(|inner| {
+            inner.watching = on;
+            inner.idle_ticks = 0;
+        }),
     }
     Ok(())
 }
@@ -2293,6 +2331,40 @@ mod tests {
         assert_eq!(inner.poll_ms(), Some(FAST_POLL_MS));
         inner.disposed = true;
         assert_eq!(inner.poll_ms(), None);
+    }
+
+    /// A tick that keeps finding Tailscale missing, failing or stopped waits twice as long each time, up to two
+    /// minutes; another phase, or Settings watching, polls at the usual pace again (#757).
+    #[test]
+    fn backs_off_while_tailscale_stays_missing_failing_or_stopped() {
+        let mut inner = Inner::new();
+        inner.enabled = true;
+        let ticks = |inner: &mut Inner, phase: Phase, count: usize| {
+            (0..count)
+                .map(|_| {
+                    let before = inner.phase;
+                    inner.phase = phase;
+                    inner.ticked(before);
+                    inner.poll_ms().unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ticks(&mut inner, Phase::NotInstalled, 6),
+            [15_000, 30_000, 60_000, 120_000, 120_000, 120_000]
+        );
+        assert_eq!(
+            ticks(&mut inner, Phase::AppNotRunning, 8),
+            [
+                2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 120_000, 120_000
+            ]
+        );
+        inner.watching = true;
+        assert_eq!(inner.poll_ms(), Some(FAST_POLL_MS));
+        inner.watching = false;
+        assert_eq!(ticks(&mut inner, Phase::Ready, 3), [POLL_MS; 3]);
+        assert_eq!(ticks(&mut inner, Phase::Error, 2), [15_000, 30_000]);
+        assert_eq!(ticks(&mut inner, Phase::Starting, 2), [FAST_POLL_MS; 2]);
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! The side panel's terminal history (`<userData>/terminal-history/`), so a terminal comes back after the app ends:
-//! its scrollback tail and folder. The terminals worker's stdout reader writes it from the scrollback it keeps
+//! its scrollback tail and folder. The terminals worker's stdout reader takes it from the scrollback it keeps
 //! (`stock/scrollback.rs`) when the worker hands it a checkpoint (`src/main/terminal/history.ts` asks while a terminal
-//! changes and at quit), and removes a closed terminal's file. One file per terminal, `<session>-<id>.json`, 0600 in a
+//! changes and at quit), and has a closed terminal's file removed; one writer thread of the core's
+//! (`stock/history_writer.rs`) writes and removes the files, so the reader never waits on the disk, and the quit waits
+//! for that writer. One file per terminal, `<session>-<id>.json`, 0600 in a
 //! 0700 folder, where `<session>` is the first 16 hex digits of the SHA-256 of the session file the terminal's tab is
 //! on, so a tab finds its terminals by one directory read. Scrollback can hold secrets: a closed terminal's file goes
 //! at once (`remove_kept`, with whatever still waited for disk space). Disk care's run removes the files of a session

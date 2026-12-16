@@ -116,6 +116,35 @@ function languageLabel(lang: string): string {
 	return LANGUAGE_NAMES[lang] ?? `${lang.charAt(0).toUpperCase()}${lang.slice(1)}`;
 }
 
+/** The box a code block sits in: its border, radius and fill unless `bare`. */
+function codeBoxClass(bare: boolean, className: string | undefined): string {
+	return cx(
+		"omp-code-block group/code relative overflow-hidden text-(--sc-text)",
+		!bare && "rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)",
+		className,
+	);
+}
+
+const CODE_TYPE = "text-[length:var(--sc-chat-code-size,var(--sc-font-sm))] leading-(--sc-leading-normal)";
+
+/** Under a reply's head the code starts close to it and keeps a wider side margin (Orca's code block). */
+function codeVertical(replyHead: boolean): string {
+	return replyHead ? "pt-0.5 pb-3" : "py-3";
+}
+
+/** The `<pre>`'s margins and type. The side margin is a variable so a diff fence's line bands can reach through it to
+ * the box's edges (components.css). */
+function codePreClass(replyHead: boolean, wrap: boolean): string {
+	return cx(
+		replyHead ? "[--sc-code-pad-x:0.875rem]" : "[--sc-code-pad-x:0.75rem]",
+		"px-(--sc-code-pad-x)",
+		codeVertical(replyHead),
+		"font-mono",
+		CODE_TYPE,
+		wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "overflow-x-auto",
+	);
+}
+
 /** hljs markup for `code`; null when it stays plain (unknown language and no guessing). */
 function highlightCode(hljs: HLJSApi, code: string, lang: string, guess: boolean): string | null {
 	if (lang !== "plaintext" && hljs.getLanguage(lang)) return hljs.highlight(code, { language: lang }).value;
@@ -211,31 +240,17 @@ export function CodeBlock({
 	const across = useScrollOverflow(preRef, layout);
 	const scrollStop = (on: boolean) =>
 		on ? { "aria-label": t("codeblock.scroll"), role: "group", tabIndex: 0 } : undefined;
-	const codeType = "text-[length:var(--sc-chat-code-size,var(--sc-font-sm))] leading-(--sc-leading-normal)";
 	const hasHeader = Boolean(
 		showLanguage || showCopy || showWrap || runnable || htmlPreviewable || headerActions || endActions,
 	);
 	// Orca's code block (a reply's fence): under its header the code starts close to it and keeps a wider side margin;
 	// the line numbers start as close, so each stays on its line.
 	const replyHead = chrome === "reply" && hasHeader && !headerActions;
-	const vertical = replyHead ? "pt-0.5 pb-3" : "py-3";
-	// The side margin is a variable so a diff fence's line bands can reach through it to the box's edges (components.css).
-	const preClass = cx(
-		replyHead ? "[--sc-code-pad-x:0.875rem]" : "[--sc-code-pad-x:0.75rem]",
-		"px-(--sc-code-pad-x)",
-		vertical,
-		"font-mono",
-		codeType,
-		wrap ? "whitespace-pre-wrap [overflow-wrap:anywhere]" : "overflow-x-auto",
-	);
+	const preClass = codePreClass(replyHead, wrap);
 
 	return (
 		<div
-			className={cx(
-				"omp-code-block group/code relative overflow-hidden text-(--sc-text)",
-				!bare && "rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-elevated)",
-				className,
-			)}
+			className={codeBoxClass(bare, className)}
 			data-bare={bare ? "" : undefined}
 			data-surface={bare ? surface : undefined}
 		>
@@ -313,7 +328,7 @@ export function CodeBlock({
 								lineCount={lineCount}
 								lineNumbers={lineNumbers}
 								startLine={startLine}
-								className={cx("px-2.5", vertical, codeType)}
+								className={cx("px-2.5", codeVertical(replyHead), CODE_TYPE)}
 							/>
 							<pre className={cx("min-w-0 flex-1", preClass)} ref={preRef} {...scrollStop(across.x)}>
 								{codeElement}
@@ -331,6 +346,31 @@ export function CodeBlock({
 					)}
 				</div>
 			)}
+		</div>
+	);
+}
+
+/**
+ * A reply's fence still streaming (`MarkdownRenderer`'s `streaming`, the fence its source ends inside): `CodeBlock`'s
+ * box, head and type around the plain text and nothing else, so a chunk changes one text node. No highlighting, gutter,
+ * overflow measure or actions until the fence closes and the full block takes its place.
+ */
+export function StreamingCodeBlock({
+	code,
+	language,
+	maxHeightClass,
+	className,
+}: Pick<CodeBlockProps, "code" | "language" | "maxHeightClass" | "className">) {
+	const t = useT();
+	const lang = normalizeLanguage(language);
+	return (
+		<div className={codeBoxClass(false, className)} data-code-streaming="">
+			<FigureHeader title={lang === "plaintext" ? t("codeblock.plainText") : languageLabel(lang)} variant="code" />
+			<div className={cx("overflow-auto", maxHeightClass)}>
+				<pre className={codePreClass(true, false)}>
+					<code className={`language-${lang}`}>{code ?? ""}</code>
+				</pre>
+			</div>
 		</div>
 	);
 }

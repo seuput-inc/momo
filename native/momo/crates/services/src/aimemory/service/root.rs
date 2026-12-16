@@ -22,9 +22,10 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use super::terminal::read_mcp;
+use super::terminal::{read_mcp, read_mcp_kept};
 use super::text::{pretty, sha256_hex};
 use super::{Boxed, Failure};
+use crate::aimemory::stamp::Stamped;
 use crate::disk::tree::fault as node_fault;
 
 pub const ROOT_ENTRY: &str = "index.ts";
@@ -35,6 +36,9 @@ pub const ROOT_SERVER: &str = "momo-memory";
 const GENERATED_SERVER: &str = "ai-memory";
 const SWAP_ATTEMPTS: u32 = 6;
 const SWAP_WAIT: Duration = Duration::from_millis(250);
+
+/// The `momo-memory` entry of each root's `.mcp.json`, read again only when the file changed (`stamp.rs`).
+static MOUNTED: Stamped<Option<Value>> = Stamped::new();
 
 /// Runs `ai-memory <args>`.
 pub type RunCommand<'a> = dyn Fn(Vec<String>) -> Boxed<'a, Result<Ran, Failure>> + Send + Sync + 'a;
@@ -71,15 +75,30 @@ fn digest(dir: &Path, prefix: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
+/// The `momo-memory` entry of a root's `.mcp.json`, if it holds one.
+fn mounted_entry(file: &Path) -> std::io::Result<Option<Value>> {
+    let config = read_mcp_kept(file)?;
+    Ok(config
+        .as_ref()
+        .and_then(|config| config.get("mcpServers"))
+        .and_then(|servers| servers.get(ROOT_SERVER))
+        .cloned())
+}
+
 /// The root holds all three generated parts: the extension, the current memory MCP entry and at least one skill.
+///
+/// Only the MCP file's bytes are kept between calls. The extension is one `stat` already. `skills/` stays a listing
+/// each time: a kept answer would still cost the folder's `stat`, saving one directory read, and a folder's change
+/// time does not follow its entries everywhere (FAT and exFAT, some network shares), so a removed skill could go
+/// unseen.
 pub fn root_complete(root: &Path, hub_entry: &Value) -> bool {
     let entry = fs::metadata(root.join(ROOT_ENTRY)).is_ok_and(|meta| meta.is_file());
-    let mcp = read_mcp(&root.join(ROOT_MCP)).is_some_and(|config| {
-        config
-            .get("mcpServers")
-            .and_then(|servers| servers.get(ROOT_SERVER))
-            == Some(hub_entry)
-    });
+    let mcp = MOUNTED
+        .read(&root.join(ROOT_MCP), mounted_entry)
+        .ok()
+        .flatten()
+        .as_ref()
+        == Some(hub_entry);
     let skills = fs::read_dir(root.join(ROOT_SKILLS)).is_ok_and(|mut names| names.next().is_some());
     entry && mcp && skills
 }
@@ -224,7 +243,9 @@ pub async fn generate_root<'a>(
             fs::create_dir_all(parent)
                 .map_err(|error| Failure::step(node_fault(&error, "mkdir", parent).message))?;
         }
-        replace_dir(&next, root).await?;
+        let swapped = replace_dir(&next, root).await;
+        MOUNTED.forget(&root.join(ROOT_MCP));
+        swapped?;
         Ok(true)
     }
     .await;

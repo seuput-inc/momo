@@ -347,6 +347,72 @@ describe("a bot's face", () => {
 		requested.mockRestore();
 	});
 
+	it("breathes on a quiet step and asks for no frame while settled, and moves on frames when its state changes", async () => {
+		vi.useFakeTimers();
+		reducedMotion(false);
+		const page = await mount(<BotFace seed="bot-1" />);
+		const node = page.querySelector<HTMLElement>("[data-bot-face]")!;
+		const breath = node.querySelector<HTMLElement>(".omp-face-breath")!;
+		// A paused bot: no glance and no blink, only its breath.
+		const motion = attachBotFace(node, "bot-1", "idle", { asleep: true, stream: "settled" });
+		const requested = vi.spyOn(globalThis, "requestAnimationFrame");
+		try {
+			vi.advanceTimersByTime(3000);
+			requested.mockClear();
+			const shapes = new Set<string>();
+			for (let i = 0; i < 5000 / 16; i++) {
+				vi.advanceTimersByTime(16);
+				expect(vi.getTimerCount()).toBe(1);
+				shapes.add(breath.style.transform);
+			}
+			expect(requested).not.toHaveBeenCalled();
+			expect(faceLoopRunning()).toBe(true);
+			// Never a still picture: about one breath shape per step, ten a second.
+			expect(shapes.size).toBeGreaterThan(40);
+			expect(shapes.size).toBeLessThanOrEqual(51);
+			// Woken, its eyes open on animation frames.
+			motion.update("idle", false);
+			vi.advanceTimersByTime(16);
+			expect(requested).toHaveBeenCalled();
+		} finally {
+			requested.mockRestore();
+			motion.dispose();
+		}
+		expect(faceLoopRunning()).toBe(false);
+	});
+
+	it("steps every face ten times a second in an unfocused window, without asking for a frame", async () => {
+		vi.useFakeTimers();
+		reducedMotion(false);
+		Object.defineProperty(document, "hasFocus", { configurable: true, value: () => false });
+		try {
+			const page = await mount(ROSTER.map(bot => <BotFace key={bot} seed={bot} />));
+			const nodes = [...page.querySelectorAll<HTMLElement>("[data-bot-face]")];
+			const requested = vi.spyOn(globalThis, "requestAnimationFrame");
+			const motions = nodes.map(node => attachBotFace(node, node.dataset.botFace!, "thinking"));
+			try {
+				const seen = nodes.map(() => new Set<string>());
+				for (let i = 0; i < 1000; i++) {
+					vi.advanceTimersByTime(10);
+					nodes.forEach((node, at) => {
+						seen[at].add(
+							`${part(node, "left")?.getAttribute("transform")}|${node.querySelector<HTMLElement>(".omp-face-breath")?.style.transform}`,
+						);
+					});
+				}
+				expect(requested).not.toHaveBeenCalled();
+				// Ten seconds at ten steps a second: about a hundred shapes per face, all still alive.
+				for (const frames of seen) expect(frames.size).toBeGreaterThan(80);
+				for (const frames of seen) expect(frames.size).toBeLessThanOrEqual(102);
+			} finally {
+				requested.mockRestore();
+				for (const motion of motions) motion.dispose();
+			}
+		} finally {
+			delete (document as unknown as Record<string, unknown>).hasFocus;
+		}
+	});
+
 	it("uses independent lighting for each copy and keeps the custom body fill", async () => {
 		const page = await mount(
 			<>
@@ -548,6 +614,29 @@ describe("a bot's own life (lib/bot-face-life.ts)", () => {
 		const at60 = fixations(live("bot-momo"), 40, 60).map(({ x, y }) => ({ x, y }));
 		const at144 = fixations(live("bot-momo"), 40, 144).map(({ x, y }) => ({ x, y }));
 		expect(at144.slice(0, 15)).toEqual(at60.slice(0, 15));
+	});
+
+	it("says when its next glance or blink is due, so a timed step never starts one late", () => {
+		const shown = (frame: LifeFrame) =>
+			[frame.eyeX, frame.eyeY, frame.headX, frame.headY, frame.blinkLeft, frame.blinkRight].join();
+		for (const mood of ["idle", "thinking", "waiting"] as const) {
+			const life = live("bot-momo", mood, `due:${mood}`);
+			for (let decision = 0; decision < 20; decision++) {
+				// Through a blink under way it reads 0: the rig keeps it on frames.
+				while (life.due === 0) life.step(1 / 60);
+				const due = life.due;
+				const before = shown(life.frame);
+				let left = due - 0.002;
+				while (left > 0) {
+					life.step(Math.min(0.1, left));
+					left -= 0.1;
+				}
+				expect(shown(life.frame)).toBe(before);
+				life.step(0.003);
+				expect(shown(life.frame) !== before || life.due === 0).toBe(true);
+			}
+		}
+		expect(live("bot-momo", "asleep").due).toBe(Number.POSITIVE_INFINITY);
 	});
 
 	it("blinks at uneven intervals: single, double and slow", () => {

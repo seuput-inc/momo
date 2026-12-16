@@ -30,6 +30,27 @@ function closesFence(line: string, fence: FenceState): boolean {
 	while (candidate[length] === fence.marker) length++;
 	return length >= fence.length && candidate.slice(length).trim().length === 0;
 }
+/**
+ * Where the code fence `text` ends inside starts (the offset of its opening line), or null when every fence it opens
+ * closes. A streaming render draws that fence as plain text until it closes (`MarkdownRenderer`'s `streaming`).
+ */
+export function openFenceStart(text: string): number | null {
+	let fence: FenceState | null = null;
+	let start = 0;
+	for (let offset = 0; offset < text.length; ) {
+		const newline = text.indexOf("\n", offset);
+		const line = text.slice(offset, newline === -1 ? text.length : newline);
+		if (fence) {
+			if (closesFence(line, fence)) fence = null;
+		} else {
+			fence = openingFence(line);
+			if (fence) start = offset;
+		}
+		offset = newline === -1 ? text.length : newline + 1;
+	}
+	return fence ? start : null;
+}
+
 const LIST_ITEM_RE = /^[ \t]{0,3}(?:[-*+]|\d{1,9}[.)])[ \t]/;
 /** A lone, possibly-still-growing marker token ("-", "2", "2.") — a list
  * continuation candidate that must not yet end the block. */

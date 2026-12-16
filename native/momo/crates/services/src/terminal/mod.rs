@@ -10,8 +10,9 @@
 //! History across a restart (D92): the first request of a tab on a session file in this launch brings that session's
 //! saved terminals back (`terminal.restore`, before the request), and while such terminals live the worker is asked for
 //! the ones that changed (`terminal.checkpoints`, held there until one changes) at most every [`CHECKPOINT`]. A quit
-//! takes one last pass over all of them ([`Terminals::save_for_quit`]) and from then on nothing is disposed: the
-//! terminals end with the worker and keep their history for the next launch.
+//! takes one last pass over all of them ([`Terminals::save_for_quit`]), waits until the worker's history writer has
+//! it on disk, and from then on nothing is disposed: the terminals end with the worker and keep their history for the
+//! next launch.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -36,10 +37,14 @@ pub const QUIT_SAVE: Duration = Duration::from_secs(3);
 const REQUEST: Duration = Duration::from_secs(30);
 
 pub type Answer = Pin<Box<dyn Future<Output = Result<Value, Fault>> + Send>>;
+pub type Settled = Pin<Box<dyn Future<Output = bool> + Send>>;
 
 /// The terminals worker as this module asks it; the production one is the desktop host's (`stock::desktop`).
 pub trait Worker: Send + Sync + 'static {
     fn request(&self, method: &'static str, params: Value, timeout: Duration) -> Answer;
+    /// Waits, at most `limit`, until the history its answers so far carried is on disk; whether all of it is. The
+    /// worker's reader hands checkpoints to a writer of their own and answers before they are written.
+    fn settle(&self, limit: Duration) -> Settled;
 }
 
 /// The desktop host's terminals worker, once main has bound the host to this core.
@@ -52,6 +57,14 @@ impl Worker for Desktop {
                 Fault::new("terminal_unavailable", "Terminal service is not connected")
             })?;
             crate::stock::request_in_process(&events, host, method, &params, timeout).await
+        })
+    }
+
+    fn settle(&self, limit: Duration) -> Settled {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || crate::stock::history_writer::flush(limit))
+                .await
+                .unwrap_or(false)
         })
     }
 }
@@ -336,7 +349,8 @@ impl Terminals {
         });
     }
 
-    /// The quit's last pass over every terminal; from now on nothing is disposed.
+    /// The quit's last pass over every terminal, returning once what it saved is on disk (both within [`QUIT_SAVE`]);
+    /// from now on nothing is disposed.
     pub async fn save_for_quit(&self) {
         let user_data = {
             let mut state = self.state.relock();
@@ -344,18 +358,26 @@ impl Terminals {
                 return;
             }
             state.quitting = true;
-            // No pass ever ran: no worker holds a terminal of a session, and none is started now.
+            // No pass runs: no worker holds a terminal of a session, and none is started now.
             match (&state.history, state.watching) {
-                (Some(history), true) => history.user_data.clone(),
-                _ => return,
+                (Some(history), true) => Some(history.user_data.clone()),
+                _ => None,
             }
         };
-        let pass = self.worker.request(
-            "terminal.checkpoints",
-            json!({"userData": user_data, "all": true}),
-            QUIT_SAVE,
-        );
-        let _ = tokio::time::timeout(QUIT_SAVE, pass).await;
+        let started = tokio::time::Instant::now();
+        if let Some(user_data) = user_data {
+            let pass = self.worker.request(
+                "terminal.checkpoints",
+                json!({"userData": user_data, "all": true}),
+                QUIT_SAVE,
+            );
+            let _ = tokio::time::timeout(QUIT_SAVE, pass).await;
+        }
+        // The pass answers once the worker's reader has handed its checkpoints to the history writer, before they
+        // are written: the quit waits for them in what is left of the bound. Without a pass it still waits for what
+        // the writer holds, the removal of the last terminal closed among it, so a closed terminal never comes back.
+        let left = QUIT_SAVE.saturating_sub(started.elapsed());
+        let _ = tokio::time::timeout(left, self.worker.settle(left)).await;
     }
 }
 
