@@ -232,6 +232,12 @@ impl ItemWork {
     }
 
     pub fn receipt(&self, item: &str) -> String {
+        self.receipt_open_as(item, None)
+    }
+
+    /// `receipt`, naming the open tab that holds the worker (`open as <tab>`): its saved id alone made a bot reopen a
+    /// session already open ("That session is already open as …").
+    pub fn receipt_open_as(&self, item: &str, tab: Option<&str>) -> String {
         if self.released {
             return format!("Item {item} generation {} has no holder.", self.generation);
         }
@@ -242,13 +248,14 @@ impl ItemWork {
             );
         }
         let host = self.device.as_deref().unwrap_or("this computer");
+        let open = tab.map_or_else(String::new, |tab| format!(" (open as {tab})"));
         match &self.session {
             Some(path) => format!(
-                "Item {item} generation {} held on {host}: {path}.",
+                "Item {item} generation {} held on {host}: {path}{open}.",
                 self.generation
             ),
             None => format!(
-                "Item {item} generation {} reserved by {} on {host}.",
+                "Item {item} generation {} reserved by {} on {host}{open}.",
                 self.generation, self.requested_by
             ),
         }

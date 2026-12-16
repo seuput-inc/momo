@@ -79,6 +79,12 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
                 return Ok(());
             };
             ctx.feed(tab, "resumeHandle", handle, false).await?;
+            if let (Some(old), Some(new)) = (
+                data["movedFrom"].as_str().filter(|id| !id.is_empty()),
+                handle["nativeId"].as_str().filter(|id| !id.is_empty()),
+            ) {
+                move_children(ctx, tab, old, new).await?;
+            }
         }
         "sidecar.agentBackend" => {
             if let Some(account) = data["accountId"].as_str().filter(|id| !id.is_empty())
@@ -136,7 +142,15 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
     Ok(())
 }
 
-pub(super) fn rebind_children(pool: &mut Pool, tab: &str, previous: &str, current: &str) {
+/// The sessions `tab` opened under its conversation `previous`, now named `current`: their saved opener follows. The
+/// tabs that moved.
+pub(super) fn rebind_children(
+    pool: &mut Pool,
+    tab: &str,
+    previous: &str,
+    current: &str,
+) -> Vec<String> {
+    let mut moved = Vec::new();
     for child in &mut pool.entries {
         if child.tab_id != tab
             && child.opened_by_device.is_none()
@@ -144,8 +158,44 @@ pub(super) fn rebind_children(pool: &mut Pool, tab: &str, previous: &str, curren
             && child.opened_by.as_deref().is_none_or(|owner| owner == tab)
         {
             child.opened_by_session = Some(current.to_owned());
+            moved.push(child.tab_id.clone());
         }
     }
+    moved
+}
+
+/// The chat in `tab` went on in a new conversation `new` (`movedFrom` of its handle: agy continues a conversation
+/// whose pictures filled it): each session it opened keeps it as opener under the new id, here, in main's seed and in
+/// the saved layouts, as with a provider naming a pending id (`register_session_file_of`). Left on the old id, a
+/// relaunch found no tab holding it, so the bot's worker had no opener: its `momo_report` was refused, its done mail
+/// never woke the bot and `momo_sessions {mine}` left it out.
+async fn move_children(ctx: &Ctx, tab: &str, old: &str, new: &str) -> R<()> {
+    if old == new {
+        return Ok(());
+    }
+    let moved = ctx.with(|pool| {
+        let local = pool
+            .entry(tab)
+            .is_some_and(|entry| entry.device.is_none() && !entry.hosted_view);
+        if local {
+            rebind_children(pool, tab, old, new)
+        } else {
+            Vec::new()
+        }
+    });
+    let mut wins = Vec::new();
+    for child in &moved {
+        ctx.push_opener(child);
+        if let Some(win) = ctx.with(|pool| pool.entry(child).map(|entry| entry.win_id))
+            && !wins.contains(&win)
+        {
+            wins.push(win);
+        }
+    }
+    for win in wins {
+        ctx.notify_window_tabs_changed(win).await?;
+    }
+    Ok(())
 }
 
 fn switched_identity(
@@ -1673,6 +1723,101 @@ mod tests {
             );
             assert_eq!(pool.owner_entry(None, pending).unwrap().tab_id, "held");
             assert_eq!(pool.entries.len(), 3);
+        });
+    }
+
+    /// A bot's agy Home whose pictures filled its conversation goes on in a new one (`movedFrom`). The worker it opened
+    /// before a relaunch names its opener by the old conversation alone (no tab id survives a relaunch): it follows to
+    /// the new one, so its report, its done mail and `mine` still find the Home, here and after the next relaunch
+    /// (the saved layout). A new conversation (no `movedFrom`) moves nobody; another tab's or device's child stays.
+    #[tokio::test]
+    async fn a_conversation_continued_in_a_new_one_keeps_the_sessions_it_opened() {
+        use crate::agent::ProviderCliKind;
+        let owner = crate::hub::Local {
+            ask: |_, _, _| Box::pin(async { Ok(Value::Null) }),
+            push: |_, _| {},
+        };
+        crate::hub::open_local(&super::super::KIND, 594, &json!({}), owner).unwrap();
+        let ctx = super::super::ctx_of(594).unwrap();
+        let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let handle = |id: &str| json!(ResumeHandle::new(agy, id));
+        ctx.with(|pool| {
+            let mut home = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
+            home.cwd = Some("/work".into());
+            pool.entries.push(home);
+            let home = pool.entry_mut("held").unwrap();
+            home.backend = Some(agy);
+            home.page.lane = Some("home-lane".into());
+            home.resume_handle = Some(ResumeHandle::new(agy, "conv-full"));
+            for (seq, id, win) in [(2, "worker", 7), (3, "remote", 7), (4, "other", 8)] {
+                let mut child = Entry::new(seq, id.into(), win, "agent".into(), "ready".into());
+                child.agent_opened = true;
+                child.opened_by_session = Some("conv-full".into());
+                pool.entries.push(child);
+            }
+            pool.entry_mut("remote").unwrap().opened_by_device = Some("desk".into());
+            pool.entry_mut("other").unwrap().opened_by = Some("another-tab".into());
+        });
+        ctx.register_session_file("held", "conv-full")
+            .await
+            .unwrap();
+        let event = |data| LaneEvent {
+            name: "sidecar.resumeHandle".into(),
+            data,
+            bin: None,
+        };
+        let opener_of = |id: &str| {
+            ctx.with(|pool| {
+                let pool: &Pool = pool;
+                let child = pool.entry(id).unwrap();
+                super::super::desktop_control::opener(pool, child).map(str::to_owned)
+            })
+        };
+        assert_eq!(opener_of("worker").as_deref(), Some("held"));
+
+        let moved = json!({"resumeHandle": handle("conv-fresh"), "movedFrom": "conv-full"});
+        feed_desktop(&ctx, "held", "home-lane", &event(moved))
+            .await
+            .unwrap();
+        ctx.with(|pool| {
+            assert_eq!(pool.owner_entry(None, "conv-fresh").unwrap().tab_id, "held");
+            let worker = pool.entry("worker").unwrap();
+            assert_eq!(worker.opened_by_session.as_deref(), Some("conv-fresh"));
+            assert!(
+                worker.opened_by.is_none(),
+                "still a child a relaunch restored"
+            );
+            for id in ["remote", "other"] {
+                assert_eq!(
+                    pool.entry(id).unwrap().opened_by_session.as_deref(),
+                    Some("conv-full"),
+                    "{id}"
+                );
+            }
+        });
+        assert_eq!(opener_of("worker").as_deref(), Some("held"));
+        let saved = ctx.with(|pool| {
+            let mut descriptor = serde_json::Map::new();
+            pool.entry("worker")
+                .unwrap()
+                .save_bindings(&mut descriptor, 4);
+            descriptor
+        });
+        assert_eq!(
+            saved["openedBy"], "conv-fresh",
+            "the next relaunch finds it"
+        );
+
+        // ⌘N: another conversation, not this one moved. Its children keep the old opener.
+        let fresh = json!({"resumeHandle": handle("conv-other")});
+        feed_desktop(&ctx, "held", "home-lane", &event(fresh))
+            .await
+            .unwrap();
+        ctx.with(|pool| {
+            assert_eq!(
+                pool.entry("worker").unwrap().opened_by_session.as_deref(),
+                Some("conv-fresh")
+            );
         });
     }
 

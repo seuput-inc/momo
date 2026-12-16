@@ -333,41 +333,58 @@ impl Runtime {
     /// opened it (under its id now or one before a relaunch): that session's tab is its opener again (`setOpener`,
     /// main's record and the pool's). A pool lost with the core, and a layout saved after that loss, forgot it; the
     /// review list here never did, so a paired device's list of this computer was the only view left unnested.
+    ///
+    /// Then a bot's worker whose saved opener no tab holds any more (a relaunch after its Home went on in a new
+    /// conversation, its saved tab id gone): its bot's records place it (`AgentControl::worker_openers`), and only its
+    /// saved opener is bound back (`rebindOpener`), so it stays a tab the relaunch restored. Its reports, its done mail
+    /// and its opener's `mine` follow from that.
     pub async fn recover_openers(&self) {
         let state = self.host().state();
-        let found: Vec<(String, String)> = {
-            let Some(calls) = self.control.calls() else {
-                return;
-            };
-            let mut openers = None;
-            state
-                .tabs
-                .iter()
-                .filter(|tab| {
-                    tab.device.is_none()
-                        && !tab.viewing
-                        && !tab.session_moved
-                        && tab.opened_by_session.is_none()
-                        && state.parent_of(&tab.tab_id).is_none()
-                })
-                .filter_map(|tab| {
-                    let file = super::journal::call_journal::recorded_opener(
-                        openers.get_or_insert_with(|| calls.local_tab_openers()),
-                        std::iter::once(tab.tab_id.as_str())
-                            .chain(tab.former_ids.iter().map(String::as_str)),
-                    )?;
-                    let opener = state.tabs.iter().find(|opener| {
-                        opener.device.is_none()
-                            && opener.tab_id != tab.tab_id
-                            && opener.session_path.as_deref() == Some(file)
-                    })?;
-                    Some((tab.tab_id.clone(), opener.tab_id.clone()))
-                })
-                .collect()
-        };
+        let found = self.journal_openers(&state);
+        let placed: Vec<(String, String)> = self
+            .control
+            .worker_openers(&state)
+            .into_iter()
+            .filter(|(tab, _)| !found.iter().any(|(known, _)| known == tab))
+            .collect();
         for (tab, opener) in found {
             let _ = self.host().set_opener(&tab, &opener).await;
         }
+        for (tab, opener) in placed {
+            let _ = self.host().rebind_opener(&tab, &opener).await;
+        }
+    }
+
+    /// The tabs no opener names whose opener the call journal records: tab → the tab holding that opener.
+    fn journal_openers(&self, state: &super::service::host::HostState) -> Vec<(String, String)> {
+        let Some(calls) = self.control.calls() else {
+            return Vec::new();
+        };
+        let mut openers = None;
+        state
+            .tabs
+            .iter()
+            .filter(|tab| {
+                tab.device.is_none()
+                    && !tab.viewing
+                    && !tab.session_moved
+                    && tab.opened_by_session.is_none()
+                    && state.parent_of(&tab.tab_id).is_none()
+            })
+            .filter_map(|tab| {
+                let file = super::journal::call_journal::recorded_opener(
+                    openers.get_or_insert_with(|| calls.local_tab_openers()),
+                    std::iter::once(tab.tab_id.as_str())
+                        .chain(tab.former_ids.iter().map(String::as_str)),
+                )?;
+                let opener = state.tabs.iter().find(|opener| {
+                    opener.device.is_none()
+                        && opener.tab_id != tab.tab_id
+                        && opener.session_path.as_deref() == Some(file)
+                })?;
+                Some((tab.tab_id.clone(), opener.tab_id.clone()))
+            })
+            .collect()
     }
 
     /// The session index and the bot feed have separate caches. Prune the registry under

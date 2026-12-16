@@ -2537,6 +2537,48 @@ impl Ctx {
         self.notify_window_tabs_changed(win).await
     }
 
+    /// A local tab whose saved opener no tab holds any more (its bot's chat went on in a new conversation before this
+    /// launch, or closed) names `opener`'s session instead, as `rebind_children` moves it: only the saved session, so
+    /// the tab stays one a relaunch restored (`parentKnown` is this launch's `opened_by` alone). Agent control asks it
+    /// for a bot's worker its own records place (`Runtime::recover_openers`). Nothing for a tab that has a live
+    /// opener, or for a paired or viewed tab on either side.
+    pub(super) async fn rebind_tab_opener(&self, tab: &str, opener: &str) -> R<()> {
+        let win = self.with(|pool| {
+            let parent = pool
+                .entry(opener)
+                .filter(|parent| parent.device.is_none() && !parent.hosted_view)?;
+            let file = parent
+                .session_file
+                .clone()
+                .filter(|file| !file.is_empty())?;
+            let live_opener = pool
+                .entry(tab)?
+                .opened_by
+                .as_deref()
+                .is_some_and(|id| id != opener && pool.entry(id).is_some());
+            let child = pool.entry_mut(tab)?;
+            if tab == opener
+                || live_opener
+                || child.device.is_some()
+                || child.hosted_view
+                || child.session_file.as_ref() == Some(&file)
+                || (child.opened_by_session.as_ref() == Some(&file)
+                    && child.opened_by_device.is_none())
+            {
+                return None;
+            }
+            child.opened_by_session = Some(file);
+            child.opened_by_device = None;
+            Some(child.win_id)
+        });
+        let Some(win) = win else {
+            return Ok(());
+        };
+        self.push_opener(tab);
+        self.forward_status(tab).await?;
+        self.notify_window_tabs_changed(win).await
+    }
+
     /// Main keeps who opened a tab for a new core's seed (`SidecarPool.#reseed`), as it keeps its file: told on each
     /// change, since a lost pool takes it along and the next layout saved would forget it.
     pub(super) fn push_opener(&self, tab: &str) {

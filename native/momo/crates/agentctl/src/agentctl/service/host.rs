@@ -1111,6 +1111,17 @@ impl Host {
         .await
     }
 
+    /// `rebindOpener {tabId, openerTabId}`: `tabId`'s saved opener, which no tab holds any more, becomes the session
+    /// `openerTabId` holds (the pool's `rebind_tab_opener`, kept across a relaunch). Unlike `setOpener` it leaves the
+    /// tab one a relaunch restored: a bot's worker its own records place (`Runtime::recover_openers`).
+    pub async fn rebind_opener(&self, tab_id: &str, opener_tab_id: &str) -> R<()> {
+        self.ask(
+            "rebindOpener",
+            json!({ "tabId": tab_id, "openerTabId": opener_tab_id }),
+        )
+        .await
+    }
+
     /// `reach {sessionPath}`: the tab holding a session this computer runs, started when it is asleep; with none, the
     /// session is opened in a background tab of the front window. The tab that held it before (None: it is opening).
     pub async fn reach(&self, session_path: &str) -> R<Option<String>> {

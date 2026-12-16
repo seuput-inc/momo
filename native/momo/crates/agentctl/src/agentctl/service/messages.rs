@@ -1141,11 +1141,28 @@ impl AgentControl {
         tabs: &[ControlTab],
         args: ReportArgs,
     ) -> R<String> {
-        let parent = self
-            .host
-            .state()
-            .parent_of(&caller.tab_id)
-            .map(str::to_owned);
+        let state = self.host.state();
+        let mut parent = state.parent_of(&caller.tab_id).map(str::to_owned);
+        // A bot's worker whose saved opener no tab holds any more (a relaunch, a Home gone on in a new conversation)
+        // reports where its bot's records place it: the open tab holding that chat, else the bot's Home, reached as
+        // `bot:<name>` is. The worker keeps it as its opener, so its finished turn's done mail goes there too.
+        // A report addressed elsewhere (`to`) never wakes a closed Home for it.
+        let mut reached = None;
+        if let Some(opener) = self.worker_opener(&state, caller) {
+            let tab = match opener.tab {
+                Some(tab) => Some(tab),
+                None if args.to.is_none() => Some(self.bot_tab(&opener.bot).await?.tab_id),
+                None => None,
+            };
+            if let Some(tab) = tab {
+                // Best effort: this report goes to it either way, and the runtime's next sweep binds it again.
+                let _ = self.host.rebind_opener(&caller.tab_id, &tab).await;
+                reached = self.host.state().tabs(&caller.tab_id);
+                parent = Some(tab);
+            }
+        }
+        drop(state);
+        let tabs = reached.as_deref().unwrap_or(tabs);
         let target = match &args.to {
             Some(to) => Some(match to.strip_prefix("bot:") {
                 Some(name) => self.bot_target(caller, tabs, name).await?,

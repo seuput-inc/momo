@@ -281,7 +281,9 @@ impl AgentControl {
     }
 
     /// `#openedBy`: tabs `caller_tab_id` opened: those this launch saw it open, and those whose opener main kept
-    /// across a relaunch (`parentOf`), so ownership survives one. In the order they were first seen.
+    /// across a relaunch (`parentOf`), so ownership survives one. In the order they were first seen. Then a bot's
+    /// workers whose saved opener no tab holds any more and whose bot's records place it here (`workers_placed_with`),
+    /// not remembered: the runtime binds them back, and a later opener of theirs wins.
     pub fn opened_by(
         &self,
         state: &HostState,
@@ -289,6 +291,24 @@ impl AgentControl {
         tabs: &[ControlTab],
     ) -> Vec<String> {
         let live: HashSet<&str> = tabs.iter().map(|tab| tab.tab_id.as_str()).collect();
+        // Before the memory's lock: this one takes the bots' and the items'.
+        let placed = self.workers_placed_with(state, caller_tab_id);
+        let mut opened = self.remembered_opened(state, caller_tab_id, tabs, &live);
+        for tab in placed {
+            if live.contains(tab.as_str()) && !opened.contains(&tab) {
+                opened.push(tab);
+            }
+        }
+        opened
+    }
+
+    fn remembered_opened(
+        &self,
+        state: &HostState,
+        caller_tab_id: &str,
+        tabs: &[ControlTab],
+        live: &HashSet<&str>,
+    ) -> Vec<String> {
         let mut mem = self.mem();
         let set = mem.opened.entry(caller_tab_id.to_owned()).or_default();
         set.retain(|id| id.starts_with("pending:") || live.contains(id.as_str()));

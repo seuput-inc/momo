@@ -15,7 +15,7 @@ use crate::agentctl::journal::items::ItemWork;
 use crate::agentctl::journal::send_outbox::{OutboxSend, receiver_key};
 use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::fail::{Fail, R, fail};
-use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline};
+use crate::agentctl::service::host::{BACKEND_CHANGED, Deadline, HostState};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::messages::sent_answer;
 use crate::agentctl::service::ptc::{self, OpStatus};
@@ -674,6 +674,7 @@ impl AgentControl {
                 }
                 assignment = Some(guard);
             }
+            let state = self.host.state();
             let reserved = {
                 let mut store = self.items();
                 let item = store
@@ -689,7 +690,7 @@ impl AgentControl {
                 }
                 let current = item.work.as_ref();
                 if let Some(work) = current.filter(|w| w.revoked && !w.released) {
-                    return fail(work.receipt(id));
+                    return fail(held_receipt(&state, work, id));
                 }
                 if let Some((incoming, _)) = &request
                     && current.is_some_and(|w| {
@@ -702,7 +703,7 @@ impl AgentControl {
                 }
                 if let Some(work) = current.filter(|w| !w.released) {
                     if work.requested_by != sender {
-                        return fail(work.receipt(id));
+                        return fail(held_receipt(&state, work, id));
                     }
                     let retry = request.as_ref().zip(work.request.as_ref()).filter(
                         |((incoming, _), saved)| {
@@ -824,10 +825,10 @@ impl AgentControl {
                     }
                 }
                 if work.requested_by != sender {
-                    return fail(work.receipt(id));
+                    return fail(held_receipt(&state, &work, id));
                 }
                 return Ok(OpenResult {
-                    held: Some(work.receipt(id)),
+                    held: Some(held_receipt(&state, &work, id)),
                     ..Default::default()
                 });
             };
@@ -1292,7 +1293,7 @@ impl AgentControl {
             if work.device.is_none() {
                 work.process_tag = child.as_ref().and_then(|tab| tab.process_tag.clone());
             }
-            receipt = Some(work.receipt(id));
+            receipt = Some(work.receipt_open_as(id, Some(tab_id)));
             store.commit_work(id, work).map_err(Fail::Tool)?;
         }
         let kept = match (&self.send_outbox, &first, joined, message, child) {
@@ -1845,6 +1846,23 @@ impl OpenCommand<'_> {
 /// The `set_model` that puts a child on `model`. A row the catalog names an account for carries it, so main switches
 /// the child onto that account's backend (`switchAccountForModel`): `google/…` runs on Antigravity and
 /// `openai-codex/…` on Codex even when the child opened on the default Claude Code, never as `claude_code/<that id>`.
+/// An item's receipt (`ItemWork::receipt`) naming the open tab of this app that holds its worker, if one does.
+fn held_receipt(state: &HostState, work: &ItemWork, id: &str) -> String {
+    let holder = (!work.released).then(|| {
+        state.tabs.iter().find(|tab| {
+            tab.device == work.device
+                && !tab.viewing
+                && match &work.session {
+                    Some(session) => tab.session_path.as_ref() == Some(session),
+                    None => work.accepted_tab.as_ref().is_some_and(|accepted| {
+                        tab.tab_id == *accepted || tab.former_ids.contains(accepted)
+                    }),
+                }
+        })
+    });
+    work.receipt_open_as(id, holder.flatten().map(|tab| tab.tab_id.as_str()))
+}
+
 fn set_model_command(model: &ModelInfo) -> Value {
     let mut command =
         json!({ "type": "set_model", "provider": model.provider, "modelId": model.id });

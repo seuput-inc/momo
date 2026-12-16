@@ -51,6 +51,7 @@ pub(in crate::pool) fn invoke(method: &str, args: Value) -> desktop::Response {
                         | "reach"
                         | "setTask"
                         | "setOpener"
+                        | "rebindOpener"
                         | "spawn"
                         | "answer"
                         | "release"
@@ -200,6 +201,10 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         }
         "setOpener" => {
             ctx.set_tab_opener(tab, args["openerTabId"].as_str())
+                .await?
+        }
+        "rebindOpener" => {
+            ctx.rebind_tab_opener(tab, args["openerTabId"].as_str().ok_or_else(gone)?)
                 .await?
         }
         "view" => {

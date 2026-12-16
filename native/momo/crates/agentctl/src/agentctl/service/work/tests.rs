@@ -19,6 +19,7 @@ mod peer_create;
 mod retire;
 mod skills;
 mod wave2;
+mod worker_opener;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -6978,7 +6979,8 @@ async fn ptc_coordinator_reduces_model_calls_and_response_bytes() {
     );
     assert_eq!(result["truncated"], false);
     // Count the entire UTF-8 tool text, including all PTC receipts. The fixture's
-    // timestamps and generated item ids have fixed widths.
+    // timestamps and generated item ids have fixed widths. The direct item open's
+    // receipt names its worker's tab (`(open as work1)`).
     let bytes = |replies: &[String]| replies.iter().map(String::len).sum::<usize>();
     let (direct, batched) = (bytes(&before), bytes(&after));
     let saved = |a: usize, b: usize| 100.0 * (1.0 - b as f64 / a as f64);
@@ -6989,7 +6991,7 @@ async fn ptc_coordinator_reduces_model_calls_and_response_bytes() {
         saved(before.len(), after.len()),
         saved(direct, batched)
     );
-    assert_eq!((direct, batched), (820, 380));
+    assert_eq!((direct, batched), (849, 380));
 }
 
 #[tokio::test]
