@@ -3,13 +3,16 @@
 //! whenever a watched folder is added or removed, so a watch per folder dropped the new and removed session files of
 //! the whole tree that the old stream had not delivered yet.
 //!
-//! - Windows: `ReadDirectoryChangesW` on the root (`sys.rs`), read by one thread.
+//! - Windows: `ReadDirectoryChangesW` on the root (`sys.rs`), read by one thread at a pace (`watched`): a burst is a
+//!   few reads of many names, and a system that keeps dropping changes is read less and less often.
 //! - macOS: one FSEvents stream on the root (the `notify` crate), file events, no latency.
 //! - Anything else (Linux, where the core is built only for the tests CI runs there): the three levels the index
 //!   looks at are read again every 300 ms and compared.
 
 use std::io;
 use std::path::Path;
+#[cfg(any(windows, test))]
+use std::time::Duration;
 
 /// What a source says.
 pub enum Raw {
@@ -63,7 +66,7 @@ mod tree {
         let current = Arc::clone(&stop);
         let root: PathBuf = root.to_path_buf();
         let thread = std::thread::Builder::new()
-            .name("sessions watch".into())
+            .name("momo-sessions-watch".into())
             .spawn(move || {
                 let reopen = |bytes: usize| {
                     let opened = DirChanges::open(&root, bytes);
@@ -75,7 +78,8 @@ mod tree {
                         changes
                     }))
                 };
-                super::watched(changes, bytes, SIZES, read, reopen, raw);
+                let pause = |changes: &mut DirChanges, wait| changes.pause(wait);
+                super::watched(changes, bytes, SIZES, read, pause, reopen, raw);
             })?;
         Ok(Source {
             stop,
@@ -156,29 +160,54 @@ enum Read {
     Failed(io::Error),
 }
 
-/// Reads `watch` (its buffer `bytes`) until it is stopped or fails, passing on what it names. A read the system refuses
-/// for its buffer's size (`ERROR_INVALID_PARAMETER`: a network volume took the large buffer when the watch started and
+/// After a read that named changes, the next one waits this long: the system keeps collecting meanwhile, so a burst
+/// is a few reads of many names instead of a read (and a wake of the index) per name. The first change after a quiet
+/// time is still named at once, by the read already in flight.
+#[cfg(any(windows, test))]
+const BURST: Duration = Duration::from_millis(50);
+/// After the system dropped changes, or completed a read with nothing in it, the next read waits this long, twice as
+/// long after each drop in a row up to `DROPPED_MAX`: every drop has the index read the whole tree again, and a system
+/// that completes each read at once with nothing would otherwise keep a core busy.
+#[cfg(any(windows, test))]
+const DROPPED: Duration = Duration::from_millis(100);
+#[cfg(any(windows, test))]
+const DROPPED_MAX: Duration = Duration::from_secs(2);
+
+/// Reads `watch` (its buffer `bytes`) until it is stopped or fails, passing on what it names, at the pace of `BURST`
+/// and `DROPPED` (`pause`: waits, true when the watch was stopped meanwhile). A read the system refuses for its
+/// buffer's size (`ERROR_INVALID_PARAMETER`: a network volume took the large buffer when the watch started and
 /// refuses it once a change completes the first read) opens the watch again with the next smaller of `sizes`
 /// (`reopen`, `None` once the watch was stopped meanwhile), and says `Anything`: what changed between the two is lost.
-/// Any other failure, or that one with no smaller size left, ends the watch.
+/// Any other failure, or that one with no smaller size left, ends the watch: its owner tries again a second later.
 #[cfg(any(windows, test))]
 fn watched<W>(
     mut watch: W,
     mut bytes: usize,
     sizes: &[usize],
     mut read: impl FnMut(&mut W) -> Read,
+    mut pause: impl FnMut(&mut W, Duration) -> bool,
     mut reopen: impl FnMut(usize) -> Option<io::Result<W>>,
     raw: impl Fn(Raw),
 ) {
     const ERROR_INVALID_PARAMETER: i32 = 87;
+    let mut wait = Duration::ZERO;
     loop {
+        if !wait.is_zero() && pause(&mut watch, wait) {
+            return;
+        }
         let error = match read(&mut watch) {
             Read::Names(names) => {
                 raw(Raw::Names(names));
+                wait = BURST;
                 continue;
             }
             Read::Overflow => {
                 raw(Raw::Anything);
+                wait = if wait < DROPPED {
+                    DROPPED
+                } else {
+                    (wait * 2).min(DROPPED_MAX)
+                };
                 continue;
             }
             Read::Stopped => return,
@@ -259,7 +288,7 @@ mod scan {
         let stopped = Arc::clone(&stop);
         let root = root.to_path_buf();
         let thread = std::thread::Builder::new()
-            .name("sessions scan".into())
+            .name("momo-sessions-scan".into())
             .spawn(move || {
                 loop {
                     std::thread::park_timeout(EVERY);
@@ -360,6 +389,7 @@ mod tests {
                 at,
                 &[LARGE, SMALL],
                 |watch: &mut VecDeque<Read>| watch.pop_front().unwrap_or(Read::Stopped),
+                |_, _| false,
                 |bytes| {
                     reopened.borrow_mut().push(bytes);
                     then.take().map(Ok)
@@ -396,6 +426,110 @@ mod tests {
             (vec!["ended".to_owned()], vec![])
         );
         assert_eq!(run(vec![refused()], LARGE, None), (vec![], vec![SMALL]));
+    }
+
+    /// What a watch said and each wait before a read, over `reads` (then stopped); `stop_at`: the pause with that
+    /// index says the watch was stopped meanwhile.
+    fn paced(reads: Vec<Read>, stop_at: Option<usize>) -> (Vec<String>, Vec<Duration>, usize) {
+        use std::cell::RefCell;
+        use std::collections::VecDeque;
+        let said = RefCell::new(Vec::new());
+        let waits = RefCell::new(Vec::new());
+        let mut left = VecDeque::from(reads);
+        watched(
+            &mut left,
+            1024,
+            &[1024],
+            |watch: &mut &mut VecDeque<Read>| watch.pop_front().unwrap_or(Read::Stopped),
+            |_, wait| {
+                waits.borrow_mut().push(wait);
+                stop_at == Some(waits.borrow().len() - 1)
+            },
+            |_| None,
+            |raw| {
+                said.borrow_mut().push(match raw {
+                    Raw::Names(names) => names.join(","),
+                    Raw::Anything => "anything".into(),
+                    Raw::Ended(_) => "ended".into(),
+                });
+            },
+        );
+        (said.into_inner(), waits.into_inner(), left.len())
+    }
+
+    /// The first change is read at once; while changes keep coming each next read waits `BURST`, so the system hands
+    /// over many names at a time. Drops in a row wait twice as long each time up to `DROPPED_MAX`, back to `BURST` once
+    /// a read names changes again: a system that keeps completing reads with nothing in them costs a read every two
+    /// seconds, not a busy core. Nothing named is held back or lost.
+    #[test]
+    fn a_burst_is_read_at_a_pace_and_drops_in_a_row_back_off() {
+        let names = |name: &str| Read::Names(vec![name.into()]);
+        let mut reads = vec![names("a"), names("b")];
+        reads.extend((0..7).map(|_| Read::Overflow));
+        reads.extend([names("c"), Read::Overflow]);
+        let (said, waits, _) = paced(reads, None);
+        let ms = Duration::from_millis;
+        assert_eq!(
+            waits,
+            [
+                BURST,
+                BURST,
+                DROPPED,
+                ms(200),
+                ms(400),
+                ms(800),
+                ms(1600),
+                DROPPED_MAX,
+                DROPPED_MAX,
+                BURST,
+                DROPPED
+            ]
+        );
+        let mut expected = vec!["a", "b"];
+        expected.extend(["anything"; 7]);
+        expected.extend(["c", "anything"]);
+        assert_eq!(said, expected);
+
+        // A system that only ever drops: after the first few, one read per `DROPPED_MAX`.
+        let (said, waits, _) = paced((0..50).map(|_| Read::Overflow).collect(), None);
+        assert_eq!(said.len(), 50);
+        assert!(
+            waits[5..].iter().all(|wait| *wait == DROPPED_MAX),
+            "{waits:?}"
+        );
+    }
+
+    /// A watch stopped while it waits reads nothing more.
+    #[test]
+    fn a_watch_stopped_during_a_pause_reads_no_more() {
+        let names = |name: &str| Read::Names(vec![name.into()]);
+        let (said, waits, left) = paced(vec![names("a"), names("b"), names("c")], Some(0));
+        assert_eq!(said, ["a"]);
+        assert_eq!(waits, [BURST]);
+        assert_eq!(left, 2);
+    }
+
+    /// The system's wait: a pause takes its time while the watch runs and ends at once once it is stopped, before or
+    /// meanwhile.
+    #[cfg(windows)]
+    #[test]
+    fn windows_pause_waits_and_ends_at_the_stop() {
+        use crate::sys::DirChanges;
+        let root = std::env::temp_dir().join(format!("momo-core-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let (changes, stop) = DirChanges::open(&root, 64 * 1024).unwrap();
+        assert!(!changes.pause(Duration::from_millis(1)));
+        let paused = std::thread::spawn(move || {
+            let stopped = changes.pause(Duration::from_secs(600));
+            (stopped, changes)
+        });
+        stop.stop();
+        let (stopped, changes) = paused.join().unwrap();
+        assert!(stopped);
+        assert!(changes.pause(Duration::from_secs(600)));
+        drop(changes);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A network volume refuses a watch buffer over 64 KiB: the watch starts with the smaller one there, and with the

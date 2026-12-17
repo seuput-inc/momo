@@ -331,7 +331,7 @@ impl Services {
                             .as_array()
                             .is_some_and(|lines| !lines.is_empty()) =>
                 {
-                    broadcast("log:line", data["batch"].clone());
+                    log_lines(&data["batch"]);
                 }
                 "remote.devices.peerLimitsSet" => self.bots.homes_changed.notify_waiters(),
                 "routines.itemsLegacyDemand" => self.legacy_demand(data["active"] == true),
@@ -399,6 +399,16 @@ impl Services {
     }
 }
 
+/// A batch of the live omp log lines (`log:line`) only to the windows whose Logs panel follows them
+/// (`log:snapshot {follow}`), a paired device's while its window is there. Nobody follows: no window is woken for
+/// lines nobody shows.
+fn log_lines(batch: &Value) {
+    let windows = crate::logs::followers(|win| win < 0 && !crate::web::router::names(win));
+    if !windows.is_empty() {
+        crate::pages::send(&windows, "log:line", batch);
+    }
+}
+
 pub(crate) fn paired_origin(dir: &Path, peer: &str) -> Option<Value> {
     let svc = active().filter(|s| s.profile == dir)?;
     let name = svc.links()?.paired_name(peer)?;
@@ -459,6 +469,100 @@ pub(crate) fn owns_peer(events: &Events, profile: &Path) -> bool {
             && d.services.events.same_output(events)
             && !d.services.scope.cancelled()
     })
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+    use crate::ipc::Caller;
+    use momo_base::wire::Frame;
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    fn window(win: i64) -> IpcContext {
+        IpcContext {
+            caller: Caller {
+                key: format!("w{win}"),
+                window: Some(win),
+                conn_id: None,
+                device_id: None,
+                schedule_reservation_id: None,
+                native_window: None,
+            },
+            user_data: None,
+        }
+    }
+
+    async fn follow(win: i64, follow: bool) {
+        crate::logs::ipc_snapshot(window(win), vec![json!({ "follow": follow })])
+            .await
+            .unwrap();
+    }
+
+    /// Each window's `log:line` pushes so far.
+    fn pushed(frames: &mut UnboundedReceiver<Frame>) -> Vec<(i64, Value)> {
+        let mut got = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            let (head, bin) = frame.parts();
+            let head: Value = serde_json::from_slice(head).unwrap();
+            if head["event"] == "page.push" && head["data"]["ch"] == "log:line" {
+                let data = serde_json::from_slice(bin.unwrap()).unwrap();
+                got.push((head["data"]["win"].as_i64().unwrap(), data));
+            }
+        }
+        got
+    }
+
+    /// No Logs panel follows: a batch wakes no window. One follows: only its window hears it, never as a broadcast to
+    /// every window. It stops following, or its window closes: no window again. A paired device's window that is gone
+    /// is forgotten.
+    #[tokio::test]
+    async fn log_lines_reach_only_the_windows_that_follow_them() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (owner, _keep_owner, mut pages) = Events::capture();
+        crate::pages::attach(owner);
+        let (shell, _keep_shell, mut broadcasts) = Events::capture();
+        momo_base::ipc::pages::attach(shell);
+        let batch = json!({ "lines": ["omp ready"], "nextSequence": 1 });
+
+        log_lines(&batch);
+        assert!(pushed(&mut pages).is_empty());
+
+        follow(2, true).await;
+        log_lines(&batch);
+        assert_eq!(pushed(&mut pages), [(2, batch.clone())]);
+
+        follow(2, false).await;
+        log_lines(&batch);
+        assert!(pushed(&mut pages).is_empty());
+
+        follow(3, true).await;
+        follow(4, true).await;
+        log_lines(&batch);
+        assert_eq!(pushed(&mut pages), [(3, batch.clone()), (4, batch.clone())]);
+        crate::logs::window_closed(3);
+        crate::logs::window_closed(4);
+        log_lines(&batch);
+        assert!(pushed(&mut pages).is_empty());
+
+        // A paired device's window the router no longer names.
+        let mut phone = window(-40);
+        phone.caller.conn_id = Some("conn-40".into());
+        phone.caller.native_window = Some(false);
+        crate::logs::ipc_snapshot(phone, vec![json!({ "follow": true })])
+            .await
+            .unwrap();
+        log_lines(&batch);
+        assert!(pushed(&mut pages).is_empty());
+        assert!(crate::logs::followers(|_| false).is_empty());
+        // Other tests may broadcast meanwhile: only a log:line broadcast counts.
+        while let Ok(frame) = broadcasts.try_recv() {
+            let head: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_ne!(
+                head["data"]["channel"], "log:line",
+                "log:line was broadcast"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

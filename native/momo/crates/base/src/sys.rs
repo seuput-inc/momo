@@ -2667,6 +2667,7 @@ mod dir_changes {
     use std::path::Path;
     use std::ptr::null_mut;
     use std::sync::Arc;
+    use std::time::Duration;
 
     type Handle = *mut c_void;
 
@@ -2879,6 +2880,21 @@ mod dir_changes {
             }
             self.reading = true;
             Ok(())
+        }
+
+        /// Waits `wait` before the next `next`, while the read in flight keeps collecting what changes; true at once
+        /// when the watch is stopped (meanwhile or before). A wait the system refuses still takes `wait`.
+        pub fn pause(&self, wait: Duration) -> bool {
+            const WAIT_FAILED: u32 = u32::MAX;
+            let handles = [self.stop.as_raw_handle()];
+            let milliseconds =
+                u32::try_from(wait.as_millis()).map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1));
+            // SAFETY: one live event handle this value keeps open, in an array that outlives the call.
+            let woke = unsafe { WaitForMultipleObjects(1, handles.as_ptr(), 0, milliseconds) };
+            if woke == WAIT_FAILED {
+                std::thread::sleep(wait);
+            }
+            woke == WAIT_OBJECT_0
         }
 
         /// Blocks until something under the folder changed or the watch was stopped. An error ends the watch: the

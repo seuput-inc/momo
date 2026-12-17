@@ -12,6 +12,9 @@ use crate::server::Fault;
 
 const CAP: usize = 1000;
 const ACTIVE: Duration = Duration::from_secs(10 * 60);
+/// While nobody follows the lines, the most of a log's unread end that is read: more than a snapshot's 1 000 lines at
+/// about 1 KiB a line. A log that grew for days while no Logs panel was open is not read from where it was left.
+const QUIET_TAIL: u64 = 1024 * 1024;
 
 pub(super) fn log_name(path: &Path) -> bool {
     path.file_name()
@@ -130,6 +133,12 @@ pub(super) struct Tail {
     lines: VecDeque<String>,
     pending: usize,
     sequence: u64,
+    /// Someone follows the lines, so each read line is sent. Otherwise reads only refill the snapshot's ring: no line
+    /// is pending and a long unread end is cut to `QUIET_TAIL`.
+    pub(super) live: bool,
+    /// How many times a log was opened to be read.
+    #[cfg(test)]
+    pub(super) opened: usize,
 }
 
 impl Tail {
@@ -140,6 +149,9 @@ impl Tail {
             lines: VecDeque::new(),
             pending: 0,
             sequence,
+            live: true,
+            #[cfg(test)]
+            opened: 0,
         }
     }
 
@@ -232,6 +244,10 @@ impl Tail {
                 return;
             }
         };
+        #[cfg(test)]
+        {
+            self.opened += 1;
+        }
         use std::collections::hash_map::Entry;
         let mut entry = match self.files.entry(path) {
             Entry::Occupied(e) => e,
@@ -254,11 +270,18 @@ impl Tail {
             cursor.offset = 0;
             cursor.partial.clear();
         }
-        let at = cursor.offset + cursor.partial.len() as u64;
-        let remaining = meta.len() - at;
-        if remaining == 0 && !reset {
+        let mut at = cursor.offset + cursor.partial.len() as u64;
+        if meta.len() == at && !reset {
             return;
         }
+        // Only the end of a long unread stretch can reach a snapshot: start inside it and drop the line cut there.
+        let mut cut = !self.live && meta.len() - at > QUIET_TAIL;
+        if cut {
+            at = meta.len() - QUIET_TAIL;
+            cursor.offset = at;
+            cursor.partial.clear();
+        }
+        let remaining = meta.len() - at;
         if file.seek(SeekFrom::Start(at)).is_err() {
             return;
         }
@@ -280,6 +303,10 @@ impl Tail {
             }
             cursor.offset += cursor.partial.len() as u64;
             cursor.partial.pop();
+            if std::mem::take(&mut cut) {
+                cursor.partial.clear();
+                continue;
+            }
             let line = String::from_utf8(std::mem::take(&mut cursor.partial))
                 .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
             if !js_trim(&line).is_empty() {
@@ -287,7 +314,9 @@ impl Tail {
                     self.lines.pop_front();
                 }
                 self.lines.push_back(line);
-                self.pending += 1;
+                if self.live {
+                    self.pending += 1;
+                }
                 self.sequence += 1;
             }
         }
@@ -317,6 +346,11 @@ impl Tail {
             &self.changes,
             CAP.min(self.lines.len()),
         );
+        self.settle();
+    }
+
+    /// What was read stays for the snapshot only: nothing is pending any more.
+    pub(super) fn settle(&mut self) {
         self.changes.clear();
         self.pending = 0;
         self.lines.drain(..self.lines.len().saturating_sub(CAP));
@@ -365,6 +399,67 @@ mod tests {
         assert_eq!(
             serde_json::to_value(tail.snapshot()).unwrap(),
             json!({"lines":["fresh\r", "changed"], "nextSequence":12})
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// While nobody follows, a long unread end is read from its last `QUIET_TAIL` bytes, from the first whole line
+    /// there, and nothing becomes pending; once someone follows again every new line is pending as before.
+    #[test]
+    fn nobody_following_reads_only_the_end_of_a_long_unread_log() {
+        let root = crate::fs::disk::make_temp_dir("momo-logs-quiet-").unwrap();
+        let path = root.join("omp.long.log");
+        fs::write(&path, b"before start\n").unwrap();
+        let mut tail = Tail::new(0);
+        tail.list(&root, true).unwrap();
+        tail.settle();
+        let total = 3 * QUIET_TAIL / 13;
+        let mut text = String::new();
+        for n in 0..total {
+            text.push_str(&format!("line {n:07}\n"));
+        }
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        tail.live = false;
+        tail.read(path.clone());
+        tail.settle();
+        assert!(!tail.has_pending());
+        let quiet = serde_json::to_value(tail.snapshot()).unwrap();
+        let lines = quiet["lines"].as_array().unwrap();
+        assert_eq!(lines.len(), CAP);
+        assert!(
+            lines.iter().all(|line| {
+                let line = line.as_str().unwrap();
+                line.len() == 12 && line.starts_with("line ")
+            }),
+            "a cut line reached the snapshot"
+        );
+        assert_eq!(lines[CAP - 1], format!("line {:07}", total - 1));
+        // About a third of the lines were read: the rest was never counted.
+        let read = quiet["nextSequence"].as_u64().unwrap();
+        assert!(
+            read <= QUIET_TAIL / 13 + 1 && read > QUIET_TAIL / 13 - 2,
+            "{read}"
+        );
+
+        OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"followed\n")
+            .unwrap();
+        tail.live = true;
+        tail.read(path);
+        assert!(tail.has_pending());
+        let mut sent = Vec::new();
+        tail.flush(|batch, _, _| sent.push(serde_json::to_value(batch).unwrap()));
+        assert_eq!(
+            sent,
+            [json!({"lines": ["followed"], "nextSequence": read + 1})]
         );
         fs::remove_dir_all(root).unwrap();
     }
