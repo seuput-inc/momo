@@ -1,5 +1,5 @@
 /**
- * A model's bytes from the computer its tab runs on, through `fs.readBinary` like the Files viewer's own reads: this
+ * A model's bytes from the computer its tab runs on, through `fs:read-binary` like the Files viewer's own reads: this
  * computer's file, a paired computer's over the link (under the link's frame limit), or the host's from a phone page.
  * The files a model names beside itself are read the same way, from the model's folder only (model-files.ts).
  *
@@ -11,12 +11,15 @@
  */
 
 import type { Model3dFormat } from "../../../../../resources/gui-bridge/modes/a2ui-model3d-contracts";
+import type { ModelRangeReader } from "../../../../preload/tauri";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { basename } from "../../format";
+import { chromePlatform } from "../../window-chrome";
 import { packModel } from "./gltf-pack";
 import {
 	MODEL3D_MAX_BYTES,
 	MODEL3D_MAX_SIBLINGS,
+	MODEL3D_WEB_MAX_BYTES,
 	ModelError,
 	ownBuffer,
 	type SideKind,
@@ -32,32 +35,65 @@ export interface ModelSource {
 	format: Model3dFormat;
 	/** A glTF model: one self-contained binary glTF. Any other format: the file as it is. */
 	bytes: ArrayBuffer;
+	meshopt?: boolean;
 	/** The model file's own name, for what is saved from the viewer. */
 	name: string;
 	side: SideReader;
 }
 
+// The desktop bridge still encodes each IPC reply. Bound that temporary string
+// and its decoded bytes, and keep only one part in flight per file.
+const PART_BYTES = 2 * 1024 * 1024;
+
 /** The model at `path`, read whole. Throws `ModelError`. */
-export async function loadModel(path: string, format: Model3dFormat, tabId: string | undefined): Promise<ModelSource> {
+export async function loadModel(
+	path: string,
+	format: Model3dFormat,
+	tabId: string | undefined,
+	signal?: AbortSignal,
+): Promise<ModelSource> {
+	const limit = chromePlatform() === "web" ? MODEL3D_WEB_MAX_BYTES : MODEL3D_MAX_BYTES;
+	const fs = window.omp.fs as typeof window.omp.fs & ModelRangeReader;
+	let reserved = 0;
 	const read = async (file: string): Promise<Uint8Array> => {
-		const result = await (tabId
-			? window.omp.fs.readBinary(file, MODEL3D_MAX_BYTES, tabId)
-			: window.omp.fs.readBinary(file, MODEL3D_MAX_BYTES)
-		).catch(() => undefined);
-		if (!result) throw new ModelError("unreadable");
-		// Over the viewer's limit the host sends a prefix (`truncated`); over its own it sends nothing.
-		if (result.truncated || ipcErrorCode(result) === "file_too_large") throw new ModelError("tooLarge", result.size);
-		if (!result.ok) throw new ModelError("unreadable");
-		return result.data;
+		signal?.throwIfAborted();
+		const meta = await fs.stat(file, tabId).catch(() => undefined);
+		if (!meta?.ok || meta.directory || !Number.isSafeInteger(meta.size) || meta.size < 0)
+			throw new ModelError("unreadable");
+		const { size } = meta;
+		if (size > limit - reserved) throw new ModelError("tooLarge", size + reserved);
+		signal?.throwIfAborted();
+		// Several texture loaders may ask together. Reserve before the next await.
+		reserved += size;
+		try {
+			const bytes = size > PART_BYTES ? new Uint8Array(size) : undefined;
+			for (let offset = 0; offset < size; offset += PART_BYTES) {
+				signal?.throwIfAborted();
+				const length = Math.min(PART_BYTES, size - offset);
+				const result = await fs.readModelRange(file, offset, length, tabId).catch(() => undefined);
+				if (result && ipcErrorCode(result) === "file_too_large") throw new ModelError("tooLarge", result.size);
+				if (
+					!result?.ok ||
+					result.size !== size ||
+					result.data.byteLength !== length ||
+					result.truncated !== offset + length < size
+				)
+					throw new ModelError("unreadable");
+				if (!bytes) return result.data;
+				bytes.set(result.data, offset);
+			}
+			return bytes ?? new Uint8Array();
+		} catch (error) {
+			reserved -= size;
+			throw error;
+		}
 	};
 	const name = basename(path);
 	const bytes = await read(path);
 	if (format === "glb" || format === "gltf") {
-		return { format, bytes: await packModel(format, bytes, path, read), name, side: async () => undefined };
+		return { format, ...(await packModel(format, bytes, path, read, limit)), name, side: async () => undefined };
 	}
-	if (bytes.byteLength > MODEL3D_MAX_BYTES) throw new ModelError("tooLarge", bytes.byteLength);
 
-	let total = bytes.byteLength;
 	// Each file is read once, whichever of its names asked first; a name that led nowhere is not tried again.
 	const reads = new Map<string, Promise<Uint8Array | undefined>>();
 	const side: SideReader = async (reference, kind) => {
@@ -67,13 +103,7 @@ export async function loadModel(path: string, format: Model3dFormat, tabId: stri
 			let pending = reads.get(file);
 			if (!pending) {
 				if (reads.size >= MODEL3D_MAX_SIBLINGS) return undefined;
-				pending = read(file).then(
-					data => {
-						total += data.byteLength;
-						return total > MODEL3D_MAX_BYTES ? undefined : data;
-					},
-					() => undefined,
-				);
+				pending = read(file).catch(() => undefined);
 				reads.set(file, pending);
 			}
 			const data = await pending;

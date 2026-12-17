@@ -397,3 +397,61 @@ async fn a_file_without_a_picture_gets_the_computers_thumbnail_and_one_it_cannot
     );
     windows::SHELL.send_replace(None);
 }
+
+#[tokio::test]
+async fn model_ranges_keep_workspace_checks_and_leave_whole_binary_limits_alone() {
+    use std::io::{Seek, Write};
+    let profile = tempdir().unwrap();
+    let ctx = ctx(profile.path());
+    let root = profile.path().join("notes");
+    std::fs::create_dir(&root).unwrap();
+    let path = root.join("large.glb");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let offset = workspace::BINARY_MAX + 1;
+    file.seek(std::io::SeekFrom::Start(offset)).unwrap();
+    file.write_all(b"last").unwrap();
+    let get = |path: &str, range: Value| {
+        let mut request = json!({"tabId":"~scratch","path":path});
+        if !range.is_null() {
+            request["modelRange"] = range;
+        }
+        read_binary(ctx.clone(), vec![request], None)
+    };
+    let (meta, data) = get("large.glb", Value::Null).await.unwrap();
+    assert_eq!(meta.unwrap()["code"], "file_too_large");
+    assert!(data.unwrap().is_empty());
+    let range = json!({"offset":offset,"length":4});
+    let (meta, data) = get("large.glb", range.clone()).await.unwrap();
+    assert_eq!(data.unwrap(), b"last");
+    assert_eq!(meta.unwrap()["size"], offset + 4);
+    let mut phone = ctx.clone();
+    phone.caller.window = Some(-406);
+    assert!(
+        read_binary(
+            phone.clone(),
+            vec![json!({"tabId":"~scratch", "path":"large.glb", "modelRange":range})],
+            None
+        )
+        .await
+        .is_err()
+    );
+    let (meta, data) = read_binary(
+        phone,
+        vec![json!({"tabId":"detached","path":path,"modelRange":{"offset":0,"length":1}})],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(meta.unwrap()["code"], "unknown_tab");
+    assert!(data.unwrap().is_empty());
+    let (meta, data) = get("../large.glb", range).await.unwrap();
+    assert_eq!(meta.unwrap()["code"], "path_escapes_workspace");
+    assert!(data.unwrap().is_empty());
+    for bad in [
+        json!({"offset":-1,"length":1}),
+        json!({"offset":0,"length":9000000}),
+        json!({}),
+    ] {
+        assert!(get("large.glb", bad).await.is_err());
+    }
+}

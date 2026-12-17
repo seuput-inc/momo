@@ -1,16 +1,14 @@
 /**
  * The catalog's `Model3D` (docs/design/a2ui.md §4): a remote model is never fetched, only a local path with a model's
- * suffix (glb, gltf, obj, fbx, stl, ply, dae) is read, a page with no WebGL says so without loading the viewer, and the viewer reads the file through
- * `fs.readBinary` under the viewer's own limit.
+ * suffix (glb, gltf, obj, fbx, stl, ply, dae) is read, a page with no WebGL says so without loading the viewer, and the viewer checks its size with `fs.stat` first.
  */
 
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
-import { MODEL3D_MAX_BYTES } from "../model3d/model-files";
 import { click, mounted, sessionOf } from "./views-test-kit";
 
-type Read = { path: string; maxBytes: unknown; tabId: unknown };
+type Read = { path: string; tabId: unknown };
 
 /**
  * A `window.omp` that records every file read and link opened; `answer` is what a read gives. linkedom's window reads
@@ -21,8 +19,8 @@ function installOmp(answer: (path: string) => unknown = () => undefined) {
 	const opened: string[] = [];
 	const omp = {
 		fs: {
-			readBinary: async (path: string, maxBytes?: unknown, tabId?: unknown) => {
-				reads.push({ path, maxBytes, tabId });
+			stat: async (path: string, tabId?: unknown) => {
+				reads.push({ path, tabId });
 				return answer(path);
 			},
 		},
@@ -165,9 +163,7 @@ describe("A2UI Model3D", () => {
 					// While the file is read the frame has the asked height, kept in range.
 					expect(frameHeight(document)).toBe(drawn);
 					expect(failure(document)).toBeUndefined();
-					expect(reads).toEqual([
-						{ path: "/models/Robot Arm.glb", maxBytes: MODEL3D_MAX_BYTES, tabId: undefined },
-					]);
+					expect(reads).toEqual([{ path: "/models/Robot Arm.glb", tabId: undefined }]);
 					expect(document.querySelector("[data-a2ui-model3d-stage]")).not.toBeNull();
 
 					// The file is not there: the frame says so, as short as a reason needs, with no toolbar.

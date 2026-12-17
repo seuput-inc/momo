@@ -286,7 +286,7 @@ pub fn content_policy(media_origin: Option<&str>) -> Result<String, String> {
         "app://momo"
     };
     Ok(format!(
-        "default-src 'self' app: http://app.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: momo-media: {registered_media} {media_origin}; media-src 'self' blob: momo-media: {registered_media} {media_origin}; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src {frame}/{PLUGIN_FRAME_FILE}; object-src 'none'; base-uri 'self'"
+        "default-src 'self' app: http://app.localhost; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: momo-media: {registered_media} {media_origin}; media-src 'self' blob: momo-media: {registered_media} {media_origin}; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; frame-src {frame}/{PLUGIN_FRAME_FILE}; object-src 'none'; base-uri 'self'"
     ))
 }
 #[cfg(test)]
@@ -294,11 +294,17 @@ mod tests {
     use super::*;
     #[test]
     fn the_documents_meta_policy_keeps_every_directive_but_the_three_the_header_widens() {
-        let page = "<head><meta charset=\"UTF-8\" />\n<meta\n http-equiv=\"Content-Security-Policy\"\n content=\"default-src 'self'; script-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: momo-media:; connect-src 'self'; worker-src 'self' blob:\"\n/>\n<title>x</title></head>";
+        let page = "<head><meta charset=\"UTF-8\" />\n<meta\n http-equiv=\"Content-Security-Policy\"\n content=\"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: blob:; media-src 'self' blob: momo-media:; connect-src 'self'; worker-src 'self' blob:\"\n/>\n<title>x</title></head>";
         let rewritten = without_meta_network_sources(page);
-        assert!(!rewritten.contains("unsafe-eval"));
-        assert!(!content_policy(None).unwrap().contains("unsafe-eval"));
-        assert!(rewritten.contains("content=\"script-src 'self'; worker-src 'self' blob:\""));
+        for policy in [&rewritten, &content_policy(None).unwrap()] {
+            assert!(policy.contains("'wasm-unsafe-eval'"));
+            assert!(!policy.contains("'unsafe-eval'"));
+        }
+        assert!(
+            rewritten.contains(
+                "content=\"script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:\""
+            )
+        );
         assert!(rewritten.starts_with("<head><meta charset=\"UTF-8\" />\n<meta\n http-equiv="));
         assert!(rewritten.ends_with("\n/>\n<title>x</title></head>"));
         assert_eq!(

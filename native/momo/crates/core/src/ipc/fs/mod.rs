@@ -189,24 +189,49 @@ async fn peer_file_call(
 
 async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::BinOutcome {
     let p = payload(args);
+    // Keep ranges on the existing workspace-only binary channel. Each part rechecks
+    // the caller's tab and fits a host.fs.readRange frame, even on the local path.
+    let op = if let (Read::Binary, Some(range)) = (op, p.get("modelRange")) {
+        let max = if ctx.caller.window.is_some_and(|id| id < 0) {
+            64
+        } else {
+            256
+        } * 1024
+            * 1024;
+        let invalid = || Fault::invalid_params("Invalid model range");
+        let length = range["length"]
+            .as_u64()
+            .filter(|n| (1..=peer::PART as u64).contains(n))
+            .ok_or_else(invalid)?;
+        let offset = range["offset"]
+            .as_u64()
+            .filter(|n| *n <= max - length)
+            .ok_or_else(invalid)?;
+        Read::Range { offset, length }
+    } else {
+        op
+    };
     let (value, bytes) = match workspace(&ctx, p["tabId"].as_str()).await? {
         Workspace::Remote { device, tab_id } => {
             let mut failure = op.failure(Fault::new("unknown_tab", "Tab not found"));
-            if matches!(op, Read::Binary) {
+            if matches!(op, Read::Binary | Read::Range { .. }) {
                 failure.as_object_mut().unwrap().remove("data");
             }
             let fields: &[&str] = match op {
                 Read::List => &["path", "maxDepth", "maxEntries", "filters"],
                 Read::Text | Read::Binary => &["path", "maxBytes"],
-                Read::Image | Read::Stat => &["path"],
+                Read::Image | Read::Stat | Read::Range { .. } => &["path"],
             };
-            let request = Value::Object(
+            let mut request = Value::Object(
                 fields
                     .iter()
                     .filter_map(|&key| p.get(key).map(|v| (key.to_owned(), v.clone())))
                     .collect(),
             );
-            if !matches!(op, Read::Binary | Read::Image) {
+            if let Read::Range { offset, length } = op {
+                request["offset"] = offset.into();
+                request["length"] = length.into();
+            } else if !matches!(op, Read::Binary | Read::Image) {
                 let (result, _) =
                     peer_file_call(&ctx, &device, &tab_id, op.method(), request, failure).await?;
                 return Ok((Some(result), None));
@@ -214,9 +239,14 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
             return peer::read(&ctx, &device, &tab_id, op, request, failure).await;
         }
         // A restored phone page can still name a detached peer tab. An absolute
-        // image path would otherwise resolve on this computer without a workspace.
-        Workspace::Local(None) if matches!(op, Read::Image) && p["tabId"].is_string() => {
-            (op.failure(Fault::new("unknown_tab", "Tab not found")), None)
+        // image or model path would otherwise resolve on this computer without a workspace.
+        Workspace::Local(None)
+            if matches!(op, Read::Image | Read::Range { .. }) && p["tabId"].is_string() =>
+        {
+            (
+                op.failure(Fault::new("unknown_tab", "Tab not found")),
+                matches!(op, Read::Range { .. }).then(Vec::new),
+            )
         }
         Workspace::Local(root) => {
             let locale = if matches!(op, Read::List) {

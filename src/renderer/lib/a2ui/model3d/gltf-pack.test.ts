@@ -3,9 +3,11 @@
  * files come only from the model's own folder, and what the page cannot draw is refused before any side file is read.
  */
 
+import { MeshoptEncoder } from "meshoptimizer/encoder";
 import { describe, expect, it } from "vitest";
+import { parseModel } from "./formats";
 import { packModel, readGlb } from "./gltf-pack";
-import { MODEL3D_MAX_BYTES, MODEL3D_MAX_SIBLINGS, ModelError, siblingPath } from "./model-files";
+import { MODEL3D_MAX_SIBLINGS, ModelError, siblingPath } from "./model-files";
 
 const text = (value: unknown) => new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
 const align4 = (length: number) => Math.ceil(length / 4) * 4;
@@ -61,19 +63,24 @@ describe("a binary glTF", () => {
 		// A file cut short of the length its header states, and a JSON chunk that is not JSON.
 		expect(await refusal(() => readGlb(glb(ASSET, PNG).subarray(0, 40)))).toBe("invalid");
 		expect(await refusal(() => readGlb(glb("{not json")))).toBe("invalid");
+		// The loader would use the last JSON chunk in place of the one we checked.
+		const first = glb(ASSET);
+		const duplicate = Uint8Array.of(...first, ...first.subarray(12));
+		new DataView(duplicate.buffer).setUint32(8, duplicate.length, true);
+		expect(await refusal(() => readGlb(duplicate))).toBe("invalid");
 	});
 
 	it("goes to the loader as its own bytes when it names nothing to fetch", async () => {
 		const model = { ...ASSET, buffers: [{ byteLength: 5 }], bufferViews: [{ buffer: 0, byteLength: 5 }] };
 		const file = glb(model, Uint8Array.of(1, 2, 3, 4, 5));
-		expect(await packModel("glb", file, "/models/robot.glb", noRead)).toBe(file.buffer);
+		expect((await packModel("glb", file, "/models/robot.glb", noRead)).bytes).toBe(file.buffer);
 
 		// A view into a larger buffer (a page's fetched file) is copied, so the loader never sees its neighbours.
 		const wide = new Uint8Array(file.length + 16);
 		wide.set(file, 8);
 		const packed = await packModel("glb", wide.subarray(8, 8 + file.length), "/models/robot.glb", noRead);
-		expect(packed).not.toBe(wide.buffer);
-		expect([...new Uint8Array(packed)]).toEqual([...file]);
+		expect(packed.bytes).not.toBe(wide.buffer);
+		expect([...new Uint8Array(packed.bytes)]).toEqual([...file]);
 	});
 });
 
@@ -145,7 +152,7 @@ describe("a model's side files", () => {
 		});
 		expect(reads).toEqual(["/models/robot.bin", "/models/textures/skin.png"]);
 
-		const { json, bin } = readGlb(new Uint8Array(packed));
+		const { json, bin } = readGlb(new Uint8Array(packed.bytes));
 		expect(JSON.stringify(json)).not.toContain('"uri"');
 		expect(json.buffers).toEqual([{ byteLength: 24 }]);
 		// Each view moved by its buffer's place in the one chunk; the picture got a view of its own.
@@ -197,9 +204,9 @@ describe("a model the page cannot draw", () => {
 		expect(await pack("{")).toBe("invalid");
 		expect(await pack({ asset: { version: "1.0" } })).toBe("unsupported");
 		expect(await pack({ asset: { version: "3.0" } })).toBe("unsupported");
-		// Draco, Meshopt and KTX2 need a WebAssembly decoder the page's CSP does not run.
+		// Draco and KTX2 require decoders the viewer does not ship.
 		expect(await pack({ ...ASSET, extensionsUsed: ["KHR_draco_mesh_compression"] })).toBe("unsupported");
-		expect(await pack({ ...ASSET, extensionsRequired: ["EXT_meshopt_compression"] })).toBe("unsupported");
+		expect(await pack({ ...ASSET, extensionsRequired: ["KHR_meshopt_compression"] })).toBe("unsupported");
 		expect(await pack({ ...ASSET, extensionsRequired: ["KHR_texture_basisu"] }, "glb")).toBe("unsupported");
 		// An extension the loader knows, or one it can ignore, is not a reason.
 		expect(await pack({ ...ASSET, extensionsUsed: ["KHR_materials_unlit", "KHR_texture_basisu"] })).toBeUndefined();
@@ -220,14 +227,154 @@ describe("a model the page cannot draw", () => {
 	});
 
 	it("is refused as too large by its own size or with its side files", async () => {
-		const over = new Uint8Array(MODEL3D_MAX_BYTES + 1);
-		const first = await packModel("glb", over, "/m/a.glb", noRead).catch((error: unknown) => error);
-		expect(first).toMatchObject({ reason: "tooLarge", size: MODEL3D_MAX_BYTES + 1 });
+		const limit = 1024;
+		const over = new Uint8Array(limit + 1);
+		const first = await packModel("glb", over, "/m/a.glb", noRead, limit).catch((error: unknown) => error);
+		expect(first).toMatchObject({ reason: "tooLarge", size: limit + 1 });
 
 		const model = text({ ...ASSET, buffers: [{ uri: "a.bin", byteLength: 1 }] });
-		const second = await packModel("gltf", model, "/m/a.gltf", async () => new Uint8Array(MODEL3D_MAX_BYTES)).catch(
+		const second = await packModel("gltf", model, "/m/a.gltf", async () => new Uint8Array(limit), limit).catch(
 			(error: unknown) => error,
 		);
-		expect(second).toMatchObject({ reason: "tooLarge", size: MODEL3D_MAX_BYTES + model.byteLength });
+		expect(second).toMatchObject({ reason: "tooLarge", size: limit + model.byteLength });
+	});
+});
+
+describe("EXT_meshopt_compression", () => {
+	const ext = "EXT_meshopt_compression";
+	const points = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+	async function triangle() {
+		await MeshoptEncoder.ready;
+		const compressed = MeshoptEncoder.encodeGltfBuffer(new Uint8Array(points.buffer), 3, 12, "ATTRIBUTES");
+		const source = {
+			buffer: 0,
+			byteOffset: 0,
+			byteLength: compressed.byteLength,
+			byteStride: 12,
+			count: 3,
+			mode: "ATTRIBUTES",
+		};
+		const fallback = { byteLength: 36, extensions: { [ext]: { fallback: true } } };
+		const view = { buffer: 1, byteLength: 36, extensions: { [ext]: source } };
+		const model = {
+			...ASSET,
+			extensionsUsed: [ext],
+			extensionsRequired: [ext],
+			buffers: [{ byteLength: compressed.byteLength }, fallback],
+			bufferViews: [view],
+			accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] }],
+			meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+			nodes: [{ mesh: 0 }],
+			scenes: [{ nodes: [0] }],
+			scene: 0,
+		};
+		return { compressed, model, view, source, fallback };
+	}
+	async function checkTriangle(packed: Awaited<ReturnType<typeof packModel>>) {
+		const { root } = await parseModel({
+			format: "glb",
+			...packed,
+			name: "triangle.glb",
+			side: async () => undefined,
+		});
+		const mesh = root.children[0];
+		expect(mesh).toMatchObject({ isMesh: true });
+		expect(mesh && "geometry" in mesh && mesh.geometry).toMatchObject({
+			attributes: { position: { array: points } },
+		});
+	}
+
+	it("passes a GLB with a URI-less fallback through unchanged and decodes its vertex data", async () => {
+		const { model, compressed } = await triangle();
+		const file = glb(model, compressed);
+		const packed = await packModel("glb", file, "/m/a.glb", noRead);
+		expect(packed.bytes).toBe(file.buffer);
+		await checkTriangle(packed);
+	});
+
+	it("rebases the compressed source independently from the fallback when packing external buffers", async () => {
+		const { model, compressed, view, source, fallback } = await triangle();
+		view.buffer = 2;
+		source.buffer = 1;
+		source.byteOffset = 4;
+		const buffers = [
+			{ uri: "pad.bin", byteLength: 3 },
+			{ uri: "mesh.bin", byteLength: 4 + compressed.length },
+			fallback,
+		];
+		const packed = await packModel("gltf", text({ ...model, buffers }), "/m/a.gltf", async path =>
+			path === "/m/pad.bin" ? new Uint8Array(3) : Uint8Array.of(0, 0, 0, 0, ...compressed),
+		);
+		expect(readGlb(new Uint8Array(packed.bytes)).json.bufferViews).toMatchObject([
+			{ buffer: 1, extensions: { [ext]: { buffer: 0, byteOffset: 8 } } },
+		]);
+		await checkTriangle(packed);
+	});
+
+	it("rejects a missing source, an ordinary view of the placeholder and unbounded decoder output", async () => {
+		const { model, compressed, view, source, fallback } = await triangle();
+		const pack = () => packModel("glb", glb(model, compressed), "/m/a.glb", noRead);
+		source.mode = "TRIANGLES";
+		await expect(pack()).rejects.toMatchObject({ reason: "invalid" });
+		source.mode = "ATTRIBUTES";
+		source.buffer = 1;
+		await expect(pack()).rejects.toMatchObject({ reason: "invalid" });
+		source.buffer = 0;
+		source.byteLength++;
+		await expect(pack()).rejects.toMatchObject({ reason: "invalid" });
+		source.byteLength--;
+		const mixed = { ...model, bufferViews: [view, { buffer: 1, byteLength: 36 }] };
+		await expect(packModel("glb", glb(mixed, compressed), "/m/a.glb", noRead)).rejects.toMatchObject({
+			reason: "invalid",
+		});
+		source.count = 100_000_000;
+		fallback.byteLength = view.byteLength = source.count * 12;
+		await expect(pack()).rejects.toMatchObject({ reason: "tooLarge" });
+	});
+
+	it("keeps an optional KHR view readable through its real fallback without enabling the decoder", async () => {
+		const { model, source, compressed } = await triangle();
+		const data = Uint8Array.of(...new Uint8Array(points.buffer), ...compressed);
+		source.byteOffset = points.byteLength;
+		const fallback = {
+			...model,
+			extensionsRequired: [],
+			extensionsUsed: ["KHR_meshopt_compression"],
+			buffers: [{ byteLength: data.length }],
+			bufferViews: [{ buffer: 0, byteLength: 36, extensions: { KHR_meshopt_compression: source } }],
+		};
+		const packed = await packModel("glb", glb(fallback, data), "/m/a.glb", noRead);
+		expect(packed.meshopt).toBe(false);
+		await checkTriangle(packed);
+	});
+
+	it("rebases an optional KHR source in the second external buffer before Three resolves it", async () => {
+		const { model, source, compressed } = await triangle();
+		const khr = "KHR_meshopt_compression";
+		const data = Uint8Array.of(0, 0, 0, 0, ...compressed);
+		const input = {
+			...model,
+			extensionsRequired: [],
+			extensionsUsed: [khr],
+			buffers: [
+				{ uri: "points.bin", byteLength: points.byteLength },
+				{ uri: "compressed.bin", byteLength: data.length },
+			],
+			bufferViews: [
+				{
+					buffer: 0,
+					byteLength: points.byteLength,
+					extensions: { [khr]: { ...source, buffer: 1, byteOffset: 4 } },
+				},
+			],
+		};
+		const packed = await packModel("gltf", text(input), "/m/a.gltf", async path =>
+			path === "/m/points.bin" ? new Uint8Array(points.buffer) : data,
+		);
+		expect(packed.meshopt).toBe(false);
+		await checkTriangle(packed);
+		expect(readGlb(new Uint8Array(packed.bytes)).json.bufferViews).toMatchObject([
+			{ buffer: 0, byteOffset: 0, extensions: { [khr]: { buffer: 0, byteOffset: points.byteLength + 4 } } },
+		]);
 	});
 });

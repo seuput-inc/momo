@@ -445,6 +445,14 @@ function vendoredSections(): string {
 			'"A2UI" names the protocol only; its use implies no endorsement by Google LLC.',
 		].join("\n"),
 		[
+			"meshoptimizer (https://github.com/zeux/meshoptimizer)",
+			"Model3D uses the meshoptimizer decoder bundled with Three.js in",
+			"three/examples/jsm/libs/meshopt_decoder.module.js, including its WebAssembly code.",
+			"The MIT license is reproduced below and in LICENSES/MIT-meshoptimizer.txt.",
+			"",
+			read("LICENSES/MIT-meshoptimizer.txt"),
+		].join("\n"),
+		[
 			"momobot",
 			"A bot's drawn face, its spring rig and its acting are adapted from momobot, licensed under the MIT",
 			"License (full text below and in LICENSES/MIT-momobot.txt). The adapted parts were modified for",

@@ -275,7 +275,8 @@ function Viewer({
 	const bounds = ownBounds ?? showBounds;
 	const skeleton = ownSkeleton ?? showSkeleton;
 	const stats = ownStats ?? showStats;
-	const backdrop = ownBackground === "surface" ? undefined : (ownBackground ?? background);
+	const backdrop =
+		state.status === "failed" || ownBackground === "surface" ? undefined : (ownBackground ?? background);
 	const rotating = ownRotating ?? (autoRotate && !still);
 	// The clip the agent asked for: by name, or the first one; none when the model has no such clip.
 	const asked =
@@ -318,7 +319,7 @@ function Viewer({
 		if (waiting || failed || opened.current) return;
 		const controller = new AbortController();
 		engine
-			.load(path, format, tabId)
+			.load(path, format, tabId, controller.signal)
 			.then(source =>
 				controller.signal.aborted
 					? undefined
