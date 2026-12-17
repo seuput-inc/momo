@@ -10,7 +10,8 @@
 //! end), stderr up to 64 KiB, and a process past its timeout asked to end and killed 2 s later. A cancelled request
 //! (`Scope`) starts no process, and the one it runs is ended the same way. Either way `run` returns once the process
 //! exited, so what the request made for it (a body file, a scratch object store) outlives it; the request's answer
-//! waited for that already.
+//! waited for that already. A process in a lane (`run_in`, the git lanes of `git::run`) first waits for one of its
+//! lane's [`Slots`], within its timeout and only while its request stands, and holds it until it exited.
 //!
 //! Nothing here holds a runtime worker or waits without a bound on what the process left behind: the process starts
 //! on the blocking pool (a `CreateProcess` a virus scan holds takes seconds) and its timeout counts from before that
@@ -26,13 +27,13 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::{Child, Command};
-use tokio::sync::{Notify, OnceCell, watch};
+use tokio::sync::{Notify, OnceCell, Semaphore, watch};
 use tokio::time::Instant;
 
 use crate::fs::error::uv_code;
@@ -279,6 +280,7 @@ fn is_test_switch(key: &str) -> bool {
 }
 
 /// What one process did: `code` 1 when a signal ended it, as node reports `null`.
+#[derive(Clone)]
 pub struct Output {
     pub code: i32,
     pub stdout: Vec<u8>,
@@ -326,6 +328,31 @@ pub struct Opts<'a> {
     pub input: Option<&'a [u8]>,
 }
 
+/// A bound on how many processes run at once (the git lanes of `git::run`). A process holds one slot from before it
+/// starts until it exited and its pipes were read, also once its caller's future was dropped; on Windows each of those
+/// pipes is read on the blocking pool, so the bound on processes bounds the threads they hold too. Waiters are served in
+/// the order they came, so none waits behind later ones for good.
+#[derive(Clone)]
+pub struct Slots(Arc<Semaphore>);
+
+impl Slots {
+    pub fn new(count: usize) -> Slots {
+        Slots(Arc::new(Semaphore::new(count)))
+    }
+
+    /// How many are free now.
+    pub fn free(&self) -> usize {
+        self.0.available_permits()
+    }
+}
+
+/// The slots a process waits for ([`Exec::run_in`]), and what runs once it holds one, right before it starts.
+#[derive(Clone, Copy)]
+struct Lane<'a> {
+    slots: &'a Slots,
+    taken: &'a (dyn Fn() + Sync),
+}
+
 /// The processes of one request: main's runner, held to the request's scope. `tool` names the timeout's fault code
 /// (`git_timeout`, `gh_timeout`).
 pub struct Exec {
@@ -356,6 +383,26 @@ impl Exec {
             .await
     }
 
+    /// The same runner, with the environment it read already, held to another scope (a run several requests share).
+    pub fn rescoped(&self, scope: Scope) -> Exec {
+        Exec {
+            runner: self.runner.clone(),
+            scope,
+            tool: self.tool,
+            resolved: OnceCell::new_with(self.resolved.get().cloned()),
+        }
+    }
+
+    /// The runner main handed over.
+    pub fn runner(&self) -> &Runner {
+        &self.runner
+    }
+
+    /// The request the processes are held to.
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
     /// The environment as far as it is known: a `spawnEnv` runner's own variables until [`Exec::resolve`] read the rest.
     fn known_env(&self) -> &BTreeMap<String, String> {
         self.resolved.get().unwrap_or(&self.runner.env)
@@ -375,7 +422,30 @@ impl Exec {
     /// Answers whatever the exit code; fails only when the process could not run, ran past its timeout or the request
     /// was cancelled.
     pub async fn run(&self, cwd: &str, args: &[&str], opts: Opts<'_>) -> Result<Output, Fault> {
-        let ended = self.run_kept(cwd, args, opts).await?;
+        let ended = self.kept(cwd, args, opts, None).await?;
+        self.answer(ended, args, opts)
+    }
+
+    /// `run` once one of `slots` is free: the process holds it from before it starts until it exited and its pipes were
+    /// read, also once this call's future was dropped. The wait counts in the timeout (one whose budget went while it
+    /// waited starts nothing and times out), a request cancelled while it waits starts nothing, and `taken` runs once
+    /// the slot is held, right before the process starts.
+    pub async fn run_in(
+        &self,
+        slots: &Slots,
+        taken: &(dyn Fn() + Sync),
+        cwd: &str,
+        args: &[&str],
+        opts: Opts<'_>,
+    ) -> Result<Output, Fault> {
+        let ended = self
+            .kept(cwd, args, opts, Some(Lane { slots, taken }))
+            .await?;
+        self.answer(ended, args, opts)
+    }
+
+    /// `run`'s answer: the output, or the timeout's fault.
+    fn answer(&self, ended: Ended, args: &[&str], opts: Opts<'_>) -> Result<Output, Fault> {
         if !ended.timed_out {
             return Ok(ended.output);
         }
@@ -397,13 +467,24 @@ impl Exec {
     /// to then, given once the process was ended and exited, as `run`'s fault is. A cancelled request starts
     /// nothing and fails as in `run`.
     pub async fn run_kept(&self, cwd: &str, args: &[&str], opts: Opts<'_>) -> Result<Ended, Fault> {
+        self.kept(cwd, args, opts, None).await
+    }
+
+    /// `run_kept`, in a lane when it is given one ([`Exec::run_in`]).
+    async fn kept(
+        &self,
+        cwd: &str,
+        args: &[&str],
+        opts: Opts<'_>,
+        lane: Option<Lane<'_>>,
+    ) -> Result<Ended, Fault> {
         if self.scope.cancelled() {
             return Err(Fault::cancelled());
         }
         let runner = &self.runner;
         let timeout_ms = opts.timeout_ms.unwrap_or(runner.timeout_ms);
         let max_bytes = opts.max_bytes.unwrap_or(runner.max_bytes);
-        // The whole budget: reading the environment and starting the process count in it.
+        // The whole budget: reading the environment, waiting for its lane's slot and starting the process count in it.
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         let mut command = Command::new(&runner.bin);
         command
@@ -419,6 +500,21 @@ impl Exec {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         environment_over(self.resolve().await, opts.env, &mut command);
+        // Its lane's slot, waited for within its budget and given up with its request; held by the task below.
+        let slot = match lane {
+            None => None,
+            Some(lane) => {
+                let slot = tokio::select! {
+                    biased;
+                    () = self.scope.on_cancel() => return Err(Fault::cancelled()),
+                    () = tokio::time::sleep_until(deadline) => return Ok(Ended::late()),
+                    slot = Arc::clone(&lane.slots.0).acquire_owned() => slot
+                        .map_err(|_| Fault::new("internal", "the process's lane was closed"))?,
+                };
+                (lane.taken)();
+                Some(slot)
+            }
+        };
         // A gh may be a shim chain (a version manager's script that starts the real gh): it leads a process group of
         // its own, so the end of its timeout or of its request reaches every process of the chain (Orca
         // `gh-exec-file.ts:193-210`). It leaves the core's group, which the owner kills when the core dies: a gh outlives a
@@ -439,6 +535,8 @@ impl Exec {
         // ends the process then too.
         let scope = self.scope.clone();
         let work = tokio::spawn(async move {
+            // The lane's slot goes with the process: once it exited and its pipes were read, or once nothing started.
+            let _slot = slot;
             // `CreateProcess` (`fork`/`posix_spawn`) blocks, for seconds while a virus scan holds it: never on a
             // runtime worker. The cancel and the deadline are read again right before it, with no `await` between: a
             // request cancelled, or whose budget went on its environment or on waiting for the blocking pool, starts
@@ -955,6 +1053,18 @@ pub fn terminate(child: &mut Child) {
 pub mod test_support {
     #[cfg(unix)]
     use super::*;
+
+    /// Hold a lane full until the test releases the permit.
+    #[cfg(all(test, unix))]
+    pub(crate) fn hold_slot(slots: &Slots) -> tokio::sync::OwnedSemaphorePermit {
+        Arc::clone(&slots.0).try_acquire_owned().unwrap()
+    }
+
+    /// Give one request its own snapshot without replacing the process-wide spawn environment.
+    #[cfg(all(test, unix))]
+    pub(crate) fn resolve_with(exec: &Exec, env: BTreeMap<String, String>) {
+        exec.resolved.set(env).unwrap();
+    }
 
     /// A runner of `/bin/sh -c`, so a test's script is the process.
     #[cfg(unix)]
@@ -1742,5 +1852,87 @@ pub mod tests {
             .unwrap();
         assert_eq!(fault, Fault::cancelled());
         assert!(!marker.exists(), "a cancelled request started a process");
+    }
+
+    /// A process waiting for its lane's slot starts nothing when its request is cancelled, and times out when its
+    /// budget goes while it waits: the wait counts in the timeout. Neither takes the slot.
+    #[tokio::test]
+    async fn a_process_waiting_for_its_slot_starts_nothing_once_cancelled_or_out_of_time() {
+        let runner = Runner {
+            bin: "/no/such/program/here".into(),
+            timeout_ms: 60_000,
+            max_bytes: 1024,
+            ..Default::default()
+        };
+        let full = Slots::new(0);
+        let scope = Scope::detached();
+        let taken = std::sync::atomic::AtomicBool::new(false);
+        let mark = || taken.store(true, std::sync::atomic::Ordering::SeqCst);
+        let waiter = exec(runner.clone(), scope.clone());
+        let waiting = waiter.run_in(&full, &mark, "/", &["status"], Opts::default());
+        let cancel = async {
+            tokio::task::yield_now().await;
+            scope.cancel();
+        };
+        let (answer, ()) = tokio::join!(waiting, cancel);
+        assert_eq!(answer.err(), Some(Fault::cancelled()));
+
+        let fault = exec(runner, Scope::detached())
+            .run_in(
+                &full,
+                &mark,
+                "/",
+                &["status"],
+                Opts {
+                    timeout_ms: Some(20),
+                    ..Opts::default()
+                },
+            )
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(fault.code, "git_timeout");
+        assert!(!taken.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(full.free(), 0);
+    }
+
+    /// A process holds its slot until it exited, also once its caller's future was dropped; the next one waits for it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_holds_its_slot_until_it_exited_although_its_caller_went() {
+        let dir = tempfile::tempdir().unwrap();
+        let (started, release) = (dir.path().join("started"), dir.path().join("release"));
+        let script = format!(
+            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.01; done",
+            started.display(),
+            release.display()
+        );
+        let slots = Slots::new(1);
+        let runs = exec(shell(60_000, 1024), Scope::detached());
+        {
+            let args = [script.as_str()];
+            let call = runs.run_in(&slots, &|| {}, "/", &args, Opts::default());
+            tokio::pin!(call);
+            let bound = std::time::Instant::now() + Duration::from_secs(30);
+            while !started.exists() {
+                assert!(
+                    std::time::Instant::now() < bound,
+                    "the process never started"
+                );
+                tokio::select! {
+                    _ = &mut call => panic!("the process answered before it was released"),
+                    () = tokio::time::sleep(Duration::from_millis(10)) => {}
+                }
+            }
+        }
+        // Its caller went: the process still runs and holds the slot.
+        assert_eq!(slots.free(), 0);
+        std::fs::write(&release, "").unwrap();
+        let next = runs
+            .run_in(&slots, &|| {}, "/", &["true"], Opts::default())
+            .await
+            .unwrap();
+        assert_eq!(next.code, 0);
+        assert_eq!(slots.free(), 1);
     }
 }
