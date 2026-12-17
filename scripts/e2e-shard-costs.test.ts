@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { parseSpecSeconds } from "./e2e-shard-costs";
+import { parseSpecSeconds, releaseSpecSeconds } from "./e2e-shard-costs";
 
 it("sums each spec file's test times from a shard's log, passed or failed, in ms, s and m", () => {
 	const ESC = "\x1b";
@@ -33,4 +33,32 @@ it("reads a Windows runner's list reporter: ok and x marks, backslash paths, min
 	]);
 	expect(seconds.get("shell-net.e2e.ts")).toBeCloseTo(0.292);
 	expect(seconds.get("deep-audit.e2e.ts › deep GUI audit (1/3)")).toBeCloseTo(450);
+});
+
+it("averages each spec file's release seconds over the runs that ran it, from every shard's report", () => {
+	const report = (...cases: Array<[string, ...number[]]>) => ({
+		cases: cases.map(([name, ...durations]) => ({
+			name,
+			test: { results: durations.map(duration => ({ duration })) },
+		})),
+	});
+	const seconds = releaseSpecSeconds([
+		[
+			report(["e2e/preview.e2e.ts › @smoke loads a page", 12_000], ["e2e/terminal.e2e.ts › @smoke a terminal"]),
+			report(
+				["e2e/preview.e2e.ts › @smoke another page (en dark)", 6_500],
+				["e2e/smoke.e2e.ts › @smoke boots", 4_000],
+			),
+		],
+		[
+			report(["e2e/preview.e2e.ts › @smoke loads a page", 9_000, 500]),
+			report(["e2e/split-select.e2e.ts › x", 20_000]),
+		],
+	]);
+	expect(Object.fromEntries(seconds)).toEqual({
+		"preview.e2e.ts": (18.5 + 9.5) / 2,
+		"terminal.e2e.ts": 0,
+		"smoke.e2e.ts": 4,
+		"split-select.e2e.ts": 20,
+	});
 });

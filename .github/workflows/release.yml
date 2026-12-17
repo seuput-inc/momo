@@ -1302,8 +1302,8 @@ jobs:
           mode: ${{ matrix.mode }}
           expected-version: ${{ needs.prepare.outputs.version }}
 
-  # Install dependencies while bins-win builds. The shards join the producers before download.
-  # The called workflow also checks the union of their Playwright results.
+  # Install dependencies, download Chromium and select each shard's tests while bins-win builds. The four shards join
+  # the producers before download. The called workflow also checks the union of their Playwright results.
   windows-app-set:
     needs: [prepare, build]
     permissions:
@@ -1393,7 +1393,7 @@ jobs:
                 completed("win-update-real (feed)") >= completed("win") and
                 completed("win-update-real (installer)") >= completed("win")
               )) and
-              ([completed("windows-app-set / win-e2e (1)"), completed("windows-app-set / win-e2e (2)"), completed("windows-app-set / win-e2e (3)")] | min) >= $built'
+              ([completed("windows-app-set / win-e2e (1)"), completed("windows-app-set / win-e2e (2)"), completed("windows-app-set / win-e2e (3)"), completed("windows-app-set / win-e2e (4)")] | min) >= $built'
       - name: Check assets
         run: |
           set -euo pipefail

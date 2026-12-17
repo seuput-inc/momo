@@ -21,9 +21,12 @@ runs:
       with:
         name: momo-${{ inputs.producer }}
         path: ${{ inputs.path }}
+    # The producer's last check: it runs only after every step before it passed, and only failure reports follow it,
+    # so the candidate is verified without waiting for the job's post-step cache saves (6-10 s, 32 s on a cold cache).
+    # `publish` still needs the whole producer job green.
     - name: Require successful package verification
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         JOB: ${{ inputs.producer }}
-      run: bash scripts/ci-wait-job.sh "$JOB" 1800 --require-success
+      run: bash scripts/ci-wait-job.sh "$JOB" 1800 "Prove the shipped app has no WebDriver server" --required
