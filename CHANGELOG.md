@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.18.14] - 2026-12-18
+
+Windows에서 워크트리가 많을 때 화면 멈춤과 메모리 급증을 줄이고, 봇이 서로 독립적인 작업을 한꺼번에 시작하는 방식을 기본으로 설정했습니다.
+
+- **한도 순환** — 일간·주간·월간 한도 중 하나라도 85% 이상 사용하면 5시간 한도가 넉넉해도 다음 작업 전에 계정을 전환합니다. 같은 모델을 지원하고 한도에 여유가 있는 다른 계정이 있을 때 적용됩니다. 어떤 에이전트에서든 사용량과 모델 목록을 조회할 수 있고, 에이전트에 소진 순환으로 바꿔 달라고 요청할 수도 있습니다.
+- **봇 채팅의 계정 전환** — 워커의 완료 보고나 예약 루틴으로 대화가 다시 시작될 때도 한도를 먼저 확인합니다. 계정이 바뀌어도 보고가 중복되거나 누락되지 않습니다. 루틴 중지 요청은 새 대화로 전달되고, 다음 예약 실행도 그 대화에서 시작됩니다.
+- **봇의 병렬 실행** — 봇은 확정된 계획을 할일목록에 등록한 뒤 서로 기다릴 필요가 없는 작업을 한꺼번에 시작합니다. 워커를 더 실행할 수 있고 바로 착수할 작업이 남아 있으면 Momo가 봇에 병렬 실행을 안내합니다.
+- **작업 대기열** — 워커가 대기열에 들어가도 계획의 다음 단계가 계속 진행됩니다. 재시작으로 대기 요청이 중단되거나 대기열에서 요청이 폐기되면 봇에 알립니다. 선행 작업이 취소되면 어떤 후속 작업이 대기 중인지도 알려 줍니다.
+- **Windows 워크트리 성능** — 동시에 실행하는 Git 프로세스 수를 제한하고, 같은 조회 요청을 모아 처리하며, 최근에 확인한 경로를 재사용합니다. 각 폴더가 속한 프로젝트를 묶어 확인하고 진행 중인 조회를 공유합니다. 이미 확인한 워크트리는 30초에 한 번까지만 다시 확인합니다.
+- **리뷰와 화면 갱신** — 같은 리뷰 목록을 여러 곳에서 요청해도 한 번만 읽고, 동일한 커밋끼리 비교하거나 바뀌지 않은 대화 기록을 다시 분석하지 않습니다. 사이드바와 작업 보드에서 불필요한 조회와 화면 갱신을 줄였습니다. 로그는 변경분을 모아 읽고 로그 패널을 연 창에만 보냅니다.
+- **3D 모델 뷰어** — 대용량 3D 모델 파일을 나눠 전송해 안정적으로 불러옵니다. 모델과 부속 파일을 합쳐 데스크톱에서는 최대 256 MiB까지, 웹에서는 최대 64 MiB까지 열 수 있습니다. 페어링한 컴퓨터의 파일에도 같은 기준이 적용됩니다. Meshopt 압축 모델도 지원합니다. 다크 모드에서 모델을 열지 못했을 때 밝은 배경이 나타나던 문제를 고쳤습니다.
+- **내장 스킬** — Matt 스킬 모음의 Wayfinder가 조사를 마치면 사용자와 결과를 논의합니다. 진행할 작업이 없을 때는 아직 정하지 않은 내용을 어떻게 작업으로 나눌지 묻습니다.
+
+<!-- en -->
+
+Momo reduces freezes and memory spikes when you have many worktrees on Windows, and bots now start independent tasks together by default.
+
+- **Quota rotation** — Momo checks whether you’ve used 85% or more of a daily, weekly or monthly allowance, even if you have plenty left in the five-hour window. If so, it switches before the next task when another account has more room for the same model. You can ask any agent to check usage, list models or switch to drain rotation.
+- **Account switching in bot chats** — Momo checks quotas when a worker’s completion report or a scheduled routine wakes an idle chat. Each report arrives once, even if the account changes. Requests to stop a routine go to the new chat, and future scheduled runs start there too.
+- **Parallel bot tasks** — Bots add the confirmed plan to the task board and launch independent tasks in one batch. When there’s room for more workers and independent tasks are waiting, Momo prompts the bot to start them in parallel.
+- **Task queue** — A queued worker no longer stops the rest of a plan. Momo tells the bot when a restart interrupts a queued request or the queue drops it. If a prerequisite is canceled, the bot also learns which tasks are waiting on it.
+- **Windows worktree performance** — Momo limits concurrent Git processes, combines identical requests and reuses recently resolved paths. It checks which project each folder belongs to in batches, shares in-flight lookups and rechecks known worktrees at most once every 30 seconds.
+- **Reviews and screen updates** — Momo combines simultaneous requests for the same review list, skips comparisons between identical commits and reuses results from unchanged chat histories. The sidebar and task board make fewer requests and redraw less often. Momo batches log updates and sends them only to windows with the Logs panel open.
+- **3D model viewer** — Momo transfers large 3D model files in chunks for more reliable loading. The combined size limit for a model and its supporting files is 256 MiB on desktop and 64 MiB on the web. The same limits apply to files on paired computers. The viewer also supports Meshopt compression. In dark mode, the background stays dark if a model fails to load.
+- **Built-in skills** — Wayfinder in the Matt skill pack now includes a step to discuss research findings with you. When no tasks are ready, it asks how to turn any remaining open questions into tasks.
+
 ## [0.18.13] - 2026-12-17
 
 Ponytail 플러그인을 직접 설치해도 Momo에 내장된 Ponytail 스킬 6개를 그대로 찾아 쓸 수 있습니다.
