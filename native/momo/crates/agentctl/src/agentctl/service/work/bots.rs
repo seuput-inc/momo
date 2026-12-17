@@ -150,6 +150,14 @@ struct OutboxTabs<'a> {
     host: &'a Host,
 }
 
+/// The tab may switch sessions even after reach returns. The receiver checks
+/// the path at delivery and echoes it when acknowledging the journal entry.
+fn session_mail_details(mail: &Mail, session: &str) -> Value {
+    let mut details = mail_details(mail);
+    details["itemSession"] = json!(session);
+    details
+}
+
 impl RedeliverDeps for OutboxTabs<'_> {
     fn tab_of(&self, session_path: &str, device: Option<&str>) -> Option<String> {
         let state = self.host.state();
@@ -745,6 +753,10 @@ impl AgentControl {
         Ok(json!({ "deleted": deleted }))
     }
 
+    pub(in crate::agentctl::service) fn queue_notice_id(prefix: &str) -> String {
+        new_id(prefix)
+    }
+
     /// One quiet note (no turn) into the session file `session_path` on this computer: handed to the tab that holds it
     /// now, else kept in the mail outbox until a tab opens it. Its id comes from the session and the text, so the same
     /// note asked twice is one note.
@@ -782,7 +794,16 @@ impl AgentControl {
         };
         let tab = if wake {
             match self.host.reach(session_path).await {
-                Ok(tab) => tab,
+                Ok(Some(tab)) => {
+                    // A tab can change sessions during reach. Follow the path
+                    // in the latest snapshot, never a reused id. A newly opened
+                    // tab may not have appeared in the snapshot yet.
+                    let state = self.host.state();
+                    holder(&state).or_else(|| {
+                        (!state.tabs.iter().any(|row| row.tab_id == tab)).then_some(tab)
+                    })
+                }
+                Ok(None) => None,
                 Err(error) => {
                     eprintln!("[bots] could not reach {session_path}: {}", error.message());
                     None
@@ -791,11 +812,12 @@ impl AgentControl {
         } else {
             holder(&self.host.state())
         };
+        let details = session_mail_details(&mail, session_path);
         if let Some(tab) = tab {
             mail.to = tab.clone();
             if let Err(error) = self
                 .host
-                .mail(&tab, &mail_text(&mail), &mail_details(&mail), delivery)
+                .mail(&tab, &mail_text(&mail), &details, delivery)
                 .await
             {
                 eprintln!(
@@ -815,7 +837,7 @@ impl AgentControl {
                 from: None,
                 from_device: None,
                 content: mail_text(&mail),
-                details: mail_details(&mail),
+                details,
                 delivery,
                 attachments: None,
                 attachments_corrupt: false,
@@ -872,8 +894,7 @@ impl AgentControl {
             let Some(mail) = self.items().first_mail(session).map_err(item_store_error)? else {
                 break;
             };
-            let mut details = mail_details(&mail);
-            details["itemSession"] = json!(session);
+            let details = session_mail_details(&mail, session);
             let answer = self
                 .host
                 .send_mail(&tab, &mail_text(&mail), &details, delivery_for(mail.kind))
@@ -890,12 +911,16 @@ impl AgentControl {
 
     /// A queued refresh must not keep a closed service's SQLite writer alive.
     pub fn schedule_bots_tick(&self) {
+        self.schedule_bot_pass(true);
+    }
+
+    pub(super) fn schedule_bot_pass(&self, nudge: bool) {
         let service = std::sync::Arc::downgrade(&self.0);
         tokio::spawn(async move {
             if let Some(control) = service.upgrade().map(AgentControl)
                 && !control.host.port().is_closed()
             {
-                control.bots_tick().await;
+                control.bot_pass(nudge).await;
             }
         });
     }
@@ -903,6 +928,13 @@ impl AgentControl {
     /// One bot pass: chats seen with their files join their bot, and every bot chat's omp is handed its context when it
     /// changed. Passes never overlap; one asked meanwhile runs once more after.
     pub async fn bots_tick(&self) {
+        self.bot_pass(true).await;
+    }
+
+    async fn bot_pass(&self, nudge: bool) {
+        if nudge {
+            self.request_plan_check();
+        }
         {
             let mut mem = self.mem();
             if mem.bot_ticking {
@@ -922,6 +954,7 @@ impl AgentControl {
                 self.memory_pass().await;
             }
             self.drain_item_mail().await;
+            self.recover_queue().await;
             {
                 let bots = self.bots();
                 if let Ok(file) = bots.schedules_file() {
@@ -930,6 +963,7 @@ impl AgentControl {
             }
             if any_bot {
                 self.feed_bots().await;
+                self.nudge_planned().await;
             }
             let mut mem = self.mem();
             if !mem.bot_tick_again {
@@ -2483,17 +2517,36 @@ pub(super) fn bot_context(
     tab_id: &str,
     now: f64,
 ) -> Value {
+    use crate::agentctl::service::sessions::queue;
+    let queued = queue::queued_items(&bot.id);
     let brief = |item: &ItemRecord| {
         let mut value =
             json!({ "number": item.number, "title": item.title, "status": item.status });
         if let Some(question) = &item.question {
             value["question"] = serde_json::to_value(question).unwrap_or(Value::Null);
         }
+        if item.status == "planned" {
+            let queued = queued.contains(&item.id);
+            let plan = queue::planned(items, item, now, queued);
+            if let Some(number) = plan.blocked_by {
+                value["blockedBy"] = json!(number);
+            }
+            for (key, present) in [
+                ("snoozed", plan.snoozed),
+                ("queued", queued),
+                ("assigned", plan.assigned),
+                ("ready", plan.ready),
+            ] {
+                if present {
+                    value[key] = Value::Bool(true);
+                }
+            }
+        }
         value
     };
     let open: Vec<&ItemRecord> = items
         .bot_open(&bot.id)
-        .filter(|item| !item.snoozed(now))
+        .filter(|item| item.status == "planned" || !item.snoozed(now))
         .collect();
     let live: Vec<String> = tabs
         .iter()
@@ -2524,7 +2577,7 @@ pub(super) fn bot_context(
             .collect::<Vec<Value>>(),
         "live": live,
         // The host's worker budget, memory and heavy slots, shared by every bot (`sessions::queue::host_line`).
-        "host": crate::agentctl::service::sessions::queue::host_line(),
+        "host": queue::host_line(),
         // Null = every host MCP server; a list = only those (`modes/bots.ts` drops and refuses the rest).
         "hostMcp": bot.host_mcp,
     })
