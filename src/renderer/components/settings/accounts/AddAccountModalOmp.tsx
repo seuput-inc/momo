@@ -103,6 +103,12 @@ export async function openOmpSignInTab(account: RegisteredAccount, device?: stri
 			const result = await window.omp.tabs.setSelection({ tabId, ...selection });
 			if (!result.ok) throw result.error ? new Error(result.error) : failed();
 		} else {
+			// Spawn can answer before the first TAB_STATUS. Like openTab, register the new tab as starting
+			// so the runtime holds set_model until the host accepts commands. Keep any status already received.
+			const tabs = useTabsStore.getState();
+			if (!tabs.tabs.some(tab => tab.id === tabId)) {
+				tabs.applyTabStatus({ tabId, device, cwd: spawned.cwd ?? "", kind: "chat", status: "starting" });
+			}
 			const reply = await createTabRpc(runtime.command).command({
 				type: "set_model",
 				provider: model.subProvider ?? model.provider,
