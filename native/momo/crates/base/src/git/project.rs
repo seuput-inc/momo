@@ -1,13 +1,16 @@
 //! The local project a checkout belongs to. A cache hit needs neither a git launch nor main's runner environment.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::Hash;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, Semaphore};
 
 use super::{
     origin::{Facts, facts},
@@ -62,53 +65,194 @@ fn project(f: Facts) -> Option<Project> {
     })
 }
 
-type Cell = Arc<OnceCell<Option<Project>>>;
-
-#[derive(Default)]
-struct Cache {
-    entries: HashMap<Arc<str>, (u64, Cell)>,
-    order: VecDeque<Arc<str>>,
+/// What one look-up found, and when it ended.
+pub(crate) struct Landed<V> {
+    at: u64,
+    value: V,
 }
 
-impl Cache {
-    fn fresh(&self, cwd: &str, now: u64) -> Option<Cell> {
-        let (at, cell) = self.entries.get(cwd)?;
-        let ttl = if cell.get().is_some_and(Option::is_some) {
-            30_000
-        } else {
-            5_000
-        };
-        (now.saturating_sub(*at) < ttl).then(|| Arc::clone(cell))
+/// One look-up of a key, shared by every ask while it runs.
+pub(crate) type Flight<V> = Arc<OnceCell<Landed<V>>>;
+
+/// Look-ups by key: one per key however many ask while it runs, its answer kept for `keep(answer)` ms counted from
+/// when it ended. A look-up under way never ages out, so one that outlasts its keep (a loaded Windows machine took
+/// over 5 s, and every ask after that started three more gits) is joined, never started again beside itself. One
+/// dropped or called off before it ended leaves its cell empty: an ask waiting on it, or the next one, looks up at
+/// once. Past `cap` keys the oldest that ended (or that nobody runs or waits on any more) goes; a look-up under way
+/// never does, so a second ask for its key joins it however full the cache is.
+pub(crate) struct Flights<K, V> {
+    entries: HashMap<K, Flight<V>>,
+    order: VecDeque<K>,
+    cap: usize,
+    keep: fn(&V) -> u64,
+}
+
+impl<K: Clone + Eq + Hash, V> Flights<K, V> {
+    pub(crate) fn new(cap: usize, keep: fn(&V) -> u64) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            cap,
+            keep,
+        }
     }
 
-    fn start(&mut self, cwd: &str, now: u64) -> Cell {
-        if let Some(cell) = self.fresh(cwd, now) {
-            return cell;
+    /// The flight of `key` to share at `now`: one under way, or one that ended and whose answer is still kept.
+    pub(crate) fn fresh<Q>(&self, key: &Q, now: u64) -> Option<Flight<V>>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        let flight = self.entries.get(key)?;
+        let kept = flight
+            .get()
+            .is_none_or(|landed| now.saturating_sub(landed.at) < (self.keep)(&landed.value));
+        kept.then(|| Arc::clone(flight))
+    }
+
+    /// The answer kept for `key` at `now`: none while it is looked up or once its keep ran out.
+    pub(crate) fn kept<Q>(&self, key: &Q, now: u64) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+        V: Clone,
+    {
+        let flight = self.fresh(key, now)?;
+        flight.get().map(|landed| landed.value.clone())
+    }
+
+    /// [`Self::fresh`]'s flight of `key`, else a new one in its place.
+    pub(crate) fn start<Q>(&mut self, key: &Q, now: u64) -> Flight<V>
+    where
+        K: Borrow<Q> + for<'a> From<&'a Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        if let Some(flight) = self.fresh(key, now) {
+            return flight;
         }
-        if self.entries.len() == 500
-            && let Some(first) = self.order.pop_front()
+        let flight = Arc::new(OnceCell::new());
+        if let Some(entry) = self.entries.get_mut(key) {
+            *entry = Arc::clone(&flight);
+            return flight;
+        }
+        if self.entries.len() >= self.cap
+            && let Some(at) = self.order.iter().position(|key| {
+                self.entries
+                    .get::<K>(key)
+                    .is_none_or(|flight| !under_way(flight))
+            })
+            && let Some(old) = self.order.remove(at)
         {
-            self.entries.remove(&first);
+            self.entries.remove::<K>(&old);
         }
-        let cell = Arc::new(OnceCell::new());
-        if let Some(entry) = self.entries.get_mut(cwd) {
-            *entry = (now, Arc::clone(&cell));
-        } else {
-            let key: Arc<str> = cwd.into();
-            self.order.push_back(Arc::clone(&key));
-            self.entries.insert(key, (now, Arc::clone(&cell)));
-        }
-        cell
+        let key = K::from(key);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, Arc::clone(&flight));
+        flight
     }
 
-    fn remove(&mut self, cwd: &str) {
-        if self.entries.remove(cwd).is_some() {
-            self.order.retain(|entry| &**entry != cwd);
+    pub(crate) fn remove<Q>(&mut self, key: &Q)
+    where
+        K: Borrow<Q>,
+        Q: Hash + Eq + ?Sized,
+    {
+        if self.entries.remove(key).is_some() {
+            self.order
+                .retain(|entry| <K as Borrow<Q>>::borrow(entry) != key);
         }
     }
 }
 
-static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
+/// Whether someone runs `flight`'s look-up or waits on it (each holds the flight while it does).
+fn under_way<V>(flight: &Flight<V>) -> bool {
+    flight.get().is_none() && Arc::strong_count(flight) > 1
+}
+
+/// `flight`'s answer: the one it ended with, the look-up under way, else `look_up`'s, ended at `clock()`. A look-up
+/// that fails ends nothing.
+pub(crate) async fn land<V, Fut>(
+    flight: &Flight<V>,
+    clock: impl FnOnce() -> u64,
+    look_up: impl FnOnce() -> Fut,
+) -> Result<&V, Fault>
+where
+    Fut: Future<Output = Result<V, Fault>>,
+{
+    let landed = flight
+        .get_or_try_init(|| async move {
+            let value = look_up().await?;
+            Ok::<_, Fault>(Landed { at: clock(), value })
+        })
+        .await?;
+    Ok(&landed.value)
+}
+
+/// How many folders git is asked about at once, whoever asks: the sidebar's ask for up to 200 folders started them
+/// all together.
+const LOOKUPS: usize = 8;
+
+/// A project found is kept 30 s from when its look-up ended, an unknown one 5 s.
+fn keep(origin: &Option<Project>) -> u64 {
+    if origin.is_some() { 30_000 } else { 5_000 }
+}
+
+struct Origins {
+    flights: Mutex<Flights<Arc<str>, Option<Project>>>,
+    turns: Semaphore,
+}
+
+impl Default for Origins {
+    fn default() -> Self {
+        Self {
+            flights: Mutex::new(Flights::new(500, keep)),
+            turns: Semaphore::new(LOOKUPS),
+        }
+    }
+}
+
+impl Origins {
+    /// `cwd`'s project at `now`: the answer kept, the look-up under way, else `look_up`'s once one of the `LOOKUPS`
+    /// turns is free, ended at `clock()`.
+    async fn origin<Fut>(
+        &self,
+        cwd: &str,
+        now: u64,
+        clock: impl FnOnce() -> u64,
+        look_up: impl FnOnce() -> Fut,
+    ) -> Result<Option<Project>, Fault>
+    where
+        Fut: Future<Output = Result<Option<Project>, Fault>>,
+    {
+        let flight = self.flights.lock().unwrap().start(cwd, now);
+        let origin = land(&flight, clock, move || async move {
+            let _turn = self.turns.acquire().await;
+            look_up().await
+        })
+        .await?;
+        Ok(origin.clone())
+    }
+}
+
+static ORIGINS: LazyLock<Origins> = LazyLock::new(Origins::default);
+
+/// The project `cwd` belongs to, from git (none without one). A look-up whose request was called off ends nothing,
+/// so an ask still waiting on it looks up again rather than share an answer git never gave.
+async fn look_up(cwd: &str, git: Option<Runner>, scope: Scope) -> Result<Option<Project>, Fault> {
+    let facts = match git {
+        Some(runner) => facts(&Git::new(runner, scope.clone()), cwd, 10_000).await,
+        None => None,
+    };
+    if scope.cancelled() {
+        return Err(Fault::cancelled());
+    }
+    let Some(mut origin) = facts.and_then(project) else {
+        return Ok(None);
+    };
+    if let Ok(root) = tokio::fs::canonicalize(&origin.root).await {
+        origin.root = spelled(&root);
+    }
+    Ok(Some(origin))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,31 +262,29 @@ struct Params {
     git: Option<Runner>,
 }
 
-async fn answer(params: Params, fetch: bool, scope: crate::server::Scope) -> Result<Reply, Fault> {
-    let Params { cwd, now, git } = params;
+async fn answer(params: Params, fetch: bool, scope: Scope) -> Result<Reply, Fault> {
+    let Params {
+        cwd,
+        now: pinned,
+        git,
+    } = params;
     if tokio::fs::metadata(&cwd).await.is_err() {
-        CACHE.lock().unwrap().remove(&cwd);
+        ORIGINS.flights.lock().unwrap().remove(cwd.as_str());
         return Reply::json(&());
     }
-    let now = now.unwrap_or_else(now_ms);
+    let now = pinned.unwrap_or_else(now_ms);
     if !fetch {
-        let cell = CACHE.lock().unwrap().fresh(&cwd, now);
-        return match cell.as_ref().and_then(|cell| cell.get()) {
-            Some(origin) => Reply::json(origin),
+        let kept = ORIGINS.flights.lock().unwrap().kept(cwd.as_str(), now);
+        return match kept {
+            Some(origin) => Reply::json(&origin),
             None => Reply::json(&"needsGit"),
         };
     }
-    let cell = CACHE.lock().unwrap().start(&cwd, now);
-    let origin = cell
-        .get_or_init(|| async {
-            let mut origin = project(facts(&Git::new(git?, scope), &cwd, 10_000).await?)?;
-            if let Ok(root) = tokio::fs::canonicalize(&origin.root).await {
-                origin.root = spelled(&root);
-            }
-            Some(origin)
-        })
-        .await;
-    Reply::json(origin)
+    let clock = move || pinned.unwrap_or_else(now_ms);
+    let origin = ORIGINS
+        .origin(&cwd, now, clock, || look_up(&cwd, git, scope))
+        .await?;
+    Reply::json(&origin)
 }
 
 pub(super) fn register(registry: &mut Registry) {
@@ -313,35 +455,31 @@ pub async fn default_git_runner() -> Option<Runner> {
     })
 }
 
+/// `cwd` made absolute against this process's folder.
+fn absolute(cwd: &str) -> Option<String> {
+    if Path::new(cwd).is_absolute() {
+        return Some(cwd.to_owned());
+    }
+    let dir = std::env::current_dir().ok()?;
+    Some(dir.join(cwd).to_string_lossy().into_owned())
+}
+
 async fn resolve_one_origin(cwd: &str, now: u64, runner: Option<Runner>) -> Option<Value> {
     if cwd.is_empty() {
         return None;
     }
-    let abs = if Path::new(cwd).is_absolute() {
-        cwd.to_owned()
-    } else {
-        std::env::current_dir()
-            .ok()?
-            .join(cwd)
-            .to_string_lossy()
-            .into_owned()
-    };
+    let abs = absolute(cwd)?;
     if tokio::fs::metadata(&abs).await.is_err() {
-        CACHE.lock().unwrap().remove(&abs);
+        ORIGINS.flights.lock().unwrap().remove(abs.as_str());
         return None;
     }
-    let cell = CACHE.lock().unwrap().start(&abs, now);
-    let origin = cell
-        .get_or_init(|| async {
-            let mut origin =
-                project(facts(&Git::new(runner?, Scope::detached()), &abs, 10_000).await?)?;
-            if let Ok(root) = tokio::fs::canonicalize(&origin.root).await {
-                origin.root = spelled(&root);
-            }
-            Some(origin)
+    let origin = ORIGINS
+        .origin(&abs, now, now_ms, || {
+            look_up(&abs, runner, Scope::detached())
         })
-        .await;
-    origin.as_ref().map(project_origin_value)
+        .await
+        .ok()??;
+    Some(project_origin_value(&origin))
 }
 
 /// Direct core IPC `project-origin:get`: resolves up to 200 unique folder paths to their git `ProjectOrigin` (or null).
@@ -367,27 +505,18 @@ pub fn ipc_project_origin_get(_ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 /// Each folder's git `ProjectOrigin` (or null), from the cache the sidebar's `project-origin:get` fills: a fresh
-/// entry needs no git launch. Shared by that IPC and the agent tools' worktree listing.
+/// entry needs no git launch. Shared by that IPC and the agent tools' worktree listing. The folders are read a few at
+/// a time (`LOOKUPS`).
 pub async fn project_origins(folders: Vec<String>) -> Map<String, Value> {
     if folders.is_empty() {
         return Map::new();
     }
     let now = now_ms();
     let needs_git = {
-        let cache = CACHE.lock().unwrap();
+        let flights = ORIGINS.flights.lock().unwrap();
         folders.iter().any(|cwd| {
-            let abs = if Path::new(cwd).is_absolute() {
-                cwd.clone()
-            } else {
-                std::env::current_dir()
-                    .ok()
-                    .map(|d| d.join(cwd).to_string_lossy().into_owned())
-                    .unwrap_or_else(|| cwd.clone())
-            };
-            cache
-                .fresh(&abs, now)
-                .and_then(|c| c.get().cloned())
-                .is_none()
+            let abs = absolute(cwd).unwrap_or_else(|| cwd.clone());
+            flights.kept(abs.as_str(), now).is_none()
         })
     };
     let runner = if needs_git {
@@ -395,13 +524,14 @@ pub async fn project_origins(folders: Vec<String>) -> Map<String, Value> {
     } else {
         None
     };
-    let mut futures = Vec::with_capacity(folders.len());
-    for cwd in &folders {
-        let cwd = cwd.clone();
-        let runner = runner.clone();
-        futures.push(async move { resolve_one_origin(&cwd, now, runner).await });
-    }
-    let resolved = futures_util::future::join_all(futures).await;
+    let resolved: Vec<_> = stream::iter(folders.iter().cloned())
+        .map(|cwd| {
+            let runner = runner.clone();
+            async move { resolve_one_origin(&cwd, now, runner).await }
+        })
+        .buffered(LOOKUPS)
+        .collect()
+        .await;
     let mut out = Map::with_capacity(folders.len());
     for (cwd, origin) in folders.into_iter().zip(resolved) {
         out.insert(cwd, origin.unwrap_or(Value::Null));
@@ -411,6 +541,10 @@ pub async fn project_origins(folders: Vec<String>) -> Map<String, Value> {
 
 #[cfg(test)]
 mod tests {
+    use std::pin::{Pin, pin};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::task::{Context, Waker};
+
     use super::*;
     use serde_json::json;
 
@@ -444,6 +578,7 @@ mod tests {
                 branch: None,
                 toplevel: None,
                 primary: primary.map(str::to_owned),
+                commit: None,
             };
             assert_eq!(serde_json::to_value(project(facts)).unwrap(), expected);
         }
@@ -512,13 +647,176 @@ mod tests {
         );
     }
 
+    fn named(name: &str) -> Option<Project> {
+        Some(Project {
+            root: format!("/{name}"),
+            project: name.to_owned(),
+            worktree: None,
+        })
+    }
+
+    fn name(origin: Result<Option<Project>, Fault>) -> Option<String> {
+        origin.unwrap().map(|origin| origin.project)
+    }
+
+    /// Polls `ask` once: whether it still waits.
+    fn waiting<F: Future>(ask: Pin<&mut F>) -> bool {
+        ask.poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    }
+
+    /// A look-up that outlasts any keep (a loaded Windows machine) is joined by every ask that comes meanwhile, never
+    /// started again beside itself.
     #[test]
-    fn coalesces_and_expires_unanswered_and_unknown_at_five_seconds() {
-        let mut cache = Cache::default();
-        let cell = cache.start("repo", 100);
-        assert!(Arc::ptr_eq(&cell, &cache.start("repo", 5099)));
-        assert!(cell.set(None).is_ok());
-        assert!(!Arc::ptr_eq(&cell, &cache.start("repo", 5100)));
+    fn a_look_up_under_way_is_joined_however_long_it_takes() {
+        let mut cache = Flights::<Arc<str>, _>::new(500, keep);
+        let flight = cache.start("repo", 0);
+        for later in [4_999, 5_000, 6_000, 60_000] {
+            assert!(
+                Arc::ptr_eq(&flight, &cache.start("repo", later)),
+                "a look-up under way at {later} ms was started again"
+            );
+        }
+    }
+
+    /// A full cache never drops a look-up under way, so a second ask for its key joins it; an answer that ended (or a
+    /// look-up nobody runs or waits on any more) makes room, the oldest first.
+    #[test]
+    fn a_full_cache_keeps_its_look_ups_under_way() {
+        let mut cache = Flights::<Arc<str>, _>::new(2, keep);
+        let a = cache.start("a", 0);
+        let b = cache.start("b", 0);
+        let c = cache.start("c", 0);
+        for (key, flight) in [("a", &a), ("b", &b), ("c", &c)] {
+            assert!(
+                Arc::ptr_eq(flight, &cache.start(key, 1)),
+                "a look-up of {key} under way was started again"
+            );
+        }
+        assert!(b.set(Landed { at: 1, value: None }).is_ok());
+        let d = cache.start("d", 1);
+        assert!(!Arc::ptr_eq(&b, &cache.start("b", 1)), "b's answer stayed");
+        for (key, flight) in [("a", &a), ("c", &c), ("d", &d)] {
+            assert!(
+                Arc::ptr_eq(flight, &cache.start(key, 1)),
+                "{key} was dropped"
+            );
+        }
+    }
+
+    /// Kept from when the look-up ended, not from when it began: a project found 30 s, an unknown one 5 s.
+    #[test]
+    fn answers_are_kept_from_when_their_look_up_ended() {
+        for (origin, kept) in [(named("p"), 30_000), (None, 5_000)] {
+            let mut cache = Flights::<Arc<str>, _>::new(500, keep);
+            let flight = cache.start("repo", 0);
+            assert!(
+                flight
+                    .set(Landed {
+                        at: 60_000,
+                        value: origin
+                    })
+                    .is_ok()
+            );
+            assert!(Arc::ptr_eq(
+                &flight,
+                &cache.start("repo", 60_000 + kept - 1)
+            ));
+            assert!(!Arc::ptr_eq(&flight, &cache.start("repo", 60_000 + kept)));
+        }
+    }
+
+    /// Asks that come 6 s and 60 s after a look-up began, while it still runs, take its answer: one look-up, kept
+    /// from when it ended.
+    #[tokio::test]
+    async fn asks_during_a_slow_look_up_share_it() {
+        let origins = Origins::default();
+        let looked = AtomicUsize::new(0);
+        let gate = tokio::sync::Notify::new();
+        let slow = || async {
+            looked.fetch_add(1, SeqCst);
+            gate.notified().await;
+            Ok(named("p"))
+        };
+        let again = || async {
+            looked.fetch_add(1, SeqCst);
+            Ok(None)
+        };
+        let mut first = pin!(origins.origin("repo", 0, || 60_000, slow));
+        assert!(waiting(first.as_mut()));
+        let mut during = pin!(origins.origin("repo", 6_000, || 0, again));
+        assert!(waiting(during.as_mut()));
+        let mut late = pin!(origins.origin("repo", 60_000, || 0, again));
+        assert!(waiting(late.as_mut()));
+        assert_eq!(looked.load(SeqCst), 1);
+        gate.notify_one();
+        assert_eq!(name(first.await).as_deref(), Some("p"));
+        assert_eq!(name(during.await).as_deref(), Some("p"));
+        assert_eq!(name(late.await).as_deref(), Some("p"));
+        let kept = origins.origin("repo", 89_999, || 0, again).await;
+        assert_eq!(name(kept).as_deref(), Some("p"));
+        assert_eq!(looked.load(SeqCst), 1);
+        assert_eq!(
+            name(origins.origin("repo", 90_000, || 0, again).await),
+            None
+        );
+        assert_eq!(looked.load(SeqCst), 2);
+    }
+
+    /// A look-up dropped, or whose request was called off, before it ended leaves nothing behind: the ask waiting on
+    /// it, or the next one, looks up at once.
+    #[tokio::test]
+    async fn a_look_up_dropped_or_called_off_is_taken_over_at_once() {
+        let origins = Origins::default();
+        let looked = AtomicUsize::new(0);
+        let hangs = || async {
+            looked.fetch_add(1, SeqCst);
+            std::future::pending().await
+        };
+        let quick = || async {
+            looked.fetch_add(1, SeqCst);
+            Ok(named("p"))
+        };
+        let mut first = Box::pin(origins.origin("repo", 0, || 0, hangs));
+        assert!(waiting(first.as_mut()));
+        let mut waiter = pin!(origins.origin("repo", 1, || 1, quick));
+        assert!(waiting(waiter.as_mut()));
+        drop(first);
+        assert_eq!(name(waiter.await).as_deref(), Some("p"));
+        assert_eq!(looked.load(SeqCst), 2);
+
+        let called_off = || async {
+            looked.fetch_add(1, SeqCst);
+            Err(Fault::cancelled())
+        };
+        assert!(origins.origin("other", 0, || 0, called_off).await.is_err());
+        assert_eq!(
+            name(origins.origin("other", 0, || 0, quick).await).as_deref(),
+            Some("p")
+        );
+        assert_eq!(looked.load(SeqCst), 4);
+    }
+
+    /// However many folders are asked about at once, git reads `LOOKUPS` of them at a time.
+    #[tokio::test]
+    async fn looks_up_a_few_folders_at_a_time() {
+        let origins = Origins::default();
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let asks = (0..3 * LOOKUPS).map(|n| {
+            let (origins, running, most) = (&origins, &running, &most);
+            async move {
+                let look_up = || async {
+                    most.fetch_max(running.fetch_add(1, SeqCst) + 1, SeqCst);
+                    tokio::task::yield_now().await;
+                    running.fetch_sub(1, SeqCst);
+                    Ok(None)
+                };
+                origins.origin(&format!("repo-{n}"), 0, || 0, look_up).await
+            }
+        });
+        let answers = futures_util::future::join_all(asks).await;
+        assert!(answers.iter().all(|answer| matches!(answer, Ok(None))));
+        assert_eq!(most.load(SeqCst), LOOKUPS);
     }
 
     #[tokio::test]

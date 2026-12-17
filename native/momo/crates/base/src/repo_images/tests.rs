@@ -259,3 +259,95 @@ async fn relocated_git_storage_is_not_mistaken_for_the_repository_checkout() {
     let images = artwork(&Arc::new(Service::default()), &[canonical]).await;
     assert_eq!(images[canonical]["source"], "repository");
 }
+
+/// Rows and batches that name one folder, under any spelling, at once share its gits: one read of its checkout and
+/// one of its remote, not six per row. The next ask reads again, so a branch switched since shows.
+#[tokio::test]
+async fn rows_naming_one_folder_at_once_share_its_gits() {
+    let temp = Fixture::new("repository-metadata-shared");
+    let root = temp.dir.join("project");
+    repo_at(&root);
+    let alias = temp.dir.join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let counted = crate::git::origin::test_support::Counted::new();
+    let service = Arc::new(Service::default());
+    let rows = |batch: &str| -> Vec<Target> {
+        (0..6)
+            .map(|n| Target {
+                key: format!("{batch}{n}"),
+                path: if n % 2 == 0 { &root } else { &alias }
+                    .to_string_lossy()
+                    .into_owned(),
+                session: None,
+            })
+            .collect()
+    };
+    let (first, second) = tokio::join!(
+        service.batch(rows("a"), counted.runner.clone(), Scope::detached()),
+        service.batch(rows("b"), counted.runner.clone(), Scope::detached()),
+    );
+    let answers = [
+        serde_json::to_value(first.unwrap()).unwrap(),
+        serde_json::to_value(second.unwrap()).unwrap(),
+    ];
+    let canonical = root.canonicalize().unwrap();
+    for (batch, json) in ["a", "b"].iter().zip(&answers) {
+        for n in 0..6 {
+            let row = &json[format!("{batch}{n}")];
+            assert_eq!(row["path"], canonical.to_str().unwrap());
+            assert_eq!(
+                row["repository"]["head"],
+                serde_json::json!({"kind":"branch","name":"main"})
+            );
+        }
+    }
+    let gits = counted.take();
+    assert_eq!(gits.len(), 2, "{gits:#?}");
+
+    sh(&root, &["checkout", "-qb", "next"]);
+    let again = service
+        .batch(rows("c"), counted.runner.clone(), Scope::detached())
+        .await
+        .unwrap();
+    let again = serde_json::to_value(again).unwrap();
+    assert_eq!(
+        again["c0"]["repository"]["head"],
+        serde_json::json!({"kind":"branch","name":"next"})
+    );
+    let gits = counted.take();
+    assert_eq!(gits.len(), 2, "{gits:#?}");
+
+    // A root's picture reuses what its read found: no second ask for its remote.
+    let root_text = canonical.to_str().unwrap();
+    let images = service
+        .artwork(
+            vec![root_text.to_owned()],
+            counted.runner.clone(),
+            Scope::detached(),
+        )
+        .await
+        .unwrap();
+    assert!(serde_json::to_value(images).unwrap()[root_text].is_null());
+    let gits = counted.take();
+    assert_eq!(gits.len(), 2, "{gits:#?}");
+}
+
+/// A picture look-up whose task never ran (its runtime ended first) leaves nothing marked as being looked up, so the
+/// next ask for that root looks it up again rather than waiting on a sender that is gone.
+#[test]
+fn an_image_look_up_that_never_ran_leaves_nothing_loading() {
+    use std::task::{Context, Waker};
+    let service = Arc::new(Service::default());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let mut ask = std::pin::pin!(service.image(PathBuf::from("/no/such/repository"), None));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(ask.as_mut().poll(&mut context).is_pending());
+        assert_eq!(service.cache.lock().unwrap().loading.len(), 1);
+    });
+    drop(runtime);
+    assert!(service.cache.lock().unwrap().loading.is_empty());
+}
