@@ -182,8 +182,32 @@ fn numstat(output: &str) -> Vec<FileChange> {
         .collect()
 }
 
-/// Whether `commit` is in the history of `reference` (both read in `cwd`'s repository).
+/// Whether `a` and `b` are one commit id (40 or 64 hex digits, as git's `rev-parse` gives them): then they name the same
+/// commit with no git asked. Any other string, even the same twice (empty, a ref, an abbreviation), goes to git, which
+/// refuses one that names no commit.
+fn same_commit(a: &str, b: &str) -> bool {
+    a == b && matches!(a.len(), 40 | 64) && a.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// How many commits `to` has that `from` lacks (`rev-list --count from..to`). A range from a commit to itself is
+/// empty and starts no git: an untouched branch is its own merge base and a squash-landed tip its own diff base, and
+/// each review of such a child asked git to count nothing twice (#786).
+async fn commits_between(git: &Git, cwd: &str, from: &str, to: &str) -> Result<u64, Fault> {
+    if same_commit(from, to) {
+        return Ok(0);
+    }
+    let range = format!("{from}..{to}");
+    Ok(count(
+        &text(git, cwd, &["rev-list", "--count", &range]).await?,
+    ))
+}
+
+/// Whether `commit` is in the history of `reference` (both read in `cwd`'s repository). A commit is in its own, with no
+/// git started (an untouched branch's tip is the parent's HEAD).
 async fn contains(git: &Git, cwd: &str, reference: &str, commit: &str) -> Result<bool, Fault> {
+    if same_commit(reference, commit) {
+        return Ok(true);
+    }
     let output = git
         .raw(cwd, &["merge-base", "--is-ancestor", commit, reference])
         .await?;
@@ -453,7 +477,12 @@ async fn measure(git: &Git, worktree: &WorktreeRef) -> Result<Measure, Fault> {
     let Landing {
         landed, diff_base, ..
     } = landing(git, &worktree.path, &base, &tip).await?;
-    let merge_base = text(git, &worktree.path, &["merge-base", &tip, &diff_base]).await?;
+    // A tip that is its own diff base (squash-landed, or the base's tip itself) is its own merge base.
+    let merge_base = if same_commit(&diff_base, &tip) {
+        tip.clone()
+    } else {
+        text(git, &worktree.path, &["merge-base", &tip, &diff_base]).await?
+    };
     Ok(Measure {
         base,
         tip,
@@ -499,14 +528,10 @@ pub async fn facts(git: &Git, worktree: &WorktreeRef) -> Result<BranchFacts, Fau
         target,
         merge_base,
     } = measure(git, worktree).await?;
-    let range = format!("{merge_base}..{tip}");
-    let ahead_args = ["rev-list", "--count", &range];
-    let behind_range = format!("{tip}..{target}");
-    let behind_args = ["rev-list", "--count", &behind_range];
     let numstat_args = ["diff", "--numstat", "--no-renames", &merge_base];
     let (ahead, behind, created, numstat_text, own, parent) = tokio::try_join!(
-        text(git, &worktree.path, &ahead_args),
-        text(git, &worktree.path, &behind_args),
+        commits_between(git, &worktree.path, &merge_base, &tip),
+        commits_between(git, &worktree.path, &tip, &target),
         created_at(git, &worktree.base_cwd, &worktree.branch),
         text(git, &worktree.path, &numstat_args),
         dirtiness(git, &worktree.path),
@@ -520,12 +545,8 @@ pub async fn facts(git: &Git, worktree: &WorktreeRef) -> Result<BranchFacts, Fau
     Ok(BranchFacts {
         branch: worktree.branch.clone(),
         base_branch: base.branch,
-        commits_ahead: count(&ahead),
-        commits_behind: if landed && has_work {
-            0
-        } else {
-            count(&behind)
-        },
+        commits_ahead: ahead,
+        commits_behind: if landed && has_work { 0 } else { behind },
         files,
         files_truncated,
         uncommitted: own.tracked,
@@ -842,8 +863,7 @@ pub async fn standing(
     let commits_ahead = if state.landed {
         0
     } else {
-        let not_in = format!("^{}", state.diff_base);
-        count(&text(git, base_cwd, &["rev-list", "--count", &tip, &not_in]).await?)
+        commits_between(git, base_cwd, &state.diff_base, &tip).await?
     };
     Ok(Standing {
         has_work: created.is_some_and(|created| created != tip),
@@ -1749,6 +1769,179 @@ pub mod tests {
         );
         let late = facts(&git, &late).await.unwrap();
         assert_eq!((late.merged, late.commits_behind), (true, 3));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A range from a commit to itself is empty: it counts 0, and a commit is in its own history, with no git started
+    /// for either (#786: every review of an untouched or squash-landed child ran `rev-list --count A..A`).
+    #[tokio::test]
+    async fn a_range_from_a_commit_to_itself_runs_no_git() {
+        use crate::server::Scope;
+        // A git that can never start: any run fails.
+        let mut runner = crate::git::run::test_support::runner();
+        runner.bin = std::env::temp_dir()
+            .join("momo-no-such-git")
+            .join("git")
+            .to_string_lossy()
+            .into_owned();
+        let git = Git::new(runner, Scope::detached());
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(commits_between(&git, &cwd, sha, sha).await, Ok(0));
+        assert_eq!(contains(&git, &cwd, sha, sha).await, Ok(true));
+        let sha256 = "0123456789abcdef".repeat(4);
+        assert_eq!(commits_between(&git, &cwd, &sha256, &sha256).await, Ok(0));
+        assert_eq!(contains(&git, &cwd, &sha256, &sha256).await, Ok(true));
+        let other = "89abcdef0123456789abcdef0123456789abcdef";
+        assert!(
+            commits_between(&git, &cwd, sha, other).await.is_err(),
+            "two commits still ask git"
+        );
+    }
+
+    /// Only a commit id is known to name the same commit as itself: an empty or blank string, a ref, an abbreviated or
+    /// overlong id or one with a letter past `f` goes to git as before, which refuses what names no commit (code 128).
+    #[tokio::test]
+    async fn the_same_string_skips_git_only_when_it_is_a_commit_id() {
+        use crate::server::Scope;
+        let mut runner = crate::git::run::test_support::runner();
+        runner.bin = std::env::temp_dir()
+            .join("momo-no-such-git")
+            .join("git")
+            .to_string_lossy()
+            .into_owned();
+        let git = Git::new(runner, Scope::detached());
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let not_ids = [
+            String::new(),
+            " ".to_owned(),
+            "\n".to_owned(),
+            "HEAD".to_owned(),
+            "main".to_owned(),
+            sha[..39].to_owned(),
+            format!("{sha}0"),
+            format!(" {}", &sha[1..]),
+            format!("{}g", &sha[..39]),
+            format!("{}0", "0123456789abcdef".repeat(4)),
+        ];
+        for name in &not_ids {
+            assert!(
+                commits_between(&git, &cwd, name, name).await.is_err(),
+                "{name:?}..{name:?} goes to git"
+            );
+            assert!(
+                contains(&git, &cwd, name, name).await.is_err(),
+                "{name:?} in {name:?} goes to git"
+            );
+            assert!(!same_commit(name, name), "{name:?}");
+        }
+        assert!(same_commit(sha, sha));
+        assert!(same_commit(&sha.to_uppercase(), &sha.to_uppercase()));
+        assert!(
+            !same_commit(sha, &sha.to_uppercase()),
+            "git compares ids, not the strings: ask it"
+        );
+    }
+
+    /// `facts` of an untouched branch (its tip is its merge base and where it lands) and of a squash-landed one (its
+    /// tip is its own diff base) count no range from a commit to itself; a branch with work still counts its commits.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn facts_of_untouched_and_squash_landed_branches_count_no_range_of_one_commit() {
+        use crate::server::Scope;
+        let dir = std::env::temp_dir().join(format!("momo-core-one-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let main = dir.join("main");
+        std::fs::create_dir_all(&main).unwrap();
+        sh(&main, &["init", "-q", "-b", "main"]);
+        commit(&main, "one");
+        let child = WorktreeRef {
+            path: dir.join("a").to_string_lossy().into_owned(),
+            branch: "omp/agent/a".to_owned(),
+            base_cwd: main.to_string_lossy().into_owned(),
+        };
+        sh(
+            &main,
+            &["worktree", "add", "-q", &child.path, "-b", &child.branch],
+        );
+        // The real git behind a stand-in that writes down every command line it was given.
+        let log = dir.join("argv");
+        let mut runner = crate::git::run::test_support::runner();
+        runner.bin = "/bin/sh".into();
+        runner.args = vec![
+            "-c".into(),
+            format!(
+                "printf '%s\\n' \"$*\" >> '{}'; exec git \"$@\"",
+                log.display()
+            ),
+            "git".into(),
+            "-c".into(),
+            "core.quotepath=false".into(),
+            "-c".into(),
+            "color.ui=false".into(),
+        ];
+        let git = Git::new(runner, Scope::detached());
+        let ran = || {
+            let lines = std::fs::read_to_string(&log).unwrap_or_default();
+            let _ = std::fs::remove_file(&log);
+            lines.lines().map(str::to_owned).collect::<Vec<_>>()
+        };
+        // `rev-list --count A..A`, `merge-base A A` or `merge-base --is-ancestor A A`: a question about one commit.
+        let of_one_commit = |lines: &[String]| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|line| {
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    match words[words.len().saturating_sub(3)..] {
+                        [_, "--count", range] => {
+                            range.split_once("..").is_some_and(|(from, to)| from == to)
+                        }
+                        ["merge-base" | "--is-ancestor", one, other] => one == other,
+                        _ => false,
+                    }
+                })
+                .cloned()
+                .collect()
+        };
+
+        let untouched = facts(&git, &child).await.unwrap();
+        assert_eq!(
+            (
+                untouched.merged,
+                untouched.commits_ahead,
+                untouched.commits_behind
+            ),
+            (true, 0, 0)
+        );
+        let lines = ran();
+        assert!(!lines.is_empty(), "the stand-in wrote down its gits");
+        assert_eq!(of_one_commit(&lines), Vec::<String>::new());
+
+        commit(std::path::Path::new(&child.path), "work");
+        sh(&main, &["merge", "--squash", "-q", &child.branch]);
+        sh(&main, &["commit", "-qm", "squashed"]);
+        let squashed = facts(&git, &child).await.unwrap();
+        assert_eq!(
+            (
+                squashed.merged,
+                squashed.commits_ahead,
+                squashed.commits_behind
+            ),
+            (true, 0, 0)
+        );
+        assert_eq!(of_one_commit(&ran()), Vec::<String>::new());
+
+        commit(std::path::Path::new(&child.path), "more");
+        // A squash keeps none of the branch's commits in the base's history: both still count.
+        let working = facts(&git, &child).await.unwrap();
+        assert_eq!((working.merged, working.commits_ahead), (false, 2));
+        let lines = ran();
+        assert!(
+            lines.iter().any(|line| line.contains("rev-list --count")),
+            "a branch with work still counts it: {lines:?}"
+        );
+        assert_eq!(of_one_commit(&lines), Vec::<String>::new());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
