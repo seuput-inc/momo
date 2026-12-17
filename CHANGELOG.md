@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.12] - 2026-12-17
+
+어떤 에이전트를 선택해도 Momo에 기본으로 포함된 스킬 215개를 같은 목록에서 찾아 읽을 수 있습니다.
+
+- **내장 스킬** — Momo의 스킬 허브와 검색, 통합 계획 실행(PTC)에서 모두 같은 7개 스킬 팩(ponytail, pstack, matt, interfaces, ecc, formal, skills)을 사용합니다. 팩 이름으로도 스킬을 찾을 수 있습니다. (#773)
+- **설정과 자동 업데이트** — 어느 에이전트 탭에서 설정을 열어도 스킬 탭이 표시됩니다. 자동 업데이트된 팩이 있으면 그 버전을 먼저 불러오고, ‘내장’ 필터에 같은 스킬이 중복되거나 빠지던 문제를 고쳤습니다.
+- **스킬 자동 선택** — 일반 단어나 파일명, 경로가 스킬 이름과 겹쳐도 해당 스킬을 자동으로 선택하지 않습니다. Ponytail 모드 제어 명령은 그대로 전달합니다. 사용자 계정, 프로젝트 또는 격리 계정에 설치한 공식 Ponytail 플러그인이 내장 팩보다 우선합니다.
+
+<!-- en -->
+
+Whichever agent you choose, you can now find and read the same 215 skills included with Momo.
+
+- **Built-in skills** — Momo’s Skills Hub, search and multi-step plans (PTC) all use the same seven skill packs (ponytail, pstack, matt, interfaces, ecc, formal, skills). You can also find skills by pack name. (#773)
+- **Settings and automatic updates** — The Skills tab now appears in Settings for every agent. Momo loads automatically updated packs first. The “Built-in” filter no longer misses skills or lists them twice.
+- **Automatic skill selection** — Momo no longer selects a skill just because its name appears in ordinary text, a file name or a path. Ponytail mode commands pass through unchanged. The official Ponytail plugin takes precedence over the built-in pack if you installed it for your user account, a project or an isolated account.
+
 ## [0.18.11] - 2026-12-17
 
 Windows와 macOS에서 여러 작업이 동시에 돌아갈 때 입력 지연과 화면 멈춤을 줄이고, 봇의 교차 리뷰 진행 상황을 할일목록에서 바로 볼 수 있게 했습니다.
