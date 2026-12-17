@@ -38,6 +38,7 @@ import { installTabDehydration } from "../lib/tab-dehydration";
 import { backgroundThrottle } from "../lib/tab-dehydration-state";
 import { useAccountsStore } from "../stores/accounts";
 import { useAutopilotStore } from "../stores/autopilot";
+import { useDesktopSlotStore } from "../stores/desktop-slot";
 import { type MessagesStore, transcriptRows, useMessagesStore } from "../stores/messages";
 import { type ModelStore, useModelStore } from "../stores/model";
 import { type SessionStore, useSessionStore } from "../stores/session";
@@ -49,6 +50,7 @@ import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
 import { selectTodoCardVisible, type TodoStore, useTodoStore } from "../stores/todo";
 import { type ToolsStore, useToolsStore } from "../stores/tools";
+import { resyncPage } from "../web/resync-page";
 import { applyModelInfo, loadOlderTranscript, recoverTabSession } from "./session-hydration";
 import { attachTabSession, hydrateSession, hydrateTabSession, useRpcEvents } from "./use-rpc-events";
 
@@ -301,6 +303,7 @@ function installTabRoutedMockOmp(): {
 			close: vi.fn(async () => true),
 			setActive: vi.fn(async () => true),
 			setView: vi.fn(async () => true),
+			syncWindowVisibility: vi.fn(async () => "visible"),
 		},
 		rpc: {
 			commandForTab,
@@ -737,6 +740,194 @@ function seedReadyTab(tabId: string) {
 	session.setState({ sessionId: "s1", status: "ready" });
 	return session;
 }
+
+describe("desktop window streams", () => {
+	function visibility(state: DocumentVisibilityState) {
+		Object.defineProperty(document, "visibilityState", { configurable: true, value: state });
+		document.dispatchEvent(new Event("visibilitychange"));
+	}
+	afterEach(() => {
+		Reflect.deleteProperty(document, "visibilityState");
+		useDesktopSlotStore.getState().reset();
+	});
+
+	it("updates the desktop stop target on a handoff and clears it on release while hidden", async () => {
+		const { emitBatch } = installMockOmp();
+		await mount(<RpcEventsProbe />);
+		const first = { holder: { tabId: "a", title: "Alpha", since: 1 }, queue: [] };
+		const second = { holder: { tabId: "b", title: "Beta", since: 2 }, queue: [] };
+		emitBatch([{ type: "desktop_slot_update", state: first }]);
+		const before = useDesktopSlotStore.getState();
+		expect(before.state).toEqual(first);
+		visibility("hidden");
+		emitBatch([{ type: "desktop_slot_update", state: second }]);
+		expect(useDesktopSlotStore.getState().state).toEqual(second);
+		expect(before.hydrateIfCurrent(before.version, first)).toBe(false);
+		emitBatch([{ type: "desktop_slot_update", state: { holder: null, queue: [] } }]);
+		expect(useDesktopSlotStore.getState().state.holder).toBeNull();
+	});
+
+	it("retries the current visibility on the replacement core behind a lost check", async () => {
+		installTabRoutedMockOmp();
+		seedReadyTab("a");
+		await mount(<RpcEventsProbe />);
+		const list = vi.mocked(window.omp.tabs.list).mockRejectedValue(new Error("Lost list"));
+		const previous = Promise.withResolvers<"hidden">();
+		const sync = vi.mocked(window.omp.tabs.syncWindowVisibility);
+		sync.mockClear().mockReturnValueOnce(previous.promise).mockResolvedValueOnce("hidden");
+		visibility("hidden");
+		const pass = resyncPage({ strict: true });
+		expect(sync.mock.calls).toEqual([[false]]);
+		expect(list).not.toHaveBeenCalled();
+		previous.reject(new Error("Core restarted"));
+		expect(await pass).toBe(false);
+		expect(sync.mock.calls).toEqual([[false], [false]]);
+		expect(list).toHaveBeenCalledOnce();
+	});
+
+	it("resends an already acknowledged pause after a reset and serializes a racing restore", async () => {
+		installTabRoutedMockOmp();
+		seedReadyTab("a");
+		await mount(<RpcEventsProbe />);
+		const sync = vi.mocked(window.omp.tabs.syncWindowVisibility);
+		sync.mockResolvedValueOnce("hidden");
+		visibility("hidden");
+		await flush();
+		const list = vi.mocked(window.omp.tabs.list).mockRejectedValue(new Error("Lost list"));
+		const replay = Promise.withResolvers<"hidden">();
+		const restore = Promise.withResolvers<"restored">();
+		sync.mockClear().mockReturnValueOnce(replay.promise).mockReturnValueOnce(restore.promise);
+		const pass = resyncPage({ strict: true });
+		visibility("visible");
+		window.dispatchEvent(new Event("focus"));
+		expect(sync.mock.calls).toEqual([[false]]);
+		replay.resolve("hidden");
+		await flush();
+		expect(sync.mock.calls).toEqual([[false], [true]]);
+		expect(list).not.toHaveBeenCalled();
+		restore.resolve("restored");
+		expect(await pass).toBe(false);
+		expect(list).toHaveBeenCalledOnce();
+	});
+
+	it("resumes once after a rapid hide and restore and reads only the current panes after wiring", async () => {
+		const { commandForTab } = installTabRoutedMockOmp();
+		seedReadyTab("left");
+		const sync = vi.mocked(window.omp.tabs.syncWindowVisibility);
+		await mount(<RpcEventsProbe />);
+		commandForTab.mockClear();
+		sync.mockClear();
+		const hidden = Promise.withResolvers<"hidden">();
+		const restored = Promise.withResolvers<"restored">();
+		sync.mockReturnValueOnce(hidden.promise).mockReturnValueOnce(restored.promise);
+		visibility("hidden");
+		visibility("visible");
+		expect(sync.mock.calls).toEqual([[false]]);
+		hidden.resolve("hidden");
+		await flush();
+		expect(sync.mock.calls).toEqual([[false], [true]]);
+		expect(commandForTab).not.toHaveBeenCalled();
+		useTabsStore.setState(state => ({
+			tabs: [
+				...state.tabs,
+				...["right", "other"].map(id => ({
+					kind: "agent" as const,
+					id,
+					cwd: "/work",
+					status: "ready" as const,
+					unreadDone: false,
+				})),
+			],
+			split: { axis: "columns", ratio: 0.5, first: { tabId: "left" }, second: { tabId: "right" } },
+		}));
+		restored.resolve("restored");
+		await flush();
+		const reads = (type: string) => commandForTab.mock.calls.filter(([, cmd]) => cmd.type === type).map(([id]) => id);
+		expect(reads("get_transcript_page")).toEqual(["left", "right"]);
+		expect(reads("get_state")).toEqual(["left", "right"]);
+		expect(reads("set_subagent_subscription")).toEqual([]);
+		expect(useTabsStore.getState().activeTabId).toBe("left");
+		window.dispatchEvent(new Event("focus"));
+		await flush();
+		expect(reads("get_transcript_page")).toEqual(["left", "right"]);
+	});
+
+	it("does no work on a hidden heartbeat and retries a failed resnapshot on a visible one", async () => {
+		vi.useFakeTimers();
+		const { commandForTab } = installTabRoutedMockOmp();
+		seedReadyTab("retry");
+		const sync = vi.mocked(window.omp.tabs.syncWindowVisibility);
+		await mount(<RpcEventsProbe heartbeatMs={100} />);
+		sync.mockClear().mockResolvedValueOnce("hidden").mockResolvedValueOnce("restored");
+		visibility("hidden");
+		await elapse(200);
+		expect(sync.mock.calls).toEqual([[false]]);
+		let reads = 0;
+		const original = commandForTab.getMockImplementation()!;
+		commandForTab.mockImplementation((tab, cmd) => {
+			if (cmd.type === "get_transcript_page" && ++reads === 1) return Promise.reject(new Error("lost"));
+			return original(tab, cmd);
+		});
+		visibility("visible");
+		await flush();
+		expect(reads).toBe(1);
+		await elapse(300);
+		expect(reads).toBe(2);
+	});
+
+	it("keeps the failure notification when the hidden window receives only the final commit", async () => {
+		const { emitBatch } = installMockOmp();
+		await mount(<RpcEventsProbe />);
+		await act(async () => {
+			emitBatch([
+				{
+					type: "agent_end",
+					messages: [
+						{
+							role: "assistant",
+							entryId: "failed",
+							timestamp: 5,
+							stopReason: "error",
+							errorMessage: "Connection error.",
+						},
+					],
+				},
+			]);
+		});
+		expect(useToastStore.getState().toasts.at(-1)?.variant).toBe("error");
+		expect(useMessagesStore.getState().messages.at(-1)?.stopReason).toBe("error");
+	});
+
+	it("retries a failed hide without probing the hidden tab", async () => {
+		vi.useFakeTimers();
+		const { commandForTab } = installTabRoutedMockOmp();
+		seedReadyTab("a");
+		const sync = vi.mocked(window.omp.tabs.syncWindowVisibility);
+		await mount(<RpcEventsProbe heartbeatMs={100} />);
+		commandForTab.mockClear();
+		sync.mockClear().mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce("hidden");
+		visibility("hidden");
+		await elapse(300);
+		expect(sync.mock.calls).toEqual([[false], [false]]);
+		expect(commandForTab).not.toHaveBeenCalled();
+	});
+
+	it("checks native minimize and tray transitions even when the document stays visible", async () => {
+		const { commandForTab } = installTabRoutedMockOmp();
+		seedReadyTab("a");
+		const sync = vi.mocked(window.omp.tabs.syncWindowVisibility);
+		await mount(<RpcEventsProbe />);
+		commandForTab.mockClear();
+		sync.mockClear().mockResolvedValueOnce("hidden").mockResolvedValueOnce("restored");
+		window.dispatchEvent(new Event("blur"));
+		await flush();
+		expect(commandForTab).not.toHaveBeenCalled();
+		window.dispatchEvent(new Event("focus"));
+		await flush();
+		expect(sync.mock.calls).toEqual([[true], [true]]);
+		expect(commandForTab.mock.calls.some(([, cmd]) => cmd.type === "get_transcript_page")).toBe(true);
+	});
+});
 
 describe("useRpcEvents context usage sync", () => {
 	// The heartbeat's cadence and the probe's "no frame since it was sent" both read the clock: on a loaded machine

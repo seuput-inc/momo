@@ -17,6 +17,7 @@
  * Imported dynamically by web-boot.ts once the app has loaded (it reads the stores).
  */
 import { recoverTabSession } from "../hooks/session-hydration";
+import { syncDesktopVisibility } from "../hooks/use-rpc-events";
 import { useAgentReviewStore } from "../stores/agent-review";
 import { reloadBotFeeds } from "../stores/bots";
 import { loadHostedSessions } from "../stores/hosted-sessions";
@@ -33,6 +34,8 @@ import {
 
 /** A strict desktop loss pass acknowledges only when all applicable authoritative reads succeeded. */
 export async function resyncPage(options?: { strict?: boolean }): Promise<boolean> {
+	// Refresh the shell's last acknowledged visibility in case a change raced with a lost connection.
+	const visibilitySynced = !options?.strict || (await syncDesktopVisibility(true));
 	if (!(await useTabsStore.getState().reconcileTabs({ resync: true }))) return false;
 	const state = useTabsStore.getState();
 	const sessions = visibleTabIds(state).flatMap(tabId => {
@@ -60,6 +63,7 @@ export async function resyncPage(options?: { strict?: boolean }): Promise<boolea
 	if (settled) restoreTabExtensionUiRequests(shown);
 	const lists = reads[2];
 	return (
+		visibilitySynced &&
 		settled &&
 		sessionReads.every(result => result.status === "fulfilled" && result.value) &&
 		lists?.status === "fulfilled" &&

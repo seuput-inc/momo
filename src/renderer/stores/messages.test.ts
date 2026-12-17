@@ -189,6 +189,99 @@ describe("attaching to a message already streaming", () => {
 		expect(store.getState().streamingText).toBe("One. Two. Three. ");
 	});
 
+	it("resumes a delta-only reply with its text and thinking before more tokens or a history read", () => {
+		const shown = createMessagesStore();
+		const restored = createMessagesStore();
+		const message = { role: "assistant" as const, timestamp: 12, entryId: "reply" };
+		const native = (text: string): AgentSessionEvent[] => [
+			{
+				type: "message_update",
+				messageId: "step",
+				message,
+				assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: text.toLowerCase() },
+			},
+			{
+				type: "message_update",
+				messageId: "step",
+				message,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: text },
+			},
+		];
+		for (const store of [shown, restored]) {
+			store.getState().applyEvents([{ type: "message_start", messageId: "step", message }, ...native("A")]);
+		}
+		shown.getState().applyEvents(native("B"));
+		restored.getState().applyEvents([
+			{
+				type: "message_update",
+				messageId: "step",
+				message: {
+					...message,
+					content: [
+						{ type: "thinking", thinking: "ab" },
+						{ type: "text", text: "AB" },
+					],
+				},
+				assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "" },
+			},
+		]);
+		expect(restored.getState()).toMatchObject({ streamingText: "AB", streamingThinking: "ab" });
+		for (const store of [shown, restored]) {
+			store.getState().applyEvents(native("C"));
+			store.getState().reconcileFetched([]);
+			expect(store.getState()).toMatchObject({
+				streamingMessage: message,
+				streamingText: "ABC",
+				streamingThinking: "abc",
+			});
+		}
+	});
+
+	it("restores narration when a hidden window missed only thinking_end and ignores older snapshots", () => {
+		const shown = createMessagesStore();
+		const restored = createMessagesStore();
+		const message = { role: "assistant" as const, timestamp: 12 };
+		const thinking = { type: "thinking" as const, thinking: "AB" };
+		const open: AgentSessionEvent = {
+			type: "message_update",
+			message: { ...message, content: [thinking] },
+			assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "AB" },
+		};
+		const narrated = { ...message, content: [{ ...thinking, narration: true }] };
+		const end: AgentSessionEvent = {
+			type: "message_update",
+			message: narrated,
+			assistantMessageEvent: { type: "thinking_end", contentIndex: 0, partial: narrated },
+		};
+		for (const store of [shown, restored]) store.getState().applyEvents([open]);
+		shown.getState().applyEvents([{ ...end, message }]);
+		restored.getState().applyEvents([
+			{
+				type: "message_update",
+				message: narrated,
+				assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "" },
+			},
+		]);
+		for (const store of [restored, shown]) {
+			expect(store.getState()).toMatchObject({
+				streamingText: "AB",
+				streamingThinking: "",
+				streamingTextBlocks: [{ index: 0, start: 0 }],
+			});
+			store.getState().applyEvents([
+				open,
+				{
+					type: "message_update",
+					message,
+					assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "C" },
+				},
+			]);
+			expect(store.getState()).toMatchObject({ streamingText: "ABC", streamingThinking: "" });
+			store.getState().applyEvents([end]);
+			expect(store.getState()).toMatchObject({ streamingText: "ABC", streamingThinking: "" });
+		}
+	});
+
 	it("does not add the delta of a snapshot it already holds (a replayed frame, equal or older)", () => {
 		const store = createMessagesStore();
 		store.getState().applyEvents([partialUpdate(5, "Hello", "lo")]);

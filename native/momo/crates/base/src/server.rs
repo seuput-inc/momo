@@ -419,14 +419,25 @@ where
                     cancel.send_replace(true);
                 }
             }
-            Ok(Some(Incoming::Push(push))) => match registry.push(push.method.as_str()) {
-                Some(handler) => handler(PushCall {
-                    params: push.params,
-                    bin: push.bin,
-                    events: Events::new(&frames),
-                }),
-                None => eprintln!("momo-core: skipped an unknown push {:?}", push.method),
-            },
+            Ok(Some(Incoming::Push(push))) => {
+                if let Some(handler) = registry.push(push.method.as_str()) {
+                    let events = Events::new(&frames);
+                    let size = push.params.get().len();
+                    if let Err(error) = admit(size, move || {
+                        handler(PushCall {
+                            params: push.params,
+                            bin: push.bin,
+                            events,
+                        })
+                    })
+                    .await
+                    {
+                        break Err(error);
+                    }
+                } else {
+                    eprintln!("momo-core: skipped an unknown push {:?}", push.method);
+                }
+            }
             Ok(Some(Incoming::Request(request))) => {
                 let frames = frames.clone();
                 let requests = Arc::clone(&requests);
@@ -438,7 +449,15 @@ where
                 // The handler is called here, before the next line is read: what it does before its first await
                 // (an `ipc.call` taking its place in its caller's lane) happens in the order the lines came.
                 let page_call = request.method == "ipc.call";
-                let started = begin(&registry, request, cancel, events);
+                let methods = Arc::clone(&registry);
+                let started = match admit(request.params.get().len(), move || {
+                    begin(&methods, request, cancel, events)
+                })
+                .await
+                {
+                    Ok(started) => started,
+                    Err(error) => break Err(error),
+                };
                 tasks.spawn(async move {
                     let outcome = finish(started).await;
                     let pushed = page_call.then(crate::hub::pushed);
@@ -475,6 +494,20 @@ where
     drop(frames);
     let written = writer.await.map_err(io::Error::other)?;
     read_result.and(written)
+}
+
+/// A handler's synchronous prefix can still decode all of a raw frame (ipc.call args,
+/// Preview relay events). Await admission only, never the handler's answer or socket I/O.
+async fn admit<T: Send + 'static>(
+    size: usize,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> io::Result<T> {
+    if size < wire::LARGE_JSON {
+        return Ok(work());
+    }
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(io::Error::other)
 }
 
 /// A request whose handler was called: its answer to come, and the receiver that ends once its last scope is gone.

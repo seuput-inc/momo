@@ -415,6 +415,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn large_ipc_and_relay_frames_decode_in_order_off_the_reader() {
+        // The read loop and the answer tasks share this single-threaded runtime. The
+        // synchronous prefix of a heavy handler must run elsewhere, including for pushes.
+        fn started(events: &Events, params: &serde_json::value::RawValue) {
+            let payload: String = serde_json::from_str(params.get()).unwrap();
+            events.send(
+                "started",
+                &(payload.len(), format!("{:?}", std::thread::current().id())),
+            );
+        }
+        let reader = format!("{:?}", std::thread::current().id());
+        let mut methods = Registry::default();
+        for method in ["ipc.call", "preview.localRelayEvent"] {
+            methods.add(method, |call| {
+                started(&call.events, &call.params);
+                at_once(Reply::json(&()))
+            });
+        }
+        methods.add_push("remotebytes.relaySend", |push| {
+            started(&push.events, &push.params);
+        });
+        let (mut lines, mut client, server) = start(methods).await;
+        let size = 1024 * 1024;
+        let frames = [
+            (r#""id":1,"method":"ipc.call""#, size),
+            (r#""id":2,"method":"preview.localRelayEvent""#, size + 1),
+            (r#""push":"remotebytes.relaySend""#, size + 2),
+            (r#""id":3,"method":"ipc.call""#, 4),
+        ];
+        for (fields, len) in frames {
+            let line = format!("{{{fields},\"params\":\"{}\"}}\n", "x".repeat(len));
+            client.write_all(line.as_bytes()).await.unwrap();
+        }
+        let mut starts = Vec::new();
+        for _ in 0..7 {
+            let frame = next(&mut lines).await;
+            if frame["event"] == "started" {
+                starts.push(frame["data"].clone());
+            } else {
+                assert_eq!(frame["ok"], true);
+            }
+        }
+        client.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+        assert_eq!(starts.len(), frames.len());
+        for (start, (_, len)) in starts.iter().zip(frames) {
+            assert_eq!(start[0], len);
+            assert_eq!(start[1] == reader, len < size);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relay_waiting_for_the_network_does_not_hold_up_other_ipc() {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let limit = Duration::from_secs(5);
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let target = format!("ws://{}/", listener.local_addr().unwrap());
+        let (mut lines, mut client, server) = start(registry()).await;
+        let open = serde_json::json!({
+            "id": 1, "method": "remotebytes.relayOpen",
+            "params": {"socket": 758, "target": target}
+        });
+        client
+            .write_all(format!("{open}\n").as_bytes())
+            .await
+            .unwrap();
+        // Accept without replying to the WebSocket handshake. Both the socket table
+        // and the local relay checkpoint must be usable while that request is pending.
+        let (_connection, _) = timeout(limit, listener.accept()).await.unwrap().unwrap();
+        client.write_all(
+            b"{\"push\":\"remotebytes.relayClose\",\"params\":{\"socket\":758}}\n\
+              {\"id\":2,\"method\":\"preview.localRelayEvent\",\"params\":{\"binding\":\"gone\",\"tab\":758,\"method\":\"Runtime.consoleAPICalled\"}}\n\
+              {\"id\":3,\"method\":\"core.echo\",\"params\":{\"value\":42}}\n",
+        ).await.unwrap();
+        let mut answers = timeout(limit, async {
+            [next(&mut lines).await, next(&mut lines).await]
+        })
+        .await
+        .expect("IPC stalled behind the WebSocket handshake");
+        answers.sort_by_key(|a| a["id"].as_u64());
+        assert_eq!(answers[0]["id"], 2);
+        assert_eq!(answers[0]["ok"], true);
+        assert_eq!(answers[1]["result"]["value"], 42);
+        client.write_all(b"{\"cancel\":1}\n").await.unwrap();
+        assert_eq!(next(&mut lines).await["error"]["code"], "relay_unavailable");
+        client.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
     async fn direct_page_answers_carry_the_push_sequence_on_success_and_refusal() {
         let mut methods = Registry::default();
         methods.add("ipc.call", |call| {

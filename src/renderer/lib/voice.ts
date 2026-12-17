@@ -395,8 +395,8 @@ export function speakText(text: string): void {
 /**
  * Subscribe to the messages store and speak new finalized output while
  * `speech.enabled` is on (TUI event-controller parity):
- * - assistant|all: each finalized assistant message speaks as it lands
- *   (all also speaks tool-result text);
+ * - assistant|all: speak the latest finalized assistant text in each batch
+ *   (all also speaks tool-result text when there is no assistant text);
  * - yield: only the last assistant message of a run speaks, when the run
  *   goes idle.
  * Returns the unsubscribe function.
@@ -414,25 +414,27 @@ export function startVoiceAutoSpeak(): () => void {
 		// history is never spoken.
 		if (state.lastAppended === previous.lastAppended) return;
 		const appended = state.lastAppended;
-		for (const message of appended) {
-			// TUI: never speak the aborted partial.
-			if (message.role === "assistant" && message.stopReason !== "aborted") {
-				const text = messageText(message);
-				if (text) lastRunAssistantText = text;
-			}
+		// A hidden window can receive the whole run at agent_end. Pick the answer
+		// before speakText lets progress or a tool result take the only playback slot.
+		let answer = "";
+		for (let i = appended.length - 1; i >= 0; i--) {
+			const message = appended[i];
+			if (message.role !== "assistant" || message.stopReason === "aborted") continue;
+			answer = messageText(message);
+			if (answer) break;
 		}
+		if (answer) lastRunAssistantText = answer;
 		void (async () => {
 			if (!useSettingsStore.getState().speechEnabled) return;
 			const modeValue = await readSetting("speech.mode");
 			// Yield messages are spoken by the run-end watcher below.
 			if (modeValue === "yield") return;
-			const all = modeValue === "all";
+			if (answer) return speakText(answer);
+			if (modeValue !== "all") return;
 			for (const message of appended) {
-				if (message.stopReason === "aborted") continue;
-				const isAssistant = message.role === "assistant";
-				if (!isAssistant && !(all && message.role === "toolResult")) continue;
+				if (message.role !== "toolResult" || message.stopReason === "aborted") continue;
 				const text = messageText(message);
-				if (text) speakText(text);
+				if (text) return speakText(text);
 			}
 		})();
 	});

@@ -1136,24 +1136,15 @@ impl Ctx {
     // ---- the full channel, by window --------------------------------------------------------------------------
 
     pub(super) async fn sync_full_wiring(&self, win: i64) -> R<()> {
-        let (visible, tabs) = self.with(|pool| {
-            let visible = pool
-                .visible_by_window
-                .get(&win)
-                .cloned()
-                .unwrap_or_default();
-            let tabs: Vec<String> = pool
-                .shown_in(win)
+        let tabs = self.with(|pool| {
+            pool.shown_in(win)
                 .iter()
                 .map(|entry| entry.tab_id.clone())
-                .collect();
-            (visible, tabs)
+                .collect::<Vec<_>>()
         });
+        // Starting a deferred pane can yield to another selection or a window hide.
         for tab in tabs {
-            if !self.with(|pool| pool.entry(&tab).is_some_and(|entry| entry.shown_in(win))) {
-                continue;
-            }
-            if visible.contains(&tab) {
+            if self.with(|pool| pool.pane_streams(win, &tab)) {
                 self.wire_full(&tab, win).await?;
             } else {
                 self.unwire_full(&tab, win);
@@ -1167,14 +1158,19 @@ impl Ctx {
     async fn wire_full(&self, tab: &str, win: i64) -> R<()> {
         let Some(seq) = self.with(|pool| {
             pool.entry(tab)
-                .filter(|entry| !entry.preparing && !entry.wired_in(win))
+                .filter(|entry| entry.shown_in(win) && !entry.wired_in(win))
                 .map(|entry| entry.seq)
         }) else {
             return Ok(());
         };
         self.ensure_started(tab).await?;
         let first = self.with(|pool| {
-            let entry = pool.entry_mut(tab).filter(|entry| entry.seq == seq)?;
+            if !pool.pane_streams(win, tab) {
+                return None;
+            }
+            let entry = pool
+                .entry_mut(tab)
+                .filter(|entry| entry.seq == seq && entry.shown_in(win) && !entry.wired_in(win))?;
             entry.page.wired(win);
             match &mut entry.full {
                 Some(wins) => {
@@ -1190,6 +1186,9 @@ impl Ctx {
             }
         });
         if let Some(first) = first {
+            if win > 0 {
+                self.restore_live_output(tab, win);
+            }
             // The first window shows the tab: its omp may suggest again. Main keeps the windows for a new core's seed.
             self.push(&json!({"k": "shown", "tab": tab, "win": win, "first": first}));
         }

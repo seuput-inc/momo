@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import type { AgentMessage } from "../../shared/rpc-types";
+import { useMessagesStore } from "../stores/messages";
+import { useSessionStore } from "../stores/session";
+import { useSettingsStore } from "../stores/settings";
 import {
 	decodeBase64,
 	FakeAudioContext,
@@ -19,6 +23,7 @@ import {
 	retryTranscription,
 	SILENCE_STOP_MS,
 	STOP_TAIL_MS,
+	startVoiceAutoSpeak,
 	stopVoiceRecording,
 } from "./voice";
 
@@ -68,6 +73,70 @@ afterEach(() => {
 	cancelVoiceRecording();
 	vi.useRealTimers();
 	uninstallFakeMic();
+});
+
+describe.each(["yield", "assistant", "all"])("a hidden turn in %s speech mode", mode => {
+	const interim: AgentMessage = { role: "assistant", entryId: "interim", timestamp: 2, content: "Checking" };
+	const tool: AgentMessage = { role: "toolResult", entryId: "tool", timestamp: 3, content: "Tool output" };
+	const final: AgentMessage = {
+		role: "assistant",
+		entryId: "answer",
+		timestamp: 5,
+		content: [{ type: "text", text: "Finished" }],
+	};
+	const aborted: AgentMessage = {
+		...final,
+		entryId: "partial",
+		timestamp: 6,
+		stopReason: "aborted",
+		content: "Partial",
+	};
+
+	async function expectSpeech(messages: AgentMessage[], expected: string | null) {
+		rpc.getSettings = vi.fn(async () => ({ success: true, data: { values: { "speech.mode": mode } } }));
+		rpc.synthesizeSpeech = vi.fn(async () => ({ success: true }));
+		const enabled = useSettingsStore.getState().speechEnabled;
+		useMessagesStore.getState().reset();
+		useSettingsStore.setState({ speechEnabled: true });
+		const stop = startVoiceAutoSpeak();
+		try {
+			useSessionStore.setState({ isStreaming: true });
+			// No message_start, deltas or message_end reach a hidden window.
+			useMessagesStore.getState().applyEvents([{ type: "agent_end", messages }]);
+			useSessionStore.setState({ isStreaming: false });
+			await flush();
+			const calls = expected === null ? [] : [[expected]];
+			expect(rpc.synthesizeSpeech.mock.calls).toEqual(calls);
+			useMessagesStore.getState().reconcileFetched(messages.map(message => ({ ...message })));
+			await flush();
+			expect(rpc.synthesizeSpeech.mock.calls).toEqual(calls);
+		} finally {
+			stop();
+			useSettingsStore.setState({ speechEnabled: enabled });
+			useMessagesStore.getState().reset();
+		}
+	}
+
+	it("speaks a single answer once even when the page is restored", async () => {
+		await expectSpeech([final], "Finished");
+	});
+
+	it("speaks the final answer when progress, tool output and the answer land together", async () => {
+		await expectSpeech([interim, tool, final], "Finished");
+	});
+
+	it("ignores an aborted partial after the last complete answer", async () => {
+		await expectSpeech([final, aborted], "Finished");
+	});
+
+	it("never speaks an aborted partial", async () => {
+		await expectSpeech([aborted], null);
+	});
+
+	it("speaks the first tool result of a tool-only batch only in all mode", async () => {
+		const next = { ...tool, entryId: "next", timestamp: 4, content: "Other result" };
+		await expectSpeech([tool, next], mode === "all" ? "Tool output" : null);
+	});
 });
 
 describe("a live take", () => {

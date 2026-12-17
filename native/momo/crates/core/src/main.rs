@@ -123,8 +123,9 @@ fn main() -> ExitCode {
         momo_core::emulator::stop_all_streams().await;
         served
     });
-    // A preference or a device's counts main changed before it closed stdin are on disk before the process ends
+    // Session labels, preferences and device counts changed before stdin closed reach disk before the process ends
     // (main kills it after 5 s).
+    momo_core::sessions::kinds::flush();
     if let Err(error) = momo_core::usage::book::flush() {
         eprintln!("momo-core: usage save failed: {}", error.message);
     }

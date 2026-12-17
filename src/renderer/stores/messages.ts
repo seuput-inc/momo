@@ -476,10 +476,8 @@ export const createMessagesStore = () =>
 						// never saw this message's message_start (another message's buffer goes),
 						// a page that lost its link missed deltas in the middle (a snapshot longer
 						// than the buffer fills the gap; it can only grow). The snapshot already
-						// holds this update's delta, so the buffers are seeded from it instead, and
-						// a snapshot of this message no longer than the buffer (a replayed frame) was
-						// consumed already: its delta is not added again. A snapshot without text
-						// carries nothing to compare, and its delta is applied as usual.
+						// holds this update's delta, so never add it again, even on replay. A snapshot
+						// without text carries nothing to compare, and its delta is applied as usual.
 						if (partial.role === "assistant" && Array.isArray(partial.content)) {
 							let text = "";
 							let thinking = "";
@@ -491,11 +489,14 @@ export const createMessagesStore = () =>
 								} else if (block.type === "thinking") thinking += block.thinking;
 							}
 							const other = streamingMessage === null || streamingMessage.timestamp !== partial.timestamp;
-							// A thinking block that closed as narration is the reply from then on: the snapshot moves it.
+							// Missing only thinking_end leaves the same total length. Narration moves
+							// thinking into the reply, and replaying an earlier snapshot cannot undo it.
+							const snapshotLength = text.length + thinking.length;
+							const bufferedLength = streamingText.length + streamingThinking.length;
 							if (
 								other ||
-								update.type === "thinking_end" ||
-								text.length + thinking.length > streamingText.length + streamingThinking.length
+								snapshotLength > bufferedLength ||
+								(snapshotLength === bufferedLength && text.length > streamingText.length)
 							) {
 								streamingMessage = { ...partial, content: [] };
 								streamingText = text;
@@ -503,7 +504,7 @@ export const createMessagesStore = () =>
 								streamingThinking = thinking;
 								break;
 							}
-							if (text.length + thinking.length > 0) break;
+							if (snapshotLength > 0) break;
 						}
 						if (update.type === "text_delta") {
 							if (streamingTextBlocks.at(-1)?.index !== update.contentIndex) {

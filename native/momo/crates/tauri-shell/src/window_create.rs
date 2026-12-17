@@ -70,11 +70,37 @@ pub(crate) fn published(wc: u64) -> bool {
     WINDOWS.lock().expect("desktop windows").contains_key(&wc)
 }
 
+#[cfg(test)]
+#[test]
+fn replacement_core_receives_the_last_visibility_even_without_another_layout_save() {
+    let wc = 8191;
+    WINDOWS
+        .lock()
+        .unwrap()
+        .insert(wc, json!({"win":wc,"cwd":"/work"}));
+    let recovered = || {
+        snapshots()
+            .into_iter()
+            .find(|window| window["win"] == wc)
+            .unwrap()
+    };
+    update(&json!({"win":wc,"streamsPaused":true}));
+    update(&json!({"win":wc,"layout":{"tabs":[]}}));
+    let hidden = recovered();
+    update(&json!({"win":wc,"streamsPaused":false}));
+    let shown = recovered();
+    WINDOWS.lock().unwrap().remove(&wc);
+    assert_eq!(hidden["streamsPaused"], true);
+    assert_eq!(shown["streamsPaused"], false);
+    assert_eq!(shown["layout"], json!({"tabs":[]}));
+    assert_eq!(shown["cwd"], "/work");
+}
+
 pub(crate) fn update(data: &Value) {
     if let Some(wc) = data["win"].as_u64()
         && let Some(window) = WINDOWS.lock().expect("desktop windows").get_mut(&wc)
     {
-        for key in ["layout", "cwd"] {
+        for key in ["layout", "cwd", "streamsPaused"] {
             if let Some(value) = data.get(key) {
                 window[key] = value.clone();
             }

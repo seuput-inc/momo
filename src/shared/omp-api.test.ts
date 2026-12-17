@@ -132,6 +132,20 @@ describe("createOmpApi", () => {
 		]);
 	});
 
+	it("reports desktop visibility independently of the selected pane", async () => {
+		const { api, invoked, answers, emit } = recording();
+		answers.set(IPC_COMMANDS.SET_ACTIVE_TAB, true);
+		await api.tabs.setActive("selected");
+		answers.set(IPC_COMMANDS.SET_TAB_VIEW, "hidden");
+		expect(await api.tabs.syncWindowVisibility(false)).toBe("hidden");
+		expect(invoked.at(-1)).toEqual({ channel: IPC_COMMANDS.SET_TAB_VIEW, args: [{ windowVisible: false }] });
+		const batches: unknown[] = [];
+		api.events.onBatch(events => batches.push(events));
+		emit(IPC_EVENTS.EVENTS_BATCH, { tabId: "other", payload: ["other"] });
+		emit(IPC_EVENTS.EVENTS_BATCH, { tabId: "selected", payload: ["end"] });
+		expect(batches).toEqual([["end"]]);
+	});
+
 	it("drops other tabs' full-stream envelopes once a tab is active, and passes every tab's to per-tab listeners", async () => {
 		const { api, emit, answers } = recording();
 		const focused: unknown[] = [];

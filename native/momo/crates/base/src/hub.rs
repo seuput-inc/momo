@@ -581,10 +581,11 @@ fn close_instance(id: u64) {
 // ---- requests -----------------------------------------------------------------------------------------------------
 
 #[derive(Deserialize)]
-struct Request {
+struct Request<'a> {
     id: u64,
     method: String,
-    params: Box<RawValue>,
+    #[serde(borrow)]
+    params: &'a RawValue,
 }
 
 #[derive(Deserialize)]
@@ -623,28 +624,50 @@ struct AnswerError {
     message: String,
 }
 
+enum Command {
+    Open(OpenParams),
+    Call(CallParams),
+    Close(CloseParams),
+    Answer(AnswerParams),
+    Sync,
+}
+
+/// Decode both envelopes before posting a job. In particular an answer can contain
+/// a complete image. Invalid params still answer the request with its id.
+fn prepare(bytes: &[u8]) -> serde_json::Result<(u64, Result<Command, Fault>)> {
+    let request: Request = serde_json::from_slice(bytes)?;
+    let command = match request.method.as_str() {
+        "hub.open" => params(request.params).map(Command::Open),
+        "hub.call" => params(request.params).map(Command::Call),
+        "hub.close" => params(request.params).map(Command::Close),
+        "hub.answer" => params(request.params).map(Command::Answer),
+        "hub.sync" => Ok(Command::Sync),
+        other => Err(Fault::new(
+            "no_method",
+            format!("The hub has no method {other}"),
+        )),
+    };
+    Ok((request.id, command))
+}
+
 /// Runs one request on the hub thread. Its answer is queued now (`Now`) or by its continuation (`Later`).
-fn handle(conn: ConnId, request: Request) {
-    let id = request.id;
+fn handle(conn: ConnId, id: u64, command: Result<Command, Fault>) {
     BUSY_REQUEST.store(id, Ordering::Relaxed);
-    let outcome = match request.method.as_str() {
-        "hub.open" => Outcome::Now(open(conn, &request.params)),
-        "hub.call" => match params::<CallParams>(&request.params) {
-            Ok(call) => {
-                let kind =
-                    with_hub(|hub| hub.instances.get(&call.to).map(|instance| instance.kind));
-                match kind {
-                    Some(kind) => (kind.call)(call.to, &call.method, &call.params),
-                    None => Outcome::fault("no_instance", format!("No instance {}", call.to)),
-                }
+    let outcome = match command {
+        Err(fault) => Outcome::Now(Err(fault)),
+        Ok(Command::Open(params)) => Outcome::Now(open(conn, params)),
+        Ok(Command::Call(call)) => {
+            let kind = with_hub(|hub| hub.instances.get(&call.to).map(|instance| instance.kind));
+            match kind {
+                Some(kind) => (kind.call)(call.to, &call.method, &call.params),
+                None => Outcome::fault("no_instance", format!("No instance {}", call.to)),
             }
-            Err(fault) => Outcome::Now(Err(fault)),
-        },
-        "hub.close" => Outcome::Now(params::<CloseParams>(&request.params).map(|close| {
+        }
+        Ok(Command::Close(close)) => {
             close_instance(close.id);
-            Value::Null
-        })),
-        "hub.answer" => Outcome::Now(params::<AnswerParams>(&request.params).map(|params| {
+            Outcome::done()
+        }
+        Ok(Command::Answer(params)) => {
             let waiting = with_hub(|hub| hub.asks.remove(&params.ask));
             // An answer to an ask nobody waits for any more (its instance closed) is dropped.
             if let Some((_, waiting)) = waiting {
@@ -657,11 +680,10 @@ fn handle(conn: ConnId, request: Request) {
                 };
                 let _ = waiting.send(result);
             }
-            Value::Null
-        })),
+            Outcome::done()
+        }
         // A barrier: answered once every job before it ran, so main has handled all they told it when it returns.
-        "hub.sync" => Outcome::done(),
-        other => Outcome::fault("no_method", format!("The hub has no method {other}")),
+        Ok(Command::Sync) => Outcome::done(),
     };
     match outcome {
         Outcome::Now(result) => answer(conn, id, result),
@@ -672,8 +694,7 @@ fn handle(conn: ConnId, request: Request) {
     }
 }
 
-fn open(conn: ConnId, params: &RawValue) -> Result<Value, Fault> {
-    let params: OpenParams = self::params(params)?;
+fn open(conn: ConnId, params: OpenParams) -> Result<Value, Fault> {
     let kind = kind_of(&params.kind)
         .ok_or_else(|| Fault::new("unknown_kind", format!("The hub runs no {}", params.kind)))?;
     open_instance(kind, params.id, &params.opts, conn, None)?;
@@ -716,8 +737,8 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
 {
     let mut reader = BufReader::new(reader);
-    let mut line = String::new();
     if let Some(token) = token {
+        let mut line = String::new();
         #[derive(Deserialize)]
         struct Hello {
             token: String,
@@ -770,15 +791,20 @@ where
         }
         let _ = writer.flush().await;
     });
+    let mut line = Vec::new();
     loop {
         line.clear();
-        match reader.read_line(&mut line).await {
+        match reader.read_until(b'\n', &mut line).await {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        match serde_json::from_str::<Request>(line.trim_end()) {
-            Ok(request) => post(move || handle(conn, request)),
-            Err(error) => eprintln!("momo-core: the hub skipped a line: {error}"),
+        match crate::wire::decode_line(&mut line, prepare).await {
+            Ok(Ok((id, command))) => post(move || handle(conn, id, command)),
+            Ok(Err(error)) => eprintln!("momo-core: the hub skipped a line: {error}"),
+            Err(error) => {
+                eprintln!("momo-core: hub decode task failed, closing connection {conn}: {error}");
+                break;
+            }
         }
     }
     post(move || {
@@ -796,4 +822,33 @@ where
         with_hub(|hub| hub.conns.remove(&conn));
     });
     let _ = writing.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn preparing_oversized_answers_keeps_the_request_id_and_parameter_errors() {
+        let image = "x".repeat(crate::wire::LARGE_JSON);
+        for ask in ["7", "null"] {
+            let mut frame = format!(
+                r#"{{"params":{{"ask":{ask},"value":"{image}"}},"id":3,"method":"hub.answer"}}"#,
+            )
+            .into_bytes();
+            let (id, command) = crate::wire::decode_line(&mut frame, prepare)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(id, 3);
+            match command {
+                Ok(Command::Answer(answer)) if ask == "7" => {
+                    assert_eq!(answer.ask, 7);
+                    assert_eq!(answer.value, image);
+                }
+                Err(fault) if ask == "null" => assert_eq!(fault.code, "invalid_params"),
+                _ => panic!("unexpected answer for {ask}"),
+            }
+        }
+    }
 }

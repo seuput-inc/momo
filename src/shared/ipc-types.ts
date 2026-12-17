@@ -3461,6 +3461,8 @@ export interface OmpApi {
 		setBackend(tabId: string, backend: IpcAgentBackendId): Promise<boolean>;
 		/** Atomically switch a tab's registered account + coordinator model (`error: "busy"` while streaming). */
 		setSelection(request: AccountsTabSelectionRequest): Promise<AccountsTabSelectionResponse>;
+		/** Desktop only. The pool also checks the native window before resuming its streams. */
+		syncWindowVisibility(visible: boolean): Promise<"visible" | "hidden" | "restored">;
 		/** Set the focused tab plus up to four tabs rendered by the window. */
 		setView(
 			focusedTabId: string,

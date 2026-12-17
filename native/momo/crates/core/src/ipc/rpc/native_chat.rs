@@ -156,7 +156,7 @@ async fn chat(profile: &Path) {
         "builtinDir":profile.join("momo-builtin"),"automatic":false,"scheduled":{"omp":false,"cli":false,"ext":false}});
     call(
         "desktop.start",
-        json!({"argv":[],"windows":[{"win":9,"cwd":profile}],"recovering":true,"tools":tools}),
+        json!({"argv":[],"windows":[{"win":9,"cwd":profile,"streamsPaused":true}],"recovering":true,"tools":tools}),
     )
     .await;
     call("desktop.window", json!({"action":"ready"})).await;
@@ -171,15 +171,44 @@ async fn chat(profile: &Path) {
         },
         user_data: Some(profile.to_owned()),
     };
+    let view = |visible: bool| {
+        crate::ipc::tabs::ipc_set_view(page(), vec![json!({"windowVisible":visible})])
+    };
+    // The surviving document already acknowledged "hidden" on the old core. Only
+    // its eventual show reaches this replacement, after the recovery snapshot.
+    let show = tokio::spawn(view(true));
+    let mut pending = std::collections::VecDeque::new();
+    loop {
+        let frame = frames.recv().await.unwrap();
+        let header: Value = serde_json::from_slice(frame.parts().0).unwrap();
+        if header["event"] == "port" && header["data"]["method"] == "win.facts" {
+            call(
+                "ports.answer",
+                json!({"port":0,"ask":header["data"]["ask"],"ok":true,
+                "value":{"visible":true,"minimized":false}}),
+            )
+            .await;
+            break;
+        }
+        pending.push_back(frame);
+    }
+    assert_eq!(show.await.unwrap().unwrap(), Some(json!("restored")));
     let mut started = false;
     let mut answered = false;
     let mut seen = Vec::new();
     let mut done = false;
     let mut tool = false;
+    let mut pauses = Vec::new();
     loop {
-        let frame = frames.recv().await.unwrap();
+        let frame = match pending.pop_front() {
+            Some(frame) => frame,
+            None => frames.recv().await.unwrap(),
+        };
         let (line, bin) = frame.parts();
         let header: Value = serde_json::from_slice(line).unwrap();
+        if header["event"] == "desktop.snapshot" && header["data"]["win"] == 9 {
+            pauses.push(header["data"]["streamsPaused"].clone());
+        }
         if header["event"] != "page.push" {
             continue;
         }
@@ -318,6 +347,8 @@ async fn chat(profile: &Path) {
         }
     }
     assert!(done && tool, "Missing tool or assistant answer: {seen:?}");
+    pauses.dedup();
+    assert_eq!(pauses, [true, false]);
     assert!(answered, "No blocking question: {seen:?}");
     if !stock {
         assert_eq!(
@@ -399,6 +430,13 @@ async fn chat(profile: &Path) {
             }),
             "{log}"
         );
+        // A new hide on that generation must be recoverable even if the layout never changes.
+        assert_eq!(view(false).await.unwrap(), Some(json!("hidden")));
+        assert!(std::iter::from_fn(|| frames.try_recv().ok()).any(|frame| {
+            let header: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            header["event"] == "desktop.snapshot"
+                && header["data"] == json!({"win":9,"streamsPaused":true})
+        }));
         // Bot deletion also has to close a chat that has no journal yet.
         // Use the desktop callback and wait for the actual process to exit.
         let control =

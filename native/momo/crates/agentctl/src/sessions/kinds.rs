@@ -4,13 +4,14 @@
 //! forked agent wrote carry the label in their header instead (`legacy_chat`).
 //!
 //! Kept in `<userData>/session-kinds.json` (`{"chat":[id, …]}`, oldest first). Main marks a chat through the hub kind
-//! `kinds`, a synchronous call, so a new chat is labelled before the next list is read. Saved through `write_kept`: on a
-//! full disk the mark stays in memory and is saved when there is room.
+//! `kinds`, a synchronous call, so a new chat is labelled before the next list is read. Only the mark runs
+//! on the hub. A blocking worker merges the old record and saves through `write_kept`, which keeps the
+//! latest snapshot in memory on a full disk and saves it when there is room.
 
 use crate::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -23,6 +24,7 @@ use crate::hub::{Kind, Outcome, params};
 struct Chats {
     order: Vec<String>,
     ids: HashSet<String>,
+    writing: bool,
 }
 
 impl Chats {
@@ -51,40 +53,91 @@ impl Chats {
     }
 }
 
-static FILES: LazyLock<Mutex<HashMap<PathBuf, Chats>>> = LazyLock::new(Default::default);
-
-fn files() -> MutexGuard<'static, HashMap<PathBuf, Chats>> {
-    FILES.relock()
+#[derive(Default)]
+struct Record {
+    loaded: OnceLock<()>,
+    chats: Mutex<Chats>,
+    // Only a writer and shutdown ever wait here. Marks and lists use the in-memory record.
+    writer: Mutex<()>,
 }
 
-fn with<T>(file: &Path, work: impl FnOnce(&mut Chats) -> T) -> T {
-    let mut files = files();
-    let chats = files
-        .entry(file.to_path_buf())
-        .or_insert_with(|| Chats::load(file));
-    work(chats)
+static FILES: LazyLock<Mutex<HashMap<PathBuf, Arc<Record>>>> = LazyLock::new(Default::default);
+
+fn record(file: &Path) -> Arc<Record> {
+    Arc::clone(FILES.relock().entry(file.to_owned()).or_default())
+}
+
+impl Record {
+    fn current(&self, file: &Path) -> MutexGuard<'_, Chats> {
+        self.loaded.get_or_init(|| {
+            let mut saved = Chats::load(file);
+            let mut pending = self.chats.relock();
+            // A mark can arrive before or during the first read. Oldest ids still come first.
+            let before = saved.order.len();
+            for id in &pending.order {
+                saved.add(id);
+            }
+            saved.writing = saved.order.len() != before;
+            *pending = saved;
+        });
+        self.chats.relock()
+    }
+
+    fn drain(&self, file: &Path, write: impl Fn(&Path, &[String])) {
+        let _writer = self.writer.relock();
+        let mut chats = self.current(file);
+        while chats.writing {
+            let order = chats.order.clone();
+            drop(chats);
+            write(file, &order);
+            chats = self.chats.relock();
+            // Marks only append. Retire under the same lock as mark, or save one newer snapshot.
+            chats.writing = chats.order.len() != order.len();
+        }
+    }
 }
 
 /// Which of `ids` the record at `file` names as chats, in order; all false without a record.
 pub fn which(file: Option<&Path>, ids: &[&str]) -> Vec<bool> {
     match file {
-        Some(file) => with(file, |chats| {
+        Some(file) => {
+            let record = record(file);
+            let chats = record.current(file);
             ids.iter().map(|id| chats.ids.contains(*id)).collect()
-        }),
+        }
         None => vec![false; ids.len()],
     }
 }
 
 fn mark(file: &Path, id: &str) {
-    with(file, |chats| {
-        if !chats.add(id) {
-            return;
-        }
-        let bytes = json!({ "chat": chats.order }).to_string();
-        if let Err(fault) = write_kept(file, bytes.as_bytes(), None, 0o700) {
-            eprintln!("[session-kinds] not saved: {}", fault.message);
-        }
-    });
+    mark_with(file, id, save);
+}
+
+fn save(file: &Path, ids: &[String]) {
+    let bytes = json!({ "chat": ids }).to_string();
+    if let Err(fault) = write_kept(file, bytes.as_bytes(), None, 0o700) {
+        eprintln!("[session-kinds] not saved: {}", fault.message);
+    }
+}
+
+fn mark_with(file: &Path, id: &str, write: impl Fn(&Path, &[String]) + Send + 'static) {
+    let record = record(file);
+    let mut chats = record.chats.relock();
+    if !chats.add(id) || chats.writing {
+        return;
+    }
+    chats.writing = true;
+    drop(chats);
+    let file = file.to_owned();
+    tokio::task::spawn_blocking(move || record.drain(&file, write));
+}
+
+/// Before exit, join an active writer or take over its queued work. The hub has its own runtime.
+pub fn flush() {
+    let records = FILES.relock().clone();
+    for (file, record) in records {
+        record.drain(&file, save);
+    }
 }
 
 // ---- the hub kind -------------------------------------------------------------------------------------------------
@@ -126,8 +179,8 @@ mod tests {
         dir.join("session-kinds.json")
     }
 
-    #[test]
-    fn a_marked_chat_is_saved_in_order_and_read_back_by_a_new_core() {
+    #[tokio::test]
+    async fn a_marked_chat_is_saved_in_order_and_read_back_by_a_new_core() {
         let file = file("kept");
         std::fs::write(&file, r#"{"chat":["old"]}"#).unwrap();
         mark(&file, "new");
@@ -136,19 +189,49 @@ mod tests {
             which(Some(&file), &["old", "new", "other"]),
             [true, true, false]
         );
+        record(&file).drain(&file, save);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             r#"{"chat":["old","new"]}"#
         );
-        files().remove(&file);
+        FILES.relock().remove(&file);
         assert_eq!(which(Some(&file), &["new"]), [true]);
+    }
+
+    #[tokio::test]
+    async fn session_labels_save_off_the_hub_and_flush_every_mark_made_during_a_write() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        let file = file("slow");
+        let hub = thread::current().id();
+        let (entered, writes) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        mark_with(&file, "first", move |file, ids| {
+            entered.send(thread::current().id()).unwrap();
+            if ids.len() == 1 && thread::current().id() != hub {
+                resume.recv().unwrap();
+            }
+            save(file, ids);
+        });
+        assert_ne!(writes.recv().unwrap(), hub);
+        mark(&file, "second");
+        mark(&file, "first");
+        assert_eq!(which(Some(&file), &["first", "second"]), [true, true]);
+        assert!(!file.exists());
+        release.send(()).unwrap();
+        flush();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            r#"{"chat":["first","second"]}"#
+        );
     }
 
     #[test]
     fn a_damaged_or_missing_record_names_no_chat() {
         let file = file("damaged");
         assert_eq!(which(Some(&file), &["a"]), [false]);
-        files().remove(&file);
+        FILES.relock().remove(&file);
         std::fs::write(&file, r#"{"chat":"a"}"#).unwrap();
         assert_eq!(which(Some(&file), &["a"]), [false]);
         assert_eq!(which(None, &["a"]), [false]);

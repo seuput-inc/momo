@@ -69,6 +69,20 @@ pub fn spawn(root: PathBuf, report: impl Fn(Report) + Send + Sync + 'static) -> 
     Watch(tokio::spawn(run(root, PACE, report)))
 }
 
+/// Dropping the system source joins its reader thread on Windows. The same cleanup
+/// must run off the event loop if `Watch` aborts the task while it awaits a change.
+struct Running<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Drop for Running<T> {
+    fn drop(&mut self) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current()
+            && let Some(source) = self.0.take()
+        {
+            runtime.spawn_blocking(move || drop(source));
+        }
+    }
+}
+
 async fn run(root: PathBuf, pace: Pace, report: impl Fn(Report) + Send + Sync + 'static) {
     let mut missed = false;
     let mut refused = false;
@@ -79,6 +93,7 @@ async fn run(root: PathBuf, pace: Pace, report: impl Fn(Report) + Send + Sync + 
         });
         match started {
             Ok(source) => {
+                let source = Running(Some(source));
                 refused = false;
                 report(Report::Watching { missed });
                 let why = settle(&root, pace.settle, &mut raw, &report).await;
@@ -220,6 +235,34 @@ mod tests {
         settle: Duration::from_millis(100),
         root_poll: Duration::from_millis(100),
     };
+
+    #[tokio::test]
+    async fn session_watch_joins_off_the_event_loop_on_end_and_on_cancellation() {
+        use std::thread;
+        use tokio::sync::oneshot;
+
+        struct Source(Option<oneshot::Sender<thread::ThreadId>>);
+        impl Drop for Source {
+            fn drop(&mut self) {
+                self.0.take().unwrap().send(thread::current().id()).unwrap();
+            }
+        }
+
+        for abort in [false, true] {
+            let (dropped, joined) = oneshot::channel();
+            let (ready, started) = oneshot::channel();
+            let watch = Watch(tokio::spawn(async move {
+                let _source = Running(Some(Source(Some(dropped))));
+                ready.send(()).unwrap();
+                if abort {
+                    std::future::pending::<()>().await;
+                }
+            }));
+            started.await.unwrap();
+            drop(watch);
+            assert_ne!(joined.await.unwrap(), thread::current().id());
+        }
+    }
 
     /// A watched temp root and what its watch reported.
     struct Rig {

@@ -690,6 +690,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			},
 			setBackend: (tabId, backend) => transport.invoke(IPC_COMMANDS.SET_TAB_BACKEND, { tabId, backend }),
 			setSelection: call(TABS_SET_SELECTION),
+			syncWindowVisibility: windowVisible => transport.invoke(IPC_COMMANDS.SET_TAB_VIEW, { windowVisible }),
 			setView: async (focusedTabId, visibleTabIds, split, rememberedSplits) => {
 				const switched = await transport.invoke<boolean>(IPC_COMMANDS.SET_TAB_VIEW, {
 					focusedTabId,
