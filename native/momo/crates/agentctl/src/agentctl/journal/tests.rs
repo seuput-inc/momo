@@ -572,6 +572,27 @@ fn ids(outbox: &MailOutbox) -> Vec<String> {
     outbox.pending().into_iter().map(|mail| mail.id).collect()
 }
 
+/// #781 review: the session a chat left held these reports; the one that took over never did. They are settled at the
+/// move, and only those of that chat on this computer: a report it never took, another chat's and a paired device's
+/// stay kept.
+#[test]
+fn reports_the_left_session_held_are_settled_at_the_move() {
+    let outbox = MailOutbox::with_clock(None, fixed(2_000.0));
+    let mut other = mail("other-chat");
+    other.session_path = "/s/other.jsonl".into();
+    let mut remote = mail("remote-1");
+    remote.device = Some("dev-1".into());
+    for kept in [mail("held-1"), mail("held-2"), mail("new-1"), other, remote] {
+        outbox.keep(kept);
+    }
+    let held = ["held-1", "held-2", "other-chat", "remote-1"].map(String::from);
+    outbox.settle_held("/s/boss.jsonl", &held);
+    assert_eq!(ids(&outbox), vec!["new-1", "other-chat", "remote-1"]);
+    assert_eq!(outbox.pending()[2].device.as_deref(), Some("dev-1"));
+    outbox.settle_held("/s/boss.jsonl", &[]);
+    assert_eq!(ids(&outbox).len(), 3);
+}
+
 #[test]
 fn a_report_survives_a_relaunch_until_it_is_settled() {
     let dir = Dir::new();

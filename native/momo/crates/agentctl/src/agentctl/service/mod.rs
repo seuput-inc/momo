@@ -2662,6 +2662,18 @@ impl AgentControl {
                 false
             }
         };
+        // A memory upkeep's hold on the chat moves before the run waking it, so its lookups and its release agree.
+        self.promote_turn_scope(old, new);
+        if let Ok(runtime) = crate::agentctl::runtime::runtime_of(self.host.port().id()) {
+            runtime.promote_session(old, new);
+        }
+        // A routine waking this chat, or sending its results here, wakes the chat it moved to.
+        let schedules = self.bots().schedules_file();
+        if let Ok(file) = schedules
+            && let Err(error) = crate::schedules::move_wake_session(&file, old, new)
+        {
+            eprintln!("[schedules] could not move routines to the switched chat: {error}");
+        }
         let mut bots = self.bots();
         let owners: Vec<_> = bots
             .all()

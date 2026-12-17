@@ -588,6 +588,19 @@ impl LocalLane {
         self.command_for_spawn(command, timeout, None).await
     }
 
+    /// A Stop the desktop sends itself (a routine's `wake_stop`, `momo_session_stop`, a bot's): it reaches the runtime
+    /// as a page's Stop does (`ipc_abort`), pinned to the process running now, so an adapter (Antigravity, Claude
+    /// Code, Codex, a direct API) takes it through its own dispatcher. `command`: `abort` or `abort_and_restore_queue`,
+    /// whose `origin` (string fields only) stays on this side.
+    pub async fn stop(&self, command: &Value, timeout: Duration) -> LocalResult {
+        let stop = LocalCommand::page_abort(command)
+            .ok_or_else(|| Fault::invalid_params("Expected a Stop"))?;
+        let Some(spawn) = self.stop_spawn().await else {
+            return Ok(None);
+        };
+        self.command_for_spawn(stop, timeout, Some(spawn)).await
+    }
+
     /// A request to this lane's current omp bridge that the core makes itself (a machine setting such as
     /// `account_rotation_set`), not one the mirror numbered: it reaches whichever omp the lane runs when the lane
     /// takes it, and is refused (`bridge_disconnected`) while none is connected. Bounded by `timeout`.
@@ -1040,10 +1053,22 @@ pub fn register_test_command_lane_with_state(
     tab: &str,
     state: Option<Value>,
 ) -> mpsc::UnboundedReceiver<Value> {
+    register_test_command_lane_shared(tab, std::sync::Arc::new(Mutex::new(state)))
+}
+
+/// `register_test_command_lane_with_state` over state the test may change while the lane runs: each read sees it as
+/// it is then, and each `get_messages` it answers counts in its `reads`; past `readLimit` reads, it fails.
+/// `journaledMail` answers `get_journaled_mail` (the ids an adapter's journal answers for; none when absent).
+#[cfg(any(test, feature = "test-support"))]
+pub fn register_test_command_lane_shared(
+    tab: &str,
+    shared: std::sync::Arc<Mutex<Option<Value>>>,
+) -> mpsc::UnboundedReceiver<Value> {
     let (inbox, mut rx) = mpsc::unbounded_channel();
     let (seen, requests) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
+            let state = shared.relock().clone();
             match msg {
                 Msg::TurnTarget(reply) => {
                     let omp = state
@@ -1056,7 +1081,33 @@ pub fn register_test_command_lane_with_state(
                     if command.0["type"] == "get_messages"
                         && state.as_ref().is_some_and(|s| s["messages"].is_array()) =>
                 {
-                    let _ = reply.send(Ok(Some(serde_json::json!({"success":true,"data":state}))));
+                    let reads = state
+                        .as_ref()
+                        .and_then(|s| s["reads"].as_u64())
+                        .unwrap_or(0)
+                        + 1;
+                    if let Some(state) = shared.relock().as_mut() {
+                        state["reads"] = reads.into();
+                    }
+                    let limit = state.as_ref().and_then(|s| s["readLimit"].as_u64());
+                    let answer = if limit.is_some_and(|limit| reads > limit) {
+                        serde_json::json!({"success":false,"error":"The conversation could not be read"})
+                    } else {
+                        serde_json::json!({"success":true,"data":state})
+                    };
+                    let _ = reply.send(Ok(Some(answer)));
+                }
+                Msg::LocalCommand { command, reply, .. }
+                    if command.0["type"] == "get_journaled_mail" =>
+                {
+                    // As a running adapter answers: the ids its journal answers for, none when it took none.
+                    let ids = state
+                        .as_ref()
+                        .map(|s| s["journaledMail"].clone())
+                        .filter(Value::is_array)
+                        .unwrap_or_else(|| serde_json::json!([]));
+                    let _ = reply.send(Ok(Some(serde_json::json!({"type":"response",
+                        "command":"get_journaled_mail","success":true,"data":{"ids":ids}}))));
                 }
                 Msg::LocalCommand { command, reply, .. }
                     if command.0["type"] == "get_state" && state.is_some() =>

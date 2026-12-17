@@ -175,6 +175,30 @@ impl Triggers {
         }
     }
 
+    /// The chat `from` moved to another session file, `to` (`move_wake_session`): a source waking it keeps running, with
+    /// the occurrences it already fired (its mark) and the events the engine keeps for its next run. Only the path it
+    /// wakes and the key its mark is saved under change, so `sync` sees nothing to restart.
+    pub fn rewake(&mut self, from: &str, to: &str) {
+        let mut changed = false;
+        for (id, live) in &mut self.live {
+            if live.wake.as_deref() != Some(from) {
+                continue;
+            }
+            let key = serde_json::to_string(&(&*live.event, Some(to))).expect("event key");
+            if let Some(entry) = self.marks.entries().get_mut(id)
+                && entry["key"] == live.key.as_str()
+            {
+                entry["key"] = key.clone().into();
+                changed = true;
+            }
+            live.wake = Some(to.to_owned());
+            live.key = key;
+        }
+        if changed {
+            self.marks.changed();
+        }
+    }
+
     /// Hands a GitHub run wait's deadline check (`Out::Verify`) to its live trigger; false when none watches it, and
     /// the deadline then runs unchecked.
     pub fn verify(&mut self, id: &str, ask: u64, by: i64) -> bool {
@@ -461,4 +485,113 @@ pub(super) fn register(registry: &mut Registry) {
         });
         Reply::json(&())
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #781: a chat moved to a new session file (an account or runtime switch) takes its event routines along
+    /// (`move_wake_session`). Only the path they wake changes: the running source, the occurrences it already fired
+    /// (its mark) and the events waiting for the run after the running one stay, so a calendar entry never runs twice
+    /// and a mail that arrived meanwhile is not lost.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_moved_chat_keeps_its_event_routines_marks_and_waiting_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("schedules.json");
+        let (old, new) = ("/s/old.jsonl", "/s/new.jsonl");
+        let row = |id: &str, event: Value| {
+            json!({
+                "id": id, "name": id, "prompt": "Look", "cwd": "/work", "model": null,
+                "autoApprove": false, "enabled": true, "createdAt": "2026-11-01T09:00:00.000Z",
+                "frequency": {"kind": "event", "event": event}, "wakeSession": old,
+            })
+        };
+        let stored = json!({"schedules": [
+            row("cal-1", json!({"source": "calendar", "url": "https://calendar.invalid/a.ics", "leadMinutes": 10})),
+            row("mail-1", json!({"source": "email", "account": "Work", "from": "boss"})),
+        ]});
+        let name = super::super::open_for_test(&file, &stored);
+        let service = super::super::service_for_file(&file).unwrap();
+        let state = service.engine.relock().state();
+        let event = |at: usize| state["schedules"][at]["frequency"]["event"].clone();
+        let key = |event: &Value, wake: &str| serde_json::to_string(&(event, Some(wake))).unwrap();
+        let marks = [
+            ("cal-1", event(0), json!({"fired": ["20261218T090000Z@a"]})),
+            (
+                "mail-1",
+                event(1),
+                json!({"accountId": "acc", "validity": 1, "uid": 7}),
+            ),
+        ];
+        let marks_file = dir.path().join("routine-marks.json");
+        let saved: serde_json::Map<String, Value> = marks
+            .iter()
+            .map(|(id, event, mark)| {
+                (
+                    id.to_string(),
+                    json!({"key": key(event, old), "mark": mark}),
+                )
+            })
+            .collect();
+        std::fs::write(
+            &marks_file,
+            json!({"version": 1, "marks": saved}).to_string(),
+        )
+        .unwrap();
+        // The sources start as `schedules.routinesReady` starts them; none runs here, as the test never yields.
+        service.with(|engine| {
+            let mut triggers = Triggers::new(&service, marks_file.clone(), Timing::default());
+            let state = engine.state();
+            triggers.sync(&service, engine, &state, 0);
+            *service.triggers.relock() = Some(triggers);
+        });
+        service.with(|engine| {
+            for (id, ..) in &marks {
+                assert!(engine.fire(id, "first", 0));
+                assert!(engine.fire(id, "second", 0));
+                assert_eq!(engine.pending_details(id), ["second"], "{id}");
+            }
+        });
+        let generations: HashMap<String, u64> = service
+            .triggers
+            .relock()
+            .as_ref()
+            .unwrap()
+            .live
+            .iter()
+            .map(|(id, live)| (id.clone(), live.generation))
+            .collect();
+
+        assert!(super::super::move_wake_session(&file, old, new).unwrap());
+
+        let slot = service.triggers.relock();
+        let triggers = slot.as_ref().unwrap();
+        for (id, event, mark) in &marks {
+            let live = &triggers.live[*id];
+            assert_eq!(
+                live.generation, generations[*id],
+                "{id} keeps its running source"
+            );
+            assert_eq!(live.wake.as_deref(), Some(new), "{id}");
+            assert_eq!(live.key, key(event, new), "{id}");
+            assert_eq!(
+                triggers.marks.get(id, &key(event, new)),
+                Some(mark),
+                "{id} keeps its mark"
+            );
+        }
+        drop(slot);
+        let engine = service.engine.relock();
+        for (id, ..) in &marks {
+            assert_eq!(
+                engine.pending_details(id),
+                ["second"],
+                "{id} keeps its waiting event"
+            );
+        }
+        assert_eq!(engine.state()["schedules"][0]["wakeSession"], new);
+        drop(engine);
+        super::super::close_for_test(&name);
+    }
 }

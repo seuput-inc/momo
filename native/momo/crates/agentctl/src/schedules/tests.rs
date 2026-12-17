@@ -1239,6 +1239,71 @@ fn a_wake_up_that_fails_three_times_in_a_row_turns_itself_off_and_tells_its_sess
     assert!(play.notes[0].1.contains("The turn ended with an error"));
 }
 
+/// #781 review: a chat moved to another account or backend lives at a new path; its recurring `self` routine, a run
+/// reporting to it and its Slack thread follow, and nothing else of those rows changes.
+#[test]
+fn a_moved_chat_takes_its_routines_and_thread_along() {
+    let row = |id: &str, extra: Value| {
+        let mut row = draft(serde_json::json!({"kind": "interval", "minutes": 60}));
+        row["id"] = id.into();
+        row["createdAt"] = "2026-11-01T09:00:00.000Z".into();
+        for (key, value) in extra.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        row
+    };
+    let stored = serde_json::json!({
+        "schedules": [
+            row("self-1", serde_json::json!({"wakeSession": "/s/old.jsonl"})),
+            row("report-1", serde_json::json!({"resultsTo": {"kind": "session", "session": "/s/old.jsonl"}})),
+            row("other-1", serde_json::json!({"wakeSession": "/s/other.jsonl"})),
+        ],
+        "threads": {"self-1": [
+            {"key": "C1:1.0", "session": "/s/old.jsonl", "at": "2026-11-01T09:00:00.000Z"},
+            {"key": "C1:2.0", "session": "/s/else.jsonl", "at": "2026-11-01T09:00:00.000Z"},
+        ]},
+    });
+    let mut play = Play::new(0);
+    play.engine.load(Some(&stored.to_string()), 0);
+    play.settle();
+    let before = play.engine.state();
+    assert!(
+        play.engine
+            .move_wake_session("/s/old.jsonl", "/s/new.jsonl")
+    );
+    let after = play.engine.state();
+    assert_eq!(after["schedules"][0]["wakeSession"], "/s/new.jsonl");
+    assert_eq!(
+        after["schedules"][1]["resultsTo"]["session"],
+        "/s/new.jsonl"
+    );
+    assert_eq!(after["schedules"][2], before["schedules"][2]);
+    assert_eq!(after["threads"]["self-1"][0]["session"], "/s/new.jsonl");
+    assert_eq!(
+        after["threads"]["self-1"][1],
+        before["threads"]["self-1"][1]
+    );
+    assert_eq!(after["nextRuns"], before["nextRuns"]);
+    for (key, value) in after["schedules"][0].as_object().unwrap() {
+        if key != "wakeSession" {
+            assert_eq!(&before["schedules"][0][key], value, "{key}");
+        }
+    }
+    // Nothing is left on the old path, and a move to the same path or of an unknown one changes nothing.
+    assert!(
+        !play
+            .engine
+            .move_wake_session("/s/old.jsonl", "/s/new.jsonl")
+    );
+    assert!(
+        !play
+            .engine
+            .move_wake_session("/s/new.jsonl", "/s/new.jsonl")
+    );
+    assert!(!play.engine.move_wake_session("", "/s/new.jsonl"));
+    assert_eq!(play.engine.state(), after);
+}
+
 fn wait(by: i64) -> Value {
     let mut wait = draft(serde_json::json!({
         "kind": "event", "event": {"source": "files", "path": "/work"}, "by": rules_iso(by),

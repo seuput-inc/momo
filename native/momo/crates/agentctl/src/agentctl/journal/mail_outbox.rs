@@ -289,6 +289,23 @@ impl MailOutbox {
         }
     }
 
+    /// The chat at `session_path` on this computer moved to another account or backend, and the session it left
+    /// already held `ids` (its journal took them, and the move hands its conversation on): they are settled, so none is
+    /// sent again to the session that took over, whose own journal never held them.
+    pub fn settle_held(&self, session_path: &str, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut state = self.state();
+        let before = state.entries.len();
+        state.entries.retain(|held| {
+            held.device.is_some() || held.session_path != session_path || !ids.contains(&held.id)
+        });
+        if state.entries.len() != before {
+            state.save();
+        }
+    }
+
     /// The reports still waiting for their receiver's journal, oldest first; one past its age is dropped.
     pub fn pending(&self) -> Vec<OutboxMail> {
         let mut state = self.state();

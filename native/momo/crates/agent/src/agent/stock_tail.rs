@@ -5,6 +5,37 @@ use serde_json::{Value, json};
 /// The custom message type stock journals a report under (`agent-control-contracts.ts`; `agentctl::rules::mail`).
 pub const MAIL_CUSTOM_TYPE: &str = "momo.mail";
 
+/// The report ids a stock session file journaled (its `momo.mail` `custom_message` entries' `details.id`), read from
+/// the whole file: the tail `stock_session_tail` reads keeps no report id, and may begin after the entry. A line that
+/// is not JSON is skipped as the tail skips it; a file that cannot be read is an error, never an empty answer.
+pub fn stock_session_mail(file: &str) -> std::io::Result<Vec<String>> {
+    use std::io::BufRead;
+    let mut reader = std::io::BufReader::new(std::fs::File::open(file)?);
+    let (mut ids, mut line) = (Vec::new(), Vec::new());
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 {
+            return Ok(ids);
+        }
+        // Most lines are no report: only one that names the type is parsed.
+        if !line
+            .windows(MAIL_CUSTOM_TYPE.len())
+            .any(|part| part == MAIL_CUSTOM_TYPE.as_bytes())
+        {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if entry["type"] == "custom_message"
+            && entry["customType"] == MAIL_CUSTOM_TYPE
+            && let Some(id) = entry["details"]["id"].as_str().filter(|id| !id.is_empty())
+        {
+            ids.push(id.to_owned());
+        }
+    }
+}
+
 /// The messages at the end of a stock session file (`{"type":"message","message":{role, content}}` lines, and a mail
 /// as its live `custom` message), for `agent.persistedHistory` and the handoff authority's check of a lost answer
 /// (R14). Reads at most the last 1 MiB. A cut into the file starts at the

@@ -643,6 +643,26 @@ pub fn move_dormant_routine(
     Ok(true)
 }
 
+/// The host moved a chat of its own to another account or backend (`promote_local_session`): its routines wake, and
+/// send their results to, the chat at `to`. Never reached through `schedules.command`, so no device can re-aim a
+/// routine with it. Whether anything moved; nothing does while the schedules are not open (no routine runs then).
+pub fn move_wake_session(file: &Path, from: &str, to: &str) -> Result<bool, String> {
+    let Some(service) = service_for_file(file) else {
+        return Ok(false);
+    };
+    let mut engine = service.engine.relock();
+    if !engine.move_wake_session(from, to) {
+        return Ok(false);
+    }
+    // Before the state is published: the live sources follow the chat instead of starting over without their marks
+    // and the events kept for their next run.
+    if let Some(triggers) = service.triggers.relock().as_mut() {
+        triggers.rewake(from, to);
+    }
+    service.checkpoint(&mut engine)?;
+    Ok(true)
+}
+
 /// Closes every service whose events go to `events`' output, or to none any more. `serve` calls it when its input
 /// ended: a main that died never asks, and the request it keeps open on each service would keep the core alive.
 pub async fn close_all(events: &Events) {

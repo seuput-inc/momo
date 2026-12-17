@@ -376,7 +376,16 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             if let Some(delivery) = args["delivery"].as_object() {
                 mail.as_object_mut().unwrap().extend(delivery.clone());
             }
-            return success(command(ctx, tab, mail, Duration::from_secs(30)).await?);
+            if let Some(held) = ctx.mail_turn_start(tab, &mail).await {
+                return Ok(held);
+            }
+            let pass = match ctx.mail_admit(tab, &mail).await? {
+                pool::turn::MailAdmit::Held(held) => return Ok(held),
+                pool::turn::MailAdmit::Pass(pass) => pass,
+            };
+            let answer = success(command(ctx, tab, mail.clone(), Duration::from_secs(30)).await?)?;
+            pass.delivered(&mail);
+            return Ok(answer);
         }
         "sentMarks" => {
             return success(
@@ -815,7 +824,11 @@ pub(in crate::pool) async fn command(
     // Keep the app action allowlist as narrow as agentctl/app/guard.rs.
     // Resolve the effective lane setting through the same bridge or native
     // adapter as the desktop. Only the approval path belongs to this request.
+    // Stock RPC has no usage or provider read: an omp answers them through its
+    // bridge, as for the page (`usage.read`, `models.list`); another runtime's
+    // lane answers them itself below.
     if (kind == "get_settings" && request["paths"] == json!(["tools.approvalMode"]))
+        || (stock && matches!(kind.as_str(), "get_usage" | "get_providers"))
         || pool::desktop_gui::repository_command(&kind)
         || matches!(kind.as_str(), "get_mcp_servers" | "mcp_add" | "mcp_reauth")
         || (kind == "mcp_action"
@@ -880,15 +893,21 @@ pub(in crate::pool) async fn command(
     }
     // Stock omp has no transcript page RPC. Keep the same bridge route and
     // argument checks as a page, including when a cursor is supplied.
-    let local = if stock && kind == "get_transcript_page" {
-        LocalCommand::from_page(&request)
-            .ok_or_else(|| Fault::invalid_params("Invalid transcript page request"))?
+    let answer = if stock && kind == "get_transcript_page" {
+        let local = LocalCommand::from_page(&request)
+            .ok_or_else(|| Fault::invalid_params("Invalid transcript page request"))?;
+        lane.command(local, timeout).await?
+    } else if !stock && LocalCommand::is_page_abort(&kind) {
+        // A Stop the desktop sends itself (a routine's stop, `momo_session_stop`, a bot's) reaches another runtime's
+        // turn as a page's Stop does: through its adapter, pinned to the process running now.
+        lane.stop(&request, timeout).await?
     } else {
-        LocalCommand::internal(request)
+        lane.command(LocalCommand::internal(request), timeout)
+            .await?
     };
     // A lane can decline a command while its session is changing. Only the
     // absence of the tab itself means that the session was closed.
-    match lane.command(local, timeout).await? {
+    match answer {
         Some(response) => Ok(response),
         None if ctx.with(|p| p.entry(tab).is_none()) => Err(gone()),
         None => Ok(json!({"type":"response","command":kind,"success":false,
@@ -1065,6 +1084,210 @@ async fn live_omp_transcript_pages_use_the_gui_route_only_for_stock() {
         );
     }
     ctx.name_lane("held", None);
+}
+
+/// #781 review: a Stop the desktop sends itself (a routine's `wake_stop` through the hub, `momo_session_stop`, a bot's)
+/// reaches every runtime's turn. Another runtime's lane takes it through its own dispatcher, pinned to the process
+/// running now as a page's Stop is, with the Stop's provenance kept on this side; before, such a lane declined it as a
+/// command only stock omp takes, and the turn went on.
+#[tokio::test]
+async fn a_stop_the_desktop_sends_itself_reaches_another_runtimes_turn() {
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+    let (_profile, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-stop-adapter";
+    let backend = json!({"backend":{"kind":"provider_cli","provider":"antigravity"}});
+    let mut seen = crate::sidecar::register_test_command_lane_with_state(lane, Some(backend));
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    for backend in [
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+    ] {
+        ctx.with(|p| p.entry_mut("held").unwrap().backend = Some(backend));
+        let stop =
+            json!({"tabId":"held","command":{"type":"abort","origin":{"schedule":"routine-stop"}}});
+        let answer = dispatch(&ctx, "command", &stop).await.unwrap();
+        assert_eq!(answer["success"], true, "{backend:?}: {answer}");
+        assert_eq!(
+            seen.try_recv().unwrap(),
+            json!({"type":"abort"}),
+            "{backend:?}"
+        );
+        assert!(seen.try_recv().is_err());
+    }
+    ctx.name_lane("held", None);
+}
+
+/// #781: a report or a schedule's wake-up that starts an idle chat's turn asks the account rotation first, as a typed
+/// prompt does at turn start. A chat in a turn, a mail that wakes nothing and a mail bound to one session never ask.
+/// Whatever the check does, here a move to the sibling that cannot complete (the old conversation cannot be read for
+/// the handoff), the chat keeps its route and every mail reaches its lane once.
+#[tokio::test]
+async fn a_waking_mail_asks_the_rotation_and_every_mail_still_reaches_its_lane_once() {
+    let (profile, ctx) = pool::desktop_resume::test_desktop();
+    let registry = crate::accounts::registry_for_dir(profile.path());
+    let [first, second] = pool::turn::quota_accounts(&registry);
+    let lane = "control-mail-turn";
+    let backend = json!({"backend":{"kind":"direct_api","provider":"google"}});
+    let mut seen = crate::sidecar::register_test_command_lane_with_state(lane, Some(backend));
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.with(|p| {
+        p.accounts_override = Some(registry.clone());
+        let e = p.entry_mut("held").unwrap();
+        e.backend = Some(first.backend);
+        e.account_id = Some(first.id.clone());
+        e.model_id = Some(first.cached_models[0].id.clone());
+    });
+    let book = crate::usage::book_for_dir(profile.path());
+    book.cool_down(&first.id, "google", momo_base::clock::now_ms() + 600_000);
+    let generation = ctx.with(|p| p.entry("held").unwrap().switch_gen);
+    for (id, running, wakes, bound, asked) in [
+        ("in-a-turn", true, true, false, false),
+        ("note", false, false, false, false),
+        ("item", false, true, true, false),
+        ("wakes", false, true, false, true),
+    ] {
+        ctx.with(|p| p.entry_mut("held").unwrap().tracking.run.running = running);
+        let mut details = json!({"id":id,"from":"worker","kind":"done"});
+        if bound {
+            details["itemSession"] = json!("item-chat");
+        }
+        let args = json!({"tabId":"held","content":"report","details":details,
+            "delivery":{"triggerTurn":wakes}});
+        dispatch(&ctx, "mail", &args).await.unwrap();
+        let delivered = seen.try_recv().unwrap();
+        assert_eq!(delivered["type"], "agent_control_mail", "{id}");
+        assert_eq!(delivered["details"]["id"], id);
+        assert_eq!(delivered["triggerTurn"], wakes);
+        assert!(seen.try_recv().is_err(), "{id}: delivered once");
+        assert_eq!(
+            book.assignments_snapshot().contains_key(&second.id),
+            asked,
+            "{id}: rotation asked"
+        );
+        ctx.with(|p| {
+            let e = p.entry("held").unwrap();
+            assert_eq!(e.account_id.as_ref(), Some(&first.id), "{id}");
+            assert!(e.tracking.run.pending_starts.is_empty(), "{id}");
+            assert!(!e.switching_backend, "{id}");
+            assert_eq!(e.switch_gen != generation, asked, "{id}: a switch began");
+        });
+    }
+    ctx.name_lane("held", None);
+}
+
+/// #781: with no sibling left (the one account is spent), a typed prompt is refused at turn start, but a waking mail
+/// is never refused: it reaches the lane the chat already has, once.
+#[tokio::test]
+async fn a_waking_mail_with_no_route_left_still_reaches_its_lane_once() {
+    let (profile, ctx) = pool::desktop_resume::test_desktop();
+    let registry = crate::accounts::registry_for_dir(profile.path());
+    let [only, other] = pool::turn::quota_accounts(&registry);
+    let lane = "control-mail-spent";
+    let backend = json!({"backend":{"kind":"direct_api","provider":"google"}});
+    let mut seen = crate::sidecar::register_test_command_lane_with_state(lane, Some(backend));
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.with(|p| {
+        p.accounts_override = Some(registry.clone());
+        let e = p.entry_mut("held").unwrap();
+        e.backend = Some(only.backend);
+        e.account_id = Some(only.id.clone());
+        e.model_id = Some(only.cached_models[0].id.clone());
+    });
+    let book = crate::usage::book_for_dir(profile.path());
+    let until = momo_base::clock::now_ms() + 600_000;
+    book.cool_down(&only.id, "google", until);
+    book.cool_down(&other.id, "google", until);
+    let args = json!({"tabId":"held","content":"wake up","details":{"id":"spent","from":"schedule","kind":"question"},
+        "delivery":{"triggerTurn":true}});
+    dispatch(&ctx, "mail", &args).await.unwrap();
+    assert_eq!(seen.try_recv().unwrap()["details"]["id"], "spent");
+    assert!(seen.try_recv().is_err());
+    ctx.with(|p| {
+        let e = p.entry("held").unwrap();
+        assert_eq!(e.account_id.as_ref(), Some(&only.id));
+        assert!(e.tracking.run.pending_starts.is_empty());
+    });
+    ctx.name_lane("held", None);
+}
+
+/// #781 review: the outbox sends a report again until the receiver's journal answers for it, so the same id comes back
+/// after its turn, often with the account that turn spent. A report this chat already took never moves it: the rotation
+/// is not asked, and it goes to the lane that took it, whose journal answers it as a duplicate.
+#[tokio::test]
+async fn a_report_sent_again_never_moves_the_chat_that_already_took_it() {
+    let (profile, ctx) = pool::desktop_resume::test_desktop();
+    let registry = crate::accounts::registry_for_dir(profile.path());
+    let [first, _second] = pool::turn::quota_accounts(&registry);
+    let lane = "control-mail-again";
+    let backend = json!({"backend":{"kind":"direct_api","provider":"google"}});
+    let mut seen = crate::sidecar::register_test_command_lane_with_state(lane, Some(backend));
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.with(|p| {
+        p.accounts_override = Some(registry.clone());
+        let e = p.entry_mut("held").unwrap();
+        e.backend = Some(first.backend);
+        e.account_id = Some(first.id.clone());
+        e.model_id = Some(first.cached_models[0].id.clone());
+    });
+    let args = json!({"tabId":"held","content":"report","details":{"id":"again","from":"worker","kind":"done"},
+        "delivery":{"triggerTurn":true}});
+    dispatch(&ctx, "mail", &args).await.unwrap();
+    assert_eq!(seen.try_recv().unwrap()["details"]["id"], "again");
+    // Its turn spent the account; the outbox's next pass sends the same report.
+    let book = crate::usage::book_for_dir(profile.path());
+    book.cool_down(&first.id, "google", momo_base::clock::now_ms() + 600_000);
+    let (asked, generation) = (
+        book.assignments_snapshot(),
+        ctx.with(|p| p.entry("held").unwrap().switch_gen),
+    );
+    dispatch(&ctx, "mail", &args).await.unwrap();
+    assert_eq!(seen.try_recv().unwrap()["details"]["id"], "again");
+    assert!(seen.try_recv().is_err());
+    assert_eq!(
+        book.assignments_snapshot(),
+        asked,
+        "the rotation is not asked"
+    );
+    ctx.with(|p| {
+        let e = p.entry("held").unwrap();
+        assert_eq!(e.switch_gen, generation, "no switch began");
+        assert_eq!(e.account_id.as_ref(), Some(&first.id));
+        assert!(e.tracking.run.pending_starts.is_empty());
+    });
+    ctx.name_lane("held", None);
+}
+
+/// #781: `momo_app` `usage.read` and `models.list` on an omp tab: stock's RPC has no `get_usage` or `get_providers`,
+/// so they go to the bridge's readers (`usage`, `providers`) as a page's reads do, with the refresh asked for.
+#[tokio::test]
+async fn app_usage_and_catalog_reads_of_an_omp_tab_reach_its_bridge() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-app-reads";
+    let (task, mut bridge) = crate::sidecar::register_test_bridge_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    for (command, method, params) in [
+        (
+            json!({"type":"get_usage","refresh":true}),
+            "usage",
+            json!({"refresh":true}),
+        ),
+        (json!({"type":"get_providers"}), "providers", json!({})),
+    ] {
+        let args = json!({"tabId":"held","command":command});
+        let reply = dispatch(&ctx, "appPorts.rpc", &args).await.unwrap();
+        assert_eq!(reply["success"], true, "{reply}");
+        assert_eq!(reply["command"], command["type"]);
+        assert_eq!(bridge.try_recv().unwrap(), (method.to_owned(), params));
+    }
+    ctx.name_lane("held", None);
+    task.await.unwrap();
 }
 
 // Share the peer loopback's process-lifetime desktop.

@@ -21,6 +21,75 @@ pub(super) fn fault(code: &'static str, message: impl Into<String>) -> Fault {
     Fault::new(code, message)
 }
 
+/// How many report ids a tab keeps of each kind; the newest stay.
+const TAB_MAIL_KEPT: usize = 512;
+
+/// Report ids a chat took that its current session's journal may not answer for, so the outbox's next pass, which
+/// sends a report again until the receiving journal holds it, never starts a second turn for one (#781 review).
+#[derive(Debug, Default)]
+pub struct TabMail {
+    /// Handed to the lane the tab has now: sent again, it goes there unmoved, and that journal answers it.
+    delivered: std::collections::VecDeque<String>,
+    /// Held by a session the chat left for another account or backend; the new session carries that conversation as
+    /// text, so its own journal never holds them.
+    left: std::collections::VecDeque<String>,
+    /// Reports under way to the lane the tab has now (`MailPass`): a switch reads what that lane took once they arrived.
+    in_flight: usize,
+    /// Wakes a switch waiting for them (`Ctx::mail_quiet`).
+    pub(super) quiet: std::sync::Arc<tokio::sync::Notify>,
+    /// Wakes a report waiting for a switch to end (`Ctx::mail_admit`).
+    pub(super) switched: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl TabMail {
+    fn keep(list: &mut std::collections::VecDeque<String>, id: String) {
+        if list.contains(&id) {
+            return;
+        }
+        if list.len() == TAB_MAIL_KEPT {
+            list.pop_front();
+        }
+        list.push_back(id);
+    }
+
+    pub fn delivered(&mut self, id: &str) {
+        Self::keep(&mut self.delivered, id.to_owned());
+    }
+
+    /// The chat moved to a new lane and session; the one it left held `ids`.
+    pub fn left_session(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.delivered.clear();
+        for id in ids {
+            Self::keep(&mut self.left, id);
+        }
+    }
+
+    pub fn was_delivered(&self, id: &str) -> bool {
+        self.delivered.iter().any(|kept| kept == id)
+    }
+
+    pub fn left_holds(&self, id: &str) -> bool {
+        self.left.iter().any(|kept| kept == id)
+    }
+
+    /// A report sets off to the lane the tab has now.
+    pub(super) fn admit(&mut self) {
+        self.in_flight += 1;
+    }
+
+    /// A report that set off arrived, or failed to.
+    pub(super) fn arrived(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        if self.in_flight == 0 {
+            self.quiet.notify_waiters();
+        }
+    }
+
+    pub(super) fn under_way(&self) -> bool {
+        self.in_flight > 0
+    }
+}
+
 /// The key of a viewer in `subagentLevels`: a window by its id, a paired device's view by its handle id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LevelKey {
@@ -125,6 +194,8 @@ pub(super) struct Entry {
     pub resume_handle: Option<ResumeHandle>,
     /// The last owned session until a replacement lane supplies its first new identity.
     pub previous_session: Option<String>,
+    /// Report ids this chat took outside its current session's journal (#781 review).
+    pub mail: TabMail,
     /// Page selections wait in order on this entry, even across a replacement lane.
     pub selection_queue: std::sync::Arc<tokio::sync::Mutex<()>>,
     /// True while a backend/account switch reservation is in flight for this tab (serializes concurrent switches).
@@ -237,6 +308,7 @@ impl Entry {
             sub_provider: None,
             resume_handle: None,
             previous_session: None,
+            mail: TabMail::default(),
             selection_queue: Default::default(),
             switching_backend: false,
             switch_gen: 0,

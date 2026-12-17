@@ -99,18 +99,38 @@ impl AgentControl {
             .insert(session_path.to_owned(), scoped);
     }
 
-    /// Ends run `run`'s hold on `session_path` (a newer run's hold stays). Whether it held one.
+    /// Ends run `run`'s hold on `session_path` (a newer run's hold stays). Whether it held one. A chat that moved to
+    /// another session file since (`promote_turn_scope`) has the run's hold at its new path, and it goes there.
     pub fn unscope_turn(&self, session_path: &str, run: &str) -> bool {
         let mut mem = self.mem();
-        if mem
+        let path = if mem
             .turn_scopes
             .get(session_path)
             .is_some_and(|held| held.run == run)
         {
-            mem.turn_scopes.remove(session_path);
-            return true;
+            Some(session_path.to_owned())
+        } else {
+            mem.turn_scopes
+                .iter()
+                .find(|(_, held)| held.run == run)
+                .map(|(path, _)| path.clone())
+        };
+        path.is_some_and(|path| mem.turn_scopes.remove(&path).is_some())
+    }
+
+    /// The chat at `old` moved to another account or runtime and lives at `new` (`promote_local_session`): its hold,
+    /// and a release still waiting for its tab, move with it in one step, so the chat stays held at `new` and the
+    /// run's end lets go of it there.
+    pub fn promote_turn_scope(&self, old: &str, new: &str) {
+        let mut mem = self.mem();
+        if let Some(held) = mem.turn_scopes.remove(old) {
+            mem.turn_scopes.insert(new.to_owned(), held);
         }
-        false
+        for release in mem.scope_releases.values_mut() {
+            if release.session_path == old {
+                new.clone_into(&mut release.session_path);
+            }
+        }
     }
 
     /// The scope `caller`'s chat runs under now, if any. Only a tab of this computer is ever scoped.

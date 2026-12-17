@@ -63,8 +63,14 @@ pub fn register(registry: &mut Registry) {
 static SAVED_SESSIONS: LazyLock<Mutex<BTreeSet<String>>> = LazyLock::new(Mutex::default);
 /// R16 B2a: What those files held when their isolated account was removed (its profile, files and all, is deleted
 /// next), read in their place from then on, so the tab's switch to another account still carries its conversation.
-static REMOVED_SESSIONS: LazyLock<Mutex<HashMap<String, Vec<Value>>>> =
-    LazyLock::new(Mutex::default);
+static REMOVED_SESSIONS: LazyLock<Mutex<HashMap<String, Kept>>> = LazyLock::new(Mutex::default);
+
+/// A removed account's saved session as kept: its trailing messages, and the report ids it journaled (none when its
+/// file could not be read then), which a switch of its tab takes as held.
+struct Kept {
+    tail: Vec<Value>,
+    mail: Option<Vec<String>>,
+}
 
 /// `agent.keepSavedSession {sessionPath}`: a tab's saved stock session file, kept readable if its account's isolated
 /// profile is removed ([`keep_saved_sessions_under`]).
@@ -105,14 +111,28 @@ pub fn keep_saved_sessions_under(dir: &Path) {
         .collect();
     for path in inside {
         let tail = crate::agent::stock_tail::stock_session_tail(&path);
-        REMOVED_SESSIONS.relock().insert(path, tail);
+        let mail = crate::agent::stock_tail::stock_session_mail(&path).ok();
+        REMOVED_SESSIONS.relock().insert(path, Kept { tail, mail });
     }
+}
+
+/// The report ids a saved stock session journaled (its `momo.mail` entries' `details.id`, the whole file): as kept
+/// when its account was removed, else from its file. An error when they cannot be read, never an empty answer.
+pub fn saved_session_mail(path: &str) -> std::io::Result<Vec<String>> {
+    if let Some(kept) = REMOVED_SESSIONS.relock().get(path) {
+        return kept.mail.clone().ok_or_else(|| {
+            std::io::Error::other(
+                "The session's reports could not be read before its account was removed",
+            )
+        });
+    }
+    crate::agent::stock_tail::stock_session_mail(path)
 }
 
 /// A saved stock session's trailing messages: as kept when its account was removed, else from its file.
 pub fn saved_session_messages(path: &str) -> Vec<Value> {
     if let Some(kept) = REMOVED_SESSIONS.relock().get(path) {
-        return kept.clone();
+        return kept.tail.clone();
     }
     crate::agent::stock_tail::stock_session_tail(path)
 }

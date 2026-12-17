@@ -1510,6 +1510,132 @@ async fn memory_upkeep_never_joins_a_turn_its_home_chat_is_in_nor_runs_when_the_
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #781 review: a chat moved to another account or backend (`promote_local_session`) lives at a new path. The routine
+/// run waking it and its recurring `self` routine follow, so a stop still reaches the turn and the next wake-up wakes
+/// the chat the person is in, not the one it left.
+#[tokio::test]
+async fn a_switched_chat_keeps_its_routine_run_and_its_self_routine() {
+    let (dir, file) = upkeep_bots(None);
+    let stored = json!({ "schedules": [{
+        "id": "self-1", "name": "Ada", "prompt": "Check in", "cwd": "/w",
+        "frequency": { "kind": "interval", "minutes": 60 }, "model": null, "autoApprove": false,
+        "enabled": true, "wakeSession": "/s/boss.jsonl", "createdAt": "2026-11-01T09:00:00.000Z",
+    }] });
+    let schedules = dir.join("schedules.json");
+    let service = crate::schedules::open_for_test(&schedules, &stored);
+    let (control, runtime, _told) = rig(
+        7_781,
+        state(vec![tab("boss", "/s/boss.jsonl")]),
+        Files {
+            bots: Some(file),
+            ..with_outbox()
+        },
+        wake_main,
+    );
+    let wake_session = || {
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&schedules).unwrap()).unwrap();
+        saved["schedules"][0]["wakeSession"].clone()
+    };
+    runtime
+        .wake("run-m", "/s/boss.jsonl", "Ada", "Check in", 130, None, None)
+        .await
+        .unwrap();
+    runtime.activity(activity(ActivityKind::Busy, "boss", None));
+    // The chat moved, and another tab holds it now.
+    let moved = state(vec![tab("other", "/s/boss-2.jsonl")]);
+    crate::ports::apply_state(control.host.port(), 1, &moved.to_string()).unwrap();
+    control.promote_local_session("/s/boss.jsonl", "/s/boss-2.jsonl");
+    let (holder, started, _) = runtime.wake_stop("run-m");
+    assert_eq!((holder.as_deref(), started), (Some("other"), true));
+    assert_eq!(wake_session(), "/s/boss-2.jsonl");
+    // Moved again before main's state names the new path: the stop still reaches the tab that took the run.
+    runtime
+        .wake(
+            "run-n",
+            "/s/boss-2.jsonl",
+            "Ada",
+            "Check in",
+            130,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    control.promote_local_session("/s/boss-2.jsonl", "/s/boss-3.jsonl");
+    let (holder, _, _) = runtime.wake_stop("run-n");
+    assert_eq!(holder.as_deref(), Some("other"));
+    assert_eq!(wake_session(), "/s/boss-3.jsonl");
+    crate::schedules::close_for_test(&service);
+    control.host.port().close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #781: memory upkeep holds its chat to reading by the chat's session path. When the chat moves to another session
+/// file mid-run (an account or runtime switch, `promote_local_session`), the hold moves with the run: the chat at its
+/// new path is still held, the old path holds nothing, and the end of the run lets go of it there.
+#[tokio::test]
+async fn a_switched_chat_keeps_its_memory_upkeep_hold_until_that_run_ends() {
+    let bridge = Bridge::default();
+    let (dir, control, runtime, told) = upkeep_rig_tuned(7_782, &bridge, quick_asks());
+    upkeep(&runtime, "run-s").await.unwrap();
+    runtime.activity(activity(ActivityKind::Busy, "boss", None));
+    held_until(&control, true).await;
+    let moved = state(vec![tab("boss", "/s/boss-2.jsonl")]);
+    crate::ports::apply_state(control.host.port(), 1, &moved.to_string()).unwrap();
+    control.promote_local_session("/s/boss.jsonl", "/s/boss-2.jsonl");
+    {
+        let mem = control.mem();
+        let paths: Vec<_> = mem.turn_scopes.keys().cloned().collect();
+        assert_eq!(paths, ["/s/boss-2.jsonl"]);
+        assert_eq!(mem.turn_scopes["/s/boss-2.jsonl"].run, "run-s");
+    }
+    // The run ends: the tab released its token, and the core's hold at the new path goes with it.
+    bridge.end_turn();
+    runtime.activity(activity(ActivityKind::Idle, "boss", Some(("stop", None))));
+    assert_eq!(done_within(&told, "run-s", 3_000).await.unwrap()["code"], 0);
+    for _ in 0..300 {
+        if control.mem().turn_scopes.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(control.mem().turn_scopes.is_empty());
+    assert!(control.mem().scope_releases.is_empty());
+
+    // A hold whose release still waits for its tab's answer when the chat moves again follows it too, and goes at
+    // the path it moved to once the tab answers.
+    use super::super::service::turn_scope::{ScopeRelease, ScopedTurn};
+    control.mem().turn_scopes.insert(
+        "/s/boss-2.jsonl".into(),
+        ScopedTurn {
+            scope: crate::agent::TurnPermissionScope::MemoryUpkeep,
+            bot: "bot-1".into(),
+            run: "run-u".into(),
+            token: "token-u".into(),
+        },
+    );
+    control.mem().scope_releases.insert(
+        "run-u".into(),
+        ScopeRelease {
+            session_path: "/s/boss-2.jsonl".into(),
+            token: "token-u".into(),
+            tab_id: Some("boss".into()),
+        },
+    );
+    control.promote_local_session("/s/boss-2.jsonl", "/s/boss-3.jsonl");
+    assert_eq!(
+        control.mem().scope_releases["run-u"].session_path,
+        "/s/boss-3.jsonl"
+    );
+    let paths: Vec<_> = control.mem().turn_scopes.keys().cloned().collect();
+    assert_eq!(paths, ["/s/boss-3.jsonl"]);
+    control.scope_released("run-u");
+    assert!(control.mem().turn_scopes.is_empty());
+    control.host.port().close();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn a_legacy_bot_connector_runs_but_an_unmarked_timer_still_needs_confirmation() {
     let (dir, file) = upkeep_bots(None);
