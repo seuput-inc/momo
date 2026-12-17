@@ -215,6 +215,26 @@
       "parameters": {
         "type": "object",
         "properties": {
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "maxItems": 16,
+            "description": "Local skill names to bind to the first message of a new worker."
+          },
+          "mcp": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "maxItems": 64,
+            "description": "MCP server names to reference in the first message, subject to existing permissions. Does not grant access."
+          },
           "message": {
             "type": "string",
             "description": "First message; the session starts working on it at once."
@@ -281,6 +301,26 @@
             "items": {
               "type": "object",
               "properties": {
+                "skills": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "maxItems": 16,
+                  "description": "Local skill names to bind to the first message of a new worker."
+                },
+                "mcp": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "maxItems": 64,
+                  "description": "MCP server names to reference in the first message, subject to existing permissions. Does not grant access."
+                },
                 "message": {
                   "type": "string"
                 },
@@ -1955,6 +1995,24 @@
     "momo_session_open": {
       "type": "object",
       "properties": {
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "maxItems": 16
+        },
+        "mcp": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "maxItems": 64
+        },
         "message": {
           "type": "string",
           "minLength": 1,
@@ -2032,6 +2090,24 @@
           "items": {
             "type": "object",
             "properties": {
+              "skills": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "maxItems": 16
+              },
+              "mcp": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "maxItems": 64
+              },
               "message": {
                 "type": "string",
                 "minLength": 1,

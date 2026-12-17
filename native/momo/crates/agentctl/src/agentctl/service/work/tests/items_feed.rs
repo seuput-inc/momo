@@ -88,7 +88,7 @@ async fn a_paired_worker_finishes_after_receipt_and_wakes_its_sleeping_bot_once(
     host.items().commit_work("collision", work).unwrap();
     let local = host.host.state().tabs[2].clone();
     assert!(host.working_item_done_reminder(&local).is_none());
-    host.item_worker_report(&local, "done", "Wrong computer.", "local")
+    host.item_worker_report(&local, "done", "Wrong computer.", "local", None)
         .await
         .unwrap();
     assert!(
@@ -517,7 +517,7 @@ async fn usage_counts_each_linked_session_once_and_survives_worker_exit_and_arch
         })
         .unwrap();
     let caller = host.host.state().tabs[3].clone();
-    host.item_worker_report(&caller, "blocked", "Question", "report1")
+    host.item_worker_report(&caller, "blocked", "Question", "report1", None)
         .await
         .unwrap();
     for action in ["botHome", "itemsLive"] {

@@ -890,3 +890,173 @@ async fn a_review_whose_item_closed_while_it_opened_is_not_started_or_linked() {
         assert_eq!(links(&control, &item), [WORK], "{at}");
     }
 }
+
+#[tokio::test]
+async fn a_review_sent_to_the_bot_scores_the_item_holder_not_the_reviewer() {
+    scored_review(None).await;
+}
+
+#[tokio::test]
+async fn throwaway_done_scores_only_an_unambiguous_first_line_review() {
+    for reply in [
+        "APPROVE\nChecked.\nResult: ok",
+        "**판정: `CHANGES_REQUESTED`**\nResult: ok",
+        "Notes\nAPPROVE",
+        "APPROVE\nCHANGES_REQUESTED",
+    ] {
+        scored_review(Some(reply)).await;
+    }
+}
+
+async fn scored_review(reply: Option<&str>) {
+    let root = Scratch::new();
+    let (control, _, folder, _, item) = assigned(&root).await;
+    for (name, tab) in [("build", "work1"), ("audit", "look1")] {
+        let dir = root.0.join(".momo/skills").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "Check the result.").unwrap();
+        if tab == "look1" {
+            done(&control, "work1", "Ready.").await;
+            let opened = open(
+                &control,
+                json!({"item":item,"model":"review","worktree":false,"throwaway":reply.is_some()}),
+                None,
+            )
+            .await;
+            assert!(!opened.is_error, "{}", opened.text);
+            show(&control, &world(&folder, json!({}), json!({})));
+        }
+        let view = control
+            .run(
+                tab,
+                "momo_skill",
+                json!({"scope":"global","action":"view","name":name}),
+                None,
+            )
+            .await;
+        assert!(!view.is_error, "{}", view.text);
+    }
+    if let Some(answer) = reply {
+        show(
+            &control,
+            &world(
+                &folder,
+                json!({}),
+                json!({"autoClosable":true,"agentWorker":true,"lastRun":{"id":2,"stopReason":"stop","reply":answer}}),
+            ),
+        );
+        control.auto_close("bot1").await.unwrap();
+        let mail = control
+            .mailbox
+            .state("look1", "bot1")
+            .expect("automatic report")
+            .last;
+        assert!(mail.text.contains(answer), "{}", mail.text);
+    } else {
+        let review = control
+            .run(
+                "look1",
+                "momo_report",
+                json!({"kind":"review","text":"CHANGES_REQUESTED"}),
+                None,
+            )
+            .await;
+        assert!(!review.is_error, "{}", review.text);
+    }
+    let list = control
+        .run(
+            "bot1",
+            "momo_skill",
+            json!({"action":"list","scope":"global"}),
+            None,
+        )
+        .await;
+    let rows: Value = serde_json::from_str(&list.text).unwrap();
+    assert_eq!(rows["skills"][0]["uses"], 0);
+    let build = &rows["skills"][1];
+    match reply {
+        Some(text) if text.starts_with("APPROVE\nChecked") => assert_eq!(build["successes"], 1),
+        Some(text) if !text.starts_with("**판정") => assert_eq!(build["uses"], 0),
+        _ => assert_eq!(build["failures"], 1),
+    }
+}
+
+#[tokio::test]
+async fn a_fast_review_scores_the_holder_before_the_batch_links_its_results() {
+    let root = Scratch::new();
+    let (control, _, _, _, item) = assigned(&root).await;
+    done(&control, "work1", "Ready.").await;
+    let state = control.host.state();
+    let args = serde_json::from_value(
+        json!({"item":item,"model":"review","worktree":false,"message":"Review."}),
+    )
+    .unwrap();
+    let opened = control
+        .open_many(&state.tabs[1], &state.tabs, &[args], None, None)
+        .await
+        .unwrap();
+    assert_eq!(opened[0].tab_id, "look1");
+    // The rest of the batch has not returned and link_result has not run.
+    assert_eq!(links(&control, &item), [WORK]);
+    assert_eq!(uses_after_review(&root, &control).await, 1);
+}
+
+#[tokio::test]
+async fn a_late_review_never_scores_the_next_assignment() {
+    for (new_generation, new_session) in [(true, true), (true, false), (false, true)] {
+        let root = Scratch::new();
+        let (control, _, folder, _, item) = assigned(&root).await;
+        done(&control, "work1", "Ready.").await;
+        let opened = open(
+            &control,
+            json!({"item":item,"model":"review","worktree":false}),
+            None,
+        )
+        .await;
+        assert!(!opened.is_error, "{}", opened.text);
+        let next = if new_session { "/s/next.jsonl" } else { WORK };
+        control
+            .items()
+            .change(&item, |item| {
+                let work = item.work.as_mut().unwrap();
+                work.generation += u64::from(new_generation);
+                work.session = Some(next.into());
+            })
+            .unwrap();
+        show(
+            &control,
+            &world(&folder, json!({"sessionPath":next}), json!({})),
+        );
+        assert_eq!(
+            uses_after_review(&root, &control).await,
+            0,
+            "{new_generation} {new_session}"
+        );
+    }
+}
+
+async fn uses_after_review(root: &Scratch, control: &AgentControl) -> u64 {
+    let dir = root.0.join(".momo/skills/build");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), "Check the result.").unwrap();
+    let view = || {
+        control.run(
+            "work1",
+            "momo_skill",
+            json!({"scope":"global","action":"view","name":"build"}),
+            None,
+        )
+    };
+    assert!(!view().await.is_error);
+    let review = control
+        .run(
+            "look1",
+            "momo_report",
+            json!({"kind":"review","text":"CHANGES_REQUESTED"}),
+            None,
+        )
+        .await;
+    assert!(!review.is_error, "{}", review.text);
+    let skill: Value = serde_json::from_str(&view().await.text).unwrap();
+    skill["uses"].as_u64().unwrap()
+}

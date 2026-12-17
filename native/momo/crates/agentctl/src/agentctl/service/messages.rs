@@ -51,6 +51,30 @@ use crate::agentctl::rules::pickup::parse_worker_result;
 
 mod item_mail;
 
+// A standalone decision or labelled verdict, never a mention of a possible
+// decision in the body of a review. Conflicting verdicts are inconclusive.
+fn review_decision(text: &str) -> Option<bool> {
+    let mut verdict = None;
+    for line in text.lines() {
+        let line = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '#'));
+        let label = line
+            .strip_prefix("Verdict:")
+            .or_else(|| line.strip_prefix("판정:"))
+            .unwrap_or(line)
+            .trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`'));
+        let decision = match label {
+            "APPROVE" => true,
+            "CHANGES_REQUESTED" => false,
+            _ => continue,
+        };
+        if verdict.is_some_and(|previous| previous != decision) {
+            return None;
+        }
+        verdict = Some(decision);
+    }
+    verdict
+}
+
 pub(super) fn sender<'a>(bots: &'a Bots, caller: &'a ControlTab) -> (&'a str, Option<&'a str>) {
     if caller.device.is_none()
         && caller.session_path.is_some()
@@ -1389,6 +1413,11 @@ impl AgentControl {
                 mem.settle_owed.remove(&caller.tab_id);
             }
         }
+        let checked = args
+            .checks
+            .as_deref()
+            .filter(|checks| !checks.is_empty() && kind_name == "done")
+            .map(|checks| checks.iter().all(|c| c.passed));
         // A session a bot's item links says how its work ended: the item's Activity shows it.
         // Keyed by the report's id, so a report resent after a quit (the receiver may or may not have kept it, this
         // launch's mailbox remembers nothing) adds its item event exactly once.
@@ -1399,8 +1428,40 @@ impl AgentControl {
             )
             && (kind_name == "done" || kind_name == "blocked")
         {
-            self.item_worker_report(caller, kind_name, &args.text, &mail.id)
+            self.item_worker_report(caller, kind_name, &args.text, &mail.id, checked)
                 .await?;
+        }
+        if matches!(outcome, Posted::Delivered | Posted::Queued) {
+            if let Some(passed) = checked {
+                self.skill_evidence(caller, format!("report:{}", mail.id), passed)
+                    .await;
+            }
+            // One-off reviewers finish through auto_done, which deliberately
+            // sends a normal done report. Keep its mailbox and cleanup semantics.
+            let automatic_review = kind_name == "done"
+                && to_parent
+                && checked.is_none()
+                && self.mem().throwaway.contains(&caller.tab_id)
+                && args
+                    .text
+                    .trim_start()
+                    .lines()
+                    .next()
+                    .and_then(review_decision)
+                    .is_some();
+            if !peer
+                && (args.kind == "review" || automatic_review)
+                && let Some(passed) = review_decision(&args.text)
+            {
+                let sibling = if to_parent { None } else { to_tab };
+                if let Some(opener) = parent.as_deref()
+                    && (to_parent || sibling.is_some())
+                    && let Some(tab) = &self.review_subject(caller, opener, sibling)
+                {
+                    self.skill_evidence(tab, format!("review:{}", mail.id), passed)
+                        .await;
+                }
+            }
         }
         if let Some(parent) = &parent {
             self.host.review_changed(parent);

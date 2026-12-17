@@ -1,7 +1,13 @@
 //! Momo routes its skills into every local backend. Revision-specific outcomes
 //! break close ties between matching procedures.
 use super::super::{capabilities, cut, len16};
-use super::{AgentControl, ControlTab, Scope, bot_files, names};
+use super::{
+    AgentControl, ControlTab, Scope,
+    attribution::{Exposure, session_id},
+    bot_files,
+    hub::Target,
+    names,
+};
 use crate::relock::Relock;
 use capabilities::{Capability, CapabilityKind, CapabilityStatus, Frequencies};
 use std::{
@@ -76,7 +82,14 @@ impl<'a> Document<'a> {
                                 let _ = write!(values, " {value}");
                             }
                         }
-                        "disable-model-invocation" => doc.manual = value == "true",
+                        "disable-model-invocation" => {
+                            // A YAML comment starts after whitespace, outside the plain scalar.
+                            let flag = value
+                                .split_once('#')
+                                .filter(|(before, _)| before.ends_with(char::is_whitespace))
+                                .map_or(value, |(before, _)| before.trim_end());
+                            doc.manual |= flag.eq_ignore_ascii_case("true");
+                        }
                         _ => (),
                     }
                 }
@@ -406,7 +419,7 @@ impl Index {
     }
 }
 
-fn session_key(control: &AgentControl, target: &ControlTab) -> String {
+pub(super) fn session_key(control: &AgentControl, target: &ControlTab) -> String {
     let state = control.host.state();
     let id = state
         .summary_of(target)
@@ -458,11 +471,7 @@ impl AgentControl {
 }
 
 enum Source {
-    Local {
-        folder: PathBuf,
-        file: String,
-        key: String,
-    },
+    Local { target: Arc<Target>, key: String },
     Builtin(&'static str),
 }
 struct Candidate {
@@ -491,12 +500,46 @@ impl Candidate {
         }
     }
 
+    fn expose(&self, control: &AgentControl, tab: &ControlTab, stage: Exposure) -> Option<String> {
+        let Source::Local { target, key } = &self.source else {
+            return None;
+        };
+        let mut store = control.skills.relock();
+        let text = bot_files::read_text(&target.folder, &target.scope.file(&self.name)).ok()??;
+        let mut history = store.load(key, &text, false).ok()?;
+        if history.digest() != self.hint.digest {
+            return None;
+        }
+        let doc = Document::parse(&text);
+        let body = doc.body;
+        if doc.manual || body.is_empty() {
+            return None;
+        }
+        store
+            .expose(
+                &session_id(control, tab),
+                stage,
+                target,
+                &self.name,
+                &mut history,
+            )
+            .ok()?;
+        Some(format!(
+            "{} ({}, v{})\n{}",
+            self.name,
+            target.scope.label(),
+            history.version(),
+            cut(body, 4000)
+        ))
+    }
+
     fn load(&self, control: &AgentControl, intent: &Intent) -> Option<(String, f64)> {
         let text;
         let (body, version, rate) = match &self.source {
             Source::Builtin(content) => (Document::parse(content).body, String::new(), 0.5),
-            Source::Local { folder, file, key } => {
-                text = bot_files::read_text(folder, file).ok()??;
+            Source::Local { target, key } => {
+                text =
+                    bot_files::read_text(&target.folder, &target.scope.file(&self.name)).ok()??;
                 let doc = Document::parse(&text);
                 if doc.manual {
                     return None;
@@ -695,7 +738,10 @@ impl AgentControl {
             let selected = if should_match {
                 choose(&control, &candidates, &Intent::new(&message))
                     .filter(|(c, _)| control.skills.relock().index.session(&key).claim(c))
-                    .map(|(c, detail)| (c.name.clone(), detail))
+                    .map(|(c, detail)| {
+                        c.expose(&control, target, Exposure::Routed);
+                        (c.name.clone(), detail)
+                    })
             } else {
                 None
             };
@@ -713,6 +759,51 @@ impl AgentControl {
         Some(candidates.iter().map(Candidate::capability).collect())
     }
 
+    pub(in crate::agentctl::service) async fn worker_skills(
+        &self,
+        caller: &ControlTab,
+        child: &ControlTab,
+        requested: &[String],
+    ) -> (String, Vec<String>) {
+        if requested.is_empty() {
+            return Default::default();
+        }
+        let control = self.clone();
+        let (caller, child, names) = (caller.clone(), child.clone(), requested.to_owned());
+        tokio::task::spawn_blocking(move || {
+            let _lifecycle = control.bot_moves.blocking_read();
+            let candidates = control
+                .skill_candidates(&caller, Some(&child))
+                .unwrap_or_default();
+            let mut seen = BTreeSet::new();
+            let mut warnings = Vec::new();
+            let mut note = String::new();
+            for (i, name) in names.iter().enumerate() {
+                if !seen.insert(name) {
+                    continue;
+                }
+                let matched = candidates
+                    .iter()
+                    .find(|c| &c.name == name && matches!(c.source, Source::Local { .. }));
+                if let Some(candidate) = matched
+                    && let Some(body) = candidate.expose(&control, &child, Exposure::Bound)
+                {
+                    let key = session_key(&control, &child);
+                    control.skills.relock().index.session(&key).claim(candidate);
+                    let _ = writeln!(
+                        note,
+                        "Bound skill (guidance only, no additional permissions)\n{body}"
+                    );
+                } else {
+                    warnings.push(format!("Skill unavailable (request #{})", i + 1));
+                }
+            }
+            (render(note, None, true), warnings)
+        })
+        .await
+        .unwrap_or_else(|_| (String::new(), vec!["Skill unavailable".to_string()]))
+    }
+
     fn skill_candidates(
         &self,
         caller: &ControlTab,
@@ -724,27 +815,15 @@ impl AgentControl {
         {
             return None;
         }
-        let bot = self
-            .skill_bot(caller)
-            .and_then(|id| self.bot_of_folder(&caller.cwd).filter(|bot| bot.id == id));
-        if child.is_some() && bot.is_none() {
+        if child.is_some_and(|worker| !worker.still_new_worker() || self.worker_revoked(worker))
+            || self.worker_revoked(caller)
+        {
             return None;
         }
         let mut result = Vec::new();
-        let mut projects = BTreeSet::new();
-        let mut scan = |folder: &Path, scope: Scope| {
-            if !folder.is_absolute() || !bot_files::real_bot_folder(folder) {
-                return;
-            }
-            let Ok(root) = folder.canonicalize() else {
-                return;
-            };
-            if scope == Scope::Project && self.project_is_home(&folder.to_string_lossy()) {
-                return;
-            }
-            if scope != Scope::Bot && !projects.insert(root.clone()) {
-                return;
-            }
+        for target in self.skill_targets(caller, child) {
+            let folder = target.folder.as_path();
+            let scope = target.scope;
             for name in names(folder, scope).unwrap_or_default() {
                 let file = scope.file(&name);
                 let Some(hint) = self.skill_hint(folder, &file, &name) else {
@@ -759,18 +838,53 @@ impl AgentControl {
                 } else {
                     format!("configured project {}", folder.join(&file).display())
                 };
-                let key = scope.key(bot.as_ref().map(|b| b.id.as_str()), &root, &name);
+                let key = target.key(&name);
                 result.push(Candidate {
                     name,
                     hint,
                     reference,
                     source: Source::Local {
-                        folder: folder.to_owned(),
-                        file,
+                        target: target.clone(),
                         key,
                     },
                 });
             }
+        }
+        // Built-in CLI topics are available in every local session.
+        for ((name, text), hint) in BUILTINS.iter().zip(TOPICS.iter()) {
+            result.push(Candidate {
+                name: (*name).to_owned(),
+                hint: hint.clone(),
+                reference: format!("momo skills get {name}"),
+                source: Source::Builtin(text),
+            });
+        }
+        Some(result)
+    }
+
+    // The evidence index contains no paths. Resolve only trusted local roots
+    // again at delivery, including the opener's skills for a bound worker.
+    pub(super) fn skill_targets(
+        &self,
+        caller: &ControlTab,
+        child: Option<&ControlTab>,
+    ) -> Vec<Arc<Target>> {
+        let bot = self
+            .skill_bot(caller)
+            .and_then(|id| self.bot_of_folder(&caller.cwd).filter(|bot| bot.id == id));
+        let mut result = Vec::new();
+        let mut projects = BTreeSet::new();
+        let mut scan = |folder: &Path, scope: Scope| {
+            let Ok(target) = Target::new(folder, scope, bot.as_ref().map(|b| b.id.as_str())) else {
+                return;
+            };
+            if scope == Scope::Project && self.project_is_home(&folder.to_string_lossy()) {
+                return;
+            }
+            if scope != Scope::Bot && !projects.insert(target.key("")) {
+                return;
+            }
+            result.push(Arc::new(target));
         };
         if bot.is_some() {
             scan(Path::new(&caller.cwd), Scope::Bot);
@@ -785,16 +899,7 @@ impl AgentControl {
             }
         }
         scan(&self.momo_home, Scope::Global);
-        // Built-in CLI topics are available in every local session.
-        for ((name, text), hint) in BUILTINS.iter().zip(TOPICS.iter()) {
-            result.push(Candidate {
-                name: (*name).to_owned(),
-                hint: hint.clone(),
-                reference: format!("momo skills get {name}"),
-                source: Source::Builtin(text),
-            });
-        }
-        Some(result)
+        result
     }
 }
 

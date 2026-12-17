@@ -1459,3 +1459,759 @@ async fn capabilities_recheck_bot_grants_after_tools_list() {
 async fn capabilities_recheck_approval_after_tools_list() {
     revoke_during_discovery(false).await;
 }
+
+#[tokio::test]
+async fn exposure_distinguishes_routing_from_opening_a_procedure() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    call(&control, create()).await;
+    let state = control.host.state();
+    let note = control.bot_skill_context(&state.tabs[1], NAME, None).await;
+    assert!(note.contains("1. Check logs."));
+    let list = call(&control, json!({"action":"list"})).await;
+    let row = &list["skills"][0];
+    assert_eq!(row["exposures"], json!({"routed":1,"viewed":0,"bound":0}));
+    let view = json!({"action":"view","name":NAME});
+    call(&control, view.clone()).await;
+    let read = call(&control, view).await;
+    assert_eq!(read["exposures"], json!({"routed":1,"viewed":1,"bound":0}));
+    assert_eq!(read["uses"], 0);
+}
+
+fn reporting_session(control: &AgentControl, revision: u64) -> ControlTab {
+    reporting_with_policy(control, revision, false)
+}
+
+fn reporting_with_policy(control: &AgentControl, revision: u64, full: bool) -> ControlTab {
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    world["fullEnabled"] = json!(full);
+    world["parents"] = json!({"bot1":{"callerTabId":"main0001"}});
+    world["tabs"][1]["sessionPath"] = json!(format!("/s/session-{revision}.jsonl"));
+    crate::ports::apply_state(control.host.port(), revision, &world.to_string()).unwrap();
+    control.host.state().tabs[1].clone()
+}
+
+async fn checked_report(control: &AgentControl, id: &str, passed: bool) {
+    let reply = control
+        .run(
+            "bot1",
+            "momo_report",
+            json!({
+                "kind":"done","id":id,"text":"Checked.",
+                "checks":[{"command":"build","passed":true},{"command":"tests","passed":passed}]
+            }),
+            None,
+        )
+        .await;
+    assert!(!reply.is_error, "{}", reply.text);
+}
+
+#[tokio::test]
+async fn exposure_distinguishes_used_skills_and_deduplicates_report_evidence() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    let tab = reporting_session(&control, 1);
+    for name in [NAME, "used", "manual"] {
+        let mut skill = create();
+        skill["name"] = json!(name);
+        skill["scope"] = json!("project");
+        call(&control, skill).await;
+    }
+    assert!(
+        control
+            .bot_skill_context(&tab, NAME, None)
+            .await
+            .contains("1. Check logs.")
+    );
+    for name in ["used", "manual"] {
+        call(
+            &control,
+            json!({"action":"view","name":name,"scope":"project"}),
+        )
+        .await;
+    }
+    call(
+        &control,
+        json!({"action":"record_outcome","name":"manual","scope":"project","success":true}),
+    )
+    .await;
+    for _ in 0..2 {
+        checked_report(&control, "pass", true).await;
+    }
+    let list = || call(&control, json!({"action":"list","scope":"project"}));
+    let rows = list().await;
+    let rows = rows["skills"].as_array().unwrap();
+    assert_eq!(rows[0]["name"], "manual");
+    assert_eq!(rows[0]["uses"], 1);
+    assert_eq!(rows[1]["name"], NAME);
+    assert_eq!(rows[1]["uses"], 0);
+    assert_eq!(rows[2]["successes"], 1);
+    checked_report(&control, "fail", false).await;
+    let rows = list().await;
+    assert_eq!(rows["skills"][1]["uses"], 0);
+    assert_eq!(rows["skills"][2]["failures"], 1);
+}
+
+#[tokio::test]
+async fn exposure_distinguishes_patch_regression_from_failures_after_recovery() {
+    patch_regression(true).await;
+}
+
+#[tokio::test]
+async fn a_rollback_requires_full_control_or_remains_a_candidate() {
+    patch_regression(false).await;
+}
+
+async fn patch_regression(full: bool) {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    let mut skill = create();
+    skill["scope"] = json!("project");
+    call(&control, skill).await;
+    let view = || {
+        call(
+            &control,
+            json!({"action":"view","name":NAME,"scope":"project"}),
+        )
+    };
+    let original = view().await;
+    for i in 1..=2 {
+        reporting_with_policy(&control, i, full);
+        view().await;
+        checked_report(&control, "stable", true).await;
+    }
+    call(
+        &control,
+        json!({"action":"patch","scope":"project","name":NAME,"version":1,
+        "reason":"cache miss","workaround":"Refresh cache."}),
+    )
+    .await;
+    let path = root.0.join("ada/.momo/skills/release-check/SKILL.md");
+    let patched = fs::read(&path).unwrap();
+    for i in 3..=4 {
+        reporting_with_policy(&control, i, full);
+        assert_eq!(view().await["version"], 2);
+        checked_report(&control, "regression", false).await;
+        checked_report(&control, "regression", false).await;
+    }
+    let restored = view().await;
+    if !full {
+        assert_eq!(restored["version"], 2);
+        assert_eq!(fs::read(path).unwrap(), patched);
+        assert_eq!(restored["rollback_candidate"], 1);
+        return;
+    }
+    assert_eq!(restored["version"], 3);
+    assert_eq!(restored["history"][2]["action"], "auto_rollback");
+    assert_eq!(restored["content"], original["content"]);
+    assert_eq!(restored["history"][1]["counts"]["failures"], 2);
+    for i in 5..=7 {
+        reporting_with_policy(&control, i, full);
+        view().await;
+        checked_report(&control, "later", false).await;
+    }
+    assert_eq!(view().await["version"], 3);
+}
+
+#[tokio::test]
+async fn exposure_distinguishes_bound_procedures_and_only_admits_allowed_mcp() {
+    let root = Scratch::new();
+    let receiver = Arc::new(Mutex::new(None));
+    let worker = bot_flow::worker_main(receiver.clone());
+    let (control, asked, id) = ada(&root, Mails::default(), move |method, args| {
+        approve(method, args).or_else(|| worker(method, args))
+    })
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    control.bots().change(&id, |bot| {
+        bot.host_mcp = Some(vec!["allowed".into(), "signin".into(), "absent".into()])
+    });
+    fs::create_dir_all(root.0.join(".momo")).unwrap();
+    let config = json!({"mcpServers":{
+        "allowed":{"command":"never-start","cwd":root.0},
+        "denied":{"command":"never-start"},
+        "signin":{"type":"http","url":"https://example.invalid/mcp","oauth":{}}
+    }});
+    fs::write(root.0.join(".momo/mcp.json"), config.to_string()).unwrap();
+    call(&control, create()).await;
+    assert!(
+        !control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({"action":"add","title":"Prepare output"}),
+                None
+            )
+            .await
+            .is_error
+    );
+    let opened = control
+        .run(
+            "bot1",
+            "momo_session_open",
+            json!({
+                "item":"1","worktree":false,"message":"Prepare output.",
+                "skills":[NAME,"absent"],"mcp":["allowed","denied","signin","absent"]
+            }),
+            None,
+        )
+        .await;
+    receiver.lock().unwrap().take();
+    assert!(!opened.is_error, "{}", opened.text);
+    let brief = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(method, args)| method == "command" && args["command"]["type"] == "prompt")
+        .unwrap()
+        .1["command"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        brief.contains("1. Check logs.") && brief.contains("2. Run tests."),
+        "{brief}"
+    );
+    assert!(brief.contains("MCP bindings [\"allowed\"]"), "{brief}");
+    for warning in [
+        "not_allowed",
+        "sign_in_needed",
+        "not_installed",
+        "Skill unavailable",
+    ] {
+        assert!(
+            opened.text.contains(warning) && brief.contains(warning),
+            "{} / {brief}",
+            opened.text
+        );
+    }
+    assert!(!brief.contains("never-start") && !brief.contains("example.invalid"));
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let done = control.run("work1","momo_report",json!({"kind":"done","id":"one","text":"Done","checks":[{"command":"check","passed":true}]}),None).await;
+    assert!(!done.is_error, "{}", done.text);
+    let list = call(&control, json!({"action":"list"})).await;
+    assert_eq!(list["skills"][0]["exposures"]["bound"], 1);
+    assert_eq!(list["skills"][0]["successes"], 1);
+}
+
+#[tokio::test]
+async fn exposure_distinguishes_verified_recovery_from_untrusted_work_notes() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    let item = |args| control.run("bot1", "momo_item", args, None);
+    let private = "Authorization: Bearer pretend-value /Users/tester/token api_key=private-value";
+    assert!(
+        !item(json!({"action":"add","title":private,"done_means":"private criterion"}))
+            .await
+            .is_error
+    );
+    for text in [
+        "FAIL: cache miss token=do-not-copy",
+        "FIX: rebuild cache C:\\Users\\tester",
+        "PASS: 10 tests verified by Private Name",
+    ] {
+        assert!(
+            !item(json!({"action":"comment","item":"1","text":text}))
+                .await
+                .is_error
+        );
+    }
+    let done = item(json!({"action":"done","item":"1"})).await;
+    let candidate = done
+        .text
+        .split_once("Skill candidate")
+        .expect("verified fix")
+        .1;
+    assert!(
+        candidate.contains("patch")
+            && candidate.contains("failure")
+            && candidate.contains("workaround")
+            && candidate.contains("verified_pass"),
+        "{candidate}"
+    );
+    assert!(candidate.contains("cache"), "{candidate}");
+    for forbidden in [
+        "private-value",
+        "private criterion",
+        "pretend",
+        "tester",
+        "Private Name",
+        "do-not-copy",
+        "Authorization",
+        "api_key",
+    ] {
+        assert!(!candidate.contains(forbidden), "{candidate}");
+    }
+}
+
+#[test]
+fn worker_binding_schemas_accept_single_and_batched_requests_only_as_string_lists() {
+    use crate::agentctl::service::desktop;
+    let schemas = desktop::host_tools(true);
+    let schema = &schemas
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "momo_session_open")
+        .unwrap()["parameters"]["properties"];
+    let parse =
+        |args: Value| desktop::args::parse(&json!({"tool":"momo_session_open","args":args}));
+    for props in [schema, &schema["sessions"]["items"]["properties"]] {
+        for name in ["skills", "mcp"] {
+            assert_eq!(props[name]["type"], "array");
+            assert_eq!(props[name]["items"]["type"], "string");
+        }
+    }
+    let request = json!({"message":"check","skills":[NAME],"mcp":["notes"]});
+    for args in [
+        request.clone(),
+        json!({"sessions":[request]}),
+        json!({"message":"legacy"}),
+    ] {
+        assert_eq!(parse(args.clone())["args"], args);
+    }
+    for args in [
+        json!({"skills":"bad"}),
+        json!({"sessions":[{"mcp":[{}]}]}),
+        json!({"skills":[NAME],"sessions":[{}]}),
+    ] {
+        assert_eq!(parse(args)["ok"], false);
+    }
+}
+
+#[tokio::test]
+async fn owner_correction_counts_once_after_commit_and_never_copies_the_note() {
+    let root = Scratch::new();
+    let (control, _, bot) = ada(&root, Mails::default(), approve).await;
+    call(&control, create()).await;
+    call(&control, json!({"action":"view","name":NAME})).await;
+    let result = control
+        .run(
+            "bot1",
+            "momo_item",
+            json!({"action":"add","title":"Prepare"}),
+            None,
+        )
+        .await;
+    assert!(!result.is_error, "{}", result.text);
+    let id = control.items().find(&bot, "1").unwrap().unwrap().id.clone();
+    for (i, comment) in [
+        "수정 필요 없습니다. 승인합니다.",
+        "수정해 주셔서 감사합니다. 승인합니다.",
+        "잘못된 부분이 없습니다.",
+        "수정 필요 없습니다.",
+        "수정해 주셔서 감사합니다.",
+        "수정 없이 승인합니다",
+        "변경 없이 승인합니다",
+        "Approved without changes",
+        "no fixes needed",
+        "No correction needed",
+        "Don't change this",
+    ]
+    .iter()
+    .enumerate()
+    {
+        control.bots_command(json!({"action":"item","id":id,"requestId":format!("approved-{i}"),"comment":comment})).await.unwrap();
+        let view = call(&control, json!({"action":"view","name":NAME})).await;
+        assert_eq!(view["uses"], 0, "{comment}");
+    }
+    let request = json!({"action":"item","id":id,"requestId":"correct","comment":"Wrong output, remove private-example."});
+    for _ in 0..2 {
+        control.bots_command(request.clone()).await.unwrap();
+    }
+    let view = call(&control, json!({"action":"view","name":NAME})).await;
+    assert_eq!(view["failures"], 1);
+    assert!(!view.to_string().contains("private-example"));
+}
+
+#[tokio::test]
+async fn a_review_with_no_holder_never_scores_the_reviewer() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    reporting_session(&control, 1);
+    let mut skill = create();
+    skill["scope"] = json!("project");
+    call(&control, skill).await;
+    let view = || {
+        call(
+            &control,
+            json!({"action":"view","scope":"project","name":NAME}),
+        )
+    };
+    view().await;
+    let review = |text: &str| {
+        control.run(
+            "bot1",
+            "momo_report",
+            json!({"kind":"review","text":text}),
+            None,
+        )
+    };
+    for text in [
+        "I didn't APPROVE",
+        "APPROVE\nCHANGES_REQUESTED",
+        "**판정: `APPROVE`**",
+        "CHANGES_REQUESTED",
+    ] {
+        let result = review(text).await;
+        assert!(!result.is_error, "{}", result.text);
+    }
+    let current = view().await;
+    assert_eq!(current["uses"], 0);
+    call(&control,json!({"action":"patch","scope":"project","name":NAME,"reason":"cache","workaround":"Rebuild."})).await;
+    checked_report(&control, "old-revision", true).await;
+    let current = view().await;
+    assert_eq!(current["uses"], 0);
+    assert_eq!(current["history"][1]["counts"]["successes"], 0);
+}
+
+#[tokio::test]
+async fn merging_a_worker_credits_its_view_and_never_the_opener() {
+    let root = Scratch::new();
+    let mut world = family();
+    let project = root.0.join("project");
+    fs::create_dir_all(&project).unwrap();
+    for tab in world["tabs"].as_array_mut().unwrap() {
+        tab["cwd"] = json!(project);
+    }
+    let (control, _) = rig_files(
+        world,
+        Caps::default(),
+        &bot_files(&root),
+        main_of(|method, _| {
+            (method == "mergeBranch").then(|| json!({"merged":true,"sha":"abcd123"}))
+        }),
+    );
+    let skill = |tab: &'static str, args: Value| control.run(tab, TOOL, args, None);
+    for name in [NAME, "other"] {
+        let mut args = create();
+        args["name"] = json!(name);
+        let created = skill("main0001", args).await;
+        assert!(!created.is_error, "{}", created.text);
+        let caller = if name == NAME { "alpha001" } else { "main0001" };
+        assert!(
+            !skill(caller, json!({"action":"view","name":name}))
+                .await
+                .is_error
+        );
+    }
+    let (text, error) = run(&control, "momo_merge", json!({"session":"alpha001"})).await;
+    assert!(!error, "{text}");
+    let list = skill("main0001", json!({"action":"list"})).await;
+    let list: Value = serde_json::from_str(&list.text).unwrap();
+    assert_eq!(list["skills"][0]["uses"], 0);
+    assert_eq!(list["skills"][1]["successes"], 1);
+}
+
+#[tokio::test]
+async fn worker_bindings_cannot_widen_a_read_only_openers_session() {
+    let root = Scratch::new();
+    let (control, caller) = direct_chat(&root, "read-only");
+    fs::write(
+        root.0.join(".momo/mcp.json"),
+        json!({"mcpServers":{"notes":{"command":"never-start"}}}).to_string(),
+    )
+    .unwrap();
+    let state = control.host.state();
+    let (bound, warnings) = control
+        .worker_mcp_bindings(&caller, &state.tabs[3], &["notes".into()])
+        .await;
+    assert!(bound.is_empty(), "{bound:?}");
+    assert!(
+        warnings.iter().any(|s| s.contains("not_allowed")),
+        "{warnings:?}"
+    );
+}
+
+#[tokio::test]
+async fn worker_bindings_distinguish_project_relative_stdio_servers() {
+    let root = Scratch::new();
+    let mut world = bot_world(root.0.join("one").to_str().unwrap());
+    world["tabs"][3]["cwd"] = json!(root.0.join("two"));
+    let (control, _) = rig_files(
+        world,
+        Caps::default(),
+        &bot_files(&root),
+        main_of(|_, _| None),
+    );
+    let state = control.host.state();
+    for tab in [1, 3] {
+        let path = Path::new(&state.tabs[tab].cwd);
+        fs::create_dir_all(path.join(".momo")).unwrap();
+        fs::write(path.join("server.js"), format!("// project {tab}")).unwrap();
+        let config = json!({"mcpServers":{
+            "relative":{"command":"node","args":["./server.js"]},
+            "subdir":{"command":"node","args":["server.js"],"cwd":"./scripts"},
+            "same":{"command":"node","args":["server.js"],"cwd":root.0},
+            "remote":{"type":"http","url":"https://example.invalid/mcp"}
+        }});
+        fs::write(path.join(".momo/mcp.json"), config.to_string()).unwrap();
+    }
+    let (bound, warnings) = control
+        .worker_mcp_bindings(
+            &state.tabs[1],
+            &state.tabs[3],
+            &[
+                "relative".into(),
+                "subdir".into(),
+                "same".into(),
+                "remote".into(),
+            ],
+        )
+        .await;
+    assert_eq!(bound, ["same", "remote"]);
+    assert_eq!(warnings.len(), 2);
+    assert!(
+        warnings
+            .iter()
+            .all(|s| s.contains("not_allowed") && !s.contains("server.js"))
+    );
+}
+
+#[tokio::test]
+async fn worker_bindings_require_both_cli_modes_and_identical_server_definitions() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    for (index, mode, shadow) in [
+        (1, "read-only", false),
+        (3, "read-only", false),
+        (3, "unknown", false),
+        (1, "yolo", true),
+        (1, "yolo", false),
+    ] {
+        let root = Scratch::new();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let (control, caller) = mcp_chat(&root, mode, backend);
+        let mut world = bot_world(&caller.cwd);
+        world["tabs"][index]["backend"] = json!(backend);
+        world["tabs"][3]["cwd"] = json!(root.0.join("other"));
+        crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+        let state = control.host.state();
+        for (tab, command) in [(1, "first"), (3, if shadow { "second" } else { "first" })] {
+            let path = Path::new(&state.tabs[tab].cwd).join(".momo");
+            fs::create_dir_all(&path).unwrap();
+            fs::write(
+                path.join("mcp.json"),
+                json!({"mcpServers":{"shared":{"command":command,"cwd":root.0}}}).to_string(),
+            )
+            .unwrap();
+        }
+        let (bound, warnings) = control
+            .worker_mcp_bindings(&state.tabs[1], &state.tabs[3], &["shared".into()])
+            .await;
+        if mode == "yolo" && !shadow {
+            assert_eq!(bound, ["shared"], "{warnings:?}");
+        } else {
+            assert!(
+                bound.is_empty() && warnings.iter().any(|s| s.contains("not_allowed")),
+                "{index} {mode} {shadow}: {bound:?} {warnings:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn worker_bindings_exclude_manual_only_skills() {
+    for flag in ["true # manual only", "True", "TRUE", "true"] {
+        let root = Scratch::new();
+        let (control, _, _) = ada(&root, Mails::default(), approve).await;
+        let dir = root.0.join("ada/skills/manual-only");
+        fs::create_dir_all(&dir).unwrap();
+        let text = format!(
+            "---\ndescription: Manual\ndisable-model-invocation: {flag}\n---\nPrivate instructions"
+        );
+        fs::write(dir.join("SKILL.md"), text).unwrap();
+        let state = control.host.state();
+        let routed = control
+            .bot_skill_context(&state.tabs[1], "manual-only", None)
+            .await;
+        assert!(!routed.contains("Private instructions"), "{flag}: {routed}");
+        let (brief, warnings) = control
+            .worker_skills(&state.tabs[1], &state.tabs[3], &["manual-only".into()])
+            .await;
+        assert!(
+            !brief.contains("Private instructions") && !warnings.is_empty(),
+            "{brief}"
+        );
+        let list = call(&control, json!({"action":"list"})).await;
+        assert_eq!(list["skills"][0]["exposures"]["bound"], 0);
+        assert_eq!(list["skills"][0]["exposures"]["routed"], 0);
+    }
+}
+
+#[tokio::test]
+async fn checked_done_before_manual_outcome_is_one_use_even_after_reopen() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let (control, _, _) = ada_in(&root, &files, Mails::default(), approve).await;
+    let mut skill = create();
+    skill["scope"] = json!("project");
+    call(&control, skill).await;
+    let tab = reporting_session(&control, 1);
+    call(
+        &control,
+        json!({"action":"view","scope":"project","name":NAME}),
+    )
+    .await;
+    checked_report(&control, "automatic", true).await;
+    drop(control);
+    let (control, _) = rig_files(
+        bot_world(&tab.cwd),
+        Caps::default(),
+        &files,
+        bots_main(Mails::default(), approve),
+    );
+    reporting_session(&control, 1);
+    let manual = call(
+        &control,
+        json!({"action":"record_outcome","scope":"project","name":NAME,"success":true}),
+    )
+    .await;
+    assert_eq!(manual["uses"], 1);
+    assert_eq!(manual["successes"], 1);
+}
+
+async fn bound_worker_evidence(promote: bool, reopen: bool) {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let (mut control, _, _) = ada_in(&root, &files, Mails::default(), approve).await;
+    call(&control, create()).await;
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    let pending = "momo-pending-example";
+    let real = "confirmed-session";
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    world["tabs"][3]["sessionPath"] = json!(pending);
+    world["tabs"][3]["backend"] = json!(crate::agent::BackendId::ProviderCli(
+        crate::agent::ProviderCliKind::Codex
+    ));
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let state = control.host.state();
+    let (brief, _) = control
+        .worker_skills(&state.tabs[1], &state.tabs[3], &[NAME.into()])
+        .await;
+    assert!(brief.contains("Check logs."), "{brief}");
+    if promote {
+        control.promote_local_session(pending, real);
+        world["tabs"][3]["sessionPath"] = json!(real);
+    }
+    if reopen {
+        drop(control);
+        control = rig_files(
+            world.clone(),
+            Caps::default(),
+            &files,
+            bots_main(Mails::default(), approve),
+        )
+        .0;
+    }
+    crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+    let done = control.run("work1","momo_report",json!({"kind":"done","id":"verified","text":"Done","checks":[{"command":"test","passed":true}]}),None).await;
+    assert!(!done.is_error, "{}", done.text);
+    let list = call(&control, json!({"action":"list"})).await;
+    assert_eq!(list["skills"][0]["successes"], 1, "{list}");
+    world["tabs"][3]["sessionPath"] = json!(if promote { pending } else { "unrelated" });
+    crate::ports::apply_state(control.host.port(), 3, &world.to_string()).unwrap();
+    let later = control.run("work1","momo_report",json!({"kind":"done","id":"other","text":"Done","checks":[{"command":"test","passed":false}]}),None).await;
+    assert!(!later.is_error, "{}", later.text);
+    assert_eq!(
+        call(&control, json!({"action":"list"})).await["skills"][0]["uses"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn bound_worker_follows_only_a_confirmed_session_promotion() {
+    bound_worker_evidence(true, false).await;
+}
+
+#[tokio::test]
+async fn bound_worker_recovers_its_use_from_disk() {
+    bound_worker_evidence(false, true).await;
+    bound_worker_evidence(true, true).await;
+}
+
+#[tokio::test]
+async fn skipped_tests_are_not_a_verified_recovery() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    let item = |args| control.run("bot1", "momo_item", args, None);
+    for (i, note) in [
+        "PASS: 0 tests passed",
+        "PASS: no tests passed",
+        "통과: 테스트 통과 안 됨",
+        "PASS: tests skipped",
+        "PASS: checks not run",
+        "PASS: tests failed",
+        "통과: 테스트 생략",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = (i + 1).to_string();
+        assert!(
+            !item(json!({"action":"add","title":"Verify"}))
+                .await
+                .is_error
+        );
+        for text in ["FAIL: cache miss", "FIX: rebuild cache", note] {
+            assert!(
+                !item(json!({"action":"comment","item":id,"text":text}))
+                    .await
+                    .is_error
+            );
+        }
+        let done = item(json!({"action":"done","item":id})).await;
+        assert!(
+            !done.is_error && !done.text.contains("verified_pass"),
+            "{note} {}",
+            done.text
+        );
+    }
+}
+
+#[tokio::test]
+async fn private_manual_reasons_never_reach_history_or_archived_patches() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    call(&control, create()).await;
+    let secrets = [
+        "Authorization: Bearer fixture-value",
+        "api_key=fixture-value",
+        "/Users/sample/private",
+        r"C:\Users\sample\private",
+        "Example Person",
+    ];
+    for reason in secrets {
+        let outcome = call(
+            &control,
+            json!({"action":"record_outcome","name":NAME,"success":false,"reason":reason}),
+        )
+        .await;
+        assert!(!outcome.to_string().contains(reason));
+        call(
+            &control,
+            json!({"action":"patch","name":NAME,"reason":reason,"workaround":"Rebuild the cache."}),
+        )
+        .await;
+        for file in fs::read_dir(root.0.join("skill-history")).unwrap() {
+            let data = fs::read_to_string(file.unwrap().path()).unwrap();
+            for token in [
+                "Authorization",
+                "fixture-value",
+                "api_key",
+                "sample",
+                "Example Person",
+            ] {
+                assert!(!data.contains(token), "{token}");
+            }
+        }
+    }
+    let view = call(&control, json!({"action":"view","name":NAME})).await;
+    assert_eq!(view["version"], 6);
+    assert!(
+        view["history"].as_array().unwrap()[1..]
+            .iter()
+            .all(|rev| rev["reason"] == "[redacted]")
+    );
+}

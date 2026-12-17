@@ -37,6 +37,7 @@ use crate::agentctl::journal::items::{
 };
 use crate::agentctl::rules::mail::{Mail, MailKind, mail_text};
 use crate::aimemory::value::iso;
+use crate::relock::Relock;
 
 /// An item's title, at most.
 pub const TITLE_MAX: usize = 200;
@@ -320,6 +321,44 @@ impl AgentControl {
     }
 }
 
+/// What a review was opened to judge. A board link can appear after the
+/// verdict, and stays there when a different generation takes over.
+#[derive(Clone)]
+pub(in crate::agentctl::service) struct ReviewTarget {
+    pub item: String,
+    generation: u64,
+    session: String,
+    device: Option<String>,
+}
+
+impl ReviewTarget {
+    pub fn new(item: &str, work: &ItemWork, session: &str) -> Self {
+        Self {
+            item: item.into(),
+            generation: work.generation,
+            session: session.into(),
+            device: work.device.clone(),
+        }
+    }
+
+    pub fn current<'a>(&self, item: &'a ItemRecord) -> Option<&'a ItemWork> {
+        item.work.as_ref().filter(|work| {
+            item.id == self.item
+                && item.is_open()
+                && work.authorized()
+                && work.generation == self.generation
+                && work.device == self.device
+                && work.session.as_ref() == Some(&self.session)
+        })
+    }
+
+    pub(super) fn promote(&mut self, old: &str, new: &str) {
+        if self.device.is_none() && self.session == old {
+            self.session = new.into();
+        }
+    }
+}
+
 /// The tab matching `work`'s device, `accepted_tab`/`former_ids`, or `work.session`, regardless of `released`.
 fn matches_work(tab: &ControlTab, work: &ItemWork) -> bool {
     tab.device == work.device
@@ -380,6 +419,7 @@ fn record_worker_event(
     kind: &str,
     text: &str,
     report: &str,
+    checks: Option<bool>,
     now: f64,
 ) {
     let at = iso(now.max(0.0) as u64);
@@ -399,6 +439,14 @@ fn record_worker_event(
     event.link = Some(link.to_owned());
     event.state = Some(kind.to_owned());
     event.report = Some(report.to_owned());
+    event.note = checks.map(|passed| {
+        if passed {
+            episode::PASSED
+        } else {
+            episode::FAILED
+        }
+        .into()
+    });
     item.version += 1;
     item.updated_at = at;
     item.touched = now;
@@ -1646,7 +1694,7 @@ impl AgentControl {
         mail.instruction = Some(
             "Check the worker and its saved work before retrying or reassigning this item.".into(),
         );
-        record_worker_event(&mut item, session, "blocked", &text, &report, now);
+        record_worker_event(&mut item, session, "blocked", &text, &report, None, now);
         store.commit_owner_scoped(vec![item], None, None, &[(parent.clone(), mail)], &[], &[])?;
         drop(store);
         self.items_changed(false);
@@ -1660,6 +1708,43 @@ impl AgentControl {
         Ok(())
     }
 
+    pub(in crate::agentctl::service) fn review_subject(
+        &self,
+        reviewer: &ControlTab,
+        opener: &str,
+        sibling: Option<&ControlTab>,
+    ) -> Option<ControlTab> {
+        let pin = self.skills.relock().review_pin(&reviewer.tab_id);
+        let Some((session, target)) = pin else {
+            // An explicit sibling can be reviewed without a board assignment.
+            // Never infer a managed holder from a current link or a tab alone.
+            return sibling
+                .filter(|tab| {
+                    tab.tab_id != reviewer.tab_id && self.worker_item_finished(tab).is_none()
+                })
+                .cloned();
+        };
+        if reviewer.session_moved
+            || session
+                .as_deref()
+                .is_some_and(|id| !same_worker_session(reviewer, id))
+        {
+            return None;
+        }
+        let state = self.host.state();
+        let items = self.items();
+        let work = target.current(items.get(&target.item)?)?;
+        let holder = work_tab(&state, work)?;
+        if !same_worker_session(holder, &target.session)
+            || holder.tab_id == reviewer.tab_id
+            || state.parent_of(&holder.tab_id) != Some(opener)
+            || sibling.is_some_and(|tab| tab.tab_id != holder.tab_id)
+        {
+            return None;
+        }
+        Some(holder.clone())
+    }
+
     /// A session an item links reported to its opener that it is done or blocked: the item's Activity says so.
     pub async fn item_worker_report(
         &self,
@@ -1667,6 +1752,7 @@ impl AgentControl {
         kind: &str,
         text: &str,
         report: &str,
+        checks: Option<bool>,
     ) -> R<()> {
         let path = caller.session_path.clone().filter(|path| !path.is_empty());
         let mut targets = vec![caller.tab_id.as_str()];
@@ -1705,7 +1791,7 @@ impl AgentControl {
                 return Ok(());
             }
             let updated = store.change(&id, |item| {
-                record_worker_event(item, &link, kind, text, report, now);
+                record_worker_event(item, &link, kind, text, report, checks, now);
                 keep_tokens(item, caller, tokens);
             })?;
             changed |= updated.is_some();
@@ -1725,7 +1811,19 @@ impl AgentControl {
     /// The owner's change to one item (`id`) or several (`ids`), `BotsRequest` `item`: mailed once to each item's
     /// chat, an answer as a turn. Answers `question_changed` when an answer names a question the bot replaced.
     pub(super) async fn owner_item(&self, request: &Value, archived: bool) -> R<Value> {
-        let (refused, sessions, finished) = self.commit_owner_item(request, archived).await?;
+        let mut corrections = Vec::new();
+        let (refused, sessions, finished) = self
+            .commit_owner_item(request, archived, &mut corrections)
+            .await?;
+        // Attribute only after the owner transaction commits and releases the item lock.
+        for (path, id) in corrections {
+            let state = self.host.state();
+            if let Some(tab) = state.tabs.iter().find(|t| {
+                t.device.is_none() && !t.viewing && t.session_path.as_deref() == Some(&path)
+            }) {
+                self.skill_evidence(tab, id, false).await;
+            }
+        }
         for session in &sessions {
             self.deliver_item_mail(session).await;
         }
@@ -1748,6 +1846,7 @@ impl AgentControl {
         &self,
         request: &Value,
         archived: bool,
+        corrections: &mut Vec<(String, String)>,
     ) -> R<(Option<&'static str>, Vec<String>, Vec<String>)> {
         let ids: Vec<&str> = match request.get("ids").and_then(Value::as_array) {
             Some(ids) => ids.iter().filter_map(Value::as_str).collect(),
@@ -2063,6 +2162,22 @@ impl AgentControl {
                 mails.push((item.session.clone(), mail));
                 (index, 0)
             });
+            if item
+                .events
+                .iter()
+                .rev()
+                .take_while(|event| event.id == 0)
+                .any(episode::correction)
+            {
+                let target = match &found.work {
+                    None => Some(&found.session),
+                    Some(work) if work.device.is_none() => work.session.as_ref(),
+                    _ => None,
+                };
+                if let Some(path) = target {
+                    corrections.push((path.clone(), format!("owner:{}:{}", item.id, item.version)));
+                }
+            }
             if let std::collections::hash_map::Entry::Vacant(slot) = skill_hints.entry(*index)
                 && let Some(hint) = episode::proposal(&item, &store, now, true)
             {

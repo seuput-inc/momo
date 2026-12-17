@@ -2,7 +2,7 @@
 pub use crate::agent::user_mcp::{Capability, CapabilityKind, CapabilityStatus};
 use crate::agent::{
     ApprovalMode, BackendId, SessionSpec, bot_guard,
-    user_mcp::{UserMcp, UserMcpSkip, UserMcpSource, discover_mcp_tools},
+    user_mcp::{UserMcp, UserMcpSkip, UserMcpSource, UserMcpTransport, discover_mcp_tools},
 };
 use crate::agentctl::service::work::{AgentControl, ControlTab, bot_memory::key_words};
 use crate::agentctl::service::{a2ui, desktop, host::HostState, types::Tool};
@@ -286,6 +286,32 @@ pub(super) fn servers(
 ) -> Vec<Capability> {
     projection(source, target, mode, Purpose::Session)
         .server_capabilities(target.backend.unwrap_or(BackendId::Omp))
+}
+
+// Capture status and resolved transport identity from the same read. A project
+// can override a user server or another project's server of the same name.
+pub(super) fn binding_servers(
+    source: &UserMcpSource,
+    target: &ControlTab,
+    mode: ApprovalMode,
+) -> (Vec<Capability>, BTreeMap<String, String>) {
+    let mut mcp = projection(source, target, mode, Purpose::Session);
+    // Match McpClient::connect: stdio resolves relative executables and
+    // arguments in the server's effective working directory. Resolve this
+    // only on the private fingerprint input, never in the launch configuration.
+    let root = std::path::Path::new(&target.cwd);
+    for server in &mut mcp.servers {
+        if let UserMcpTransport::Stdio { cwd, .. } = &mut server.transport {
+            let effective = cwd
+                .as_ref()
+                .map_or_else(|| root.to_owned(), |dir| root.join(dir));
+            *cwd = Some(effective.to_string_lossy().into_owned());
+        }
+    }
+    (
+        mcp.server_capabilities(target.backend.unwrap_or(BackendId::Omp)),
+        fingerprints(mcp),
+    )
 }
 
 pub(super) fn inventory(
