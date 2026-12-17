@@ -2,6 +2,10 @@
 //! wakeup for turns ended without `momo_report`), `#autoCloseFacts`, `#autoCloseTab`, with
 //! `#tabRow`, `#transcript` and `#deleteThrowaway`.
 
+use std::collections::{HashMap, VecDeque};
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
+
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
@@ -24,6 +28,7 @@ use crate::agentctl::rules::custody::custody_of;
 use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
 use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 use crate::agentctl::rules::tab_close::{TabCloseFacts, TabCloseStep, tab_close_step};
+use crate::relock::Relock;
 
 /// How many ids of a closed child's tab its record keeps (`MAX_CLOSED_TAB_IDS`).
 const MAX_CLOSED_TAB_IDS: usize = 9;
@@ -31,6 +36,75 @@ const MAX_CLOSED_TAB_IDS: usize = 9;
 /// The reason a child's turn that never replied to the message it was handed reports (#185).
 const UNREPLIED: &str =
     "its turn ended without replying to the last message; send the message again";
+
+/// What the passes read of a saved transcript: whether it holds any message, whether an assistant spoke in it, and
+/// how it ends.
+#[derive(Clone, Debug)]
+pub(super) struct SavedEnding {
+    pub empty: bool,
+    pub assistant: bool,
+    pub ending: TranscriptEnding,
+}
+
+impl SavedEnding {
+    fn of(messages: &[AgentMessage]) -> SavedEnding {
+        SavedEnding {
+            empty: messages.is_empty(),
+            assistant: messages.iter().any(|message| message.role == "assistant"),
+            ending: transcript_ending(messages),
+        }
+    }
+}
+
+/// A saved session file's size and modification time: omp appends each entry, and a rewrite moves the time.
+type FileStamp = (u64, SystemTime);
+
+/// Endings kept at most; the oldest goes first.
+const SAVED_ENDINGS_MAX: usize = 256;
+
+/// The ending last read from each saved session file of this computer, with the stamp the file had just before it
+/// was read (#786: each 10 s sweep read and parsed every asleep or restored child's whole journal again, and long
+/// ones held gigabytes in the core). A file whose stamp did not move is not read again.
+#[derive(Default)]
+struct SavedEndings {
+    known: HashMap<String, (FileStamp, SavedEnding)>,
+    order: VecDeque<String>,
+}
+
+static SAVED_ENDINGS: LazyLock<Mutex<SavedEndings>> = LazyLock::new(Mutex::default);
+
+impl SavedEndings {
+    fn get(&self, file: &str, stamp: FileStamp) -> Option<SavedEnding> {
+        self.known
+            .get(file)
+            .filter(|(seen, _)| *seen == stamp)
+            .map(|(_, ending)| ending.clone())
+    }
+
+    fn keep(&mut self, file: String, stamp: FileStamp, ending: SavedEnding) {
+        if self.known.insert(file.clone(), (stamp, ending)).is_none() {
+            self.order.push_back(file);
+        }
+        while self.order.len() > SAVED_ENDINGS_MAX {
+            if let Some(oldest) = self.order.pop_front() {
+                self.known.remove(&oldest);
+            }
+        }
+    }
+}
+
+/// The stamp of a saved session file this computer holds; none for a session on another computer, a journal ref or a
+/// file that is gone.
+async fn saved_stamp(tab: &ControlTab, file: &str) -> Option<FileStamp> {
+    if tab.device.is_some() || !std::path::Path::new(file).is_absolute() {
+        return None;
+    }
+    let meta = tokio::fs::metadata(file).await.ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((meta.len(), meta.modified().ok()?))
+}
 
 fn close_facts(tab: &ControlTab) -> TabCloseFacts {
     TabCloseFacts {
@@ -141,6 +215,46 @@ impl AgentControl {
         }
     }
 
+    /// The saved messages of `tab`'s session `path`, read on the computer it runs on, and whether its saved file
+    /// answered (a worker's isolated session found beside the catalog is not the file's answer).
+    async fn saved_messages(&self, tab: &ControlTab, path: &str) -> (Vec<AgentMessage>, bool) {
+        match self.host.stored_messages(&self.tab_row(tab, path)).await {
+            Ok(messages) => (messages, true),
+            Err(_) if tab.device.is_none() && tab.agent_worker => {
+                let messages = crate::sessions::ipc::isolated_worker(path)
+                    .await
+                    .map(|(_, messages)| messages)
+                    .unwrap_or_default();
+                (messages, false)
+            }
+            Err(_) => (Vec::new(), false),
+        }
+    }
+
+    /// How `tab`'s saved transcript ends, as `transcript(tab, true)` reads it. A file of this computer whose size and
+    /// modification time did not move since its last read is not read again.
+    pub(super) async fn saved_ending(&self, tab: &ControlTab) -> SavedEnding {
+        let Some(path) = tab
+            .session_path
+            .as_deref()
+            .and_then(|path| stored_session_ref(tab, path))
+        else {
+            return SavedEnding::of(&[]);
+        };
+        let stamp = saved_stamp(tab, &path).await;
+        if let Some(stamp) = stamp
+            && let Some(known) = SAVED_ENDINGS.relock().get(&path, stamp)
+        {
+            return known;
+        }
+        let (messages, answered) = self.saved_messages(tab, &path).await;
+        let ending = SavedEnding::of(&messages);
+        if answered && let Some(stamp) = stamp {
+            SAVED_ENDINGS.relock().keep(path, stamp, ending.clone());
+        }
+        ending
+    }
+
     /// `#transcript`: a child's newest messages: the saved file of one not started (on the computer it runs on),
     /// else its live omp.
     pub async fn transcript(&self, tab: &ControlTab, asleep: bool) -> Vec<AgentMessage> {
@@ -152,16 +266,7 @@ impl AgentControl {
             else {
                 return Vec::new();
             };
-            return match self.host.stored_messages(&self.tab_row(tab, &path)).await {
-                Ok(messages) => messages,
-                Err(_) if tab.device.is_none() && tab.agent_worker => {
-                    crate::sessions::ipc::isolated_worker(&path)
-                        .await
-                        .map(|(_, messages)| messages)
-                        .unwrap_or_default()
-                }
-                Err(_) => Vec::new(),
-            };
+            return self.saved_messages(tab, &path).await.0;
         }
         self.host
             .command(
@@ -868,20 +973,22 @@ impl AgentControl {
                 || run_reply.is_none()
                 || parse_worker_result(session_last).is_none())
         {
-            Some(self.transcript(tab, asleep).await)
+            Some(if asleep {
+                self.saved_ending(tab).await
+            } else {
+                SavedEnding::of(&self.transcript(tab, false).await)
+            })
         } else {
             None
         };
         // get_last_assistant_text skips empty and tool-only replies and can return a
         // previous turn's verdict. Prefer the ending of this turn when we can see it.
-        let saw_assistant = transcript
-            .as_ref()
-            .is_some_and(|rows| rows.iter().any(|row| row.role == "assistant"));
-        let ending: Option<TranscriptEnding> = transcript.as_deref().map(transcript_ending);
+        let saw_assistant = transcript.as_ref().is_some_and(|read| read.assistant);
+        let ending: Option<TranscriptEnding> = transcript.as_ref().map(|read| read.ending.clone());
         // Asleep tabs already supplied their entire history. A failed read is
         // not evidence that nobody typed into a restored session.
         let restored_touched = tab.restored
-            && ((asleep && transcript.as_ref().is_none_or(Vec::is_empty))
+            && ((asleep && transcript.as_ref().is_none_or(|read| read.empty))
                 || ending.as_ref().is_some_and(|e| e.person_prompted));
         let saved_done = tab.restored
             && ending.as_ref().is_some_and(|e| e.reported_done)
@@ -1144,8 +1251,8 @@ impl AgentControl {
         // history before closing, without blocking delivery of a live turn's
         // report on a catalog read. Asleep tabs supplied it in auto_close_facts.
         if tab.restored && tab.status != TabStatus::Asleep {
-            let saved = self.transcript(tab, true).await;
-            if saved.is_empty() || transcript_ending(&saved).person_prompted {
+            let saved = self.saved_ending(tab).await;
+            if saved.empty || saved.ending.person_prompted {
                 return Ok(());
             }
         }
@@ -1223,5 +1330,106 @@ impl AgentControl {
             split,
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    //! A saved transcript the passes read (an asleep child's, a restored one's, a resting worker's) is read from its
+    //! file again only once the file changed (#786: every 10 s sweep read and parsed each one whole).
+
+    use std::path::{Path, PathBuf};
+
+    use serde_json::{Map, Value, json};
+
+    use super::super::super::host::Caps;
+    use super::super::super::tests::{Asked, play_main, port_for};
+    use super::super::super::tuning::Tuning;
+    use super::super::super::{AgentControl, Files};
+    use crate::agentctl::journal::system_clock;
+
+    /// A saved session file under a fresh folder of its own.
+    pub(in crate::agentctl::service::work) fn saved_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("momo-saved-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("kid.jsonl");
+        std::fs::write(&file, "{\"type\":\"session\"}\n").unwrap();
+        file
+    }
+
+    /// An entry appended, as omp writes one.
+    pub(in crate::agentctl::service::work) fn append(file: &Path) {
+        use std::io::Write;
+        let mut journal = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        journal.write_all(b"{\"type\":\"message\"}\n").unwrap();
+    }
+
+    /// A control over a fake main that answers `storedMessages` with `messages`; with every ask it got.
+    pub(in crate::agentctl::service::work) fn saved_rig(
+        tabs: Vec<Value>,
+        messages: Value,
+    ) -> (AgentControl, Asked) {
+        let windows: Map<String, Value> = tabs
+            .iter()
+            .map(|tab| (tab["tabId"].as_str().unwrap().to_owned(), json!("w")))
+            .collect();
+        let state = json!({ "enabled": true, "tabs": tabs, "windowOf": windows,
+                            "parents": { "kid": { "callerTabId": "boss" } } });
+        let (port, lines) = port_for(state);
+        let asked = play_main(port.clone(), lines, move |method, _| match method {
+            "storedMessages" => Ok(messages.clone()),
+            "command" => Ok(json!({ "type": "response", "success": true, "data": {} })),
+            other => Err(format!("no {other}")),
+        });
+        let control = AgentControl::new(
+            port,
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        (control, asked)
+    }
+
+    pub(in crate::agentctl::service::work) fn saved_reads(asked: &Asked) -> usize {
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == "storedMessages")
+            .count()
+    }
+
+    pub(in crate::agentctl::service::work) fn boss() -> Value {
+        json!({ "tabId": "boss", "title": "boss", "cwd": "/w", "status": "ready", "busy": false, "asks": [],
+                "hidden": false, "sessionPath": "/s/boss.jsonl" })
+    }
+
+    #[tokio::test]
+    async fn an_asleep_child_s_saved_file_is_read_again_only_once_it_changed() {
+        let file = saved_file("asleep");
+        let kid = json!({ "tabId": "kid", "title": "kid", "cwd": "/w", "status": "asleep", "busy": false,
+                          "asks": [], "hidden": false, "sessionPath": file.to_string_lossy(),
+                          "autoClosable": true, "restored": true });
+        // The person typed into it: it stays open, pass after pass.
+        let typed = json!([
+            { "role": "user", "content": "look at the logs" },
+            { "role": "assistant", "content": "Looked.", "stopReason": "stop" }
+        ]);
+        let (control, asked) = saved_rig(vec![boss(), kid], typed);
+        control.auto_close("boss").await.unwrap();
+        assert_eq!(saved_reads(&asked), 1);
+        control.auto_close("boss").await.unwrap();
+        control.auto_close("boss").await.unwrap();
+        assert_eq!(saved_reads(&asked), 1, "the same file is not read again");
+
+        append(&file);
+        control.auto_close("boss").await.unwrap();
+        assert_eq!(saved_reads(&asked), 2, "a written file is read again");
+        control.auto_close("boss").await.unwrap();
+        assert_eq!(saved_reads(&asked), 2);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use super::{Runtime, is_outside};
+use super::Runtime;
 use crate::agentctl::service::types::ReleasedSession;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -203,19 +203,8 @@ impl Runtime {
         tokio::spawn(async move { control.retire_leftovers().await });
         for opener in self.openers() {
             self.sweep_soon(&opener);
-            if is_outside(&opener) || !self.rt().sweep_reviews.insert(opener.clone()) {
-                continue;
-            }
-            let me = self.clone();
-            tokio::spawn(async move {
-                if let Ok(review) = me.control.review(&opener).await {
-                    let last = me.rt().review_sent.get(&opener).cloned();
-                    if last.as_deref().unwrap_or(&super::no_review()) != &review {
-                        me.send_review(&opener, review);
-                    }
-                }
-                me.rt().sweep_reviews.remove(&opener);
-            });
+            // Sent only when it differs from the list last sent (`publish_review`).
+            self.sweep_review(&opener);
         }
     }
 }

@@ -116,6 +116,23 @@ fn invalid(err: serde_json::Error) -> PortError {
         code: Some("port_answer".into()),
     }
 }
+const PORT_CLOSED: &str = "port_closed";
+fn desktop_closed() -> PortError {
+    PortError {
+        message: "The desktop closed".into(),
+        code: Some(PORT_CLOSED.into()),
+    }
+}
+fn failed(fault: Fault) -> PortError {
+    PortError {
+        message: fault.message,
+        code: Some(fault.code.into_owned()),
+    }
+}
+/// Whether `error` says only that the desktop is gone (nothing to report then).
+pub fn is_closed(error: &PortError) -> bool {
+    error.code.as_deref() == Some(PORT_CLOSED)
+}
 
 impl HostPort {
     pub(super) fn new(inner: Arc<Port<HostState>>) -> Self {
@@ -129,7 +146,7 @@ impl HostPort {
     }
     /// Exercise desktop callbacks over isolated test journals without opening
     /// the machine's desktop profile.
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn test_attach(&self, invoke: Invoke) {
         self.attach(invoke);
     }
@@ -159,28 +176,60 @@ impl HostPort {
         } else {
             tokio::select! {
                 biased;
-                ()=self.inner.until_closed()=>return Err(PortError{message:"The desktop closed".into(),code:Some("port_closed".into())}),
-                result=invoke(method,value)=>result.map_err(|e|PortError{message:e.message,code:Some(e.code.into_owned())})?,
+                ()=self.inner.until_closed()=>return Err(desktop_closed()),
+                result=invoke(method,value)=>result.map_err(failed)?,
             }
         };
         to_raw_value(&result).map_err(invalid)
     }
-    pub fn tell<A: Serialize>(&self, method: &str, args: &A) {
-        let Some(invoke) = self.local.get() else {
-            return self.inner.tell(method, args);
-        };
-        let Ok(value) = serde_json::to_value(args) else {
-            return;
-        };
-        let job = invoke(method, value);
+    /// Main's callback for a tell, run in this process: over once it answered, or once the desktop closed first.
+    fn run_local<A: Serialize>(
+        &self,
+        invoke: Invoke,
+        method: &str,
+        args: &A,
+    ) -> impl Future<Output = Result<(), PortError>> + Send + 'static {
+        let job = serde_json::to_value(args)
+            .map(|value| invoke(method, value))
+            .map_err(invalid);
         let port = self.inner.clone();
-        tokio::spawn(async move {
+        async move {
+            let job = job?;
             tokio::select! {
                 biased;
-                ()=port.until_closed()=>{}
-                result=job=>if let Err(error)=result{eprintln!("agent control: {}",error.message)}
+                () = port.until_closed() => Err(desktop_closed()),
+                result = job => result.map(|_| ()).map_err(failed),
+            }
+        }
+    }
+    /// A notification, nothing waited for. In this process each runs in a task of its own, so two may be applied in
+    /// either order: a caller whose order matters uses `deliver`.
+    pub fn tell<A: Serialize>(&self, method: &str, args: &A) {
+        let Some(&invoke) = self.local.get() else {
+            return self.inner.tell(method, args);
+        };
+        let job = self.run_local(invoke, method, args);
+        tokio::spawn(async move {
+            if let Err(error) = job.await
+                && !is_closed(&error)
+            {
+                eprintln!("agent control: {}", error.message);
             }
         });
+    }
+    /// `tell`, over once main took it: in this process when its callback is done (or failed), over the wire at once
+    /// (frames reach main in the order they are written). A caller that awaits each before its next has main apply
+    /// them in its order.
+    pub async fn deliver<A: Serialize + Sync>(
+        &self,
+        method: &str,
+        args: &A,
+    ) -> Result<(), PortError> {
+        let Some(&invoke) = self.local.get() else {
+            self.inner.tell(method, args);
+            return Ok(());
+        };
+        self.run_local(invoke, method, args).await
     }
 }
 

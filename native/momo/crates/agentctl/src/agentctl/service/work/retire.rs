@@ -247,10 +247,10 @@ impl AgentControl {
         {
             return false;
         }
-        let saved = self.transcript(tab, true).await;
-        let kept = if saved.is_empty() {
+        let saved = self.saved_ending(tab).await;
+        let kept = if saved.empty {
             now + STORED_RECHECK_MS
-        } else if transcript_ending(&saved).person_prompted {
+        } else if saved.ending.person_prompted {
             f64::INFINITY
         } else {
             return true;
@@ -496,5 +496,48 @@ impl AgentControl {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::super::auto::tests::{append, boss, saved_file, saved_reads, saved_rig};
+    use crate::agentctl::service::types::ControlTab;
+
+    /// A worker a relaunch restored is judged by its saved transcript on each sweep that reaches it: its file is read
+    /// again only once it changed (#786), and one on another computer is asked every time.
+    #[tokio::test]
+    async fn a_restored_worker_s_saved_file_is_read_again_only_once_it_changed() {
+        let file = saved_file("retire");
+        let worker = json!({ "tabId": "kid", "title": "kid", "cwd": "/w", "status": "asleep", "busy": false,
+                             "asks": [], "hidden": false, "sessionPath": file.to_string_lossy(),
+                             "restored": true, "agentWorker": true });
+        let run = json!([
+            { "role": "user", "attribution": "agent",
+              "content": "<momo-agent-message from=\"Ada chat\">\nMake it\n</momo-agent-message>" },
+            { "role": "assistant", "content": "Made.\nResult: ok", "stopReason": "stop" }
+        ]);
+        let (control, asked) = saved_rig(vec![boss(), worker.clone()], run);
+        let tab: ControlTab = serde_json::from_value(worker.clone()).unwrap();
+        assert!(control.transcript_spares(&tab, 1.0).await);
+        assert!(control.transcript_spares(&tab, 1.0).await);
+        assert_eq!(saved_reads(&asked), 1, "the same file is not read again");
+        append(&file);
+        assert!(control.transcript_spares(&tab, 1.0).await);
+        assert_eq!(saved_reads(&asked), 2, "a written file is read again");
+
+        let mut remote = worker;
+        remote["device"] = json!("dev-1");
+        let remote: ControlTab = serde_json::from_value(remote).unwrap();
+        control.transcript_spares(&remote, 1.0).await;
+        control.transcript_spares(&remote, 1.0).await;
+        assert_eq!(
+            saved_reads(&asked),
+            4,
+            "another computer's file is asked for each time"
+        );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 }

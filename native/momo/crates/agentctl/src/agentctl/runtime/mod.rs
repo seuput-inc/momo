@@ -7,16 +7,18 @@
 //! tab activity (`agentRuntime.activity`, after pushing its snapshot, so the core reads main as it was at that
 //! moment) and the core decides what it means:
 //!
-//! - a child's activity pushes its opener's review list after `review_settle_ms`, a finished child may close
-//!   (`sweep_soon`, one `autoClose` pass per opener after `sweep_settle_ms`), a child's question card tells its
-//!   opener, a released tab goes through `AgentControl::released`;
+//! - a child's activity pushes its opener's review list after `review_settle_ms` (one read per opener at a time,
+//!   `review.rs`), a finished child may close (`sweep_soon`, one `autoClose` pass per opener after
+//!   `sweep_settle_ms`), a child's question card tells its opener, a released tab goes through
+//!   `AgentControl::released`;
 //! - every `sweep_ms` each opener with children is swept and its review read again (a merge or push outside the app
 //!   is no tab activity), the mail outbox is sent again to the tabs holding its receivers' sessions, and so are the
 //!   messages still owed (`redeliver_sends`).
 //!
 //! Tells to main: `reviewSent {tabId, review}` (to the windows showing the opener and the devices viewing it),
-//! `nextPromptChildren {tabId, children}` (the opener's prompt suggestions), `closedChildren {rows}` (the list main
-//! keeps after the deleted ones were dropped) and `wakeDone {runId, code, error?}`. Ask: `reach {sessionPath}`.
+//! `nextPromptChildren {tabId, children}` (the opener's prompt suggestions; each one at a time per opener, in order),
+//! `closedChildren {rows}` (the list main keeps after the deleted ones were dropped) and
+//! `wakeDone {runId, code, error?}`. Ask: `reach {sessionPath}`.
 //!
 //! Opened with the service (`agentControl.open` with a `runtime` section, which a test of the service alone leaves
 //! out); the wire is `agentRuntime.*`, by the same port number.
@@ -145,21 +147,26 @@ pub fn is_outside(id: &str) -> bool {
 /// What the runtime remembers between activities (`host.ts`' maps and sets).
 #[derive(Default)]
 struct Rt {
-    /// Debounce timers of the review pushes, per parent tab.
+    /// Settle timers of the review pushes, per parent tab: a push while one waits joins it.
     review_timers: HashMap<String, JoinHandle<()>>,
     /// The review list last sent per parent tab (JSON), so the timer pushes only what changed.
     review_sent: HashMap<String, Arc<Value>>,
     /// Child tab → the opener whose review list last named it: a child restored by a relaunch has its opener only in
     /// the pool, which forgets it with the tab, and its release must still reach that board.
     listed_in: HashMap<String, String>,
-    /// Openers whose timer review is still reading git: the next tick skips them.
-    sweep_reviews: HashSet<String>,
+    /// The read of each opener's list under way, whoever asked for it (a settled push, the timer, the board): one at a
+    /// time per opener, and a board that asks meanwhile gets its answer. The timer's next tick skips an opener here.
+    sweep_reviews: review::Reads,
+    /// Openers pushed while their list was being read: one more read once it ends.
+    review_again: HashSet<String>,
     /// Openers whose live read has not answered yet: a request meanwhile is dropped.
     live_reviews: HashSet<String>,
     /// Children whose running turn moved on since their last live read.
     moved: HashSet<String>,
     /// The running or waiting children last told to each parent's prompt suggestions (JSON).
     children_sent: HashMap<String, String>,
+    /// What main is still being told of each opener's list, and the newest owed after it (`review.rs` `Lane`).
+    outbox: review::Outbox,
     /// Debounce timers of the auto-close passes, per opener tab.
     sweep_timers: HashMap<String, JoinHandle<()>>,
     resending: bool,
