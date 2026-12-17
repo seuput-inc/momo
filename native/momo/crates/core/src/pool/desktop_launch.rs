@@ -236,9 +236,8 @@ pub(super) fn open(
 }
 
 async fn wait_free(file: &str, bot: bool) -> R<bool> {
-    let data = serde_json::to_vec(&json!({"sessionPath":file,
-        "sessionsRoot":crate::fs::path::omp_agent_dir().join("sessions"), "requireFreeLease":bot}))
-    .map_err(Fault::internal)?;
+    let params = crate::sessions::ipc::stock_lease_params(file, bot).await?;
+    let data = serde_json::to_vec(&params).map_err(Fault::internal)?;
     let started = crate::clock::now_ms();
     loop {
         let result = request("stock.request",json!({

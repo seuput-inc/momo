@@ -25,7 +25,8 @@ pub use listing::{
     summary_facts,
 };
 pub use opening::{
-    bot_launch, native_resume, restore_folder, stock_file, stock_occupied, stored_folder,
+    bot_launch, native_resume, restore_folder, stock_file, stock_lease_params, stock_occupied,
+    stored_folder,
 };
 
 #[cfg(test)]
@@ -603,7 +604,19 @@ pub(crate) async fn isolated_worker(
     ))
 }
 
-/// Both stock operations run paths() in stock-helper/sessions.ts. It checks
+fn stock_unavailable() -> Fault {
+    Fault::new(
+        "sessions_unavailable",
+        "Stock session storage is not connected",
+    )
+}
+
+fn stock_params(index: &Binding, path: &str) -> Result<Value, Fault> {
+    let root = index.sessions_root.as_ref().ok_or_else(stock_unavailable)?;
+    Ok(json!({"sessionsRoot":root,"sessionPath":path}))
+}
+
+/// Stock operations run paths() in stock-helper/sessions.ts. It checks
 /// canonical containment, symlink leaves and dangling ancestors before opening.
 async fn stock(
     index: &Binding,
@@ -611,14 +624,7 @@ async fn stock(
     path: &str,
     cwd: Option<&str>,
 ) -> Result<Value, Fault> {
-    let unavailable = || {
-        Fault::new(
-            "sessions_unavailable",
-            "Stock session storage is not connected",
-        )
-    };
-    let root = index.sessions_root.as_ref().ok_or_else(unavailable)?;
-    let mut params = json!({"sessionsRoot":root,"sessionPath":path});
+    let mut params = stock_params(index, path)?;
     if let Some(cwd) = cwd {
         params["cwd"] = json!(cwd);
     }
@@ -626,7 +632,7 @@ async fn stock(
     if let Some(request) = index.stock_request {
         return request(method, &params);
     }
-    let (host, events) = crate::stock::desktop().ok_or_else(unavailable)?;
+    let (host, events) = crate::stock::desktop().ok_or_else(stock_unavailable)?;
     crate::stock::request_in_process(&events, host, method, &params, Duration::from_secs(30))
         .await
         .map_err(|fault| {
@@ -1018,6 +1024,87 @@ pub(super) mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[tokio::test]
+    async fn paired_tab_opens_stock_chats_in_the_owners_omp_account() {
+        use std::path::Path;
+
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let mut owner = ctx();
+        owner.user_data = Some(profile.into());
+        owner.caller.device_id = Some("phone".into());
+        let default = profile.join("default/sessions");
+        let account = profile
+            .join("accounts")
+            .join("omp")
+            .join("acc_123")
+            .join("sessions");
+        let cwd = profile.join("bots").join("도우미");
+        let file = account.join("--bots-도우미--").join("chat.jsonl");
+        let ordinary = default.join("repo/chat.jsonl");
+        std::fs::create_dir_all(&cwd).unwrap();
+        for path in [&file, &ordinary] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let header = json!({"type":"session","cwd":cwd,"id":"chat"});
+            std::fs::write(path, header.to_string()).unwrap();
+        }
+        let previous = INDEX.relock().replace(Binding {
+            profile: Some(profile.into()),
+            sessions_root: Some(default),
+            stock_request: Some(|method, params| {
+                assert_eq!(method, "sessions.list_directory");
+                let file = Path::new(params["sessionPath"].as_str().unwrap());
+                let root = Path::new(params["sessionsRoot"].as_str().unwrap());
+                if !file.starts_with(root) {
+                    return Err(Fault::new("invalid_session_path", "Invalid session path"));
+                }
+                let mut row: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+                row["path"] = json!(file);
+                Ok(json!([row]))
+            }),
+            ..Default::default()
+        });
+        let probe = |method, file: &Path| {
+            peer::request(
+                owner.clone(),
+                method,
+                json!({"sessionPath":file,"sessionsRoot":profile}),
+            )
+        };
+        let kind = probe("sessions.kindFor", &file).await;
+        let folder = probe("sessions.folder", &file).await;
+        let local = stored_folder(&owner, file.to_str().unwrap()).await;
+        let lease = stock_lease_params(file.to_str().unwrap(), true).await;
+        let missing = profile.join("accounts/omp/acc_missing/sessions/p/chat.jsonl");
+        let removed = stock_lease_params(missing.to_str().unwrap(), false).await;
+        let ordinary = probe("sessions.kindFor", &ordinary).await;
+        let outside = probe("sessions.kindFor", &profile.join("elsewhere/chat.jsonl")).await;
+        let sibling = probe(
+            "sessions.kindFor",
+            &account.with_file_name("sessions-evil").join("chat.jsonl"),
+        )
+        .await;
+        let traversal = probe("sessions.kindFor", &account.join("../sessions/chat.jsonl")).await;
+        *INDEX.relock() = previous;
+
+        assert_eq!(kind.unwrap(), "agent");
+        assert_eq!(
+            folder.unwrap(),
+            json!({"folder":cwd,"missing":false,"saved":null})
+        );
+        assert_eq!(local.unwrap()["folder"], json!(cwd));
+        assert_eq!(
+            lease.unwrap(),
+            json!({"sessionsRoot":account,"sessionPath":file,"requireFreeLease":true})
+        );
+        assert_eq!(removed.unwrap_err().code, "invalid_session_path");
+        assert_eq!(ordinary.unwrap(), "agent");
+        assert_eq!(outside.unwrap_err().code, "invalid_session_path");
+        assert_eq!(sibling.unwrap_err().code, "invalid_session_path");
+        assert_eq!(traversal.unwrap_err().code, "invalid_params");
     }
 
     #[tokio::test]

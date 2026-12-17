@@ -62,6 +62,21 @@ pub(super) async fn stock_row(index: &Binding, path: &str) -> Result<Option<Valu
         .cloned())
 }
 
+/// Isolated omp accounts store their journals outside the default index. Resolve
+/// the root on the owner for both the header read and the subsequent lease probe.
+async fn stock_target(path: &str) -> Result<(Binding, String), Fault> {
+    let invalid = || Fault::new("invalid_session_path", "Invalid session path");
+    let path = local_file(path, cfg!(windows)).ok_or_else(invalid)?;
+    let index = binding();
+    sessions::blocking(move || {
+        let profile = index.profile.clone();
+        let index =
+            lifecycle::stock_index(index, profile.as_deref(), &path)?.ok_or_else(invalid)?;
+        Ok((index, path))
+    })
+    .await
+}
+
 /// Match the requested file only. A failed read is not an invitation to open in the caller's folder.
 pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault> {
     if crate::wsl_copy::reference::parse_ref(path).is_some() {
@@ -79,9 +94,7 @@ pub async fn stored_folder(ctx: &IpcContext, path: &str) -> Result<Value, Fault>
             .is_ok_and(|d| d.is_dir());
         return Ok(json!({"kind":"agent","folder":registration.cwd,"missing":missing}));
     }
-    let index = binding();
-    let path = local_file(path, cfg!(windows))
-        .ok_or_else(|| Fault::new("invalid_session_path", "Invalid session path"))?;
+    let (index, path) = stock_target(path).await?;
     let row = stock_row(&index, &path).await?;
     let Some(row) = row else {
         return Ok(json!({"kind":"agent","folder":null,"missing":false}));
@@ -139,18 +152,22 @@ pub async fn restore_folder(
     Ok(())
 }
 
+pub async fn stock_lease_params(path: &str, bot: bool) -> Result<Value, Fault> {
+    let (index, path) = stock_target(path).await?;
+    let mut params = stock_params(&index, &path)?;
+    params["requireFreeLease"] = json!(bot);
+    Ok(params)
+}
+
 /// A bot grant needs a *confirmed free* journal lease. A malformed header, a
 /// worker failure or a missing worker all leave the current tab in place.
 pub async fn stock_occupied(path: &str) -> bool {
-    let index = binding();
-    let (Some(root), Some((host, events)), Some(path)) = (
-        &index.sessions_root,
+    let (Some((host, events)), Ok(params)) = (
         crate::stock::desktop(),
-        local_file(path, cfg!(windows)),
+        stock_lease_params(path, true).await,
     ) else {
         return true;
     };
-    let params = json!({"sessionsRoot":root,"sessionPath":path,"requireFreeLease":true});
     !matches!(
         crate::stock::request_in_process(
             &events,
