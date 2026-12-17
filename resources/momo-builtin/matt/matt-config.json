@@ -1,6 +1,6 @@
 {
 	"repo": "mattpocock/skills",
-	"commit": "0cf239c83ccd814b53e8d526dd7bef0e9a49aca3",
+	"commit": "61703f8f71d668e40369940cc95e0d758d02e67b",
 	"version": "1.3.2",
 	"curation": {
 		"rule": "Only engineering and productivity are considered. New skills in either category require an explicit decision. Omit misc, in-progress and plugin metadata.",

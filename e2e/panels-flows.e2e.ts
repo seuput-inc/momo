@@ -338,13 +338,13 @@ test("provider and account flows", async () => {
 		await expect(claudeAccounts).toHaveCount(2);
 		await rec.shoot("account-removed");
 
-		// Rotation mode: Even, written to prefs and kept over a relaunch below.
+		// Rotation mode: Drain, written to prefs and kept over a relaunch below.
 		const rotation = settings.locator("[data-account-rotation]");
 		await expect(rotation).not.toHaveAttribute("data-account-rotation", "loading");
-		await rotation.getByRole("radio", { name: "Even" }).click();
-		await expect(rotation).toHaveAttribute("data-account-rotation", "even");
-		await expect.poll(() => page.evaluate(() => window.omp.prefs.get("accountRotation"))).toBe("even");
-		await rec.shoot("rotation-even");
+		await rotation.getByRole("radio", { name: "Drain rotation" }).click();
+		await expect(rotation).toHaveAttribute("data-account-rotation", "drain");
+		await expect.poll(() => page.evaluate(() => window.omp.prefs.get("accountRotation"))).toBe("drain");
+		await rec.shoot("rotation-drain");
 
 		// An API-key provider from the long tail: the key page, the masked key, connected.
 		await settings.getByRole("button", { name: "Add a provider" }).click();
@@ -378,13 +378,13 @@ test("provider and account flows", async () => {
 			settings.locator("#settings-models-custom, [data-custom-add], #settings-accounts details"),
 		).toHaveCount(0);
 
-		// Relaunch: the rotation mode stays Even.
+		// Relaunch: the rotation mode stays Drain.
 		await rec.finish(instance.errors);
 		await exitApp(instance.app);
 		instance = await launch(root, { env });
 		const again = recorder(instance.page, "providers-relaunch");
 		const settings2 = await openSettings(instance.page, "models");
-		await expect(settings2.locator("[data-account-rotation]")).toHaveAttribute("data-account-rotation", "even");
+		await expect(settings2.locator("[data-account-rotation]")).toHaveAttribute("data-account-rotation", "drain");
 		await again.shoot("rotation-kept");
 		await again.finish(instance.errors);
 		expect(instance.errors).toEqual([]);

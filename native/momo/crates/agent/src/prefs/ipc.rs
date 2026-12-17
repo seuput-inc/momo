@@ -284,6 +284,7 @@ pub fn ipc_set(ctx: IpcContext, args: Vec<Value>, bin: Option<Vec<u8>>) -> Handl
             if let (Some(value), Some(bin)) = (&mut value, bin) {
                 page::buffers(value, &bin);
             }
+            page::normalize(&key, &mut value);
             page::check(&key, value.as_ref())?;
             let effect = if let Some((_, write)) = MODEL_WRITERS
                 .get()
@@ -625,6 +626,51 @@ mod tests {
         super::super::flush(std::time::Duration::from_secs(5));
 
         *PROFILE.relock() = None;
+    }
+
+    #[tokio::test]
+    async fn account_rotation_stores_its_mode_and_legacy_even_as_drain() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        *PROFILE.relock() = None;
+        let dir = tempfile::tempdir().unwrap();
+        let file = resolve_prefs_file(dir.path()).unwrap();
+        let local = || IpcContext {
+            user_data: Some(dir.path().to_owned()),
+            ..ctx(Some(3), None)
+        };
+        let set = |value: Value| {
+            ipc_set(
+                local(),
+                vec![json!({"key": "accountRotation", "value": value})],
+                None,
+            )
+        };
+        for (written, stored) in [("drain", "drain"), ("quota", "quota"), ("even", "drain")] {
+            assert_eq!(
+                set(json!(written)).await.unwrap(),
+                (None, None),
+                "{written}"
+            );
+            assert_eq!(
+                super::super::get(&file, "accountRotation").unwrap(),
+                Some(json!(stored)),
+                "{written}"
+            );
+        }
+        for refused in [json!("other"), json!(true)] {
+            let err = set(refused.clone()).await.unwrap_err();
+            assert_eq!(err.code, "invalid_preference_key", "{refused}");
+            assert!(
+                err.message.contains("Invalid account rotation"),
+                "{}",
+                err.message
+            );
+        }
+        assert_eq!(
+            super::super::get(&file, "accountRotation").unwrap(),
+            Some(json!("drain"))
+        );
+        super::super::flush(std::time::Duration::from_secs(5));
     }
 
     #[tokio::test]

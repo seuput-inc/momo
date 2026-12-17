@@ -322,18 +322,17 @@ pub(crate) fn ipc_account_rotation_set(ctx: IpcContext, args: Vec<Value>) -> Han
     Box::pin(async move {
         let mode = args
             .first()
-            .and_then(Value::as_str)
-            .filter(|m| matches!(*m, "quota" | "drain"))
+            .and_then(RotationStrategy::from_mode)
             .ok_or_else(|| {
                 Fault::new("invalid_preference_key", "Invalid account rotation").marked()
-            })?;
+            })?
+            .as_str();
         if let Some(host) = machine::device(args.get(1)) {
             machine::request(host, "host.accountRotation.set", json!({"mode":mode}))
                 .await
                 .map(Some)
         } else {
             let _order = ROTATION.lock().await;
-            let mode = RotationStrategy::from_pref(args.first()).as_str();
             let dir = prefs::ipc::with_file(ctx, move |file| {
                 prefs::update(file, "accountRotation", |_| Some(json!(mode)))?;
                 Ok(std::path::Path::new(file)
@@ -523,13 +522,17 @@ mod tests {
             "remote_unknown_device"
         );
 
-        assert_eq!(
-            ipc_account_rotation_set(ctx(Some(1), None), vec![json!("even")])
-                .await
-                .unwrap_err()
-                .code,
-            "invalid_preference_key"
-        );
+        // Exactly a mode (`RotationStrategy::MODES`): the legacy alias is `prefs:set`'s, not this channel's.
+        for refused in [json!("even"), json!("Drain"), json!("other"), json!(true)] {
+            assert_eq!(
+                ipc_account_rotation_set(ctx(Some(1), None), vec![refused.clone()])
+                    .await
+                    .unwrap_err()
+                    .code,
+                "invalid_preference_key",
+                "{refused}"
+            );
+        }
         let profile = tempfile::tempdir().unwrap();
         let mut empty = ctx(Some(1), None);
         empty.user_data = Some(profile.path().into());

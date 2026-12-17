@@ -69,6 +69,7 @@ import {
 import { STRESS_PROMPT, stressReplyText } from "../../src/renderer/dev-harness/fixture";
 import { blockedAccountUsage, creditAccountUsage } from "../../src/renderer/dev-harness/fixture-usage";
 import { REPLY_SHOWCASE } from "../../src/renderer/dev-harness/reply-showcase";
+import { parseAccountRotationPref } from "../../src/shared/account-rotation";
 import type {
 	AgentMessage,
 	ImageContent,
@@ -2923,7 +2924,8 @@ export function runRpcUi(): void {
 			name: typeof params.name === "string" ? params.name : "",
 			experience: typeof params.experience === "string" ? params.experience : null,
 		}),
-		account_rotation_set: params => ({ mode: params.mode === "even" ? "even" : "quota" }),
+		// The mode the bridge's `setAccountRotation` applies: legacy "even" is "drain".
+		account_rotation_set: params => ({ mode: parseAccountRotationPref(params.mode) }),
 		get_gui_themes: () => ({ themes: [] }),
 		get_plugins: () => ({ plugins: [] }),
 		get_marketplaces: () => ({ marketplaces: [] }),

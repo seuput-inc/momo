@@ -553,6 +553,48 @@ async fn a_change_is_journaled_toasted_and_undone() {
     );
 }
 
+/// `settings.rotation` offers exactly the modes the stored preference takes (#780: it offered `even`, which the
+/// preference writers refuse, and not `drain`).
+#[tokio::test]
+async fn the_rotation_row_offers_exactly_the_modes_its_preference_stores() {
+    use crate::accounts::RotationStrategy;
+    let row = SETTINGS.iter().find(|row| row.id == "rotation").unwrap();
+    assert_eq!(row.pref_key(), Some("accountRotation"));
+    let offered: Vec<&str> = row.schema["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|mode| mode.as_str().unwrap())
+        .collect();
+    assert_eq!(offered, RotationStrategy::MODES);
+    for mode in &offered {
+        assert_eq!(
+            RotationStrategy::from_written(&json!(mode)).map(RotationStrategy::as_str),
+            Some(*mode)
+        );
+    }
+
+    let fake = Fake::new();
+    fake.world().manage = true;
+    let control = control(&fake);
+    for mode in ["drain", "quota"] {
+        control
+            .run(
+                "tab",
+                Some(&json!("settings.rotation")),
+                Some(&json!({"value": mode})),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fake.world().prefs["accountRotation"], mode);
+    }
+    assert_eq!(
+        refused(&control, "settings.rotation", json!({"value": "even"})).await,
+        "Invalid args for settings.rotation: value must be one of: quota, drain"
+    );
+    assert_eq!(fake.world().prefs["accountRotation"], "quota");
+}
+
 #[tokio::test]
 async fn a_sensitive_action_asks_and_a_decline_changes_nothing() {
     let fake = Fake::new();

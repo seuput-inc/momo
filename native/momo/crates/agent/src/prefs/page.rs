@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::accounts::RotationStrategy;
 use crate::fs::order::js_trim;
 use crate::server::Fault;
 
@@ -120,11 +121,23 @@ pub(super) fn check(key: &str, value: Option<&Value>) -> Result<(), Fault> {
         {
             "Invalid delegation strength"
         }
-        "accountRotation" if !matches!(text, Some("quota" | "drain")) => "Invalid account rotation",
+        "accountRotation" if value.and_then(RotationStrategy::from_mode).is_none() => {
+            "Invalid account rotation"
+        }
         "creditSpend" if !boolean => "Invalid credit use preference",
         _ => return Ok(()),
     };
     Err(invalid(error))
+}
+
+/// The stored form of a written value: a legacy `accountRotation` `"even"` (an older page, or an undo that restores a
+/// value stored before the rename) is stored as `"drain"`, the mode it always read as.
+pub(super) fn normalize(key: &str, value: &mut Option<Value>) {
+    if key == "accountRotation"
+        && let Some(mode) = value.as_ref().and_then(RotationStrategy::from_written)
+    {
+        *value = Some(json!(mode.as_str()));
+    }
 }
 
 /// A missing value clears the key. JSON null and a missing value are distinct.
