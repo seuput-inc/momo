@@ -2,32 +2,124 @@
 //! failure details with a bot. A proposed revision becomes visible only when the
 //! atomic SKILL.md replacement has landed, even across a crash between writes.
 use std::{
-    collections::HashMap,
+    collections::VecDeque,
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Fail, R, bot_files};
+use super::super::ReviewTarget;
+use super::{
+    ControlTab, Fail, R,
+    attribution::{Activity, Exposure, Exposures, Uses},
+    bot_files,
+};
 use crate::agentctl::journal::{attachments::sha256_hex, write_text};
 use crate::disk::saves::{remove_kept, waiting_content};
 
+// The fallback when no private journal directory is configured must also
+// have a memory ceiling, independently of the per-skill revision limit.
+#[derive(Default)]
+struct Recent<T>(VecDeque<(String, T)>);
+
+impl<T> Recent<T> {
+    fn get(&self, key: &str) -> Option<&T> {
+        self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.0.retain(|(k, _)| k != key);
+    }
+
+    fn insert(&mut self, key: String, value: T) {
+        self.remove(&key);
+        if self.0.len() >= 256 {
+            self.0.pop_front();
+        }
+        self.0.push_back((key, value));
+    }
+}
+
 pub(crate) struct Store {
     dir: Option<PathBuf>,
-    volatile: HashMap<String, History>,
-    snapshots: HashMap<String, String>,
+    volatile: Recent<History>,
+    reviews: Recent<(Option<String>, ReviewTarget)>,
+    snapshots: Recent<String>,
+    pub(super) uses: Uses,
     pub(super) index: super::routing::Index,
 }
 
 impl Store {
     pub(crate) fn new(items: Option<&Path>) -> Self {
+        let dir = items.map(|p| p.with_file_name("skill-history"));
+        let uses = dir
+            .as_deref()
+            .and_then(|dir| {
+                Self::read_file(dir, "active.json")
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| Uses::restore(&bytes))
+            })
+            .unwrap_or_default();
         Self {
-            dir: items.map(|p| p.with_file_name("skill-history")),
-            volatile: HashMap::new(),
-            snapshots: HashMap::new(),
+            dir,
+            volatile: Default::default(),
+            reviews: Recent(VecDeque::new()),
+            snapshots: Default::default(),
             index: Default::default(),
+            uses,
         }
+    }
+
+    pub(in crate::agentctl::service) fn pin_review(
+        &mut self,
+        tab: &ControlTab,
+        target: &ReviewTarget,
+    ) {
+        self.reviews.insert(
+            tab.tab_id.clone(),
+            (
+                tab.session_path.clone().filter(|s| !s.is_empty()),
+                target.clone(),
+            ),
+        );
+    }
+
+    pub(in crate::agentctl::service) fn review_pin(
+        &self,
+        tab: &str,
+    ) -> Option<(Option<String>, ReviewTarget)> {
+        self.reviews.get(tab).cloned()
+    }
+
+    pub(in crate::agentctl::service) fn forget_review(&mut self, tab: &str) {
+        self.reviews.remove(tab);
+    }
+
+    pub(super) fn promote_reviews(&mut self, old: &str, new: &str) {
+        for (_, (reviewer, target)) in &mut self.reviews.0 {
+            if reviewer.as_deref() == Some(old) {
+                *reviewer = Some(new.into());
+            }
+            target.promote(old, new);
+        }
+    }
+
+    fn read_file(dir: &Path, file: &str) -> R<Option<Vec<u8>>> {
+        match waiting_content(&dir.join(file)) {
+            Some(bytes) => Ok(Some(bytes)),
+            None => Ok(bot_files::read_text(dir, file)?.map(String::into_bytes)),
+        }
+    }
+
+    pub(super) fn save_uses(&self) -> R<()> {
+        if let Some(dir) = &self.dir {
+            let path = bot_files::inside(dir, "active.json")?;
+            let text = serde_json::to_string(&self.uses).map_err(|e| Fail::other(e.to_string()))?;
+            write_text(&path, &text, Some(0o600)).map_err(Fail::other)?;
+        }
+        Ok(())
     }
 
     fn file(key: &str) -> String {
@@ -46,17 +138,18 @@ impl Store {
             None => self.volatile.get(key).cloned().unwrap_or_default(),
             Some(dir) => {
                 let file = Self::file(key);
-                let bytes = match waiting_content(&dir.join(&file)) {
-                    Some(bytes) => Some(bytes),
-                    None => bot_files::read_text(dir, &file)?.map(String::into_bytes),
-                };
-                bytes
+                Self::read_file(dir, &file)?
                     .map(|data| serde_json::from_slice(&data))
                     .transpose()
                     .map_err(|e| Fail::other(format!("Invalid skill history: {e}")))?
                     .unwrap_or_default()
             }
         };
+        // Upgrade old journals before returning a view or committing a staged
+        // revision. A list or an already recorded view may never save again.
+        if history.sanitize_reasons() {
+            self.save(key, &history)?;
+        }
         let digest = sha256_hex(content.as_bytes());
         if let Some(next) = history.pending.take().filter(|next| next.digest == digest) {
             history.commit(next);
@@ -187,6 +280,10 @@ impl Store {
 pub(super) struct History {
     #[serde(default)]
     generated: bool,
+    #[serde(default)]
+    activity: Activity,
+    #[serde(default)]
+    rollback_candidate: Option<u32>,
     current: Revision,
     previous: Vec<Revision>,
     pending: Option<Revision>,
@@ -202,6 +299,8 @@ pub(super) struct Revision {
     action: String,
     at_ms: Option<u64>,
     reason: Option<String>,
+    #[serde(default)]
+    exposures: Exposures,
     counts: Counts,
 }
 
@@ -233,6 +332,24 @@ impl Counts {
 }
 
 impl History {
+    fn sanitize_reasons(&mut self) -> bool {
+        let mut changed = false;
+        for reason in self.last_failure.iter_mut().chain(
+            self.previous
+                .iter_mut()
+                .chain([&mut self.current])
+                .chain(&mut self.pending)
+                .filter_map(|rev| rev.reason.as_mut()),
+        ) {
+            let safe = super::safe_reason(reason);
+            if safe != *reason {
+                *reason = safe;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn success_rate(&self) -> Option<f64> {
         self.current.counts.rate()
     }
@@ -296,7 +413,8 @@ impl History {
             digest: sha256_hex(content.as_bytes()),
             action: action.to_owned(),
             at_ms,
-            reason,
+            reason: reason.as_deref().map(super::safe_reason),
+            exposures: Exposures::default(),
             counts: Counts::default(),
         })
     }
@@ -320,16 +438,58 @@ impl History {
             }
         }
         self.streak = 0;
+        self.activity = Activity::default();
+        self.rollback_candidate = None;
+    }
+
+    pub(super) fn expose(&mut self, session: &str, stage: Exposure) -> bool {
+        self.activity
+            .expose(session, stage, &mut self.current.exposures)
+    }
+
+    pub(super) fn manual(&mut self, session: &str) -> bool {
+        self.activity.manual(session)
+    }
+
+    pub(super) fn suggest_rollback(&mut self, version: u32) {
+        self.rollback_candidate = Some(version);
+    }
+
+    pub(super) fn admit(&mut self, session: &str, evidence: &str) -> bool {
+        self.activity.admit(session, evidence)
+    }
+
+    // Only two consecutive independent failures against a proven baseline
+    // can revert a patch. A rollback is a fresh revision, never itself eligible.
+    pub(super) fn rollback_target(&mut self, session: &str, passed: bool, now: u64) -> Option<u32> {
+        if self.current.action != "patch" || !self.activity.repeated_failure(session, passed) {
+            return None;
+        }
+        let old = self.previous.last()?;
+        let baseline = old.counts.rate()?;
+        let cooling = self
+            .previous
+            .iter()
+            .rev()
+            .find(|r| r.action == "auto_rollback")
+            .and_then(|r| r.at_ms)
+            .is_some_and(|at| now.saturating_sub(at) < 86_400_000);
+        (old.counts.successes >= 2
+            && baseline >= 0.5
+            && self.success_rate()? <= baseline - 0.25
+            && !cooling)
+            .then_some(old.version)
     }
 
     pub(super) fn record(&mut self, success: bool, saved: u64, reason: Option<String>) {
         self.total.record(success, saved);
         self.current.counts.record(success, saved);
         if success {
+            self.rollback_candidate = None;
             self.streak = 0;
         } else {
             self.streak = self.streak.saturating_add(1);
-            self.last_failure = reason;
+            self.last_failure = reason.as_deref().map(super::safe_reason);
         }
     }
 
@@ -347,8 +507,11 @@ impl History {
             "name":name, "scope":scope, "version":self.version(),
             "uses":self.total.uses(), "success_rate":self.total.rate(),
             "successes":self.total.successes,"failures":self.total.failures,"tokens_saved":self.total.tokens_saved,
-            "consecutive_failures":self.streak,"trigger":trigger
+            "exposures":self.current.exposures,"consecutive_failures":self.streak,"trigger":trigger
         });
+        if let Some(candidate) = self.rollback_candidate {
+            result["rollback_candidate"] = json!(candidate);
+        }
         if content.is_some() || trigger.is_some() {
             result["last_failure"] = json!(self.last_failure);
         }
@@ -369,6 +532,113 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_history_keeps_counts_and_exposure_receipts_are_revision_scoped() {
+        let counts = json!({"successes":2,"failures":0,"tokens_saved":8});
+        let mut history: History = serde_json::from_value(json!({
+            "current":{"version":1,"action":"create","digest":"old","counts":counts},
+            "previous":[],"total":counts,"streak":0
+        }))
+        .unwrap();
+        assert_eq!(history.success_rate(), Some(1.0));
+        assert!(!history.admit("one", "check"));
+        history.expose("one", Exposure::Viewed);
+        assert!(history.admit("one", "check"));
+        let mut history: History =
+            serde_json::from_value(serde_json::to_value(history).unwrap()).unwrap();
+        assert!(!history.admit("one", "check"));
+        let revised = history.revision("new", "patch", Some(50), None).unwrap();
+        history.commit(revised);
+        assert!(!history.admit("one", "check"));
+        history.expose("one", Exposure::Bound);
+        assert!(history.admit("one", "check"));
+    }
+
+    #[test]
+    fn a_second_patch_is_protected_during_the_rollback_cooldown() {
+        let mut h = History::default();
+        h.commit(h.revision("v1", "auto_rollback", Some(1), None).unwrap());
+        for _ in 0..2 {
+            h.record(true, 0, None);
+        }
+        h.commit(h.revision("v2", "patch", Some(2), None).unwrap());
+        for session in ["one", "two"] {
+            h.record(false, 0, None);
+            assert_eq!(h.rollback_target(session, false, 100), None);
+        }
+        h.record(false, 0, None);
+        assert_eq!(h.rollback_target("third", false, 86_400_001), Some(1));
+    }
+
+    #[test]
+    fn legacy_reasons_are_masked_before_view_and_rewrite() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::new(Some(&root.path().join("items")));
+        let mut history = store.load("key", "before", true).unwrap();
+        history.commit(
+            history
+                .revision("current", "patch", Some(1), Some("cache".into()))
+                .unwrap(),
+        );
+        history.stage(history.revision("future", "patch", Some(2), None).unwrap());
+        let path = store.path("key").unwrap().unwrap();
+        let mut raw = json!(history);
+        raw["last_failure"] = json!("Authorization: Bearer example-secret");
+        raw["previous"][0]["reason"] = json!("Example Person");
+        raw["current"]["reason"] = json!("/Users/sample/private");
+        raw["pending"]["reason"] = json!("key=example-secret");
+        std::fs::write(&path, raw.to_string()).unwrap();
+        let mut restored = store.load("key", "current", false).unwrap();
+        let migrated = std::fs::read_to_string(&path).unwrap();
+        assert!(!migrated.contains("example-secret") && !migrated.contains("Example Person"));
+        let view = restored.describe("test", "project", Some("current"));
+        assert_eq!(view["last_failure"], "[redacted]");
+        assert!(
+            view["history"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r["reason"] == "[redacted]")
+        );
+        restored.record(true, 0, None);
+        store.save("key", &restored).unwrap();
+        for content in ["current", "future"] {
+            std::fs::write(&path, raw.to_string()).unwrap();
+            let history = store.load("key", content, false).unwrap();
+            store.save("key", &history).unwrap();
+            let saved = std::fs::read_to_string(&path).unwrap();
+            for marker in [
+                "Authorization",
+                "example-secret",
+                "Example Person",
+                "/Users/",
+            ] {
+                assert!(!saved.contains(marker));
+            }
+        }
+    }
+
+    #[test]
+    fn pending_revisions_and_failure_reasons_are_safe_at_the_storage_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::new(Some(&root.path().join("items")));
+        let mut history = store.load("key", "before", true).unwrap();
+        history.record(
+            false,
+            0,
+            Some("Authorization: Bearer example-secret".into()),
+        );
+        history.stage(
+            history
+                .revision("after", "rollback", Some(1), Some("Example Person".into()))
+                .unwrap(),
+        );
+        store.save("key", &history).unwrap();
+        let bytes = std::fs::read_to_string(store.path("key").unwrap().unwrap()).unwrap();
+        assert!(!bytes.contains("example-secret") && !bytes.contains("Example Person"));
+        assert_eq!(history.total.failures, 1);
+    }
 
     #[test]
     fn a_pending_skill_patch_only_counts_if_the_new_markdown_landed() {

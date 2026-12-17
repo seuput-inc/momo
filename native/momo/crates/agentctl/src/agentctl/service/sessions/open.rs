@@ -29,6 +29,7 @@ use crate::agentctl::service::types::{
     WorktreeRemoval,
 };
 use crate::agentctl::service::util::Flight;
+use crate::agentctl::service::work::ReviewTarget;
 use crate::agentctl::service::wrap::{agent_task_title, dispatch_mark, wrap_agent_message};
 
 struct OpeningItem<'a> {
@@ -414,7 +415,7 @@ impl AgentControl {
         caller: &ControlTab,
         bot: Option<&str>,
         args: &OpenOne,
-    ) -> R<Option<OpenOne>> {
+    ) -> R<Option<(OpenOne, ReviewTarget)>> {
         let Some((id, bot)) = args.item.as_deref().zip(bot) else {
             return Ok(None);
         };
@@ -502,7 +503,7 @@ impl AgentControl {
         }
         // Left out, it never means a new branch here: that one would hold nothing to review.
         open.worktree.get_or_insert(WorktreeArg::Flag(false));
-        Ok(Some(open))
+        Ok(Some((open, ReviewTarget::new(id, &work, session))))
     }
 
     /// Whether the worker of an item has done what it was last asked. A `done` it reported before changes were asked
@@ -571,16 +572,16 @@ impl AgentControl {
     }
 
     /// An item that closed while a session was opening to look at its work leaves that session nothing to do.
-    fn still_open(&self, item: Option<&str>) -> R<()> {
-        if item.is_none_or(|id| {
+    fn still_open(&self, review: Option<&ReviewTarget>) -> R<()> {
+        if review.is_none_or(|target| {
             self.items()
-                .get(id)
-                .is_some_and(crate::agentctl::journal::items::ItemRecord::is_open)
+                .get(&target.item)
+                .is_some_and(|item| target.current(item).is_some())
         }) {
             return Ok(());
         }
         fail(
-            "The item closed while this session was opening: it was ended before its first message.",
+            "The item closed or changed assignment while this session was opening. The session ended before its first message.",
         )
     }
 
@@ -624,8 +625,7 @@ impl AgentControl {
         } else {
             None
         };
-        let follow_up = self.follow_up(caller, owner.as_deref(), args)?;
-        let follows = follow_up.as_ref().and(args.item.as_deref());
+        let (follow_up, follows) = self.follow_up(caller, owner.as_deref(), args)?.unzip();
         // A review of work nobody holds is the item's own worker, isolated like any other (`open_tool` left it open).
         let own = follow_up.or_else(|| {
             (args.item.is_some() && bot_worktree(&caller.cwd, args)).then(|| OpenOne {
@@ -1198,7 +1198,7 @@ impl AgentControl {
                 self.set_up(
                     caller,
                     args,
-                    follows,
+                    follows.as_ref(),
                     &tab_id,
                     &spawned.worktree,
                     spawned.prepared.as_deref(),
@@ -1220,6 +1220,7 @@ impl AgentControl {
         // A child that cannot be set up does not linger half-configured, nor does the worktree made for it.
         self.opened_delete(&caller.tab_id, &tab_id);
         self.mem().throwaway.remove(&tab_id);
+        self.skills.relock().forget_review(&tab_id);
         let tab_device = self
             .host
             .state()
@@ -1306,7 +1307,7 @@ impl AgentControl {
         caller: &ControlTab,
         args: &OpenOne,
         // The item whose work it looks at (`follow_up`).
-        follows: Option<&str>,
+        follows: Option<&ReviewTarget>,
         tab_id: &str,
         worktree: &Option<crate::agentctl::service::types::TabWorktree>,
         prepared: Option<&str>,
@@ -1440,11 +1441,37 @@ impl AgentControl {
         };
         // Enrich the delivered brief before wrapping and journaling it. The
         // objective, task title and dispatch marker retain their original roles.
-        let skills = match (bot_spawn, child.as_ref(), message) {
-            (Some(_), Some(tab), Some(text)) if !reopened && joined.is_none() => {
-                self.bot_skill_context(caller, text, Some(tab)).await
+        let mut binding_warnings = Vec::new();
+        let skills = if !args.skills.is_empty() || !args.mcp.is_empty() {
+            let Some(tab) = child.as_ref().filter(|t| {
+                t.still_new_worker() && t.device.is_none() && joined.is_none() && !reopened
+            }) else {
+                return fail("Skills and MCP bindings require a new local worker.");
+            };
+            let (servers, mut warnings) = self.worker_mcp_bindings(caller, tab, &args.mcp).await;
+            let (procedures, unavailable) = self.worker_skills(caller, tab, &args.skills).await;
+            warnings.extend(unavailable);
+            let mut sections = vec!["<momo-bot-note>".to_owned()];
+            if !procedures.is_empty() {
+                sections.push(procedures);
             }
-            _ => String::new(),
+            if !args.mcp.is_empty() {
+                sections.push(format!(
+                    "MCP bindings {} (existing permissions only)",
+                    json!(servers)
+                ));
+            }
+            sections.extend(warnings.iter().cloned());
+            binding_warnings = warnings;
+            sections.push("</momo-bot-note>".to_owned());
+            sections.join("\n")
+        } else {
+            match (bot_spawn, child.as_ref(), message) {
+                (Some(_), Some(tab), Some(text)) if !reopened && joined.is_none() => {
+                    self.bot_skill_context(caller, text, Some(tab)).await
+                }
+                _ => String::new(),
+            }
         };
         let mut first = message.map(|message| {
             let enriched;
@@ -1507,6 +1534,23 @@ impl AgentControl {
             }
             receipt = Some(work.receipt_open_as(id, Some(tab_id)));
             store.commit_work(id, work).map_err(Fail::Tool)?;
+        }
+        // A managed open shows its assignment receipt in place of normal notes.
+        if !binding_warnings.is_empty() {
+            if let Some(line) = &mut receipt {
+                line.push('\n');
+                line.push_str(&binding_warnings.join("\n"));
+            } else {
+                notes.extend(binding_warnings);
+            }
+        }
+        // The reviewer may finish before another member of this batch even
+        // starts. Bind the assignment before a prompt can reach the outbox.
+        if let (Some(target), Some(tab)) = (follows, child.as_ref())
+            && tab.device.is_none()
+        {
+            self.still_open(follows)?;
+            self.skills.relock().pin_review(tab, target);
         }
         let kept = match (&self.send_outbox, &first, joined, message, child) {
             (Some(outbox), Some((dispatch, command)), None, Some(message), Some(child)) => {
@@ -1808,6 +1852,17 @@ impl AgentControl {
             });
         let mut addressed = std::collections::HashSet::new();
         for item in &mut items {
+            if (!item.skills.is_empty() || !item.mcp.is_empty())
+                && (item.message.as_deref().is_none_or(|s| s.trim().is_empty())
+                    || item.reopen.is_some()
+                    || caller.device.is_some()
+                    || outside
+                    || item.device.as_deref().is_some_and(|d| d != "local"))
+            {
+                return fail(
+                    "Skills and MCP bindings require a first message for a new local worker.",
+                );
+            }
             if let Some(key) = item.item.as_deref() {
                 let Some(bot) = &bot else {
                     return fail("item works only from a bot's chat.");

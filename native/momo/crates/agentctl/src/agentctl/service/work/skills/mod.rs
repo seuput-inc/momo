@@ -1,5 +1,6 @@
 //! The Skills Hub and momo_skill share Momo's files and revision journal.
 //! A backend may discover these files, but never selects the write destination.
+mod attribution;
 pub(super) mod episode;
 mod history;
 mod hub;
@@ -66,6 +67,8 @@ pub(crate) struct Args {
     // Only the Settings form can mark a new skill as owner-authored.
     #[serde(skip)]
     owner_authored: bool,
+    #[serde(skip)]
+    session: Option<attribution::SessionId>,
     scope: Option<Scope>,
     name: Option<String>,
     description: Option<String>,
@@ -97,6 +100,32 @@ fn required<'a>(field: &str, value: &'a Option<String>) -> R<&'a str> {
         .map(str::trim)
         .filter(|x| !x.is_empty() && !x.contains('\0'))
         .ok_or_else(|| Fail::Tool(format!("Provide a nonempty {field}.")))
+}
+
+// Free text cannot safely distinguish a person's name or bare credential
+// from an ordinary word. Keep only short diagnostic terms in both the
+// journal and the cause section of a patch that could later be archived.
+fn safe_reason(text: &str) -> String {
+    const TERMS: &str = "missing invalid stale empty wrong expired outdated cache miss output input file path \
+        config dependency build test tests check checks verification Verification error timeout failed \
+        failure regression fix retry rollback 캐시 누락 오류 실패 빌드 테스트 검증 수정";
+    let reason = text.trim();
+    if let Some(version) = reason
+        .strip_prefix("Verification regressed. Restored v")
+        .and_then(|s| s.strip_suffix('.'))
+        .and_then(|s| s.parse::<u32>().ok())
+    {
+        return format!("Verification regressed. Restored v{version}.");
+    }
+    if reason.len() <= 120
+        && reason
+            .split(' ')
+            .all(|word| TERMS.split_whitespace().any(|term| term == word))
+    {
+        reason.to_owned()
+    } else {
+        "[redacted]".into()
+    }
 }
 
 impl AgentControl {
@@ -132,6 +161,7 @@ impl AgentControl {
             return fail("Skills under the home folder require global scope.");
         }
         let mut args = args;
+        args.session = Some(attribution::session_id(self, caller));
         let candidate = if matches!(args.action.as_str(), "scan" | "install") {
             let source = required("source", &args.source)?;
             let candidate = source::fetch(source, Some(caller.cwd.clone().into())).await?;
@@ -333,7 +363,18 @@ impl Store {
         }
         let content = old.as_deref().unwrap_or("");
         let next = match args.action.as_str() {
-            "view" => return Ok(history.describe(name, scope.label(), Some(content))),
+            "view" => {
+                if let Some(session) = &args.session {
+                    self.expose(
+                        session,
+                        attribution::Exposure::Viewed,
+                        target,
+                        name,
+                        &mut history,
+                    )?;
+                }
+                return Ok(history.describe(name, scope.label(), Some(content)));
+            }
             "create" => {
                 if bot_files::read_text(folder, &scope.disabled(name))?.is_some() {
                     return fail("This skill is disabled. The owner can enable it in Settings.");
@@ -352,7 +393,7 @@ impl Store {
                 )
             }
             "patch" => {
-                let reason = required("reason", &args.reason)?;
+                let reason = safe_reason(required("reason", &args.reason)?);
                 let workaround = required("workaround", &args.workaround)?;
                 format!(
                     "{}\n\n## Troubleshooting\n\n**Cause:** {reason}\n\n**Workaround:** {workaround}\n",
@@ -368,6 +409,11 @@ impl Store {
                 } else {
                     Some(required("reason", &args.reason)?.to_owned())
                 };
+                if let Some(session) = &args.session
+                    && !history.manual(self.uses.receipt_id(session, key, history.version()))
+                {
+                    return Ok(history.describe(name, scope.label(), None));
+                }
                 history.record(success, args.tokens_saved.unwrap_or(0), reason);
                 self.save(key, &history)?;
                 return Ok(history.describe(name, scope.label(), None));

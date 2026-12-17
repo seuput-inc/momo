@@ -2646,6 +2646,7 @@ impl AgentControl {
         if old.is_empty() || new.is_empty() || old == new {
             return;
         }
+        self.promote_skill_session(old, new);
         if let Some(outbox) = &self.send_outbox {
             outbox.promote_local_session(old, new);
         }

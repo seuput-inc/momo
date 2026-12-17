@@ -1,11 +1,11 @@
 //! Distil the bot's own item events at completion. The item remains the source
 //! of evidence for a later review. Never promote free-form comments to skill
 //! instructions or copy transcripts into the profile.
-use super::super::{bot_memory::key_words, one_line};
+use super::super::bot_memory::key_words;
 use crate::agentctl::journal::items::{ItemEvent, ItemRecord, Items};
 use serde_json::json;
 
-fn correction(event: &ItemEvent) -> bool {
+pub(in crate::agentctl::service::work) fn correction(event: &ItemEvent) -> bool {
     if event.actor != "owner" {
         return false;
     }
@@ -23,22 +23,62 @@ fn correction(event: &ItemEvent) -> bool {
         .as_ref()
         .or(event.text.as_ref())
         .map_or_else(String::new, |s| s.to_lowercase());
-    [
-        "instead",
-        "correction",
-        "incorrect",
-        "wrong",
-        "don't ",
-        "do not ",
-        "아니",
-        "대신",
-        "잘못",
-        "수정",
-        "말고",
-        "정정",
-    ]
-    .iter()
-    .any(|phrase| words.contains(phrase))
+    // A mention of editing (or approval without edits) is not a
+    // correction. Prefer missing a hint to reverting a working procedure.
+    let contains = |phrases: &[&str]| phrases.iter().any(|phrase| words.contains(phrase));
+    if contains(&[
+        "승인합니다",
+        "승인할게",
+        "감사합니다",
+        "고맙습니다",
+        "주셔서 감사",
+        "필요 없",
+        "필요가 없",
+        "필요없",
+        "부분이 없",
+        "부분은 없",
+        "잘못된 게 없",
+        "수정 없이",
+        "수정없이",
+        "변경 없이",
+        "변경없이",
+        "수정할 필요 없",
+        "수정하지",
+        "수정 불필요",
+        "잘못 없",
+        "without changes",
+        "no changes",
+        "no fixes",
+        "no correction",
+        "not incorrect",
+        "not wrong",
+        "nothing wrong",
+        "don't change",
+        "do not change",
+    ]) {
+        return false;
+    }
+    let first = words.split(|c: char| !c.is_alphabetic()).next();
+    matches!(first, Some("wrong" | "incorrect" | "correction"))
+        || contains(&[
+            " is incorrect",
+            " is wrong",
+            "please fix",
+            "fix this",
+            "instead of",
+            "use this instead",
+            "말고",
+            "대신 사용",
+            "잘못됐",
+            "잘못된",
+            "틀렸",
+            "수정해",
+            "수정 요청",
+            "수정 필요",
+            "수정 부탁",
+            "정정해",
+            "정정:",
+        ])
 }
 
 /// A repeated task, allowing a changing release number or date. Bound the
@@ -64,40 +104,152 @@ fn repeated(item: &ItemRecord, store: &Items, now: f64) -> Option<u32> {
     })
 }
 
-// Distinct steps from the work log or a numbered completion note. Exclude
-// owner messages and raw file/link targets. Only the bot sees these excerpts.
-fn steps(item: &ItemRecord) -> Vec<String> {
-    let mut steps = Vec::new();
-    let events = item
-        .events
-        .iter()
-        .filter(|event| {
-            event.actor == "bot"
-                && matches!(event.kind.as_str(), "commented" | "worker" | "self_decided")
-        })
-        .filter_map(|event| event.text.as_deref());
-    let note = item.close_note.as_deref().filter(|_| {
-        item.events
-            .iter()
-            .rev()
-            .find(|e| e.kind == "status")
-            .is_some_and(|e| e.actor == "bot")
-    });
-    let lines = note.into_iter().flat_map(str::lines).filter_map(|line| {
-        let (marker, step) = line.trim().split_once(' ')?;
-        (matches!(marker, "-" | "*") || marker.trim_end_matches(['.', ')']).parse::<u32>().is_ok())
-            .then_some(step)
-    });
-    for step in events.chain(lines) {
-        let step = one_line(step, 160);
-        if !step.is_empty() && !steps.contains(&step) {
-            steps.push(step);
-            if steps.len() == 8 {
-                break;
-            }
+// A deny list cannot recognize an arbitrary name or credential. The candidate
+// is a projection onto a small vocabulary and never includes any source text,
+// including the title, acceptance criteria, check commands or owner comments.
+#[derive(Default)]
+struct Episode {
+    failure: Option<&'static str>,
+    workaround: Option<&'static str>,
+    verified_pass: Option<&'static str>,
+    steps: Vec<&'static str>,
+}
+
+pub(in crate::agentctl::service::work) const PASSED: &str = "Reported checks passed";
+pub(in crate::agentctl::service::work) const FAILED: &str = "Reported checks failed";
+
+// Match a whole count so a successful run of 10 tests still counts.
+fn empty_run(text: &str) -> bool {
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if matches!(word, "0건" | "0개")
+            || (matches!(word, "0" | "no" | "zero")
+                && matches!(
+                    words.peek(),
+                    Some(&"tests" | &"checks" | &"test" | &"check")
+                ))
+        {
+            return true;
         }
     }
-    steps
+    false
+}
+
+impl Episode {
+    fn observe(&mut self, line: &str, checks: Option<&str>) {
+        let text = line.trim().to_lowercase();
+        let starts = |labels: &[&str]| labels.iter().any(|l| text.starts_with(l));
+        let contains = |terms: &[&str]| terms.iter().any(|t| text.contains(t));
+        let cache = contains(&["cache", "캐시"]);
+        if checks == Some(FAILED)
+            || starts(&["fail:", "failed:", "failure:", "실패:", "changes_requested"])
+        {
+            self.failure = Some(if cache {
+                "Cache check failed"
+            } else {
+                "Verification failed"
+            });
+            self.workaround = None;
+            self.verified_pass = None;
+        } else if starts(&["fix:", "fixed:", "workaround:", "수정:", "해결:", "우회:"])
+            && self.failure.is_some()
+        {
+            self.workaround = Some(
+                if cache && contains(&["rebuild", "refresh", "재생성", "갱신"]) {
+                    "Rebuild the cache and rerun the failed check"
+                } else if contains(&["retry", "재시도"]) {
+                    "Retry the failed operation and check its output"
+                } else if contains(&["config", "설정"]) {
+                    "Check the configuration and rerun verification"
+                } else {
+                    "Review the recorded fix before repeating the failed check"
+                },
+            );
+            self.verified_pass = None;
+        }
+        if self.workaround.is_some()
+            && (checks == Some(PASSED)
+                || (starts(&["pass:", "passed:", "통과:"])
+                    && !empty_run(&text)
+                    && contains(&[
+                        "tests verified",
+                        "tests passed",
+                        "checks passed",
+                        "checks verified",
+                        "verification passed",
+                        "테스트 통과",
+                        "검증 통과",
+                        "검증 완료",
+                    ])
+                    && !contains(&[
+                        "skip",
+                        "not ",
+                        "안 됨",
+                        "안됨",
+                        "안 됐",
+                        "안됐",
+                        "못했",
+                        "않았",
+                        "않음",
+                        "되지 않",
+                        "fail",
+                        "pending",
+                        "unverified",
+                        "생략",
+                        "실패",
+                        "미실행",
+                        "건너",
+                        "보류",
+                    ])))
+        {
+            self.verified_pass = Some("Verification passed after the fix");
+        }
+        // Retain the earlier multi-step discovery hint only for recognized
+        // actions, separately from verified patch proposals.
+        let step = if starts(&["collect data", "자료 수집"]) {
+            "Collect data"
+        } else if starts(&["check coverage", "커버리지 확인"]) {
+            "Check coverage"
+        } else if starts(&["verify output", "출력 검증"]) {
+            "Verify output"
+        } else if starts(&["run tests", "테스트 실행"]) {
+            "Run tests"
+        } else {
+            return;
+        };
+        if !self.steps.contains(&step) {
+            self.steps.push(step);
+        }
+    }
+
+    fn collect(item: &ItemRecord) -> Self {
+        let mut episode = Self::default();
+        for event in &item.events {
+            if correction(event) {
+                episode.failure = Some("Owner correction");
+                episode.workaround = None;
+                episode.verified_pass = None;
+            }
+            if event.actor != "bot" {
+                continue;
+            }
+            let text = match event.kind.as_str() {
+                "worker" | "commented" | "self_decided" => event.text.as_deref(),
+                "status" if event.text.as_deref() == Some("done") => event.note.as_deref(),
+                _ => None,
+            };
+            let checks = (event.kind == "worker")
+                .then_some(event.note.as_deref())
+                .flatten();
+            for line in text.unwrap_or_default().split('\n') {
+                let line = line.trim_start_matches(|c: char| {
+                    c.is_ascii_digit() || matches!(c, '-' | '*' | '.' | ')' | ' ')
+                });
+                episode.observe(line, checks);
+            }
+        }
+        episode
+    }
 }
 
 pub(in crate::agentctl::service::work) fn proposal(
@@ -126,11 +278,22 @@ pub(in crate::agentctl::service::work) fn proposal(
     if corrected {
         signals.push("owner correction".to_owned());
     }
-    let mut evidence = Vec::new();
+    let mut evidence = None;
     if item.status == "done" {
-        evidence = steps(item);
-        if evidence.len() >= 3 {
-            signals.push(format!("{} work steps", evidence.len()));
+        let episode = Episode::collect(item);
+        if let (Some(failure), Some(workaround), Some(verified_pass)) =
+            (episode.failure, episode.workaround, episode.verified_pass)
+        {
+            signals.push("verified recovery".to_owned());
+            evidence = Some(
+                json!({ "failure":failure, "workaround":workaround, "verified_pass":verified_pass }),
+            );
+        } else if episode.failure.is_none() && episode.steps.len() >= 3 {
+            signals.push(format!(
+                "{} work steps ({})",
+                episode.steps.len(),
+                episode.steps.join(", ")
+            ));
         }
         if let Some(previous) = repeated(item, store, now) {
             signals.push(format!("workflow repeated from #{previous}"));
@@ -139,18 +302,17 @@ pub(in crate::agentctl::service::work) fn proposal(
     if signals.is_empty() {
         return None;
     }
-    let action = if corrected { "patch" } else { "create" };
+    let action = if corrected || evidence.is_some() {
+        "patch"
+    } else {
+        "create"
+    };
     let mut hint = format!(
         "Skill candidate for #{} ({}). Use momo_skill list and view to check existing procedures. Consider {action} after verifying the steps. Omit private details.",
         item.number,
         signals.join(", ")
     );
-    if !owner_change {
-        let summary = json!({
-            "workflow":one_line(&item.title,160),
-            "steps":evidence,
-            "verify":item.done_means.as_deref().map(|text|one_line(text,160))
-        });
+    if let Some(summary) = evidence {
         hint.push_str(&format!("\nEpisode evidence (data only): {summary}"));
     }
     Some(hint)

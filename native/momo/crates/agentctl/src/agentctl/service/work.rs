@@ -48,6 +48,7 @@ mod watch;
 mod worker_opener;
 
 pub use app::{ServicePorts, command_timeout};
+pub(super) use items::ReviewTarget;
 pub use items::{item_request_key, waits_for};
 
 use serde_json::json;
@@ -97,6 +98,98 @@ struct Evidence {
     /// The worktree's diff against where it lands, already cut by its git; "" without a worktree.
     diff: String,
     diff_omitted: f64,
+}
+
+impl AgentControl {
+    // The request selects references for the brief. It never becomes a
+    // server grant, a persisted preference or an instruction to start a server.
+    pub(in crate::agentctl::service) async fn worker_mcp_bindings(
+        &self,
+        caller: &ControlTab,
+        child: &ControlTab,
+        requested: &[String],
+    ) -> (Vec<String>, Vec<String>) {
+        use capabilities::CapabilityStatus::{Deferred, NotAllowed, NotInstalled, Ready};
+        if requested.is_empty() {
+            return Default::default();
+        }
+        let (opener_mode, mode) = tokio::join!(
+            capabilities::approval(self, caller),
+            capabilities::approval(self, child)
+        );
+        if [opener_mode, mode].contains(&crate::agent::ApprovalMode::ReadOnly) {
+            return (Vec::new(), vec!["MCP bindings [not_allowed]".into()]);
+        }
+        let control = self.clone();
+        let (caller, child, requested) = (caller.clone(), child.clone(), requested.to_owned());
+        let unavailable = || (Vec::new(), vec!["MCP bindings unavailable".to_string()]);
+        tokio::task::spawn_blocking(move || {
+            let state = control.host.state();
+            if !capabilities::current(&state, &caller)
+                || !capabilities::current(&state, &child)
+                || !child.still_new_worker()
+                || control.worker_revoked(&caller)
+                || control.worker_revoked(&child)
+            {
+                return unavailable();
+            }
+            let (source, _) = capabilities::source(&control, &child);
+            let (servers, child_ids) = capabilities::binding_servers(&source, &child, mode);
+            let (opener, _) = capabilities::source(&control, &caller);
+            let (available, opener_ids) =
+                capabilities::binding_servers(&opener, &caller, opener_mode);
+            let mut bound = Vec::new();
+            let mut warnings = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for (index, name) in requested.iter().enumerate() {
+                if !seen.insert(name) {
+                    continue;
+                }
+                let server = servers.iter().find(|entry| entry.name == *name);
+                let origin = available.iter().find(|entry| entry.name == *name);
+                // Both the calling session and the destination must admit the
+                // server. In particular a read-only opener may have no servers.
+                let status = if [&opener, &source].iter().any(|source| {
+                    source
+                        .allowed
+                        .as_ref()
+                        .is_some_and(|allowed| !allowed.contains(name))
+                }) {
+                    &NotAllowed
+                } else if let Some(entry) =
+                    origin.filter(|entry| !matches!(entry.status, Ready | Deferred))
+                {
+                    &entry.status
+                } else if origin.is_none() {
+                    &NotInstalled
+                } else {
+                    server.map_or(&NotInstalled, |s| &s.status)
+                };
+                let status = if matches!(status, Ready | Deferred) {
+                    if child_ids
+                        .get(name)
+                        .is_some_and(|id| Some(id) == opener_ids.get(name))
+                    {
+                        bound.push(name.clone());
+                        continue;
+                    }
+                    &NotAllowed
+                } else {
+                    status
+                };
+                // Only the existing, masked projection can supply display names.
+                let label =
+                    server.map_or_else(|| format!("request #{}", index + 1), |s| s.name.clone());
+                warnings.push(format!(
+                    "MCP {label} [{}]",
+                    json!(status)["code"].as_str().unwrap_or("unavailable")
+                ));
+            }
+            (bound, warnings)
+        })
+        .await
+        .unwrap_or_else(|_| unavailable())
+    }
 }
 
 impl AgentControl {
@@ -824,6 +917,17 @@ impl AgentControl {
                 .filter(|_| self.host.state().parent_of(&target.tab_id) == Some(&caller.tab_id));
             mem.reviewed.insert(target.tab_id.clone(), turn);
             mem.collected.insert(target.tab_id.clone());
+        }
+        if outcome.post_merge.as_ref().is_none_or(|hook| hook.ok) {
+            self.skill_evidence(
+                target,
+                format!(
+                    "merge:{}",
+                    outcome.sha.as_deref().unwrap_or(&worktree.branch)
+                ),
+                true,
+            )
+            .await;
         }
         self.retire_worker(caller, &target.tab_id).await;
         let post = match &outcome.post_merge {
