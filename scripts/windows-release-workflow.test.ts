@@ -1,7 +1,9 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
+import { deal } from "./shard-deal";
+import smokeCosts from "./windows-release-costs.json";
 
 const GITHUB = join(import.meta.dirname, "../.github");
 function workflow(name: string) {
@@ -58,9 +60,29 @@ it("checks same-run inputs on Windows without compiling another release copy", (
 	expect(check).toBeGreaterThan(steps.indexOf(downloads.at(-1)!));
 	expect(steps[check]?.run).toContain("build:tauri -- --check --test-automation");
 	expect(steps[check]?.run).toContain("build:memory -- --check");
-	const stage = steps.findIndex(step => step.run?.includes("build:agent-desktop"));
-	expect(stage).toBeGreaterThan(check);
-	expect(steps[stage]?.run).toMatch(/if .*RELEASE_SET.*true.*\n.*--smoke.*\n.*else\s+bun run build /);
+	// build-agent-desktop.ts calls ensureNative(): only after the checked momo-bin is in place, never a cold compile.
+	const agentDesktop = steps.findIndex(step => step.run?.includes("build:agent-desktop"));
+	expect(agentDesktop).toBeGreaterThan(check);
+	expect(steps[agentDesktop]?.run).toBe("bun run build:agent-desktop");
+	expect(agentDesktop).toBeLessThan(steps.findIndex(step => step.name === "Package (unpacked)"));
+});
+
+// v0.18.14 (run 50175500484): every shard idled 174-181 s in the join for `bins-win (windows, core)`, then spent
+// 19-78 s downloading Chromium and listing the @smoke tests, work that needs none of the joined binaries.
+it("downloads Chromium and selects the shard's tests while the binary producers still build", () => {
+	const stage = steps.findIndex(step => step.run?.includes("playwright install chromium"));
+	const join = steps.findIndex(step => step.name === "Join the Windows binary producers");
+	expect(stage).toBeGreaterThan(steps.findIndex(step => step.uses === "./.github/actions/install-omp"));
+	expect(stage).toBeLessThan(join);
+	expect(steps[stage].if).toBeUndefined();
+	expect(steps[stage].run).toMatch(/if .*RELEASE_SET.*true.*\n.*--smoke.*\n.*else\s+bun run build /);
+	expect(steps[stage].run).not.toContain("build:agent-desktop");
+	// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expressions matched literally
+	const shardEnv = { SHARD: "${{ matrix.shard }}", TOTAL: "${{ strategy.job-total }}" };
+	expect(steps[stage].env).toMatchObject(shardEnv);
+	const run = steps.findIndex(step => step.name === "Required Windows app set");
+	expect(steps[run].run).toContain("--test-list smoke.txt");
+	expect(stage).toBeLessThan(run);
 });
 
 it("requires a successful memory build before the Windows package downloads it", () => {
@@ -110,6 +132,27 @@ it("tries a download of an artifact another job just uploaded again after short 
 	expect(tries.filter(step => step.run).every(step => !step.run?.includes("${{"))).toBe(true);
 });
 
+// v0.18.14 (run 50175500484): release-update-mac held its candidate 28 s for `mac`, which spent the last 10 s of it
+// in post-job steps after its last check had passed (32 s in run 49782204015, which saved a cold Tauri cache).
+it("launches a candidate once every check of its producer passed, not after the producer's post-job cache saves", () => {
+	const VERIFIED = "Prove the shipped app has no WebDriver server";
+	expect(action("update-candidate").at(-1)?.run).toBe(
+		`bash scripts/ci-wait-job.sh "$JOB" 1800 "${VERIFIED}" --required`,
+	);
+	for (const producer of ["mac", "win"]) {
+		const packaging: Step[] = release[producer].steps;
+		const last = packaging.findIndex(step => step.name === VERIFIED);
+		expect(last, producer).toBeGreaterThan(packaging.findIndex(step => step.name === "Upload update candidate"));
+		// The step runs only after every earlier step succeeded; after it come only the failure reports.
+		for (const step of packaging.slice(0, last + 1)) {
+			expect(step.if, `${producer}: ${step.name ?? step.uses}`).toBeUndefined();
+			expect(step["continue-on-error"], `${producer}: ${step.name ?? step.uses}`).toBeUndefined();
+		}
+		for (const step of packaging.slice(last + 1)) expect(step.if, producer).toBe("failure()");
+		expect(release.publish.if).toContain(`needs.${producer}.result == 'success'`);
+	}
+});
+
 it("downloads through run-artifact wherever a step waited on another job's upload with ci-wait-job", () => {
 	const lists: [string, Step[]][] = [];
 	for (const file of readdirSync(join(GITHUB, "workflows")).filter(name => name.endsWith(".yml"))) {
@@ -132,9 +175,16 @@ it("downloads through run-artifact wherever a step waited on another job's uploa
 	expect(joins).toBe(3);
 });
 
-it("requires three independent reports before publishing and keeps diagnostic grep separate", () => {
+/** The release set's shard numbers, read from the matrix expression `inputs.release_set && '[…]' || '[1]'`. */
+function releaseShards(): number[] {
+	const match = /inputs\.release_set && '(\[[\d,]+\])' \|\| '\[1\]'/.exec(windows["win-e2e"].strategy.matrix.shard);
+	return JSON.parse(match?.[1] ?? "[]");
+}
+
+it("requires one independent report per release shard before publishing and keeps diagnostic grep separate", () => {
+	const shards = releaseShards();
+	expect(shards).toEqual(Array.from({ length: shards.length }, (_, i) => i + 1));
 	const strategy = windows["win-e2e"].strategy;
-	expect(strategy.matrix.shard).toContain("inputs.release_set && '[1,2,3]' || '[1]'");
 	expect(strategy["fail-fast"]).toBe(false);
 	const required = steps.find(step => step.name === "Required Windows app set");
 	expect(required?.if).toBe("inputs.release_set");
@@ -144,7 +194,29 @@ it("requires three independent reports before publishing and keeps diagnostic gr
 	const gate = windows["verify-windows-set"];
 	expect(gate.needs).toBe("win-e2e");
 	expect(gate.if).toBe("!cancelled() && inputs.release_set");
-	expect(gate.steps.at(-1).run).toContain("node scripts/windows-release-reporter.mjs reports 3");
+	expect(gate.steps.at(-1).run).toContain(`node scripts/windows-release-reporter.mjs reports ${shards.length}\n`);
 	expect(gate.steps.at(-1).run).toContain('test "$SHARDS" = success');
 	expect(release.publish.if).toContain("needs.windows-app-set.result == 'success'");
+	// A rerun publishes only when every shard finished after the binaries it tested.
+	const rerun = release.publish.steps.find(
+		(step: Step) => step.name === "Match parallel gates to the latest producers",
+	);
+	const named = [...(rerun?.run ?? "").matchAll(/completed\("windows-app-set \/ win-e2e \((\d+)\)"\)/g)];
+	expect(named.map(match => Number(match[1]))).toEqual(shards);
+});
+
+// v0.18.14 (run 50175500484): three shards dealt by costs measured on run 48996019640 ran 80, 97 and 140 s of tests;
+// shard 3 (`remote-devices`, `preview`, `split-select`, `interrupted-resume`, `remote-host-family`) ended 2.6 min
+// after the first and held `publish`. The measured costs dealt over the release shards keep every shard near an even
+// split, and an added @smoke spec that outgrows them calls for another shard instead of a longer release.
+it("deals the measured @smoke costs so no release shard runs much over 1.5 minutes of tests", () => {
+	const shards = releaseShards();
+	expect(shards.length).toBeGreaterThanOrEqual(4);
+	const files = Object.entries(smokeCosts).map(([file, seconds]) => ({ file, seconds: Math.max(1, seconds) }));
+	for (const { file } of files) expect(existsSync(join(import.meta.dirname, "../e2e", file)), file).toBe(true);
+	const weight = new Map(files.map(({ file, seconds }) => [file, seconds]));
+	const totals = deal(files, shards.length).map(bin => bin.reduce((sum, file) => sum + (weight.get(file) ?? 0), 0));
+	const even = totals.reduce((sum, seconds) => sum + seconds, 0) / shards.length;
+	expect(Math.max(...totals)).toBeLessThanOrEqual(100);
+	expect(Math.max(...totals)).toBeLessThanOrEqual(even * 1.1);
 });

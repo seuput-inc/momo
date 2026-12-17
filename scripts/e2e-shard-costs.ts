@@ -5,14 +5,21 @@
  *
  * Sums test times per --test-list selector. Includes failed tests and records files that only skipped at zero seconds.
  * A selector the run did not reach keeps its previous cost while the file still exists.
+ *
+ * Rewrites `scripts/windows-release-costs.json`, which deals the release's Windows @smoke shards, from the reports
+ * those shards upload (`windows-report-<n>.json`, kept 7 days), averaged over the given release runs:
+ *
+ *   bun scripts/e2e-shard-costs.ts --release <run-id> [<run-id>…]
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { shardSelector } from "./e2e-shard";
 import { gh as ghRun } from "./gh-run";
 
 const FILE = path.join(import.meta.dirname, "e2e-shard-costs.json");
+const RELEASE_FILE = path.join(import.meta.dirname, "windows-release-costs.json");
 const UNIT_SECONDS: Readonly<Record<string, number>> = { ms: 0.001, s: 1, m: 60 };
 
 /**
@@ -38,10 +45,46 @@ export function parseSpecSeconds(log: string): Map<string, number> {
 	return seconds;
 }
 
+/** What `scripts/windows-release-reporter.mjs` writes of each case into a shard's `windows-report-<n>.json`. */
+export interface ReleaseReport {
+	cases: ReadonlyArray<{ name: string; test: { results: ReadonlyArray<{ duration: number }> } }>;
+}
+
+/**
+ * Each spec file's test seconds in a release, the sum over every shard's report (`runs[i]` holds run i's reports),
+ * averaged over the runs that ran the file. A file whose cases all skipped counts zero seconds.
+ */
+export function releaseSpecSeconds(runs: ReadonlyArray<ReadonlyArray<ReleaseReport>>): Map<string, number> {
+	const measured = new Map<string, number[]>();
+	for (const reports of runs) {
+		const run = new Map<string, number>();
+		for (const { cases } of reports)
+			for (const { name, test } of cases) {
+				const file = (name.split(" › ", 1)[0] ?? name).replace(/^e2e\//, "");
+				const ms = test.results.reduce((sum, result) => sum + result.duration, 0);
+				run.set(file, (run.get(file) ?? 0) + ms / 1000);
+			}
+		for (const [file, seconds] of run) measured.set(file, [...(measured.get(file) ?? []), seconds]);
+	}
+	return new Map(
+		[...measured].map(([file, seconds]) => [file, seconds.reduce((sum, each) => sum + each, 0) / seconds.length]),
+	);
+}
+
+function writeCosts(file: string, costs: ReadonlyMap<string, number>): void {
+	writeFileSync(
+		file,
+		`${JSON.stringify(Object.fromEntries([...costs].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))), null, "\t")}\n`,
+	);
+}
+
 if (import.meta.main) {
-	const run = process.argv[2] ?? "";
-	if (!/^\d+$/.test(run)) {
-		console.error("usage: bun scripts/e2e-shard-costs.ts <run-id>");
+	const release = process.argv[2] === "--release";
+	const runs = process.argv.slice(release ? 3 : 2, release ? undefined : 3);
+	if (runs.length === 0 || !runs.every(run => /^\d+$/.test(run))) {
+		console.error(
+			"usage: bun scripts/e2e-shard-costs.ts <run-id>\n       bun scripts/e2e-shard-costs.ts --release <run-id>...",
+		);
 		process.exit(2);
 	}
 	const gh = (...args: string[]) => {
@@ -49,6 +92,26 @@ if (import.meta.main) {
 		if (!result.ok) throw new Error(`gh ${args.join(" ")} failed: ${result.err}`);
 		return result.out;
 	};
+	if (release) {
+		const reports = runs.map(run => {
+			const dir = mkdtempSync(path.join(tmpdir(), `windows-reports-${run}-`));
+			try {
+				gh("run", "download", run, "--pattern", "windows-report-*", "--dir", dir);
+				const files = readdirSync(dir, { recursive: true, encoding: "utf8" }).filter(name =>
+					/windows-report-\d+\.json$/.test(name),
+				);
+				console.log(`[e2e-shard-costs] release run ${run}: ${files.length} shard reports`);
+				return files.map(name => JSON.parse(readFileSync(path.join(dir, name), "utf8")) as ReleaseReport);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+		const costs = new Map([...releaseSpecSeconds(reports)].map(([file, seconds]) => [file, Math.round(seconds)]));
+		writeCosts(RELEASE_FILE, costs);
+		console.log(`[e2e-shard-costs] ${costs.size} release spec files`);
+		process.exit(0);
+	}
+	const [run = ""] = runs;
 	const jobs: Array<{ name: string; databaseId: number }> = JSON.parse(gh("run", "view", run, "--json", "jobs")).jobs;
 	const measured = new Map<string, number>();
 	for (const job of jobs.filter(entry => /\be2e \(shard /.test(entry.name))) {
@@ -65,9 +128,6 @@ if (import.meta.main) {
 		Object.entries(kept).filter(([key]) => existsSync(path.join("e2e", key.split(" › ")[0] ?? key))),
 	);
 	for (const [key, seconds] of measured) costs.set(key, Math.round(seconds));
-	writeFileSync(
-		FILE,
-		`${JSON.stringify(Object.fromEntries([...costs].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))), null, "\t")}\n`,
-	);
+	writeCosts(FILE, costs);
 	console.log(`[e2e-shard-costs] ${costs.size} selectors`);
 }

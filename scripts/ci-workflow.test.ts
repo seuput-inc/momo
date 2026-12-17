@@ -211,6 +211,50 @@ it.each(["win32", "linux"] as const)(
 	},
 );
 
+// v0.18.9 (run 49782204015): 28b37ee5b changed only tauri-shell/Cargo.toml, a workspace of its own, but every Rust
+// cache's prefix hashed it, so each native/momo cache missed outright ("No cache found"): macOS integration 11m12s,
+// both momo-bin producers about 7m20s, the release 13m16s. Since 25 Nov 2026, 15 of the 23 commits that moved the
+// prefix touched only tauri-shell's or shell-preview's manifest. Swatinem/rust-cache hashes each workspace member's
+// whole manifest (its [profile]s too) into the key's last part, and a miss there still restores the newest entry
+// under the same prefix. Only native/momo's virtual root manifest, which no member owns, and the cargo config the
+// shell workspaces read from outside their own roots belong in the prefix.
+it("keys the shared Rust cache prefix on native/momo's virtual root and cargo config alone", () => {
+	const root = join(import.meta.dirname, "..");
+	const steps = (dir: string): Step[] =>
+		parse(readFileSync(join(root, ".github/actions", dir, "action.yml"), "utf8")).runs.steps;
+	const cache = steps("native-toolchain").find(step => step.uses?.startsWith("Swatinem/rust-cache@"));
+	const hashed = /^v0-rust-\$\{\{ hashFiles\((.+)\) \}\}$/
+		.exec(String(cache?.with?.["prefix-key"]))?.[1]
+		.split(",")
+		.map(file => file.trim().replace(/^'(.*)'$/, "$1"));
+	expect(hashed).toEqual(["native/momo/Cargo.toml", "native/momo/.cargo/config.toml"]);
+	// The key's last part (members' manifests, Cargo.lock, cargo config) exists only with the environment hash.
+	expect(cache?.with?.["add-rust-environment-hash-key"] ?? "true").toBe("true");
+	const manifest = (dir: string) => readFileSync(join(root, dir, "Cargo.toml"), "utf8");
+	expect(manifest("native/momo")).toMatch(/^\[workspace\]$/m);
+	expect(manifest("native/momo")).not.toMatch(/^\[package\]$/m);
+	// Every other workspace a cache keeps is a root package, so Swatinem hashes its manifest itself.
+	const sources = [
+		...readdirSync(join(root, ".github/workflows")).map(name => jobs(name.replace(/\.yml$/, ""))),
+		...readdirSync(join(root, ".github/actions")).map(dir => ({ [dir]: { steps: steps(dir) } })),
+	];
+	const kept = new Set<string>();
+	for (const source of sources)
+		for (const job of Object.values<{ steps?: Step[] }>(source ?? {}))
+			for (const step of job.steps ?? [])
+				if (step.uses === "./.github/actions/native-toolchain")
+					for (const dir of String(step.with?.workspaces ?? "native/momo")
+						.trim()
+						.split("\n"))
+						kept.add(dir.trim());
+	expect([...kept].sort()).toEqual([
+		"native/momo",
+		"native/momo/crates/shell-preview",
+		"native/momo/crates/tauri-shell",
+	]);
+	for (const dir of kept) if (dir !== "native/momo") expect(manifest(dir), dir).toMatch(/^\[package\]$/m);
+});
+
 it("never stages, caches or packs a bundled browser again (Preview runs the installed Chrome, Edge or Chromium)", () => {
 	const root = join(import.meta.dirname, "..");
 	const files = [

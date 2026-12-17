@@ -9,7 +9,8 @@ import { writeFileSync } from "node:fs";
 import type { JSONReport, JSONReportSuite } from "@playwright/test/reporter";
 import costs from "./e2e-shard-costs.json";
 import { deal } from "./shard-deal";
-// File totals for @smoke only, from parseSpecSeconds on release run 48996019640.
+// File totals for @smoke only: the release shards' reports of runs 49986849784, 50001641726, 50168060872 and
+// 50175500484 (v0.18.12-v0.18.14) averaged by `bun scripts/e2e-shard-costs.ts --release <run-id>...`.
 import smokeCosts from "./windows-release-costs.json";
 
 const TEST_SECONDS = 3;

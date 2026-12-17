@@ -17,7 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.release_set && '[1,2,3]' || '[1]') }}
+        # Four release shards dealt by scripts/windows-release-costs.json (measured @smoke seconds per spec file):
+        # v0.18.14's three ran 80, 97 and 140 s of tests, and the slowest shard held `publish`.
+        shard: ${{ fromJSON(inputs.release_set && '[1,2,3,4]' || '[1]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -46,6 +48,28 @@ jobs:
         with:
           name: out
           path: out
+      # None of this needs the joined binaries, so it runs while `bins-win (windows, core)` still builds: in v0.18.14
+      # (run 50175500484) the shards idled 174-181 s in the join, then spent 19-78 s on it after.
+      - name: Stage Chromium and select the release tests while the binary producers build
+        shell: bash
+        env:
+          RELEASE_SET: ${{ inputs.release_set }}
+          SHARD: ${{ matrix.shard }}
+          TOTAL: ${{ strategy.job-total }}
+          MOMO_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Momo.exe
+          MOMO_REAL_AI_MEMORY_SERVICE: "1"
+        run: |
+          set -euo pipefail
+          bunx playwright install chromium &
+          pid_pw=$!
+          status=0
+          if [[ "$RELEASE_SET" == true ]]; then
+            bun scripts/e2e-shard.ts "$SHARD/$TOTAL" --smoke > smoke.txt || status=$?
+          else
+            bun run build || status=$?
+          fi
+          wait "$pid_pw" || status=$?
+          exit "$status"
       - name: Join the Windows binary producers
         if: inputs.release_set
         shell: bash
@@ -78,29 +102,9 @@ jobs:
           bun scripts/build-native.ts --check
           bun run build:tauri -- --check --test-automation
           bun run build:memory -- --check
-      - name: Stage Chromium and agent-desktop while selecting the release tests
-        shell: bash
-        env:
-          RELEASE_SET: ${{ inputs.release_set }}
-          SHARD: ${{ matrix.shard }}
-          TOTAL: ${{ strategy.job-total }}
-          MOMO_E2E_EXE: ${{ github.workspace }}/dist/win-unpacked/Momo.exe
-          MOMO_REAL_AI_MEMORY_SERVICE: "1"
-        run: |
-          set -euo pipefail
-          bun run build:agent-desktop &
-          pid_agent=$!
-          bunx playwright install chromium &
-          pid_pw=$!
-          status=0
-          if [[ "$RELEASE_SET" == true ]]; then
-            bun scripts/e2e-shard.ts "$SHARD/$TOTAL" --smoke > smoke.txt || status=$?
-          else
-            bun run build || status=$?
-          fi
-          wait "$pid_agent" || status=$?
-          wait "$pid_pw" || status=$?
-          exit "$status"
+      # build-agent-desktop.ts calls ensureNative(), so it runs on the checked momo-bin and never compiles momo-core.
+      - name: Unpack the pinned agent-desktop
+        run: bun run build:agent-desktop
       # e2e/first-launch-window.e2e.ts launches dist/win-unpacked/Momo.exe, the packaged app whose memory sets its
       # real ai-memory service up (an unpacked dev run only reports), as release.yml's win job does after packaging.
       - name: Package (unpacked)
@@ -183,5 +187,5 @@ jobs:
         env:
           SHARDS: ${{ needs.win-e2e.result }}
         run: |
-          node scripts/windows-release-reporter.mjs reports 3
+          node scripts/windows-release-reporter.mjs reports 4
           test "$SHARDS" = success

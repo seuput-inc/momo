@@ -36,12 +36,18 @@ runs:
         toolchain: ${{ steps.pin.outputs.channel }}
         components: ${{ inputs.components }}
 
-    # Swatinem/rust-cache hashes member Cargo.tomls and Cargo.lock, not the workspace root Cargo.toml or `.cargo/config.toml`
-    # where `[profile.*]` and rustflags live. Including all three in `prefix-key` (which applies even when `shared-key`
-    # is set, unlike `key`) ensures profile or flag changes invalidate stale target caches instead of restoring them forever.
+    # Swatinem/rust-cache hashes each workspace member's whole Cargo.toml (its `[profile.*]` too), Cargo.lock and any
+    # `.cargo/config.toml` inside the workspace into the key's last part; a miss there still restores the newest entry
+    # of the same prefix. It never hashes native/momo's root Cargo.toml (a virtual manifest no member owns, holding the
+    # `[profile.*]` and the workspace dependencies), nor native/momo/.cargo/config.toml for the shell workspaces nested
+    # below it. Those two go in `prefix-key` (applied even when `shared-key` is set, unlike `key`), so a profile or flag
+    # change starts fresh caches instead of restoring stale ones forever. tauri-shell's and shell-preview's manifests
+    # stay out: they are root packages Swatinem hashes itself, and in the prefix a change to either (15 of the 23 prefix
+    # changes since 25 Nov 2026) left native/momo's caches nothing to restore (v0.18.9, run 49782204015: macOS
+    # integration 11m12s).
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
-        prefix-key: v0-rust-${{ hashFiles('native/momo/Cargo.toml', 'native/momo/.cargo/config.toml', 'native/momo/crates/tauri-shell/Cargo.toml', 'native/momo/crates/shell-preview/Cargo.toml') }}
+        prefix-key: v0-rust-${{ hashFiles('native/momo/Cargo.toml', 'native/momo/.cargo/config.toml') }}
         workspaces: ${{ inputs.workspaces }}
         shared-key: ${{ inputs.shared-key }}
         cache-on-failure: true

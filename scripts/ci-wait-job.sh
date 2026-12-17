@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Cache consumers can rebuild on a miss. Artifact consumers must see a successful
-# upload in this run and the packaging job must pass before they launch the app.
+# upload in this run and the packaging job's checks must pass before they launch the app.
 set -euo pipefail
 job_name="${1:?usage: ci-wait-job.sh <job-name> [seconds] [step|--require-success] [--required]}"
 deadline=$((SECONDS + ${2:-240}))
@@ -25,7 +25,7 @@ while (( SECONDS < deadline )); do
     esac
   elif [[ "$required" != --required ]]; then exit 0
   fi
-  # Three Windows shards and two updater jobs can be waiting for minutes.
+  # Four Windows shards and two updater jobs can be waiting for minutes.
   # Poll less often while waiting on a complete binary producer.
   case "$job_name" in
     bins-win* | bins-linux) sleep 5 ;;

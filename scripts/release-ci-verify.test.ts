@@ -99,7 +99,8 @@ describe("release-ci-verify", () => {
 		expect(wait.run).toContain('"Upload update candidate" --required');
 		expect(download.uses).toBe("./.github/actions/run-artifact");
 		expect(download.with.name).toContain("inputs.producer");
-		expect(verified.run).toContain("--require-success");
+		// The producer's last check, after which only failure reports run (windows-release-workflow.test.ts).
+		expect(verified.run).toContain('"Prove the shipped app has no WebDriver server" --required');
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
 		for (const [os, gate, updater, prerequisite] of [
 			// bins-mac's runner: `tauri`'s two go to mac-smoke and native-mac-targets (release-macos-critical-path.test.ts).
@@ -115,8 +116,9 @@ describe("release-ci-verify", () => {
 			expect(names.indexOf("Package")).toBeGreaterThan(-1);
 			expect(upload).toBeGreaterThan(names.indexOf("Package"));
 			expect(steps[upload].with).toMatchObject({ name: `momo-${os}`, "compression-level": 0, overwrite: true });
-			expect(names.indexOf(os === "mac" ? "Verify bundle" : "Verify package")).toBeGreaterThan(upload);
-			expect(names.indexOf("Prove the shipped app has no WebDriver server")).toBeGreaterThan(upload);
+			const verify = names.indexOf(os === "mac" ? "Verify bundle" : "Verify package");
+			expect(verify).toBeGreaterThan(upload);
+			expect(names.indexOf("Prove the shipped app has no WebDriver server")).toBeGreaterThan(verify);
 			expect(steps.some((step: { run?: string }) => step.run?.includes('"Stage checked native binaries"'))).toBe(
 				true,
 			);
@@ -161,6 +163,7 @@ describe("release-ci-verify", () => {
 			"windows-app-set / win-e2e (1)": "21:20:21",
 			"windows-app-set / win-e2e (2)": "21:20:18",
 			"windows-app-set / win-e2e (3)": "21:30:42",
+			"windows-app-set / win-e2e (4)": "21:20:20",
 		};
 		const rows = Object.entries(completed).map(([name, time]) => ({
 			name,
@@ -198,6 +201,7 @@ describe("release-ci-verify", () => {
 			["windows-app-set / win-e2e (1)", "21:17:24"],
 			["windows-app-set / win-e2e (2)", "21:17:24"],
 			["windows-app-set / win-e2e (3)", "21:17:24"],
+			["windows-app-set / win-e2e (4)", "21:17:24"],
 		])("rejects a cloned %s that finished before its producer despite matching run_attempt", (name, time) => {
 			expect(verify(completedAt(name, time))).not.toBe(0);
 		});
