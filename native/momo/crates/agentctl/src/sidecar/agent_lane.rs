@@ -2304,6 +2304,117 @@ fn stamp_effort(handle: &mut ResumeHandle, configured: Option<&String>, resolved
     }
 }
 
+/// `get_usage`, `get_available_models` or `get_providers` (`AgentBackend::computer_read`) in the shape an omp's bridge
+/// answers: the usage ledger's reports (what the Usage view shows) with `active` on the account `own` runs on, and the
+/// catalogs of the enabled accounts, `own`'s first, each row naming the account it runs on.
+/// How long a `get_usage {refresh}` this computer answers waits for its accounts' reads, inside the 30 s a tool's
+/// read of a tab has.
+const COMPUTER_REFRESH_CAP: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn computer_data(
+    kind: &str,
+    registry: &crate::accounts::AccountRegistry,
+    own: Option<&str>,
+) -> Result<Value, Fault> {
+    let mut accounts = registry
+        .list()
+        .map_err(|err| Fault::new("corrupt_accounts_store", err))?
+        .accounts;
+    if kind == "get_usage" {
+        let book = crate::usage::book_for_dir(registry.user_data());
+        let overview = book.overview(
+            &accounts,
+            crate::usage::UsageSort::default(),
+            crate::clock::now_ms(),
+        );
+        let mut data = crate::usage::ipc::ledger_reports(&overview);
+        for report in data["reports"].as_array_mut().into_iter().flatten() {
+            let mine = own.is_some_and(|id| report["accountId"] == id);
+            if let Some(report) = report.as_object_mut() {
+                report.remove("active");
+                if mine {
+                    report.insert("active".into(), Value::Bool(true));
+                }
+            }
+        }
+        let prefs = registry.user_data().join("prefs.json");
+        data["creditSpend"] = json!(matches!(
+            crate::prefs::get(&prefs.to_string_lossy(), "creditSpend"),
+            Ok(Some(Value::Bool(true)))
+        ));
+        return Ok(data);
+    }
+    accounts.retain(|account| account.enabled);
+    accounts.sort_by_key(|account| own != Some(account.id.as_str()));
+    let ready = |account: &crate::accounts::RegisteredAccount| {
+        account.status == crate::accounts::AccountStatus::Ready
+    };
+    // Every enabled account's cached models, those of a ready account first: what a turn can run on, then what the
+    // catalog lists of a provider whose account is signed out (`models.list {all}`, as stock lists one without any).
+    let mut models = Vec::new();
+    let (usable, signed_out): (Vec<_>, Vec<_>) =
+        accounts.iter().partition(|account| ready(account));
+    let usable_count = usable.iter().map(|a| a.cached_models.len()).sum::<usize>();
+    for account in usable.into_iter().chain(signed_out) {
+        for model in &account.cached_models {
+            let mut row = json!({
+                "provider": model.provider,
+                "id": model.id,
+                "name": model.name,
+                "accountId": account.id,
+                "backend": account.backend,
+                "reasoning": model.reasoning,
+            });
+            if let Some(sub) = &model.sub_provider {
+                row["subProvider"] = json!(sub);
+            }
+            if let Some(window) = model.context_window {
+                row["contextWindow"] = json!(window);
+            }
+            models.push(row);
+        }
+    }
+    if kind == "get_available_models" {
+        models.truncate(usable_count);
+        return Ok(json!({ "models": models }));
+    }
+    let mut seen = HashSet::new();
+    models.retain(|row| seen.insert(format!("{}/{}", row["provider"], row["id"])));
+    // One row per provider in the accounts' order, signed in while one of its accounts is ready.
+    let mut signed_in: Vec<(&str, Vec<&str>)> = Vec::new();
+    for account in &accounts {
+        for provider in account
+            .cached_models
+            .iter()
+            .map(|model| model.provider.as_str())
+        {
+            let index = signed_in
+                .iter()
+                .position(|(id, _)| *id == provider)
+                .unwrap_or_else(|| {
+                    signed_in.push((provider, Vec::new()));
+                    signed_in.len() - 1
+                });
+            let labels = &mut signed_in[index].1;
+            if ready(account) && !labels.contains(&account.label.as_str()) {
+                labels.push(&account.label);
+            }
+        }
+    }
+    let providers: Vec<Value> = signed_in
+        .into_iter()
+        .map(|(id, labels)| {
+            let count = models.iter().filter(|row| row["provider"] == id).count();
+            let mut row = json!({"id": id, "name": id, "authenticated": !labels.is_empty(), "modelCount": count});
+            if !labels.is_empty() {
+                row["account"] = json!(labels.join(", "));
+            }
+            row
+        })
+        .collect();
+    Ok(json!({ "providers": providers, "models": models }))
+}
+
 impl AgentBackend {
     pub(super) fn new(
         backend: BackendId,
@@ -2540,6 +2651,64 @@ impl AgentBackend {
         self.accounts_override
             .clone()
             .unwrap_or_else(crate::accounts::shared_registry)
+    }
+
+    /// The reads of this computer's accounts an omp answers through its bridge (`usage`, `providers`; an agent's
+    /// `usage.read` and `models.list`, a session opened with a model): this runtime has no bridge, so it answers them
+    /// from the same account registry and usage book. `None` for any other command. A `refresh` asks the providers
+    /// now, as the Usage view's refresh does; the file reads run off the lane.
+    pub(super) fn computer_read(
+        &self,
+        command: &Value,
+    ) -> Option<impl std::future::Future<Output = Result<Value, Fault>> + Send + 'static> {
+        let kind = command["type"].as_str()?.to_owned();
+        if !matches!(
+            kind.as_str(),
+            "get_usage" | "get_available_models" | "get_providers"
+        ) {
+            return None;
+        }
+        let refresh = kind == "get_usage" && command["refresh"] == true;
+        let id = command["id"].clone();
+        let registry = self.accounts();
+        let own = self.account_id.clone();
+        Some(async move {
+            if refresh {
+                let (registry, book) = (
+                    Arc::clone(&registry),
+                    crate::usage::book_for_dir(registry.user_data()),
+                );
+                let reading = tokio::spawn(async move {
+                    let options = crate::usage::active::RefreshOptions {
+                        force: true,
+                        ..Default::default()
+                    };
+                    crate::usage::active::refresh(&registry, &book, &options).await;
+                });
+                // A provider's read may take up to `READ_BOUND` (35 s), past the caller's 30 s: the answer is the
+                // ledger as it stands then, and the reads still under way land in it for the next one.
+                if tokio::time::timeout(COMPUTER_REFRESH_CAP, reading)
+                    .await
+                    .is_err()
+                {
+                    eprintln!(
+                        "momo-agentctl: usage refresh still running; answered with the readings so far"
+                    );
+                }
+            }
+            let read = kind.clone();
+            let data = tokio::task::spawn_blocking(move || {
+                computer_data(&read, &registry, own.as_deref())
+            })
+            .await
+            .map_err(Fault::internal)??;
+            let mut response =
+                json!({"type": "response", "command": kind, "success": true, "data": data});
+            if !id.is_null() {
+                response["id"] = id;
+            }
+            Ok(response)
+        })
     }
 
     fn descriptor(
@@ -5011,6 +5180,13 @@ impl AgentBackend {
                     "data": { "data": self.transcript.image_blob(reference) },
                 })))
             }
+            "get_journaled_mail" => Ok(DispatchOutcome::Immediate(json!({
+                "id": req_id,
+                "type": "response",
+                "command": command,
+                "success": true,
+                "data": { "ids": self.journaled_mail()? },
+            }))),
             "get_transcript" | "get_messages" => Ok(DispatchOutcome::Immediate(json!({
                 "id": req_id,
                 "type": "response",

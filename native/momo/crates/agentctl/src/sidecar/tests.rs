@@ -4169,6 +4169,208 @@ async fn another_backends_tab_shows_its_saved_title_and_keeps_a_typed_name() {
     finish(rig).await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_stop_the_desktop_sends_itself_reaches_another_runtimes_adapter() {
+    use crate::accounts::{AccountRegistry, AddApiRequest};
+    use crate::agent::types::{BackendId, DirectApiProvider};
+    let profile = tempfile::tempdir().unwrap();
+    let account = AccountRegistry::new(profile.path())
+        .add_api(AddApiRequest {
+            backend: BackendId::DirectApi(DirectApiProvider::OpenAi),
+            label: "Own".into(),
+            api_key: "test-own".into(),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap();
+    let mut rig = Rig::new("host-stop", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["accountsDir"] = json!(profile.path());
+    params["backend"] = json!(account.backend);
+    params["accountId"] = json!(account.id);
+    params["model"] = json!(account.cached_models[0].id);
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = crate::sidecar::local_lane(&rig.tab).unwrap();
+    // A routine's `wake_stop` (and `momo_session_stop`, a bot's stop) carries its provenance; the adapter takes the
+    // Stop itself instead of the lane declining it as a stock-only command.
+    let answer = lane
+        .stop(
+            &json!({"type":"abort","origin":{"schedule":"routine-stop"}}),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap()
+        .expect("the adapter answers the Stop");
+    assert_eq!(answer["command"], "abort", "{answer}");
+    assert_eq!(answer["success"], true, "{answer}");
+    let refused = lane
+        .stop(
+            &json!({"type":"prompt","message":"hi"}),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "invalid_params");
+}
+
+/// #781: `momo_app` `usage.read` (`get_usage`) and `models.list` (`get_providers`, and `get_available_models` for a
+/// model by name) on a tab whose runtime has no omp bridge (here Direct API; Claude Code, Codex and Antigravity lanes
+/// take the same branch) were declined as "not ready". The lane answers them from this computer's account registry
+/// and usage book: the measured accounts' figures with the tab's own account marked as its session's, and every
+/// registered account's models, the tab's own first.
+#[tokio::test]
+async fn another_runtimes_tab_answers_usage_and_model_reads_from_this_computer() {
+    use crate::accounts::{AccountRegistry, AddApiRequest};
+    use crate::agent::types::{BackendId, DirectApiProvider};
+    use crate::sidecar::LocalCommand;
+    use crate::usage::{Reading, UsageSource, UsageWindow, WindowKind, WindowStatus};
+    let profile = tempfile::tempdir().unwrap();
+    let reg = AccountRegistry::new(profile.path());
+    let add = |provider, label: &str| {
+        reg.add_api(AddApiRequest {
+            backend: BackendId::DirectApi(provider),
+            label: label.into(),
+            api_key: format!("test-{label}"),
+            custom_base_url: None,
+        })
+        .account
+        .unwrap()
+    };
+    let own = add(DirectApiProvider::OpenAi, "Own");
+    let other = add(DirectApiProvider::Google, "Other");
+    // Signed out since its models were read: `models.list {all: true}` still lists them, as stock lists a provider
+    // without an account, while nothing runs on it.
+    let out = add(DirectApiProvider::Anthropic, "Out");
+    assert!(reg.record_sign_in(&out.id, false));
+    let now = crate::clock::now_ms();
+    let book = crate::usage::book_for_dir(profile.path());
+    for (account, used) in [(&own, 0.25), (&other, 0.75)] {
+        let window = UsageWindow {
+            id: "7d".into(),
+            kind: WindowKind::Weekly,
+            label: String::new(),
+            used: Some(used),
+            resets_at_ms: Some(now + 86_400_000),
+            duration_ms: Some(7 * 86_400_000),
+            status: WindowStatus::Ok,
+            group: None,
+        };
+        let reading = Reading {
+            provider: account.cached_models[0].provider.clone(),
+            credential: None,
+            plan: None,
+            windows: vec![window],
+            fetched_at_ms: now,
+            source: UsageSource::OmpStock,
+            credits: None,
+            active: false,
+        };
+        book.record_reading(&account.id, reading, now);
+    }
+    let mut rig = Rig::new("host-reads", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["accountsDir"] = json!(profile.path());
+    params["backend"] = json!(own.backend);
+    params["accountId"] = json!(own.id);
+    params["model"] = json!(own.cached_models[0].id);
+    let _open = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    let lane = crate::sidecar::local_lane(&rig.tab).unwrap();
+    let read = |command: Value| {
+        let lane = lane.clone();
+        async move {
+            let answer = lane
+                .command(LocalCommand::internal(command), Duration::from_secs(10))
+                .await
+                .unwrap()
+                .expect("the lane answers");
+            assert_eq!(answer["success"], true, "{answer}");
+            answer["data"].clone()
+        }
+    };
+
+    let usage = read(json!({"type":"get_usage"})).await;
+    assert_eq!(usage["creditSpend"], false, "{usage}");
+    let reports = usage["reports"].as_array().unwrap();
+    let report = |id: &str| {
+        reports
+            .iter()
+            .find(|r| r["accountId"] == id)
+            .unwrap_or_else(|| panic!("no report of {id}: {usage}"))
+    };
+    assert_eq!(report(&own.id)["active"], true);
+    assert_eq!(report(&own.id)["limits"][0]["usedFraction"], 0.25);
+    assert!(report(&other.id).get("active").is_none());
+    assert_eq!(report(&other.id)["limits"][0]["usedFraction"], 0.75);
+
+    let available = read(json!({"type":"get_available_models"})).await;
+    let models = available["models"].as_array().unwrap();
+    assert_eq!(models[0]["accountId"], own.id, "{available}");
+    assert!(
+        models.iter().all(|m| m["accountId"] != out.id),
+        "{available}"
+    );
+    assert_eq!(models[0]["id"], own.cached_models[0].id);
+    for account in [&own, &other] {
+        assert_eq!(
+            models
+                .iter()
+                .filter(|m| m["accountId"] == account.id)
+                .count(),
+            account.cached_models.len(),
+            "{available}"
+        );
+    }
+
+    let catalog = read(json!({"type":"get_providers"})).await;
+    let providers = catalog["providers"].as_array().unwrap();
+    for account in [&own, &other] {
+        let provider = &account.cached_models[0].provider;
+        let row = providers
+            .iter()
+            .find(|p| p["id"] == *provider)
+            .unwrap_or_else(|| panic!("no provider {provider}: {catalog}"));
+        assert_eq!(row["authenticated"], true);
+        assert!(row["account"].as_str().unwrap().contains(&account.label));
+    }
+    let listed = catalog["models"].as_array().unwrap();
+    let names: Vec<String> = listed
+        .iter()
+        .map(|m| {
+            format!(
+                "{}/{}",
+                m["provider"].as_str().unwrap(),
+                m["id"].as_str().unwrap()
+            )
+        })
+        .collect();
+    let unique: std::collections::HashSet<&String> = names.iter().collect();
+    assert_eq!(unique.len(), names.len(), "each model once: {catalog}");
+    assert!(names.contains(&format!(
+        "{}/{}",
+        own.cached_models[0].provider, own.cached_models[0].id
+    )));
+    let signed_out = &out.cached_models[0].provider;
+    let row = providers
+        .iter()
+        .find(|p| p["id"] == *signed_out)
+        .unwrap_or_else(|| panic!("no provider {signed_out}: {catalog}"));
+    assert_eq!(row["authenticated"], false, "{catalog}");
+    assert!(row.get("account").is_none(), "{catalog}");
+    let cached = listed
+        .iter()
+        .filter(|m| m["provider"] == *signed_out)
+        .count();
+    assert_eq!(cached, out.cached_models.len(), "{catalog}");
+    assert_eq!(row["modelCount"], cached, "{catalog}");
+    finish(rig).await;
+}
+
 /// A Claude Code tab renamed before its first message had no handle to keep the name: the pool saved it with the
 /// layout, and the restored tab's lane starts with it (`sessionTitle`, `sessionTitleSource`): every window learns it
 /// at once, `get_state` reports it, and its source stays the person's.

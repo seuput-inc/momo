@@ -325,6 +325,15 @@ pub struct SessionMail {
     pub accepted: bool,
 }
 
+/// The report ids (`details.id`) a session's journal answers for (`SessionMail::journaled`), in no set order.
+pub fn journaled_mail_ids<'a>(mail: impl IntoIterator<Item = &'a SessionMail>) -> Vec<String> {
+    mail.into_iter()
+        .filter(|mail| mail.journaled())
+        .filter_map(|mail| mail.details["id"].as_str().filter(|id| !id.is_empty()))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A sibling or checkout peer can receive a review as a plain note.
 pub fn review_verdict(text: &str) -> bool {
     text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
@@ -334,6 +343,12 @@ pub fn review_verdict(text: &str) -> bool {
 impl SessionMail {
     pub fn wakes_turn(&self) -> bool {
         self.wake && !self.folded
+    }
+
+    /// The receiving journal answers for this report (`agent_control_mail`'s `journaled`): it wakes no turn, or the
+    /// turn it woke was accepted. A waking report only shown so far is not, and a sender keeps it.
+    pub fn journaled(&self) -> bool {
+        !self.wakes_turn() || self.accepted
     }
 
     /// Quiet session-close receipt written into the caller after `momo_session_stop` already returned its tool result.

@@ -325,6 +325,25 @@ impl AdapterRegistry {
             .unwrap_or_default()
     }
 
+    /// The report ids `handle`'s saved journal answers for (`journal::journaled_mail_ids`): what a switch away from
+    /// that session takes as held. None for a session with no journal (it took none); an error when it cannot be read.
+    pub fn persisted_journaled_mail(
+        &self,
+        handle: &super::types::ResumeHandle,
+    ) -> Result<Vec<String>, AgentError> {
+        let (Some(store), Some(journal_id)) = (
+            &self.journal_store,
+            Self::journal_id(handle.backend, &handle.native_id),
+        ) else {
+            return Ok(Vec::new());
+        };
+        if !store.exists(&journal_id)? {
+            return Ok(Vec::new());
+        }
+        let saved = store.catalog_history(&journal_id)?;
+        Ok(super::journal::journaled_mail_ids(saved.mail.values()))
+    }
+
     pub fn journal_id(backend: BackendId, session: &str) -> Option<String> {
         match backend {
             BackendId::Omp => None,

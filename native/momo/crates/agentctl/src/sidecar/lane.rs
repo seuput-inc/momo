@@ -2692,6 +2692,14 @@ impl Lane {
                 if self.disposed || self.quit || (spawn.is_some() && spawn != current) {
                     let _ = reply.send(Err(disconnected()));
                 } else if !self.agent.is_omp()
+                    && let Some(read) = self.agent.computer_read(&command)
+                {
+                    // Usage and catalog reads of this computer's accounts: no session state, so a lane that is
+                    // still starting answers them too.
+                    tokio::spawn(async move {
+                        let _ = reply.send(read.await.map(Some));
+                    });
+                } else if !self.agent.is_omp()
                     && self.status == "ready"
                     && self.after_checkpoint.is_none()
                     && matches!(
@@ -2702,6 +2710,7 @@ impl Lane {
                             | "get_transcript_page"
                             | "read_image_blob"
                             | "get_messages"
+                            | "get_journaled_mail"
                             | "get_last_assistant_text"
                             | "set_session_name"
                             | "abort_and_restore_queue"

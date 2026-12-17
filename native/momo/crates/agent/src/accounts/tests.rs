@@ -4296,6 +4296,11 @@ fn codex_r16_b2a_b5_removing_an_isolated_omp_account_keeps_the_mail_its_tab_answ
         ],
         "the mail and its reply must survive the removal"
     );
+    // #781: and the report it journaled, which a switch of that tab takes as held.
+    assert_eq!(
+        crate::agent::ipc::saved_session_mail(&path).unwrap(),
+        ["mail-1"]
+    );
 }
 
 /// Writes a v1 `accounts.json` holding `extra` beside the registry's own accounts, as Momo up to v0.4.0 did.

@@ -479,26 +479,39 @@ impl Runtime {
     /// that came after it. A scoped run's scope stays held until that turn ended.
     pub fn wake_stop(&self, run_id: &str) -> (Option<String>, bool, Option<String>) {
         let state = self.host().state();
-        let (path, started, token) = {
+        let (path, tab, started, token) = {
             let rt = self.rt();
             match rt.wakes.get(run_id) {
                 Some(wake) => (
                     Some(wake.session_path.clone()),
+                    wake.tab_id.clone(),
                     wake.started,
                     wake.scope.clone(),
                 ),
-                None => (None, false, None),
+                None => (None, None, false, None),
             }
         };
+        // A chat that just moved to another account keeps its tab while main's state still names the path it left.
         let holder = path
             .as_deref()
             .and_then(|path| owner_of(&state, path))
-            .map(|tab| tab.tab_id.clone());
+            .map(|tab| tab.tab_id.clone())
+            .or(tab);
         let code = self.rt().wakes.get(run_id).map(|wake| wake.stopped_code);
         if let Some(code) = code {
             self.finish_wake(run_id, Some(code), None);
         }
         (holder, started, token)
+    }
+
+    /// The chat at `old` moved to another account or backend and lives at `new` (`promote_local_session`): a routine
+    /// run waking it follows, so its tab is still found for a stop and for the end of its turn.
+    pub fn promote_session(&self, old: &str, new: &str) {
+        for wake in self.rt().wakes.values_mut() {
+            if wake.session_path == old {
+                new.clone_into(&mut wake.session_path);
+            }
+        }
     }
 
     /// Ends run `run_id`: main is told how. A scoped run's scope is released by its token, not dropped here.

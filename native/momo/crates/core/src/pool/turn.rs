@@ -296,9 +296,26 @@ impl TurnTicket {
                 .is_some_and(|start| !start.dispatched)
     }
 
-    /// Pick from the same account registry and usage book as an error failover.
-    /// A concurrent manual selection wins, even when it switched away and back.
+    /// A typed prompt that every route refuses is refused before it reaches the lane.
     async fn quota(&self, ctx: &Ctx) -> Result<(), Fault> {
+        let Some(reset) = self.preflight(ctx).await? else {
+            return Ok(());
+        };
+        let localized = ctx.ask("quotaStopped", json!({"reset":reset})).await.ok();
+        Err(Fault::new(
+            "preflight_rejected",
+            localized
+                .as_ref()
+                .and_then(Value::as_str)
+                .unwrap_or("This account has reached its usage limit.")
+                .to_owned(),
+        ))
+    }
+
+    /// The turn-start rotation: pick from the same account registry and usage book as an error failover and move the
+    /// tab when it says so. `Some(reset)` when every route is spent. A concurrent manual selection wins, even when it
+    /// switched away and back.
+    async fn preflight(&self, ctx: &Ctx) -> Result<Option<Value>, Fault> {
         let Some((registry, request, version, worker)) = ctx.with(|pool| {
             let entry = pool
                 .entry(&self.tab)
@@ -315,7 +332,7 @@ impl TurnTicket {
                 worker,
             ))
         }) else {
-            return Ok(());
+            return Ok(None);
         };
         let routed = worker.is_some();
         let (decision, request) = tokio::task::spawn_blocking(move || {
@@ -336,14 +353,14 @@ impl TurnTicket {
             return Err(disconnected());
         }
         if decision["action"] == "stay" {
-            return Ok(());
+            return Ok(None);
         }
         if decision["action"] == "switch"
             && let Some(account) = decision["accountId"].as_str()
             && let Some((model, provider)) = request.selected_model(&decision)
         {
             if routed || ctx.with(|pool| pool.desktop.is_some()) {
-                return super::selection::apply_selection(
+                super::selection::apply_selection(
                     ctx,
                     self.win,
                     &crate::accounts::SetTabSelectionRequest {
@@ -354,28 +371,18 @@ impl TurnTicket {
                     },
                     Some(self.token),
                 )
-                .await;
+                .await?;
+                return Ok(None);
             }
             if ctx
                 .set_tab_selection(self.win, &self.tab, account, model, provider)
                 .await?
             {
                 ctx.push(&json!({"k":"turnSwitched","tab":self.tab,"label":decision["label"]}));
-                return Ok(());
+                return Ok(None);
             }
         }
-        let localized = ctx
-            .ask("quotaStopped", json!({"reset":decision["resetAtMs"]}))
-            .await
-            .ok();
-        Err(Fault::new(
-            "preflight_rejected",
-            localized
-                .as_ref()
-                .and_then(Value::as_str)
-                .unwrap_or("This account has reached its usage limit.")
-                .to_owned(),
-        ))
+        Ok(Some(decision["resetAtMs"].clone()))
     }
 
     /// Only the desktop, web and authenticated peer RPC paths opt in. Control tools,
@@ -1016,6 +1023,118 @@ async fn quota_worker_continues_until_success_or_all_accounts_reject() {
     }
 }
 
+/// #781: a worker's report or a schedule's wake-up that starts an idle chat's turn gets the turn-start route check a
+/// typed prompt gets. The chat moves to the sibling account with room before the mail is handed over; the check itself
+/// hands nothing to either lane, and the mail then reaches the lane the tab holds, the new one, once.
+#[tokio::test]
+async fn a_waking_mail_moves_an_idle_chat_before_the_new_lane_takes_it_once() {
+    use crate::sidecar::{self, LocalCommand};
+    let id = 7810;
+    let dir = tempfile::tempdir().unwrap();
+    let reg = crate::accounts::registry_for_dir(dir.path());
+    let [first, second] = quota_accounts(&reg);
+    let local = crate::hub::Local {
+        ask: |id, q, item| {
+            let answer = if q == "switchBackend" {
+                let lane = item["accountId"].as_str().unwrap();
+                super::ctx_of(id)
+                    .unwrap()
+                    .name_lane("home", Some(lane.into()));
+                json!({"switched":true,"lane":lane})
+            } else {
+                Value::Null
+            };
+            Box::pin(async move { Ok(answer) })
+        },
+        push: |_, _| {},
+    };
+    crate::hub::open_local(&super::KIND, id, &json!({}), local).unwrap();
+    let ctx = super::ctx_of(id).unwrap();
+    let state = Some(json!({"backend":{"kind":"direct_api","provider":"google"}}));
+    let mut old = sidecar::register_test_command_lane_with_state(&first.id, state.clone());
+    let mut next = sidecar::register_test_command_lane_with_state(&second.id, state);
+    let mut entry = Entry::new(1, "home".into(), 6, "agent".into(), "ready".into());
+    entry.backend = Some(first.backend);
+    entry.account_id = Some(first.id.clone());
+    entry.model_id = Some(first.cached_models[0].id.clone());
+    ctx.with(|p| {
+        p.accounts_override = Some(reg);
+        p.entries.push(entry)
+    });
+    ctx.name_lane("home", Some(first.id.clone()));
+    crate::usage::book_for_dir(dir.path()).cool_down(
+        &first.id,
+        "google",
+        momo_base::clock::now_ms() + 600_000,
+    );
+    let mail = json!({"type":"agent_control_mail","content":"done","triggerTurn":true,
+        "details":{"id":"report-1","from":"worker","kind":"done"}});
+    ctx.mail_turn_start("home", &mail).await;
+    assert!(old.try_recv().is_err() && next.try_recv().is_err());
+    let lane = ctx.with(|p| {
+        let e = &p.entries[0];
+        assert_eq!(e.account_id.as_ref(), Some(&second.id));
+        assert!(e.tracking.run.pending_starts.is_empty());
+        assert!(!e.switching_backend);
+        e.local_lane.clone().unwrap()
+    });
+    // The desktop's `command` hands the mail to whatever lane the tab holds after the check.
+    lane.command(LocalCommand::internal(mail), sidecar::COMMAND_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(next.try_recv().unwrap()["details"]["id"], "report-1");
+    assert!(next.try_recv().is_err() && old.try_recv().is_err());
+    sidecar::unregister_test_lane(&first.id);
+    sidecar::unregister_test_lane(&second.id);
+}
+
+/// Stock omp's own wording for a spent Google AI Ultra allowance (no code), and a CLI's for a spent model (#610).
+#[cfg(test)]
+const ULTRA_SPENT: &str = "You've reached your monthly Google AI Ultra allowance in third-party apps; it resets in 3d 4h. Every Gemini model on the plan shares it: use a Gemini API key (GEMINI_API_KEY), or keep working in Antigravity (https://antigravity.google/) on your weekly Google AI Ultra limits. retry-after-ms=273600000";
+#[cfg(test)]
+const CAPACITY_SPENT: &str =
+    "You have exhausted your capacity on this model. Your quota will reset after 2h.";
+
+/// An Antigravity account (`acc_agy_<id>`) and an omp profile (`acc_omp_<id>`) serving the same Gemini model.
+#[cfg(test)]
+fn omp_and_antigravity(
+    dir: &std::path::Path,
+    id: u64,
+) -> (
+    std::sync::Arc<crate::accounts::AccountRegistry>,
+    String,
+    String,
+) {
+    use crate::agent::{BackendId, ProviderCliKind};
+    let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let reg = crate::accounts::registry_for_dir(dir);
+    let (cli_id, omp_id) = (format!("acc_agy_{id}"), format!("acc_omp_{id}"));
+    std::fs::create_dir_all(dir.join("accounts/antigravity/fixture")).unwrap();
+    std::fs::create_dir_all(dir.join(format!("accounts/omp/{omp_id}"))).unwrap();
+    let row = |sub_provider: Option<&str>| json!([{"id":"gemini-4-neon","name":"Gemini 4 Neon","provider":"google","subProvider":sub_provider}]);
+    std::fs::write(
+        reg.accounts_file(),
+        json!({"version": 2, "revision": 0, "accounts": [{
+            "id": cli_id, "kind": "provider_cli", "backend": agy,
+            "label": "Antigravity", "enabled": true,
+            "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "antigravity/fixture",
+                "env_var": "ANTIGRAVITY_GEMINI_DIR", "secret_ref": "antigravity"},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+            "cachedModels": row(None), "modelsSource": "live",
+        }, {
+            "id": omp_id, "kind": "omp", "backend": BackendId::Omp,
+            "label": "Profile", "enabled": true,
+            "storageSpec": {"kind": "omp_profile", "isolated": true, "relative_dir": format!("omp/{omp_id}")},
+            "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
+            "cachedModels": row(Some("google-ai-ultra")), "modelsSource": "live",
+            "ompProviders": ["google-ai-ultra"],
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    (reg, cli_id, omp_id)
+}
+
 /// Stock omp ends a turn on a spent Google AI Ultra allowance with its own wording and no code
 /// (#610). The turn still moves to a CLI account serving the same model, and a CLI's limit moves
 /// it to the omp profile: the continuation reaches the new runtime with the conversation.
@@ -1023,40 +1142,13 @@ async fn quota_worker_continues_until_success_or_all_accounts_reject() {
 async fn a_spent_limit_hands_the_turn_between_omp_and_a_cli_both_ways() {
     use crate::agent::{BackendId, ProviderCliKind};
     use crate::sidecar;
-    const ULTRA: &str = "You've reached your monthly Google AI Ultra allowance in third-party apps; it resets in 3d 4h. Every Gemini model on the plan shares it: use a Gemini API key (GEMINI_API_KEY), or keep working in Antigravity (https://antigravity.google/) on your weekly Google AI Ultra limits. retry-after-ms=273600000";
-    const CAPACITY: &str =
-        "You have exhausted your capacity on this model. Your quota will reset after 2h.";
     let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
     for (id, from, to, error) in [
-        (7610_u64, BackendId::Omp, agy, ULTRA),
-        (7611, agy, BackendId::Omp, CAPACITY),
+        (7610_u64, BackendId::Omp, agy, ULTRA_SPENT),
+        (7611, agy, BackendId::Omp, CAPACITY_SPENT),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let reg = crate::accounts::registry_for_dir(dir.path());
-        let (cli_id, omp_id) = (format!("acc_agy_{id}"), format!("acc_omp_{id}"));
-        std::fs::create_dir_all(dir.path().join("accounts/antigravity/fixture")).unwrap();
-        std::fs::create_dir_all(dir.path().join(format!("accounts/omp/{omp_id}"))).unwrap();
-        let row = |sub_provider: Option<&str>| json!([{"id":"gemini-4-neon","name":"Gemini 4 Neon","provider":"google","subProvider":sub_provider}]);
-        std::fs::write(
-            reg.accounts_file(),
-            json!({"version": 2, "revision": 0, "accounts": [{
-                "id": cli_id, "kind": "provider_cli", "backend": agy,
-                "label": "Antigravity", "enabled": true,
-                "storageSpec": {"kind": "managed_cli_home", "isolated": true, "relative_dir": "antigravity/fixture",
-                    "env_var": "ANTIGRAVITY_GEMINI_DIR", "secret_ref": "antigravity"},
-                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
-                "cachedModels": row(None), "modelsSource": "live",
-            }, {
-                "id": omp_id, "kind": "omp", "backend": BackendId::Omp,
-                "label": "Profile", "enabled": true,
-                "storageSpec": {"kind": "omp_profile", "isolated": true, "relative_dir": format!("omp/{omp_id}")},
-                "status": {"state": "ready"}, "createdAtMs": 1, "updatedAtMs": 1,
-                "cachedModels": row(Some("google-ai-ultra")), "modelsSource": "live",
-                "ompProviders": ["google-ai-ultra"],
-            }]})
-            .to_string(),
-        )
-        .unwrap();
+        let (reg, cli_id, omp_id) = omp_and_antigravity(dir.path(), id);
         let account_of = |backend| {
             if backend == agy {
                 cli_id.clone()
@@ -1131,6 +1223,577 @@ async fn a_spent_limit_hands_the_turn_between_omp_and_a_cli_both_ways() {
         sidecar::unregister_test_lane(&first);
         sidecar::unregister_test_lane(&second);
     }
+}
+
+/// #781 review: the outbox sends a report again until the receiving journal answers for it, and a switch to another
+/// runtime hands the conversation over as text, so the new session's journal never holds what the old one took. A
+/// report the left session holds, sent again after the move, starts nothing on the new runtime: it is answered as held,
+/// from omp to Antigravity and back, whether or not its turn had answered before the move (the continuation carries
+/// it). A report the left session never took still reaches the new runtime.
+#[tokio::test]
+async fn a_report_the_left_session_holds_starts_nothing_after_a_switch_either_way() {
+    use crate::agent::stock_tail::MAIL_CUSTOM_TYPE;
+    use crate::agent::{BackendId, ProviderCliKind};
+    use crate::sidecar;
+    let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let row = |id: &str| {
+        json!({"role":"custom","customType":MAIL_CUSTOM_TYPE,"content":"report","display":true,
+            "details":{"id":id,"from":"worker","kind":"done"}})
+    };
+    let mail = |id: &str, wakes: bool| {
+        json!({"type":"agent_control_mail","content":"report","triggerTurn":wakes,
+            "details":{"id":id,"from":"worker","kind":"done"}})
+    };
+    let held = Some(json!({"duplicate":true,"journaled":true}));
+    for (id, from, error) in [
+        (7612_u64, BackendId::Omp, ULTRA_SPENT),
+        (7613, agy, CAPACITY_SPENT),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, cli_id, omp_id) = omp_and_antigravity(dir.path(), id);
+        let (first, second) = if from == agy {
+            (cli_id, omp_id)
+        } else {
+            (omp_id, cli_id)
+        };
+        let local = crate::hub::Local {
+            ask: |id, q, item| {
+                let answer = if q == "switchBackend" {
+                    let lane = item["accountId"].as_str().unwrap();
+                    super::ctx_of(id)
+                        .unwrap()
+                        .name_lane("child", Some(lane.into()));
+                    json!({"switched":true,"lane":lane})
+                } else {
+                    Value::Null
+                };
+                Box::pin(async move { Ok(answer) })
+            },
+            push: |_, _| {},
+        };
+        crate::hub::open_local(&super::KIND, id, &json!({}), local).unwrap();
+        let ctx = super::ctx_of(id).unwrap();
+        // The left session took `done-1` and answered it; `late-1` (a wake-up) and `note-1` (no turn) came last.
+        let left = json!({"messages":[
+            {"role":"user","content":"summarize the repo"},
+            row("done-1"),
+            {"role":"assistant","content":[{"type":"text","text":"on it"}]},
+            row("late-1"),
+            row("note-1"),
+        ], "journaledMail": ["done-1", "late-1", "note-1"]});
+        let mut old = sidecar::register_test_command_lane_with_state(&first, Some(left));
+        let mut next =
+            sidecar::register_test_command_lane_with_state(&second, Some(json!({"messages":[]})));
+        let mut entry = Entry::new(1, "child".into(), 6, "agent".into(), "ready".into());
+        entry.backend = Some(from);
+        entry.account_id = Some(first.clone());
+        entry.model_id = Some("gemini-4-neon".into());
+        entry.sub_provider = (from == BackendId::Omp).then(|| "google-ai-ultra".into());
+        ctx.with(|p| {
+            p.accounts_override = Some(reg);
+            p.entries.push(entry)
+        });
+        ctx.name_lane("child", Some(first.clone()));
+        ctx.feed(
+            "child",
+            "events",
+            &json!([
+                {"type":"agent_start"},
+                {"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":error}]}
+            ]),
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            next.try_recv().unwrap()["origin"]["surface"],
+            "continuation"
+        );
+        assert_eq!(
+            ctx.with(|p| p.entries[0].account_id.clone()),
+            Some(second.clone())
+        );
+        assert_eq!(
+            ctx.mail_turn_start("child", &mail("done-1", true)).await,
+            held
+        );
+        assert_eq!(
+            ctx.mail_turn_start("child", &mail("note-1", false)).await,
+            held
+        );
+        assert_eq!(
+            ctx.mail_turn_start("child", &mail("late-1", true)).await,
+            held
+        );
+        assert_eq!(
+            ctx.mail_turn_start("child", &mail("new-1", true)).await,
+            None
+        );
+        assert!(next.try_recv().is_err() && old.try_recv().is_err());
+        sidecar::unregister_test_lane(&first);
+        sidecar::unregister_test_lane(&second);
+    }
+}
+
+/// The pool test `mail_turn_start` and `mail_admit` reach: a chat on `first` whose old lane answers with `left`, moved
+/// to `second` by a spent limit, as `a_report_the_left_session_holds_starts_nothing_after_a_switch_either_way` moves it.
+#[cfg(test)]
+fn mail_switch_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<Result<Value, Fault>> {
+    let lane = item["accountId"].as_str().map(str::to_owned);
+    let switch = q == "switchBackend";
+    Box::pin(async move {
+        if !switch {
+            return Ok(Value::Null);
+        }
+        if id == 7614 {
+            MAIL_SWITCH_GATE.acquire().await.unwrap().forget();
+        }
+        let lane = lane.unwrap();
+        super::ctx_of(id)
+            .unwrap()
+            .name_lane("child", Some(lane.clone()));
+        Ok(json!({"switched":true,"lane":lane}))
+    })
+}
+
+/// Holds the switch of `a_report_under_way_while_the_chat_switches_runs_once` at the new runtime's launch.
+#[cfg(test)]
+static MAIL_SWITCH_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+
+#[cfg(test)]
+fn mail_row(id: &str) -> Value {
+    json!({"role":"custom","customType":crate::agent::stock_tail::MAIL_CUSTOM_TYPE,"content":"report",
+        "display":true,"details":{"id":id,"from":"worker","kind":"done"}})
+}
+
+#[cfg(test)]
+fn mail_of(id: &str, wakes: bool) -> Value {
+    json!({"type":"agent_control_mail","content":"report","triggerTurn":wakes,
+        "details":{"id":id,"from":"worker","kind":"done"}})
+}
+
+/// A chat `child` on `first` (`from`'s runtime, its lane registered under that name already), in pool `id`.
+#[cfg(test)]
+fn mail_switch_pool(
+    id: u64,
+    reg: std::sync::Arc<crate::accounts::AccountRegistry>,
+    from: crate::agent::BackendId,
+    first: &str,
+) -> Ctx {
+    let local = crate::hub::Local {
+        ask: mail_switch_ask,
+        push: |_, _| {},
+    };
+    crate::hub::open_local(&super::KIND, id, &json!({}), local).unwrap();
+    let ctx = super::ctx_of(id).unwrap();
+    let mut entry = Entry::new(1, "child".into(), 6, "agent".into(), "ready".into());
+    entry.backend = Some(from);
+    entry.account_id = Some(first.to_owned());
+    entry.model_id = Some("gemini-4-neon".into());
+    entry.sub_provider = (from == crate::agent::BackendId::Omp).then(|| "google-ai-ultra".into());
+    ctx.with(|p| {
+        p.accounts_override = Some(reg);
+        p.entries.push(entry)
+    });
+    ctx.name_lane("child", Some(first.to_owned()));
+    ctx
+}
+
+/// #781 review (2nd): an adapter's journal shows a waking report at once, before its turn took it, and answers for it
+/// only once that turn did (`SessionMail::journaled`). A switch takes as held only what the left session's journal
+/// answers for: a report it only showed is still the outbox's to send, and it reaches the new runtime instead of being
+/// answered as held (and settled, so lost for good).
+#[tokio::test]
+async fn a_report_the_left_runtime_only_showed_still_reaches_the_new_one() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    use crate::sidecar;
+    let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, cli_id, omp_id) = omp_and_antigravity(dir.path(), 7615);
+    // `done-1` woke a turn that took it; `shown-1` is shown, its turn never accepted (the limit ended the run first).
+    let left = json!({"messages":[
+        {"role":"user","content":"summarize the repo"},
+        mail_row("done-1"),
+        {"role":"assistant","content":[{"type":"text","text":"on it"}]},
+        mail_row("shown-1"),
+    ], "journaledMail": ["done-1"]});
+    let mut old = sidecar::register_test_command_lane_with_state(&cli_id, Some(left));
+    let mut next =
+        sidecar::register_test_command_lane_with_state(&omp_id, Some(json!({"messages":[]})));
+    let ctx = mail_switch_pool(7615, reg, agy, &cli_id);
+    ctx.feed(
+        "child",
+        "events",
+        &json!([
+            {"type":"agent_start"},
+            {"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":CAPACITY_SPENT}]}
+        ]),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        next.try_recv().unwrap()["origin"]["surface"],
+        "continuation"
+    );
+    assert_eq!(
+        ctx.with(|p| p.entries[0].account_id.clone()),
+        Some(omp_id.clone())
+    );
+    assert_eq!(
+        ctx.mail_turn_start("child", &mail_of("done-1", true)).await,
+        Some(json!({"duplicate":true,"journaled":true}))
+    );
+    assert_eq!(
+        ctx.mail_turn_start("child", &mail_of("shown-1", true))
+            .await,
+        None
+    );
+    assert!(matches!(
+        ctx.mail_admit("child", &mail_of("shown-1", true))
+            .await
+            .unwrap(),
+        MailAdmit::Pass(_)
+    ));
+    assert!(next.try_recv().is_err() && old.try_recv().is_err());
+    sidecar::unregister_test_lane(&cli_id);
+    sidecar::unregister_test_lane(&omp_id);
+}
+
+/// #781 review (2nd): a report on its way to the chat's lane when a switch begins is waited for, and what the left lane
+/// took by then is held, so the new runtime never runs it a second time; one sent again while the switch is under way
+/// waits for it, and is answered as held.
+#[tokio::test]
+async fn a_report_under_way_while_the_chat_switches_runs_once() {
+    use crate::agent::BackendId;
+    use crate::sidecar;
+    let dir = tempfile::tempdir().unwrap();
+    let (reg, cli_id, omp_id) = omp_and_antigravity(dir.path(), 7614);
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(json!({"messages":[
+        {"role":"user","content":"summarize the repo"},
+    ]}))));
+    let _old = sidecar::register_test_command_lane_shared(&omp_id, shared.clone());
+    let mut next =
+        sidecar::register_test_command_lane_with_state(&cli_id, Some(json!({"messages":[]})));
+    let ctx = mail_switch_pool(7614, reg, BackendId::Omp, &omp_id);
+    let late = mail_of("late-1", true);
+    let MailAdmit::Pass(pass) = ctx.mail_admit("child", &late).await.unwrap() else {
+        panic!("nothing holds the report yet");
+    };
+    let spent = json!([
+        {"type":"agent_start"},
+        {"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":ULTRA_SPENT}]}
+    ]);
+    let failover = ctx.feed("child", "events", &spent, false);
+    let racing = async {
+        let reads = || {
+            shared.lock().unwrap().as_ref().unwrap()["reads"]
+                .as_u64()
+                .unwrap_or(0)
+        };
+        for _ in 0..100_000 {
+            if reads() > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(reads() > 0, "the switch read the conversation");
+        // The left lane journals the report after that read, then answers.
+        shared.lock().unwrap().as_mut().unwrap()["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(mail_row("late-1"));
+        pass.delivered(&late);
+        MAIL_SWITCH_GATE.add_permits(1);
+        let again = ctx.mail_admit("child", &late).await.unwrap();
+        assert!(
+            matches!(again, MailAdmit::Held(_)),
+            "held once the switch ended"
+        );
+        assert_eq!(
+            ctx.with(|p| p.entries[0].account_id.clone()),
+            Some(cli_id.clone())
+        );
+    };
+    let (fed, ()) = tokio::join!(failover, racing);
+    fed.unwrap();
+    assert_eq!(
+        next.try_recv().unwrap()["origin"]["surface"],
+        "continuation"
+    );
+    assert_eq!(
+        ctx.mail_turn_start("child", &late).await,
+        Some(json!({"duplicate":true,"journaled":true}))
+    );
+    assert!(next.try_recv().is_err());
+    sidecar::unregister_test_lane(&omp_id);
+    sidecar::unregister_test_lane(&cli_id);
+}
+
+/// #781 review (3rd): the commit reads what the left lane took. When that read fails the switch does not take it as
+/// nothing: it reads the session's saved file, and with nothing saved to read it keeps the chat where it is, since a
+/// report that session's journal holds would otherwise run again on the new runtime.
+#[tokio::test]
+async fn a_switch_that_cannot_read_what_the_left_lane_took_reads_its_saved_session_or_waits() {
+    use crate::agent::BackendId;
+    use crate::sidecar;
+    for (id, saved) in [(7616_u64, true), (7617, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, cli_id, omp_id) = omp_and_antigravity(dir.path(), id);
+        // The handoff's read succeeds; the commit's read of what the lane took fails.
+        let left = json!({"messages":[
+            {"role":"user","content":"summarize the repo"},
+            mail_row("done-1"),
+        ], "readLimit": 1});
+        let _old = sidecar::register_test_command_lane_with_state(&omp_id, Some(left));
+        let mut next =
+            sidecar::register_test_command_lane_with_state(&cli_id, Some(json!({"messages":[]})));
+        let ctx = mail_switch_pool(id, reg, BackendId::Omp, &omp_id);
+        if saved {
+            let file = dir.path().join("left.jsonl");
+            let entry = json!({"type":"custom_message","customType":crate::agent::stock_tail::MAIL_CUSTOM_TYPE,
+                "content":"report","display":true,"details":{"id":"done-1"}});
+            std::fs::write(
+                &file,
+                format!("{}\n{entry}\n", json!({"type":"session","id":"left"})),
+            )
+            .unwrap();
+            ctx.with(|p| p.entries[0].session_file = Some(file.to_string_lossy().into_owned()));
+        }
+        let spent = json!([
+            {"type":"agent_start"},
+            {"type":"agent_end","messages":[{"role":"assistant","stopReason":"error","errorMessage":ULTRA_SPENT}]}
+        ]);
+        ctx.feed("child", "events", &spent, false).await.unwrap();
+        let account = ctx.with(|p| p.entries[0].account_id.clone());
+        if saved {
+            assert_eq!(
+                next.try_recv().unwrap()["origin"]["surface"],
+                "continuation"
+            );
+            assert_eq!(account, Some(cli_id.clone()));
+            assert_eq!(
+                ctx.mail_turn_start("child", &mail_of("done-1", true)).await,
+                Some(json!({"duplicate":true,"journaled":true}))
+            );
+        } else {
+            assert!(next.try_recv().is_err(), "nothing is handed over");
+            assert_eq!(account, Some(omp_id.clone()), "the chat stays where it is");
+        }
+        sidecar::unregister_test_lane(&omp_id);
+        sidecar::unregister_test_lane(&cli_id);
+    }
+}
+
+/// Details that bind a mail to the exact session it was addressed to: the receiver refuses it after a switch.
+const SESSION_BOUND_MAIL: [&str; 4] = ["itemSession", "quotaRecipient", "peerBotHome", "turnScope"];
+
+impl Ctx {
+    /// A report or a schedule's wake-up that starts an idle chat's turn passes the turn-start rotation a typed prompt
+    /// passes (`TurnTicket::preflight`), so a bot's chat moves to a roomier account or runtime before that turn
+    /// instead of failing on a spent one. It never refuses the mail: the caller delivers it afterwards to the lane the
+    /// tab holds then, so after a move the new lane takes it once (the handoff copied the history before it arrived);
+    /// with no route left, on an error or a lost race it reaches the lane it had. A chat in a turn (the mail queues
+    /// there), a start already under way, a mail that wakes nothing and a session-bound mail keep their route.
+    ///
+    /// The outbox sends a report again until the receiving journal answers for it (#781 review), so a report the chat
+    /// took already moves nothing: one its present lane took goes back there, whose journal answers it; one a session
+    /// it left took (the move carried that conversation over as text) is answered here as held (`Some`), so the new
+    /// session never runs it a second time.
+    pub(crate) async fn mail_turn_start(&self, tab: &str, mail: &Value) -> Option<Value> {
+        let id = mail["details"]["id"].as_str().filter(|id| !id.is_empty());
+        if id.is_some_and(|id| {
+            self.with(|pool| pool.entry(tab).is_some_and(|e| e.mail.left_holds(id)))
+        }) {
+            return Some(held_mail(mail));
+        }
+        if mail["triggerTurn"] != true
+            || id.is_some_and(|id| {
+                self.with(|pool| pool.entry(tab).is_some_and(|e| e.mail.was_delivered(id)))
+            })
+            || SESSION_BOUND_MAIL
+                .iter()
+                .any(|key| mail["details"].get(key).is_some())
+        {
+            return None;
+        }
+        // Not `TurnTicket::reserve`: a mail must not cancel the tab's own quota retry.
+        let ticket = self.with(|pool| {
+            let entry = pool.entry(tab)?;
+            if entry.device.is_some()
+                || entry.hosted_view
+                || entry.status != "ready"
+                || entry.local_lane.is_none()
+                || entry.worker_setup.is_some()
+                || entry.switching_backend
+                || pool.selection_busy(entry)
+            {
+                return None;
+            }
+            let win = entry.win_id;
+            let entry = pool.entry_mut(tab)?;
+            Some(TurnTicket {
+                pool: self.out.id(),
+                win,
+                tab: tab.into(),
+                token: entry.tracking.run.begin_pending_start(),
+                page_input: false,
+            })
+        })?;
+        match ticket.preflight(self).await {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                eprintln!("momo-core: {tab}: every account is spent; the mail takes its own route")
+            }
+            Err(error) => eprintln!(
+                "momo-core: {tab}: the mail's turn-start rotation failed, its own route takes it: {}",
+                error.message
+            ),
+        }
+        ticket.clear(self, true);
+        // A report the session just left holds is answered by `mail_admit`, which the caller asks next.
+        None
+    }
+
+    /// The report `mail` went to `tab`'s lane: sent again, it goes there unmoved.
+    pub(crate) fn mail_delivered(&self, tab: &str, mail: &Value) {
+        if let Some(id) = mail["details"]["id"].as_str().filter(|id| !id.is_empty()) {
+            self.with(|pool| {
+                if let Some(entry) = pool.entry_mut(tab) {
+                    entry.mail.delivered(id);
+                }
+            });
+        }
+    }
+}
+
+/// What `Ctx::mail_admit` decided for a report on its way to a tab's lane.
+pub(crate) enum MailAdmit {
+    /// A session the chat left holds it: the receiver's answer for it (`held_mail`).
+    Held(Value),
+    /// It goes to the lane the tab has now; a switch waits for it to arrive before it reads what that lane took.
+    Pass(MailPass),
+}
+
+/// A report under way to a tab's lane (`Ctx::mail_admit`): until it is dropped, a switch of that tab waits before it
+/// reads what the lane took (`Ctx::mail_quiet`).
+pub(crate) struct MailPass {
+    ctx: Ctx,
+    tab: String,
+    /// The entry it counts in (`TabMail::admit`); none for a tab the pool does not have.
+    seq: Option<u64>,
+}
+
+impl MailPass {
+    /// The lane took the report: sent again, it goes there unmoved.
+    pub(crate) fn delivered(self, mail: &Value) {
+        self.ctx.mail_delivered(&self.tab, mail);
+    }
+}
+
+impl Drop for MailPass {
+    fn drop(&mut self) {
+        let Some(seq) = self.seq else { return };
+        self.ctx.with(|pool| {
+            if let Some(entry) = pool.entry_mut(&self.tab).filter(|e| e.seq == seq) {
+                entry.mail.arrived();
+            }
+        });
+    }
+}
+
+/// How long a report waits for a switch of its chat to end before the outbox is told to send it again.
+const MAIL_SWITCH_WAIT: Duration = Duration::from_secs(20);
+/// How long a switch waits for reports under way to its old lane; each is bounded by its own 30 s delivery.
+const MAIL_QUIET_WAIT: Duration = Duration::from_secs(35);
+/// A switch made outside `selection.rs` (`api.rs`) ends without waking a waiting report; it looks again this often.
+const MAIL_SWITCH_RECHECK: Duration = Duration::from_millis(250);
+
+impl Ctx {
+    /// Admits a report to `tab`'s lane once no switch of the tab is under way (#781 review): a report sent again
+    /// during a switch would reach the lane being left after its handoff was read, and the new runtime would then run
+    /// it a second time. It waits for the switch to end, and is then answered as held when the session left holds it.
+    /// A report admitted before a switch began is waited for by that switch (`mail_quiet`), which then reads what the
+    /// old lane took. The check and the count happen in one step on the pool's thread, so no switch slips between.
+    pub(crate) async fn mail_admit(&self, tab: &str, mail: &Value) -> Result<MailAdmit, Fault> {
+        let id = mail["details"]["id"].as_str().filter(|id| !id.is_empty());
+        let deadline = tokio::time::Instant::now() + MAIL_SWITCH_WAIT;
+        loop {
+            let step = self.with(|pool| {
+                let Some(entry) = pool.entry_mut(tab) else {
+                    return Ok(None);
+                };
+                if entry.switching_backend {
+                    return Err(entry.mail.switched.clone());
+                }
+                if id.is_some_and(|id| entry.mail.left_holds(id)) {
+                    return Ok(Some(None));
+                }
+                entry.mail.admit();
+                Ok(Some(Some(entry.seq)))
+            });
+            let switched = match step {
+                Ok(None) => return Ok(MailAdmit::Pass(self.mail_pass(tab, None))),
+                Ok(Some(None)) => return Ok(MailAdmit::Held(held_mail(mail))),
+                Ok(Some(seq)) => return Ok(MailAdmit::Pass(self.mail_pass(tab, seq))),
+                Err(switched) => switched,
+            };
+            // Made on the pool's thread right after the check: the switch's end cannot come before it listens.
+            let ended = switched.notified();
+            let recheck = tokio::time::Instant::now() + MAIL_SWITCH_RECHECK;
+            if tokio::time::timeout_at(deadline.min(recheck), ended)
+                .await
+                .is_err()
+                && tokio::time::Instant::now() >= deadline
+            {
+                return Err(Fault::new(
+                    "busy",
+                    "The chat is switching to another account or runtime; the report is sent again shortly.",
+                ));
+            }
+        }
+    }
+
+    fn mail_pass(&self, tab: &str, seq: Option<u64>) -> MailPass {
+        MailPass {
+            ctx: self.clone(),
+            tab: tab.to_owned(),
+            seq,
+        }
+    }
+
+    /// Waits until no report is under way to `tab`'s lane (`mail_admit`), so a switch reads all that lane took.
+    pub(super) async fn mail_quiet(&self, tab: &str) -> Result<(), Fault> {
+        let deadline = tokio::time::Instant::now() + MAIL_QUIET_WAIT;
+        loop {
+            let Some(quiet) = self.with(|pool| {
+                pool.entry(tab)
+                    .filter(|entry| entry.mail.under_way())
+                    .map(|entry| entry.mail.quiet.clone())
+            }) else {
+                return Ok(());
+            };
+            if tokio::time::timeout_at(deadline, quiet.notified())
+                .await
+                .is_err()
+            {
+                return Err(Fault::new(
+                    "busy",
+                    "A report on its way to this chat has not arrived; try again shortly.",
+                ));
+            }
+        }
+    }
+}
+
+/// The receiver's answer for a report its journal holds (`agent_control_mail`'s `{duplicate, journaled}`), echoing the
+/// work session it was bound to, which the outbox checks before it settles the report.
+fn held_mail(mail: &Value) -> Value {
+    let mut held = json!({"duplicate": true, "journaled": true});
+    if let Some(session) = mail["details"].get("itemSession") {
+        held["itemSession"] = session.clone();
+    }
+    held
 }
 
 /// An account switch is part of the failed turn. Keep its pending start until

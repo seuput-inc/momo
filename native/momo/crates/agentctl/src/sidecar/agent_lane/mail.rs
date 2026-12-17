@@ -509,6 +509,27 @@ impl AgentBackend {
         Ok(())
     }
 
+    /// The report ids this session's journal answers for (`get_journaled_mail`): what a switch to another account or
+    /// runtime may take as held. A waking report only shown, whose turn was never accepted, is not one of them.
+    pub(super) fn journaled_mail(&self) -> Result<Vec<String>, Fault> {
+        let Some(journal) = self
+            .resume_handle
+            .as_ref()
+            .and_then(ResumeHandle::journal_id)
+        else {
+            // No journal yet: it took nothing.
+            return Ok(Vec::new());
+        };
+        let (store, _) = self.mail_store()?;
+        if !store.exists(&journal).map_err(fault)? {
+            return Ok(Vec::new());
+        }
+        let saved = store.catalog_history(&journal).map_err(fault)?;
+        Ok(crate::agent::journal::journaled_mail_ids(
+            saved.mail.values(),
+        ))
+    }
+
     fn show_mail(&mut self, mail: &SessionMail, emit: bool) {
         if mail.is_silent() {
             return;
@@ -648,7 +669,7 @@ impl AgentBackend {
             return Err(fault("This report id already names another report"));
         }
         self.show_mail(mail, true);
-        let journaled = !mail.wakes_turn() || mail.accepted;
+        let journaled = mail.journaled();
         let mut duplicate = prior.is_some();
         if !wake
             && prior.is_none()
@@ -751,6 +772,54 @@ mod tests {
             folded: false,
             accepted: false,
         }
+    }
+
+    #[test]
+    fn only_reports_the_journal_answers_for_count_as_held_by_this_session() {
+        use crate::agent::journal::{JournalHeader, TurnCheckpoint};
+        let dir = tempfile::tempdir().unwrap();
+        let lane = lane(dir.path());
+        assert_eq!(lane.journaled_mail().unwrap(), Vec::<String>::new());
+        let (store, id) = lane.mail_store().unwrap();
+        store
+            .create_new(&JournalHeader::new(&id, lane.backend))
+            .unwrap();
+        let mail = |name: &str, wake: bool| SessionMail {
+            key: format!("momo-mail:{name}"),
+            details: json!({"id": name}),
+            content: json!(format!("report {name}")),
+            wake,
+            folded: false,
+            timestamp: 1,
+            accepted: false,
+        };
+        for note in [
+            mail("taken", true),
+            mail("shown-only", true),
+            mail("note", false),
+        ] {
+            store.append_entry(&id, &note.entry().unwrap()).unwrap();
+        }
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Checkpoint {
+                    seq: 1,
+                    timestamp_ms: 2,
+                    message_count: 0,
+                    total_usage: crate::agent::TokenUsage::default(),
+                    turn: Some(TurnCheckpoint::InputAccepted {
+                        message_index: 0,
+                        turn_id: Some("momo-mail:taken".into()),
+                        turn_gen: Some(1),
+                    }),
+                },
+            )
+            .unwrap();
+        let mut held = lane.journaled_mail().unwrap();
+        held.sort();
+        // The waking report whose turn was never accepted stays the sender's to deliver again.
+        assert_eq!(held, ["note", "taken"]);
     }
 
     #[test]

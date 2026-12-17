@@ -1174,6 +1174,12 @@ impl Engine {
         false
     }
 
+    /// The events a routine keeps for one more run after the running one (`take_event`).
+    #[cfg(test)]
+    pub(super) fn pending_details(&self, id: &str) -> Vec<String> {
+        self.pending.get(id).cloned().unwrap_or_default()
+    }
+
     /// A replacement source cannot spend its predecessor's pending quota or replay its queued details.
     /// The reserve frame was sent before the refund; a refused reservation has no refund registered in main.
     pub(super) fn retire_trigger(&mut self, id: &str) {
@@ -2014,6 +2020,36 @@ impl Engine {
             row.insert("name".into(), title.into());
         }
         Ok(true)
+    }
+
+    /// A chat this computer moved to another account or backend now lives at `to`: every route to `from` (a wake-up's
+    /// `wakeSession`, a run's results sent to that session, a Slack thread's chat) follows it. Nothing else of a row
+    /// changes, so its next start, its receipt and its edit history stay as they were. Whether anything moved.
+    pub(super) fn move_wake_session(&mut self, from: &str, to: &str) -> bool {
+        if from.is_empty() || to.is_empty() || from == to {
+            return false;
+        }
+        let mut moved = false;
+        for row in &mut self.schedules {
+            if text(row, "wakeSession") == Some(from) {
+                row.insert("wakeSession".into(), to.into());
+                moved = true;
+            }
+            if let Some(Value::Object(results)) = row.get_mut("resultsTo")
+                && results.get("kind").and_then(Value::as_str) == Some("session")
+                && results.get("session").and_then(Value::as_str) == Some(from)
+            {
+                results.insert("session".into(), to.into());
+                moved = true;
+            }
+        }
+        for row in self.threads.values_mut().flatten() {
+            if text(row, "session") == Some(from) {
+                row.insert("session".into(), to.into());
+                moved = true;
+            }
+        }
+        moved
     }
 
     /// Provenance is supplied by main, never by a field in a schedule request.

@@ -21,6 +21,8 @@ const READ_WAIT: Duration = Duration::from_secs(5);
 const UNREAD: &str =
     "Could not read the tab's conversation before switching; restart the tab and try again";
 
+const MAIL_UNREAD: &str = "Could not read which reports the tab's session already took before switching, so it stays where it is; try again shortly";
+
 fn missing() -> Fault {
     fault("tab_not_found", "tab_not_found")
 }
@@ -554,6 +556,77 @@ fn history(messages: &[Value]) -> Vec<HistoryMessage> {
     result
 }
 
+/// The report ids a session's messages hold (`momo.mail` rows' `details.id`): its journal answers for them, and the
+/// session a switch opens instead never will (#781 review).
+fn journaled_mail(messages: &[Value]) -> Vec<String> {
+    messages
+        .iter()
+        .filter(|row| row["customType"] == MAIL_CUSTOM_TYPE)
+        .filter_map(|row| row["details"]["id"].as_str().filter(|id| !id.is_empty()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What a running lane says its session took (`Change::left_mail`): an omp session's `momo.mail` rows, another
+/// runtime's journaled reports (`get_journaled_mail`). None when it cannot say.
+async fn lane_mail(lane: &LocalLane, adapter: bool) -> Option<Vec<String>> {
+    let command = if adapter {
+        LocalCommand::internal(json!({"type":"get_journaled_mail"}))
+    } else {
+        LocalCommand::from_page(&json!({"type":"get_messages"}))?
+    };
+    let answer = lane.command(command, READ_WAIT).await.ok()??;
+    if answer["success"] != true {
+        return None;
+    }
+    let data = &answer["data"];
+    if adapter {
+        let ids = data["ids"].as_array()?;
+        Some(
+            ids.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect(),
+        )
+    } else {
+        let rows = data["messages"]
+            .as_array()
+            .or_else(|| data["entries"].as_array())?;
+        Some(journaled_mail(rows))
+    }
+}
+
+/// The report ids a session saved as taken, when its lane cannot say (`Change::left_mail`) or runs no more
+/// (`Change::snapshot`): another runtime's journal (`persisted_journaled_mail`), an omp session file's `momo.mail`
+/// entries (`saved_session_mail`, the whole file, not the tail the handoff reads). Nothing saved means nothing taken
+/// only when no lane runs; a running omp may not have written its file yet, so then, as for a file that cannot be
+/// read, it is an error and the switch waits.
+fn saved_mail(
+    file: Option<&str>,
+    handle: Option<&ResumeHandle>,
+    running: bool,
+) -> Result<Vec<String>, String> {
+    if let Some(handle) = handle.filter(|h| h.backend != BackendId::Omp) {
+        return crate::agent::ipc::shared_service()
+            .registry()
+            .persisted_journaled_mail(handle)
+            .map_err(|error| error.to_string());
+    }
+    match file
+        .filter(|path| path.ends_with(".jsonl"))
+        .map(crate::agent::ipc::saved_session_mail)
+    {
+        Some(Ok(held)) => Ok(held),
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound && !running => {
+            Ok(Vec::new())
+        }
+        None if !running => Ok(Vec::new()),
+        Some(Err(error)) => Err(error.to_string()),
+        None => Err("its lane could not say and it has no saved session".into()),
+    }
+}
+
 struct Change<'a> {
     ctx: &'a Ctx,
     win: i64,
@@ -576,6 +649,7 @@ impl Drop for Change<'_> {
             if let Some(entry) = pool.entry_mut(self.tab).filter(|entry| self.owns(entry)) {
                 entry.switching_backend = false;
                 entry.switch_target = None;
+                entry.mail.switched.notify_waiters();
             }
         });
     }
@@ -675,7 +749,9 @@ impl<'a> Change<'a> {
             .ok_or_else(|| failed(UNREAD))
     }
 
-    async fn snapshot(&self) -> R<Option<Vec<HistoryMessage>>> {
+    /// The conversation the switch hands over, and, when the session it leaves has no running lane, the report ids its
+    /// saved journal answers for (`None`: its lane is asked at the commit, `left_mail`).
+    async fn snapshot(&self) -> R<Option<(Vec<HistoryMessage>, Option<Vec<String>>)>> {
         let (status, waiting, saved) = self.current(|entry| {
             (
                 entry.status.clone(),
@@ -693,26 +769,34 @@ impl<'a> Change<'a> {
                 return Ok(None);
             }
             let (file, handle) = (self.file.clone(), self.handle.clone());
+            let tab = self.tab.to_owned();
             return tokio::task::spawn_blocking(move || {
-                let rows = if let Some(handle) = handle.filter(|h| h.backend != BackendId::Omp) {
+                let rows = if let Some(handle) =
+                    handle.as_ref().filter(|h| h.backend != BackendId::Omp)
+                {
                     crate::agent::ipc::shared_service()
                         .registry()
-                        .persisted_messages(&handle)
-                } else if let Some(file) = file.filter(|path| path.ends_with(".jsonl")) {
-                    crate::agent::ipc::saved_session_messages(&file)
+                        .persisted_messages(handle)
+                } else if let Some(file) = file.as_deref().filter(|path| path.ends_with(".jsonl")) {
+                    crate::agent::ipc::saved_session_messages(file)
                 } else {
                     Vec::new()
                 };
-                Some(history(&rows))
+                saved_mail(file.as_deref(), handle.as_ref(), false)
+                    .map(|held| Some((history(&rows), Some(held))))
             })
             .await
-            .map_err(Fault::internal);
+            .map_err(Fault::internal)?
+            .map_err(|error| {
+                eprintln!("momo-core: {tab}: the switch could not read the reports its session took: {error}");
+                failed(MAIL_UNREAD)
+            });
         }
         if matches!(status.as_str(), "error" | "exited") {
             return if saved {
                 Err(failed(UNREAD))
             } else if self.desktop {
-                Ok(Some(Vec::new()))
+                Ok(Some((Vec::new(), Some(Vec::new()))))
             } else {
                 // A failed mirror can still hold a handoff that has never reached disk.
                 Ok(None)
@@ -764,7 +848,43 @@ impl<'a> Change<'a> {
                 });
             }
         }
-        Ok(Some(snapshot))
+        Ok(Some((snapshot, None)))
+    }
+
+    /// The report ids the session this switch leaves answers for, which the chat's new session must never run again:
+    /// as saved (`snapshot`) when it has no running lane, else read from its lane once every report under way to it
+    /// arrived (`Ctx::mail_quiet`; a report sent meanwhile waits for the switch, `Ctx::mail_admit`), so one it took
+    /// during the switch counts too. Only what its journal answers for counts: an omp session's `momo.mail` entries,
+    /// another runtime's journaled reports (`get_journaled_mail`), never one it only showed. A lane that cannot say is
+    /// answered by what its session saved (`saved_mail`); with nothing to read, the switch fails (`MAIL_UNREAD`) and the
+    /// chat stays on the lane whose journal answers the outbox.
+    async fn left_mail(&self, saved: Option<Vec<String>>) -> R<Vec<String>> {
+        if let Some(held) = saved {
+            return Ok(held);
+        }
+        self.preparing(self.ctx.mail_quiet(self.tab)).await?;
+        let adapter = self
+            .previous_backend
+            .is_some_and(|backend| backend != BackendId::Omp);
+        let lane = self.current(|entry| entry.local_lane.clone())?;
+        if let Some(lane) = &lane
+            && let Some(held) = lane_mail(lane, adapter).await
+        {
+            return Ok(held);
+        }
+        // Its lane is gone or could not say: the session's saved journal or file answers, and with nothing to read
+        // the chat stays where it is rather than let a report that session holds run again on the new one.
+        let (file, handle, running) = (self.file.clone(), self.handle.clone(), lane.is_some());
+        tokio::task::spawn_blocking(move || saved_mail(file.as_deref(), handle.as_ref(), running))
+            .await
+            .map_err(Fault::internal)?
+            .map_err(|error| {
+                eprintln!(
+                    "momo-core: {}: the switch could not read the reports its session took: {error}",
+                    self.tab
+                );
+                failed(MAIL_UNREAD)
+            })
     }
 
     /// Same-account model picks stay on the live lane, whose set_model waits
@@ -837,6 +957,8 @@ impl<'a> Change<'a> {
             })?;
         let preserve = same || self.preserve();
         let mut next_lane = None;
+        let mut saved = None;
+        let mut held = Vec::new();
         let mut committed = json!({"tab":self.tab, "k":"selectionCommitted"});
         if fast {
             let binding = self
@@ -851,7 +973,12 @@ impl<'a> Change<'a> {
             let history = if preserve {
                 Some(Vec::new())
             } else {
-                self.preparing(self.snapshot()).await?
+                self.preparing(self.snapshot())
+                    .await?
+                    .map(|(history, held)| {
+                        saved = held;
+                        history
+                    })
             };
             let binding = self.target.resolve(registry)?;
             let (win, cwd, lane) =
@@ -867,6 +994,9 @@ impl<'a> Change<'a> {
                 self.current(|entry| entry.page.lane == self.lane)?
                     .then_some(())
                     .ok_or_else(missing)?;
+                if !preserve {
+                    held = self.left_mail(saved).await?;
+                }
                 next_lane = Some(candidate);
             } else {
                 // A compatibility pool has a SidecarManager mirror that owns the
@@ -875,6 +1005,10 @@ impl<'a> Change<'a> {
                 request["initialHistory"] = json!(history);
                 request["preserveSession"] = json!(preserve);
                 request["expectedLane"] = json!(self.lane);
+                // Read before the mirror replaces the lane.
+                if !preserve {
+                    held = self.left_mail(saved).await?;
+                }
                 let result = self.ctx.out.ask_later("switchBackend", &request).await?;
                 if result["switched"] != true {
                     return Err(failed(
@@ -916,6 +1050,9 @@ impl<'a> Change<'a> {
                 entry.worker_pool = None;
             }
             committed["lane"] = json!(entry.page.lane);
+            if !preserve {
+                entry.mail.left_session(held.iter().cloned());
+            }
             if !preserve && entry.resume_handle == self.handle {
                 entry.resume_handle = None;
             }
@@ -941,6 +1078,16 @@ impl<'a> Change<'a> {
             let release = !preserve && self.file.is_some() && entry.session_file == self.file;
             Ok::<_, Fault>((entry.win_id, release))
         })?;
+        if !preserve
+            && !held.is_empty()
+            && self.ctx.out.id() == super::DESKTOP
+            && let Some(left) = self.file.as_deref()
+            && let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT)
+            && let Some(outbox) = control.host.outbox()
+        {
+            // Settled where they wait, so no pass sends them to the session that took over, now or after a relaunch.
+            outbox.settle_held(left, &held);
+        }
         if let Some(candidate) = &mut next_lane {
             self.ctx.with(|pool| {
                 if let Some(old) = pool
@@ -2193,6 +2340,46 @@ mod tests {
                 assert!(entry.switch_target.is_none());
             });
         }
+    }
+
+    /// #781 review (3rd): a chat whose lane is not running (its account went) switches from its saved session. The
+    /// reports that session journaled are read from the whole file, not from the tail the handoff reads, whose rows
+    /// carry no report id: one taken before a megabyte of conversation still counts as held, another custom entry
+    /// does not.
+    #[tokio::test]
+    async fn a_waiting_chat_holds_every_report_its_saved_session_journaled() {
+        let (profile, ctx) = super::super::desktop_resume::test_desktop();
+        let file = profile.path().join("waiting.jsonl");
+        let mail = |id: &str| {
+            json!({"type":"custom_message","customType":MAIL_CUSTOM_TYPE,"content":"report",
+                "display":true,"details":{"id":id}})
+        };
+        let mut lines = vec![json!({"type":"session","id":"waiting"}), mail("early-1")];
+        let filler = "x".repeat(64 * 1024);
+        for _ in 0..20 {
+            lines.push(json!({"type":"message","message":{"role":"assistant","content":filler}}));
+        }
+        lines.push(
+            json!({"type":"custom_message","customType":"advisor","content":"note",
+            "details":{"id":"not-mail"}}),
+        );
+        lines.push(mail("late-1"));
+        std::fs::write(
+            &file,
+            lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+        )
+        .unwrap();
+        ctx.with(|pool| {
+            let entry = pool.entry_mut("held").unwrap();
+            entry.status = "waiting".into();
+            entry.session_file = Some(file.to_string_lossy().into_owned());
+        });
+        let target = Choice::new(BackendId::Omp, "target".into(), None, None);
+        let change = Change::reserve(&ctx, 6, "held", target, None).unwrap();
+        let (_, held) = change.snapshot().await.unwrap().unwrap();
+        let mut held = held.expect("read from the saved session");
+        held.sort();
+        assert_eq!(held, ["early-1", "late-1"]);
     }
 
     #[tokio::test]
