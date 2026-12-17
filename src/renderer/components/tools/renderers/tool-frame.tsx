@@ -1,6 +1,9 @@
-import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { type ComponentPropsWithoutRef, type ComponentType, type ReactNode, Suspense, useState } from "react";
+import { lazyChunk } from "../../../lib/chunk-load";
 import { cx } from "../../../lib/format";
+import { whenIdle } from "../../../lib/idle";
 import { asArray, asNonEmptyString, asNumber, asRecord, asString } from "../../../lib/wire-value";
+import { Skeleton } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
 
 export type TranslateFn = (key: string, params?: Record<string, string | number>) => string;
@@ -91,6 +94,31 @@ export function parseCfgUrl(url: string, stripSave = false): { path: string; sav
 	const save = stripSave && segments.length > 1 && segments.at(-1) === "save";
 	if (save) segments.pop();
 	return { path: segments.join("."), save };
+}
+
+/** Keep tool headers eager. Load the body at idle or when an expanded row or live preview needs it. */
+export function idleRenderer<P extends ToolRendererProps>(
+	load: () => Promise<ComponentType<P>>,
+	Placeholder?: ComponentType<P>,
+): ComponentType<P> {
+	let loaded: ComponentType<P> | undefined;
+	const preload = async () => {
+		loaded = await load();
+		return { default: loaded };
+	};
+	const Lazy = lazyChunk(preload);
+	if (typeof window !== "undefined") whenIdle(() => void preload().catch(() => {}), 2000);
+
+	return function ToolBody(props: P) {
+		// Pick once per mount, as in PanelViewSlot. Switching a cold row to the loaded
+		// component on its next update would remount the list and lose its scroll.
+		const [Body] = useState(() => loaded ?? Lazy);
+		return (
+			<Suspense fallback={Placeholder ? <Placeholder {...props} /> : <Skeleton className="h-16 w-full" />}>
+				<Body {...props} />
+			</Suspense>
+		);
+	};
 }
 
 /** Standard tool renderer header row: icon, label/target, optional trailing badges. */

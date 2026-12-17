@@ -13,7 +13,6 @@ import { CodeBlock } from "../../chat/CodeBlock";
 import { hasUriScheme } from "../edit-args";
 import { ToolImage } from "../media/ToolImage";
 import { BodyPathLink, type ToolRendererProps } from "../ToolCard";
-import { ProcReadRenderer } from "./CoordinationRenderer";
 import { metaTruncation, TruncationNote } from "./output-meta";
 import {
 	asNumber,
@@ -21,11 +20,15 @@ import {
 	asString,
 	asStringArray,
 	effectiveResult,
+	idleRenderer,
 	parseCfgUrl,
 	ToolErrorBox,
 	ToolHeader,
 	ToolMutedNote,
 } from "./tool-frame";
+
+// Ordinary reads show their file link immediately. Only proc:// needs the job views shared with wait and write.
+const ProcReadRenderer = idleRenderer(() => import("./CoordinationRenderer").then(m => m.ProcReadRenderer));
 
 /**
  * File read: path header + syntax-highlighted preview. Prefers the sidecar's

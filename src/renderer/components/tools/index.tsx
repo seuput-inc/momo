@@ -45,26 +45,22 @@ import { A2UI_MCP_TOOL, a2uiToolArgs } from "../../../../resources/gui-bridge/mo
 import { AGENT_CONTROL_TOOLS } from "../../../shared/agent-control";
 import { agentDesktopCommand, agentDesktopSummary, isAgentDesktopTool } from "../../lib/agent-desktop-name";
 import { idleChunk, lazyChunk } from "../../lib/chunk-load";
-import { resultDetails, sanitizeToolText } from "../../lib/format";
+import { cx, resultDetails, resultText, sanitizeToolText } from "../../lib/format";
 import { translate } from "../../lib/i18n";
 import { learningActivity } from "../../lib/learning-activity";
+import { GLOB_PREVIEW_PATHS, GREP_PREVIEW_MATCHES, PREVIEW_HEIGHT_MD, PREVIEW_SCROLL_SM } from "../../lib/preview";
 import { decodeXdevPayload, xdevDispatch, xdevInnerResult, xdevWriteTarget } from "../../lib/xdev";
 import { Skeleton } from "../common";
 import { acpFileTitlePath, editArgumentPaths, editArgumentSummary, hasUriScheme, projectPath } from "./edit-args";
 import { AskRenderer } from "./renderers/AskRenderer";
 import { AstEditRenderer } from "./renderers/AstEditRenderer";
-import { AstGrepRenderer } from "./renderers/AstGrepRenderer";
 import { BashRenderer } from "./renderers/BashRenderer";
 import { BrowserRenderer } from "./renderers/BrowserRenderer";
 import { ComputerRenderer } from "./renderers/ComputerRenderer";
-import { WaitRenderer } from "./renderers/CoordinationRenderer";
 import { DeviceNoteRenderer } from "./renderers/DeviceNoteRenderer";
 import { EvalRenderer } from "./renderers/EvalRenderer";
-import { FindRenderer } from "./renderers/FindRenderer";
 import { GenericRenderer } from "./renderers/GenericRenderer";
-import { GlobRenderer } from "./renderers/GlobRenderer";
 import { GoalRenderer } from "./renderers/GoalRenderer";
-import { GrepRenderer } from "./renderers/GrepRenderer";
 import { ImageRenderer } from "./renderers/ImageRenderer";
 import { MCP_TOOL_NAME_PREFIX, McpRenderer, parseMcpToolName } from "./renderers/McpRenderer";
 import { MemoryRenderer } from "./renderers/MemoryRenderer";
@@ -72,7 +68,16 @@ import { ReadRenderer } from "./renderers/ReadRenderer";
 import { ResolveRenderer } from "./renderers/ResolveRenderer";
 import { ThinkRenderer } from "./renderers/ThinkRenderer";
 import { TodoRenderer } from "./renderers/TodoRenderer";
-import { clipText } from "./renderers/tool-frame";
+import { ToolSurface } from "./renderers/ToolTextPreview";
+import {
+	asArray,
+	asRecord,
+	asString,
+	clipText,
+	effectiveResult,
+	idleRenderer,
+	ToolHeader as RendererHeader,
+} from "./renderers/tool-frame";
 import { WebSearchRenderer } from "./renderers/WebSearchRenderer";
 import { YieldRenderer } from "./renderers/YieldRenderer";
 import type { ToolRendererProps } from "./ToolCard";
@@ -230,19 +235,6 @@ export function preloadFileChangeRenderers(): Promise<unknown> {
 	return Promise.all([editBody.preload(), writeBody.preload()]);
 }
 
-/**
- * Bodies the first screen never draws (a row shows them only once opened): their own chunks, loaded in the first idle
- * moment after start, so the paired phone's first screen stays well inside its budget (scripts/check-main-bundle.ts).
- * A row opened before then holds a body's usual height meanwhile.
- */
-function BodyPlaceholder() {
-	return <Skeleton className="h-16 w-full" data-tool-body-placeholder="" />;
-}
-
-function idleRenderer(load: () => Promise<ComponentType<ToolRendererProps>>): ComponentType<ToolRendererProps> {
-	return idleChunk(load, BodyPlaceholder).Component;
-}
-
 function lazyRenderer(
 	load: () => Promise<ComponentType<ToolRendererProps>>,
 	fallback: ReactNode = null,
@@ -255,6 +247,83 @@ function lazyRenderer(
 	);
 }
 
+// One request for file search results, including the match list shared by grep and ast_grep.
+type SearchView = keyof typeof import("./renderers/SearchRenderers");
+
+function searchRenderer(view: SearchView) {
+	return idleRenderer<ToolRendererProps>(
+		() => import("./renderers/SearchRenderers").then(m => m[view]),
+		props => <SearchPlaceholder {...props} view={view} />,
+	);
+}
+
+/** Reserve visible rows in the same font, padding and height tier as the result list. */
+function SearchPlaceholder(props: ToolRendererProps & { view: SearchView }) {
+	const result = effectiveResult(props);
+	const details = resultDetails(result);
+	const glob = props.view === "GlobRenderer";
+	const ast = props.view === "AstGrepRenderer";
+	const find = props.view === "FindRenderer";
+	const hits = find && Array.isArray(details?.hits) && !props.isPartial && !props.isError ? details.hits : null;
+	const textOnly = find && !hits;
+	let rows = 0;
+	let padding = 0;
+	if (glob && Array.isArray(details?.files)) {
+		rows = Math.min(details.files.length, GLOB_PREVIEW_PATHS);
+	} else if (hits) {
+		for (const hit of hits) {
+			const file = asRecord(hit);
+			rows += 1 + asArray(file?.ranges).length;
+			if (!props.livePreview && Number.isFinite(file?.linesSeen)) rows++;
+			padding += 2; // py-1 on each ranked file
+			if (rows >= GREP_PREVIEW_MATCHES) break;
+		}
+		rows = Math.min(rows, GREP_PREVIEW_MATCHES);
+	} else {
+		const text = asString(details?.displayContent) || resultText(result);
+		for (const line of text.split("\n", glob ? GLOB_PREVIEW_PATHS : GREP_PREVIEW_MATCHES)) {
+			if (!line.trim()) continue;
+			if (!glob && !find && line.startsWith("#")) padding++; // pt-1 on each grep file header
+			rows++;
+		}
+	}
+	return (
+		<div
+			aria-hidden
+			className={cx(
+				"flex flex-col",
+				ast || find ? "gap-1.5" : "gap-1",
+				props.livePreview && !ast && "omp-tool-results",
+			)}
+			data-tool-body-placeholder=""
+		>
+			{(!props.livePreview || ast) && (
+				<RendererHeader>
+					<Skeleton className="h-[1lh] w-1/3" />
+				</RendererHeader>
+			)}
+			{ast && details && !props.isPartial && !props.isError && <Skeleton className="h-5 w-1/2" />}
+			{hits && !props.livePreview && (
+				<div className="text-omp-xs">
+					{(asRecord(details?.stats)?.filesRead != null || details?.threshold != null) && (
+						<Skeleton className="h-[1lh] w-1/2" />
+					)}
+				</div>
+			)}
+			{rows > 0 ? (
+				<ToolSurface
+					className={cx(!find && "leading-[1.5]", textOnly ? PREVIEW_SCROLL_SM : PREVIEW_HEIGHT_MD)}
+					style={{ overflow: "hidden" }}
+				>
+					<Skeleton style={{ height: `calc(${rows}lh + ${padding} * var(--spacing))` }} />
+				</ToolSurface>
+			) : (
+				(!glob || props.livePreview) && <Skeleton className="h-[1lh] w-1/3 text-omp-sm" />
+			)}
+		</div>
+	);
+}
+
 const loadVibe = () => import("./renderers/VibeRenderer");
 const VibeSpawnRenderer = idleRenderer(() => loadVibe().then(m => m.VibeSpawnRenderer));
 const VibeSendRenderer = idleRenderer(() => loadVibe().then(m => m.VibeSendRenderer));
@@ -262,6 +331,7 @@ const VibeWaitRenderer = idleRenderer(() => loadVibe().then(m => m.VibeWaitRende
 const VibeKillRenderer = idleRenderer(() => loadVibe().then(m => m.VibeKillRenderer));
 const VibeListRenderer = idleRenderer(() => loadVibe().then(m => m.VibeListRenderer));
 const HubRenderer = idleRenderer(() => import("./renderers/HubRenderer").then(m => m.HubRenderer));
+const WaitRenderer = idleRenderer(() => import("./renderers/CoordinationRenderer").then(m => m.WaitRenderer));
 const LspRenderer = idleRenderer(() => import("./renderers/LspRenderer").then(m => m.LspRenderer));
 const DebugRenderer = idleRenderer(() => import("./renderers/DebugRenderer").then(m => m.DebugRenderer));
 
@@ -291,9 +361,9 @@ const REGISTRY: Record<string, ComponentType<ToolRendererProps>> = {
 	goal: GoalRenderer,
 	write: WriteRendererOrDevice,
 	bash: BashWithCommands,
-	grep: GrepRenderer,
-	find: FindRenderer,
-	glob: GlobRenderer,
+	grep: searchRenderer("GrepRenderer"),
+	find: searchRenderer("FindRenderer"),
+	glob: searchRenderer("GlobRenderer"),
 	task: TaskRenderer,
 	todo: TodoRenderer,
 	todowrite: TodoRenderer,
@@ -310,7 +380,7 @@ const REGISTRY: Record<string, ComponentType<ToolRendererProps>> = {
 	ask: AskRenderer,
 	computer: ComputerRenderer,
 	generate_image: ImageRenderer,
-	ast_grep: AstGrepRenderer,
+	ast_grep: searchRenderer("AstGrepRenderer"),
 	web_search: WebSearchRenderer,
 	vibe_spawn: VibeSpawnRenderer,
 	vibe_send: VibeSendRenderer,
