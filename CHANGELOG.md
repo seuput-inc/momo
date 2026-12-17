@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.13] - 2026-12-17
+
+Ponytail 플러그인을 직접 설치해도 Momo에 내장된 Ponytail 스킬 6개를 그대로 찾아 쓸 수 있습니다.
+
+- **내장 Ponytail 스킬** — 공식 Ponytail 플러그인을 사용자 계정, 프로젝트 또는 격리 계정에 설치했거나 꺼 두었어도 Momo의 스킬 허브와 검색, 통합 계획 실행(PTC), 스킬 자동 선택에서 내장 Ponytail 스킬 6개가 빠지지 않습니다. 이름이 같은 사용자, 프로젝트 또는 봇 스킬이 있으면 그 스킬을 먼저 씁니다. 대화 세션이 불러오는 스킬과 명령은 지금처럼 직접 설치한 플러그인이 우선합니다. (#777)
+- **설정 › 스킬** — Ponytail 플러그인을 설치해도 같은 스킬이 두 번 표시되지 않도록 플러그인 사본만 숨깁니다. 이름이 같은 사용자 스킬은 목록에 그대로 남습니다.
+
+<!-- en -->
+
+Momo’s six built-in Ponytail skills stay available even if you install the Ponytail plugin yourself.
+
+- **Built-in Ponytail skills** — Momo’s Skills Hub, search, multi-step plans (PTC) and automatic skill selection keep all six built-in Ponytail skills, even if you installed the official Ponytail plugin for your user account, a project or an isolated account, or turned it off. A user, project or bot skill with the same name still comes first. Within a chat session, a plugin you installed yourself still supplies the skills and commands, as before. (#777)
+- **Settings › Skills** — When the Ponytail plugin is installed, Momo hides only the plugin’s copies so each skill appears once. Your own skills with the same names stay in the list.
+
 ## [0.18.12] - 2026-12-17
 
 어떤 에이전트를 선택해도 Momo에 기본으로 포함된 스킬 215개를 같은 목록에서 찾아 읽을 수 있습니다.
