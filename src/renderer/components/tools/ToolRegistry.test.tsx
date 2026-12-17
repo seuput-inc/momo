@@ -2,7 +2,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
@@ -182,6 +182,27 @@ describe("tool registry coverage", () => {
 			"where retries are counted",
 		);
 	});
+
+	it.each([
+		["find", { query: "retry" }, { hits: [{ rel: "src/find.ts", contentScore: 1, ranges: [] }] }, "src/find.ts"],
+		["glob", { pattern: "*.ts" }, { files: ["src/glob.ts"] }, "src/glob.ts"],
+		["grep", { pattern: "retry" }, { displayContent: "# src/grep.ts\n*1│retry()" }, "src/grep.ts"],
+		["ast_grep", { pat: "retry()" }, { displayContent: "# src/ast.ts\n*2│retry()" }, "src/ast.ts"],
+		["wait", {}, { jobs: [{ id: "job-1", status: "running" }] }, "job-1"],
+		["read", { path: "proc://job-1" }, { proc: { log: "building" } }, "building"],
+	] as const)(
+		"renders structured %s results when a card opens before idle preload",
+		async (toolName, args, details, text) => {
+			const toolCallId = `early-${toolName}`;
+			useToolsStore.getState().applyEvents([
+				{ type: "tool_execution_start", toolCallId, toolName, args },
+				{ type: "tool_execution_end", toolCallId, toolName, result: { content: [], details }, isError: false },
+			]);
+			await mountCard(toolCallId, toolName, args);
+			await act(() => vi.dynamicImportSettled());
+			expect(containers[0]?.querySelector(".omp-tool-body")?.textContent).toContain(text);
+		},
+	);
 
 	it("names a live call in its own header", async () => {
 		useToolsStore.getState().applyEvents([
