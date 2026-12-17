@@ -556,12 +556,25 @@ mod tests {
         let inside = expected(&dot_git, &dot_git, Some("main"), None, None);
         check("inside .git", &dot_git, inside, 2).await;
 
+        // The first checkout git lists, spelled as git prints it (`C:/…` on Windows), as both reads answer it.
+        let first_listed = |dir: &Path| {
+            parse::first_worktree(&sh(dir, &["worktree", "list", "--porcelain"])).map(str::to_owned)
+        };
+
         let bare = temp.0.join("bare.git");
         sh(
             &temp.0,
             &["init", "-q", "--bare", "-b", "main", &text(&bare)],
         );
-        let stored = expected(&bare, &bare, Some("main"), None, Some(&text(&bare)));
+        let primary = first_listed(&bare);
+        // A bare repository lists itself first.
+        assert_eq!(
+            primary
+                .as_deref()
+                .map(|path| Path::new(path).canonicalize().unwrap()),
+            Some(bare.canonicalize().unwrap())
+        );
+        let stored = expected(&bare, &bare, Some("main"), None, primary.as_deref());
         check("bare", &bare, stored, 3).await;
 
         let relocated = temp.0.join("relocated");
@@ -571,8 +584,7 @@ mod tests {
             &relocated,
             &["init", "-q", "--separate-git-dir", &text(&storage)],
         );
-        let listed = sh(&relocated, &["worktree", "list", "--porcelain"]);
-        let first = parse::first_worktree(&listed).map(str::to_owned);
+        let first = first_listed(&relocated);
         let moved = expected(
             &storage,
             &storage,
