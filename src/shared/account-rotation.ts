@@ -3,7 +3,9 @@
  * (Settings › Accounts & Models; prefs `accountRotation`, per machine).
  *
  * - `quota` (default): drains accounts whose reset window is approaching with
- *   more remaining headroom first, demoting hot 5h windows.
+ *   more remaining headroom first, demoting an account with any 5h, daily,
+ *   weekly or monthly window at 85% or more (Rust `usage::rotation`; within one
+ *   OMP profile stock's own ranking picks the sign-in).
  * - `drain` (legacy stored `"even"` maps here): stays on the current account
  *   until exhausted or cooled down, then switches to the next available
  *   account ranked by imminent reset and remaining headroom.

@@ -1547,10 +1547,14 @@ fn omp_and_cli_accounts() -> [RegisteredAccount; 3] {
 }
 
 fn ultra_report(used: f64) -> Value {
+    ultra_report_resetting(used, NOW + 18 * DAY)
+}
+
+fn ultra_report_resetting(used: f64, resets_at: u64) -> Value {
     json!({"provider":"google-ai-ultra","fetchedAt":NOW,"limits":[{
         "id":"monthly","label":"Monthly allowance",
         "scope":{"provider":"google-ai-ultra","accountId":"fixture","windowId":"monthly"},
-        "window":{"id":"monthly","label":"Monthly","resetsAt":NOW + 18 * DAY},
+        "window":{"id":"monthly","label":"Monthly","resetsAt":resets_at},
         "amount":{"usedFraction":used,"unit":"percent"},
         "status":if used >= 1.0 { "exhausted" } else { "ok" }
     }],"metadata":{"accountId":"fixture","credentialId":1}})
@@ -1708,6 +1712,290 @@ fn limit_rotation_crosses_between_omp_and_provider_clis_both_ways() {
             "{text}"
         );
     }
+}
+
+/// The owner's report (#780): Antigravity has 4% of its Gemini week left (reset in 3d16h) while its Gemini 5h window
+/// is almost untouched, and its Claude/GPT week is spent.
+fn spent_week_reading(five_hour_resets_in: u64) -> Reading {
+    let week = NOW + 3 * DAY + 16 * HOUR;
+    let window = |id: &str, kind, used: f64, resets_at_ms: u64, group: &str| UsageWindow {
+        id: id.into(),
+        kind,
+        label: String::new(),
+        used: Some(used),
+        resets_at_ms: Some(resets_at_ms),
+        duration_ms: None,
+        status: if used >= 1.0 {
+            WindowStatus::Exhausted
+        } else {
+            WindowStatus::Ok
+        },
+        group: Some(group.into()),
+    };
+    Reading {
+        provider: "antigravity".into(),
+        credential: None,
+        plan: None,
+        windows: vec![
+            window("7d:gemini", WindowKind::Weekly, 0.96, week, "Gemini"),
+            window(
+                "5h:gemini",
+                WindowKind::FiveHour,
+                0.06,
+                NOW + five_hour_resets_in,
+                "Gemini",
+            ),
+            window("7d:3p", WindowKind::Weekly, 1.0, week, "Claude/GPT"),
+            window("5h:3p", WindowKind::FiveHour, 0.0, NOW + HOUR, "Claude/GPT"),
+        ],
+        fetched_at_ms: NOW,
+        source: UsageSource::AntigravityCli,
+        credits: None,
+        active: false,
+    }
+}
+
+#[test]
+fn a_nearly_spent_week_moves_the_next_turn_to_a_roomy_month() {
+    use super::rotation::{Request, RotationPhase, decide, quota_rank};
+    use crate::accounts::RotationStrategy;
+    let accounts = omp_and_cli_accounts();
+    let gemini = "gemini-4-neon";
+    let ask = |book: &UsageBook, id: &str, model: &str, strategy, phase| {
+        let omp = id == "omp";
+        decide(
+            book,
+            &accounts,
+            &Request {
+                account_id: id.into(),
+                provider: omp.then(|| "google-ai-ultra".into()),
+                model: Some(if omp {
+                    format!("google-ai-ultra/{model}")
+                } else {
+                    model.into()
+                }),
+                phase: Some(phase),
+                ..Default::default()
+            },
+            strategy,
+            NOW,
+        )
+    };
+    for five_hour_resets_in in [HOUR, 2 * HOUR, 5 * HOUR] {
+        let (_dir, book) = fresh_book();
+        let month = ultra_report_resetting(0.67, NOW + 14 * DAY + 19 * HOUR);
+        assert!(book.ingest_profile(&accounts[2], stock_readings(&[month]), NOW));
+        book.record_reading("agy", spent_week_reading(five_hour_resets_in), NOW);
+
+        // The 5h window's untouched 94% cannot be spent past the week's 4%: the score is the week's, not the 5h's.
+        let entries = book
+            .account_overview(&accounts, Default::default(), NOW, None)
+            .entries;
+        let rank = |id: &str| {
+            let entry = entries.iter().find(|e| e.account_id == id).unwrap();
+            quota_rank(entry, Some(gemini), NOW)
+        };
+        let (agy, ultra) = (rank("agy"), rank("omp"));
+        let week_left = 0.04 * 168.0 / 88.0;
+        let five_hour_cap = 0.04 * 5.0 * HOUR as f64 / five_hour_resets_in as f64;
+        assert!(
+            (agy.score - (0.7 * week_left + 0.3 * five_hour_cap)).abs() < 1e-9,
+            "{five_hour_resets_in}: {}",
+            agy.score
+        );
+        assert!(
+            (ultra.score - 0.33 * 720.0 / 355.0).abs() < 1e-9,
+            "{}",
+            ultra.score
+        );
+        assert!(
+            ultra.score >= 2.0 * agy.score,
+            "{} vs {}",
+            ultra.score,
+            agy.score
+        );
+        // 96% of a week is hot like 96% of a 5h window; the Claude/GPT pool's spent week is not Gemini's.
+        assert_eq!((agy.band, ultra.band), (1, 0));
+        assert!((agy.headroom - 0.04).abs() < 1e-9);
+
+        let next = ask(
+            &book,
+            "agy",
+            gemini,
+            RotationStrategy::Quota,
+            RotationPhase::TurnStart,
+        );
+        assert_eq!(
+            (
+                next["action"].as_str(),
+                next["accountId"].as_str(),
+                next["subProvider"].as_str(),
+                next["modelId"].as_str()
+            ),
+            (
+                Some("switch"),
+                Some("omp"),
+                Some("google-ai-ultra"),
+                Some(gemini)
+            ),
+            "{five_hour_resets_in}: {next}"
+        );
+        // Once there, the next turn stays: the hot week never pulls it back.
+        assert_eq!(
+            ask(
+                &book,
+                "omp",
+                gemini,
+                RotationStrategy::Quota,
+                RotationPhase::TurnStart
+            )["action"],
+            "stay"
+        );
+        // A fresh session starts on the month too.
+        assert_eq!(
+            ask(
+                &book,
+                "agy",
+                gemini,
+                RotationStrategy::Quota,
+                RotationPhase::Spawn
+            )["accountId"],
+            "omp"
+        );
+        // Drain keeps the account until it is spent: 96% is not 100%, and the spent Claude/GPT week is another pool.
+        for phase in [RotationPhase::Spawn, RotationPhase::TurnStart] {
+            assert_eq!(
+                ask(&book, "agy", gemini, RotationStrategy::Drain, phase)["action"],
+                "stay",
+                "{phase:?}"
+            );
+        }
+        // A Claude model on the same login is spent and moves to Claude Code.
+        assert_eq!(
+            ask(
+                &book,
+                "agy",
+                "claude-opus-5-5",
+                RotationStrategy::Drain,
+                RotationPhase::TurnStart
+            )["accountId"],
+            "cc"
+        );
+    }
+}
+
+/// A Claude Code reading with a full 5h window ahead and a week resetting at `week_resets_at`.
+fn five_hour_and_week(used_5h: f64, used_week: f64, week_resets_at: u64) -> Reading {
+    let window = |id: &str, kind, used: f64, resets_at_ms: u64, duration_ms: u64| UsageWindow {
+        id: id.into(),
+        kind,
+        label: String::new(),
+        used: Some(used),
+        resets_at_ms: Some(resets_at_ms),
+        duration_ms: Some(duration_ms),
+        status: WindowStatus::Ok,
+        group: None,
+    };
+    Reading {
+        provider: "claude_code".into(),
+        credential: None,
+        plan: None,
+        windows: vec![
+            window(
+                "5h",
+                WindowKind::FiveHour,
+                used_5h,
+                NOW + 5 * HOUR,
+                5 * HOUR,
+            ),
+            window("7d", WindowKind::Weekly, used_week, week_resets_at, 7 * DAY),
+        ],
+        fetched_at_ms: NOW,
+        source: UsageSource::ClaudeOauth,
+        credits: None,
+        active: false,
+    }
+}
+
+#[test]
+fn long_windows_turn_hot_at_85_percent_and_hot_peers_compare_by_what_their_week_allows() {
+    use super::rotation::{Request, RotationPhase, decide, quota_rank};
+    use crate::accounts::RotationStrategy;
+    let accounts = [account("a", CLAUDE, "A"), account("b", CLAUDE, "B")];
+    let ask = |book: &UsageBook, id: &str, strategy, phase| {
+        decide(
+            book,
+            &accounts,
+            &Request {
+                account_id: id.into(),
+                phase: Some(phase),
+                ..Default::default()
+            },
+            strategy,
+            NOW,
+        )
+    };
+    let turn = |book: &UsageBook, id: &str| {
+        ask(book, id, RotationStrategy::Quota, RotationPhase::TurnStart)
+    };
+    let week = NOW + 3 * DAY;
+
+    // The boundary: a week at 85% is hot, one at 84% is not, though their drain scores are within 7% of each other.
+    let (_dir, book) = fresh_book();
+    book.record_reading("a", five_hour_and_week(0.10, 0.85, week), NOW);
+    book.record_reading("b", five_hour_and_week(0.10, 0.84, week), NOW);
+    assert_eq!(turn(&book, "a")["accountId"], "b");
+    assert_eq!(turn(&book, "b")["action"], "stay");
+    assert_eq!(
+        ask(&book, "b", RotationStrategy::Quota, RotationPhase::Spawn)["action"],
+        "stay"
+    );
+
+    // Both weeks hot: the one with more of its week left wins, and its untouched 5h window does not hide that.
+    // `a` 4% of the week and 94% of the 5h; `b` 10% of the week and 50% of the 5h.
+    let week = NOW + 3 * DAY + 16 * HOUR;
+    let (_dir, book) = fresh_book();
+    book.record_reading("a", five_hour_and_week(0.06, 0.96, week), NOW);
+    book.record_reading("b", five_hour_and_week(0.50, 0.90, week), NOW);
+    assert_eq!(turn(&book, "a")["accountId"], "b");
+    assert_eq!(
+        ask(&book, "a", RotationStrategy::Quota, RotationPhase::Spawn)["accountId"],
+        "b"
+    );
+    // No way back while `a` has less: no ping-pong between the two hot weeks.
+    assert_eq!(turn(&book, "b")["action"], "stay");
+    // Drain stays on `a` at 96%, at spawn and at turn start.
+    for phase in [RotationPhase::Spawn, RotationPhase::TurnStart] {
+        assert_eq!(
+            ask(&book, "a", RotationStrategy::Drain, phase)["action"],
+            "stay",
+            "{phase:?}"
+        );
+    }
+
+    // Near-equal hot weeks (90% and 91%) never swap a session.
+    let (_dir, book) = fresh_book();
+    book.record_reading("a", five_hour_and_week(0.20, 0.91, week), NOW);
+    book.record_reading("b", five_hour_and_week(0.20, 0.90, week), NOW);
+    assert_eq!(turn(&book, "a")["action"], "stay");
+    assert_eq!(turn(&book, "b")["action"], "stay");
+
+    // A week that resets before the 5h window does not cap it: its room comes back first.
+    let (_dir, book) = fresh_book();
+    book.record_reading("a", five_hour_and_week(0.06, 0.50, NOW + HOUR), NOW);
+    let entries = book
+        .account_overview(&accounts, Default::default(), NOW, None)
+        .entries;
+    let rank = quota_rank(
+        entries.iter().find(|e| e.account_id == "a").unwrap(),
+        None,
+        NOW,
+    );
+    assert!(
+        (rank.score - (0.7 * 0.5 * 168.0 + 0.3 * 0.94)).abs() < 1e-9,
+        "{}",
+        rank.score
+    );
 }
 
 #[test]

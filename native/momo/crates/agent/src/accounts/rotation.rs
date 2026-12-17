@@ -8,6 +8,27 @@ use serde_json::Value;
 use super::{AccountRegistry, RotationStrategy};
 
 impl RotationStrategy {
+    /// The modes a writer stores, as Settings and `momo_app`'s `settings.rotation` offer them
+    /// (`src/shared/account-rotation.ts` `ACCOUNT_ROTATION_MODES`).
+    pub const MODES: [&'static str; 2] = ["quota", "drain"];
+
+    /// A written value: a mode, or legacy `"even"` (stored as `drain`). Anything else is refused (`None`). `prefs:set`
+    /// and the bridge's `account_rotation_set` take this, for older pages and undos of a value stored before the
+    /// rename.
+    pub fn from_written(value: &Value) -> Option<RotationStrategy> {
+        match value.as_str()? {
+            "quota" => Some(RotationStrategy::Quota),
+            "drain" | "even" => Some(RotationStrategy::Drain),
+            _ => None,
+        }
+    }
+
+    /// Exactly one of `MODES`, never the legacy alias: what `account-rotation:set` takes and what `prefs:set` checks
+    /// once it has stored `"even"` as `"drain"`.
+    pub fn from_mode(value: &Value) -> Option<RotationStrategy> {
+        RotationStrategy::from_written(value).filter(|mode| value.as_str() == Some(mode.as_str()))
+    }
+
     /// The mode as the pref, `MOMO_ACCOUNT_ROTATION` and the bridge's `account_rotation_set` spell it.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -19,10 +40,9 @@ impl RotationStrategy {
     /// A stored pref (`src/shared/account-rotation.ts` `parseAccountRotationPref`): legacy `"even"` is `drain`, a
     /// missing or unknown value `quota`.
     pub fn from_pref(value: Option<&Value>) -> RotationStrategy {
-        match value.and_then(Value::as_str) {
-            Some("drain" | "even") => RotationStrategy::Drain,
-            _ => RotationStrategy::Quota,
-        }
+        value
+            .and_then(RotationStrategy::from_written)
+            .unwrap_or(RotationStrategy::Quota)
     }
 }
 
@@ -64,6 +84,38 @@ mod tests {
         assert_eq!(RotationStrategy::from_pref(None), RotationStrategy::Quota);
         assert_eq!(RotationStrategy::Drain.as_str(), "drain");
         assert_eq!(RotationStrategy::Quota.as_str(), "quota");
+    }
+
+    #[test]
+    fn a_written_value_is_a_mode_or_legacy_even_and_every_offered_mode_stores_as_itself() {
+        let written = |value: Value| RotationStrategy::from_written(&value);
+        assert_eq!(written(json!("quota")), Some(RotationStrategy::Quota));
+        assert_eq!(written(json!("drain")), Some(RotationStrategy::Drain));
+        assert_eq!(written(json!("even")), Some(RotationStrategy::Drain));
+        for refused in [
+            json!("other"),
+            json!(""),
+            json!("Quota"),
+            json!(true),
+            Value::Null,
+        ] {
+            assert_eq!(written(refused.clone()), None, "{refused}");
+        }
+        assert_eq!(RotationStrategy::MODES, ["quota", "drain"]);
+        for mode in RotationStrategy::MODES {
+            assert_eq!(
+                written(json!(mode)).map(RotationStrategy::as_str),
+                Some(mode)
+            );
+            assert_eq!(
+                RotationStrategy::from_mode(&json!(mode)).map(RotationStrategy::as_str),
+                Some(mode)
+            );
+        }
+        // The strict form refuses the alias as it refuses anything else.
+        for refused in [json!("even"), json!("other"), json!(true), Value::Null] {
+            assert_eq!(RotationStrategy::from_mode(&refused), None, "{refused}");
+        }
     }
 
     #[test]

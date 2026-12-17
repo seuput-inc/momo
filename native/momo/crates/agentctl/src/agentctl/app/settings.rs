@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::guard::Tier;
 use super::schema::Args;
+use crate::accounts::RotationStrategy;
 
 /// What `agentControlManage` ("Let agents manage other sessions", default on) does to a `sensitive` action's card.
 /// Every sensitive action decides, with the reason (`app-catalog.test.ts` fails on one that does not):
@@ -207,7 +208,7 @@ pub static SETTINGS: LazyLock<Vec<Setting>> = LazyLock::new(|| {
         pref("proxy", "proxyUrl", "general", "Network proxy", "네트워크 프록시", json!({"type":"string","maxLength":300})).redacted().sensitive(Manage::Always { reason: "the proxy sees all of this app's traffic and may carry credentials", when: None }),
         pref("appAutoUpdate", "appAutoUpdate", "updates", "Update Momo automatically", "Momo 자동 업데이트", boolean()).sensitive(Manage::Lifts("only the person's own update schedule; installing one now (updates.apply) still asks")),
         pref("toolsAutoUpdate", "toolsAutoUpdate", "updates", "Keep tools up to date (omp, tool CLIs, extensions)", "도구 최신으로 유지 (omp, 도구 CLI, 확장)", boolean()).sensitive(Manage::Lifts("updates omp, tools and extensions the person already has; running turns keep the code they loaded and installing something new still asks")),
-        pref("rotation", "accountRotation", "models", "Account rotation", "계정 순환", options(&["quota", "even"])).sensitive(Manage::Lifts("picks which signed-in account a session uses next; no credential is read or changed")),
+        pref("rotation", "accountRotation", "models", "Account rotation", "계정 순환", options(&RotationStrategy::MODES)).sensitive(Manage::Lifts("picks which signed-in account a session uses next; no credential is read or changed")),
         stock("steeringMode", "agent", "Steering mode", "스티어링 방식", options(&["all", "one-at-a-time"])),
         stock("followUpMode", "agent", "Follow-up mode", "후속 메시지 방식", options(&["all", "one-at-a-time"])),
         stock("interruptMode", "agent", "Interrupt mode", "중단 방식", options(&["immediate", "wait"])),

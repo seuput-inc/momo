@@ -21,7 +21,8 @@ pub const ROOMY_HEADROOM: f64 = 0.5;
 pub const UNKNOWN_HEADROOM: f64 = 0.5;
 /// The score one running worker takes from its model's accounts (divided over the accounts that share it).
 pub const LOAD_PENALTY: f64 = 0.15;
-/// A model whose 5h window is at 85% or more stays behind any cooler one with room.
+/// A model with a 5h, daily, weekly or monthly window at 85% or more (`rotation::hot_window`) stays behind any cooler
+/// one with room.
 pub const HOT_PENALTY: f64 = 0.4;
 /// The task-nature preference: enough to break a near tie, never to beat real headroom or load.
 pub const NATURE_BONUS: f64 = 0.1;
@@ -96,7 +97,7 @@ pub struct Candidate {
     /// The best normalized room left among the model's available accounts (0..1), none when none is measured.
     #[serde(default)]
     pub headroom: Option<f64>,
-    /// Whether every measured account of the model is hot (5h ≥ 85%).
+    /// Whether every measured account of the model is hot (a 5h or long window ≥ 85%, `rotation::hot_window`).
     #[serde(default)]
     pub hot: bool,
     /// Workers running or just assigned on the model's accounts.
@@ -146,7 +147,7 @@ pub fn candidate_for(
     now: u64,
     load: f64,
 ) -> Candidate {
-    use super::{UsageState, WindowKind, rotation::relevant_windows};
+    use super::{UsageState, rotation::relevant_windows};
     let id = &selection.account_id;
     let model = crate::agent::concrete_model(&selection.model_id);
     let provider = selection.sub_provider.as_deref();
@@ -174,8 +175,7 @@ pub fn candidate_for(
                 } else {
                     used.clamp(0., 1.)
                 };
-                facts.hot |= window.kind == WindowKind::FiveHour
-                    && used >= super::rotation::HOT_PRIMARY_FRACTION;
+                facts.hot |= super::rotation::hot_window(window.kind, used);
                 facts.headroom = Some(facts.headroom.unwrap_or(1.).min(1. - used));
             }
         }

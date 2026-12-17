@@ -161,9 +161,9 @@ test("runs Autopilot in a paired device's repository and changes that device's s
 		)
 		.toBe("ready");
 	const there = await controlToolCaller(client.page, hostProfile.record, onHost);
-	const changed = await there("momo_app", { action: "settings.rotation", args: { value: "even" } });
+	const changed = await there("momo_app", { action: "settings.rotation", args: { value: "drain" } });
 	expect(changed.isError, changed.text).toBe(false);
-	expect(changed.text).toContain("Account rotation is now even.");
-	expect((await host.page.evaluate(() => window.omp.accountRotation.get())).mode).toBe("even");
+	expect(changed.text).toContain("Account rotation is now drain.");
+	expect((await host.page.evaluate(() => window.omp.accountRotation.get())).mode).toBe("drain");
 	expect((await client.page.evaluate(() => window.omp.accountRotation.get())).mode).toBe(before.mode);
 });

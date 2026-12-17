@@ -1,9 +1,10 @@
 //! Always-on automatic registered-account rotation (`quota` / `drain`, legacy `"even"` -> `drain`).
 //!
 //! - `quota` (default): consumes accounts whose reset window is approaching with larger remaining
-//!   headroom first (`required_drain = remaining / time_left`, weighted 7d/5h + 5h >= 85% hot
-//!   demotion), and otherwise prefers larger remaining headroom. Proactive spread happens on fresh
-//!   spawns and at turn start before 100% exhaustion.
+//!   headroom first (`required_drain = remaining / time_left`, weighted long/5h, the 5h window's
+//!   remaining capped by a long window that outlasts it), demotes an account with any 5h, daily,
+//!   weekly or monthly window at 85% or more (hot), and otherwise prefers larger remaining
+//!   headroom. Proactive spread happens on fresh spawns and at turn start before 100% exhaustion.
 //! - `drain`: stays on the current account across `Spawn`/`TurnStart` while it is not exhausted or
 //!   cooled down; once exhausted/cooled down (or on an explicit quota error), switches to the next
 //!   available account ranked by imminent reset and remaining headroom.
@@ -28,9 +29,25 @@ use crate::agent::types::{BackendId, ProviderCliKind};
 use crate::relock::Relock;
 use crate::server::{Answer, Call, Fault, Reply};
 
-/// Short (5h) window threshold above which an account is considered "hot" and demoted behind cooler
-/// siblings (matching stock omp `PRIMARY_WINDOW_HOT_FRACTION` and `account-rotation-core.ts`).
-pub const HOT_PRIMARY_FRACTION: f64 = 0.85;
+/// Used share at which a 5h or long (daily, weekly, monthly) window makes its account "hot", demoted
+/// behind cooler siblings in rotation and in worker distribution. The 5h bar is stock omp's
+/// `PRIMARY_WINDOW_HOT_FRACTION`; a long window takes the same bar, since an account that close to
+/// its week's or month's cap is locked out for longer than one near its 5h cap.
+const HOT_WINDOW_FRACTION: f64 = 0.85;
+
+fn long_window(kind: WindowKind) -> bool {
+    matches!(
+        kind,
+        WindowKind::Daily | WindowKind::Weekly | WindowKind::Monthly
+    )
+}
+
+/// Whether a window at `used` makes its account hot. A window of unknown length or a model's share
+/// does not.
+pub(crate) fn hot_window(kind: WindowKind, used: f64) -> bool {
+    (kind == WindowKind::FiveHour || long_window(kind)) && used >= HOT_WINDOW_FRACTION
+}
+
 /// Drain-score multiple required at turn start on an existing session before moving away from a
 /// non-hot, non-exhausted account (protects prompt cache from thrashing between near-equal peers).
 const TURN_START_DRAIN_MARGIN: f64 = 2.0;
@@ -357,16 +374,17 @@ fn scope_matches(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct QuotaRank {
-    /// 0 = measured & cool (5h < 85%), 1 = measured & hot (5h >= 85%), 2 = unmeasured (`NoData`/`Unsupported`).
-    band: u8,
+pub(super) struct QuotaRank {
+    /// 0 = measured & cool, 1 = measured & hot (a 5h or long window >= 85%, `hot_window`),
+    /// 2 = unmeasured (`NoData`/`Unsupported`).
+    pub(super) band: u8,
     /// Weighted normalized required drain (`remaining * duration / time_left`), higher = consume first.
-    score: f64,
+    pub(super) score: f64,
     /// Remaining headroom (`1 - max_used`), higher = more quota left.
-    headroom: f64,
+    pub(super) headroom: f64,
 }
 
-fn quota_rank(entry: &UsageEntry, model: Option<&str>, now: u64) -> QuotaRank {
+pub(super) fn quota_rank(entry: &UsageEntry, model: Option<&str>, now: u64) -> QuotaRank {
     if entry.state != UsageState::Ok {
         return QuotaRank {
             band: 2,
@@ -385,24 +403,54 @@ fn quota_rank(entry: &UsageEntry, model: Option<&str>, now: u64) -> QuotaRank {
             headroom: 0.0,
         };
     }
-    let is_hot = windows.iter().any(|w| {
-        w.kind == WindowKind::FiveHour && w.used.is_some_and(|u| u >= HOT_PRIMARY_FRACTION)
-    });
+    struct Measured {
+        kind: WindowKind,
+        used: f64,
+        dur_ms: u64,
+        left_ms: u64,
+    }
+    let measured: Vec<Measured> = windows
+        .iter()
+        .map(|w| {
+            let dur_ms = window_duration_ms(w).max(MIN_TIME_LEFT_MS);
+            Measured {
+                kind: w.kind,
+                used: w.used.unwrap_or(0.0).clamp(0.0, 1.0),
+                dur_ms,
+                left_ms: w
+                    .resets_at_ms
+                    .filter(|at| *at > now)
+                    .map_or(dur_ms, |at| (at - now).max(MIN_TIME_LEFT_MS)),
+            }
+        })
+        .collect();
+    let is_hot = measured.iter().any(|m| hot_window(m.kind, m.used));
     let mut short_drain: Option<f64> = None;
     let mut long_drain: Option<f64> = None;
     let mut other_drain: Option<f64> = None;
     let mut max_used: f64 = 0.0;
-    for w in &windows {
-        let used = w.used.unwrap_or(0.0).clamp(0.0, 1.0);
+    for &Measured {
+        kind,
+        used,
+        dur_ms,
+        left_ms,
+    } in &measured
+    {
         max_used = max_used.max(used);
-        let remaining = (1.0 - used).max(0.0);
-        let dur_ms = window_duration_ms(w).max(MIN_TIME_LEFT_MS);
-        let left_ms = w
-            .resets_at_ms
-            .filter(|at| *at > now)
-            .map_or(dur_ms, |at| (at - now).max(MIN_TIME_LEFT_MS));
+        let mut remaining = (1.0 - used).max(0.0);
+        if kind == WindowKind::FiveHour {
+            // A 5h window's room can be spent only while every long window that outlasts it has room too: with 4% of
+            // the week left, an untouched 5h window counts as 4% left, not 100%. A long window that resets first
+            // gives its room back before the 5h window ends, so it caps nothing.
+            for long in measured
+                .iter()
+                .filter(|m| long_window(m.kind) && m.left_ms >= left_ms)
+            {
+                remaining = remaining.min((1.0 - long.used).max(0.0));
+            }
+        }
         let drain_norm = remaining * (dur_ms as f64 / left_ms as f64);
-        match w.kind {
+        match kind {
             WindowKind::FiveHour => {
                 short_drain = Some(short_drain.map_or(drain_norm, |prev| prev.max(drain_norm)));
             }
@@ -1210,11 +1258,7 @@ fn strategy_from_prefs(user_data: &std::path::Path) -> Option<RotationStrategy> 
     let prefs_file = user_data.join("prefs.json");
     let path_str = prefs_file.to_str()?;
     let value = crate::prefs::get(path_str, "accountRotation").ok()??;
-    match value.as_str() {
-        Some("drain" | "even") => Some(RotationStrategy::Drain),
-        Some("quota") => Some(RotationStrategy::Quota),
-        _ => None,
-    }
+    RotationStrategy::from_written(&value)
 }
 
 pub fn effective_strategy(

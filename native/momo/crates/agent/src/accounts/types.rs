@@ -390,8 +390,10 @@ impl Default for FallbackConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RotationStrategy {
-    /// Drain accounts with imminent resets and larger remaining quota first (`required_drain`),
-    /// demoting hot 5h windows (>= 85%), and otherwise preferring larger remaining headroom.
+    /// Drain accounts with imminent resets and larger remaining quota first (`required_drain`, a 5h
+    /// window's remaining capped by a long window that outlasts it), demoting an account with any 5h,
+    /// daily, weekly or monthly window at 85% or more, and otherwise preferring larger remaining
+    /// headroom.
     #[default]
     Quota,
     /// Use the current account until exhausted or cooled down, then switch to the next available
