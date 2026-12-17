@@ -44,7 +44,10 @@ fn path(known: &[Step], raw: &str) -> Checked<usize> {
         (PtcTool::SessionOpen, ["sessions", i, "id" | "queued" | "started"]) => index(i),
         (PtcTool::SessionStop, ["session" | "stopped" | "closed" | "deleted" | "status"]) => true,
         (PtcTool::Find, ["skill" | "tool" | "mcp"]) => true,
-        (PtcTool::Find, ["skill", i, "scope" | "version"] | ["mcp", i, "server"]) => index(i),
+        (
+            PtcTool::Find,
+            ["skill", i, "scope" | "version" | "pack" | "hidden"] | ["mcp", i, "server"],
+        ) => index(i),
         (
             PtcTool::Find,
             ["skill" | "tool" | "mcp", i]
@@ -57,8 +60,8 @@ fn path(known: &[Step], raw: &str) -> Checked<usize> {
         (
             PtcTool::Skill,
             [
-                "skills" | "content" | "name" | "scope" | "version" | "uses" | "success_rate"
-                | "trigger",
+                "skills" | "content" | "name" | "scope" | "pack" | "hidden" | "version" | "uses"
+                | "success_rate" | "trigger",
             ],
         ) => true,
         (
@@ -67,7 +70,8 @@ fn path(known: &[Step], raw: &str) -> Checked<usize> {
             | [
                 "skills",
                 i,
-                "name" | "scope" | "version" | "description" | "when" | "call_hint",
+                "name" | "scope" | "pack" | "hidden" | "version" | "description" | "when"
+                | "call_hint",
             ],
         ) => index(i),
         (PtcTool::Recall, ["hits" | "notes"]) => true,

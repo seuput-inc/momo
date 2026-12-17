@@ -146,6 +146,45 @@ afterEach(async () => {
 });
 
 describe("Settings without an omp bridge", () => {
+	it.each([
+		{ kind: "provider_cli", provider: "codex" },
+		{ kind: "provider_cli", provider: "claude_code" },
+		{ kind: "provider_cli", provider: "antigravity" },
+		{ kind: "direct_api", provider: "open_ai" },
+	] as const)("opens the focused host's skills alongside app controls for %j", async backend => {
+		const learning = vi.fn(async () => ({
+			skills: [],
+			builtins: [
+				{
+					name: "ponytail",
+					pack: "ponytail",
+					scope: "builtin",
+					enabled: true,
+					hidden: false,
+					description: "Simple solutions",
+					location: "/app/momo-builtin/ponytail/skills/ponytail/SKILL.md",
+				},
+			],
+			bots: [],
+			catalog: [],
+			unavailable: [],
+		}));
+		Reflect.set(window.omp, "bots", { learning });
+		try {
+			focusTab(HOST_ID);
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, backend })) }));
+			useSessionStore.setState({ status: "ready", cwd: "/repo" });
+			await openSettings("tools");
+			expect(query("[data-skills-hub] [data-skill=ponytail]")).not.toBeNull();
+			expect(query("#setting-gui-agentControl")).not.toBeNull();
+			expect(learning).toHaveBeenCalledWith("", HOST_ID, {
+				op: "skillHub",
+				params: { action: "list", cwd: "/repo" },
+			});
+		} finally {
+			Reflect.deleteProperty(window.omp, "bots");
+		}
+	});
 	it.each(["advanced", "permissions", "tools", "agent"])("opens %s safely on a Windows native tab", async section => {
 		document.documentElement.dataset.platform = "win32";
 		focusTab(undefined);

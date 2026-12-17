@@ -1,7 +1,7 @@
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RpcResponse, RpcSkillDetail, RpcSkillInfo, RpcSkillsResult } from "../../../shared/rpc-types";
-import type { HubSkill, SkillInventory, SkillScope } from "../../../shared/skills-hub";
+import type { BuiltinSkill, HubSkill, SkillHubCall, SkillInventory, SkillScope } from "../../../shared/skills-hub";
 import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { shortenPath } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -111,18 +111,32 @@ function ManagedEditor({
 	);
 }
 
-function ProviderDetail({ skill, rpc, onImport }: { skill: RpcSkillInfo; rpc: TabRpc; onImport?: () => void }) {
+function ReadOnlyDetail({
+	skill,
+	ask,
+	rpc,
+	onImport,
+}: {
+	skill: RpcSkillInfo | BuiltinSkill;
+	ask: SkillHubCall;
+	rpc: TabRpc;
+	onImport?: () => void;
+}) {
 	const t = useT();
-	const [detail, setDetail] = useState<RpcSkillDetail>();
+	const [body, setBody] = useState<string>();
 	const [error, setError] = useState<string | null>(null);
 	const [attempt, retry] = useState(0);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly repeats this read
 	useEffect(() => {
 		let alive = true;
 		setError(null);
-		void rpcData<RpcSkillDetail>(rpc.getSkillDetail(skill.name))
+		const read =
+			"pack" in skill
+				? ask({ action: "preview", scope: "builtin", name: skill.name }).then(result => result.content)
+				: rpcData<RpcSkillDetail>(rpc.getSkillDetail(skill.name)).then(result => result.body);
+		void read
 			.then(result => {
-				if (alive) setDetail(result);
+				if (alive) setBody(result);
 			})
 			.catch(cause => {
 				if (alive) setError(String(cause));
@@ -130,9 +144,14 @@ function ProviderDetail({ skill, rpc, onImport }: { skill: RpcSkillInfo; rpc: Ta
 		return () => {
 			alive = false;
 		};
-	}, [rpc, skill.name, attempt]);
+	}, [ask, rpc, skill, attempt]);
 	return (
-		<AsyncSection loading={!detail && !error} hasData={!!detail} error={error} onRetry={() => retry(n => n + 1)}>
+		<AsyncSection
+			loading={body === undefined && !error}
+			hasData={body !== undefined}
+			error={error}
+			onRetry={() => retry(n => n + 1)}
+		>
 			<div className="flex flex-wrap items-center gap-2 pb-2 text-sc-xs text-(--sc-text-muted)">
 				<span className="min-w-0 flex-1 wrap-anywhere">{shortenPath(skill.location)}</span>
 				{skill.hidden && <Badge>{t("settings.skills.manualOnly")}</Badge>}
@@ -142,9 +161,9 @@ function ProviderDetail({ skill, rpc, onImport }: { skill: RpcSkillInfo; rpc: Ta
 					</Button>
 				)}
 			</div>
-			{detail && (
+			{body && (
 				<div className="max-h-72 overflow-y-auto wrap-anywhere text-sc-sm">
-					<MarkdownRenderer content={detail.body} />
+					<MarkdownRenderer content={body} />
 				</div>
 			)}
 		</AsyncSection>
@@ -157,29 +176,38 @@ type Row = {
 	enabled: boolean;
 	tags: string[];
 	native?: HubSkill;
+	builtin?: BuiltinSkill;
 	provider?: RpcSkillInfo;
 	description: string;
 };
 
-export function combineSkills(native: HubSkill[], providers: RpcSkillInfo[]): Row[] {
+export function combineSkills(native: HubSkill[], providers: RpcSkillInfo[], builtins?: BuiltinSkill[]): Row[] {
 	const path = (s: string) =>
 		s
 			.replaceAll("\\", "/")
 			.replace(/^\/\/\?\//, "")
 			.toLowerCase();
-	const owned = new Set(native.map(s => path(s.location)));
-	const rows: Row[] = native.map(skill => ({
-		key: skill.location,
-		name: skill.name,
-		scope: skill.scope,
-		enabled: skill.enabled,
-		native: skill,
-		tags: skill.tags.split(/[\s,[\]"']+/).filter(Boolean),
-		description: skill.description ?? "",
-	}));
+	const hub = [...native, ...(builtins ?? [])];
+	const owned = new Set(hub.map(s => path(s.location)));
+	const rows: Row[] = hub.map(skill => {
+		const row = {
+			key: skill.location,
+			name: skill.name,
+			scope: skill.scope,
+			enabled: skill.enabled,
+			description: skill.description ?? "",
+		};
+		return skill.scope === "builtin"
+			? { ...row, builtin: skill, tags: [] }
+			: { ...row, native: skill, tags: skill.tags.split(/[\s,[\]"']+/).filter(Boolean) };
+	});
 	for (const skill of providers) {
-		if (owned.has(path(skill.location))) continue;
-		const builtin = skill.level === "native" || path(skill.location).includes("/momo-builtin/");
+		const location = path(skill.location);
+		if (owned.has(location)) continue;
+		const pack = location.includes("/momo-builtin/") || location.includes("/builtin-skill-packs/");
+		// A running session may still report a replaced or switched-off pack.
+		if (pack && builtins !== undefined) continue;
+		const builtin = skill.level === "native" || pack;
 		rows.push({
 			key: `${skill.location}:${skill.name}`,
 			scope: builtin ? "builtin" : skill.level === "project" ? "project" : "global",
@@ -212,6 +240,7 @@ export function filterSkills(
 		const text = [
 			row.name,
 			row.description,
+			row.builtin?.pack,
 			...row.tags,
 			row.provider?.providerName,
 			row.provider?.source,
@@ -261,16 +290,17 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 		setLoading(true);
 		setError(null);
 		const loadHub = async () => {
-			if (!window.omp.bots) return;
-			const hub = await ask({ action: "list" });
-			if (Array.isArray(hub?.catalog)) return hub;
+			const result = window.omp.bots && (await ask({ action: "list" }));
+			const hub = Array.isArray(result?.catalog) ? result : undefined;
+			// Pack rows and previews are ready even if provider discovery is slow.
+			if (read === generation.current) setInventory(hub);
+			return hub;
 		};
 		const [hub, stock] = await Promise.allSettled([
 			loadHub(),
 			bridgeReady ? rpcData<RpcSkillsResult>(rpc.getSkills()) : undefined,
 		]);
 		if (read !== generation.current) return;
-		if (hub.status === "fulfilled") setInventory(hub.value);
 		setProviders(stock.status === "fulfilled" ? stock.value?.skills : undefined);
 		if (hub.status === "rejected") setError(String(hub.reason));
 		else if (stock.status === "rejected" && (!hub.value || !bridgeDisconnected(stock.reason))) {
@@ -285,7 +315,7 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 		};
 	}, [refresh]);
 	const rows = useMemo(
-		() => combineSkills(inventory?.skills ?? [], bridgeReady ? (providers ?? []) : []),
+		() => combineSkills(inventory?.skills ?? [], bridgeReady ? (providers ?? []) : [], inventory?.builtins),
 		[inventory, providers, bridgeReady],
 	);
 	const tags = Array.from(new Set(rows.flatMap(row => row.tags))).sort();
@@ -420,8 +450,11 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 							<ul className="min-w-0 divide-y divide-(--sc-line)">
 								{visible.map(row => {
 									const skill = row.native;
+									const readOnly = row.builtin ?? row.provider;
 									const expanded = open === row.key;
-									const bot = inventory?.bots.find(b => b.id === skill?.bot);
+									const source = skill?.bot
+										? inventory?.bots.find(b => b.id === skill.bot)?.name
+										: row.builtin?.pack;
 									return (
 										<li key={row.key} className="min-w-0" data-skill={row.name}>
 											<div className="flex min-w-0 items-center gap-1 py-1">
@@ -434,7 +467,9 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 														<span className="min-w-0 wrap-anywhere text-sc-sm font-semibold">
 															{row.name}
 														</span>
-														<Badge truncate>{bot ? `${l.bot} · ${bot.name}` : l[row.scope]}</Badge>
+														<Badge truncate>
+															{source ? `${l[row.scope]} · ${source}` : l[row.scope]}
+														</Badge>
 														{row.provider?.managed && (
 															<Badge variant="accent">{t("settings.skills.managed")}</Badge>
 														)}
@@ -482,9 +517,10 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 													{skill ? (
 														<SkillVersions key={skill.digest} skill={skill} ask={ask} refresh={refresh} />
 													) : (
-														row.provider && (
-															<ProviderDetail
-																skill={row.provider}
+														readOnly && (
+															<ReadOnlyDetail
+																skill={readOnly}
+																ask={ask}
 																rpc={rpc}
 																onImport={
 																	inventory && row.scope !== "builtin"

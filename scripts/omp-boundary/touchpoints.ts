@@ -2780,4 +2780,25 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		],
 		tests: ["native/momo/crates/agent/src/agent/image_http.rs"],
 	},
+	{
+		id: "C23",
+		area: "copy",
+		contract: "internal",
+		disposition: {
+			kind: "registered",
+			reason: "Native Skills Hub and prompt routing run even when no marketplace manager is available.",
+		},
+		summary:
+			"Read stock discovery/helpers project roots and installed_plugins.json to defer to a Ponytail install in either scope.",
+		files: ["native/momo/crates/agentctl/src/agentctl/service/work/skills/builtin.rs"],
+		stock: [
+			"@oh-my-pi/pi-coding-agent/discovery/helpers",
+			"@oh-my-pi/pi-coding-agent/extensibility/plugins/marketplace",
+			"plugins/installed_plugins.json",
+		],
+		tests: [
+			"native/momo/crates/agentctl/src/agentctl/service/work/tests/skills.rs",
+			"scripts/tooling/ponytail/ponytail-stock.test.ts",
+		],
+	},
 ];

@@ -1,5 +1,14 @@
 export type SkillScope = "bot" | "project" | "global";
 export type SkillSource = { scope: SkillScope; bot?: string | null };
+export type BuiltinSkill = {
+	scope: "builtin";
+	pack: string;
+	name: string;
+	location: string;
+	enabled: true;
+	description: string;
+	hidden: boolean;
+};
 export type HubSkill = SkillSource & {
 	name: string;
 	location: string;
@@ -23,6 +32,7 @@ export type CatalogEntry = {
 };
 export type SkillInventory = {
 	skills: HubSkill[];
+	builtins?: BuiltinSkill[];
 	catalog: CatalogEntry[];
 	bots: { id: string; name: string }[];
 	unavailable: string[];
@@ -59,6 +69,7 @@ export type SkillPreview = {
 };
 export type SkillHubParams = { cwd?: string } & (
 	| { action: "list" }
+	| { action: "preview"; scope: "builtin"; name: string }
 	| { action: "scan"; source: string }
 	| (SkillSource & { action: "create"; name: string; description: string; body: string })
 	| (SkillSource & { action: "install"; source: string; digest: string; acceptWarning: boolean; expected?: string })

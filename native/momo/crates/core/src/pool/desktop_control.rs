@@ -30,9 +30,12 @@ pub(super) static IPC: std::sync::LazyLock<crate::server::Registry> =
     });
 pub(super) use desktop::PORT;
 
-pub(super) async fn open(events: &Events, profile: &Path) -> R<()> {
+pub(super) async fn open(events: &Events, profile: &Path, builtin: std::path::PathBuf) -> R<()> {
     let initial = json!({"prefsFile":profile.join("prefs.json")});
     desktop::open(events, profile, &initial, callbacks::invoke)?;
+    let owner = profile.to_owned();
+    service::instance(PORT)?
+        .set_builtin_packs(move || super::desktop_launch::builtin_skill_dirs(&builtin, &owner));
     crate::control::desktop::start(events, profile).await;
     Ok(())
 }

@@ -10,6 +10,7 @@ import { learningActivity } from "../../lib/learning-activity";
 import { resetTabRoute } from "../../lib/tab-routing";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
+import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { BotLearning } from "../bots/BotLearning";
 import { combineSkills, filterSkills, SkillsTab } from "./SkillsTab";
@@ -44,6 +45,7 @@ afterEach(async () => {
 	container?.remove();
 	root = null;
 	container = null;
+	setFocusedSessionRuntime(null);
 	useSessionStore.getState().reset();
 	useModelStore.getState().reset();
 	useTabsStore.getState().reset();
@@ -94,6 +96,15 @@ describe("Skills settings filtering", () => {
 		expect(filterSkills(skills, "", "project").map(item => item.name)).toEqual(["release-review"]);
 		expect(filterSkills(skills, "", "global").map(item => item.name)).toEqual(["disabled-research", "managed-notes"]);
 	});
+
+	it.each([
+		"/app/resources/momo-builtin/ponytail/skills/ponytail/SKILL.md",
+		"/profile/builtin-skill-packs/ponytail/skills/ponytail/SKILL.md",
+		"C:\\Profile\\builtin-skill-packs\\ponytail\\skills\\ponytail\\SKILL.md",
+	])("recognizes pack locations from older hosts at %s", location => {
+		const rows = combineSkills([], [skill({ name: "ponytail", location })]);
+		expect(filterSkills(rows, "", "builtin").map(row => row.name)).toEqual(["ponytail"]);
+	});
 });
 
 const item = {
@@ -136,11 +147,12 @@ it("merges equivalent locations without hiding same-named bot and project skills
 	expect(filterSkills(rows, "", "builtin").map(r => r.name)).toEqual(["builtin"]);
 });
 
-async function mountHub(backend?: IpcAgentBackendId) {
+async function mountHub(backend?: IpcAgentBackendId, device?: string) {
+	setFocusedSessionRuntime("tab-1");
 	useSessionStore.setState({ status: "ready", cwd: "/repo" });
 	useTabsStore.setState({
 		activeTabId: "tab-1",
-		tabs: [{ id: "tab-1", cwd: "/repo", status: "ready", kind: "agent", backend, unreadDone: false }],
+		tabs: [{ id: "tab-1", cwd: "/repo", status: "ready", kind: "agent", device, backend, unreadDone: false }],
 		bundles: new Map(),
 	});
 	resetTabRoute();
@@ -154,6 +166,23 @@ async function mountHub(backend?: IpcAgentBackendId) {
 
 describe("Skills settings management", () => {
 	const learning = async () => ({ skills: [item], bots: [], catalog: [], unavailable: [] });
+	const builtins = [
+		["skills", "momo"],
+		["formal", "momo-formal-verify"],
+		["ponytail", "ponytail"],
+		["matt", "grilling"],
+		["interfaces", "better-ui"],
+		["pstack", "poteto-mode"],
+		["ecc", "rust-patterns"],
+	].map(([pack, name]) => ({
+		name,
+		pack,
+		scope: "builtin" as const,
+		location: `/resources/momo-builtin/${pack}/skills/${name}/SKILL.md`,
+		enabled: true as const,
+		hidden: pack === "pstack" || pack === "ecc",
+		description: "Instructions",
+	}));
 	const disconnected = { success: false, code: "bridge_disconnected", error: "gui-bridge not connected" };
 	const backends: (IpcAgentBackendId | undefined)[] = [
 		{ kind: "provider_cli", provider: "claude_code" },
@@ -163,6 +192,71 @@ describe("Skills settings management", () => {
 		{ kind: "direct_api", provider: "open_ai" },
 		undefined,
 	];
+	it.each([...backends, { kind: "omp" } as const])("lists every active pack from the host on %j", async backend => {
+		const getSkills = vi.fn(async () => ({ success: true, data: { skills: [] } }));
+		Reflect.set(window, "omp", {
+			rpc: { getSkills },
+			bots: { learning: async () => ({ ...(await learning()), builtins }) },
+		});
+		useModelStore.setState({ nativeBackend: true });
+		await mountHub(backend);
+		for (const { name, pack } of builtins) {
+			const row = document.querySelector(`[data-skill="${name}"]`);
+			expect(row?.textContent).toContain("Built-in");
+			expect(row?.textContent).toContain(pack);
+			expect(row?.querySelector('[role="switch"]')).toBeNull();
+		}
+	});
+	it("searches by pack and ignores stale provider copies, including packs switched off since launch", () => {
+		const providers = [
+			skill({ name: "poteto-mode", location: "/app/momo-builtin/pstack/skills/poteto-mode/SKILL.md" }),
+			skill({ name: "rust-patterns", location: "/app/builtin-skill-packs/ecc/skills/rust-patterns/SKILL.md" }),
+			skill({ name: "personal" }),
+		];
+		const rows = combineSkills(
+			[],
+			providers,
+			builtins.filter(skill => skill.pack !== "ecc"),
+		);
+		expect(filterSkills(rows, "", "builtin", "all", "pstack").map(row => row.name)).toEqual(["poteto-mode"]);
+		expect(rows.filter(row => row.name === "poteto-mode")).toHaveLength(1);
+		expect(rows.some(row => row.name === "rust-patterns")).toBe(false);
+		expect(filterSkills(rows, "", "global").map(row => row.name)).toEqual(["personal"]);
+		expect(filterSkills(combineSkills([], providers, []), "", "builtin")).toEqual([]);
+	});
+	it.each([undefined, "peer"])("previews manual-only pack skills read-only on host %s", async device => {
+		const read = vi.fn(async (_id: string, _device: string | null, request: BotLearningRequest) => {
+			if (request.op === "skillHub" && request.params.action === "preview")
+				return { content: "# Playbook body", versions: [], patches: [] };
+			return { ...(await learning()), builtins };
+		});
+		Reflect.set(window, "omp", { bots: { learning: read } });
+		await mountHub({ kind: "provider_cli", provider: "codex" }, device);
+		const row = document.querySelector("[data-skill=poteto-mode]");
+		expect(read).toHaveBeenCalledTimes(1);
+		await act(async () =>
+			row?.querySelector("[aria-expanded]")?.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })),
+		);
+		await flush();
+		expect(read).toHaveBeenCalledWith("", device ?? null, {
+			op: "skillHub",
+			params: { action: "preview", scope: "builtin", name: "poteto-mode", cwd: "/repo" },
+		});
+		expect(row?.textContent).toContain("Manual only");
+		expect(row?.textContent).toContain("Playbook body");
+		expect(row?.querySelectorAll("button")).toHaveLength(1);
+	});
+	it("shows the hub while provider discovery is still pending", async () => {
+		const pending = Promise.withResolvers<unknown>();
+		Reflect.set(window, "omp", {
+			rpc: { getSkills: () => pending.promise },
+			bots: { learning: async () => ({ ...(await learning()), builtins }) },
+		});
+		await mountHub({ kind: "omp" });
+		expect(document.querySelector("[data-skill=ponytail]")).not.toBeNull();
+		await act(async () => pending.resolve({ success: true, data: { skills: [skill({ name: "custom" })] } }));
+		expect(document.querySelector("[data-skill=custom]")).not.toBeNull();
+	});
 	it.each(backends)("shows the native hub without bridge calls for %j", async backend => {
 		const getSkills = vi.fn(async () => disconnected);
 		Reflect.set(window, "omp", { rpc: { getSkills }, bots: { learning } });

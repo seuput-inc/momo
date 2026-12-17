@@ -63,6 +63,7 @@ import { SchemaSection } from "./SchemaField";
 import { SecuritySection } from "./SecuritySection";
 import { SettingsDeviceSwitch } from "./SettingsDeviceSwitch";
 import { SettingsRow, SettingsScopeProvider, SettingsSection } from "./SettingsLayout";
+import { SkillsTab } from "./SkillsTab";
 import { SshSection } from "./SshSection";
 import { schemaSettingText } from "./schema-i18n";
 import {
@@ -384,9 +385,18 @@ export function SettingsPage() {
 			case "tools":
 				if (!data.sidecarReady)
 					return (
-						<SettingsSection id="settings-tools-extensions" scope="app" title={t("settings.section.extensions")}>
-							<AgentControlRow query={query} />
-						</SettingsSection>
+						<>
+							<SettingsSection
+								id="settings-tools-extensions"
+								scope="app"
+								title={t("settings.section.extensions")}
+							>
+								<AgentControlRow query={query} />
+							</SettingsSection>
+							<SettingsSection title={t("settings.skills.title")}>
+								<SkillsTab query={query} />
+							</SettingsSection>
+						</>
 					);
 				// Skills, MCP and plugins first; the stock tool knobs fold under Advanced.
 				return (

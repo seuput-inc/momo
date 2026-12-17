@@ -360,27 +360,52 @@ fn session_env(profile: &Path, prefs: &Value, suppressed: bool) -> Env {
     vars
 }
 
-fn extensions(builtin: &Path, profile: &Path, prefs: &Value, env: &mut Env) -> Vec<String> {
+const OPTIONAL_PACKS: [&str; 2] = ["pstack", "ecc"];
+
+// The native hub and launch flags follow the updater's choice of active copy.
+fn extension_packs(builtin: &Path, profile: &Path, prefs: &Value) -> Vec<(&'static str, PathBuf)> {
     let packs = crate::ext::builtin_packs::discover(builtin, Some(profile));
+    OPTIONAL_PACKS
+        .into_iter()
+        .filter(|name| prefs[*name] != false)
+        .chain(["formal", "interfaces", "matt", "ponytail"])
+        .map(|name| {
+            let dir = packs
+                .iter()
+                .find(|p| p.id == name)
+                .map_or_else(|| builtin.join(name), |p| PathBuf::from(&p.active_dir));
+            (name, dir)
+        })
+        .collect()
+}
+
+pub(super) fn builtin_skill_dirs(builtin: &Path, profile: &Path) -> Vec<(&'static str, PathBuf)> {
+    let mut dirs = vec![("skills", builtin.join("skills"))];
+    let Ok(prefs) = crate::prefs::store(&profile.join("prefs.json").to_string_lossy()) else {
+        return dirs;
+    };
+    dirs.extend(
+        extension_packs(builtin, profile, &Value::Object(prefs))
+            .into_iter()
+            .map(|(name, dir)| (name, dir.join("skills"))),
+    );
+    dirs
+}
+
+fn extensions(builtin: &Path, profile: &Path, prefs: &Value, env: &mut Env) -> Vec<String> {
+    let packs = extension_packs(builtin, profile, prefs);
+    for name in OPTIONAL_PACKS {
+        let active = packs.iter().any(|(id, _)| *id == name);
+        env.insert(
+            format!("MOMO_{}", name.to_uppercase()),
+            if active { "1" } else { "0" }.into(),
+        );
+    }
     let mut flags = Vec::new();
     let mut mount = |folder: PathBuf| {
         flags.extend(["-e".into(), folder.to_string_lossy().into_owned()]);
     };
-    for name in ["pstack", "ecc", "formal", "interfaces", "matt", "ponytail"] {
-        if matches!(name, "pstack" | "ecc") {
-            let active = prefs[name] != false;
-            env.insert(
-                format!("MOMO_{}", name.to_uppercase()),
-                if active { "1" } else { "0" }.into(),
-            );
-            if !active {
-                continue;
-            }
-        }
-        let dir = packs
-            .iter()
-            .find(|p| p.id == name)
-            .map_or_else(|| builtin.join(name), |p| PathBuf::from(&p.active_dir));
+    for (name, dir) in packs {
         if name == "ponytail" {
             if dir != builtin.join(name) {
                 env.insert(
@@ -639,6 +664,76 @@ impl DesktopHost for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_skill_dirs_follow_pack_updates_and_live_preferences() {
+        use crate::ext::builtin_packs::{PackFile, PackManifest, sha256_hex, stage_and_install};
+
+        let builtin =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../resources/momo-builtin");
+        let profile = tempfile::tempdir().unwrap();
+        let profile = profile.path();
+        let read = || {
+            builtin_skill_dirs(&builtin, profile)
+                .into_iter()
+                .collect::<BTreeMap<_, _>>()
+        };
+        let file = profile.join("prefs.json");
+        let file = file.to_str().unwrap();
+        let rel = "skills/ponytail/SKILL.md";
+        let bytes = b"---\nname: ponytail\n---\nUpdated".to_vec();
+        let manifest = PackManifest {
+            commit: "newer".into(),
+            version: "9999.0.0".into(),
+            files: BTreeMap::from([(rel.into(), sha256_hex(&bytes))]),
+            ..PackManifest::default()
+        };
+        let updated = stage_and_install(
+            profile,
+            "ponytail",
+            "baseline",
+            &manifest,
+            &BTreeMap::from([(
+                rel.into(),
+                PackFile {
+                    bytes,
+                    executable: false,
+                },
+            )]),
+        )
+        .unwrap()
+        .join("skills");
+        let all = read();
+        assert_eq!(all.get("ponytail"), Some(&updated));
+        assert_eq!(all["skills"], builtin.join("skills"));
+        for name in ["formal", "pstack", "ecc", "matt", "interfaces"] {
+            assert_eq!(all[name], builtin.join(name).join("skills"));
+        }
+        let mut env = Env::new();
+        let flags = extensions(&builtin, profile, &json!({}), &mut env);
+        assert_eq!(env["MOMO_PONYTAIL_DIR"], updated.to_string_lossy());
+        assert_eq!(
+            flags.last().unwrap(),
+            &builtin
+                .with_file_name("gui-bridge")
+                .join("ponytail.ts")
+                .to_string_lossy()
+        );
+        assert_eq!(flags.len(), 12);
+        crate::prefs::set(file, "pstack", json!(false)).unwrap();
+        assert!(!read().contains_key("pstack"));
+        assert!(read().contains_key("ecc"));
+        crate::prefs::set(file, "ecc", json!(false)).unwrap();
+        let filtered = read();
+        assert_eq!(filtered.len(), 5);
+        assert!(!filtered.contains_key("ecc"));
+        let prefs = Value::Object(crate::prefs::store(file).unwrap());
+        let flags = extensions(&builtin, profile, &prefs, &mut env);
+        assert_eq!(flags.len(), 8);
+        assert_eq!(env["MOMO_PSTACK"], "0");
+        assert_eq!(env["MOMO_ECC"], "0");
+        crate::prefs::flush(Duration::from_secs(2));
+    }
 
     #[test]
     fn setup_and_stock_use_the_same_complete_package_probe() {

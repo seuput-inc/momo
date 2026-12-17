@@ -1152,7 +1152,13 @@ async fn open_desktop_pool(
     options["stopLog"] = json!({"file":file,"context":context});
     crate::hub::open_local(&KIND, DESKTOP, &options, owner)?;
     let ctx = ctx_of(DESKTOP).ok_or_else(no_desktop)?;
-    desktop_control::open(&events, &profile).await?;
+    let builtin = std::path::PathBuf::from(
+        tools["builtinDir"]
+            .as_str()
+            .ok_or_else(|| Fault::invalid_params("Missing desktop resources"))?,
+    );
+    let bridge = builtin.with_file_name("gui-bridge");
+    desktop_control::open(&events, &profile, builtin).await?;
     desktop_gui::mcp::start_refresh();
     crate::routines::sidebar_projects::start_desktop(
         events.clone(),
@@ -1167,12 +1173,6 @@ async fn open_desktop_pool(
         crate::hub::desktop::projects_changed,
     )?;
     crate::sessions::ipc::start_desktop(events.clone(), &profile, &cwd, bots.clone());
-    let bridge = std::path::PathBuf::from(
-        tools["builtinDir"]
-            .as_str()
-            .ok_or_else(|| Fault::invalid_params("Missing desktop resources"))?,
-    )
-    .with_file_name("gui-bridge");
     ctx.with(|pool| {
         pool.window_tabs_hook = true;
         pool.desktop = Some(Desktop {

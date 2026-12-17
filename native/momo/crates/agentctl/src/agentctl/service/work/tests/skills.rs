@@ -2215,3 +2215,469 @@ async fn private_manual_reasons_never_reach_history_or_archived_patches() {
             .all(|rev| rev["reason"] == "[redacted]")
     );
 }
+
+fn bundled_packs() -> Vec<(&'static str, std::path::PathBuf)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../resources/momo-builtin");
+    [
+        "skills",
+        "formal",
+        "ponytail",
+        "pstack",
+        "matt",
+        "interfaces",
+        "ecc",
+    ]
+    .into_iter()
+    .map(|pack| {
+        (
+            pack,
+            if pack == "skills" {
+                root.join(pack)
+            } else {
+                root.join(pack).join("skills")
+            },
+        )
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn builtin_find_includes_manual_skills_and_pack_names() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    let mut hits = vec![];
+    for (query, name) in [
+        ("ponytail", "ponytail"),
+        ("pstack", "poteto-mode"),
+        ("poteto-mode", "poteto-mode"),
+        ("grilling", "grilling"),
+        ("better-ui", "better-ui"),
+    ] {
+        let reply = control
+            .run(
+                "bot1",
+                "momo_find",
+                json!({"query":query,"kinds":["skill"]}),
+                None,
+            )
+            .await;
+        assert!(!reply.is_error, "{}", reply.text);
+        let result: Value = serde_json::from_str(&reply.text).unwrap();
+        hits.push((query, name, result["skill"].clone()));
+    }
+    for (_, name, rows) in &hits {
+        assert!(
+            rows.as_array().unwrap().iter().any(|s| s["name"] == *name
+                && s["call_hint"] == format!("momo_skill action=view scope=builtin name={name}")),
+            "{hits:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn builtin_view_reads_exact_file_and_never_writes_the_pack() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    for (pack, name) in [
+        ("ponytail", "ponytail"),
+        ("pstack", "poteto-mode"),
+        ("matt", "grilling"),
+        ("interfaces", "better-ui"),
+        ("ecc", "rust-patterns"),
+    ] {
+        let folder = bundled_packs().into_iter().find(|p| p.0 == pack).unwrap().1;
+        let original = fs::read_to_string(folder.join(name).join("SKILL.md")).unwrap();
+        for scope in [None, Some("builtin")] {
+            let mut args = json!({"action":"view","name":name});
+            if let Some(scope) = scope {
+                args["scope"] = json!(scope);
+            }
+            let view = call(&control, args).await;
+            assert_eq!(view["scope"], "builtin");
+            assert_eq!(view["pack"], pack);
+            assert_eq!(view["content"], original);
+        }
+        for action in ["create", "patch", "delete"] {
+            let mut request = json!({"action":action,"name":name,"scope":"builtin","description":"Check","body":"Test","reason":"missing","workaround":"Check"});
+            let reply = control.run("bot1", TOOL, request.clone(), None).await;
+            assert!(
+                reply.is_error && reply.text.contains("read-only"),
+                "{action}: {}",
+                reply.text
+            );
+            if action != "create" {
+                request.as_object_mut().unwrap().remove("scope");
+                let reply = control.run("bot1", TOOL, request, None).await;
+                assert!(
+                    reply.is_error && reply.text.contains("read-only"),
+                    "{action}: {}",
+                    reply.text
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn builtin_hub_and_tools_share_all_seven_packs_but_only_visible_skills_enter_l0() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    let hub = |params: Value| {
+        control.bots_command(json!({"action":"learning","id":"","device":null,"request":{"op":"skillHub","params":params}}))
+    };
+    let inventory = hub(json!({"action":"list"})).await.unwrap();
+    let rows = inventory["builtins"].as_array().expect("builtins");
+    assert_eq!(rows.len(), 215);
+    for (pack, count, hidden) in [
+        ("skills", 2, 0),
+        ("formal", 1, 0),
+        ("ponytail", 6, 0),
+        ("pstack", 54, 54),
+        ("ecc", 125, 124),
+        ("matt", 13, 8),
+        ("interfaces", 14, 5),
+    ] {
+        let found = rows.iter().filter(|row| row["pack"] == pack);
+        assert_eq!(found.clone().count(), count, "{pack}");
+        assert_eq!(
+            found.filter(|row| row["hidden"] == true).count(),
+            hidden,
+            "{pack}"
+        );
+    }
+    assert!(
+        rows.iter().any(|r| r["name"] == "ponytail"
+            && r["description"].as_str().unwrap().contains("busy human"))
+    );
+    let request = json!({"scope":"builtin","action":"preview","name":"poteto-mode"});
+    let preview = hub(request.clone()).await.unwrap();
+    assert!(
+        preview["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("# Poteto mode")
+    );
+    let mut invalid = request;
+    invalid["action"] = json!("delete");
+    assert!(hub(invalid).await.is_err());
+    let list = call(&control, json!({"action":"list","scope":"builtin"})).await;
+    let skills = list["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), rows.len());
+    assert!(
+        skills
+            .iter()
+            .all(|row| row.get("content").is_none() && row.get("location").is_none())
+    );
+    let owner = &control.host.state().tabs[1];
+    for task in [
+        "poteto-mode",
+        "rust-patterns",
+        "Fix Composer Esc bug in the active tab when the session is busy",
+        "Fix Composer Esc when streaming in the renderer",
+        "Improve tabs.ts performance on renderer IPC updates",
+        "일반 UI 수정. session window tab layout",
+    ] {
+        let note = control.bot_skill_context(owner, task, None).await;
+        assert_eq!(AgentControl::routed_skill_names(&note), None, "{task}");
+        assert!(note.contains("- Skill ponytail "), "{note}");
+        for row in rows.iter().filter(|row| row["hidden"] == true) {
+            assert!(
+                !note.contains(&format!("- Skill {} ", row["name"].as_str().unwrap())),
+                "{task}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn builtin_and_user_names_resolve_to_the_most_local_skill() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    for scope in ["global", "project", "bot"] {
+        let mut args = create();
+        args["scope"] = json!(scope);
+        args["name"] = json!("ponytail");
+        call(&control, args).await;
+        let view = call(&control, json!({"action":"view","name":"ponytail"})).await;
+        assert_eq!(view["scope"], scope);
+        let matched = call(&control, json!({"action":"match","query":"ponytail"})).await;
+        assert_eq!(matched["skills"][0]["scope"], scope);
+        let builtin = call(
+            &control,
+            json!({"action":"match","query":"ponytail","scope":"builtin"}),
+        )
+        .await;
+        assert_eq!(builtin["skills"][0]["name"], "ponytail");
+    }
+}
+
+#[tokio::test]
+async fn builtin_routing_requires_an_invocation_and_preserves_the_next_disclosure() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    let mut failures = Vec::new();
+    for (i, prompt) in [
+        "Fix the setup wizard button on Windows",
+        "Rename research.md to notes.md",
+        "Fix ECC memory error reporting",
+        "Fix GET /wizard returning 404",
+        "Rename /research to /notes",
+        "Run /ponytail-review now",
+        "Update the skill wizard button label",
+        "Rename ./research to ./notes",
+        "Move ..\\wizard to .\\dialogs",
+        "Move src/wizard to lib/wizard",
+        "Inspect /wizard/config and C:\\docs\\research",
+        "Check $wizard.md and $research-output",
+        "Use $poteto-mode and skill://rust-patterns",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let caller = next_session(&control, 1 + i as u64);
+        let note = control.bot_skill_context(&caller, prompt, None).await;
+        let unexpected = AgentControl::routed_skill_names(&note);
+        let explicit = control
+            .bot_skill_context(&caller, "$ponytail-review", None)
+            .await;
+        let selected = AgentControl::routed_skill_names(&explicit).unwrap_or_default();
+        if unexpected.is_some() || selected != ["ponytail-review"] {
+            failures.push((prompt, unexpected, selected));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+    for (i, (prompt, name)) in [
+        ("Use skill://wizard", "wizard"),
+        ("Run $ponytail-review now", "ponytail-review"),
+        ("/ponytail-review", "ponytail-review"),
+        ("Use the research skill", "research"),
+        ("Invoke skill wizard", "wizard"),
+        ("better-ui 스킬을 사용해", "better-ui"),
+        ("$ecc를 써줘", "ecc"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let caller = next_session(&control, 20 + i as u64);
+        let note = control.bot_skill_context(&caller, prompt, None).await;
+        assert_eq!(
+            AgentControl::routed_skill_names(&note).unwrap_or_default(),
+            [name],
+            "{prompt}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn builtin_ponytail_controls_reach_the_bridge_verbatim() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    for (i, text) in [
+        "stop ponytail",
+        "  STOP Ponytail?!  ",
+        "normal mode.",
+        "/ponytail off",
+        "/ponytail lite",
+        "/ponytail",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let caller = next_session(&control, 1 + i as u64);
+        let note = control
+            .stock_skill_note("bot1", &caller.cwd, caller.session_path.as_deref(), text)
+            .await;
+        assert!(note.is_none(), "stock_skill_note rewrote {text:?}");
+        assert!(
+            control
+                .bot_skill_context(&caller, text, None)
+                .await
+                .is_empty(),
+            "{text:?}"
+        );
+        let next = control
+            .stock_skill_note(
+                "bot1",
+                &caller.cwd,
+                caller.session_path.as_deref(),
+                "$ponytail-review",
+            )
+            .await;
+        assert!(next.is_some_and(|n| n.contains("<momo-routed-skills>[\"ponytail-review\"]")));
+    }
+}
+
+#[tokio::test]
+async fn builtin_ponytail_yields_to_user_and_project_installs_even_if_disabled() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    let owner = &control.host.state().tabs[1];
+    let hub = |params: Value| {
+        control.bots_command(json!({"action":"learning","id":"","device":null,"request":{"op":"skillHub","params":params}}))
+    };
+    let list = || hub(json!({"action":"list","cwd":owner.cwd}));
+    let count = |v: &Value| {
+        v["builtins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["pack"] == "ponytail")
+            .count()
+    };
+    assert_eq!(count(&list().await.unwrap()), 6);
+    for folder in [&root.0, &root.0.join("ada")] {
+        let registry = folder.join(".omp/plugins/installed_plugins.json");
+        fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        for enabled in [true, false] {
+            fs::write(&registry, json!({"version":2,"plugins":{"ponytail@ponytail":[{"enabled":enabled,"version":"1.0.0"}]}}).to_string()).unwrap();
+            let inventory = list().await.unwrap();
+            assert_eq!(count(&inventory), 0, "{folder:?}, enabled={enabled}");
+            let global = hub(json!({"action":"list"})).await.unwrap();
+            assert_eq!(count(&global), if folder == &root.0 { 0 } else { 6 });
+            assert!(
+                inventory["builtins"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["pack"] == "matt")
+            );
+            assert!(
+                hub(
+                    json!({"action":"preview","scope":"builtin","name":"ponytail","cwd":owner.cwd})
+                )
+                .await
+                .is_err()
+            );
+            let view = control
+                .run(
+                    "bot1",
+                    TOOL,
+                    json!({"action":"view","name":"ponytail"}),
+                    None,
+                )
+                .await;
+            assert!(view.is_error);
+            let search = control
+                .run(
+                    "bot1",
+                    "momo_find",
+                    json!({"query":"ponytail","kinds":["skill"]}),
+                    None,
+                )
+                .await;
+            assert!(
+                !search.is_error && !search.text.contains("name=ponytail"),
+                "{}",
+                search.text
+            );
+            let found = call(
+                &control,
+                json!({"action":"match","scope":"builtin","query":"ponytail-review"}),
+            )
+            .await;
+            assert!(
+                !found["skills"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["pack"] == "ponytail")
+            );
+            let note = control
+                .bot_skill_context(owner, "$ponytail-review", None)
+                .await;
+            assert!(
+                !note.contains("- Skill ponytail ")
+                    && AgentControl::routed_skill_names(&note).is_none()
+            );
+        }
+        fs::write(
+            &registry,
+            r#"{"version":2,"plugins":{"ponytail@ponytail":[],"ponytail@another":[{}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(count(&list().await.unwrap()), 6);
+        fs::remove_file(registry).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn builtin_ponytail_yields_to_the_isolated_config_dir() {
+    const CONFIG: &str = ".momo/accounts/omp/acc_isolated";
+    // Give only this test's process the account environment.
+    if std::env::var("PI_CONFIG_DIR").as_deref() != Ok(CONFIG) {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("PI_CONFIG_DIR", CONFIG)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stdout)
+        );
+        return;
+    }
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    assert_isolated_ponytail(&control, &root.0.join(CONFIG)).await;
+}
+
+#[tokio::test]
+async fn builtin_ponytail_yields_to_the_isolated_session_account() {
+    use crate::accounts::{AddOmpRequest, OmpAddMode, registry_for_dir};
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    let profile = root.0.join("profile");
+    let registry = registry_for_dir(&profile);
+    let account = registry
+        .add_omp(AddOmpRequest {
+            label: "Local test".into(),
+            mode: OmpAddMode::Isolated,
+        })
+        .account
+        .unwrap();
+    let env = registry.resolve_session(&account.id).unwrap().isolated_env;
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    world["prefsFile"] = json!(profile.join("prefs.json"));
+    world["tabs"][1]["sessionPath"] =
+        json!(Path::new(&env["PI_CODING_AGENT_DIR"]).join("sessions/project/test.jsonl"));
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    assert_isolated_ponytail(&control, &root.0.join(&env["PI_CONFIG_DIR"])).await;
+}
+
+async fn assert_isolated_ponytail(control: &AgentControl, config: &Path) {
+    let owner = &control.host.state().tabs[1];
+    let registry = config.join("plugins/installed_plugins.json");
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    for enabled in [true, false] {
+        fs::write(
+            &registry,
+            json!({"version":2,"plugins":{"ponytail@ponytail":[{"enabled":enabled}]}}).to_string(),
+        )
+        .unwrap();
+        let inventory = control.bots_command(json!({"action":"learning","id":"","device":null,"request":{"op":"skillHub","params":{"action":"list","cwd":owner.cwd}}})).await.unwrap();
+        assert!(
+            !inventory["builtins"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["pack"] == "ponytail")
+        );
+        let note = control
+            .bot_skill_context(owner, "$ponytail-review", None)
+            .await;
+        assert!(
+            !note.contains("- Skill ponytail ")
+                && AgentControl::routed_skill_names(&note).is_none()
+        );
+    }
+}
