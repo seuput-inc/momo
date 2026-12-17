@@ -35,7 +35,7 @@
     {
       "name": "momo_ptc",
       "label": "Momo plan",
-      "description": "Run a bounded plan. Use momo_find (f/mcp/0/status), momo_skill (list, view, match, record_outcome), momo_recall (hits), momo_memory (read only, text) or mcp with args {server,tool,arguments}. Only MCP tools explicitly marked read-only may run. Select untrusted MCP output (step/output, up to 8 KiB) or pass it to another read on that server only.\nUse unique step ids. Reference earlier structured results with {\"$from\":\"step/path\"} in args, or test {\"at\":\"step/path\",\"eq\":true} or {\"in\":\"step/ids\",\"value\":\"id\"} in when. Group adjacent independent reads to run together. Compare and writes run in order. Open one session per step. Select paths such as list/ids, item/worker, check/mergeReady, land/status, land/sha, next/status or next/session. Supply a stable request_id for writes. Inspect status, ops and completedWrites. Only retryable step ids are candidates for a new call. Never replay completed writes. No rollback.",
+      "description": "Run a bounded plan. Use momo_find (f/mcp/0/status), momo_skill (list, view, match, record_outcome), momo_recall (hits), momo_memory (read only, text) or mcp with args {server,tool,arguments}. Only MCP tools explicitly marked read-only may run. Select untrusted MCP output (step/output, up to 8 KiB) or pass it to another read on that server only.\nUse unique step ids. Reference earlier structured results with {\"$from\":\"step/path\"} in args, or test {\"at\":\"step/path\",\"eq\":true} or {\"in\":\"step/ids\",\"value\":\"id\"} in when. Group adjacent independent reads to run together. Compare and writes run in order. A conditional open takes one session per step. For parallel workers call momo_session_open directly with a sessions array. Select paths such as list/ids, item/worker, check/mergeReady, land/status, land/sha, next/status or next/session. Supply a stable request_id for writes. Inspect status, ops and completedWrites. Only retryable step ids are candidates for a new call. Never replay completed writes. No rollback.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -211,7 +211,7 @@
     {
       "name": "momo_session_open",
       "label": "Open Momo session",
-      "description": "Open new sessions (tabs) to work in parallel with you; returns ids.\nSee skill://momo.",
+      "description": "Open independent workers in parallel with one sessions array.\nFor two or more independent tasks, call momo_session_open { sessions: [...] } directly once. In a bot chat give each entry its own item, folder and message. Returns session ids or queued receipts. Momo starts queued workers automatically. See skill://momo.",
       "parameters": {
         "type": "object",
         "properties": {

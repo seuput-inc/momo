@@ -286,9 +286,24 @@ fn brief_line(value: Option<&Value>) -> String {
 fn digest_item(value: &Value) -> Option<String> {
     let number = value.get("number").and_then(Value::as_u64)?;
     let title = brief_line(value.get("title"));
-    let status = brief_line(value.get("status"));
+    let mut status = brief_line(value.get("status"));
     if title.is_empty() || status.is_empty() {
         return None;
+    }
+    // Only the board knows whether an unassigned item is ready. Older contexts lack that information.
+    if status == "planned" {
+        if value["snoozed"] == true {
+            status.push_str(" · snoozed");
+        } else if let Some(first) = value["blockedBy"]
+            .as_u64()
+            .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+        {
+            status.push_str(&format!(" · after #{first}"));
+        } else if value["queued"] == true {
+            status.push_str(" · queued");
+        } else if value["ready"] == true && value["assigned"] != true {
+            status.push_str(" · ready");
+        }
     }
     let question = value.get("question");
     let asked = question
@@ -647,8 +662,10 @@ mod tests {
             "inspect the worker's diff directly",
             "cross-review with a `review` worker",
             "momo_merge",
-            "Multi-step roadmap pre-registration",
-            "status: \"planned\", linking dependencies with `after`",
+            "status: \"planned\"",
+            "Use `after` only",
+            "momo_session_open { sessions: [...] }",
+            "same turn",
             "Immediate board sync on worker done",
             "call `momo_item done` in that same turn",
             "Stalled worker notice",
@@ -658,6 +675,13 @@ mod tests {
         ] {
             assert!(text.contains(required), "missing rule: {required}");
         }
+    }
+
+    #[test]
+    fn the_digest_distinguishes_ready_and_blocked_planned_items() {
+        let cases: Value = serde_json::from_str(include_str!("bot_rules_cases.json")).unwrap();
+        let planned = &cases["planned"];
+        assert_eq!(digest(&planned["context"]), planned["digest"]);
     }
 
     /// The bridge's `botDigest` for the same context (bots-core.ts): a bot chat on another backend gets the items,

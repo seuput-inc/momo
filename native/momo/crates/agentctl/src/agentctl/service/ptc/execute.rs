@@ -421,11 +421,8 @@ async fn one(
 ) -> Op {
     let ctl = &running.0;
     let write = step.effect() == Effect::Write;
-    if write
-        && prior
-            .iter()
-            .any(|op| op.failed() || op.status == OpStatus::Queued)
-    {
+    // A queued open is accepted by the host, even though it has no session id yet.
+    if write && prior.iter().any(Op::failed) {
         return Op::stopped(step, "writes_stopped");
     }
     let args = match evaluate::arguments(step, prior, &ctx.budget) {

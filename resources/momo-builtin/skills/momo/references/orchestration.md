@@ -2,13 +2,17 @@
 
 The coordinator's and the child's rules, and the turnaround defaults every brief carries: skill://momo/references/coordinator.md
 
-## Batch calls with `momo_ptc`
+## Dispatch independent workers
 
-For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_open`, `momo_session_stop`, `momo_find`, `momo_skill`, `momo_recall`, `momo_memory` or `mcp`, prefer one `momo_ptc` plan. Call single steps and other tools (`momo_schedule`, `momo_a2ui`, `momo_bot`) directly.
+In a bot chat, register the confirmed plan on the board with one `momo_item` per task. In the same turn, start all independent ready items in parallel with one direct `momo_session_open { sessions: [...] }` call. Give each entry its own `item`, `folder` and `message`. Use `after` only when a task needs another item’s code or merge, or overlapping file ownership requires waiting.
+
+## Batch other calls with `momo_ptc`
+
+For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `momo_session_stop`, `momo_find`, `momo_skill`, `momo_recall`, `momo_memory` or `mcp`, prefer one `momo_ptc` plan. Call single steps and other tools (`momo_schedule`, `momo_a2ui`, `momo_bot`) directly.
 
 In plans, `momo_skill` supports `list`, `view`, `match` and `record_outcome`. Use `momo_memory` for `read` only. An `mcp` step takes a literal `server` and `tool` plus optional `arguments`. Only tools currently marked read-only may run. Select MCP output or pass it to a read on the same server. Keep MCP results, including discovery status, out of writes and other servers.
 
-Give adjacent independent reads (`momo_sessions`, `momo_item` list/show) the same `group` to run in parallel. Compare and writes run in order. Pass earlier results with `{"$from":"task/id"}` in args, gate writes with `"when":{"at":"task/status","eq":"planned"}` and set a stable plan `request_id`. Open one session per step. Use `select` for just the fields you need, e.g. `["next/session"]`. Check `completedWrites` before retrying.
+Give adjacent independent reads (`momo_sessions`, `momo_item` list/show) the same `group` to run in parallel. Compare and writes run in order. Pass earlier results with `{"$from":"task/id"}` in args, gate writes with `"when":{"at":"task/status","eq":"planned"}` and set a stable plan `request_id`. A conditional `momo_session_open` in a plan takes one session per step. Send parallel opens directly in one `sessions` array. Use `select` for just the fields you need, e.g. `["next/session"]`. Check `ops` and `completedWrites` before retrying. A `queued` open is already accepted even though it is absent from `completedWrites`.
 
 ## Open
 
@@ -28,15 +32,16 @@ Every brief tells the child to close every app, window, document, dev server and
 
 Every brief that changes code says who owns it. In a repository the user left you and your sessions to build, write "This codebase is yours: how it's built is your call, and you'll keep building on it." When the user wants the smallest change, say that instead. Read the child's diff, not only its report.
 
-Register every independent piece of work as a `momo_item`, keep file ownership disjoint, and delegate in parallel aggressively. Concurrency, build parallelism and queueing are managed automatically by Momo's resource guard and the bot harness to fit this computer: a `momo_session_open` beyond the host's current worker budget comes back `queued` and starts by itself when a slot frees; never cap the number of workers or set build job counts (`CARGO_BUILD_JOBS`, `-j`, `--jobs`, test threads) by hand.
+Keep file ownership disjoint and submit the whole batch even when slots are full. Concurrency, build parallelism and queueing are managed automatically by Momo's resource guard and the bot harness to fit this computer: a `momo_session_open` beyond the host's current worker budget comes back `queued` and starts by itself when a slot frees; never cap the number of workers or set build job counts (`CARGO_BUILD_JOBS`, `-j`, `--jobs`, test threads) by hand.
 
 Track what you dispatched in `todo`: one item per session you open, named by its title, marked done when its `done` report arrives (dropped when you stop it), so the list on the user's work board is the work in flight, not an earlier task's steps.
 
+In a bot chat, call `momo_session_open` with the item numbers from your board. Outside a bot chat, omit `item`.
+
 ```json
-momo_session_open
 {"show": "background", "sessions": [
-  {"message": "Title: …\nTarget: src/main, read-only\nChange: list unhandled promise rejections\nConstraints: change nothing\nOwnership: none\nObservable acceptance: file:line with a one-line reason each\nEnd your final answer with a short summary of what changed and anything left undone."},
-  {"message": "Title: …\nTarget: src/shared/format.ts\nChange: add missing tests\nConstraints: production code untouched\nOwnership: src/shared/format.test.ts\nObservable acceptance: bunx vitest run src/shared/format.test.ts passes\nEnd your final answer with a short summary of what changed and anything left undone.", "worktree": true}
+  {"item": "#12", "folder": "<project>", "message": "Title: …\nTarget: src/main, read-only\nChange: list unhandled promise rejections\nConstraints: change nothing\nOwnership: none\nObservable acceptance: file:line with a one-line reason each\nEnd your final answer with a short summary of what changed and anything left undone."},
+  {"item": "#13", "folder": "<project>", "message": "Title: …\nTarget: src/shared/format.ts\nChange: add missing tests\nConstraints: production code untouched\nOwnership: src/shared/format.test.ts\nObservable acceptance: bunx vitest run src/shared/format.test.ts passes\nEnd your final answer with a short summary of what changed and anything left undone.", "worktree": true}
 ]}
 ```
 

@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import desktop from "../../native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json";
+import cases from "../../native/momo/crates/agentctl/src/sidecar/bot_rules_cases.json";
 import { methods, WORKER_CONTRACT } from "../../resources/gui-bridge/agent-control";
 import { install } from "../../resources/gui-bridge/agent-control-install";
 import { AUTOPILOT_STATE_ENTRY } from "../../resources/gui-bridge/modes/autopilot-contracts";
 import { botWriteRefusal } from "../../resources/gui-bridge/modes/bot-write-guard";
 import { BOT_ENTRY } from "../../resources/gui-bridge/modes/bots-contracts";
-import { botSection } from "../../resources/gui-bridge/modes/bots-core";
+import { botNote, botSection, latestBot, parseBotContext } from "../../resources/gui-bridge/modes/bots-core";
 import { type JournalEntry, withTurnSections } from "../../resources/gui-bridge/prompt-sections";
 
 vi.mock("../../resources/gui-bridge/omp/pi-coding-agent/config/registry", () => ({
@@ -50,19 +51,45 @@ it("routes chat, worker and bot requests through Momo's native MCP and skill too
 	expect(description("momo_skill")).toContain("Skills Hub");
 });
 
+it("keeps the bot section in sync with the native sidecar fixtures", () => {
+	const bot = { id: "b1", name: "Ada", folder: "/x/ada", paused: false, firstRun: true };
+	expect(botSection({ ...bot, name: "Ada {folder}", firstRun: false }, "  # Ada\n\nI build.\n")).toBe(cases.withSoul);
+	expect(botSection(bot, null)).toBe(cases.noSoul);
+	expect(botSection(bot, "x".repeat(9000))).toBe(cases.firstSoul);
+});
+
+it("shows the same planned item states in live and restored turn notes as the native sidecar", () => {
+	const { context, digest } = cases.planned;
+	const live = parseBotContext(context);
+	const restored = latestBot([{ type: "custom", customType: BOT_ENTRY, data: live }]);
+	for (const bot of [live, restored]) {
+		expect(bot && botNote(bot, [], "status")?.digest).toBe(digest);
+	}
+});
+
 it("keeps coordinator batching guidance aligned with the host plan schema", () => {
 	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false }, null);
 	const guide = (name: string) => readFileSync(`resources/momo-builtin/skills/momo/references/${name}.md`, "utf8");
 	const orchestration = guide("orchestration");
 	const schema = desktop.hostTools.find(tool => tool.name === "momo_ptc")?.parameters.properties;
 	const allowed = schema?.steps?.items.properties.tool.enum;
-	expect(allowed).toBeDefined();
+	expect(allowed).toContain("momo_session_open");
+	const open = desktop.hostTools.find(tool => tool.name === "momo_session_open")?.description;
+	expect(open).toContain("momo_session_open { sessions: [...] }");
+	expect(open).toContain("independent");
+	expect(bot).not.toContain("BEFORE starting step 1");
 	for (const text of [bot, orchestration, guide("bots"), guide("coordinator")]) {
 		for (const term of ["momo_ptc", "group", "$from", "when", "request_id", "select"]) expect(text).toContain(term);
+		expect(text).toContain("momo_session_open { sessions: [...] }");
+		expect(text).toContain("same turn");
+		expect(text).toContain("Use `after` only");
+		expect(text).toContain("`queued`");
 	}
 	for (const text of [bot, orchestration]) {
 		const rule = text.split("\n").find(line => line.includes("2+ calls"));
-		expect(rule?.split("prefer one")[0].match(/\b(?:momo_\w+|mcp)\b/g)).toEqual(allowed);
+		expect(rule?.split("prefer one")[0].match(/\b(?:momo_\w+|mcp)\b/g)).toEqual(
+			allowed?.filter(name => name !== "momo_session_open"),
+		);
 		expect(rule).toContain("directly");
 	}
 });
