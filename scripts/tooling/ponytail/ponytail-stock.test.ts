@@ -159,7 +159,7 @@ it.skipIf(!existsSync(INSTALLED_OMP)).each([
 				);
 			}
 			await omp(project, "plugin", "marketplace", "add", market);
-			// Pin the two registry locations and ownership fields the native hub reads before a session exists.
+			// Verify the marketplace state for each scope before checking session discovery.
 			const registry = join(scope === "user" ? home : project, ".omp", "plugins", "installed_plugins.json");
 			const installed = () => {
 				const record = JSON.parse(readFileSync(registry, "utf8"));

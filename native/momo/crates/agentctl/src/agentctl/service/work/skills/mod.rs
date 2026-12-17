@@ -305,7 +305,8 @@ impl AgentControl {
                 } else {
                     if !matches!(args.scope, Some(RequestedScope::Local(_)))
                         && let Some(skill) = self
-                            .active_builtins(Some(&caller.cwd))
+                            .builtin_skills
+                            .snapshot()
                             .iter()
                             .find(|s| s.name == name)
                     {
@@ -321,7 +322,8 @@ impl AgentControl {
                 && matches!(args.action.as_str(), "patch" | "delete" | "record_outcome")
                 && !bot_files::inside(&target.folder, &scope.file(name))?.is_file()
                 && self
-                    .active_builtins(Some(&caller.cwd))
+                    .builtin_skills
+                    .snapshot()
                     .iter()
                     .any(|s| s.name == name)
             {
@@ -360,7 +362,8 @@ impl AgentControl {
         }
         if !matches!(args.scope, Some(RequestedScope::Local(_))) {
             rows.extend(
-                self.active_builtins(Some(&caller.cwd))
+                self.builtin_skills
+                    .snapshot()
                     .iter()
                     .map(builtin::Skill::summary),
             );

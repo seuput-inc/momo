@@ -1,5 +1,6 @@
 import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { classifySkillOrigin } from "../../../../resources/gui-bridge/stock-helper/extension-specs";
 import type { RpcResponse, RpcSkillDetail, RpcSkillInfo, RpcSkillsResult } from "../../../shared/rpc-types";
 import type { BuiltinSkill, HubSkill, SkillHubCall, SkillInventory, SkillScope } from "../../../shared/skills-hub";
 import { useTabPollKey } from "../../hooks/use-tab-poll";
@@ -189,6 +190,8 @@ export function combineSkills(native: HubSkill[], providers: RpcSkillInfo[], bui
 			.toLowerCase();
 	const hub = [...native, ...(builtins ?? [])];
 	const owned = new Set(hub.map(s => path(s.location)));
+	// A direct plugin install reports the pack at different paths. Local namesakes stay visible.
+	const ponytail = new Set(builtins?.filter(s => s.pack === "ponytail").map(s => s.name));
 	const rows: Row[] = hub.map(skill => {
 		const row = {
 			key: skill.location,
@@ -204,6 +207,7 @@ export function combineSkills(native: HubSkill[], providers: RpcSkillInfo[], bui
 	for (const skill of providers) {
 		const location = path(skill.location);
 		if (owned.has(location)) continue;
+		if (ponytail.has(skill.name) && classifySkillOrigin(skill.provider, undefined) === "plugin") continue;
 		const pack = location.includes("/momo-builtin/") || location.includes("/builtin-skill-packs/");
 		// A running session may still report a replaced or switched-off pack.
 		if (pack && builtins !== undefined) continue;
