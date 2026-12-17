@@ -55,6 +55,18 @@ pub(super) enum PtcTool {
     SessionOpen,
     #[serde(rename = "momo_session_stop")]
     SessionStop,
+    #[serde(rename = "momo_find")]
+    Find,
+    #[serde(rename = "momo_skill")]
+    Skill,
+    #[serde(rename = "momo_recall")]
+    Recall,
+    #[serde(rename = "momo_memory")]
+    Memory,
+    #[serde(rename = "mcp")]
+    Mcp,
+    #[serde(other)]
+    Forbidden,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Effect {
@@ -64,7 +76,7 @@ pub(super) enum Effect {
 }
 
 impl PtcTool {
-    pub fn tool(self) -> Tool {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Sessions => Tool::List,
             Self::Compare => Tool::Compare,
@@ -72,13 +84,25 @@ impl PtcTool {
             Self::Merge => Tool::Merge,
             Self::SessionOpen => Tool::Open,
             Self::SessionStop => Tool::Stop,
+            Self::Skill => Tool::Skill,
+            Self::Memory => Tool::Memory,
+            Self::Recall => Tool::Recall,
+            Self::Find => Tool::Find,
+            Self::Mcp => return "mcp",
+            Self::Forbidden => unreachable!("preflight rejects tools outside the plan"),
         }
+        .name()
     }
 }
 impl Step {
     pub fn effect(&self) -> Effect {
         match self.tool {
-            PtcTool::Sessions => Effect::Read,
+            PtcTool::Sessions
+            | PtcTool::Find
+            | PtcTool::Recall
+            | PtcTool::Memory
+            | PtcTool::Mcp => Effect::Read,
+            PtcTool::Skill if self.args["action"] != "record_outcome" => Effect::Read,
             PtcTool::Compare => Effect::Collect,
             PtcTool::Item if !super::super::text::mutates(Tool::Item, &self.args) => Effect::Read,
             _ => Effect::Write,

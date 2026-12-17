@@ -233,6 +233,13 @@ fn refined(tool: &str, v: &Value) -> bool {
         }
         "momo_skill" => match v["action"].as_str() {
             Some("list" | "catalog") => true,
+            Some("match") => {
+                has("query")
+                    && v.as_object().is_some_and(|m| {
+                        m.keys()
+                            .all(|k| matches!(k.as_str(), "action" | "scope" | "query"))
+                    })
+            }
             Some("scan") => has("source"),
             Some("install") => has("source") && has("digest"),
             Some("view" | "delete") => has("name"),

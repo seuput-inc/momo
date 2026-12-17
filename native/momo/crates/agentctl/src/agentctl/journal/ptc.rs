@@ -9,7 +9,7 @@ use super::{
 use crate::agentctl::service::types::ToolOutcome;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn hash(value: &Value) -> String {
@@ -22,10 +22,28 @@ pub(crate) struct Saved {
     pub sessions: Visibility,
 }
 
+/// Private provenance. Never serialize a transport, credential or tool arguments.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(crate) struct Sources {
+    /// Older searches did not attest to skipped servers. Their empty set
+    /// cannot prove that the search returned no configured servers.
+    #[serde(default)]
+    pub mcp_complete: bool,
+    /// Digests of the host-approved servers used by discovery and calls.
+    #[serde(default)]
+    pub mcp: BTreeSet<String>,
+    /// Session id, owning device and path observed together during recall.
+    #[serde(default)]
+    pub recalled: BTreeSet<(String, Option<String>, String)>,
+}
+
 /// Keep the address of stored results across relaunch. The in-memory list
 /// cache alone cannot be trusted to remember a row when an ACK is retried.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Visibility {
+    /// None distinguishes old receipts without evidence from an empty search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Sources>,
     pub ids: HashSet<String>,
     pub stored: HashSet<(Option<String>, String)>,
     /// Confirmed deletes by this plan, retained for replay. Only a missing

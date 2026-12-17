@@ -362,7 +362,10 @@ fn agent_context_without_momo_is_the_parsers_own_schema() {
     assert_eq!(item["scope"], "bot-only");
     let check = commands.iter().find(|c| c["name"] == "check").unwrap();
     assert_eq!(check["scope"], "offline");
-    assert_eq!(doc["hostToolOnly"], json!(["momo_room", "momo_skill"]));
+    assert_eq!(
+        doc["hostToolOnly"],
+        json!(["momo_find", "momo_room", "momo_skill"])
+    );
     // One command by name or alias.
     let one = invoke(&["agent-context", "worktrees", "--json"], &none, &none, &[]).json();
     assert_eq!(one["commands"].as_array().unwrap().len(), 1);

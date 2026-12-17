@@ -1,6 +1,5 @@
 //! Values move only from structured projections. No interpolation, evaluation
 //! of returned values, or parsing of the human-readable tool transcript.
-use super::super::desktop::args::plan_args;
 use super::{budget::*, plan::*, result::*};
 use serde_json::Value;
 
@@ -66,6 +65,14 @@ pub(super) fn arguments(step: &Step, ops: &[Op], budget: &ExecutionBudget) -> Ch
     if let Some(condition) = &step.when {
         let ok = match condition {
             Condition::Equals { at, eq } => {
+                if step.tool == PtcTool::Mcp
+                    && let Some((id, "mcp/0/status")) = at.split_once('/')
+                {
+                    let row = fetch(ops, &format!("{id}/mcp/0"), budget)?;
+                    if row["server"] != step.args["server"] || row["name"] != step.args["server"] {
+                        return Err("condition");
+                    }
+                }
                 let mut v = eq.clone();
                 resolve(ops, &mut v, budget)?;
                 fetch(ops, at, budget)? == &v
@@ -84,8 +91,9 @@ pub(super) fn arguments(step: &Step, ops: &[Op], budget: &ExecutionBudget) -> Ch
     }
     let mut args = step.args.clone();
     resolve(ops, &mut args, budget)?;
-    if size(&args) > INPUT || !plan_args(step.tool.tool().name(), &mut args, false) {
+    if size(&args) > INPUT {
         return Err("invalid_args");
     }
+    super::validate::arguments(step.tool, &mut args, false)?;
     Ok(args)
 }

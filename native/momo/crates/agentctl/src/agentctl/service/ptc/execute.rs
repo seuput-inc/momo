@@ -68,15 +68,37 @@ pub(in crate::agentctl::service) fn run<'a>(
             .plans
             .relock()
             .begin(&id, ctl.now(), parent.resent, record);
-        let context = PtcContext {
+        let mut context = PtcContext {
             caller,
             parent,
             budget: Default::default(),
             deadline,
+            mcp: Default::default(),
+            sources: Default::default(),
         };
+        let sensitive = plan
+            .steps
+            .iter()
+            .any(|step| matches!(step.tool, PtcTool::Mcp | PtcTool::Find | PtcTool::Recall));
+        let needs_mcp = plan.steps.iter().any(|step| {
+            step.tool == PtcTool::Mcp
+                || step.tool == PtcTool::Find
+                    && step.args["kinds"]
+                        .as_array()
+                        .is_none_or(|kinds| kinds.iter().any(|kind| kind == "mcp"))
+        });
         match began {
             Err(code) => return rejected(code),
             Ok(Some(mut saved)) => {
+                if sensitive
+                    && saved
+                        .sessions
+                        .sources
+                        .as_ref()
+                        .is_none_or(|s| needs_mcp && !s.mcp_complete)
+                {
+                    return redact(saved.result, "hidden");
+                }
                 if let Err(code) = visible(ctl, &context, &mut saved.sessions).await {
                     return redact(saved.result, code);
                 }
@@ -84,8 +106,22 @@ pub(in crate::agentctl::service) fn run<'a>(
             }
             Ok(None) => {}
         }
-        let mut sessions = Visibility::default();
-        let mut outcome = execute(&running, &context, &plan, &id, &mut sessions).await;
+        let mut sessions = Visibility {
+            sources: sensitive.then(|| Sources {
+                mcp_complete: needs_mcp,
+                ..Sources::default()
+            }),
+            ..Default::default()
+        };
+        // Check every declared MCP operation before executing even an earlier
+        // write. The admitted routes live only for this plan.
+        let mut outcome =
+            match timeout_at(deadline, context.mcp.preflight(ctl, &context.caller, &plan)).await {
+                Err(_) => rejected("timeout"),
+                Ok(Err(code)) => rejected(code),
+                Ok(Ok(())) => execute(&running, &context, &plan, &id, &mut sessions).await,
+            };
+        context.mcp.close().await;
         if record {
             let saved = ctl.plans.relock().finish(&id, &outcome, sessions);
             if saved.is_err() {
@@ -101,6 +137,9 @@ fn redact(mut outcome: ToolOutcome, code: &str) -> ToolOutcome {
     let Ok(mut receipt) = serde_json::from_str::<Value>(&outcome.text) else {
         return rejected(code);
     };
+    if let Some(fields) = receipt.as_object_mut() {
+        fields.remove("_sources");
+    }
     receipt["selected"] = json!({});
     receipt["retryable"] = json!([]);
     if let Some(ops) = receipt["ops"].as_array_mut() {
@@ -139,6 +178,16 @@ async fn visible(ctl: &AgentControl, ctx: &PtcContext, watch: &mut Visibility) -
         }
         let state = ctl.host.fresh().await.map_err(|_| "state_unavailable")?;
         ctx.caller.check(ctl).map_err(|_| "caller_revoked")?;
+        if let Some(sources) = &watch.sources
+            && !sources.mcp.is_empty()
+        {
+            let tab = state
+                .tabs
+                .iter()
+                .find(|t| t.tab_id == ctx.caller.tab)
+                .ok_or("caller_gone")?;
+            mcp::check_sources(ctl, tab, &sources.mcp).await?;
+        }
         {
             let mem = ctl.mem();
             for id in &watch.ids {
@@ -167,6 +216,32 @@ async fn visible(ctl: &AgentControl, ctx: &PtcContext, watch: &mut Visibility) -
                 .stored(device.as_deref(), None)
                 .await
                 .map_err(|_| "hidden")?;
+            // A stop can explain a missing list row, but never gives a
+            // receipt permission to return an excerpt after deletion.
+            if let Some(sources) = &watch.sources
+                && !sources.recalled.is_empty()
+            {
+                let current = ctl.host.state();
+                let fates = ctl.fates();
+                for (id, owner, path) in &sources.recalled {
+                    if owner != device {
+                        continue;
+                    }
+                    let mut matches = rows.iter().filter(|r| &r.id == id);
+                    let row = matches.next().ok_or("hidden")?;
+                    if matches.next().is_some()
+                        || row.hidden
+                        || &row.path != path
+                        || current.deleted_at_id(id).is_some()
+                        || current.deleted_at_path(path, owner.as_deref()).is_some()
+                        || fates
+                            .of(path, owner.as_deref())
+                            .is_some_and(|f| f.session.hidden || f.state == FateState::Deleted)
+                    {
+                        return Err("hidden");
+                    }
+                }
+            }
             let mut listed = HashSet::new();
             for row in rows {
                 if row.hidden && watch.stored.contains(&(device.clone(), row.path.clone())) {
@@ -293,6 +368,15 @@ async fn execute(
             collect_sessions(ctl, step, &op, watch);
             ops.push(op)
         }
+        if let Some(sources) = &mut watch.sources {
+            let mut pending = ctx.sources.relock();
+            for (id, device, path) in &pending.recalled {
+                watch.ids.insert(id.clone());
+                watch.stored.insert((device.clone(), path.clone()));
+            }
+            sources.mcp.append(&mut pending.mcp);
+            sources.recalled.append(&mut pending.recalled);
+        }
         // A crash in a later call must not erase earlier confirmed writes.
         // A checkpoint is a terminal unknown receipt on restart, never a cursor
         // from which unfinished operations may run again.
@@ -301,7 +385,7 @@ async fn execute(
             if ctl
                 .plans
                 .relock()
-                .finish(identity, &checkpoint, Visibility::default())
+                .finish(identity, &checkpoint, watch.clone())
                 .is_err()
             {
                 error = Some("journal_unavailable");
@@ -355,6 +439,7 @@ async fn one(
         return Op::stopped(step, "caller_revoked");
     }
     let child = Arc::new(ChildScope {
+        sources: ctx.sources.clone(),
         caller: ctx.caller.clone(),
         budget: ctx.budget.clone(),
         state: Mutex::default(),
@@ -363,12 +448,50 @@ async fn one(
     let id = call.id.clone();
     let tab = &ctx.caller.tab;
     let owner = running.clone();
-    let name = step.tool.tool().name();
+    let name = step.tool.name();
     if let Err(code) = ctl.plans.relock().step(identity, &id, name, &args, write) {
         return Op::stopped(step, code);
     }
+    if step.tool == PtcTool::Mcp {
+        return match timeout_at(ctx.deadline, ctx.mcp.call(ctl, &ctx.caller, &args)).await {
+            Ok(Ok((output, fingerprint))) => {
+                ctx.sources.relock().mcp.insert(fingerprint);
+                let data = json!({"output":output});
+                if let Err(code) = child.charge(&mut child.state.relock(), size(&data)) {
+                    return Op::stopped(step, code);
+                }
+                Op {
+                    id: step.id.clone(),
+                    status: OpStatus::Succeeded,
+                    data: Some(ControlData(data)),
+                    code: None,
+                    write: false,
+                }
+            }
+            Ok(Err(code)) => Op::stopped(step, code),
+            Err(_) => Op::stopped(step, "timeout"),
+        };
+    }
+    let tool = step.tool;
     let mut future = Box::pin(CHILD.scope(child.clone(), async move {
-        owner.0.run(&owner.1, name, args, Some(call)).await
+        let public = owner.0.run(&owner.1, name, args, Some(call)).await;
+        // Only these tools return a defined JSON document or a single text
+        // field. Never scrape prose from the session or work tools.
+        if !public.is_error {
+            let data = match tool {
+                PtcTool::Find | PtcTool::Skill | PtcTool::Recall => {
+                    serde_json::from_str::<Value>(&public.text)
+                        .ok()
+                        .filter(Value::is_object)
+                }
+                PtcTool::Memory => Some(json!({"text":public.text})),
+                _ => None,
+            };
+            if let Some(data) = data {
+                emit(data, OpStatus::Succeeded);
+            }
+        }
+        public
     }));
     let public = match timeout_at(ctx.deadline, &mut future).await {
         Ok(out) => Some(out),

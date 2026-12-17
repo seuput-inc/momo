@@ -266,6 +266,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn find_and_plan_forward_only_the_declared_arguments() {
+        let find = json!({"query":"notes","kinds":["mcp"]});
+        let step = json!({"id":"f","tool":"momo_find","args":find});
+        for (tool, args) in [
+            ("momo_find", find),
+            ("momo_ptc", json!({"steps":[step],"select":["f/mcp"]})),
+        ] {
+            let request = json!({"id":1,"params":{"name":tool,"arguments":args,"read_only":true,"caller":"other"}});
+            let frame = tool_frame(&request).unwrap();
+            assert_eq!(frame["tool"], tool);
+            assert_eq!(frame["args"], args);
+            assert_eq!(frame.get("mcpInvocation").is_some(), tool == "momo_ptc");
+            assert!(frame.get("caller").is_none() && frame.get("read_only").is_none());
+        }
+    }
+
+    #[test]
     fn ptc_transport_id_tracks_typed_rpc_id_and_stays_out_of_the_plan() {
         let plan = json!({"steps":[],"request_id":"business"});
         let request = |id: Value| {

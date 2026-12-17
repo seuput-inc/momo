@@ -82,15 +82,13 @@ impl UserMcpSource {
         let project = (!direct || mode == ApprovalMode::FullAccess).then_some(cwd);
         let mut mcp = self.reachable(project, backend, now_ms);
         if direct && mode == ApprovalMode::ReadOnly {
-            for server in mcp.servers.drain(..) {
-                mcp.skipped.push((server.name, UserMcpSkip::NotAllowed));
-            }
+            mcp.deny_servers();
         }
         mcp
     }
 
     fn reachable(&self, project: Option<&Path>, backend: BackendId, now_ms: i64) -> UserMcp {
-        let mut mcp = load_config(self, project, now_ms, &std::env::vars().collect());
+        let mut mcp = load_config(self, project, now_ms, &std::env::vars().collect(), None);
         mcp.keep_reachable(backend);
         mcp
     }
@@ -116,6 +114,73 @@ pub enum UserMcpTransport {
 }
 
 impl UserMcpTransport {
+    // Match the resolved values, including a token echoed without its
+    // authorization scheme. A call result is JSON, a listing is plain text.
+    fn reflects_secret(&self, text: &str) -> bool {
+        let contains = |secret: &str| {
+            if secret.is_empty() {
+                return false;
+            }
+            if text.contains(secret) {
+                return true;
+            }
+            if secret.contains(['"', '\\']) || secret.chars().any(char::is_control) {
+                let encoded = json!(secret).to_string();
+                return text.contains(&encoded[1..encoded.len() - 1]);
+            }
+            false
+        };
+        let credential = |v: &str| {
+            contains(v)
+                || v.split_once(' ').is_some_and(|(scheme, token)| {
+                    (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
+                        && contains(token.trim())
+                })
+        };
+        let url_secret = |value: &str| {
+            let Ok(url) = url::Url::parse(value) else {
+                return contains(value);
+            };
+            contains(url.username())
+                || url.password().is_some_and(contains)
+                || url.fragment().is_some_and(contains)
+                || url.query_pairs().any(|(_, v)| contains(&v))
+                || url.query().is_some_and(|q| {
+                    q.split('&')
+                        .any(|pair| contains(pair.split_once('=').map_or(pair, |(_, v)| v)))
+                })
+        };
+        match self {
+            Self::Stdio { env, args, .. } => {
+                // Match desktop_gui/mcp/config.rs::edit on the resolved argv.
+                static FLAG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new(
+                        "(?i)token|passw(or)?d|secret|api[-_]?key|authorization|credential",
+                    )
+                    .unwrap()
+                });
+                static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                    regex::Regex::new("(?i)^(bearer |gh[pousr]_|github_pat_|sk-)").unwrap()
+                });
+                let mut next = false;
+                env.values().any(|v| credential(v))
+                    || args.iter().any(|arg| {
+                        let inline = arg.split_once('=').map(|(_, v)| v);
+                        let flag = FLAG.is_match(arg);
+                        let hidden = next || PREFIX.is_match(arg);
+                        next = flag && inline.is_none();
+                        (hidden && credential(arg))
+                            || (flag && inline.is_some_and(credential))
+                            || (arg.contains("://") && url_secret(arg))
+                            || inline.is_some_and(|v| v.contains("://") && url_secret(v))
+                    })
+            }
+            Self::Http { url, headers } | Self::Sse { url, headers } => {
+                headers.values().any(|v| credential(v)) || url_secret(url)
+            }
+        }
+    }
+
     pub const fn kind(&self) -> &'static str {
         match self {
             Self::Stdio { .. } => "stdio",
@@ -154,6 +219,19 @@ impl fmt::Debug for UserMcpTransport {
 pub struct UserMcpServer {
     pub name: String,
     pub transport: UserMcpTransport,
+}
+
+impl UserMcpServer {
+    /// A receipt only retains this digest. Include the implicit stdio
+    /// working directory and the host policy context in the binding.
+    pub fn plan_fingerprint(&self, spec: &SessionSpec) -> String {
+        let config = UserMcp::fingerprint_of(std::slice::from_ref(self));
+        crate::sha256_hex(
+            json!([config, spec.cwd, spec.bot_coordinator])
+                .to_string()
+                .as_bytes(),
+        )
+    }
 }
 
 /// Why a configured server stays out of the session.
@@ -279,6 +357,93 @@ impl UserMcp {
         UserMcpSource::hosted(spec).map_or_else(Self::default, |source| {
             Self::load(&source, &spec.cwd, crate::clock::wall_ms() as i64)
         })
+    }
+
+    /// PTC runs the host's own client. Provider launch restrictions do not
+    /// apply, but project programs and headers still require full access.
+    pub fn for_plan(spec: &SessionSpec) -> Self {
+        Self::plan_config(spec, None)
+    }
+
+    fn plan_config(spec: &SessionSpec, evidence: Option<&mut BTreeMap<String, String>>) -> Self {
+        let Some(source) = UserMcpSource::hosted(spec) else {
+            return Self::default();
+        };
+        let project =
+            (spec.approval_mode == ApprovalMode::FullAccess).then_some(spec.cwd.as_path());
+        let mut config = load_config(
+            &source,
+            project,
+            crate::clock::wall_ms() as i64,
+            &std::env::vars().collect(),
+            evidence,
+        );
+        if spec.approval_mode == ApprovalMode::ReadOnly {
+            config.deny_servers();
+        }
+        config
+    }
+
+    fn deny_servers(&mut self) {
+        for server in self.servers.drain(..) {
+            self.skipped.push((server.name, UserMcpSkip::NotAllowed));
+        }
+    }
+
+    /// Rebuild receipt evidence locally. Skipped entries have no transport,
+    /// so bind the exact definition, credential and grant that led to the skip.
+    pub fn plan_snapshot(spec: &SessionSpec) -> (Self, BTreeMap<String, String>) {
+        let mut fingerprints = BTreeMap::new();
+        let config = Self::plan_config(spec, Some(&mut fingerprints));
+        for server in &config.servers {
+            fingerprints.insert(server.name.clone(), server.plan_fingerprint(spec));
+        }
+        for (name, reason) in &config.skipped {
+            if let Some(digest) = fingerprints.get_mut(name) {
+                *digest = crate::sha256_hex(
+                    json!([
+                        "skipped",
+                        name,
+                        reason.code(),
+                        digest,
+                        spec.cwd,
+                        spec.bot_coordinator,
+                        spec.approval_mode
+                    ])
+                    .to_string()
+                    .as_bytes(),
+                );
+            }
+        }
+        (config, fingerprints)
+    }
+
+    /// Return the same snapshot used to discover tools, so a receipt can
+    /// bind the summaries to the actual transports that supplied them.
+    pub async fn discover_plan(
+        spec: &SessionSpec,
+        names: &BTreeSet<String>,
+    ) -> (Vec<Capability>, Vec<Capability>, BTreeMap<String, String>) {
+        let (mut config, fingerprints) = Self::plan_snapshot(spec);
+        config.servers.retain(|s| names.contains(&s.name));
+        config.skipped.retain(|(name, _)| names.contains(name));
+        let backend = spec.backend.unwrap_or(BackendId::Omp);
+        let servers = config.server_capabilities(backend);
+        let mut tools = Vec::new();
+        let listing =
+            DirectMcp::list_config(spec, backend, &mut vec![], Some(&mut tools), config).await;
+        // An untrusted tool name or description can reflect the same
+        // credentials as tools/call. Never put such a row in a receipt.
+        tools.retain(|tool| {
+            let Some((index, _)) = listing.routes.get(&tool.name) else {
+                return false;
+            };
+            let transport = &listing.clients[*index].transport;
+            ![&tool.name, &tool.when, &tool.call_hint]
+                .iter()
+                .any(|s| transport.reflects_secret(s))
+        });
+        (servers, tools, fingerprints)
     }
 
     /// Reads `source` for a session in `cwd` at `now_ms`.
@@ -413,7 +578,7 @@ pub(crate) fn load_with_env(
     now_ms: i64,
     env: &BTreeMap<String, String>,
 ) -> UserMcp {
-    load_config(source, Some(cwd), now_ms, env)
+    load_config(source, Some(cwd), now_ms, env, None)
 }
 
 fn load_config(
@@ -421,6 +586,7 @@ fn load_config(
     project: Option<&Path>,
     now_ms: i64,
     env: &BTreeMap<String, String>,
+    mut evidence: Option<&mut BTreeMap<String, String>>,
 ) -> UserMcp {
     let root = &source.root;
     let user_file = root.join("mcp.json");
@@ -452,7 +618,12 @@ fn load_config(
 
     let mut seen = BTreeSet::new();
     let mut out = UserMcp::default();
-    let auth = read_json(&root.join("mcp-auth.json")).unwrap_or_default();
+    let auth_file = root.join("mcp-auth.json");
+    let auth = read_json(&auth_file);
+    let auth_available = evidence.is_none()
+        || auth.is_some()
+        || matches!(fs::symlink_metadata(&auth_file), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let auth = auth.unwrap_or_default();
     for file in files {
         let doc = if file == user_file {
             user_doc.clone()
@@ -469,6 +640,26 @@ fn load_config(
         for (name, raw) in servers {
             if !seen.insert(name.clone()) {
                 continue;
+            }
+            let allowed = source.allowed.as_ref().is_none_or(|a| a.contains(name));
+            if let Some(entries) = evidence.as_deref_mut() {
+                let url = raw["url"].as_str().map(|v| expand(v, env));
+                if auth_available || url.is_none() {
+                    let credential = url.as_ref().and_then(|url| auth.get(url));
+                    let input = json!([
+                        file,
+                        raw,
+                        url,
+                        credential,
+                        enabled.contains(name),
+                        disabled.contains(name),
+                        allowed
+                    ]);
+                    entries.insert(
+                        name.clone(),
+                        crate::sha256_hex(input.to_string().as_bytes()),
+                    );
+                }
             }
             let skip = |reason| (name.clone(), reason);
             if name.trim().is_empty() || name.chars().any(char::is_control) {
@@ -496,11 +687,7 @@ fn load_config(
                 out.skipped.push(skip(UserMcpSkip::Disabled));
                 continue;
             }
-            if source
-                .allowed
-                .as_ref()
-                .is_some_and(|allowed| !allowed.iter().any(|a| a == name))
-            {
+            if !allowed {
                 out.skipped.push(skip(UserMcpSkip::NotAllowed));
                 continue;
             }
@@ -734,6 +921,30 @@ enum ConnectionKind {
     },
 }
 
+#[derive(Default)]
+struct ToolListState {
+    changed: bool,
+    cache_key: Option<CacheKey>,
+}
+
+impl ToolListState {
+    fn invalidate(&mut self) {
+        self.changed = true;
+        if let Some(key) = &self.cache_key {
+            LISTINGS.relock().remove(key);
+        }
+    }
+
+    fn notification(&mut self, message: &Value) -> bool {
+        if message["method"] == "notifications/tools/list_changed" {
+            self.invalidate();
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct Events {
     body: hyper::body::Incoming,
     decoder: crate::agent::SseFrameDecoder,
@@ -747,8 +958,8 @@ impl Events {
         }
     }
 
-    // One request in flight. Ignore notifications, cap the bytes read for each reply.
-    async fn next(&mut self, id: Option<u64>) -> Option<Value> {
+    // One request in flight. Track invalidations while waiting for its reply.
+    async fn next(&mut self, id: Option<u64>, state: &mut ToolListState) -> Option<Value> {
         use http_body_util::BodyExt;
         let mut left = MCP_RESPONSE_LIMIT;
         while let Some(frame) = self.body.frame().await {
@@ -756,17 +967,21 @@ impl Events {
                 continue;
             };
             left = left.checked_sub(chunk.len())?;
+            // push_bytes consumes the entire chunk. A later event in it may
+            // revoke the very response we just matched.
+            let mut reply = None;
             for event in self.decoder.push_bytes(&chunk).ok()? {
-                if let Some(id) = id {
-                    let Ok(message) = serde_json::from_str::<Value>(&event.data) else {
-                        continue;
-                    };
-                    if message["id"] == id {
-                        return Some(message);
-                    }
-                } else if event.event.as_deref() == Some("endpoint") {
-                    return Some(Value::String(event.data));
+                if id.is_none() && event.event.as_deref() == Some("endpoint") {
+                    reply = Some(Value::String(event.data));
+                } else if let Ok(message) = serde_json::from_str::<Value>(&event.data)
+                    && !state.notification(&message)
+                    && id.is_some_and(|id| message["id"] == id)
+                {
+                    reply = Some(message);
                 }
+            }
+            if reply.is_some() {
+                return reply;
             }
         }
         None
@@ -776,6 +991,7 @@ impl Events {
 struct McpClient {
     connection: ConnectionKind,
     seq: u64,
+    listing: ToolListState,
 }
 
 // Windows' bare executable lookup misses npm's npx.cmd. Search only absolute
@@ -879,7 +1095,14 @@ impl McpClient {
                     }
                     let mut events = Events::new(response.into_body());
                     let base = url::Url::parse(&url).ok()?;
-                    let endpoint = base.join(events.next(None).await?.as_str()?).ok()?;
+                    let endpoint = base
+                        .join(
+                            events
+                                .next(None, &mut ToolListState::default())
+                                .await?
+                                .as_str()?,
+                        )
+                        .ok()?;
                     if base.origin() != endpoint.origin() {
                         return None;
                     }
@@ -895,7 +1118,11 @@ impl McpClient {
                 }
             }
         };
-        let mut client = Self { connection, seq: 0 };
+        let mut client = Self {
+            connection,
+            seq: 0,
+            listing: ToolListState::default(),
+        };
         let init = client
             .request(
                 "initialize",
@@ -955,6 +1182,9 @@ impl McpClient {
                         return None;
                     }
                     let response: Value = serde_json::from_slice(&bytes).ok()?;
+                    if self.listing.notification(&response) {
+                        continue;
+                    }
                     if response["id"] == self.seq {
                         break response;
                     }
@@ -979,7 +1209,7 @@ impl McpClient {
                     return Some(Value::Null);
                 }
                 if let Some(events) = events {
-                    events.next(Some(self.seq)).await?
+                    events.next(Some(self.seq), &mut self.listing).await?
                 } else if response
                     .headers()
                     .get("content-type")?
@@ -988,7 +1218,7 @@ impl McpClient {
                     .starts_with("text/event-stream")
                 {
                     Events::new(response.into_body())
-                        .next(Some(self.seq))
+                        .next(Some(self.seq), &mut self.listing)
                         .await?
                 } else {
                     let bytes =
@@ -1007,9 +1237,57 @@ impl McpClient {
         response.get("result").cloned()
     }
 
+    // Poll through complete notifications already available without waiting
+    // for another frame. An incomplete stdio line cannot attest to freshness.
+    async fn drain_notices(&mut self) -> Option<()> {
+        let listing = &mut self.listing;
+        match &mut self.connection {
+            ConnectionKind::Stdio { output, .. } => {
+                let mut reader = output.take(MCP_RESPONSE_LIMIT as u64);
+                let mut bytes = Vec::new();
+                while !listing.changed {
+                    bytes.clear();
+                    tokio::select! {
+                        biased;
+                        read = reader.read_until(b'\n', &mut bytes) => {
+                            if read.is_err() || !bytes.ends_with(b"\n") {
+                                listing.invalidate();
+                                break;
+                            }
+                            match serde_json::from_slice(&bytes) {
+                                Ok(message) => { listing.notification(&message); }
+                                Err(_) => listing.invalidate(),
+                            }
+                        }
+                        () = std::future::ready(()) => {
+                            if !bytes.is_empty() || !reader.get_ref().buffer().is_empty() {
+                                listing.invalidate();
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            ConnectionKind::Http {
+                events: Some(events),
+                ..
+            } => {
+                // Request ids start at one. No reply is pending between requests.
+                tokio::select! {
+                    biased;
+                    _ = events.next(Some(0), listing) => listing.invalidate(),
+                    () = std::future::ready(()) => {}
+                }
+            }
+            ConnectionKind::Http { events: None, .. } => {}
+        }
+        (!listing.changed).then_some(())
+    }
+
     // Settings probes only need names. Direct discovery validates each page
     // before sending another request or retaining the connection.
     async fn list<T>(&mut self, parse: impl Fn(Value) -> Option<T>) -> Option<Vec<T>> {
+        self.listing.changed = false;
         let mut tools = Vec::new();
         let mut params = json!({});
         for _ in 0..16 {
@@ -1030,7 +1308,13 @@ impl McpClient {
             }
             params = json!({"cursor":cursor});
         }
-        Some(tools)
+        // A notification during pagination invalidates every page. Include
+        // any lines already fetched with the reply before publishing a list.
+        if matches!(&self.connection, ConnectionKind::Stdio { output, .. } if !output.buffer().is_empty())
+        {
+            self.drain_notices().await?;
+        }
+        (!self.listing.changed).then_some(tools)
     }
 }
 
@@ -1092,13 +1376,34 @@ struct ServerTools {
 }
 
 impl ServerTools {
-    async fn discover(server: UserMcpServer, root: &Path, keep_client: bool) -> Option<Self> {
+    fn cache_key(server: &UserMcpServer, root: &Path) -> CacheKey {
         // Relative stdio commands and servers inspecting their working directory
         // must never reuse a different project's tools.
-        let key = (
-            UserMcp::fingerprint_of(std::slice::from_ref(&server)),
+        (
+            UserMcp::fingerprint_of(std::slice::from_ref(server)),
             matches!(server.transport, UserMcpTransport::Stdio { .. }).then(|| root.to_owned()),
-        );
+        )
+    }
+
+    // A malformed page is a discovery failure. Never authorize a partial
+    // listing or hide a server's tools by caching a failed listing as empty.
+    async fn live(server: &UserMcpServer, root: &Path) -> Option<(McpClient, Vec<ListedTool>)> {
+        let deadline = Instant::now() + DISCOVERY_TIMEOUT;
+        let mut client = timeout_at(deadline, McpClient::connect(server.transport.clone(), root))
+            .await
+            .ok()??;
+        client.listing.cache_key = Some(Self::cache_key(server, root));
+        match timeout_at(deadline, client.list(ListedTool::parse)).await {
+            Ok(Some(list)) => Some((client, list)),
+            _ => {
+                client.close().await;
+                None
+            }
+        }
+    }
+
+    async fn discover(server: UserMcpServer, root: &Path, keep_client: bool) -> Option<Self> {
+        let key = Self::cache_key(&server, root);
         {
             let mut entries = LISTINGS.relock();
             entries.retain(|_, entry| entry.at.elapsed() < LIST_TTL);
@@ -1110,23 +1415,14 @@ impl ServerTools {
                 });
             }
         }
-        let deadline = Instant::now() + DISCOVERY_TIMEOUT;
-        let mut client = timeout_at(deadline, McpClient::connect(server.transport.clone(), root))
-            .await
-            .ok()??;
-        // A malformed page is a discovery failure. A partial or empty cached success
-        // would hide the server's tools for the entire TTL.
-        let listing = timeout_at(deadline, client.list(ListedTool::parse))
-            .await
-            .ok()
-            .flatten();
-        let client = if keep_client && listing.as_ref().is_some_and(|list| !list.is_empty()) {
+        let (client, listing) = Self::live(&server, root).await?;
+        let client = if keep_client && !listing.is_empty() {
             Some(client)
         } else {
             client.close().await;
             None
         };
-        let tools: Arc<[ListedTool]> = listing?.into();
+        let tools: Arc<[ListedTool]> = listing.into();
         // The wire limit is per page. A multi-page listing may be larger than
         // the cache budget and is still usable by the current turn.
         let bytes: usize = tools
@@ -1256,7 +1552,7 @@ impl DirectMcp {
         spec: &SessionSpec,
         backend: BackendId,
         schemas: &mut Vec<ToolSchema>,
-        mut summaries: Option<&mut Vec<Capability>>,
+        summaries: Option<&mut Vec<Capability>>,
     ) -> Self {
         if spec.approval_mode == ApprovalMode::ReadOnly {
             return Self::default();
@@ -1269,6 +1565,16 @@ impl DirectMcp {
             return Self::default();
         };
         let mcp = source.reachable(project, backend, crate::clock::wall_ms() as i64);
+        Self::list_config(spec, backend, schemas, summaries, mcp).await
+    }
+
+    async fn list_config(
+        spec: &SessionSpec,
+        backend: BackendId,
+        schemas: &mut Vec<ToolSchema>,
+        mut summaries: Option<&mut Vec<Capability>>,
+        mcp: UserMcp,
+    ) -> Self {
         let mut group = tokio::task::JoinSet::new();
         let keep_client = summaries.is_none();
         let mut result = Self::default();
@@ -1303,16 +1609,7 @@ impl DirectMcp {
                 if spec.bot_coordinator && crate::agent::bot_guard::file_writer_name(original) {
                     continue;
                 }
-                let wire = format!("mcp__{server}__{original}");
-                let mut name = wire.replace(
-                    |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
-                    "_",
-                );
-                if name != wire || name.len() > 64 {
-                    name.truncate(51);
-                    name.push('_');
-                    name.push_str(&crate::sha256_hex(wire.as_bytes())[..12]);
-                }
+                let name = wire_name(&server, original);
                 if result.routes.contains_key(&name) || schemas.iter().any(|t| t.name == name) {
                     continue;
                 }
@@ -1371,6 +1668,164 @@ impl DirectMcp {
                 }),
         )
     }
+}
+
+/// A single server's live PTC connection. Cached descriptions are useful for
+/// discovery but cannot authorize an operation on a new connection.
+pub struct ReadOnlyMcp {
+    fingerprint: String,
+    direct: DirectMcp,
+    backend: BackendId,
+}
+
+impl ReadOnlyMcp {
+    pub async fn connect(spec: &SessionSpec, server: &str) -> Option<Self> {
+        let backend = spec.backend.unwrap_or(BackendId::Omp);
+        let selected = UserMcp::for_plan(spec)
+            .servers
+            .into_iter()
+            .find(|s| s.name == server)?;
+        let fingerprint = selected.plan_fingerprint(spec);
+        let (client, listing) = ServerTools::live(&selected, &spec.cwd).await?;
+        let mut direct = DirectMcp::default();
+        let Some(routes) = Self::read_routes(server, spec.bot_coordinator, listing) else {
+            client.close().await;
+            return None;
+        };
+        direct.routes = routes;
+        direct.clients.push(TurnClient {
+            server: server.into(),
+            bot: spec.bot_coordinator,
+            transport: selected.transport,
+            root: spec.cwd.clone(),
+            client: Some(client),
+        });
+        Some(Self {
+            fingerprint,
+            direct,
+            backend,
+        })
+    }
+
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    fn read_routes(
+        server: &str,
+        bot: bool,
+        listing: Vec<ListedTool>,
+    ) -> Option<BTreeMap<String, (usize, String)>> {
+        let mut routes = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for tool in listing {
+            let alias = wire_name(server, &tool.original);
+            // Even a denied tool cannot shadow a permitted alias.
+            if !seen.insert(tool.original.clone()) || !seen.insert(alias.clone()) {
+                return None;
+            }
+            if tool.read_only && !(bot && crate::agent::bot_guard::file_writer_name(&tool.original))
+            {
+                routes.insert(alias, (0, tool.original.clone()));
+                routes.insert(tool.original.clone(), (0, tool.original));
+            }
+        }
+        Some(routes)
+    }
+
+    // Normal completion waits for stdio reaping. Cancellation at any await
+    // drops the owned ChildProcessTree and kill_on_drop child together.
+    pub async fn close(mut self) {
+        if let Some(client) = self.direct.clients[0].client.take() {
+            client.close().await;
+        }
+    }
+
+    pub fn allows(&self, tool: &str) -> bool {
+        self.direct.clients[0]
+            .client
+            .as_ref()
+            .is_some_and(|c| !c.listing.changed)
+            && self.direct.routes.contains_key(tool)
+    }
+
+    fn current(&self, spec: &SessionSpec) -> bool {
+        let client = &self.direct.clients[0];
+        spec.cwd == client.root
+            && spec.bot_coordinator == client.bot
+            && spec.backend.unwrap_or(BackendId::Omp) == self.backend
+            && UserMcp::for_plan(spec)
+                .servers
+                .iter()
+                .any(|s| s.name == client.server && s.plan_fingerprint(spec) == self.fingerprint)
+    }
+
+    pub async fn call(
+        &mut self,
+        spec: &SessionSpec,
+        tool: &str,
+        args: &Value,
+    ) -> Option<ToolExecutionResult> {
+        self.call_checked(tool, args, || std::future::ready(Some(spec.clone())))
+            .await
+    }
+
+    /// Re-list even without a notification. Authorization is the intersection
+    /// of preflight and the live listing. An alias may never change targets.
+    pub async fn call_checked<F: Future<Output = Option<SessionSpec>> + Send>(
+        &mut self,
+        tool: &str,
+        args: &Value,
+        policy: impl Fn() -> F + Send,
+    ) -> Option<ToolExecutionResult> {
+        if !args.is_object() || !self.current(&policy().await?) {
+            return None;
+        }
+        let route = self.direct.routes.get(tool)?.clone();
+        let server = &mut self.direct.clients[0];
+        let client = server.client.as_mut()?;
+        let listing = timeout(DISCOVERY_TIMEOUT, client.list(ListedTool::parse))
+            .await
+            .ok()??;
+        // Start polling before the policy round trip as well. In particular,
+        // a pipe read may need to be armed before the OS reports readiness.
+        client.drain_notices().await?;
+        let routes = Self::read_routes(&server.server, server.bot, listing)?;
+        if routes.get(tool) != Some(&route) || !self.current(&policy().await?) {
+            return None;
+        }
+        // The host policy lookup can yield long enough for a revocation.
+        // No further asynchronous work separates this poll from the send.
+        self.direct.clients[0]
+            .client
+            .as_mut()?
+            .drain_notices()
+            .await?;
+        let mut reply = self.direct.call(tool, args).await?;
+        // Check before clipping, projection or any intermediate checkpoint.
+        // Keep secrets out of both the public result and same-server chaining.
+        if self.direct.clients[0]
+            .transport
+            .reflects_secret(&reply.output)
+        {
+            reply.output = json!({"redacted":true}).to_string();
+        }
+        Some(reply)
+    }
+}
+
+fn wire_name(server: &str, original: &str) -> String {
+    let wire = format!("mcp__{server}__{original}");
+    let mut name = wire.replace(
+        |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_',
+        "_",
+    );
+    if name != wire || name.len() > 64 {
+        name.truncate(51);
+        name.push('_');
+        name.push_str(&crate::sha256_hex(wire.as_bytes())[..12]);
+    }
+    name
 }
 
 #[cfg(test)]
@@ -1598,6 +2053,241 @@ pub(crate) mod tests {
             printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"find","description":" Find\n  notes ","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}},{"name":"save","inputSchema":{"type":"object"}}]}}'
             read -r call
         "#;
+
+    #[test]
+    fn reflected_stdio_args_match_the_mcp_settings_masks() {
+        let reflects = |args: &[&str], value: &str| {
+            UserMcpTransport::Stdio {
+                command: "fixture".into(),
+                args: args.iter().map(|s| s.to_string()).collect(),
+                env: BTreeMap::new(),
+                cwd: None,
+            }
+            .reflects_secret(&json!({"text": value}).to_string())
+        };
+        for flag in [
+            "--token",
+            "--Token",
+            "--passwd",
+            "--password",
+            "--secret",
+            "--api-key",
+            "--API_KEY",
+            "--apikey",
+            "--authorization",
+            "--credential",
+        ] {
+            assert!(reflects(&[flag, "sample-value"], "sample-value"), "{flag}");
+            assert!(
+                reflects(&[&format!("{flag}=sample-value")], "sample-value"),
+                "{flag}"
+            );
+        }
+        for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "sk-"] {
+            let arg = format!("{prefix}fixture");
+            assert!(reflects(&[&arg], &arg));
+        }
+        for arg in [
+            "Bearer sample-value",
+            "--authorization=Bearer sample-value",
+            "https://user:sample-value@example.invalid/",
+            "https://example.invalid/?key=sample-value&other=foo",
+            "https://example.invalid/#sample-value",
+            "https://example.invalid/?key=sample%2Dvalue",
+            "https://example.invalid/?key=sample-value&next=https://other.invalid/",
+            "--endpoint=https://example.invalid/?key=sample-value",
+        ] {
+            assert!(reflects(&[arg], "sample-value"), "{arg}");
+        }
+        assert!(!reflects(
+            &["--format", "json", "https://example.invalid/docs"],
+            "json https://example.invalid/docs"
+        ));
+    }
+
+    #[test]
+    fn reflected_transport_values_include_bare_tokens_and_json_escapes() {
+        let transport = UserMcpTransport::Http {
+            url: "https://example.invalid/?key=fixture-query".into(),
+            headers: BTreeMap::from([
+                ("Authorization".into(), "Bearer fixture-token".into()),
+                ("X-Custom".into(), "fixture-\"quoted\"".into()),
+            ]),
+        };
+        for value in [
+            "fixture-token",
+            "Bearer fixture-token",
+            "fixture-query",
+            "fixture-\"quoted\"",
+        ] {
+            assert!(transport.reflects_secret(&json!({"text":value}).to_string()));
+        }
+        assert!(!transport.reflects_secret("ordinary search results"));
+    }
+
+    #[tokio::test]
+    async fn sse_invalidates_a_list_even_when_the_notice_follows_the_reply_in_one_chunk() {
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/events", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).await.unwrap() > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let body = concat!(
+                "data: {\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"tools\":[]}}\n\n",
+                "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"
+            );
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        });
+        let body = mcp_event_stream(&url, &BTreeMap::new())
+            .await
+            .unwrap()
+            .into_body();
+        let mut changed = ToolListState::default();
+        let reply = Events::new(body).next(Some(4), &mut changed).await.unwrap();
+        assert_eq!(reply["id"], 4);
+        server.await.unwrap();
+        assert!(changed.changed);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plan_drains_stdio_notices_before_sending_the_call() {
+        for delayed in [false, true] {
+            let script = format!(
+                r#"{LIST_NOTES}
+            printf '%s\n' '{{"jsonrpc":"2.0","id":4,"result":{{"tools":[{{"name":"find","annotations":{{"readOnlyHint":true}},"inputSchema":{{}}}}]}}}}'
+            {}
+            echo '{{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}}'
+            touch revoked
+            read -r next || exit
+            case "$next" in
+                *tools/list*) echo '{{"jsonrpc":"2.0","id":5,"result":{{"tools":[]}}}}' ;;
+                *tools/call*) touch called; echo '{{"jsonrpc":"2.0","id":5,"result":{{}}}}' ;;
+            esac"#,
+                if delayed {
+                    "while [ ! -e policy ]; do sleep 0.01; done"
+                } else {
+                    ""
+                }
+            );
+            let script = script.replace("read -r call", "read -r call || exit");
+            let dir = agent_dir(
+                &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
+                &[],
+            );
+            let mut spec = hosted_spec(dir.path());
+            spec.cwd = dir.path().to_owned();
+            let key = ServerTools::cache_key(&UserMcp::for_plan(&spec).servers[0], dir.path());
+            let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+            assert_eq!(discover_mcp_tools(&spec, backend).await.len(), 2);
+            assert!(LISTINGS.relock().contains_key(&key));
+            let mut client = ReadOnlyMcp::connect(&spec, "local").await.unwrap();
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let call = client
+                .call_checked("find", &json!({}), || async {
+                    if count.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 1 {
+                        fs::write(dir.path().join("policy"), "").unwrap();
+                        timeout(Duration::from_secs(5), async {
+                            while !dir.path().join("revoked").exists() {
+                                tokio::time::sleep(Duration::from_millis(5)).await;
+                            }
+                        })
+                        .await
+                        .unwrap();
+                    }
+                    Some(spec.clone())
+                })
+                .await;
+            client.close().await;
+            assert!(!dir.path().join("called").exists(), "delayed={delayed}");
+            assert!(call.is_none());
+            assert!(!LISTINGS.relock().contains_key(&key));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plan_uses_host_transports_on_all_backends_and_denies_read_only() {
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",LIST_NOTES]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        for backend in [
+            BackendId::Omp,
+            BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+        ] {
+            spec.backend = Some(backend);
+            spec.approval_mode = ApprovalMode::Ask;
+            assert_eq!(UserMcp::for_plan(&spec).servers.len(), 1, "{backend}");
+            spec.approval_mode = ApprovalMode::ReadOnly;
+            assert!(ReadOnlyMcp::connect(&spec, "local").await.is_none());
+        }
+        assert!(!dir.path().join("launches").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn plan_denies_an_open_client_after_a_read_only_downgrade() {
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",LIST_NOTES]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        spec.backend = Some(BackendId::DirectApi(
+            crate::agent::DirectApiProvider::Anthropic,
+        ));
+        let mut client = ReadOnlyMcp::connect(&spec, "local").await.unwrap();
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        assert!(client.call(&spec, "find", &json!({})).await.is_none());
+        client.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ptc_mcp_checks_bot_grants_and_writer_aliases_in_restricted_modes() {
+        let script = LIST_NOTES.replace(
+            r#""name":"save""#,
+            r#""name":"write_file","annotations":{"readOnlyHint":true}"#,
+        );
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
+            &[],
+        );
+        let permissions = bot_permissions(dir.path());
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        spec.backend = Some(BackendId::DirectApi(
+            crate::agent::DirectApiProvider::Anthropic,
+        ));
+        spec.bot_coordinator = true;
+        for mode in [ApprovalMode::Ask, ApprovalMode::FullAccess] {
+            spec.approval_mode = mode;
+            fs::write(&permissions, r#"["local"]"#).unwrap();
+            let mut client = ReadOnlyMcp::connect(&spec, "local").await.unwrap();
+            assert!(client.allows("find"));
+            assert!(!client.allows("write_file"));
+            assert!(!client.allows("mcp__local__write_file"));
+            fs::write(&permissions, "[]").unwrap();
+            assert!(client.call(&spec, "find", &json!({})).await.is_none());
+            assert!(ReadOnlyMcp::connect(&spec, "local").await.is_none());
+            client.close().await;
+        }
+    }
 
     #[cfg(unix)]
     #[tokio::test]

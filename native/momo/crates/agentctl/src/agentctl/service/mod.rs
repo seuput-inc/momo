@@ -1369,6 +1369,9 @@ impl AgentControl {
             })
         }
         match tool {
+            Tool::Find => ptc::find(self, &caller, &parsed)
+                .await
+                .map(|result| result.to_string()),
             Tool::Ptc => fail("PTC plans require a verified parent call"),
             Tool::List => self.list(&caller, tabs, typed(parsed, tool)?).await,
             Tool::Open => self.open_tool(&caller, tabs, typed(parsed, tool)?).await,
@@ -1561,7 +1564,15 @@ impl AgentControl {
             Tool::Item => self.item_tool(&caller, typed(parsed, tool)?).await,
             Tool::Memory => self.memory_tool(&caller, typed(parsed, tool)?),
             Tool::Recall => self.recall_tool(&caller, typed(parsed, tool)?).await,
-            Tool::Skill => self.skill_tool(&caller, typed(parsed, tool)?).await,
+            Tool::Skill if parsed["action"] == "match" => ptc::skills(self, &caller, &parsed)
+                .await
+                .map(|result| result.to_string()),
+            Tool::Skill => {
+                if parsed["action"] == "record_outcome" {
+                    ptc::writing(self)?;
+                }
+                self.skill_tool(&caller, typed(parsed, tool)?).await
+            }
             Tool::Room => self.room_tool(&caller, typed(parsed, tool)?).await,
             Tool::A2ui => fail("momo_a2ui is handled directly by run_a2ui"),
         }

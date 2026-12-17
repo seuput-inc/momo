@@ -62,7 +62,7 @@ it("keeps coordinator batching guidance aligned with the host plan schema", () =
 	}
 	for (const text of [bot, orchestration]) {
 		const rule = text.split("\n").find(line => line.includes("2+ calls"));
-		expect(rule?.split("prefer one")[0].match(/momo_\w+/g)).toEqual(allowed);
+		expect(rule?.split("prefer one")[0].match(/\b(?:momo_\w+|mcp)\b/g)).toEqual(allowed);
 		expect(rule).toContain("directly");
 	}
 });

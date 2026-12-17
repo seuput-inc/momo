@@ -142,6 +142,23 @@ pub(super) fn rejected(code: &str) -> ToolOutcome {
     }
 }
 
+// Count escaped bytes as well as UTF-8. The receipt has its own 8 KiB
+// limit including keys, quotes and operation summaries.
+fn prefix(text: &str, mut bytes: usize) -> &str {
+    for (i, c) in text.char_indices() {
+        let n = match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\x08' | '\x0c' => 2,
+            '\0'..='\x1f' => 6,
+            _ => c.len_utf8(),
+        };
+        if n > bytes {
+            return &text[..i];
+        }
+        bytes -= n;
+    }
+    text
+}
+
 pub(super) fn finish(
     plan: &Plan,
     ops: &[Op],
@@ -169,7 +186,23 @@ pub(super) fn finish(
                 result["selected"][path] = value.clone();
                 remaining -= n;
             } else {
-                result["truncated"] = json!(true)
+                result["truncated"] = json!(true);
+                let (id, _) = path.split_once('/').unwrap_or((path, ""));
+                if plan
+                    .steps
+                    .iter()
+                    .any(|s| s.id == id && s.tool == PtcTool::Mcp)
+                    && let Some(text) = value.as_str().or_else(|| value["output"].as_str())
+                    && let Some(room) = remaining.checked_sub(n - size(&json!(text)) + 2)
+                {
+                    let clipped = prefix(text, room);
+                    result["selected"][path] = if value.is_string() {
+                        json!(clipped)
+                    } else {
+                        json!({"output":clipped})
+                    };
+                    remaining = room - (size(&json!(clipped)) - 2);
+                }
             }
         };
         let mut issue = None;

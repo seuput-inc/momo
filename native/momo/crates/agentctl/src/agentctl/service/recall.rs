@@ -220,11 +220,17 @@ impl AgentControl {
                 && actor.as_deref() != Some(id)
                 && state.deleted_at_id(id).is_none()
         });
-        if journals && hits.len() < limit {
+        let search_journals = journals && hits.len() < limit;
+        let rows = if search_journals || super::ptc::active() {
+            state.stored_rows(None, None, rows)
+        } else {
+            Vec::new()
+        };
+        if search_journals {
             let mut native = Vec::new();
             let mut stock = Vec::new();
             let needle = query.to_lowercase();
-            for row in state.stored_rows(None, None, rows) {
+            for row in &rows {
                 let here = folder.map_or_else(
                     || {
                         row.cwd == caller.cwd
@@ -251,12 +257,12 @@ impl AgentControl {
                 } else if stock.len() >= limit {
                     continue;
                 } else if let Some(snippet) = &row.snippet {
-                    stock.push(journal_hit(&row, snippet));
+                    stock.push(journal_hit(row, snippet));
                 } else if let Some(text) = [&row.title, &row.first_message]
                     .into_iter()
                     .find(|text| text.to_lowercase().contains(&needle))
                 {
-                    stock.push(journal_hit(&row, text));
+                    stock.push(journal_hit(row, text));
                 }
             }
             native.sort_by(|a, b| b.modified.cmp(&a.modified));
@@ -273,7 +279,7 @@ impl AgentControl {
                 else {
                     continue;
                 };
-                docs.push((row, journal_text(&messages)));
+                docs.push((row.clone(), journal_text(&messages)));
             }
             let keywords = query.to_owned();
             let matches = tokio::task::spawn_blocking(move || journal_hits(&keywords, docs))
@@ -284,6 +290,7 @@ impl AgentControl {
             hits.extend(stock);
             hits.truncate(limit);
         }
+        super::ptc::remember_recalled(&hits, &rows)?;
         if !hits.is_empty()
             && !caller.hidden
             && let Some(bot) = self.bot_of_folder(&caller.cwd)

@@ -43,6 +43,45 @@ fn path(known: &[Step], raw: &str) -> Checked<usize> {
         (PtcTool::SessionOpen, ["session" | "queued" | "sessions" | "tabId" | "status"]) => true,
         (PtcTool::SessionOpen, ["sessions", i, "id" | "queued" | "started"]) => index(i),
         (PtcTool::SessionStop, ["session" | "stopped" | "closed" | "deleted" | "status"]) => true,
+        (PtcTool::Find, ["skill" | "tool" | "mcp"]) => true,
+        (PtcTool::Find, ["skill", i, "scope" | "version"] | ["mcp", i, "server"]) => index(i),
+        (
+            PtcTool::Find,
+            ["skill" | "tool" | "mcp", i]
+            | [
+                "skill" | "tool" | "mcp",
+                i,
+                "name" | "kind" | "when" | "call_hint" | "status" | "read_only",
+            ],
+        ) => index(i),
+        (
+            PtcTool::Skill,
+            [
+                "skills" | "content" | "name" | "scope" | "version" | "uses" | "success_rate"
+                | "trigger",
+            ],
+        ) => true,
+        (
+            PtcTool::Skill,
+            ["skills", i]
+            | [
+                "skills",
+                i,
+                "name" | "scope" | "version" | "description" | "when" | "call_hint",
+            ],
+        ) => index(i),
+        (PtcTool::Recall, ["hits" | "notes"]) => true,
+        (
+            PtcTool::Recall,
+            ["hits", i]
+            | [
+                "hits",
+                i,
+                "source" | "session" | "title" | "excerpt" | "folder" | "path",
+            ],
+        ) => index(i),
+        (PtcTool::Memory, ["text"]) => true,
+        (PtcTool::Mcp, ["output"]) => true,
         (PtcTool::Item, p) => match step.args["action"].as_str() {
             Some("list") => match p {
                 ["items" | "count"] => true,
@@ -61,6 +100,39 @@ fn path(known: &[Step], raw: &str) -> Checked<usize> {
     };
     if valid { Ok(index_of) } else { Err("bad_path") }
 }
+// Even the status of a search hit depends on untrusted tool descriptions.
+// Only allow a literal readiness test on the same named server. Evaluation
+// also checks that the actual first row belongs to that server.
+pub(super) fn guarded_server(known: &[Step], step: &Step) -> bool {
+    let Some(Condition::Equals { at, eq }) = &step.when else {
+        return false;
+    };
+    let Some((id, "mcp/0/status")) = at.split_once('/') else {
+        return false;
+    };
+    step.tool == PtcTool::Mcp
+        && matches!(eq.as_str(), Some("ready" | "deferred"))
+        && known.iter().any(|s| {
+            s.id == id
+                && s.tool == PtcTool::Find
+                && s.args["query"] == step.args["server"]
+                && s.args["kinds"]
+                    .as_array()
+                    .is_none_or(|kinds| kinds.iter().any(|k| k == "mcp"))
+        })
+}
+
+fn dependency(known: &[Step], raw: &str) -> Checked<usize> {
+    let index = path(known, raw)?;
+    if known[index].tool == PtcTool::Find
+        && let Some((_, tail)) = raw.split_once('/')
+        && tail.split('/').next() == Some("mcp")
+    {
+        return Err("taint");
+    }
+    Ok(index)
+}
+
 fn expression(
     known: &[Step],
     v: &Value,
@@ -75,7 +147,10 @@ fn expression(
             if m.len() != 1 || depth == 0 {
                 return Err("bad_reference");
             }
-            dependencies.push(path(known, m["$from"].as_str().ok_or("bad_reference")?)?);
+            dependencies.push(dependency(
+                known,
+                m["$from"].as_str().ok_or("bad_reference")?,
+            )?);
         }
         Value::Object(m) => {
             for v in m.values() {
@@ -88,6 +163,43 @@ fn expression(
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+// The operation and the server are authority, never expressions. The annotation
+// comes from discovery, not from the plan. Recheck after resolving references.
+pub(super) fn arguments(tool: PtcTool, args: &mut Value, deferred: bool) -> Checked<()> {
+    match tool {
+        PtcTool::Forbidden => return Err("not_in_plan"),
+        PtcTool::Skill
+            if !matches!(
+                args["action"].as_str(),
+                Some("list" | "view" | "match" | "record_outcome")
+            ) =>
+        {
+            return Err("not_in_plan");
+        }
+        PtcTool::Memory if args["action"] != "read" => return Err("not_in_plan"),
+        PtcTool::Item if !args["action"].is_string() => return Err("invalid_args"),
+        PtcTool::Mcp => {
+            if !["server", "tool"]
+                .iter()
+                .all(|&key| args[key].as_str().is_some_and(|v| !v.trim().is_empty()))
+                || !args.as_object().is_some_and(|m| {
+                    m.keys()
+                        .all(|k| matches!(k.as_str(), "server" | "tool" | "arguments"))
+                })
+                || args.get("arguments").is_some_and(|a| !a.is_object())
+            {
+                return Err("not_in_plan");
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    if !args.is_object() || !plan_args(tool.name(), args, deferred) {
+        return Err("invalid_args");
     }
     Ok(())
 }
@@ -147,12 +259,6 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
             return Err("duplicate_id");
         }
         expression(known, &step.args, 0, &mut dependencies)?;
-        if !step.args.is_object()
-            || (step.tool == PtcTool::Item && !step.args["action"].is_string())
-            || !plan_args(step.tool.tool().name(), &mut step.args.clone(), true)
-        {
-            return Err("invalid_args");
-        }
         // The host's batch open is internally concurrent. Keep the single-write
         // boundary, including after references resolve.
         if step.tool == PtcTool::SessionOpen
@@ -168,13 +274,26 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
                 Condition::Equals { at, eq } => (at, eq),
                 Condition::Member { path, value } => (path, value),
             };
-            dependencies.push(path(known, at)?);
+            dependencies.push(if guarded_server(known, step) {
+                path(known, at)?
+            } else {
+                dependency(known, at)?
+            });
             expression(known, value, 1, &mut dependencies)?;
         }
         for index in dependencies {
+            // Include conditions as well as nested arguments. No intermediate
+            // Momo read can launder external data into a later write.
+            let source = &known[index];
+            if source.tool == PtcTool::Mcp
+                && (step.tool != PtcTool::Mcp || source.args["server"] != step.args["server"])
+            {
+                return Err("taint");
+            }
             step.after = step.after.max(index + 1);
             step.depth = step.depth.max(known[index].depth + 1);
         }
+        arguments(step.tool, &mut step.args.clone(), true)?;
         if step.depth > DEPTH {
             return Err("max_depth");
         }
