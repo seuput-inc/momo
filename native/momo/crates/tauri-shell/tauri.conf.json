@@ -7,7 +7,7 @@
     "windows": [],
     "security": {
       "capabilities": [],
-      "csp": "default-src 'self' app: http://app.localhost; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: momo-media:; media-src 'self' blob: momo-media:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self' app: http://app.localhost; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: momo-media:; media-src 'self' blob: momo-media:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
     }
   },
   "bundle": {

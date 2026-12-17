@@ -977,7 +977,7 @@ export const ko: Record<string, string> = {
 	"a2ui.model3d.unreadable": "모델 파일을 읽을 수 없어요.",
 	"a2ui.model3d.invalid": "표시할 수 있는 3D 모델 파일이 아니에요.",
 	"a2ui.model3d.unsupported":
-		"여기서 표시할 수 없는 형식이나 압축을 쓰는 모델이에요(Draco, Meshopt, KTX2, glTF 1.0, 7.0 이전 FBX).",
+		"여기서 표시할 수 없는 형식이나 압축을 쓰는 모델이에요(Draco, KTX2, glTF 1.0, 7.0 이전 FBX).",
 	"a2ui.model3d.noWebgl": "이 기기에서는 3D를 그릴 수 없어요.",
 	"a2ui.model3d.lost": "그래픽 메모리를 비우느라 3D 보기가 멈췄어요.",
 	"autopilot.name": "오토파일럿",

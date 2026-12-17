@@ -10,6 +10,8 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
+import { en } from "../../../locales/en";
+import { ko } from "../../../locales/ko";
 import { useRemoteStore } from "../../../stores/remote";
 import { I18nProvider } from "../../i18n";
 import type { ModelSource } from "./load";
@@ -508,14 +510,24 @@ describe("Model3DViewer", () => {
 		expect(calls.slice(-2)).toEqual(["rotate:true", "play:0"]);
 	});
 
+	it("uses the theme surface for a failure even on a light model backdrop", async () => {
+		const { engine, state } = recorder();
+		state.fail = "tooLarge";
+		await render(engine, { background: "light" });
+		expect(failed()).toBe("tooLarge");
+		const view = document.querySelector<HTMLElement>("[data-a2ui-model3d-view]");
+		expect(view?.style.backgroundColor).not.toBe("#eef0f3");
+		expect(view?.getAttribute("data-a2ui-model3d-background")).toBe("surface");
+	});
+
 	it("keeps the failure and its height through viewport changes without another file read", async () => {
 		const reads: string[] = [];
 		Object.assign(window, {
 			omp: {
 				fs: {
-					readBinary: async (path: string) => {
+					stat: async (path: string) => {
 						reads.push(path);
-						return { ok: true, truncated: true };
+						return { ok: true, size: 512 * 1024 * 1024 };
 					},
 				},
 			},
@@ -555,6 +567,14 @@ describe("Model3DViewer", () => {
 			expect(calls).toEqual([OPENED[0], ...OPENED]);
 		},
 	);
+
+	it("does not list Meshopt as universally unsupported in either language", () => {
+		for (const locale of [en, ko]) {
+			const message = locale["a2ui.model3d.unsupported"];
+			expect(message).toContain("Draco");
+			expect(message).not.toMatch(/\bMeshopt\b/i);
+		}
+	});
 
 	it("says why a model is not shown, and retries only what a second try can mend", async () => {
 		const { engine, calls, state } = recorder();

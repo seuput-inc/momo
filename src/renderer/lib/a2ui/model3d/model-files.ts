@@ -10,7 +10,8 @@
  */
 
 /** The most bytes one model may be, its side files included. */
-export const MODEL3D_MAX_BYTES = 48 * 1024 * 1024;
+export const MODEL3D_MAX_BYTES = 256 * 1024 * 1024;
+export const MODEL3D_WEB_MAX_BYTES = 64 * 1024 * 1024;
 /** The most side files (buffers, pictures, material libraries) one model may name. */
 export const MODEL3D_MAX_SIBLINGS = 64;
 

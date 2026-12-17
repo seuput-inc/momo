@@ -1,6 +1,17 @@
-import type { NativeWindowChrome, NativeWindowState, OmpApi } from "../shared/ipc-types";
+import {
+	IPC_COMMANDS,
+	type IpcFsReadBinaryResult,
+	type NativeWindowChrome,
+	type NativeWindowState,
+	type OmpApi,
+} from "../shared/ipc-types";
 import { createOmpApi, type OmpTransport } from "../shared/omp-api";
 import { describePreloadFailure } from "../shared/preload-failure";
+
+/** A model range uses the Files viewer's existing authenticated binary channel. */
+export interface ModelRangeReader {
+	readModelRange(path: string, offset: number, length: number, tabId?: string): Promise<IpcFsReadBinaryResult>;
+}
 
 type Kind = "invoke" | "send" | "ready" | "preloadError" | "profileRead" | "profileAck" | "windowControl";
 type NativeInvoke = (command: string, args: { kind: Kind; payload: string }) => Promise<unknown>;
@@ -629,10 +640,12 @@ if (window.top !== window) {
 			},
 		});
 		const shared = createOmpApi(transport, typeof OMP_WINDOW_KEY === "string" ? nativeChrome : undefined);
-		const api: OmpApi = {
+		const api: OmpApi & { fs: ModelRangeReader } = {
 			...shared,
 			fs: {
 				...shared.fs,
+				readModelRange: (path, offset, length, tabId) =>
+					transport.invoke(IPC_COMMANDS.FS_READ_BINARY, { path, tabId, modelRange: { offset, length } }),
 				// WKWebView/WebView2 File objects expose bytes, not an authenticated local path.
 				pathForFile: () => "",
 			},

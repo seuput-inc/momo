@@ -206,6 +206,18 @@ function cloud(geometry: BufferGeometry): Points {
 async function parseGltf(source: ModelSource): Promise<ParsedModel> {
 	const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
 	const loader = new GLTFLoader();
+	// Use the bundled decoder in this realm. Its async entry point waits on
+	// the embedded WASM module without a worker pool or another file request.
+	if (source.meshopt) {
+		try {
+			const { MeshoptDecoder } = await import("three/addons/libs/meshopt_decoder.module.js");
+			if (!MeshoptDecoder.supported) throw new ModelError("unsupported");
+			await MeshoptDecoder.ready;
+			loader.setMeshoptDecoder(MeshoptDecoder);
+		} catch {
+			throw new ModelError("unsupported");
+		}
+	}
 	loader.register(parser => {
 		parser.textureLoader = new TextureLoader(parser.options.manager);
 		return { name: "MOMO_image_elements" };

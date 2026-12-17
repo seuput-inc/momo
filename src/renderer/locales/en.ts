@@ -983,7 +983,7 @@ export const en: Record<string, string> = {
 	"a2ui.model3d.unreadable": "The model file couldn't be read.",
 	"a2ui.model3d.invalid": "This file isn't a 3D model that can be shown.",
 	"a2ui.model3d.unsupported":
-		"This model uses a format or compression that can't be shown here (Draco, Meshopt, KTX2, glTF 1.0, FBX before 7.0).",
+		"This model uses a format or compression that can't be shown here (Draco, KTX2, glTF 1.0, FBX before 7.0).",
 	"a2ui.model3d.noWebgl": "3D can't be drawn on this device.",
 	"a2ui.model3d.lost": "The 3D view stopped to free graphics memory.",
 	"autopilot.name": "Autopilot",

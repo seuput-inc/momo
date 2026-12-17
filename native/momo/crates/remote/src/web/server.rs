@@ -1100,7 +1100,7 @@ impl Edge {
         let socket = origin.replacen("http", "ws", 1);
         [
             "default-src 'self'".to_owned(),
-            "script-src 'self'".to_owned(),
+            "script-src 'self' 'wasm-unsafe-eval'".to_owned(),
             "style-src 'self' 'unsafe-inline'".to_owned(),
             "font-src 'self' data:".to_owned(),
             "img-src 'self' data: blob:".to_owned(),

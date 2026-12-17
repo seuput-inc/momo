@@ -72,6 +72,7 @@ pub enum Read {
     Stat,
     Image,
     Binary,
+    Range { offset: u64, length: u64 },
 }
 
 fn image_url(params: read::ImageParams) -> Result<Value, Fault> {
@@ -303,6 +304,7 @@ impl Read {
             Self::Text => "fs.read",
             Self::Stat => "fs.stat",
             Self::Binary => "host.fs.readBinary",
+            Self::Range { .. } => "host.fs.readRange",
             Self::Image => READ_IMAGE,
         }
     }
@@ -313,7 +315,7 @@ impl Read {
             Self::Text => json!({"content":"", "binary":false, "size":0, "truncated":false}),
             Self::Stat => json!({"mtimeMs":0,"size":0}),
             Self::Image => json!({"dataUrl":null,"mime":null,"size":0}),
-            Self::Binary => {
+            Self::Binary | Self::Range { .. } => {
                 json!({"data":{"$binRef":[0,0]}, "mime":"application/octet-stream","size":0,"truncated":false})
             }
         };
@@ -376,6 +378,12 @@ impl Read {
                 max_bytes: max_bytes(),
                 cap: binary_cap as f64,
             })?,
+            Self::Range { offset, length } => read::read_range(&read::RangeParams {
+                path: target()?,
+                offset,
+                length: Some(length.into()),
+                cap: length as f64,
+            })?,
             Self::Stat => read::stat(&read::PathParams { path: target()? })?,
         };
         let mut result: Value =
@@ -385,7 +393,7 @@ impl Read {
             Self::Stat => {
                 result.as_object_mut().unwrap().remove("file");
             }
-            Self::Binary => {
+            Self::Binary | Self::Range { .. } => {
                 let fields = result.as_object_mut().unwrap();
                 if fields.remove("tooLarge") == Some(true.into()) {
                     result["ok"] = false.into();
@@ -415,21 +423,11 @@ impl Read {
         const PEER_MAX: u64 = 11 * 1024 * 1024;
         crate::server::on_pool(
             move || {
-                let (mut result, bytes) = if let Some((offset, length)) = range {
-                    let path = read_path(root.as_deref(), &payload["path"])?;
-                    let reply = read::read_range(&read::RangeParams {
-                        path,
-                        offset,
-                        length: Some(length.into()),
-                        cap: length as f64,
-                    })?;
-                    let mut meta: Value =
-                        serde_json::from_str(reply.result.get()).map_err(Fault::internal)?;
-                    meta["ok"] = true.into();
-                    (meta, reply.bin)
-                } else {
-                    Self::Binary.run(root.as_deref(), &payload, "", PEER_MAX)?
+                let op = match range {
+                    Some((offset, length)) => Self::Range { offset, length },
+                    None => Self::Binary,
                 };
+                let (mut result, bytes) = op.run(root.as_deref(), &payload, "", PEER_MAX)?;
                 result["data"] = base64::engine::general_purpose::STANDARD
                     .encode(bytes.unwrap_or_default())
                     .into();
@@ -462,7 +460,7 @@ impl Read {
             Ok(reply) => reply,
             Err(fault) => (
                 self.failure(fault),
-                matches!(self, Self::Binary).then(Vec::new),
+                matches!(self, Self::Binary | Self::Range { .. }).then(Vec::new),
             ),
         }
     }
@@ -661,6 +659,16 @@ mod tests {
             .unwrap()
             .set_len(11 * 1024 * 1024 + 1)
             .unwrap();
+        // The same file is available one part at a time over the existing download wire.
+        let tail = Read::peer_binary(
+            root.clone(),
+            json!({"path":"models/large.glb"}),
+            Some((11 * 1024 * 1024, 1)),
+        )
+        .await;
+        assert_eq!(tail["ok"], true);
+        assert_eq!(tail["data"], "AA==");
+        assert_eq!(tail["truncated"], false);
         let peer = Read::peer_binary(root, json!({"path":large}), None).await;
         assert_eq!(peer["ok"], false);
         assert_eq!(peer["code"], "file_too_large");

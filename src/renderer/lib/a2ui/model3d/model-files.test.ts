@@ -4,7 +4,10 @@
  * file of that name beside the model; and a model's side reads stop at the viewer's limits.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { IPC_COMMANDS } from "../../../../shared/ipc-types";
+import { WEB_HOST_CHANNELS } from "../../../../shared/web-host";
+import { createWebOmp, type ShimEnv } from "../../../web/shim";
 import { loadModel } from "./load";
 import {
 	colladaImages,
@@ -20,6 +23,7 @@ import {
 Object.assign(globalThis, { window: globalThis });
 
 afterEach(() => {
+	vi.unstubAllGlobals();
 	Reflect.deleteProperty(globalThis, "omp");
 });
 
@@ -105,24 +109,23 @@ describe("what a model names", () => {
 
 describe("loadModel for a format other than glTF", () => {
 	/** A `window.omp` whose reads answer from `files` and are recorded. */
-	function installFiles(files: Record<string, Uint8Array>) {
+	function installFiles(files: Record<string, Uint8Array>, sizes: Record<string, number> = {}) {
 		const reads: string[] = [];
 		Object.assign(globalThis, {
 			omp: {
 				fs: {
-					readBinary: async (path: string) => {
+					stat: async (path: string) => {
 						reads.push(path);
-						const data = files[path];
-						return data
-							? { ok: true, data, mime: "application/octet-stream", size: data.byteLength, truncated: false }
-							: {
-									ok: false,
-									data: new Uint8Array(),
-									mime: "",
-									size: 0,
-									truncated: false,
-									code: "file_not_found",
-								};
+						return { ok: !!files[path], size: sizes[path] ?? files[path]?.byteLength };
+					},
+					readModelRange: async (path: string, offset: number, length: number) => {
+						const file = files[path];
+						return {
+							ok: true,
+							data: file.subarray(offset, offset + length),
+							size: file.byteLength,
+							truncated: offset + length < file.byteLength,
+						};
 					},
 				},
 			},
@@ -158,10 +161,10 @@ describe("loadModel for a format other than glTF", () => {
 	});
 
 	it("stops reading side files at the viewer's limits", async () => {
-		const big = new Uint8Array(MODEL3D_MAX_BYTES - 8);
-		const files: Record<string, Uint8Array> = { "/art/hero.fbx": big, "/art/a.png": new Uint8Array(16) };
+		const big = new Uint8Array(16);
+		const files: Record<string, Uint8Array> = { "/art/hero.fbx": big, "/art/a.png": new Uint8Array(1) };
 		for (let index = 0; index < MODEL3D_MAX_SIBLINGS + 4; index++) files[`/art/t${index}.png`] = new Uint8Array(1);
-		installFiles(files);
+		installFiles(files, { "/art/a.png": MODEL3D_MAX_BYTES - 8 });
 		const heavy = await loadModel("/art/hero.fbx", "fbx", undefined);
 		// Over the byte limit with the model itself: the picture is skipped, not the model.
 		expect(await heavy.side("a.png", "image")).toBeUndefined();
@@ -173,4 +176,101 @@ describe("loadModel for a format other than glTF", () => {
 			got.push(await many.side(`t${index}.png`, "image"));
 		expect(got.filter(Boolean)).toHaveLength(MODEL3D_MAX_SIBLINGS);
 	});
+});
+
+describe("Model3D binary ranges", () => {
+	it("checks the web limit first and releases each authenticated blob after copying it", async () => {
+		vi.stubGlobal("document", { documentElement: { dataset: { platform: "web" } } });
+		const path = "model.ply";
+		const tabId = "paired";
+		const blobUrl = "/blob/part";
+		let size = 64 * 1024 * 1024 + 1;
+		const invoke = vi.fn(async (channel: string) =>
+			channel === IPC_COMMANDS.FS_STAT ? { ok: true, size } : { ok: true, blobUrl, size, truncated: false },
+		);
+		const send = vi.fn();
+		const fetch = vi.fn(async () => new Response("ply"));
+		const { api } = createWebOmp({ transport: { invoke, send }, fetch } as unknown as ShimEnv);
+		vi.stubGlobal("omp", api);
+		await expect(loadModel(path, "ply", tabId)).rejects.toMatchObject({ reason: "tooLarge" });
+		expect(invoke).toHaveBeenCalledExactlyOnceWith(IPC_COMMANDS.FS_STAT, { path, tabId });
+		expect(fetch).not.toHaveBeenCalled();
+		size = 3;
+		const model = await loadModel(path, "ply", tabId);
+		expect(new TextDecoder().decode(model.bytes)).toBe("ply");
+		expect(invoke).toHaveBeenLastCalledWith(IPC_COMMANDS.FS_READ_BINARY, {
+			path,
+			tabId,
+			modelRange: { offset: 0, length: size },
+		});
+		expect(fetch).toHaveBeenCalledExactlyOnceWith(blobUrl, { credentials: "same-origin" });
+		expect(send).toHaveBeenCalledExactlyOnceWith(WEB_HOST_CHANNELS.BLOB_RELEASE, blobUrl);
+	});
+
+	it("reads a 64 MiB GLB from its tab in order with no whole-file IPC", async () => {
+		const size = 64 * 1024 * 1024;
+		const header = new Uint8Array(48).fill(32);
+		const words = new Uint32Array(header.buffer);
+		words.set([0x46546c67, 2, size, 28, 0x4e4f534a]);
+		header.set(new TextEncoder().encode('{"asset":{"version":"2.0"}}'), 20);
+		const offsets: number[] = [];
+		Object.assign(globalThis, {
+			omp: {
+				fs: {
+					stat: async () => ({ ok: true, size }),
+					readModelRange: async (path: string, offset: number, length: number, tabId: string) => {
+						expect([path, tabId]).toEqual(["model.glb", "remote"]);
+						expect(length).toBeLessThanOrEqual(8 * 1024 * 1024);
+						offsets.push(offset);
+						const data = new Uint8Array(length);
+						if (offset === 0) {
+							data.set(header);
+							new Uint32Array(data.buffer, 48, 2).set([size - 56, 0x004e4942]);
+						}
+						data[length - 1] = 7;
+						return { ok: true, data, size, truncated: offset + length < size };
+					},
+				},
+			},
+		});
+		const source = await loadModel("model.glb", "glb", "remote");
+		expect(offsets.length).toBeGreaterThan(1);
+		expect(source.bytes.byteLength).toBe(size);
+		expect(new Uint8Array(source.bytes).at(-1)).toBe(7);
+	});
+	it("rejects an oversize file from stat before requesting even one byte", async () => {
+		const size = MODEL3D_MAX_BYTES + 1;
+		const reads: string[] = [];
+		const read = async (path: string) => {
+			reads.push(path);
+			return { ok: true, size, truncated: true };
+		};
+		Object.assign(globalThis, {
+			omp: { fs: { stat: async () => ({ ok: true, size }), readBinary: read, readModelRange: read } },
+		});
+		await expect(loadModel("large.glb", "glb", undefined)).rejects.toMatchObject({ reason: "tooLarge", size });
+		expect(reads).toEqual([]);
+	});
+});
+
+it("abandons a changed file or cancelled viewer before reading the next range", async () => {
+	for (const aborted of [true, false]) {
+		const controller = new AbortController();
+		const size = 16 * 1024 * 1024;
+		let calls = 0;
+		Object.assign(globalThis, {
+			omp: {
+				fs: {
+					stat: async () => ({ ok: true, size }),
+					readModelRange: async (_file: string, _offset: number, length: number) => {
+						calls++;
+						if (aborted) controller.abort();
+						return { ok: true, size: aborted ? size : size + 1, data: new Uint8Array(length), truncated: true };
+					},
+				},
+			},
+		});
+		await expect(loadModel("changed.glb", "glb", "tab", controller.signal)).rejects.toBeDefined();
+		expect(calls).toBe(1);
+	}
 });

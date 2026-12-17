@@ -79,5 +79,19 @@ const config = {
 };
 const contents = `${JSON.stringify(config, null, "\t")}\n`;
 if (Bun.argv.includes("--check")) {
+	// The document policy and the host header both apply to the 3D decoder.
+	// A JavaScript eval grant would also contain the substring "unsafe-eval".
+	for (const path of [
+		"../../../../../../src/renderer/index.html",
+		"../../../../../../src/renderer/web.html",
+		"../../../tauri-shell/tauri.conf.json",
+		"../../../tauri-shell/src/assets.rs",
+		"server.rs",
+	]) {
+		const source = (await Bun.file(new URL(path, import.meta.url)).text()).split("#[cfg(test)]")[0] ?? "";
+		const scripts = source.match(/script-src 'self'[^;"]*/g) ?? [];
+		if (!scripts.some(rule => rule.includes("'wasm-unsafe-eval'")) || scripts.some(rule => rule.includes("'unsafe-eval'")))
+			throw new Error(`Expected a WebAssembly-only eval grant in ${path}`);
+	}
 	if ((await file.text()) !== contents) throw new Error("Run bun native/momo/crates/remote/src/web/desktop-policy.ts");
 } else await Bun.write(file, contents);

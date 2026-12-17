@@ -73,6 +73,28 @@ describe("the 3D viewer's chunk", () => {
 		);
 	});
 
+	it("loads the WASM Meshopt decoder from a separate chunk", () => {
+		const decoders = sources.flatMap(source =>
+			imports(source.code)
+				.filter(entry => entry.specifier.includes("meshopt_decoder"))
+				.map(entry => ({ ...entry, name: source.name })),
+		);
+		expect(decoders).toEqual([
+			{ name: `${FOLDER}formats.ts`, specifier: "three/addons/libs/meshopt_decoder.module.js", dynamic: true },
+		]);
+	});
+
+	it("ships the Meshopt decoder's MIT notice even when the bundler strips its header", () => {
+		const root = join(RENDERER, "../..");
+		const notices = readFileSync(join(root, "THIRD_PARTY_NOTICES.txt"), "utf8");
+		const file = "LICENSES/MIT-meshoptimizer.txt";
+		expect(notices.includes(file)).toBe(true);
+		const license = readFileSync(join(root, file), "utf8").trim();
+		expect(license).toContain("Copyright (c) 2016-2026 Arseny Kapoulkine");
+		expect(license).toContain("Permission is hereby granted");
+		expect(notices.includes(license)).toBe(true);
+	});
+
 	it("is reached from outside only by the catalog view's dynamic import", () => {
 		const reaches = sources.flatMap(source =>
 			source.name.startsWith(FOLDER) && source.name !== SHARED

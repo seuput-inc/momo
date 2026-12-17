@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub(super) use upload::{register, upload, window_closed};
 
 // HOST_UPLOAD_PART_BYTES and HOST_DOWNLOAD_PART_BYTES, bounded by the link's JSON frame.
-const PART: usize = 8 * 1024 * 1024;
+pub(super) const PART: usize = 8 * 1024 * 1024;
 
 /// The host takes the workspace from the authenticated view, never params.cwd.
 /// Reuse the desktop's read, mutation, search and upload limits and validation.

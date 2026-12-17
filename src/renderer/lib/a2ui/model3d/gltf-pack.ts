@@ -10,7 +10,7 @@
  * - A `data:` URI is decoded here.
  * - Any other `uri` is a file beside the model (`siblingPath`, model-files.ts): a relative path inside the model's own
  *   folder, a `.bin` for a buffer and a picture for an image. A scheme, an absolute path, `..`, a query: refused.
- * - Draco, Meshopt and KTX2 need a WebAssembly decoder the CSP does not run (`script-src 'self'`): `unsupported`.
+ * - Meshopt's compressed source is a second range, independent of its decoded buffer view.
  */
 
 import {
@@ -35,13 +35,11 @@ const CHUNK_BIN = 0x004e4942;
 const GLB_HEADER_BYTES = 12;
 const CHUNK_HEADER_BYTES = 8;
 
-/** Extensions whose data only a WebAssembly decoder reads. */
-const DECODER_EXTENSIONS = new Set([
-	"KHR_draco_mesh_compression",
-	"EXT_meshopt_compression",
-	"KHR_meshopt_compression",
-	"KHR_texture_basisu",
-]);
+const MESHOPT = "EXT_meshopt_compression";
+const KHR_MESHOPT = "KHR_meshopt_compression";
+
+/** Extensions whose decoder the viewer does not provide. */
+const DECODER_EXTENSIONS = new Set(["KHR_draco_mesh_compression", KHR_MESHOPT, "KHR_texture_basisu"]);
 
 const isRecord = (value: unknown): value is Json =>
 	typeof value === "object" && value !== null && !Array.isArray(value);
@@ -83,10 +81,13 @@ export function readGlb(bytes: Uint8Array): { json: Json; bin: Uint8Array | unde
 		const size = view.getUint32(offset, true);
 		const type = view.getUint32(offset + 4, true);
 		const start = offset + CHUNK_HEADER_BYTES;
-		if (start + size > length) throw new ModelError("invalid");
-		if (type === CHUNK_JSON && !json) json = parseJson(bytes.subarray(start, start + size));
-		else if (type === CHUNK_BIN && !bin) bin = bytes.subarray(start, start + size);
-		offset = start + align4(size);
+		// GLTFLoader advances by the declared size and uses the last chunk of each kind.
+		// Inspect the same bytes and refuse ambiguous documents before passthrough.
+		if (size % 4 || start + size > length || (type === CHUNK_JSON && json) || (type === CHUNK_BIN && bin))
+			throw new ModelError("invalid");
+		if (type === CHUNK_JSON) json = parseJson(bytes.subarray(start, start + size));
+		else if (type === CHUNK_BIN) bin = bytes.subarray(start, start + size);
+		offset = start + size;
 	}
 	if (!json) throw new ModelError("invalid");
 	return { json, bin };
@@ -119,10 +120,29 @@ function dataUri(uri: string): { bytes: Uint8Array; mime: string } | undefined {
 	}
 }
 
-function writeGlb(json: Json, bin: Uint8Array): ArrayBuffer {
+/** The decoder allocates count * byteStride before validating its input. */
+function meshoptDecodedSize(compressed: Json, viewLength: unknown): number {
+	const stride = count(compressed.byteStride);
+	const items = count(compressed.count);
+	if (!stride || !items || stride > 256 || items * stride !== viewLength) throw new ModelError("invalid");
+	switch (compressed.mode) {
+		case "ATTRIBUTES":
+			if (stride % 4) throw new ModelError("invalid");
+			break;
+		case "TRIANGLES":
+		case "INDICES":
+			if ((stride !== 2 && stride !== 4) || (compressed.mode === "TRIANGLES" && items % 3))
+				throw new ModelError("invalid");
+			break;
+		default:
+			throw new ModelError("invalid");
+	}
+	return items * stride;
+}
+
+function writeGlb(json: Json, parts: Uint8Array[], binLength: number): ArrayBuffer {
 	const text = new TextEncoder().encode(JSON.stringify(json));
 	const jsonLength = align4(text.byteLength);
-	const binLength = align4(bin.byteLength);
 	const total = GLB_HEADER_BYTES + CHUNK_HEADER_BYTES + jsonLength + CHUNK_HEADER_BYTES + binLength;
 	const out = new Uint8Array(total);
 	const view = new DataView(out.buffer);
@@ -137,7 +157,12 @@ function writeGlb(json: Json, bin: Uint8Array): ArrayBuffer {
 	const binStart = 20 + jsonLength;
 	view.setUint32(binStart, binLength, true);
 	view.setUint32(binStart + 4, CHUNK_BIN, true);
-	out.set(bin, binStart + CHUNK_HEADER_BYTES);
+	// Copy parts straight into the final GLB without a second full-sized BIN allocation.
+	let offset = binStart + CHUNK_HEADER_BYTES;
+	for (const part of parts) {
+		out.set(part, offset);
+		offset += align4(part.byteLength);
+	}
 	return out.buffer;
 }
 
@@ -150,16 +175,16 @@ export async function packModel(
 	bytes: Uint8Array,
 	modelPath: string,
 	readSibling: ReadSibling,
-): Promise<ArrayBuffer> {
-	if (bytes.byteLength > MODEL3D_MAX_BYTES) throw new ModelError("tooLarge", bytes.byteLength);
+	limit = MODEL3D_MAX_BYTES,
+): Promise<{ bytes: ArrayBuffer; meshopt: boolean }> {
+	if (bytes.byteLength > limit) throw new ModelError("tooLarge", bytes.byteLength);
 	const { json, bin } = format === "glb" ? readGlb(bytes) : { json: parseJson(bytes), bin: undefined };
 	checkDocument(json);
 	const buffers = entries(json.buffers);
 	const images = entries(json.images);
 	const bufferViews = entries(json.bufferViews);
 	const named = [...buffers, ...images].filter(entry => entry.uri !== undefined);
-	// A binary glTF whose one buffer is its BIN chunk names nothing to fetch: it goes as its own bytes.
-	if (format === "glb" && named.length === 0 && buffers.length <= (bin ? 1 : 0)) return ownBuffer(bytes);
+	const passthrough = format === "glb" && named.length === 0;
 	if (named.length > MODEL3D_MAX_SIBLINGS) throw new ModelError("unsupported");
 
 	const parts: Uint8Array[] = [];
@@ -179,31 +204,68 @@ export async function packModel(
 		if (!path) throw new ModelError("invalid");
 		const read = await readSibling(path);
 		total += read.byteLength;
-		if (total > MODEL3D_MAX_BYTES) throw new ModelError("tooLarge", total);
+		if (total > limit) throw new ModelError("tooLarge", total);
 		return { bytes: read };
 	};
 
-	// Buffers first, each at its own base, so a view's offset moves by its buffer's base.
-	const bases: number[] = [];
-	const sizes: number[] = [];
+	// An EXT_meshopt_compression placeholder describes decoded space only. It
+	// must never be fetched, allocated here or used as a source of compressed data.
+	const placeholders: Json[] = [];
+	const locations: { buffer: number; base: number; size: number }[] = [];
+	const required = strings(json.extensionsRequired).includes(MESHOPT);
 	for (const [index, buffer] of buffers.entries()) {
 		const data =
 			buffer.uri === undefined ? (index === 0 ? bin : undefined) : (await resolve(buffer.uri, "buffer")).bytes;
-		if (!data) throw new ModelError("invalid");
-		bases.push(append(data));
-		sizes.push(data.byteLength);
-	}
-	const views: Json[] = bufferViews.map(view => {
-		const buffer = count(view.buffer);
-		const offset = view.byteOffset === undefined ? 0 : count(view.byteOffset);
-		const size = count(view.byteLength);
-		const base = buffer === undefined ? undefined : bases[buffer];
-		if (buffer === undefined || base === undefined || offset === undefined || size === undefined) {
-			throw new ModelError("invalid");
+		if (data) {
+			const size = count(buffer.byteLength);
+			if (size === undefined || size > data.byteLength) throw new ModelError("invalid");
+			locations.push({ buffer: 0, base: append(data), size });
+		} else {
+			const size = count(buffer.byteLength);
+			if (!required || !size || (index === 0 && format === "glb")) throw new ModelError("invalid");
+			locations.push({ buffer: placeholders.push(buffer), base: 0, size });
 		}
-		if (offset + size > (sizes[buffer] ?? 0)) throw new ModelError("invalid");
-		return { ...view, buffer: 0, byteOffset: base + offset };
+	}
+
+	const relocate = (range: Json, allowPlaceholder: boolean): Json => {
+		const index = count(range.buffer);
+		const location = index === undefined ? undefined : locations[index];
+		const offset = range.byteOffset === undefined ? 0 : count(range.byteOffset);
+		const size = count(range.byteLength);
+		if (
+			!location ||
+			(!allowPlaceholder && location.buffer !== 0) ||
+			offset === undefined ||
+			size === undefined ||
+			offset + size > location.size
+		)
+			throw new ModelError("invalid");
+		if (passthrough) return range;
+		return { ...range, buffer: location.buffer, byteOffset: location.base + offset };
+	};
+
+	// Three resolves the compressed buffer even when it falls back to the
+	// ordinary view. Relocate both extensions, but only decode EXT. Installing
+	// the decoder also enables KHR, so decline documents mixing the two.
+	const meshopt = bufferViews.some(view => isRecord(view.extensions) && view.extensions[MESHOPT] !== undefined);
+	let decoded = 0;
+	const views: Json[] = bufferViews.map(view => {
+		const extensions = isRecord(view.extensions) ? view.extensions : {};
+		const key = extensions[KHR_MESHOPT] === undefined ? MESHOPT : KHR_MESHOPT;
+		const compressed = extensions[key];
+		if (compressed === undefined) return relocate(view, false);
+		if (meshopt && key === KHR_MESHOPT) throw new ModelError("unsupported");
+		if (!isRecord(compressed)) throw new ModelError("invalid");
+		if (key === MESHOPT) {
+			decoded += meshoptDecodedSize(compressed, view.byteLength);
+			if (decoded > 2 * limit) throw new ModelError("tooLarge", decoded);
+		}
+		const target = relocate(view, key === MESHOPT);
+		const source = relocate(compressed, false);
+		if (!passthrough) target.extensions = { ...extensions, [key]: source };
+		return target;
 	});
+	if (passthrough) return { bytes: ownBuffer(bytes), meshopt };
 
 	const packedImages: Json[] = [];
 	for (const image of images) {
@@ -219,18 +281,16 @@ export async function packModel(
 		packedImages.push({ ...rest, bufferView: views.length - 1, mimeType: type });
 	}
 
-	const packed = new Uint8Array(align4(length));
-	let offset = 0;
-	for (const part of parts) {
-		offset = align4(offset);
-		packed.set(part, offset);
-		offset += part.byteLength;
-	}
-	const document: Json = { ...json, buffers: [{ byteLength: packed.byteLength }], bufferViews: views };
+	const binLength = align4(length);
+	const document: Json = {
+		...json,
+		buffers: [{ byteLength: binLength }, ...placeholders],
+		bufferViews: views,
+	};
 	if (Array.isArray(json.images)) document.images = packedImages;
-	if (packed.byteLength === 0) {
+	if (binLength === 0) {
 		delete document.buffers;
 		delete document.bufferViews;
 	}
-	return writeGlb(document, packed);
+	return { bytes: writeGlb(document, parts, binLength), meshopt };
 }

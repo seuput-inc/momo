@@ -11,6 +11,7 @@
  * absent always means the host, as on the desktop (design §1.5).
  */
 
+import type { ModelRangeReader } from "../../preload/tauri";
 import { isDeviceLocalPref, overlayDevicePrefs, readDevicePref } from "../../shared/device-prefs";
 import {
 	bundleFileName,
@@ -137,15 +138,19 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 	}
 
 	/** A call that answers a file's bytes on the wire (inline or by `/blob`), as the bytes. */
-	async function readBytes(channel: string, args: unknown[]): Promise<IpcFsReadBinaryResult> {
+	async function readBytes(channel: string, args: unknown[], release = false): Promise<IpcFsReadBinaryResult> {
 		const wire = await transport.invoke<WireReadBinary>(channel, ...args);
 		const { dataBase64, blobUrl, ...rest } = wire;
 		if (wire.data instanceof Uint8Array) return { ...rest, data: wire.data };
 		if (typeof dataBase64 === "string") return { ...rest, data: base64ToBytes(dataBase64) };
 		if (typeof blobUrl === "string" && wire.ok) {
-			const response = await env.fetch(`${base}${blobUrl}`, { credentials: "same-origin" });
-			if (!response.ok) return { ...rest, ok: false, data: new Uint8Array(), error: `blob ${response.status}` };
-			return { ...rest, data: new Uint8Array(await response.arrayBuffer()) };
+			try {
+				const response = await env.fetch(`${base}${blobUrl}`, { credentials: "same-origin" });
+				if (!response.ok) return { ...rest, ok: false, data: new Uint8Array(), error: `blob ${response.status}` };
+				return { ...rest, data: new Uint8Array(await response.arrayBuffer()) };
+			} finally {
+				if (release) transport.send(WEB_HOST_CHANNELS.BLOB_RELEASE, blobUrl);
+			}
 		}
 		return { ...rest, data: new Uint8Array() };
 	}
@@ -506,7 +511,16 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			const upload = await pathForFile(file);
 			return transport.invoke<IpcFsUploadToHostResult>(C.FS_UPLOAD_TO_HOST, { tabId, name: file.name, upload });
 		});
-	const api: OmpApi = { ...shared, fs: { ...shared.fs, pathForFile, uploadToHost } };
+	const api: OmpApi & { fs: ModelRangeReader } = {
+		...shared,
+		fs: {
+			...shared.fs,
+			pathForFile,
+			uploadToHost,
+			readModelRange: (path, offset, length, tabId) =>
+				readBytes(C.FS_READ_BINARY, [{ path, tabId, modelRange: { offset, length } }], true),
+		},
+	};
 
 	return {
 		api,
