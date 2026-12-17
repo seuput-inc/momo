@@ -339,6 +339,64 @@ async fn an_admitted_abort_is_unknown_at_expiry_and_cannot_continue_to_delete() 
     control.host.port().close();
 }
 
+#[tokio::test(start_paused = true)]
+async fn queued_opens_allow_more_opens_and_item_writes_but_failed_opens_stop_them() {
+    use crate::agentctl::service::sessions::queue::{host_budget, set_test_budget};
+
+    // Fill the process-wide queue only in this test's own process.
+    const CHILD: &str = "MOMO_TEST_PTC_QUEUE_WRITES";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    ctl.bots().add(crate::agentctl::journal::bots::BotRecord {
+        id: "owner".into(),
+        name: "Owner".into(),
+        folder: dir.path().join("work").to_str().unwrap().into(),
+        sessions: vec!["a.jsonl".into()],
+        ..Default::default()
+    });
+    let mut full = host_budget();
+    full.active = full.code;
+    set_test_budget(Some(full));
+    for (id, first) in [
+        ("queued", json!({"message":"first"})),
+        ("failed", json!({"item":"#999"})),
+    ] {
+        let plan = json!({"steps":[
+            {"id":"first","tool":"momo_session_open","args":first},
+            {"id":"second","tool":"momo_session_open","args":{"message":"second"}},
+            {"id":"add","tool":"momo_item","args":{"action":"add","title":"More work"}}
+        ]});
+        let out = ctl.run("a", "momo_ptc", plan, Some(parent(id))).await;
+        let result: Value = serde_json::from_str(&out.text).unwrap();
+        let ops = &result["ops"];
+        assert_eq!(ops[0]["status"], id, "{result}");
+        if id == "queued" {
+            assert_eq!(ops[1]["status"], "queued", "{result}");
+            assert_eq!(ops[2]["status"], "succeeded", "{result}");
+            assert_eq!(result["completedWrites"], json!(["add"]));
+            assert!(!out.is_error);
+        } else {
+            assert_eq!(ops[1]["code"], "writes_stopped");
+            assert_eq!(ops[2]["code"], "writes_stopped");
+            assert!(out.is_error);
+        }
+    }
+    ctl.host.port().close();
+}
+
 #[test]
 fn a_queued_open_is_not_a_completed_write_and_an_empty_selection_returns_no_data() {
     let plan = validate::parse(

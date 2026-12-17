@@ -27,12 +27,25 @@ function line(value: unknown): string {
 	return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, TEXT_MAX) : "";
 }
 
+type PlannedState = { snoozed?: true; blockedBy?: number; queued?: true; assigned?: true; ready?: true };
+
+// Keep the board's decision in the journal. Older entries lack assignment and dependency information.
+function plannedState(value: unknown): PlannedState {
+	const state: PlannedState = {};
+	for (const key of ["snoozed", "queued", "assigned", "ready"] as const) {
+		if (field(value, key) === true) state[key] = true;
+	}
+	const blockedBy = field(value, "blockedBy");
+	if (typeof blockedBy === "number" && Number.isSafeInteger(blockedBy) && blockedBy > 0) state.blockedBy = blockedBy;
+	return state;
+}
+
 function brief(value: unknown): BotItemBrief | null {
 	const number = field(value, "number");
 	const title = line(field(value, "title"));
 	const status = line(field(value, "status"));
 	if (typeof number !== "number" || !Number.isSafeInteger(number) || !title || !status) return null;
-	const out: BotItemBrief = { number, title, status };
+	const out: BotItemBrief = { number, title, status, ...(status === "planned" ? plannedState(value) : {}) };
 	const question = field(value, "question");
 	// Several questions asked at once: each with its quick replies, after the words around them.
 	const decisions = field(question, "decisions");
@@ -138,11 +151,19 @@ export function botSection(bot: BotContext["bot"], soul: string | null): string 
 	].join("\n");
 }
 
+function itemStatus(entry: BotItemBrief & PlannedState): string {
+	if (entry.status !== "planned") return entry.status;
+	if (entry.snoozed) return "planned · snoozed";
+	if (entry.blockedBy) return `planned · after #${entry.blockedBy}`;
+	if (entry.queued) return "planned · queued";
+	return entry.ready && !entry.assigned ? "planned · ready" : "planned";
+}
+
 function item(entry: BotItemBrief): string {
 	const ask = entry.question
 		? ` — asks: ${entry.question.text}${entry.question.options.length ? ` (${entry.question.options.join(" / ")})` : ""}`
 		: "";
-	return `- #${entry.number} ${entry.title} [${entry.status}]${ask}`;
+	return `- #${entry.number} ${entry.title} [${itemStatus(entry)}]${ask}`;
 }
 
 /**
