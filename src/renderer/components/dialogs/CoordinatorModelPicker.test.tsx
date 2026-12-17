@@ -58,6 +58,10 @@ async function unmountPicker() {
 
 afterEach(async () => {
 	await unmountPicker();
+	// A model refresh can create a runtime for an activeTabId with no row for tabs.reset() to visit.
+	const { activeTabId, reset } = useTabsStore.getState();
+	if (activeTabId) deleteSessionRuntime(activeTabId);
+	reset();
 	document.body.innerHTML = "";
 	Reflect.deleteProperty(window, "omp");
 	useAccountsStore.getState().reset();
@@ -238,6 +242,7 @@ describe("CoordinatorModelPicker", () => {
 
 	it("drops placeholder rows, keeps real ids with placeholder labels and resolves the saved default alias", async () => {
 		const row = (id: string, name: string) => ({ id, name, provider: "anthropic" });
+		const opus = { ...row("claude-opus-5-5", "Default Model"), aliases: ["default"] };
 		const account = {
 			...ACCOUNTS[0],
 			cachedModels: [
@@ -245,10 +250,11 @@ describe("CoordinatorModelPicker", () => {
 				row("default", "Default"),
 				row("기본값", "기본값"),
 				row("claude-sonnet-5-5", "기본값"),
-				{ ...row("claude-opus-5-5", "Default Model"), aliases: ["default"] },
+				opus,
 			],
 		};
 		const setSelection = vi.fn(async () => ({ ok: true }));
+		const commandForTab = vi.fn(async () => ({ success: true, data: { model: opus } }));
 		Reflect.set(window, "omp", {
 			accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
 			orchestration: {
@@ -259,9 +265,10 @@ describe("CoordinatorModelPicker", () => {
 					},
 					revision: 1,
 				}),
-				update: async () => ({ ok: true }),
+				update: async ({ config }: { config: object }) => ({ ok: true, config, revision: 2 }),
 			},
 			tabs: { setSelection },
+			rpc: { commandForTab },
 		});
 		useTabsStore.setState({ activeTabId: "legacy" });
 		useUiStore.setState({ modelPickerOpen: true });
@@ -274,8 +281,13 @@ describe("CoordinatorModelPicker", () => {
 			"claude-sonnet-5-5",
 			"claude-opus-5-5",
 		]);
-		await act(async () => rows[1].click());
-		expect(setSelection).toHaveBeenCalledWith(expect.objectContaining({ modelId: "claude-opus-5-5" }));
+		await act(async () => {
+			rows[1].click();
+			// The picker closes after the lazy role save and get_state, both of which need this test's window.omp.
+			await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
+		});
+		expect(setSelection).toHaveBeenCalledWith(expect.objectContaining({ tabId: "legacy", modelId: opus.id }));
+		expect(commandForTab).toHaveBeenCalledWith("legacy", { type: "get_state", brief: true }, undefined);
 	});
 
 	it.each([false, true])("focuses search only with a fine pointer (coarse=%s)", async coarse => {
@@ -371,6 +383,7 @@ describe("CoordinatorModelPicker", () => {
 			expect(types).toEqual(expect.arrayContaining(["set_thinking_level", "set_ultrafast_mode"]));
 			expect(types).not.toContain("get_providers");
 		} finally {
+			await unmountPicker();
 			setFocusedSessionRuntime(null);
 			// Retire this pane's runtime: anything it still sends after the case answers as replaced and never reaches
 			// the next case's `commandForTab`.
