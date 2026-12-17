@@ -29,7 +29,7 @@ import { useMessagesStore } from "../../../stores/messages";
 import { useProjectOrigins } from "../../../stores/project-origins";
 import { useSessionStore } from "../../../stores/session";
 import { useRuntimeTabId, useTabCommand } from "../../../stores/session-runtime-context";
-import { requestSessionTargets, useSessionTargets } from "../../../stores/session-targets";
+import { requestSessionTargets, useSessionTargetOf } from "../../../stores/session-targets";
 import { useTabsStore } from "../../../stores/tabs";
 import { useTodoStore } from "../../../stores/todo";
 import { transcriptToolEntries, useToolsStore } from "../../../stores/tools";
@@ -291,7 +291,8 @@ function useSessionHead(): SessionHead | null {
 	const chat = tab?.kind === "chat";
 	// This computer's git answer for the folder while the target is not in; a paired host's folder is not ours to ask.
 	const origin = useProjectOrigins(state => (device ? undefined : state.origins[cwd]));
-	const maps = useSessionTargets();
+	// This session's answer alone: another row's re-renders nothing here.
+	const maps = useSessionTargetOf(device, chat ? undefined : sessionPath);
 	useEffect(() => {
 		if (sessionPath && !chat) return requestSessionTargets(device, [{ sessionPath, cwd }]);
 	}, [device, sessionPath, cwd, chat]);

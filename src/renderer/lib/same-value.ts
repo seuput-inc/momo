@@ -18,3 +18,20 @@ export function sameValue(a: unknown, b: unknown): boolean {
 	for (const key of Object.keys(right)) if (!(key in left) && right[key] !== undefined) return false;
 	return true;
 }
+
+/**
+ * `record` with `entries` laid over it, or `record` itself when every entry already holds what it says: a store merging
+ * an answer keeps its object (and notifies nobody) when nothing changed.
+ */
+export function withChanged<T>(
+	record: Readonly<Record<string, T>>,
+	entries: Iterable<readonly [string, T]>,
+): Readonly<Record<string, T>> {
+	let next: Record<string, T> | undefined;
+	for (const [key, value] of entries) {
+		if (sameValue(record[key], value)) continue;
+		next ??= { ...record };
+		next[key] = value;
+	}
+	return next ?? record;
+}

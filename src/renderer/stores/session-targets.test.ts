@@ -6,8 +6,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionArtworks, SessionTargetQuery, SessionTargets } from "../../shared/session-target";
 import { resolveRowTarget } from "../components/layout/sidebar/session-row-target";
-import { resetLastReadForTest } from "../lib/last-read";
+import { lastRead, resetLastReadForTest } from "../lib/last-read";
 import {
+	FOCUS_REFRESH_MS,
 	requestSessionTargets,
 	resetSessionTargetsForTest,
 	TARGETS_RETRY_MS,
@@ -92,6 +93,7 @@ describe("session targets", () => {
 		const board = requestSessionTargets("host", [a]);
 		const local = requestSessionTargets(undefined, [a]);
 		targets.mockClear();
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
 		window.dispatchEvent(new Event("focus"));
 		expect(targets.mock.calls).toEqual([
 			[[a, b], "host"],
@@ -100,9 +102,11 @@ describe("session targets", () => {
 		sidebar();
 		local();
 		targets.mockClear();
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
 		window.dispatchEvent(new Event("focus"));
 		expect(targets.mock.calls).toEqual([[[a], "host"]]);
 		board();
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
 		window.dispatchEvent(new Event("focus"));
 		expect(targets).toHaveBeenCalledTimes(1);
 		expect(removed).toHaveBeenCalledWith("focus", expect.any(Function));
@@ -116,7 +120,9 @@ describe("session targets", () => {
 		const target = { path: "/repo", repository: null, head: null };
 		targets.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise).mockResolvedValue({ s: target });
 		requestSessionTargets("host", [row]);
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
 		window.dispatchEvent(new Event("focus"));
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
 		window.dispatchEvent(new Event("focus"));
 		await vi.advanceTimersByTimeAsync(0);
 		first.resolve({ s: null });
@@ -135,7 +141,7 @@ describe("session targets", () => {
 		artwork.mockReturnValueOnce(slow.promise);
 		targets.mockResolvedValueOnce({ s: target }).mockResolvedValueOnce({ s: { ...target, artwork: picture } });
 		requestSessionTargets(undefined, [row]);
-		await vi.advanceTimersByTimeAsync(0);
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
 		window.dispatchEvent(new Event("focus"));
 		await vi.advanceTimersByTimeAsync(0);
 		slow.resolve({ "/repo": null });
@@ -165,5 +171,68 @@ describe("session targets", () => {
 				head: { kind: "branch", name: "stale" },
 			}),
 		).toEqual({ name: "app", artwork: null, head: null });
+	});
+	it("asks again on focus only about rows not asked about for a while, however often the window comes back", async () => {
+		targets.mockResolvedValue({});
+		const rows = Array.from({ length: 30 }, (_, index) => ({
+			sessionPath: `/s/${index}.jsonl`,
+			cwd: `/wt/${index}`,
+		}));
+		const release = requestSessionTargets(undefined, rows);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(targets).toHaveBeenCalledTimes(2);
+		// Switching windows back and forth: each focus inside the wait asks nothing.
+		for (let flip = 0; flip < 10; flip++) {
+			window.dispatchEvent(new Event("focus"));
+			await vi.advanceTimersByTimeAsync(1_000);
+		}
+		expect(targets).toHaveBeenCalledTimes(2);
+		// Past the wait the next focus asks about every row once (a branch switched in a terminal), then waits again.
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
+		window.dispatchEvent(new Event("focus"));
+		window.dispatchEvent(new Event("focus"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(targets).toHaveBeenCalledTimes(4);
+		expect(targets.mock.calls.slice(2).flatMap(([asked]) => asked)).toEqual(rows);
+		// A row whose journal moved is asked at once, focus or not.
+		requestSessionTargets(undefined, [{ ...rows[0], stamp: "2" }])();
+		expect(targets).toHaveBeenCalledTimes(5);
+		release();
+	});
+
+	it("notifies no subscriber and writes no snapshot when an answer says what is already known", async () => {
+		const answer: SessionTargets = {
+			"/s/a.jsonl": {
+				path: "/repo/app",
+				repository: { root: "/repo/app", name: "app" },
+				head: { kind: "branch", name: "main" },
+			},
+		};
+		targets.mockImplementation(async () => structuredClone(answer));
+		artwork.mockImplementation(async () => ({ "/repo/app": { src: PNG, source: "owner" } }));
+		const release = requestSessionTargets(undefined, [{ sessionPath: "/s/a.jsonl", cwd: "/repo/app" }]);
+		await vi.advanceTimersByTimeAsync(0);
+		const before = useSessionTargets.getState();
+		expect(before.artworks[targetKey(undefined, "/repo/app")]).toEqual({ src: PNG, source: "owner" });
+		const listener = vi.fn();
+		const unsubscribe = useSessionTargets.subscribe(listener);
+		const saved = lastRead(undefined, "session-targets");
+		expect(saved).toBeDefined();
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
+		window.dispatchEvent(new Event("focus"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(targets).toHaveBeenCalledTimes(2);
+		expect(listener).not.toHaveBeenCalled();
+		expect(lastRead(undefined, "session-targets")).toBe(saved);
+		expect(useSessionTargets.getState()).toBe(before);
+		// The branch switched: that answer lands, once.
+		answer["/s/a.jsonl"] = { ...answer["/s/a.jsonl"]!, head: { kind: "branch", name: "feature" } };
+		await vi.advanceTimersByTimeAsync(FOCUS_REFRESH_MS);
+		window.dispatchEvent(new Event("focus"));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(listener).toHaveBeenCalledTimes(1);
+		expect(useSessionTargets.getState().artworks).toBe(before.artworks);
+		unsubscribe();
+		release();
 	});
 });

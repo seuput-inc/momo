@@ -4,12 +4,16 @@
  * session's computer (`window.omp.sessions.targets`, routed by `device`, so a paired host's rows and the phone page
  * read the host's facts) for the rows it has not asked about at their journal's stamp, 24 at a time, and then
  * `sessions.artwork` once per repository whose picture was not looked up yet. A window coming back to the front asks
- * again about every row it holds (a branch switched in a terminal writes no journal).
+ * again about every row it holds not asked about in the last `FOCUS_REFRESH_MS` (a branch switched in a terminal
+ * writes no journal). An answer that says what is known changes nothing: no view re-renders and no snapshot is written.
+ * Views read their own part (`useSessionTargetsOn`, `useSessionTargetOf`), never the whole store.
  *
  * The last answers paint the next launch's first frame (`lib/last-read.ts`, one entry per computer: targets without
  * pictures, and the newest pictures by repository), so a row never starts on a letter mark it had a picture for.
  */
+import { useMemo } from "react";
 import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import {
 	SESSION_TARGET_BATCH,
 	type SessionArtwork,
@@ -17,9 +21,15 @@ import {
 	type SessionTargetQuery,
 } from "../../shared/session-target";
 import { lastRead, rememberRead } from "../lib/last-read";
+import { withChanged } from "../lib/same-value";
 
 /** A call that failed (handlers not there yet, a dropped link) may be asked again after this. */
 export const TARGETS_RETRY_MS = 10_000;
+/**
+ * A window coming back to the front asks again only about rows not asked about for this long: switching windows back
+ * and forth asked about every row each time (Windows, 70 worktrees and 20 tabs).
+ */
+export const FOCUS_REFRESH_MS = 15_000;
 /** Pictures kept for the next launch per computer; the rest are looked up again (they are cached there). */
 const PERSISTED_ARTWORKS = 40;
 const SNAPSHOT_KEY = "session-targets";
@@ -36,6 +46,52 @@ interface SessionTargetsState {
 
 export const useSessionTargets = create<SessionTargetsState>(() => ({ targets: {}, artworks: {} }));
 
+/** What `resolveRowTarget` reads. */
+export type SessionTargetMaps = Readonly<SessionTargetsState>;
+const NO_ENTRIES: Readonly<Record<string, never>> = {};
+
+function entriesFrom<T>(record: Readonly<Record<string, T>>, prefix: string): Readonly<Record<string, T>> {
+	const own: Record<string, T> = {};
+	for (const [key, value] of Object.entries(record)) if (key.startsWith(prefix)) own[key] = value;
+	return own;
+}
+
+function entryOf<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
+	const value = record[key];
+	return value === undefined ? NO_ENTRIES : { [key]: value };
+}
+
+/** Both maps narrowed by the selectors: the same objects until an entry they keep changes. */
+function useNarrowed(
+	targets: (state: SessionTargetsState) => SessionTargetsState["targets"],
+	artworks: (state: SessionTargetsState) => SessionTargetsState["artworks"],
+): SessionTargetMaps {
+	const ownTargets = useSessionTargets(useShallow(targets));
+	const ownArtworks = useSessionTargets(useShallow(artworks));
+	return useMemo(() => ({ targets: ownTargets, artworks: ownArtworks }), [ownTargets, ownArtworks]);
+}
+
+/** Every row of one computer (`device` undefined: this one): another computer's answers re-render nothing. */
+export function useSessionTargetsOn(device: string | undefined): SessionTargetMaps {
+	const prefix = targetKey(device, "");
+	return useNarrowed(
+		state => entriesFrom(state.targets, prefix),
+		state => entriesFrom(state.artworks, prefix),
+	);
+}
+
+/** One session's row and its repository's picture (none without a session): another row's answer re-renders nothing. */
+export function useSessionTargetOf(device: string | undefined, sessionPath: string | undefined): SessionTargetMaps {
+	const key = sessionPath === undefined ? undefined : targetKey(device, sessionPath);
+	return useNarrowed(
+		state => (key === undefined ? NO_ENTRIES : entryOf(state.targets, key)),
+		state => {
+			const root = key === undefined ? undefined : state.targets[key]?.repository?.root;
+			return root ? entryOf(state.artworks, targetKey(device, root)) : NO_ENTRIES;
+		},
+	);
+}
+
 /** One row to ask about: its query and the stamp (its journal's time) its answer holds for. */
 export interface SessionTargetRow extends SessionTargetQuery {
 	stamp?: string;
@@ -45,7 +101,8 @@ export interface SessionTargetRow extends SessionTargetQuery {
 interface Lookup {
 	retryAt?: number;
 }
-type TargetLookup = Lookup & Pick<SessionTargetRow, "cwd" | "stamp">;
+/** `at`: when it was asked, for the focus refresh's wait. */
+type TargetLookup = Lookup & Pick<SessionTargetRow, "cwd" | "stamp"> & { at: number };
 const asked = new Map<string, TargetLookup>();
 const askedArtwork = new Map<string, Lookup>();
 /** The rows each computer's views hold, for the ask on focus. */
@@ -119,12 +176,13 @@ function loadArtwork(device: string | undefined, roots: readonly string[]): void
 			.then(answers => {
 				const active = batch.filter(root => askedArtwork.get(targetKey(device, root)) === request);
 				if (!active.length) return;
-				useSessionTargets.setState(state => ({
-					artworks: {
-						...state.artworks,
-						...Object.fromEntries(active.map(root => [targetKey(device, root), answers?.[root] ?? null])),
-					},
-				}));
+				const before = useSessionTargets.getState().artworks;
+				const artworks = withChanged(
+					before,
+					active.map(root => [targetKey(device, root), answers?.[root] ?? null] as const),
+				);
+				if (artworks === before) return;
+				useSessionTargets.setState({ artworks });
 				persist(device);
 			})
 			.catch(() => {
@@ -142,15 +200,16 @@ function loadTargets(device: string | undefined, rows: readonly SessionTargetRow
 		if (!row.sessionPath) continue;
 		const key = targetKey(device, row.sessionPath);
 		const before = asked.get(key);
-		// An unstamped row (a tab or the work board) accepts any answer for the same folder.
+		// An unstamped row (a tab or the work board) accepts any answer for the same folder; a refresh asks again about
+		// a row only once its last ask is `FOCUS_REFRESH_MS` old.
 		if (
-			!refresh &&
 			before?.cwd === row.cwd &&
 			reusable(before, now) &&
-			(row.stamp === undefined || before.stamp === row.stamp)
+			(row.stamp === undefined || before.stamp === row.stamp) &&
+			(!refresh || (now >= before.at && now - before.at < FOCUS_REFRESH_MS))
 		)
 			continue;
-		const request: TargetLookup = { cwd: row.cwd, stamp: row.stamp };
+		const request: TargetLookup = { cwd: row.cwd, stamp: row.stamp, at: now };
 		asked.set(key, request);
 		fresh.push({ row, key, request });
 	}
@@ -176,14 +235,18 @@ function loadTargets(device: string | undefined, rows: readonly SessionTargetRow
 						pictures[key] = target.artwork;
 					} else missing.add(root);
 				}
-				useSessionTargets.setState(state => ({
-					targets: {
-						...state.targets,
-						...Object.fromEntries(active.map(({ key, row }) => [key, received[row.sessionPath] ?? null])),
-					},
-					artworks: { ...state.artworks, ...pictures },
-				}));
-				persist(device);
+				const state = useSessionTargets.getState();
+				const next = {
+					targets: withChanged(
+						state.targets,
+						active.map(({ key, row }) => [key, received[row.sessionPath] ?? null] as const),
+					),
+					artworks: withChanged(state.artworks, Object.entries(pictures)),
+				};
+				if (next.targets !== state.targets || next.artworks !== state.artworks) {
+					useSessionTargets.setState(next);
+					persist(device);
+				}
 				const known = useSessionTargets.getState().artworks;
 				loadArtwork(
 					device,
@@ -212,7 +275,7 @@ export function requestSessionTargets(device: string | undefined, rows: readonly
 	};
 }
 
-/** Asks again about every row any view holds (the window came back to the front). */
+/** Asks again about every row any view holds not asked about for `FOCUS_REFRESH_MS` (the window came back to the front). */
 function refreshSessionTargets(): void {
 	const byDevice = new Map<string | undefined, Map<string, SessionTargetRow>>();
 	for (const { device, rows } of held) {
