@@ -38,9 +38,11 @@ pub(crate) fn tab_released(tab: &str) {
     crate::terminal::local().release(|owner| owner.ends_with(&suffix));
 }
 
-/// Window `win` closed: its quick terminal and any tab terminals it still owned end.
+/// Window `win` closed: its quick terminal and any tab terminals it still owned end, and its Logs panel's live lines
+/// stop.
 pub(crate) fn window_closed(win: i64) {
     super::fs::window_closed(win);
+    crate::logs::window_closed(win);
     let prefix = format!("{win}:");
     crate::terminal::local().release(|owner| owner.starts_with(&prefix));
 }
@@ -372,6 +374,34 @@ mod tests {
                 .owners()
                 .contains(&"1:~scratch".to_owned())
         );
+    }
+
+    /// A window that closes with its Logs panel open follows the live lines no more; another window still does.
+    #[tokio::test]
+    async fn a_closed_window_stops_following_the_log_lines() {
+        // The followers are the process's; `hub::desktop`'s log test reads them under the same lock.
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let follow = |win: i64| {
+            let ctx = IpcContext {
+                caller: crate::ipc::Caller {
+                    key: format!("w{win}"),
+                    window: Some(win),
+                    conn_id: None,
+                    device_id: None,
+                    schedule_reservation_id: None,
+                    native_window: None,
+                },
+                user_data: None,
+            };
+            crate::logs::ipc_snapshot(ctx, vec![json!({ "follow": true })])
+        };
+        follow(9_101).await.unwrap();
+        follow(9_102).await.unwrap();
+        window_closed(9_101);
+        let left = crate::logs::followers(|_| false);
+        assert!(!left.contains(&9_101), "{left:?}");
+        assert!(left.contains(&9_102), "{left:?}");
+        crate::logs::window_closed(9_102);
     }
 
     #[test]

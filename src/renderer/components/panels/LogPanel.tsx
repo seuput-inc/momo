@@ -1,6 +1,8 @@
 /**
  * Log panel: subscribes to batched `log:line` IPC, keeps a 1000-line ring buffer,
- * with search/level filters and pin-aware auto-scroll.
+ * with search/level filters and pin-aware auto-scroll. The core sends `log:line` only
+ * to a window that follows the lines: the panel's snapshot asks to follow them, and
+ * the window's last panel to close stops them.
  */
 
 import { ArrowDown, Download, ScrollText } from "lucide-react";
@@ -28,6 +30,9 @@ const LEVEL_CLASS: Record<LogLevel, string> = {
 };
 
 const LEVEL_OPTIONS = ["all", "info", "warn", "error"] as const;
+
+/** This window's open log panels; the live lines follow while one is open. */
+let openPanels = 0;
 
 function detectLevel(text: string): LogLevel {
 	const lower = text.toLowerCase();
@@ -59,15 +64,21 @@ export function LogPanel() {
 	const reload = useCallback((): void => {
 		setError(null);
 		void window.omp.runtime
-			.logSnapshot()
+			.logSnapshot({ follow: true })
 			.then(applyBatch)
 			.catch(cause => setError(errorDetail(cause)));
 	}, [applyBatch]);
 
 	useEffect(() => {
 		const unsubscribe = window.omp.events.onLogBatch(applyBatch);
+		openPanels += 1;
 		reload();
-		return unsubscribe;
+		return () => {
+			unsubscribe();
+			openPanels -= 1;
+			// A failure has nobody to tell: a core that cannot answer keeps no follower either.
+			if (openPanels === 0) void window.omp.runtime.logSnapshot({ follow: false }).catch(() => undefined);
+		};
 	}, [applyBatch, reload]);
 
 	const filtered = useMemo(() => {

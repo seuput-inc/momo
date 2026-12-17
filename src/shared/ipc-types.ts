@@ -3093,7 +3093,11 @@ export interface OmpApi {
 		/** Best-effort fire-and-forget reporting so fatal render paths never wait on IPC. */
 		report(error: RuntimeErrorReport): void;
 		logPath(): Promise<string>;
-		logSnapshot(): Promise<LogBatch>;
+		/**
+		 * The latest omp log lines. `follow: true` also sends this window the live lines (`onLogBatch`) from now on,
+		 * `follow: false` stops them and answers an empty batch.
+		 */
+		logSnapshot(options?: { follow?: boolean }): Promise<LogBatch>;
 		/** Last `maxLines` runtime-error lines for the feedback dialog's opt-in diagnostics. */
 		logTail(maxLines: number): Promise<string[]>;
 		/** The redacted diagnostics text Settings › Updates & about previews and copies: versions, machine setup, last runtime-log lines. */
