@@ -29,7 +29,7 @@ pub(super) struct Document<'a> {
     pub(super) tags: String,
     paths: String,
     pub(super) body: &'a str,
-    manual: bool,
+    pub(super) manual: bool,
 }
 
 impl<'a> Document<'a> {
@@ -46,6 +46,7 @@ impl<'a> Document<'a> {
             && first.trim() == "---"
         {
             let mut list: Option<&mut String> = None;
+            let mut block_description = false;
             let mut offset = first.len() + 1;
             for line in rest.split_inclusive('\n') {
                 offset += line.len();
@@ -53,6 +54,16 @@ impl<'a> Document<'a> {
                     doc.body = text[offset..].trim();
                     break;
                 }
+                if block_description && line.starts_with(char::is_whitespace) {
+                    if let Some(description) = &mut doc.description {
+                        if !description.is_empty() {
+                            description.push(' ');
+                        }
+                        description.push_str(line.trim());
+                    }
+                    continue;
+                }
+                block_description = false;
                 if let Some(values) = list.as_mut()
                     && let Some(item) = line.trim_start().strip_prefix("- ")
                 {
@@ -64,6 +75,10 @@ impl<'a> Document<'a> {
                     let value = value.trim();
                     match field.trim() {
                         "name" => doc.name = Some(value.trim_matches(['\'', '"']).to_owned()),
+                        "description" if matches!(value, ">" | ">-" | ">+" | "|" | "|-" | "|+") => {
+                            block_description = true;
+                            doc.description = Some(String::new());
+                        }
                         "description" => {
                             doc.description = Some(
                                 serde_json::from_str::<String>(value)
@@ -82,13 +97,14 @@ impl<'a> Document<'a> {
                                 let _ = write!(values, " {value}");
                             }
                         }
-                        "disable-model-invocation" => {
+                        "disable-model-invocation" | "hidden" => {
                             // A YAML comment starts after whitespace, outside the plain scalar.
                             let flag = value
                                 .split_once('#')
                                 .filter(|(before, _)| before.ends_with(char::is_whitespace))
                                 .map_or(value, |(before, _)| before.trim_end());
-                            doc.manual |= flag.eq_ignore_ascii_case("true");
+                            doc.manual |=
+                                flag.trim_matches(['\'', '"']).eq_ignore_ascii_case("true");
                         }
                         _ => (),
                     }
@@ -157,8 +173,56 @@ fn path_match(a: &str, b: &str) -> bool {
     a == b || suffix(a, b) || suffix(b, a) || (b.ends_with('/') && a.starts_with(b))
 }
 
+// A word in prose, a path or a filename may also be a pack skill (wizard,
+// research, ecc). Preserve internal punctuation and leading dots in paths.
+fn pack_invocations(focus: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    // Only a leading command is an invocation. Elsewhere /wizard can be an HTTP route.
+    if let Some(name) = focus
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.strip_prefix('/'))
+    {
+        names.insert(name.to_owned());
+    }
+    let mut previous = ("", "");
+    for token in focus
+        .split_whitespace()
+        .map(|word| {
+            word.trim_matches(['`', '*', '"', '\'', '(', ')', '[', ']', ',', '!', '?', ':'])
+                .trim_end_matches('.')
+        })
+        .filter(|token| *token != "the")
+    {
+        let name = token
+            .strip_prefix('$')
+            .or_else(|| token.strip_prefix("skill://"))
+            .or_else(|| match (previous.0, previous.1, token) {
+                (verb, "skill", name) | (verb, name, "skill")
+                    if matches!(verb, "use" | "invoke" | "apply" | "run" | "load" | "read") =>
+                {
+                    Some(name)
+                }
+                (name, "스킬" | "스킬을" | "스킬로", action)
+                    if ["사용", "실행", "적용", "호출", "써", "읽"]
+                        .iter()
+                        .any(|v| action.starts_with(v)) =>
+                {
+                    Some(name)
+                }
+                _ => None,
+            });
+        if let Some(name) = name {
+            names.insert(capabilities::identifier(name).to_owned());
+        }
+        previous = (previous.1, token);
+    }
+    names
+}
+
 struct Intent {
     focus: String,
+    invocations: BTreeSet<String>,
     verification: bool,
     words: BTreeSet<String>,
     paths: BTreeSet<String>,
@@ -168,9 +232,7 @@ impl Intent {
     fn new(text: &str) -> Self {
         // A worker brief often ends with long test inventories and constraints.
         // Retain file references beyond the lead, never score the tail as prose.
-        let text = capabilities::request_body(text)
-            .to_lowercase()
-            .replace('\\', "/");
+        let text = capabilities::request_body(text).to_lowercase();
         let lead = text
             .lines()
             .map(str::trim)
@@ -195,8 +257,9 @@ impl Intent {
             || focus.contains("상태 머신");
         Self {
             verification,
+            invocations: pack_invocations(&focus),
             words: words(&focus),
-            paths: paths(&text).map(str::to_owned).collect(),
+            paths: paths(&text.replace('\\', "/")).map(str::to_owned).collect(),
             focus,
         }
     }
@@ -209,6 +272,13 @@ impl Intent {
     fn score(&self, name: &str, hint: &Hint, freq: &Frequencies<'_>) -> usize {
         if hint.manual {
             return 0;
+        }
+        if hint.named_only {
+            return if self.invocations.contains(name) {
+                10000
+            } else {
+                0
+            };
         }
         if (name != "momo" || self.focus.contains("skill://momo") || self.focus.contains("$momo"))
             && self
@@ -315,18 +385,22 @@ impl Intent {
     }
 }
 
-struct Hint {
+pub(super) struct Hint {
     digest: String,
     length: usize,
     summary: String,
     weights: BTreeMap<String, usize>,
     paths: Vec<String>,
     manual: bool,
+    named_only: bool,
 }
 
 impl Hint {
     fn new(name: &str, text: &str) -> Self {
-        let doc = Document::parse(text);
+        Self::from_document(name, text, &Document::parse(text), false)
+    }
+
+    pub(super) fn from_document(name: &str, text: &str, doc: &Document, named_only: bool) -> Self {
         let description = doc
             .description
             .as_deref()
@@ -336,21 +410,29 @@ impl Hint {
         let tags = &doc.tags[..doc.tags.floor_char_boundary(2048)];
         let patterns = &doc.paths[..doc.paths.floor_char_boundary(2048)];
         let mut weights = BTreeMap::new();
-        for (text, weight) in [(description, 3), (name, 4), (tags, 6)] {
-            weights.extend(words(text).into_iter().map(|word| (word, weight)));
+        let mut path_hints = Vec::new();
+        // Pack descriptions are broad (e.g. "UI layout"). They are searchable
+        // on demand, but must not change local routing scores or trigger a
+        // procedure without its name. Keep the two CLI topics' existing rules.
+        if !named_only && !doc.manual {
+            for (text, weight) in [(description, 3), (name, 4), (tags, 6)] {
+                weights.extend(words(text).into_iter().map(|word| (word, weight)));
+            }
+            path_hints.extend(
+                [description, patterns]
+                    .into_iter()
+                    .flat_map(paths)
+                    .map(str::to_lowercase),
+            );
         }
-        let paths = [description, patterns]
-            .into_iter()
-            .flat_map(paths)
-            .map(str::to_lowercase)
-            .collect();
         Self {
             digest: crate::sha256_hex(text.as_bytes()),
             summary: Capability::summary(description),
             length: description.chars().count(),
             weights,
-            paths,
+            paths: path_hints,
             manual: doc.manual,
+            named_only,
         }
     }
 }
@@ -472,7 +554,7 @@ impl AgentControl {
 
 enum Source {
     Local { target: Arc<Target>, key: String },
-    Builtin(&'static str),
+    Builtin(Arc<str>),
 }
 struct Candidate {
     name: String,
@@ -493,7 +575,10 @@ impl Candidate {
         Capability {
             kind: CapabilityKind::Skill,
             name: self.name.clone(),
-            when: self.hint.summary.clone(),
+            when: match self.reference.strip_prefix("builtin ") {
+                Some(pack) => format!("{pack}: {}", self.hint.summary),
+                None => self.hint.summary.clone(),
+            },
             status: CapabilityStatus::Ready,
             call_hint: self.reference.clone(),
             read_only: true,
@@ -575,7 +660,7 @@ fn choose<'a>(
     intent: &Intent,
 ) -> Option<(&'a Candidate, String)> {
     let mut freq = Frequencies::default();
-    for candidate in candidates.iter().filter(|c| !c.hint.manual) {
+    for candidate in candidates.iter().filter(|c| !c.hint.weights.is_empty()) {
         freq.add(candidate.hint.weights.keys());
     }
     let scores: Vec<_> = candidates
@@ -630,6 +715,20 @@ fn render(mut out: String, selected: Option<(String, String)>, worker: bool) -> 
 const OPEN: &str = "<momo-routed-skills>";
 const CLOSE: &str = "</momo-routed-skills>";
 
+// ponytail.ts matches the entire input. Even an index or a warning appended
+// to these controls prevents the extension from switching the mode off.
+fn ponytail_control(message: &str) -> bool {
+    let command = message
+        .trim_start()
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | '?'));
+    command.eq_ignore_ascii_case("stop ponytail")
+        || command.eq_ignore_ascii_case("normal mode")
+        || command
+            .split_whitespace()
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("/ponytail"))
+}
+
 impl AgentControl {
     /// Only the first line of the injected note can identify routed skills.
     pub(crate) fn routed_skill_names(note: &str) -> Option<Vec<String>> {
@@ -679,7 +778,7 @@ impl AgentControl {
         stock: bool,
     ) -> String {
         if message.trim().is_empty()
-            || message.trim_start().starts_with('/')
+            || ponytail_control(message)
             || caller.device.is_some()
             || caller.viewing
             || worker.is_some_and(|tab| tab.device.is_some() || !tab.still_new_worker())
@@ -695,9 +794,23 @@ impl AgentControl {
         tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
             let child = child.as_ref();
-            let Some(candidates) = control.skill_candidates(&caller, child) else {
+            let Some(mut candidates) = control.skill_candidates(&caller, child) else {
                 return String::new();
             };
+            // Candidates arrive in bot, project, global, then built-in order.
+            let mut names = BTreeSet::new();
+            candidates.retain(|c| names.insert(c.name.clone()));
+            // Leave slash commands alone unless the command itself invokes
+            // a visible pack skill. Its arguments cannot invoke another one.
+            if let Some(command) = message.trim_start().strip_prefix('/') {
+                let name = command.split_whitespace().next().unwrap_or_default();
+                candidates.retain(|c| {
+                    c.hint.named_only && !c.hint.manual && c.name.eq_ignore_ascii_case(name)
+                });
+                if candidates.is_empty() {
+                    return String::new();
+                }
+            }
             let target = child.unwrap_or(&caller);
             let key = session_key(&control, target);
             let (source, _) = capabilities::source(&control, target);
@@ -712,7 +825,10 @@ impl AgentControl {
             });
             let mut out = if !stock && child.is_none() {
                 capabilities::render(&capabilities::inventory(
-                    candidates.iter().map(Candidate::capability),
+                    candidates
+                        .iter()
+                        .filter(|c| !c.hint.manual)
+                        .map(Candidate::capability),
                     servers,
                 ))
             } else {
@@ -850,14 +966,26 @@ impl AgentControl {
                 });
             }
         }
-        // Built-in CLI topics are available in every local session.
-        for ((name, text), hint) in BUILTINS.iter().zip(TOPICS.iter()) {
+        let target = child.unwrap_or(caller);
+        let active = self.session_builtins(Some(&target.cwd), target.session_path.as_deref());
+        for skill in active.iter() {
             result.push(Candidate {
-                name: (*name).to_owned(),
-                hint: hint.clone(),
-                reference: format!("momo skills get {name}"),
-                source: Source::Builtin(text),
+                name: skill.name.clone(),
+                hint: skill.hint.clone(),
+                reference: format!("builtin {}", skill.pack),
+                source: Source::Builtin(skill.text.clone()),
             });
+        }
+        // Standalone control services without desktop resources still have the CLI topics.
+        if active.iter().next().is_none() {
+            for ((name, text), hint) in BUILTINS.iter().zip(TOPICS.iter()) {
+                result.push(Candidate {
+                    name: (*name).to_owned(),
+                    hint: hint.clone(),
+                    reference: format!("momo skills get {name}"),
+                    source: Source::Builtin(Arc::from(*text)),
+                });
+            }
         }
         Some(result)
     }

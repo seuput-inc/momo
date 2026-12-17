@@ -39,7 +39,7 @@ impl Target {
 struct Request {
     action: String,
     cwd: Option<String>,
-    scope: Option<Scope>,
+    scope: Option<RequestedScope>,
     bot: Option<String>,
     name: Option<String>,
     source: Option<String>,
@@ -76,9 +76,11 @@ impl AgentControl {
 
     fn hub_target(&self, request: &Request) -> R<Target> {
         match request.scope {
-            Some(Scope::Global) => self.global_target(),
-            Some(Scope::Project) => self.project_target(required("cwd", &request.cwd)?),
-            Some(Scope::Bot) => {
+            Some(RequestedScope::Local(Scope::Global)) => self.global_target(),
+            Some(RequestedScope::Local(Scope::Project)) => {
+                self.project_target(required("cwd", &request.cwd)?)
+            }
+            Some(RequestedScope::Local(Scope::Bot)) => {
                 let id = required("bot", &request.bot)?;
                 let bot = self.bot_named(id)?;
                 if bot.moving.is_some() || bot.id != id {
@@ -86,15 +88,19 @@ impl AgentControl {
                 }
                 Target::new(Path::new(&bot.folder), Scope::Bot, Some(id))
             }
+            Some(RequestedScope::Builtin) => fail(READ_ONLY),
             None => fail("Choose a skill scope."),
         }
     }
 
     fn inventory(&self, request: &Request) -> R<Value> {
         let mut targets = vec![self.global_target()?];
-        if let Some(cwd) = &request.cwd
-            && let Ok(target) = self.project_target(cwd)
-        {
+        let project = request
+            .cwd
+            .as_deref()
+            .and_then(|cwd| self.project_target(cwd).ok());
+        let active = self.active_builtins(project.as_ref().and_then(|t| t.folder.to_str()));
+        if let Some(target) = project {
             targets.push(target);
         }
         let mut bots = vec![];
@@ -107,14 +113,27 @@ impl AgentControl {
             }
         }
         let (rows, unavailable) = self.skills.relock().inventory_rows(targets);
+        let builtins = active
+            .iter()
+            .map(|s| {
+                let mut row = s.summary();
+                row["description"] = json!(s.description);
+                row["location"] = json!(s.location);
+                row["enabled"] = json!(true);
+                row
+            })
+            .collect::<Vec<_>>();
         Ok(
-            json!({"skills":rows,"catalog":source::catalog(""),"bots":bots,"unavailable":unavailable}),
+            json!({"skills":rows,"builtins":builtins,"catalog":source::catalog(""),"bots":bots,"unavailable":unavailable}),
         )
     }
 
     pub(in crate::agentctl::service::work) async fn skill_hub(&self, params: Value) -> R<Value> {
         let request: Request = serde_json::from_value(params)
             .map_err(|_| Fail::Tool("Invalid skill hub request.".into()))?;
+        if request.scope == Some(RequestedScope::Builtin) && request.action != "preview" {
+            return fail(READ_ONLY);
+        }
         // Don't hold the bot lifecycle or skill journal locks across a download.
         let candidate = if matches!(request.action.as_str(), "scan" | "install") {
             let candidate = source::fetch(required("source", &request.source)?, None).await?;
@@ -142,6 +161,20 @@ impl AgentControl {
     fn run_hub(&self, request: Request, candidate: Option<source::Candidate>) -> R<Value> {
         if request.action == "list" {
             return self.inventory(&request);
+        }
+        if request.scope == Some(RequestedScope::Builtin) {
+            let name = required("name", &request.name)?;
+            let cwd = request
+                .cwd
+                .as_deref()
+                .filter(|cwd| self.project_target(cwd).is_ok());
+            let skills = self.active_builtins(cwd);
+            let Some(skill) = skills.iter().find(|s| s.name == name) else {
+                return fail("Skill not found.");
+            };
+            let mut preview = History::default().preview(&skill.text);
+            preview["versions"] = json!([]);
+            return Ok(preview);
         }
         let target = self.hub_target(&request)?;
         let mut store = self.skills.relock();

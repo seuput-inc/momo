@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -22,6 +22,13 @@ const observer = `export default pi => pi.on("session_start", async () => {
   const level = process.env.PONYTAIL_PROBE_SET;
   if (level) {
    if (!command) throw new Error("Missing /ponytail command");
+   // The desktop forwards these messages unchanged (stock_skill_note in the native regression).
+   for (const text of ["stop ponytail", "  STOP Ponytail?!  ", "normal mode."]) {
+    await runner.emitInput(text, undefined, "rpc");
+    if ((await prompt()).includes("PONYTAIL MODE ACTIVE")) throw new Error("Mode still active after " + text);
+    await command.handler("full", runner.createCommandContext());
+    if (!(await prompt()).includes("PONYTAIL MODE ACTIVE")) throw new Error("Mode did not restart");
+   }
    await command.handler(level, runner.createCommandContext());
    await session.sessionManager.ensureOnDisk();
    await session.sessionManager.flush();
@@ -152,7 +159,15 @@ it.skipIf(!existsSync(INSTALLED_OMP)).each([
 				);
 			}
 			await omp(project, "plugin", "marketplace", "add", market);
+			// Pin the two registry locations and ownership fields the native hub reads before a session exists.
+			const registry = join(scope === "user" ? home : project, ".omp", "plugins", "installed_plugins.json");
+			const installed = () => {
+				const record = JSON.parse(readFileSync(registry, "utf8"));
+				expect(record.version).toEqual(expect.any(Number));
+				return record.plugins["ponytail@ponytail"][0];
+			};
 			await omp(project, "plugin", "install", "ponytail@ponytail", "--scope", scope);
+			expect(installed().enabled).not.toBe(false);
 			const enabled = await discover();
 			expect(enabled.found.map(([name]) => name)).toEqual(names.map(name => `skill:${name}`));
 			expect(enabled.found.every(([, file]) => realpathSync(file).startsWith(home))).toBe(true);
@@ -160,6 +175,7 @@ it.skipIf(!existsSync(INSTALLED_OMP)).each([
 			expect(enabled.command).toBe(false);
 			expect(enabled.initial).not.toContain("PONYTAIL MODE ACTIVE");
 			await omp(project, "plugin", "disable", "ponytail@ponytail", "--scope", scope);
+			expect(installed().enabled).toBe(false);
 			const disabled = await discover();
 			expect(disabled).toMatchObject({ found: [], hooks: 0, command: false });
 			expect(disabled.initial).not.toContain("PONYTAIL MODE ACTIVE");

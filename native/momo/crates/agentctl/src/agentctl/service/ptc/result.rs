@@ -188,11 +188,13 @@ pub(super) fn finish(
             } else {
                 result["truncated"] = json!(true);
                 let (id, _) = path.split_once('/').unwrap_or((path, ""));
-                if plan
-                    .steps
-                    .iter()
-                    .any(|s| s.id == id && s.tool == PtcTool::Mcp)
-                    && let Some(text) = value.as_str().or_else(|| value["output"].as_str())
+                // A selected skill body can exceed the receipt by itself. Return
+                // its UTF-8 prefix under the same budget as an MCP text result.
+                if plan.steps.iter().any(|s| {
+                    s.id == id
+                        && (s.tool == PtcTool::Mcp
+                            || (s.tool == PtcTool::Skill && path.ends_with("/content")))
+                }) && let Some(text) = value.as_str().or_else(|| value["output"].as_str())
                     && let Some(room) = remaining.checked_sub(n - size(&json!(text)) + 2)
                 {
                     let clipped = prefix(text, room);

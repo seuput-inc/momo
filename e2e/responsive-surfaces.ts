@@ -2399,6 +2399,32 @@ export const SURFACES: readonly Surface[] = [
 		}),
 	),
 	{
+		id: "settings-builtin-skills",
+		area: "B",
+		title: "Settings › Skills, built-in packs",
+		when: () => false,
+		open: async (page, look) => {
+			await openDrawer(page, look);
+			await page.locator('[data-destination="settings"]').first().click();
+			await page.locator('[data-settings-section="tools"]').click();
+			const hub = page.locator("[data-skills-hub]");
+			await hub.locator("select").first().selectOption("builtin");
+			for (const name of [
+				"momo",
+				"momo-formal-verify",
+				"ponytail",
+				"poteto-mode",
+				"grilling",
+				"better-ui",
+				"rust-patterns",
+			]) {
+				await expect(hub.locator(`[data-skill="${name}"]`)).toHaveCount(1);
+			}
+		},
+		ready: "[data-skills-hub] [data-skill]",
+		parity: { session: "work" },
+	},
+	{
 		id: "settings-accounts",
 		area: "B",
 		title: "Settings › Accounts, connected accounts by provider",

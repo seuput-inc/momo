@@ -1482,3 +1482,50 @@ async fn old_journal_without_sources_loads_but_does_not_replay_unverified_excerp
     );
     ctl.host.port().close();
 }
+
+#[tokio::test]
+async fn builtin_plan_discovers_and_reads_manual_skills_on_every_backend() {
+    use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
+    for backend in [
+        BackendId::Omp,
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(DirectApiProvider::Anthropic),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctl = local_host_on(dir.path(), json!({}), backend);
+        ctl.set_builtin_packs(|| {
+            vec![(
+                "pstack",
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../../resources/momo-builtin/pstack/skills"),
+            )]
+        });
+        let plan = json!({"steps":[
+            {"id":"f","tool":"momo_find","args":{"query":"poteto-mode","kinds":["skill"]}},
+            {"id":"m","tool":"momo_skill","args":{"action":"match","scope":"builtin","query":"pstack-tdd"}},
+            {"id":"v","tool":"momo_skill","args":{"action":"view","scope":"builtin","name":"poteto-mode"}}
+        ],"select":["f/skill/0/name","f/skill/0/pack","m/skills/0/name","m/skills/0/hidden","v/scope","v/content"]});
+        let answer = ctl
+            .run("a", "momo_ptc", plan, Some(parent("builtin")))
+            .await;
+        assert!(!answer.is_error, "{backend}: {}", answer.text);
+        let data: Value = serde_json::from_str(&answer.text).unwrap();
+        let selected = &data["selected"];
+        assert_eq!(selected["f/skill/0/name"], "poteto-mode");
+        assert_eq!(selected["f/skill/0/pack"], "pstack");
+        assert_eq!(selected["m/skills/0/name"], "pstack-tdd");
+        assert_eq!(selected["m/skills/0/hidden"], true);
+        assert_eq!(selected["v/scope"], "builtin");
+        assert_eq!(data["truncated"], true);
+        assert!(answer.text.len() <= OUTPUT);
+        assert!(
+            selected["v/content"]
+                .as_str()
+                .unwrap()
+                .contains("# Poteto mode")
+        );
+        ctl.host.port().close();
+    }
+}

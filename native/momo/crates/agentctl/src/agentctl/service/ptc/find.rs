@@ -76,7 +76,8 @@ fn local_skill<'a>(list: &'a Value, cap: &Capability) -> Option<&'a Value> {
     list["skills"]
         .as_array()?
         .iter()
-        .find(|s| s["name"] == cap.name && s["scope"] == scope && s.get("error").is_none())
+        .find(|s| s["name"] == cap.name)
+        .filter(|s| s["scope"] == scope && s.get("error").is_none())
 }
 
 // Explicit matching must not consume the session's automatic skill disclosure.
@@ -137,7 +138,11 @@ pub(in crate::agentctl::service) async fn find(
                         if let Some(skill) = local_skill(&list, cap) {
                             let scope = skill["scope"].as_str()?;
                             entry["scope"] = json!(scope);
-                            entry["version"] = skill["version"].clone();
+                            for key in ["version", "pack", "hidden"] {
+                                if let Some(value) = skill.get(key) {
+                                    entry[key] = value.clone();
+                                }
+                            }
                             entry["call_hint"] = json!(format!(
                                 "momo_skill action=view scope={scope} name={}",
                                 cap.name

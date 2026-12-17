@@ -281,6 +281,7 @@ pub struct Inner {
     /// One change of a bot's memory files at a time (Orca's per-bot queue): a tidy-up, a turn end's guard and the
     /// owner's write never interleave. Taken before `items`; never held across an await.
     pub memory_queue: Mutex<()>,
+    builtin_skills: work::skills::Builtins,
     skills: Mutex<work::skills::Store>,
     items: Mutex<Items>,
     revocations: Revocations,
@@ -493,6 +494,7 @@ impl AgentControl {
             bots: Mutex::new(Bots::new(files.bots.clone())),
             bot_moves: Default::default(),
             memory_queue: Mutex::new(()),
+            builtin_skills: Default::default(),
             skills: Mutex::new(work::skills::Store::new(files.items.as_deref())),
             revocations: items.revocations.clone(),
             items: Mutex::new(items),

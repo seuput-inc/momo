@@ -1,6 +1,8 @@
 //! The Skills Hub and momo_skill share Momo's files and revision journal.
 //! A backend may discover these files, but never selects the write destination.
 mod attribution;
+mod builtin;
+pub(crate) use builtin::Builtins;
 pub(super) mod episode;
 mod history;
 mod hub;
@@ -60,6 +62,17 @@ impl Scope {
     }
 }
 
+// A built-in may be requested, but can never be a writable Target.
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum RequestedScope {
+    Builtin,
+    #[serde(untagged)]
+    Local(Scope),
+}
+
+const READ_ONLY: &str = "Built-in skills are read-only.";
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Args {
@@ -69,7 +82,7 @@ pub(crate) struct Args {
     owner_authored: bool,
     #[serde(skip)]
     session: Option<attribution::SessionId>,
-    scope: Option<Scope>,
+    scope: Option<RequestedScope>,
     name: Option<String>,
     description: Option<String>,
     body: Option<String>,
@@ -142,21 +155,27 @@ impl AgentControl {
         {
             return fail("momo_skill needs a local chat with a working folder.");
         }
+        if args.scope == Some(RequestedScope::Builtin)
+            && !matches!(args.action.as_str(), "view" | "list")
+        {
+            return fail(READ_ONLY);
+        }
         if args.action == "catalog" {
             return Ok(source::catalog(args.query.as_deref().unwrap_or("")).to_string());
         }
         let bot = self.skill_bot(caller);
-        if args.scope == Some(Scope::Bot) && bot.is_none() {
+        if args.scope == Some(RequestedScope::Local(Scope::Bot)) && bot.is_none() {
             return fail("Bot scope requires a bot chat.");
         }
-        let scope = args.scope.unwrap_or(if bot.is_some() {
-            Scope::Bot
-        } else {
-            Scope::Project
-        });
+        let scope = match args.scope {
+            Some(RequestedScope::Local(scope)) => scope,
+            _ if bot.is_some() => Scope::Bot,
+            _ => Scope::Project,
+        };
         if scope == Scope::Project
             && self.project_is_home(&caller.cwd)
             && !matches!(args.action.as_str(), "scan" | "list")
+            && !(args.action == "view" && !matches!(args.scope, Some(RequestedScope::Local(_))))
         {
             return fail("Skills under the home folder require global scope.");
         }
@@ -247,7 +266,6 @@ impl AgentControl {
         candidate: Option<source::Candidate>,
     ) -> R<String> {
         let _lifecycle = self.bot_moves.blocking_read();
-        let mut store = self.skills.relock();
         let state = self.host.state();
         if !state.enabled
             || !state.tabs.iter().any(|tab| {
@@ -263,9 +281,53 @@ impl AgentControl {
             return fail("The local session or its skill folder changed.");
         }
         let target = |scope| hub::Target::new(self.skill_folder(caller, scope), scope, bot);
+        let local_scopes = [Scope::Bot, Scope::Project, Scope::Global]
+            .into_iter()
+            .filter(|&s| {
+                args.scope
+                    .is_none_or(|scope| scope == RequestedScope::Local(s))
+                    && (s != Scope::Bot || bot.is_some())
+                    && (s != Scope::Project || !self.project_is_home(&caller.cwd))
+            });
         if args.action != "list" {
             let name = required("name", &args.name)?;
+            let mut scope = scope;
+            if args.action == "view" {
+                let mut found = None;
+                for s in local_scopes {
+                    if bot_files::inside(self.skill_folder(caller, s), &s.file(name))?.is_file() {
+                        found = Some(s);
+                        break;
+                    }
+                }
+                if let Some(local) = found {
+                    scope = local;
+                } else {
+                    if !matches!(args.scope, Some(RequestedScope::Local(_)))
+                        && let Some(skill) = self
+                            .active_builtins(Some(&caller.cwd))
+                            .iter()
+                            .find(|s| s.name == name)
+                    {
+                        let mut view = skill.summary();
+                        view["content"] = json!(&*skill.text);
+                        return Ok(view.to_string());
+                    }
+                    return fail("Skill not found.");
+                }
+            }
             let target = target(scope)?;
+            if args.scope.is_none()
+                && matches!(args.action.as_str(), "patch" | "delete" | "record_outcome")
+                && !bot_files::inside(&target.folder, &scope.file(name))?.is_file()
+                && self
+                    .active_builtins(Some(&caller.cwd))
+                    .iter()
+                    .any(|s| s.name == name)
+            {
+                return fail(READ_ONLY);
+            }
+            let mut store = self.skills.relock();
             if let Some(candidate) = candidate {
                 let existing = store.owner_skill(&target, name)?;
                 if existing.as_ref().map(|s| s.history.version()) != args.version
@@ -283,14 +345,9 @@ impl AgentControl {
             return Ok(result.to_string());
         }
         let mut rows = Vec::new();
-        for s in [Scope::Bot, Scope::Project, Scope::Global] {
-            if args.scope.is_some_and(|scope| scope != s)
-                || (s == Scope::Bot && bot.is_none())
-                || (s == Scope::Project && self.project_is_home(&caller.cwd))
-            {
-                continue;
-            }
+        for s in local_scopes {
             let target = target(s)?;
+            let mut store = self.skills.relock();
             for name in names(&target.folder, s)? {
                 match store.summary(&target.folder, s, &target.key(&name), &name) {
                     Ok(Some(summary)) => rows.push(summary),
@@ -300,6 +357,13 @@ impl AgentControl {
                     ),
                 }
             }
+        }
+        if !matches!(args.scope, Some(RequestedScope::Local(_))) {
+            rows.extend(
+                self.active_builtins(Some(&caller.cwd))
+                    .iter()
+                    .map(builtin::Skill::summary),
+            );
         }
         Ok(json!({"skills":rows}).to_string())
     }
