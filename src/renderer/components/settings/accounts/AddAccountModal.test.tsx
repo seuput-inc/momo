@@ -4,10 +4,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RegisteredAccount } from "../../../../shared/accounts";
+import type { RpcCommand } from "../../../../shared/rpc-types";
 import { I18nProvider, loadLocale, setLanguageOverride } from "../../../lib/i18n";
 import { createAccountsStore } from "../../../stores/accounts";
 import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../../stores/tabs";
+import type * as ClaudeConnection from "../providers/ClaudeConnection";
 import { useProviderConnection } from "../providers/ClaudeConnection";
 import type { ProviderLogin } from "../providers/ProviderLogin";
 import { AddAccountModal } from "./AddAccountModal";
@@ -40,10 +42,11 @@ function stubConnection(onConnected: (id: string) => Promise<void>) {
 	};
 	return { login, claudePanel: null, retryLogin: () => {} };
 }
-const runtimeCommand = vi.hoisted(() => ({ fn: null as unknown as ReturnType<typeof import("vitest").vi.fn> }));
-vi.mock("../../../stores/tab-runtime", () => ({
-	ensureTabRuntime: (tabId: string) => ({ tabId, command: runtimeCommand.fn, stores: new Map() }),
-}));
+
+async function restoreProviderConnection() {
+	const actual = await vi.importActual<typeof ClaudeConnection>("../providers/ClaudeConnection");
+	vi.mocked(useProviderConnection).mockImplementation(actual.useProviderConnection);
+}
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -93,7 +96,9 @@ const loginProviders = [
 	"github-copilot",
 ].map(id => ({ id, name: id, available: true }));
 
-function fakeHost(installed = loginProviders) {
+const signInTab = { tabId: "tab-sign-in", cwd: "/", kind: "chat", status: "ready" } as const;
+
+function fakeHost(installed = loginProviders, available = installed) {
 	const accounts = {
 		list: vi.fn(async () => ({ accounts: [ompAccount], revision: 2 })),
 		probeHost: vi.fn(async () => ({ clis: [], ompInstalled: true })),
@@ -102,13 +107,23 @@ function fakeHost(installed = loginProviders) {
 		remove: vi.fn(async () => ({ ok: true, error: null })),
 	};
 	const tabs = {
-		spawn: vi.fn(async () => ({ tabId: "tab-sign-in" })),
+		spawn: vi.fn(async ({ device }: { device?: string }) => {
+			if (device) useTabsStore.getState().applyTabStatus({ ...signInTab, device });
+			return { tabId: signInTab.tabId };
+		}),
 		setSelection: vi.fn(async (): Promise<{ ok: boolean; error: string | null }> => ({ ok: true, error: null })),
 		close: vi.fn(async () => true),
 	};
 	const listProviders = vi.fn(async () => ({ options: { loginProviders: installed } }));
-	Reflect.set(window, "omp", { accounts, tabs, models: { listProviders } });
-	return { accounts, tabs, listProviders, store: createAccountsStore(() => accounts as never) };
+	// Keep the tab runtime's ready gate between the dialog and the host.
+	const commandForTab = vi.fn(async (_id: string, command: RpcCommand) => ({
+		type: "response",
+		command: command.type,
+		success: true,
+		data: { providers: available },
+	}));
+	Reflect.set(window, "omp", { accounts, tabs, models: { listProviders }, rpc: { commandForTab } });
+	return { accounts, tabs, commandForTab, listProviders, store: createAccountsStore(() => accounts as never) };
 }
 
 async function mount(host: ReturnType<typeof fakeHost>, props: { deviceName?: string; device?: string } = {}) {
@@ -140,12 +155,6 @@ beforeEach(() => {
 	vi.mocked(useProviderConnection).mockImplementation(stubConnection);
 	signIn.start = vi.fn(async () => true);
 	signIn.connected = null;
-	runtimeCommand.fn = vi.fn(async command => ({
-		type: "response",
-		command: command.type,
-		success: true,
-		data: { providers: loginProviders },
-	}));
 });
 
 afterEach(async () => {
@@ -156,7 +165,7 @@ afterEach(async () => {
 	document.body.innerHTML = "";
 	Reflect.deleteProperty(window, "omp");
 	setLanguageOverride(null);
-	setFocusedSessionRuntime(null);
+	useTabsStore.getState().reset();
 	useTabsStore.setState(initialTabs);
 });
 
@@ -291,7 +300,7 @@ describe("AddAccountModal › OMP", () => {
 		"checks the sign-in session's Google methods on %s before dispatching login",
 		async device => {
 			const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
-			const host = fakeHost([...loginProviders, ultra]);
+			const host = fakeHost([...loginProviders, ultra], loginProviders);
 			await mount(host, { device, deviceName: device });
 			await click('[data-wizard-category="omp"]');
 			expect(host.listProviders).toHaveBeenCalledWith(device, { rosterOnly: true });
@@ -306,10 +315,7 @@ describe("AddAccountModal › OMP", () => {
 	it.each([undefined, "mini"])(
 		"forwards every audited stock login ID to the selected session on %s",
 		async device => {
-			const actual = await vi.importActual<typeof import("../providers/ClaudeConnection")>(
-				"../providers/ClaudeConnection",
-			);
-			vi.mocked(useProviderConnection).mockImplementation(actual.useProviderConnection);
+			await restoreProviderConnection();
 			const audit = readFileSync("docs/design/settings-account-login-roster.csv", "utf8")
 				.trim()
 				.split("\n")
@@ -323,8 +329,9 @@ describe("AddAccountModal › OMP", () => {
 			// The host lists the entire roster. On each click the session re-reads availability.
 			// Keep the selected and next route available so the picker needn't rebuild every row per login.
 			let available = providers;
-			runtimeCommand.fn.mockImplementation(async command => ({
+			host.commandForTab.mockImplementation(async (_tabId, command) => ({
 				type: "response",
+				command: command.type,
 				// End the simulated login without a credential so the next provider can be exercised in the same dialog.
 				success: command.type !== "login",
 				data: { providers: available },
@@ -341,8 +348,8 @@ describe("AddAccountModal › OMP", () => {
 				await click(`[data-provider-connect="${ui}"]`);
 				if (ui === "anthropic") await click("[data-claude-connect] button");
 			}
-			const commands = runtimeCommand.fn.mock.calls
-				.map(([command]) => command)
+			const commands = host.commandForTab.mock.calls
+				.map(([, command]) => command)
 				.filter(command => command.type === "login");
 			expect(commands).toEqual(
 				audit.map(row => ({ type: "login", providerId: device ? row.pairedLogin : row.localLogin })),
@@ -355,7 +362,6 @@ describe("AddAccountModal › OMP", () => {
 	it.each(["google-gemini-cli", "google"])("starts the Gemini route %s inside OMP", async id => {
 		const gemini = { id, name: "Gemini", available: true };
 		const host = fakeHost([gemini]);
-		runtimeCommand.fn.mockResolvedValue({ type: "response", success: true, data: { providers: [gemini] } });
 		await mount(host);
 		await click('[data-wizard-category="omp"]');
 		await click(`[data-provider-connect="${id}"]`);
@@ -365,11 +371,30 @@ describe("AddAccountModal › OMP", () => {
 	it("starts AI Ultra when the installed and running omp both advertise it", async () => {
 		const ultra = { id: "google-ai-ultra", name: "Google AI Ultra", available: true };
 		const host = fakeHost([ultra]);
-		runtimeCommand.fn.mockResolvedValue({ type: "response", success: true, data: { providers: [ultra] } });
 		await mount(host);
 		await click('[data-wizard-category="omp"]');
 		await click('[data-provider-connect="google-ai-ultra"]');
 		expect(signIn.start).toHaveBeenCalledWith("google-ai-ultra");
+	});
+
+	it("waits for a paired sign-in tab when spawn answers before its first status", async () => {
+		await restoreProviderConnection();
+		const host = fakeHost();
+		host.tabs.spawn.mockResolvedValueOnce({ tabId: signInTab.tabId });
+		await mount(host, { device: "mini" });
+		await click('[data-wizard-category="omp"]');
+		await click('[data-provider-connect="anthropic"]');
+		expect(host.tabs.spawn).toHaveBeenCalledOnce();
+		expect(host.commandForTab).not.toHaveBeenCalled();
+		const status = { ...signInTab, device: "mini" };
+		await act(async () => useTabsStore.getState().applyTabStatus({ ...status, status: "starting" }));
+		expect(host.commandForTab).not.toHaveBeenCalled();
+		await act(async () => useTabsStore.getState().applyTabStatus(status));
+		expect(host.commandForTab.mock.calls.map(([tab, command]) => [tab, command.type])).toEqual([
+			[signInTab.tabId, "set_model"],
+			[signInTab.tabId, "get_login_providers"],
+		]);
+		expect(document.querySelector("[data-claude-connect]")?.textContent).toContain("Sign in with your subscription");
 	});
 
 	it("runs a paired computer's sign-in in a session on that computer", async () => {
@@ -388,7 +413,7 @@ describe("AddAccountModal › OMP", () => {
 
 		expect(host.tabs.spawn).toHaveBeenCalledWith({ kind: "chat", background: true, device: "mini" });
 		expect(host.tabs.setSelection).not.toHaveBeenCalled();
-		expect(runtimeCommand.fn.mock.calls[0]?.[0]).toEqual({
+		expect(host.commandForTab.mock.calls[0]?.[1]).toEqual({
 			type: "set_model",
 			provider: "anthropic",
 			accountId: "acct_omp_new",
