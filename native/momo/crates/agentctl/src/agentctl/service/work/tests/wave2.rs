@@ -1120,3 +1120,701 @@ async fn idle_item_workers_finish_once_with_or_without_progress_on_every_backend
         }
     }
 }
+
+const BATCH: &str = "momo_session_open { sessions: [...] }";
+
+async fn item_call(control: &AgentControl, args: Value) -> String {
+    let result = control.run("bot1", "momo_item", args, None).await;
+    assert!(!result.is_error, "{}", result.text);
+    result.text
+}
+
+fn notices(asked: &Asked, needle: &str) -> Vec<Value> {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, a)| m == "mail" && a["content"].as_str().is_some_and(|s| s.contains(needle)))
+        .map(|(_, a)| a.clone())
+        .collect()
+}
+
+async fn settled_pass(control: &AgentControl) {
+    control.bots_tick().await;
+    while control.mem().bot_ticking {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn parallel_planned_wakes_once_per_ready_set_and_respects_a_hold() {
+    use crate::agentctl::service::sessions::queue::{host_budget, set_test_budget};
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let (control, asked, _) = ada_in(&root, &files, Default::default(), |_, _| None).await;
+    let folder = control.bot_named("Ada").unwrap().folder;
+    let mut pressed = host_budget();
+    pressed.pressure = momo_checks::heavy::MemoryPressure::Warn;
+    set_test_budget(Some(pressed));
+    add(&control, "One", None).await;
+    add(&control, "Two", None).await;
+    add(&control, "Blocked", Some("1")).await;
+    item_call(
+        &control,
+        json!({"action":"set","item":"2","snooze_until":"2099-01-01T00:00:00Z"}),
+    )
+    .await;
+    settled_pass(&control).await;
+    assert!(notices(&asked, BATCH).is_empty());
+    set_test_budget(None);
+    let mut world = bot_world(&folder);
+    world["tabs"][1]["status"] = json!("waiting");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    settled_pass(&control).await;
+    assert!(notices(&asked, BATCH).is_empty());
+    crate::ports::apply_state(control.host.port(), 2, &bot_world(&folder).to_string()).unwrap();
+    settled_pass(&control).await;
+    settled_pass(&control).await;
+    let mails = notices(&asked, BATCH);
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert_eq!(mails[0]["tabId"], "bot1");
+    assert_eq!(mails[0]["delivery"]["triggerTurn"], true);
+    let content = mails[0]["content"].as_str().unwrap();
+    assert!(
+        content.contains("#1")
+            && !content.contains("#2")
+            && !content.contains("#3")
+            && content.contains("snooze_until"),
+        "{content}"
+    );
+    item_call(
+        &control,
+        json!({"action":"set","item":"2","snooze_until":""}),
+    )
+    .await;
+    settled_pass(&control).await;
+    settled_pass(&control).await;
+    assert_eq!(notices(&asked, BATCH).len(), 2);
+    assert!(
+        notices(&asked, BATCH)[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("#2")
+    );
+
+    // Reopening the service over the same files must not wake ignored work.
+    control.host.port().close();
+    quit(control).await;
+    let (control, asked) = rig_files(
+        bot_world(&folder),
+        Caps::default(),
+        &files,
+        bots_main(Default::default(), |_, _| None),
+    );
+    settled_pass(&control).await;
+    item_call(
+        &control,
+        json!({"action":"set","item":"2","title":"Reworded"}),
+    )
+    .await;
+    settled_pass(&control).await;
+    assert!(notices(&asked, BATCH).is_empty());
+    item_call(&control, json!({"action":"set","item":"3","after":""})).await;
+    settled_pass(&control).await;
+    assert_eq!(notices(&asked, BATCH).len(), 1);
+    assert!(
+        notices(&asked, BATCH)[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("#3")
+    );
+}
+
+#[tokio::test]
+async fn parallel_planned_hints_only_for_ready_work_on_add_open_and_done() {
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    let (control, asked, _) = ada(
+        &root,
+        Default::default(),
+        opener(receiver.clone(), Arc::default()),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let added = item_call(&control, json!({"action":"add","title":"One"})).await;
+    let blocked = item_call(
+        &control,
+        json!({"action":"add","title":"Blocked","after":"1"}),
+    )
+    .await;
+    add(&control, "Two", None).await;
+    let (args, call) = open("1", "first");
+    let opened = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(!opened.is_error, "{}", opened.text);
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    control.observe_bots();
+    let done = control
+        .run(
+            "work1",
+            "momo_report",
+            json!({"kind":"done","text":"First result."}),
+            None,
+        )
+        .await;
+    assert!(!done.is_error, "{}", done.text);
+    let messages = notices(&asked, "First result.");
+    let mail = messages[0]["content"].as_str().unwrap();
+    assert!(added.contains(BATCH) && added.contains("free"), "{added}");
+    assert!(!blocked.contains(BATCH), "{blocked}");
+    for text in [opened.text.as_str(), mail] {
+        let hint = text
+            .lines()
+            .find(|line| line.contains(BATCH))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            hint.contains("#3")
+                && !hint.contains("#2")
+                && !hint.contains("#1")
+                && hint.contains("free"),
+            "{hint}"
+        );
+    }
+    receiver.lock().unwrap().take();
+}
+
+#[tokio::test]
+async fn parallel_planned_cancel_notifies_without_releasing_the_dependency() {
+    for owner in [false, true] {
+        let root = Scratch::new();
+        let (control, asked, _) = ada(&root, Default::default(), |_, _| None).await;
+        let first = add(&control, "First", None).await;
+        add(&control, "Next", Some("1")).await;
+        if owner {
+            control
+                .bots_command(json!({"action":"item","id":first,"status":"canceled"}))
+                .await
+                .unwrap();
+        } else {
+            item_call(&control, json!({"action":"cancel","item":"1"})).await;
+        }
+        let mails = notices(&asked, "after: \"\"");
+        assert_eq!(mails.len(), 1, "{mails:?}");
+        assert_eq!(mails[0]["tabId"], "bot1");
+        let content = mails[0]["content"].as_str().unwrap();
+        assert!(
+            content.contains("#1") && content.contains("#2") && content.contains("cancel"),
+            "{content}"
+        );
+        let (args, call) = open("2", "still-blocked");
+        assert!(
+            control
+                .run("bot1", "momo_session_open", args, call)
+                .await
+                .text
+                .contains("waits for #1")
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn parallel_planned_queue_discard_and_restart_notify_once_without_replaying() {
+    use crate::agentctl::service::sessions::queue::clear_for;
+    if !isolated("MOMO_TEST_PLANNED_RECOVERY") {
+        return;
+    }
+    for restart in [false, true] {
+        let root = Scratch::new();
+        let files = kept_files(&root);
+        let (mut control, mut asked, _) =
+            ada_in(&root, &files, Default::default(), |_, _| None).await;
+        hold_opens();
+        let folder = control.bot_named("Ada").unwrap().folder;
+        for name in ["First", "Closed"] {
+            let id = add(&control, name, None).await;
+            let (args, call) = open(&id, name);
+            let queued = control.run("bot1", "momo_session_open", args, call).await;
+            assert!(
+                queued.text.contains("Queued") && !queued.text.contains(BATCH),
+                "{}",
+                queued.text
+            );
+        }
+        item_call(&control, json!({"action":"cancel","item":"2"})).await;
+        settled_pass(&control).await;
+        if restart {
+            control.host.port().close();
+            clear_for(&control);
+            quit(control).await;
+            (control, asked) = rig_files(
+                bot_world(&folder),
+                Caps::default(),
+                &files,
+                bots_main(Default::default(), |_, _| None),
+            );
+        } else {
+            let mut world = bot_world(&folder);
+            world["tabs"].as_array_mut().unwrap().remove(1);
+            crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+        }
+        drain_opens().await;
+        settled_pass(&control).await;
+        settled_pass(&control).await;
+        let reason = if restart { "restart" } else { "caller" };
+        let dropped = notices(&asked, reason);
+        assert_eq!(
+            dropped
+                .iter()
+                .filter(|a| a["content"].as_str().unwrap().contains("#1"))
+                .count(),
+            1,
+            "{dropped:?}"
+        );
+        if restart {
+            assert_eq!(dropped.len(), 1);
+        }
+        assert_eq!(count(&asked, "spawn", None), 0);
+        clear_for(&control);
+    }
+}
+
+#[tokio::test]
+async fn planned_context_distinguishes_queued_assigned_blocked_snoozed_and_ready() {
+    use crate::agentctl::service::sessions::queue::{clear_for, set_test_budget};
+    if !isolated("MOMO_TEST_PLANNED_CONTEXT") {
+        return;
+    }
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    let (control, asked, _) = ada(
+        &root,
+        Default::default(),
+        opener(receiver.clone(), Arc::default()),
+    )
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let held = add(&control, "Assigned", None).await;
+    let (args, call) = open(&held, "start");
+    let opened = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(!opened.is_error, "{}", opened.text);
+    hold_opens();
+    item_call(
+        &control,
+        json!({"action":"set","item":"1","status":"planned"}),
+    )
+    .await;
+    add(&control, "Waiting for worker", None).await;
+    add(&control, "Later", Some("1")).await;
+    add(&control, "Independent", None).await;
+    add(&control, "Later too", None).await;
+    for number in ["3", "5"] {
+        item_call(
+            &control,
+            json!({"action":"set","item":number,"snooze_until":"2099-01-01T00:00:00Z"}),
+        )
+        .await;
+    }
+    settled_pass(&control).await;
+    let (args, call) = open("2", "queue");
+    let queued = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(queued.text.contains("Queued"), "{}", queued.text);
+    settled_pass(&control).await;
+    let latest = || bot_calls(&asked).last().unwrap().0["items"].clone();
+    assert_eq!(
+        latest(),
+        json!([
+            {"number":1,"status":"planned","title":"Assigned","assigned":true},
+            {"number":2,"status":"planned","title":"Waiting for worker","queued":true,"assigned":true},
+            {"number":3,"status":"planned","title":"Later","blockedBy":1,"snoozed":true},
+            {"number":4,"status":"planned","title":"Independent","ready":true},
+            {"number":5,"status":"planned","title":"Later too","snoozed":true}
+        ])
+    );
+    item_call(
+        &control,
+        json!({"action":"set","item":"3","snooze_until":""}),
+    )
+    .await;
+    item_call(
+        &control,
+        json!({"action":"set","item":"5","status":"waiting"}),
+    )
+    .await;
+    settled_pass(&control).await;
+    assert_eq!(
+        latest()[2],
+        json!({"number":3,"status":"planned","title":"Later","blockedBy":1})
+    );
+    assert_eq!(latest().as_array().unwrap().len(), 4);
+    item_call(&control, json!({"action":"done","item":"1"})).await;
+    settled_pass(&control).await;
+    assert_eq!(
+        latest()[1],
+        json!({"number":3,"status":"planned","title":"Later","ready":true})
+    );
+    clear_for(&control);
+    set_test_budget(None);
+    receiver.lock().unwrap().take();
+}
+
+fn with_other_chat(folder: &str) -> Value {
+    let mut world = bot_world(folder);
+    world["tabs"].as_array_mut().unwrap().push(tab(
+        "other",
+        json!({"cwd":folder,"sessionPath":"/s/other.jsonl"}),
+    ));
+    world["windowOf"]["other"] = json!("w");
+    world
+}
+
+fn hold_opens() {
+    use crate::agentctl::service::sessions::queue::{host_budget, set_test_budget};
+    let mut full = host_budget();
+    full.active = full.code;
+    set_test_budget(Some(full));
+}
+
+async fn drain_opens() {
+    use crate::agentctl::service::sessions::queue::{kick, set_test_budget};
+    set_test_budget(None);
+    kick();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_open_discard_follows_original_chat_then_falls_back_to_home() {
+    if !isolated("MOMO_TEST_QUEUE_RECIPIENT") {
+        return;
+    }
+    // A stale reach result can also name the tab the caller already left.
+    for reached in [Some("moved"), Some("other"), None] {
+        let moved = reached.is_some();
+        let root = Scratch::new();
+        let (control, asked, _) = ada(&root, Default::default(), move |method, args| {
+            (method == "reach" && args["sessionPath"] == "/s/other.jsonl").then(|| json!(reached))
+        })
+        .await;
+        let folder = control.bot_named("Ada").unwrap().folder;
+        let mut world = with_other_chat(&folder);
+        crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+        control.observe_bots();
+        assert_eq!(
+            control.bot_named("Ada").unwrap().home.as_deref(),
+            Some("/s/bot.jsonl")
+        );
+        hold_opens();
+        let queued = control
+            .run(
+                "other",
+                "momo_session_open",
+                json!({"message":"check"}),
+                None,
+            )
+            .await;
+        assert!(queued.text.contains("Queued"), "{}", queued.text);
+        let old = world["tabs"].as_array_mut().unwrap().last_mut().unwrap();
+        let mut original = std::mem::replace(
+            old,
+            tab("other", json!({"sessionPath":"/s/stranger.jsonl"})),
+        );
+        if moved {
+            original["tabId"] = json!("moved");
+            world["tabs"].as_array_mut().unwrap().push(original);
+            world["windowOf"]["moved"] = json!("w");
+        }
+        crate::ports::apply_state(control.host.port(), 2, &world.to_string()).unwrap();
+        drain_opens().await;
+        assert_eq!(count(&asked, "spawn", None), 0);
+        let mail = notices(&asked, "Queued open");
+        assert_eq!(mail.len(), 1, "{mail:?}");
+        assert_eq!(mail[0]["tabId"], if moved { "moved" } else { "bot1" });
+        assert_eq!(
+            mail[0]["details"]["itemSession"],
+            if moved {
+                "/s/other.jsonl"
+            } else {
+                "/s/bot.jsonl"
+            }
+        );
+        control.host.port().close();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_open_restart_reports_follow_ups_beside_a_live_worker() {
+    use crate::agentctl::service::sessions::queue::{clear_for, set_test_budget};
+    if !isolated("MOMO_TEST_QUEUE_FOLLOW_UP") {
+        return;
+    }
+    for kind in ["ordinary", "review", "throwaway"] {
+        let root = Scratch::new();
+        let files = kept_files(&root);
+        let receiver = Receiver::default();
+        let (control, _, _) = ada_in(
+            &root,
+            &files,
+            Default::default(),
+            opener(receiver.clone(), Arc::default()),
+        )
+        .await;
+        *receiver.lock().unwrap() = Some(control.clone());
+        let folder = control.bot_named("Ada").unwrap().folder;
+        let id = add(&control, "Assigned", None).await;
+        let (args, call) = open(&id, "start");
+        let worker = control.run("bot1", "momo_session_open", args, call).await;
+        assert!(!worker.is_error, "{}", worker.text);
+        hold_opens();
+        let (mut args, call) = open(&id, "next");
+        match kind {
+            "review" => args["model"] = json!("review"),
+            "throwaway" => args["throwaway"] = json!(true),
+            _ => {}
+        }
+        let queued = control.run("bot1", "momo_session_open", args, call).await;
+        assert!(queued.text.contains("Queued"), "{}", queued.text);
+        settled_pass(&control).await;
+        receiver.lock().unwrap().take();
+        control.host.port().close();
+        clear_for(&control);
+        quit(control).await;
+        set_test_budget(None);
+        let (control, asked) = rig_files(
+            bot_world(&folder),
+            Caps::default(),
+            &files,
+            bots_main(Default::default(), |_, _| None),
+        );
+        assert!(
+            control
+                .items()
+                .get(&id)
+                .unwrap()
+                .work
+                .as_ref()
+                .is_some_and(|w| !w.released)
+        );
+        settled_pass(&control).await;
+        settled_pass(&control).await;
+        assert_eq!(count(&asked, "spawn", None), 0);
+        let mail = notices(&asked, "restart");
+        assert_eq!(
+            mail.len(),
+            usize::from(kind != "ordinary"),
+            "{kind} {mail:?}"
+        );
+        if kind != "ordinary" {
+            assert!(mail[0]["content"].as_str().unwrap().contains("#1"));
+        }
+        control.host.port().close();
+        clear_for(&control);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_open_rechecks_direct_caller_permission_before_spawn() {
+    if !isolated("MOMO_TEST_QUEUE_DIRECT_PERMISSION") {
+        return;
+    }
+    for permission in ["enabled", "manageEnabled", "viewing", "unchanged"] {
+        let mut world = family();
+        world["manageEnabled"] = json!(permission != "unchanged");
+        let (control, asked) = rig(
+            world.clone(),
+            Caps::default(),
+            main_of(|method, _| match method {
+                "spawn" => Some(json!({"tabId":"alpha001"})),
+                "command" => Some(json!({"success":true})),
+                "mail" => Some(json!(true)),
+                _ => None,
+            }),
+        );
+        hold_opens();
+        let queued = control
+            .run(
+                "main0001",
+                "momo_session_open",
+                json!({"message":"check"}),
+                None,
+            )
+            .await;
+        assert!(queued.text.contains("Queued"), "{}", queued.text);
+        let revoked = permission != "unchanged";
+        if revoked {
+            if permission == "viewing" {
+                world["tabs"][0]["viewing"] = json!(true);
+            } else {
+                world[permission] = json!(false);
+            }
+            crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+        }
+        drain_opens().await;
+        assert_eq!(
+            count(&asked, "spawn", None),
+            usize::from(!revoked),
+            "{permission}"
+        );
+        if revoked {
+            let mail = notices(&asked, "permission");
+            assert_eq!(mail.len(), 1, "{mail:?}");
+            assert_eq!(mail[0]["tabId"], "main0001");
+        }
+        control.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn parallel_planned_busy_sibling_chat_defers_home_nudge_until_idle() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Default::default(), |_, _| None).await;
+    let folder = control.bot_named("Ada").unwrap().folder;
+    let mut world = with_other_chat(&folder);
+    let other = world["tabs"].as_array_mut().unwrap().last_mut().unwrap();
+    other["busy"] = json!(true);
+    other["status"] = json!("running");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    control.observe_bots();
+    let added = control
+        .run(
+            "other",
+            "momo_item",
+            json!({"action":"add","title":"Independent"}),
+            None,
+        )
+        .await;
+    assert!(!added.is_error, "{}", added.text);
+    settled_pass(&control).await;
+    assert!(notices(&asked, BATCH).is_empty());
+    let mut idle = with_other_chat(&folder);
+    // Work outside this bot does not defer it.
+    idle["tabs"][2]["busy"] = json!(true);
+    crate::ports::apply_state(control.host.port(), 2, &idle.to_string()).unwrap();
+    settled_pass(&control).await;
+    settled_pass(&control).await;
+    let mail = notices(&asked, BATCH);
+    assert_eq!(mail.len(), 1);
+    assert_eq!(mail[0]["tabId"], "bot1");
+}
+
+#[tokio::test]
+async fn parallel_planned_cancel_warns_all_open_successors_and_skips_closed() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Default::default(), |_, _| None).await;
+    add(&control, "First", None).await;
+    for title in ["Waiting", "Question", "Working", "Closed"] {
+        add(&control, title, Some("1")).await;
+    }
+    item_call(
+        &control,
+        json!({"action":"set","item":"2","status":"waiting"}),
+    )
+    .await;
+    item_call(&control, json!({"action":"set","item":"3","ask":"When?"})).await;
+    item_call(
+        &control,
+        json!({"action":"set","item":"4","status":"working"}),
+    )
+    .await;
+    item_call(&control, json!({"action":"cancel","item":"5"})).await;
+    item_call(&control, json!({"action":"cancel","item":"1"})).await;
+    let mail = notices(&asked, "after: \"\"");
+    assert_eq!(mail.len(), 1, "{mail:?}");
+    let text = mail[0]["content"].as_str().unwrap();
+    for number in ["#1", "#2", "#3", "#4"] {
+        assert!(text.contains(number), "{text}");
+    }
+    assert!(!text.contains("#5"), "{text}");
+}
+
+#[tokio::test]
+async fn session_mail_retries_with_the_original_path_after_a_tab_switch() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Default::default(), |method, args| {
+        // The tab switched just before delivery. Its acknowledgement cannot
+        // settle the original recipient's notice.
+        (method == "mail" && args["tabId"] == "bot1").then(
+            || json!({"duplicate":true,"journaled":true,"itemSession":"/s/replacement.jsonl"}),
+        )
+    })
+    .await;
+    let folder = control.bot_named("Ada").unwrap().folder;
+    control
+        .note_session("/s/bot.jsonl", "Follow the caller")
+        .await;
+    control
+        .note_session("/s/other.jsonl", "Deferred note")
+        .await;
+    let mut world = with_other_chat(&folder);
+    world["tabs"][1]["tabId"] = json!("moved");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    control.redeliver_mail_now().await;
+    let mail = notices(&asked, "Follow the caller");
+    assert_eq!(mail.len(), 2);
+    assert_eq!(mail[0]["tabId"], "bot1");
+    assert_eq!(mail[1]["tabId"], "moved");
+    for delivery in mail {
+        assert_eq!(delivery["details"]["itemSession"], "/s/bot.jsonl");
+    }
+    let queued = notices(&asked, "Deferred note");
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0]["details"]["itemSession"], "/s/other.jsonl");
+}
+
+#[tokio::test]
+async fn predecessor_done_defers_the_whole_batch_until_all_bot_chats_are_idle() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Default::default(), |_, _| None).await;
+    let folder = control.bot_named("Ada").unwrap().folder;
+    let mut world = with_other_chat(&folder);
+    world["tabs"].as_array_mut().unwrap().last_mut().unwrap()["busy"] = json!(true);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    control.observe_bots();
+    add(&control, "First", None).await;
+    add(&control, "Next", Some("1")).await;
+    add(&control, "Independent", None).await;
+    item_call(&control, json!({"action":"done","item":"1"})).await;
+    settled_pass(&control).await;
+    assert!(notices(&asked, BATCH).is_empty());
+    crate::ports::apply_state(
+        control.host.port(),
+        2,
+        &with_other_chat(&folder).to_string(),
+    )
+    .unwrap();
+    settled_pass(&control).await;
+    settled_pass(&control).await;
+    let mails = notices(&asked, BATCH);
+    assert_eq!(mails.len(), 1);
+    let text = mails[0]["content"].as_str().unwrap();
+    assert!(text.contains("#2") && text.contains("#3"), "{text}");
+    assert_eq!(mails[0]["details"]["itemSession"], "/s/bot.jsonl");
+}
+
+#[tokio::test(start_paused = true)]
+async fn held_successor_outside_planned_survives_a_busy_chat_when_the_slot_frees() {
+    if !isolated("MOMO_TEST_BUSY_SUCCESSOR") {
+        return;
+    }
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Default::default(), |_, _| None).await;
+    let folder = control.bot_named("Ada").unwrap().folder;
+    let mut world = bot_world(&folder);
+    world["tabs"][1]["busy"] = json!(true);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    hold_opens();
+    add(&control, "First", None).await;
+    add(&control, "Waiting", Some("1")).await;
+    item_call(
+        &control,
+        json!({"action":"set","item":"2","status":"waiting"}),
+    )
+    .await;
+    item_call(&control, json!({"action":"done","item":"1"})).await;
+    drain_opens().await;
+    assert!(notices(&asked, BATCH).is_empty());
+    crate::ports::apply_state(control.host.port(), 2, &bot_world(&folder).to_string()).unwrap();
+    drain_opens().await;
+    let mails = notices(&asked, BATCH);
+    assert_eq!(mails.len(), 1);
+    assert!(mails[0]["content"].as_str().unwrap().contains("#2"));
+}

@@ -1353,13 +1353,22 @@ impl AgentControl {
                 .collect()
         });
         mail.dispatch = args.dispatch.clone().filter(|d| !d.is_empty());
-        if to_parent
-            && kind == MailKind::Done
-            && let Some(reminder) = self.working_item_done_reminder(caller)
-        {
-            mail.instruction = Some(format!(
-                "Judge it against the acceptance you gave (momo_compare, momo_session_read), then merge or reply. {reminder}"
-            ));
+        if to_parent && kind == MailKind::Done {
+            let reminder = self.working_item_done_reminder(caller);
+            let hint = tabs
+                .iter()
+                .find(|tab| tab.tab_id == to)
+                .map(|tab| self.parallel_hint(tab, None))
+                .unwrap_or_default();
+            if reminder.is_some() || !hint.is_empty() {
+                let mut instruction = "Judge it against the acceptance you gave (momo_compare, momo_session_read), then merge or reply.".to_owned();
+                if let Some(reminder) = reminder {
+                    instruction.push(' ');
+                    instruction.push_str(&reminder);
+                }
+                instruction.push_str(&hint);
+                mail.instruction = Some(instruction);
+            }
         }
         // A queued aside is not yet part of the worker's context. Only the
         // receiver's transcript can fence reports from the preceding turn.

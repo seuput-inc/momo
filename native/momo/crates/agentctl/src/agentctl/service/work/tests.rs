@@ -7415,7 +7415,9 @@ async fn ptc_queued_open_keeps_its_authority_after_the_synchronous_deadline() {
         );
         assert_eq!(
             count("mail"),
-            usize::from(change == "none"),
+            // Never alert a replacement conversation. The original chat can
+            // still hear that its expired lease prevented the queued open.
+            usize::from(change != "session"),
             "change={change}"
         );
         control.host.port().close();

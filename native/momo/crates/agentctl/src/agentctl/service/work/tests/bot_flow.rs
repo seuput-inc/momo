@@ -716,6 +716,11 @@ async fn done_report_mail_reminds_coordinator_to_close_working_item() {
         )
         .await;
     assert!(!opened.is_error, "{}", opened.text);
+    assert!(
+        !opened.text.contains("momo_session_open { sessions:"),
+        "{}",
+        opened.text
+    );
     crate::ports::apply_state(control.host.port(), 1, &opened_world(&folder).to_string()).unwrap();
     control.observe_bots();
 
@@ -733,6 +738,10 @@ async fn done_report_mail_reminds_coordinator_to_close_working_item() {
     assert_eq!(first_mails.len(), 1, "{first_mails:?}");
     let first_content = first_mails[0]["content"].as_str().unwrap_or("");
     assert!(first_content.contains("#1"), "{first_content}");
+    assert!(
+        !first_content.contains("momo_session_open { sessions:"),
+        "{first_content}"
+    );
     assert!(
         first_content.contains(
             "검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요"

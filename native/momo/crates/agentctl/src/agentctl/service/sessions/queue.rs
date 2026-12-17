@@ -1,23 +1,27 @@
 //! The host's worker budget at work: `momo_session_open` past the budget waits in one queue for the whole computer,
 //! taken round robin across bots (each bot, or each chat that is no bot's, is one lane), and starts by itself when a
-//! worker finishes or memory pressure eases; `after` successors whose predecessor finished wake their bot in one mail
-//! per bot, held while the host has no slot free. The budget itself is `resources::HostWorkerBudget`.
+//! worker finishes or memory pressure eases. A bot's available planned work gets one wake per ready set.
+//! A journal remembers those sets and interrupted opens across restarts, never the caller's permissions.
+//! The budget itself is `resources::HostWorkerBudget`.
 
 use crate::relock::Relock;
-use std::collections::{BTreeMap, VecDeque};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use momo_checks::heavy::MemoryPressure;
 
-use crate::agentctl::journal::items::OpenRequest;
+use crate::agentctl::journal::items::{ItemRecord, Items, OpenRequest};
+use crate::agentctl::journal::mail_outbox::MAIL_OUTBOX_TTL_MS;
 use crate::agentctl::resources::HostWorkerBudget;
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::ptc::{self, VerifiedCaller};
-use crate::agentctl::service::types::{ControlTab, OpenOne};
-use crate::agentctl::service::{AgentControl, ITEM_OPEN_REQUEST};
+use crate::agentctl::service::types::{ControlTab, OpenOne, TabStatus, Tool};
+use crate::agentctl::service::{AgentControl, ITEM_OPEN_REQUEST, Inner};
 
 /// How often a waiting queue looks at the host again when nothing woke it sooner (a worker settling wakes it at once).
 const RECHECK: Duration = Duration::from_secs(3);
@@ -54,9 +58,167 @@ pub fn kick() {
     KICK.notify_one();
 }
 
+/// Only enough to report an interrupted open. Neither a brief nor a caller's
+/// authority survives a restart. Live receipts also cover the interval between
+/// popping a request and recording the worker on its item.
+#[derive(Clone, Serialize, Deserialize)]
+struct Receipt {
+    bot: Option<String>,
+    session: Option<String>,
+    item: Option<String>,
+    /// A review or throwaway check can be waiting beside the item's worker.
+    #[serde(default)]
+    follow_up: bool,
+    at: f64,
+    #[serde(skip)]
+    live: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Journal {
+    pending: BTreeMap<String, Receipt>,
+    announced: BTreeMap<String, Vec<String>>,
+    #[serde(skip)]
+    check_planned: bool,
+    #[serde(skip)]
+    file: Option<PathBuf>,
+}
+
+impl Journal {
+    fn load(control: &AgentControl) -> Self {
+        let file = control
+            .bot_config_dir
+            .as_ref()
+            .map(|p| p.with_file_name("worker-queue.json"));
+        let mut saved = file
+            .as_ref()
+            .and_then(|path| {
+                crate::disk::saves::waiting_content(path).or_else(|| std::fs::read(path).ok())
+            })
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .unwrap_or_default();
+        saved.file = file;
+        saved
+    }
+
+    fn save(&self) {
+        if let Some(file) = &self.file
+            && let Err(error) = crate::agentctl::journal::write_text(
+                file,
+                &serde_json::to_string(self).expect("queue journal"),
+                Some(0o600),
+            )
+        {
+            eprintln!("[host-queue] cannot save queue notices: {error}");
+        }
+    }
+}
+
+struct Tracking {
+    owner: Weak<Inner>,
+    journal: Arc<Mutex<Journal>>,
+}
+
+// A service owns a profile. A weak key keeps neither its port nor its item store open.
+static TRACKING: Mutex<Vec<Tracking>> = Mutex::new(Vec::new());
+
+fn journal(control: &AgentControl) -> Arc<Mutex<Journal>> {
+    let owner = Arc::downgrade(&control.0);
+    let mut entries = TRACKING.relock();
+    entries.retain(|entry| entry.owner.strong_count() != 0);
+    if let Some(entry) = entries.iter().find(|entry| entry.owner.ptr_eq(&owner)) {
+        return entry.journal.clone();
+    }
+    let journal = Arc::new(Mutex::new(Journal::load(control)));
+    entries.push(Tracking {
+        owner,
+        journal: journal.clone(),
+    });
+    journal
+}
+
+/// Bot contexts are made under the item lock. Read live receipts by host
+/// lane (bot id) without acquiring the scheduler lock or looking up tabs.
+pub(in crate::agentctl::service) fn queued_items(bot: &str) -> HashSet<String> {
+    let journals: Vec<_> = TRACKING
+        .relock()
+        .iter()
+        .filter(|entry| entry.owner.strong_count() != 0)
+        .map(|entry| entry.journal.clone())
+        .collect();
+    let mut ids = HashSet::new();
+    for ledger in journals {
+        ids.extend(
+            ledger
+                .relock()
+                .pending
+                .values()
+                .filter(|r| r.live && r.bot.as_deref() == Some(bot))
+                .filter_map(|r| r.item.clone()),
+        );
+    }
+    ids
+}
+
+/// Board readiness is independent of the host's current worker budget.
+pub(in crate::agentctl::service) struct Planned {
+    pub snoozed: bool,
+    pub assigned: bool,
+    pub blocked_by: Option<u32>,
+    pub ready: bool,
+}
+
+pub(in crate::agentctl::service) fn planned(
+    store: &Items,
+    item: &ItemRecord,
+    now: f64,
+    queued: bool,
+) -> Planned {
+    let snoozed = item.snoozed(now);
+    let assigned = queued || item.work.as_ref().is_some_and(|work| !work.released);
+    let blocked = crate::agentctl::service::work::waits_for(store, item).is_some();
+    // A deleted predecessor still blocks, even when its number is unavailable.
+    let blocked_by = item
+        .after
+        .as_deref()
+        .filter(|_| blocked)
+        .and_then(|id| store.get(id))
+        .map(|first| first.number);
+    Planned {
+        snoozed,
+        assigned,
+        blocked_by,
+        ready: !blocked && !assigned && !snoozed,
+    }
+}
+
+const START: &str = "Start independent work together with momo_session_open { sessions: [...] }.";
+const BACKLOG: &str = "For intentional backlog, set snooze_until or after.";
+
+struct Ready {
+    ids: Vec<String>,
+    numbers: Vec<String>,
+}
+
+impl Ready {
+    fn hint(&self, budget: &HostWorkerBudget) -> String {
+        format!(
+            "\nReady: {} · {} worker slots free. {START}",
+            self.numbers.join(", "),
+            budget.free()
+        )
+    }
+}
+
 struct Queued {
     control: AgentControl,
     caller_tab: String,
+    caller_device: Option<String>,
+    caller_lane: Option<String>,
+    assignment: Option<(String, u64)>,
+    could_manage: bool,
+    ticket: String,
+    receipt: Receipt,
     /// A fresh queue task loses task locals. It must not inherit a replacement chat's authority.
     plan: Option<VerifiedCaller>,
     /// Which call asked for the item, and whether it was sent again: a task local too, and what keeps a lost answer's
@@ -203,6 +365,9 @@ pub fn set_test_budget(budget: Option<HostWorkerBudget>) {
 /// Drops any queued opens and held wakes owned by a closing `AgentControl`, so a closed instance never lingers in the
 /// process-wide queue.
 pub fn clear_for(control: &AgentControl) {
+    TRACKING
+        .relock()
+        .retain(|entry| !entry.owner.ptr_eq(&Arc::downgrade(&control.0)));
     let mut guard = QUEUE.relock();
     let queue = &mut *guard;
     for items in queue.lanes.values_mut() {
@@ -311,14 +476,23 @@ impl AgentControl {
         caller: &ControlTab,
         opens: &[OpenOne],
     ) -> Vec<Admission> {
-        let lane = self
+        let bot = self
             .bot_of_folder(&caller.cwd)
             .filter(|_| caller.device.is_none())
-            .map_or_else(|| format!("tab:{}", caller.tab_id), |bot| bot.id);
+            .map(|bot| bot.id);
+        let lane = bot
+            .clone()
+            .unwrap_or_else(|| format!("tab:{}", caller.tab_id));
         // Read before the queue is locked: the items lock is taken under others' (`bot_context`), never under it.
         let labels: Vec<String> = opens.iter().map(|open| what(open, self)).collect();
+        let could_manage = self.host.state().manage_enabled;
+        let assignment = self
+            .items()
+            .bound_worker(Some(&caller.tab_id), caller.session_path.as_deref())
+            .map(|(id, generation)| (id.to_owned(), generation));
+        let ledger = journal(self);
+        let mut receipts = Vec::new();
         let mut queue = QUEUE.relock();
-        let mut queued_any = false;
         let admissions = opens
             .iter()
             .zip(labels)
@@ -340,18 +514,33 @@ impl AgentControl {
                         _slot: Some(take_slot()),
                     };
                 }
+                let receipt = Receipt {
+                    bot: bot.clone(),
+                    session: caller.session_path.clone(),
+                    item: open.item.clone(),
+                    follow_up: super::open::follows_up(open),
+                    at: self.now(),
+                    live: true,
+                };
+                let ticket = Self::queue_notice_id("queued-open");
+                receipts.push((ticket.clone(), receipt.clone()));
                 let waiting = queue.push(
                     &lane,
                     Queued {
                         control: self.clone(),
                         caller_tab: caller.tab_id.clone(),
+                        caller_device: caller.device.clone(),
+                        caller_lane: caller.lane_tab.clone(),
+                        assignment: assignment.clone(),
+                        could_manage,
+                        ticket,
+                        receipt,
                         plan: ptc::queued_caller(),
                         request: ITEM_OPEN_REQUEST.try_with(Clone::clone).ok(),
                         open: open.clone(),
                         light,
                     },
                 );
-                queued_any = true;
                 Admission::Queued(format!(
                     "Queued {label}: {}{}; {waiting} open{} wait{} in the host queue (round robin across bots). Momo starts it by itself when a slot frees and mails you how it opened; do not open it again.",
                     slots_text(&budget),
@@ -361,10 +550,116 @@ impl AgentControl {
                 ))
             })
             .collect();
-        if queued_any {
+        if !receipts.is_empty() {
+            // Take this lock only after the budget has consulted the host.
+            // A chat reading the journal can already hold the items lock.
+            let mut book = ledger.relock();
+            book.pending.extend(receipts);
             ensure_draining(&mut queue);
+            drop(queue);
+            book.save();
+            drop(book);
+            if bot.is_some() {
+                self.schedule_bots_tick();
+            }
         }
         admissions
+    }
+
+    /// Read the open index, not archived history. The journal includes opens
+    /// admitted from the queue whose item reservation has not landed yet.
+    fn ready_plan(&self, bot: &str) -> Ready {
+        let now = self.now();
+        let queued = queued_items(bot);
+        let store = self.items();
+        let (ids, numbers) = store
+            .bot_open(bot)
+            .filter(|item| {
+                item.status == "planned"
+                    && planned(&store, item, now, queued.contains(&item.id)).ready
+            })
+            .map(|item| (item.id.clone(), format!("#{}", item.number)))
+            .unzip();
+        Ready { ids, numbers }
+    }
+
+    pub(in crate::agentctl::service) fn parallel_hint(
+        &self,
+        caller: &ControlTab,
+        added: Option<&str>,
+    ) -> String {
+        let Some(bot) = self
+            .bot_of_folder(&caller.cwd)
+            .filter(|bot| self.item_assigner(caller, &bot.id))
+        else {
+            return String::new();
+        };
+        let ready = self.ready_plan(&bot.id);
+        if ready.ids.is_empty() || added.is_some_and(|id| !ready.ids.iter().any(|i| i == id)) {
+            return String::new();
+        }
+        let budget = self.host_budget();
+        if budget.free() == 0 || budget.pressure != MemoryPressure::Normal {
+            return String::new();
+        }
+        ready.hint(&budget)
+    }
+
+    /// A pass handing out a new item's context may already be running when
+    /// the idle edge arrives. Carry its request through the coalesced pass.
+    pub(in crate::agentctl::service) fn request_plan_check(&self) {
+        journal(self).relock().check_planned = true;
+    }
+
+    /// Activity (including a worker leaving) and the regular pass (including
+    /// snooze expiry) share this check. Let any busy chat finish its batch first.
+    pub(in crate::agentctl::service) async fn nudge_planned(&self) {
+        let state = self.host.state();
+        let ledger = journal(self);
+        if !state.enabled || !std::mem::take(&mut ledger.relock().check_planned) {
+            return;
+        }
+        let homes: Vec<_> = self
+            .bots()
+            .all()
+            .iter()
+            .filter(|bot| !bot.paused && bot.moving.is_none())
+            .filter_map(|bot| Some((bot.id.clone(), bot.home.clone()?)))
+            .collect();
+        let mut budget = None;
+        for (bot, home) in homes {
+            let ready = self.ready_plan(&bot);
+            if ready.ids.is_empty() {
+                let mut book = ledger.relock();
+                if book.announced.remove(&bot).is_some() {
+                    book.save();
+                }
+                continue;
+            }
+            if ledger.relock().announced.get(&bot) == Some(&ready.ids)
+                || state.tabs.iter().any(|tab| {
+                    tab.device.is_none()
+                        && tab.session_path.as_deref() == Some(&home)
+                        && (tab.recovering()
+                            || !tab.asks.is_empty()
+                            || tab.drafting
+                            || !matches!(tab.status, TabStatus::Ready | TabStatus::Asleep)
+                            || tab.last_run.as_ref().is_some_and(|run| {
+                                matches!(run.stop_reason.as_str(), "aborted" | "error")
+                            }))
+                })
+            {
+                continue;
+            }
+            let budget = budget.get_or_insert_with(|| self.host_budget());
+            if budget.free() == 0
+                || budget.pressure != MemoryPressure::Normal
+                || QUEUE.relock().waiting() != 0
+            {
+                return;
+            }
+            self.mail_ready(&home, &ready.ids, budget).await;
+        }
     }
 
     /// Successors whose predecessors are done, per bot chat (`session`): one mail now when the host has a slot free
@@ -390,86 +685,288 @@ impl AgentControl {
 
     /// The mail that wakes a bot for its ready items, the ones still ready (open, unassigned, waiting on nothing).
     async fn mail_ready(&self, session: &str, items: &[String], budget: &HostWorkerBudget) {
-        // Its id is each item with its predecessor (`item-ready-<item>-<after>`), so a repeat of the same wake is one mail.
-        let lines: Vec<(String, String)> = {
-            let store = self.items();
-            items
-                .iter()
-                .filter_map(|id| {
-                    let item = store.get(id)?;
-                    let idle = item.is_open()
-                        && item.work.as_ref().is_none_or(|work| work.released)
-                        && crate::agentctl::service::work::waits_for(&store, item).is_none();
-                    let after = item.after.as_deref().and_then(|first| store.get(first));
-                    idle.then(|| {
-                        (
-                            match after {
-                                Some(first) => format!("{}-{}", item.id, first.id),
-                                None => item.id.clone(),
-                            },
-                            match after {
-                                Some(first) => format!(
-                                    "- #{} “{}” (after #{} “{}”, done)",
-                                    item.number, item.title, first.number, first.title
-                                ),
-                                None => format!("- #{} “{}”", item.number, item.title),
-                            },
-                        )
-                    })
-                })
-                .collect()
-        };
-        if lines.is_empty() {
-            return;
-        }
-        let mut ids: Vec<&str> = lines.iter().map(|(id, _)| id.as_str()).collect();
-        ids.sort_unstable();
-        let text = format!(
-            "{} can start now:\n{}\nHost: {}.",
-            if lines.len() == 1 { "An item" } else { "Items" },
-            lines
-                .iter()
-                .map(|(_, line)| line.as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            slots_text(budget)
-        );
-        let mut mail = Mail::new(
-            &format!("item-ready-{}", ids.join("-")),
-            "momo",
-            "Momo",
-            "",
-            MailKind::Note,
-            &text,
-            self.now(),
-        );
-        mail.instruction = Some(
-            "Start them now if nothing else holds them: one momo_session_open with an entry per item in sessions. What does not fit the host's free slots is queued and starts by itself.".to_owned(),
-        );
-        self.mail_session(session, mail, true).await;
-    }
-
-    /// A queued open whose turn came: opened as `momo_session_open` would have, and its result mailed to the chat that
-    /// asked. A chat that is gone has nobody to start it for.
-    async fn start_queued(self, queued: Queued, slot: Slot) {
-        let Some(tabs) = self.host.state().tabs(&queued.caller_tab) else {
+        let Some(bot) = self.bots().of_session(session).cloned() else {
             return;
         };
-        let Some(caller) = tabs
-            .iter()
-            .find(|tab| tab.tab_id == queued.caller_tab)
-            .cloned()
-        else {
-            return;
-        };
-        if queued
-            .plan
-            .as_ref()
-            .is_some_and(|plan| plan.check(&self).is_err())
+        if bot.paused
+            || bot.moving.is_some()
+            || self.host.port().is_closed()
+            || budget.free() == 0
+            || budget.pressure != MemoryPressure::Normal
         {
             return;
         }
-        let what = what(&queued.open, &self);
+        // Check here for all three paths: idle passes, a predecessor finishing,
+        // and a held wake reaching the front of the host queue.
+        let busy = self.host.state().tabs.iter().any(|tab| {
+            tab.device.is_none()
+                && (tab.busy || tab.status == TabStatus::Running)
+                && (tab.cwd == bot.folder
+                    || tab
+                        .session_path
+                        .as_deref()
+                        .is_some_and(|s| bot.has_session(s)))
+        });
+        let plan = self.ready_plan(&bot.id);
+        let planned = items.iter().any(|id| plan.ids.contains(id));
+        let mut dependencies = Vec::new();
+        let mut lines = Vec::new();
+        {
+            let store = self.items();
+            // Preserve the existing notice for non-planned successors too.
+            let other = items.iter().filter(|id| {
+                store.get(id).is_some_and(|item| {
+                    item.status != "planned" && item.is_open() && item.after.is_some()
+                })
+            });
+            if busy {
+                // The idle pass recomputes planned work. Only other successors
+                // need to keep their place, since that pass won't see them.
+                let deferred: Vec<_> = other.cloned().collect();
+                drop(store);
+                if !deferred.is_empty() {
+                    let mut queue = QUEUE.relock();
+                    queue.hold_wake(self, session, &deferred);
+                    ensure_draining(&mut queue);
+                }
+                return;
+            }
+            let batch = plan.ids.iter().filter(|_| planned);
+            for id in batch.chain(other) {
+                let Some(item) = store.get(id) else { continue };
+                if item.bot != bot.id
+                    || !item.is_open()
+                    || item.snoozed(self.now())
+                    || item.work.as_ref().is_some_and(|work| !work.released)
+                    || crate::agentctl::service::work::waits_for(&store, item).is_some()
+                {
+                    continue;
+                }
+                if let Some(first) = item.after.as_deref().and_then(|first| store.get(first)) {
+                    dependencies.push(format!("{}-{}", item.id, first.id));
+                    lines.push(format!(
+                        "- #{} “{}” (after #{} “{}”, done)",
+                        item.number, item.title, first.number, first.title
+                    ));
+                } else {
+                    lines.push(format!("- #{} “{}”", item.number, item.title));
+                }
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        if planned {
+            let ledger = journal(self);
+            let mut book = ledger.relock();
+            if book.announced.get(&bot.id) == Some(&plan.ids)
+                || book
+                    .pending
+                    .values()
+                    .any(|p| p.item.as_ref().is_some_and(|id| plan.ids.contains(id)))
+            {
+                return;
+            }
+            book.announced.insert(bot.id, plan.ids);
+            book.save();
+        }
+        let text = format!(
+            "{} can start now:\n{}\nHost: {}.",
+            if lines.len() == 1 { "An item" } else { "Items" },
+            lines.join("\n"),
+            slots_text(budget)
+        );
+        // Preserve the original successor mail identity. An independent item
+        // can become ready again (e.g. after a snooze), with a new mail id.
+        let id = if dependencies.len() == lines.len() {
+            dependencies.sort_unstable();
+            format!("item-ready-{}", dependencies.join("-"))
+        } else {
+            Self::queue_notice_id("planned")
+        };
+        let mut mail = Mail::new(&id, "momo", "Momo", "", MailKind::Note, &text, self.now());
+        mail.instruction = Some(format!("{START} {BACKLOG}"));
+        self.mail_session(session, mail, true).await;
+    }
+
+    /// The bot pass is serialized, including at startup. After a restart
+    /// never replay an old permission. Transfer the notice to the mail outbox
+    /// under the same ticket before removing it from the queue journal.
+    pub(in crate::agentctl::service) async fn recover_queue(&self) {
+        let ledger = journal(self);
+        let lost: Vec<_> = ledger
+            .relock()
+            .pending
+            .iter()
+            .filter(|(_, r)| !r.live)
+            .map(|(key, r)| (key.clone(), r.clone()))
+            .collect();
+        if lost.is_empty() {
+            return;
+        }
+        for (key, receipt) in &lost {
+            if receipt.at + MAIL_OUTBOX_TTL_MS >= self.now() {
+                self.interrupted(
+                    key,
+                    receipt,
+                    "Momo restarted before the queue confirmed this open",
+                    true,
+                )
+                .await;
+            }
+        }
+        if self.host.port().is_closed() {
+            return;
+        }
+        let mut book = ledger.relock();
+        for (key, _) in lost {
+            book.pending.remove(&key);
+        }
+        book.save();
+    }
+
+    async fn interrupted(&self, key: &str, receipt: &Receipt, reason: &str, restart: bool) {
+        // A tab id can already belong to somebody else. Follow the original
+        // session across tabs before considering the bot's current home.
+        let state = self.host.state();
+        let valid = |s: &String| {
+            !s.is_empty()
+                && state.deleted_at_path(s, None).is_none()
+                && !crate::sessions::deleted::has(s, None)
+        };
+        let original = receipt.session.as_ref().filter(|s| valid(s));
+        let held = original.is_some_and(|s| {
+            state
+                .tabs
+                .iter()
+                .any(|tab| tab.device.is_none() && tab.session_path.as_ref() == Some(s))
+        });
+        let session = match &receipt.bot {
+            Some(id) if !held => self
+                .bots()
+                .find(id)
+                .filter(|bot| bot.id == *id)
+                .and_then(|bot| {
+                    bot.home
+                        .as_ref()
+                        .filter(|s| valid(s))
+                        .or_else(|| original.filter(|s| bot.has_session(s)))
+                        .cloned()
+                }),
+            _ => original.cloned(),
+        };
+        let Some(session) = session else {
+            eprintln!("[host-queue] {key}: {reason}, no saved recipient");
+            return;
+        };
+        let label = if let Some(id) = &receipt.item {
+            let store = self.items();
+            let Some(item) = store
+                .get(id)
+                .filter(|i| Some(&i.bot) == receipt.bot.as_ref())
+            else {
+                return;
+            };
+            if restart
+                && (!item.is_open()
+                    || (!receipt.follow_up && item.work.as_ref().is_some_and(|w| !w.released)))
+            {
+                return;
+            }
+            let kind = if receipt.follow_up {
+                " (review or one-off check)"
+            } else {
+                ""
+            };
+            format!(" for #{}{kind}", item.number)
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "Queued open{label} stopped because {reason}. Check the current work and retry with momo_session_open if still needed."
+        );
+        let mail = Mail::new(key, "momo", "Momo", "", MailKind::Note, &text, self.now());
+        self.mail_session(&session, mail, receipt.bot.is_some())
+            .await;
+    }
+
+    async fn start_queued(self, queued: Queued, slot: Slot) {
+        let ledger = journal(&self);
+        self.try_queued(&queued, slot).await;
+        if !self.host.port().is_closed() {
+            {
+                let mut book = ledger.relock();
+                book.pending.remove(&queued.ticket);
+                book.save();
+            }
+            self.schedule_bots_tick();
+        }
+    }
+
+    /// Refresh after the wait. Direct opens have no plan lease, so check
+    /// their turn scope and worker assignment here too.
+    async fn queued_caller(
+        &self,
+        queued: &Queued,
+    ) -> Result<(ControlTab, Vec<ControlTab>), &'static str> {
+        let state = self
+            .host
+            .fresh()
+            .await
+            .map_err(|_| "the caller's permission could not be verified")?;
+        let tabs = state.tabs(&queued.caller_tab).unwrap_or_default();
+        let caller = tabs
+            .iter()
+            .find(|tab| tab.tab_id == queued.caller_tab)
+            .ok_or("the caller tab is gone")?;
+        if caller.session_path != queued.receipt.session || caller.device != queued.caller_device {
+            return Err("the caller session changed");
+        }
+        // Ordinary opens also work with management off. Invalidate an
+        // admission if management was withdrawn while the request waited.
+        if !state.enabled
+            || (queued.could_manage && !state.manage_enabled)
+            || caller.viewing
+            || caller.session_moved
+            || caller.lane_tab != queued.caller_lane
+            || self.worker_revoked(caller)
+            || self
+                .scope_refusal(caller, Tool::Open, &serde_json::Value::Null)
+                .is_some()
+            || queued
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.check(self).is_err())
+            || queued
+                .assignment
+                .as_ref()
+                .is_some_and(|(id, generation)| !self.holds_item(caller, id, *generation))
+        {
+            return Err("the caller's permission is no longer valid");
+        }
+        if let Some(bot) = &queued.receipt.bot
+            && (self
+                .bots()
+                .of_folder(&caller.cwd)
+                .is_none_or(|b| b.id != *bot || b.paused || b.moving.is_some())
+                || (queued.open.item.is_some() && !self.item_assigner(caller, bot)))
+        {
+            return Err("the bot chat no longer has permission to open this worker");
+        }
+        Ok((caller.clone(), tabs))
+    }
+
+    async fn try_queued(&self, queued: &Queued, slot: Slot) {
+        let (caller, tabs) = match self.queued_caller(queued).await {
+            Ok(verified) => verified,
+            Err(reason) => {
+                drop(slot);
+                self.interrupted(&queued.ticket, &queued.receipt, reason, false)
+                    .await;
+                return;
+            }
+        };
+        let what = what(&queued.open, self);
         let open = self.open_many(
             &caller,
             &tabs,
@@ -494,16 +991,25 @@ impl AgentControl {
                     && let Err(error) =
                         self.link_result(&caller, queued.open.item.as_deref(), result)
                 {
-                    eprintln!("[host-queue] item link failed: {}", error.message());
+                    result
+                        .notes
+                        .push(format!("item link failed: {}", error.message()));
                 }
                 Self::open_text(&results)
             }
             Err(error) => format!("Could not open a session: {}", error.message()),
         };
+        let fallback = queued.receipt.bot.as_deref().and_then(|id| {
+            self.bots()
+                .find(id)
+                .filter(|b| b.id == id)
+                .and_then(|b| b.home.clone())
+        });
         let Some(session) = caller
             .session_path
             .as_deref()
             .filter(|path| !path.is_empty())
+            .or(fallback.as_deref())
         else {
             eprintln!(
                 "[host-queue] {} has no session to tell: {text}",
@@ -512,7 +1018,7 @@ impl AgentControl {
             return;
         };
         let mut mail = Mail::new(
-            &format!("queued-open-{}-{}", caller.tab_id, self.now()),
+            &queued.ticket,
             "momo",
             "Momo",
             "",

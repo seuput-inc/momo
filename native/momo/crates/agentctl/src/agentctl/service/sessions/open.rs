@@ -1934,10 +1934,14 @@ impl AgentControl {
         }) {
             return fail(text);
         }
-        Ok(match bypass_note {
+        let mut text = match bypass_note {
             Some(note) => format!("{text}\n{note}"),
             None => text,
-        })
+        };
+        if bot.is_some() {
+            text.push_str(&self.parallel_hint(caller, None));
+        }
+        Ok(text)
     }
 
     /// `openSessions`: the programmatic open (Autopilot): the same path as the tool, with a tag the tool never sets.
@@ -2385,7 +2389,7 @@ mod pool_bypass_tests {
 }
 
 /// Whether an open asks for a look at an item's work instead of doing it: a review, or a one-off check.
-fn follows_up(one: &OpenOne) -> bool {
+pub(super) fn follows_up(one: &OpenOne) -> bool {
     one.throwaway == Some(true)
         || one.model.as_deref().and_then(orchestration_role) == Some("review")
 }

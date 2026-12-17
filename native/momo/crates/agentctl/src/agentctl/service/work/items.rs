@@ -565,10 +565,14 @@ fn context_changed(old: &ItemRecord, new: &ItemRecord, now: f64) -> bool {
         && old.title == new.title
         && old.question == new.question
         && old.snoozed_until == new.snoozed_until
+        && (old.status != "planned" || old.after == new.after)
     {
         return false;
     }
-    (old.is_open() && !old.snoozed(now)) || (new.is_open() && !new.snoozed(now))
+    old.status == "planned"
+        || new.status == "planned"
+        || (old.is_open() && !old.snoozed(now))
+        || (new.is_open() && !new.snoozed(now))
 }
 
 /// Records an edit of `field`, its words before and after.
@@ -919,11 +923,17 @@ impl AgentControl {
             let item = store.add(item).map_err(item_store_error)?;
             drop(store);
             self.emit_item(caller, &item);
-            self.items_changed(true);
-            return Ok(format!(
+            // The add reply carries the hint. Let the coordinator finish
+            // building its batch before the idle activity asks for a wake.
+            self.publish_items(true, false);
+            let mut text = format!(
                 "Added item #{} “{}” ({}).",
                 item.number, item.title, item.status
-            ));
+            );
+            if item.status == "planned" {
+                text.push_str(&self.parallel_hint(caller, Some(&item.id)));
+            }
+            return Ok(text);
         }
         if args.action == "list" {
             let items: Vec<ItemRecord> = {
@@ -1370,8 +1380,8 @@ impl AgentControl {
         if !changed.is_open() && is_open(&found.status) {
             journal_line(Path::new(&bot.folder), &closing_line(&changed, &at), &at);
         }
-        if changed.status == "done" && found.status != "done" {
-            self.successors_ready(std::slice::from_ref(&changed.id))
+        if !changed.is_open() && changed.status != found.status {
+            self.notify_successors(std::slice::from_ref(&changed.id))
                 .await;
         }
         self.items_changed(context_changed(&found, &changed, now));
@@ -1407,7 +1417,11 @@ impl AgentControl {
             }
         };
         if released {
-            self.items_changed(false);
+            let planned = self
+                .items()
+                .get(id)
+                .is_some_and(|item| item.status == "planned");
+            self.items_changed(planned);
         }
     }
 
@@ -1551,29 +1565,64 @@ impl AgentControl {
         }
     }
 
-    /// Items whose `after` predecessor just finished can start: their bot's chat is told in one mail per chat however
-    /// many came free, with the host's free worker slots, and only while the host has one free and its memory is not
-    /// pressed; otherwise the wake waits in the host queue and goes, bot by bot, when a slot frees
-    /// (`sessions::queue`).
-    pub async fn successors_ready(&self, done: &[String]) {
-        if done.is_empty() {
+    /// Cancellation leaves the dependency intact. Tell the coordinator which
+    /// links need a decision, including after an owner batch commits.
+    async fn notify_successors(&self, finished: &[String]) {
+        if finished.is_empty() {
             return;
         }
         let mut ready: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        let mut blocked: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         {
+            let bots = self.bots();
             let store = self.items();
-            let now = self.now();
-            for item in store.visible(now).filter(|item| item.is_open()) {
-                let Some(first) = item.after.as_deref().and_then(|first| store.get(first)) else {
+            for item in store.all_open() {
+                let Some(first) = item
+                    .after
+                    .as_ref()
+                    .filter(|id| finished.contains(id))
+                    .and_then(|id| store.get(id))
+                else {
                     continue;
                 };
-                if done.contains(&first.id) && waits_for(&store, item).is_none() {
-                    ready
-                        .entry(item.session.clone())
-                        .or_default()
-                        .push(item.id.clone());
+                let home = bots
+                    .find(&item.bot)
+                    .and_then(|bot| bot.home.as_ref())
+                    .unwrap_or(&item.session);
+                match first.status.as_str() {
+                    "done" => {
+                        let chat = if item.status == "planned" {
+                            home
+                        } else {
+                            &item.session
+                        };
+                        ready.entry(chat.clone()).or_default().push(item.id.clone());
+                    }
+                    "canceled" => {
+                        blocked.entry(home.clone()).or_default().push(format!(
+                            "#{} was canceled. #{} is still blocked.",
+                            first.number, item.number
+                        ));
+                    }
+                    _ => {}
                 }
             }
+        }
+        for (session, lines) in blocked {
+            let text = format!(
+                "{}\nUse momo_item set with after: \"\" to start the blocked work, or cancel it too.",
+                lines.join("\n")
+            );
+            let mail = Mail::new(
+                &new_id("item-blocked"),
+                "momo",
+                "Momo",
+                "",
+                MailKind::Note,
+                &text,
+                self.now(),
+            );
+            self.mail_session(&session, mail, true).await;
         }
         for (session, items) in ready {
             self.wake_ready(&session, items).await;
@@ -1581,10 +1630,14 @@ impl AgentControl {
     }
 
     pub fn items_changed(&self, context: bool) {
+        self.publish_items(context, true);
+    }
+
+    fn publish_items(&self, context: bool, nudge: bool) {
         self.items_v2_changed(false, context);
         self.legacy_bots_changed();
         if context {
-            self.schedule_bots_tick();
+            self.schedule_bot_pass(nudge);
         }
     }
 
@@ -1827,7 +1880,7 @@ impl AgentControl {
         for session in &sessions {
             self.deliver_item_mail(session).await;
         }
-        self.successors_ready(&finished).await;
+        self.notify_successors(&finished).await;
         let mut outcome = json!({});
         if let Some(code) = refused {
             outcome["refused"] = json!(code);
@@ -2121,7 +2174,7 @@ impl AgentControl {
                 item
             };
             context |= context_changed(found, &item, now);
-            if item.status == "done" && found.status != "done" {
+            if !item.is_open() && item.status != found.status {
                 finished.push(item.id.clone());
             }
             if !item.is_open() && found.is_open() {
