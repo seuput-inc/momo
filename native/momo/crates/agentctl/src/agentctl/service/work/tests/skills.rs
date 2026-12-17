@@ -2514,101 +2514,12 @@ async fn builtin_ponytail_controls_reach_the_bridge_verbatim() {
 }
 
 #[tokio::test]
-async fn builtin_ponytail_yields_to_user_and_project_installs_even_if_disabled() {
-    let root = Scratch::new();
-    let (control, _, _) = ada(&root, Mails::default(), approve).await;
-    control.set_builtin_packs(bundled_packs);
-    let owner = &control.host.state().tabs[1];
-    let hub = |params: Value| {
-        control.bots_command(json!({"action":"learning","id":"","device":null,"request":{"op":"skillHub","params":params}}))
-    };
-    let list = || hub(json!({"action":"list","cwd":owner.cwd}));
-    let count = |v: &Value| {
-        v["builtins"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|s| s["pack"] == "ponytail")
-            .count()
-    };
-    assert_eq!(count(&list().await.unwrap()), 6);
-    for folder in [&root.0, &root.0.join("ada")] {
-        let registry = folder.join(".omp/plugins/installed_plugins.json");
-        fs::create_dir_all(registry.parent().unwrap()).unwrap();
-        for enabled in [true, false] {
-            fs::write(&registry, json!({"version":2,"plugins":{"ponytail@ponytail":[{"enabled":enabled,"version":"1.0.0"}]}}).to_string()).unwrap();
-            let inventory = list().await.unwrap();
-            assert_eq!(count(&inventory), 0, "{folder:?}, enabled={enabled}");
-            let global = hub(json!({"action":"list"})).await.unwrap();
-            assert_eq!(count(&global), if folder == &root.0 { 0 } else { 6 });
-            assert!(
-                inventory["builtins"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s["pack"] == "matt")
-            );
-            assert!(
-                hub(
-                    json!({"action":"preview","scope":"builtin","name":"ponytail","cwd":owner.cwd})
-                )
-                .await
-                .is_err()
-            );
-            let view = control
-                .run(
-                    "bot1",
-                    TOOL,
-                    json!({"action":"view","name":"ponytail"}),
-                    None,
-                )
-                .await;
-            assert!(view.is_error);
-            let search = control
-                .run(
-                    "bot1",
-                    "momo_find",
-                    json!({"query":"ponytail","kinds":["skill"]}),
-                    None,
-                )
-                .await;
-            assert!(
-                !search.is_error && !search.text.contains("name=ponytail"),
-                "{}",
-                search.text
-            );
-            let found = call(
-                &control,
-                json!({"action":"match","scope":"builtin","query":"ponytail-review"}),
-            )
-            .await;
-            assert!(
-                !found["skills"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|s| s["pack"] == "ponytail")
-            );
-            let note = control
-                .bot_skill_context(owner, "$ponytail-review", None)
-                .await;
-            assert!(
-                !note.contains("- Skill ponytail ")
-                    && AgentControl::routed_skill_names(&note).is_none()
-            );
-        }
-        fs::write(
-            &registry,
-            r#"{"version":2,"plugins":{"ponytail@ponytail":[],"ponytail@another":[{}]}}"#,
-        )
-        .unwrap();
-        assert_eq!(count(&list().await.unwrap()), 6);
-        fs::remove_file(registry).unwrap();
-    }
+async fn builtin_ponytail_survives_user_and_project_installs() {
+    assert_ponytail_available(&[".omp", "ada/.omp"]).await;
 }
 
 #[tokio::test]
-async fn builtin_ponytail_yields_to_the_isolated_config_dir() {
+async fn builtin_ponytail_survives_an_isolated_config_dir() {
     const CONFIG: &str = ".momo/accounts/omp/acc_isolated";
     // Give only this test's process the account environment.
     if std::env::var("PI_CONFIG_DIR").as_deref() != Ok(CONFIG) {
@@ -2624,60 +2535,136 @@ async fn builtin_ponytail_yields_to_the_isolated_config_dir() {
         );
         return;
     }
-    let root = Scratch::new();
-    let (control, _, _) = ada(&root, Mails::default(), approve).await;
-    control.set_builtin_packs(bundled_packs);
-    assert_isolated_ponytail(&control, &root.0.join(CONFIG)).await;
+    assert_ponytail_available(&[CONFIG]).await;
 }
 
 #[tokio::test]
-async fn builtin_ponytail_yields_to_the_isolated_session_account() {
-    use crate::accounts::{AddOmpRequest, OmpAddMode, registry_for_dir};
-    let root = Scratch::new();
-    let (control, _, _) = ada(&root, Mails::default(), approve).await;
-    control.set_builtin_packs(bundled_packs);
-    let profile = root.0.join("profile");
-    let registry = registry_for_dir(&profile);
-    let account = registry
-        .add_omp(AddOmpRequest {
-            label: "Local test".into(),
-            mode: OmpAddMode::Isolated,
-        })
-        .account
-        .unwrap();
-    let env = registry.resolve_session(&account.id).unwrap().isolated_env;
-    let mut world = bot_world(&control.host.state().tabs[1].cwd);
-    world["prefsFile"] = json!(profile.join("prefs.json"));
-    world["tabs"][1]["sessionPath"] =
-        json!(Path::new(&env["PI_CODING_AGENT_DIR"]).join("sessions/project/test.jsonl"));
-    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
-    assert_isolated_ponytail(&control, &root.0.join(&env["PI_CONFIG_DIR"])).await;
+async fn builtin_ponytail_survives_an_isolated_session_account() {
+    assert_ponytail_available(&["account"]).await;
 }
 
-async fn assert_isolated_ponytail(control: &AgentControl, config: &Path) {
-    let owner = &control.host.state().tabs[1];
-    let registry = config.join("plugins/installed_plugins.json");
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    for enabled in [true, false] {
-        fs::write(
-            &registry,
-            json!({"version":2,"plugins":{"ponytail@ponytail":[{"enabled":enabled}]}}).to_string(),
-        )
-        .unwrap();
-        let inventory = control.bots_command(json!({"action":"learning","id":"","device":null,"request":{"op":"skillHub","params":{"action":"list","cwd":owner.cwd}}})).await.unwrap();
-        assert!(
-            !inventory["builtins"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|s| s["pack"] == "ponytail")
-        );
-        let note = control
-            .bot_skill_context(owner, "$ponytail-review", None)
-            .await;
-        assert!(
-            !note.contains("- Skill ponytail ")
-                && AgentControl::routed_skill_names(&note).is_none()
-        );
+async fn assert_ponytail_available(configs: &[&str]) {
+    use crate::accounts::{AddOmpRequest, OmpAddMode, registry_for_dir};
+    let mut failures = vec![];
+    for &config in configs {
+        for enabled in [true, false] {
+            let root = Scratch::new();
+            let (control, _, _) = ada(&root, Mails::default(), approve).await;
+            control.set_builtin_packs(bundled_packs);
+            let dir = if config == "account" {
+                let profile = root.0.join("profile");
+                let registry = registry_for_dir(&profile);
+                let account = registry
+                    .add_omp(AddOmpRequest {
+                        label: "Local test".into(),
+                        mode: OmpAddMode::Isolated,
+                    })
+                    .account
+                    .unwrap();
+                let env = registry.resolve_session(&account.id).unwrap().isolated_env;
+                let mut world = bot_world(&control.host.state().tabs[1].cwd);
+                world["prefsFile"] = json!(profile.join("prefs.json"));
+                world["tabs"][1]["sessionPath"] = json!(
+                    Path::new(&env["PI_CODING_AGENT_DIR"]).join("sessions/project/test.jsonl")
+                );
+                crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+                root.0.join(&env["PI_CONFIG_DIR"])
+            } else {
+                root.0.join(config)
+            };
+            let registry = dir.join("plugins/installed_plugins.json");
+            fs::create_dir_all(registry.parent().unwrap()).unwrap();
+            fs::write(
+                registry,
+                json!({"version":2,"plugins":{"ponytail@ponytail":[{"enabled":enabled,"version":"1.0.0"}]}}).to_string(),
+            )
+            .unwrap();
+            let missing = missing_ponytail_surfaces(&control).await;
+            if !missing.is_empty() {
+                failures.push((config, enabled, missing));
+            }
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "(config, enabled, missing): {failures:?}"
+    );
+}
+
+async fn missing_ponytail_surfaces(control: &AgentControl) -> Vec<&'static str> {
+    let owner = &control.host.state().tabs[1];
+    let hub = |params: Value| {
+        control.bots_command(json!({"action":"learning","id":"","device":null,"request":{"op":"skillHub","params":params}}))
+    };
+    let inventory = hub(json!({"action":"list","cwd":owner.cwd})).await.unwrap();
+    let preview =
+        hub(json!({"action":"preview","scope":"builtin","name":"ponytail","cwd":owner.cwd})).await;
+    let list = call(control, json!({"action":"list","scope":"builtin"})).await;
+    let matched = call(control, json!({"action":"match","query":"ponytail"})).await;
+    let search = control
+        .run("bot1", "momo_find", json!({"query":"ponytail"}), None)
+        .await;
+    let found: Value = serde_json::from_str(&search.text).unwrap();
+    let (plan, failed) = run_ptc(
+        control,
+        "bot1",
+        json!({"steps":[
+            {"id":"find","tool":"momo_find","args":{"query":"ponytail","kinds":["skill"]}}
+        ],"select":["find/skill"]}),
+    )
+    .await;
+    let view = control
+        .run(
+            "bot1",
+            TOOL,
+            json!({"action":"view","name":"ponytail"}),
+            None,
+        )
+        .await;
+    let note = control
+        .bot_skill_context(owner, "$ponytail-review", None)
+        .await;
+    let complete = |rows: &Value| {
+        let mut names: Vec<_> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s["pack"] == "ponytail" && s["scope"] == "builtin")
+            .map(|s| s["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        names
+            == [
+                "ponytail",
+                "ponytail-audit",
+                "ponytail-debt",
+                "ponytail-gain",
+                "ponytail-help",
+                "ponytail-review",
+            ]
+    };
+    [
+        ("settings", complete(&inventory["builtins"])),
+        ("list", complete(&list["skills"])),
+        ("match", complete(&matched["skills"])),
+        ("find", !search.is_error && complete(&found["skill"])),
+        ("ptc", !failed && complete(&plan["selected"]["find/skill"])),
+        (
+            "view",
+            !view.is_error
+                && serde_json::from_str::<Value>(&view.text).unwrap()["scope"] == "builtin",
+        ),
+        (
+            "preview",
+            preview.is_ok_and(|p| p["content"].as_str().unwrap().contains("# Ponytail")),
+        ),
+        ("index", note.contains("- Skill ponytail ")),
+        (
+            "route",
+            AgentControl::routed_skill_names(&note).unwrap_or_default() == ["ponytail-review"],
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(name, ok)| (!ok).then_some(name))
+    .collect()
 }

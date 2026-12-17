@@ -966,8 +966,7 @@ impl AgentControl {
                 });
             }
         }
-        let target = child.unwrap_or(caller);
-        let active = self.session_builtins(Some(&target.cwd), target.session_path.as_deref());
+        let active = self.builtin_skills.snapshot();
         for skill in active.iter() {
             result.push(Candidate {
                 name: skill.name.clone(),
@@ -977,7 +976,7 @@ impl AgentControl {
             });
         }
         // Standalone control services without desktop resources still have the CLI topics.
-        if active.iter().next().is_none() {
+        if active.is_empty() {
             for ((name, text), hint) in BUILTINS.iter().zip(TOPICS.iter()) {
                 result.push(Candidate {
                     name: (*name).to_owned(),

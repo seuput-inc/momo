@@ -170,6 +170,11 @@ describe("Skills settings management", () => {
 		["skills", "momo"],
 		["formal", "momo-formal-verify"],
 		["ponytail", "ponytail"],
+		["ponytail", "ponytail-audit"],
+		["ponytail", "ponytail-debt"],
+		["ponytail", "ponytail-gain"],
+		["ponytail", "ponytail-help"],
+		["ponytail", "ponytail-review"],
 		["matt", "grilling"],
 		["interfaces", "better-ui"],
 		["pstack", "poteto-mode"],
@@ -206,6 +211,47 @@ describe("Skills settings management", () => {
 			expect(row?.textContent).toContain(pack);
 			expect(row?.querySelector('[role="switch"]')).toBeNull();
 		}
+	});
+	it.each([true, false])("shows Ponytail once when the plugin is installed (enabled %s)", enabled => {
+		const pack = builtins.filter(s => s.pack === "ponytail");
+		const plugin = pack.map(({ name }) =>
+			skill({
+				name,
+				enabled,
+				provider: "omp-plugins",
+				source: "omp-plugins:user",
+				location: `/home/.omp/plugins/cache/plugins/ponytail___ponytail___1.0.0/skills/${name}/SKILL.md`,
+			}),
+		);
+		const rows = combineSkills([], plugin, pack);
+		expect(rows.map(row => row.builtin)).toEqual(pack);
+		expect(combineSkills([], plugin).map(row => row.provider)).toEqual(plugin);
+	});
+	it("keeps local Ponytail skills alongside the pack and drops only the plugin copy", () => {
+		const name = "ponytail";
+		const bot = { ...item, name, location: "/ada/skills/ponytail/SKILL.md" };
+		const local = { ...bot, bot: null, scope: "project" as const, location: "/repo/.momo/skills/ponytail/SKILL.md" };
+		const user = { ...local, scope: "global" as const, location: "/home/.momo/skills/ponytail/SKILL.md" };
+		const project = skill({
+			name,
+			level: "project",
+			source: "native:project",
+			location: "/repo/.omp/skills/ponytail/SKILL.md",
+		});
+		const global = skill({ name, location: "/home/.omp/skills/ponytail/SKILL.md" });
+		const plugin = skill({
+			name,
+			provider: "claude-plugins",
+			source: "claude-plugins:user",
+			location: "/home/.claude/plugins/cache/ponytail/ponytail/1.0.0/skills/ponytail/SKILL.md",
+		});
+		const rows = combineSkills([bot, local, user], [project, global, plugin], builtins);
+		const locations = (scope: string) =>
+			filterSkills(rows, "", scope).map(row => row.native?.location ?? row.provider?.location);
+		expect(locations("bot")).toEqual([bot.location]);
+		expect(locations("project")).toEqual([local.location, project.location]);
+		expect(locations("global")).toEqual([user.location, global.location]);
+		expect(filterSkills(rows, "", "builtin").filter(row => row.name === name)).toHaveLength(1);
 	});
 	it("searches by pack and ignores stale provider copies, including packs switched off since launch", () => {
 		const providers = [

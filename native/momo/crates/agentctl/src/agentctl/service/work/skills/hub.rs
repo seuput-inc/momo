@@ -95,12 +95,11 @@ impl AgentControl {
 
     fn inventory(&self, request: &Request) -> R<Value> {
         let mut targets = vec![self.global_target()?];
-        let project = request
+        if let Some(target) = request
             .cwd
             .as_deref()
-            .and_then(|cwd| self.project_target(cwd).ok());
-        let active = self.active_builtins(project.as_ref().and_then(|t| t.folder.to_str()));
-        if let Some(target) = project {
+            .and_then(|cwd| self.project_target(cwd).ok())
+        {
             targets.push(target);
         }
         let mut bots = vec![];
@@ -113,7 +112,9 @@ impl AgentControl {
             }
         }
         let (rows, unavailable) = self.skills.relock().inventory_rows(targets);
-        let builtins = active
+        let builtins = self
+            .builtin_skills
+            .snapshot()
             .iter()
             .map(|s| {
                 let mut row = s.summary();
@@ -164,11 +165,7 @@ impl AgentControl {
         }
         if request.scope == Some(RequestedScope::Builtin) {
             let name = required("name", &request.name)?;
-            let cwd = request
-                .cwd
-                .as_deref()
-                .filter(|cwd| self.project_target(cwd).is_ok());
-            let skills = self.active_builtins(cwd);
+            let skills = self.builtin_skills.snapshot();
             let Some(skill) = skills.iter().find(|s| s.name == name) else {
                 return fail("Skill not found.");
             };
