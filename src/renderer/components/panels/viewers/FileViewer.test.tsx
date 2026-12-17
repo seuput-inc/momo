@@ -11,13 +11,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tinyPptx, tinyXlsx } from "../../../../../e2e/file-viewer-fixtures";
 import { MODEL3D_FORMATS } from "../../../../../resources/gui-bridge/modes/a2ui-model3d-contracts";
+import type { ModelRangeReader } from "../../../../preload/tauri";
 import type {
 	IpcFsMediaStreamResult,
 	IpcFsReadBinaryResult,
 	IpcFsReadResult,
+	OmpApi,
 	RemoteState,
 } from "../../../../shared/ipc-types";
-import { MODEL3D_MAX_BYTES } from "../../../lib/a2ui/model3d/model-files";
 import { loadHljs } from "../../../lib/highlight";
 import { useRemoteStore } from "../../../stores/remote";
 import {
@@ -86,26 +87,25 @@ type ReadFn = (path: string, maxBytes?: number) => Promise<IpcFsReadResult>;
 type ReadBinaryFn = (path: string, maxBytes?: number) => Promise<IpcFsReadBinaryResult>;
 type MediaStreamFn = (path: string) => Promise<IpcFsMediaStreamResult>;
 
-/** Installs the fake `window.omp.fs`; unset reads stay pending forever (loading state). */
+/** Unset text reads return an empty file. Other reads stay pending in the loading state. */
 function installFs(fs: { read?: ReadFn; readBinary?: ReadBinaryFn; mediaStream?: MediaStreamFn }) {
-	const read = vi.fn<ReadFn>(fs.read ?? (async () => textResult("")));
-	const readBinary = vi.fn<ReadBinaryFn>(
-		fs.readBinary ?? (() => Promise.withResolvers<IpcFsReadBinaryResult>().promise),
-	);
-	const mediaStream = vi.fn<MediaStreamFn>(
-		fs.mediaStream ?? (() => Promise.withResolvers<IpcFsMediaStreamResult>().promise),
-	);
+	const pending = () => Promise.withResolvers<never>().promise;
+	const readers = {
+		read: vi.fn<ReadFn>(fs.read ?? (async () => textResult(""))),
+		readBinary: vi.fn<ReadBinaryFn>(fs.readBinary ?? pending),
+		stat: vi.fn<OmpApi["fs"]["stat"]>(pending),
+		readModelRange: vi.fn<ModelRangeReader["readModelRange"]>(pending),
+		mediaStream: vi.fn<MediaStreamFn>(fs.mediaStream ?? pending),
+	};
 	ompWindow.omp = {
 		fs: {
-			read,
-			readBinary,
-			mediaStream,
+			...readers,
 			releaseMediaStream: vi.fn(),
-			readImage: vi.fn(() => Promise.withResolvers<never>().promise),
+			readImage: vi.fn(pending),
 		},
 		system: { openPath: vi.fn(async () => ({ ok: true })) },
 	};
-	return { read, readBinary, mediaStream };
+	return readers;
 }
 
 function view(path: string, line?: number) {
@@ -232,20 +232,27 @@ describe("viewer dispatch", () => {
 		const canvas = Object.getPrototypeOf(document.createElement("canvas"));
 		const webgl = vi.spyOn(canvas, "getContext").mockImplementation(() => ({ getExtension: () => null }));
 		const path = "models/%20 설계.OBJ";
+		const size = 123;
 		const fs = installFs({});
+		fs.stat.mockResolvedValue({ ok: true, size, mtimeMs: 1 });
 		registerSessionRuntime({ tabId: "viewer-host", command: activeTabCommand, stores: new Map() });
 		setFocusedSessionRuntime(focused);
 		try {
 			await mount(<FileViewer path={path} tabId="viewer-host" onInfo={() => {}} />);
-			await settle(() => fs.readBinary.mock.calls.length > 0);
+			await settle(() => fs.readModelRange.mock.calls.length > 0);
 			expect(container.querySelector('[data-viewer="model3d"] [data-a2ui-model3d-stage]')).not.toBeNull();
 			expect(container.querySelector("[data-pinch-area]")).toBeNull();
-			expect(fs.readBinary).toHaveBeenCalledExactlyOnceWith(path, MODEL3D_MAX_BYTES, "viewer-host");
+			expect(fs.stat).toHaveBeenCalledExactlyOnceWith(path, "viewer-host");
+			expect(fs.stat).toHaveBeenCalledBefore(fs.readModelRange);
+			expect(fs.readModelRange).toHaveBeenCalledExactlyOnceWith(path, 0, size, "viewer-host");
+			expect(fs.readBinary).not.toHaveBeenCalled();
 			expect(fs.read).not.toHaveBeenCalled();
 		} finally {
 			webgl.mockRestore();
-			setFocusedSessionRuntime(null);
-			deleteSessionRuntime("viewer-host");
+			await act(async () => {
+				setFocusedSessionRuntime(null);
+				deleteSessionRuntime("viewer-host");
+			});
 		}
 	});
 
