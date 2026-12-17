@@ -87,14 +87,14 @@ CoreReadsCancel ==
     /\ cancelled' = (cancelled \/ (registered /\ ~answered))
     /\ UNCHANGED <<step, req, toMain, registered, handler, gits, alive, answered, coreUp, nextHolder, spawnedAfterStop, timedOut, scratch, disk, diskCalls>>
 
-\* @code native/momo/crates/base/src/run.rs:502-511 a git (or gh) starts only while its request is not cancelled
+\* @code native/momo/crates/base/src/run.rs:600-609 a git (or gh) starts only while its request is not cancelled
 Spawn ==
     /\ coreUp /\ handler = "running" /\ ~cancelled /\ gits < MaxGits /\ alive < Par
     /\ gits' = gits + 1 /\ alive' = alive + 1
     /\ spawnedAfterStop' = (spawnedAfterStop \/ step = "stopped")
     /\ UNCHANGED <<step, req, toCore, toMain, registered, cancelled, handler, answered, coreUp, nextHolder, timedOut, scratch, disk, diskCalls>>
 
-\* @code native/momo/crates/base/src/run.rs:840-873 supervise: the git (or gh) exits (by itself, or ended after a cancel or its timeout)
+\* @code native/momo/crates/base/src/run.rs:938-971 supervise: the git (or gh) exits (by itself, or ended after a cancel or its timeout)
 GitExits ==
     /\ alive > 0
     /\ alive' = alive - 1
