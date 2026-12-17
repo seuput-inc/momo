@@ -80,7 +80,7 @@ import type { SessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
 import { sessionListFeed } from "../../../stores/session-list";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
-import { requestSessionTargets, useSessionTargets } from "../../../stores/session-targets";
+import { requestSessionTargets, useSessionTargetsOn } from "../../../stores/session-targets";
 import { setSidebarEntry } from "../../../stores/sidebar-entries";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { useSidebarPrefs } from "../../../stores/sidebar-prefs";
@@ -753,7 +753,8 @@ function DeviceSessions({
 		host.platform,
 	]);
 	// What each of the host's sessions works in (picture, branch), asked of the host, as this computer's rows ask it.
-	const sessionTargets = useSessionTargets();
+	// Only this host's answers re-render its rows.
+	const sessionTargets = useSessionTargetsOn(host.deviceId);
 	useEffect(() => {
 		const rows = new Map<string, { sessionPath: string; cwd: string; stamp?: string }>();
 		for (const tab of deviceTabs)

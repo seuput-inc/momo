@@ -121,7 +121,7 @@ import { useAllSessionLinks } from "../../../stores/session-links";
 import { sessionListFeed } from "../../../stores/session-list";
 import { sessionPortsWords, useSessionPortsPoll, useSessionPortsStore } from "../../../stores/session-ports";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
-import { requestSessionTargets, useSessionTargets } from "../../../stores/session-targets";
+import { requestSessionTargets, useSessionTargetsOn } from "../../../stores/session-targets";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
 import { RAIL_PIN_LABEL_KEYS, useSidebarPrefs } from "../../../stores/sidebar-prefs";
 import { useProjectList, useSidebarProjects } from "../../../stores/sidebar-projects";
@@ -768,7 +768,8 @@ export function Sidebar({
 	const kindLabels = useWorktreeKindLabels();
 	// What each row's session works in (its picture and branch), asked of this computer for every row this list holds;
 	// a row whose journal moved is asked again (a turn may have switched its branch), a window coming back asks again.
-	const sessionTargets = useSessionTargets();
+	// Only this computer's answers re-render the list (a paired host's rows read theirs in `SidebarDevices`).
+	const sessionTargets = useSessionTargetsOn(undefined);
 	useEffect(() => {
 		// One query per session: the index's (with its journal's time) outranks a tab's for the same file.
 		const rows = new Map<string, { sessionPath: string; cwd: string; stamp?: string }>();

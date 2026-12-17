@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { useAgentReviewStore } from "./agent-review";
+import { reviewReadsInFlightForTest, useAgentReviewStore } from "./agent-review";
 import { useTabsStore } from "./tabs";
 
 afterEach(() => {
@@ -23,4 +23,70 @@ it("asks nothing of a tab waiting for an account: no omp runs behind it", async 
 	useTabsStore.setState({ tabs: [{ id: "boss", cwd: "/p", status: "waiting", needsAccount: true } as never] });
 	await expect(useAgentReviewStore.getState().refresh("boss")).resolves.toBe(false);
 	expect(commandForTab).not.toHaveBeenCalled();
+});
+
+it("notifies no subscriber when main pushes a list, costs and depth it already holds", () => {
+	const event = {
+		tabId: "boss",
+		items: [{ tabId: "kid", sessionPath: "/s/kid.jsonl", title: "Kid" } as never],
+		usage: { "/s/kid.jsonl": { model: "anthropic/opus", cost: 0.25 } },
+		delegation: { depth: 0, deepest: 1, live: 1 },
+	};
+	const store = useAgentReviewStore;
+	store.getState().apply(event);
+	const before = store.getState();
+	const listener = vi.fn();
+	const unsubscribe = store.subscribe(listener);
+	// Every push crosses IPC as fresh JSON: the same facts in new objects.
+	store.getState().apply(structuredClone(event));
+	store.getState().apply({ tabId: "boss", items: structuredClone(event.items) });
+	expect(listener).not.toHaveBeenCalled();
+	expect(store.getState()).toBe(before);
+	// A real change still lands, and only its own part is new.
+	store
+		.getState()
+		.apply({ ...structuredClone(event), usage: { "/s/kid.jsonl": { model: "anthropic/opus", cost: 0.5 } } });
+	expect(listener).toHaveBeenCalledTimes(1);
+	expect(store.getState().byTab.boss).toBe(before.byTab.boss);
+	expect(store.getState().delegation).toBe(before.delegation);
+	expect(store.getState().usage["/s/kid.jsonl"]?.cost).toBe(0.5);
+	unsubscribe();
+});
+
+it("does not apply a read that a push overtook, even when the push said what was already known", async () => {
+	const event = { tabId: "boss", items: [{ tabId: "kid", title: "Kid" } as never] };
+	useAgentReviewStore.getState().apply(event);
+	const read = Promise.withResolvers<unknown>();
+	vi.stubGlobal("window", { omp: { rpc: { commandForTab: vi.fn(() => read.promise) } } });
+	const refresh = useAgentReviewStore.getState().refresh("boss");
+	useAgentReviewStore.getState().apply(structuredClone(event));
+	read.resolve({ success: true, data: { items: [] } });
+	await expect(refresh).resolves.toBe(true);
+	expect(useAgentReviewStore.getState().byTab.boss).toEqual([{ tabId: "kid", title: "Kid" }]);
+});
+
+it("keeps no record of a tab once its reads end, however many tabs come and go", async () => {
+	const answers: Array<(value: unknown) => void> = [];
+	vi.stubGlobal("window", {
+		omp: { rpc: { commandForTab: vi.fn(() => new Promise(resolve => answers.push(resolve))) } },
+	});
+	const ids = Array.from({ length: 100 }, (_, index) => `tab-${index}`);
+	useTabsStore.setState({ tabs: ids.map(id => ({ id, cwd: "/p", status: "ready" }) as never) });
+	const reads = ids.map(id => {
+		useAgentReviewStore.getState().apply({ tabId: id, items: [] });
+		return useAgentReviewStore.getState().refresh(id);
+	});
+	expect(reviewReadsInFlightForTest()).toBe(100);
+	for (const answer of answers) answer({ success: true, data: { items: [] } });
+	await Promise.all(reads);
+	useTabsStore.setState({ tabs: [] });
+	expect(reviewReadsInFlightForTest()).toBe(0);
+	// A read still out at reset is called off and leaves nothing either.
+	const late = useAgentReviewStore.getState().refresh("tab-0");
+	useAgentReviewStore.getState().reset();
+	expect(reviewReadsInFlightForTest()).toBe(0);
+	answers.at(-1)?.({ success: true, data: { items: [{ tabId: "kid" }] } });
+	await late;
+	expect(useAgentReviewStore.getState().byTab["tab-0"]).toBeUndefined();
+	expect(reviewReadsInFlightForTest()).toBe(0);
 });

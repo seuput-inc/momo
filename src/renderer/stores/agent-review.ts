@@ -14,6 +14,7 @@ import type {
 	AgentReviewResult,
 } from "../../shared/agent-control";
 import { parseWorkerResult } from "../../shared/agent-control";
+import { withChanged } from "../lib/same-value";
 import { type SessionTab, tabAwaitsAccount, useTabsStore } from "./tabs";
 
 interface AgentReviewStore {
@@ -29,6 +30,19 @@ interface AgentReviewStore {
 }
 
 const NONE: readonly AgentReviewItem[] = [];
+/**
+ * The `agent_control_review` reads on their way: a push for the same tab marks one overtaken (it is older, even when the
+ * push changed nothing). A read is here only while it waits, so nothing stays behind for a tab that closed.
+ */
+const reads = new Set<{ tabId: string; overtaken: boolean }>();
+
+/**
+ * A read that fails (a paired host's link down, a tab starting) answers nothing: what is known stays until main's next
+ * push replaces it.
+ */
+async function askReview(tabId: string) {
+	return window.omp?.rpc?.commandForTab?.(tabId, { type: "agent_control_review" }).catch(() => undefined);
+}
 
 // A review can arrive after a tab status push. Keep a genuine unanswered report
 // through ordinary idle, but never carry it into another turn or a finished result.
@@ -54,22 +68,28 @@ export const useAgentReviewStore = create<AgentReviewStore>()((set, get) => ({
 	usage: {},
 	delegation: {},
 	apply: event => {
+		for (const read of reads) if (read.tabId === event.tabId) read.overtaken = true;
 		const tabs = new Map(useTabsStore.getState().tabs.map(tab => [tab.id, tab]));
 		const items = event.items.map(item => currentReview(item, item.foreign ? undefined : tabs.get(item.tabId)));
-		set(state => ({
-			byTab: { ...state.byTab, [event.tabId]: items },
-			usage: { ...state.usage, ...event.usage },
-			delegation: event.delegation ? { ...state.delegation, [event.tabId]: event.delegation } : state.delegation,
-		}));
+		// Main pushes the whole list on every change of any child: what says the same keeps its object, and a push that
+		// changes nothing leaves the store as it is, so no row re-renders for it.
+		set(state => {
+			const byTab = withChanged(state.byTab, [[event.tabId, items]]);
+			const usage = withChanged(state.usage, Object.entries(event.usage ?? {}));
+			const delegation = event.delegation
+				? withChanged(state.delegation, [[event.tabId, event.delegation]])
+				: state.delegation;
+			if (byTab === state.byTab && usage === state.usage && delegation === state.delegation) return state;
+			return { byTab, usage, delegation };
+		});
 	},
 	refresh: async tabId => {
 		// A tab waiting for an account has no omp to ask: the read waits for the account (the surfaces read again then).
 		if (tabAwaitsAccount(tabId)) return false;
 		const before = get().byTab[tabId];
-		// A read that fails (a paired host's link down, a tab starting) keeps what is known; main's next push replaces it.
-		const response = await window.omp?.rpc
-			?.commandForTab?.(tabId, { type: "agent_control_review" })
-			.catch(() => undefined);
+		const read = { tabId, overtaken: false };
+		reads.add(read);
+		const response = await askReview(tabId).finally(() => reads.delete(read));
 		if (
 			!response?.success ||
 			typeof response.data !== "object" ||
@@ -78,10 +98,15 @@ export const useAgentReviewStore = create<AgentReviewStore>()((set, get) => ({
 			!Array.isArray(response.data.items)
 		)
 			return false;
-		if (get().byTab[tabId] === before) get().apply({ tabId, ...(response.data as AgentReviewResult) });
+		if (get().byTab[tabId] === before && !read.overtaken)
+			get().apply({ tabId, ...(response.data as AgentReviewResult) });
 		return true;
 	},
-	reset: () => set({ byTab: {}, usage: {}, delegation: {} }),
+	reset: () => {
+		for (const read of reads) read.overtaken = true;
+		reads.clear();
+		set({ byTab: {}, usage: {}, delegation: {} });
+	},
 }));
 
 // Only retire tabs this window actually lost. A viewer can legitimately have
@@ -119,4 +144,9 @@ export function ensureAgentReviewSubscription(): void {
 /** The review items of one parent tab. */
 export function useAgentReviewItems(tabId: string | null): readonly AgentReviewItem[] {
 	return useAgentReviewStore(state => (tabId ? (state.byTab[tabId] ?? NONE) : NONE));
+}
+
+/** Tests: how many review reads are still on their way. */
+export function reviewReadsInFlightForTest(): number {
+	return reads.size;
 }

@@ -32,7 +32,8 @@ export function useWorktreeKindLabels(): WorktreeKindLabels {
 /**
  * Names folders for display. Asks main (git) about `cwds` and re-renders as the answers land; until then, and for a
  * folder git cannot place, the folder's own name shows (a worktree folder without Momo's `gui-…-<hash>` dressing).
- * A changed `version` asks again about the linked worktrees among them, so a removed one stops reading as a worktree.
+ * A changed `version` asks again about the linked worktrees among them, so a removed one stops reading as a worktree;
+ * a worktree asked about within `RECHECK_MS` is asked once that wait ends, however many versions came meanwhile.
  * The returned function reads any folder, asked for or not.
  */
 export function useProjectNames(
