@@ -38,6 +38,20 @@ fn world(folder: &str, worker: Value, look: Value) -> Value {
     world
 }
 
+/// `world` with the worker and the reviewer in a checkout of this computer, for a test whose tabs call `momo_skill`: it
+/// takes only a local chat whose folder is absolute here, as main's always is, and `TREE` has no drive on Windows.
+fn world_here(root: &Scratch, folder: &str, worker: Value, look: Value) -> Value {
+    let tree = json!(root.0.join("w").join("agent-755"));
+    let mut world = world(folder, worker, look);
+    for tab in world["tabs"].as_array_mut().unwrap() {
+        if matches!(tab["tabId"].as_str(), Some("work1" | "look1")) {
+            tab["cwd"] = tree.clone();
+        }
+    }
+    world["tabs"][3]["worktree"]["path"] = tree;
+    world
+}
+
 /// The item to close when main is next asked for this (`spawn`, or a command's type).
 type ClosesAt = Arc<Mutex<Option<(&'static str, AgentControl, String)>>>;
 
@@ -911,6 +925,7 @@ async fn throwaway_done_scores_only_an_unambiguous_first_line_review() {
 async fn scored_review(reply: Option<&str>) {
     let root = Scratch::new();
     let (control, _, folder, _, item) = assigned(&root).await;
+    show(&control, &world_here(&root, &folder, json!({}), json!({})));
     for (name, tab) in [("build", "work1"), ("audit", "look1")] {
         let dir = root.0.join(".momo/skills").join(name);
         std::fs::create_dir_all(&dir).unwrap();
@@ -924,7 +939,7 @@ async fn scored_review(reply: Option<&str>) {
             )
             .await;
             assert!(!opened.is_error, "{}", opened.text);
-            show(&control, &world(&folder, json!({}), json!({})));
+            show(&control, &world_here(&root, &folder, json!({}), json!({})));
         }
         let view = control
             .run(
@@ -939,7 +954,8 @@ async fn scored_review(reply: Option<&str>) {
     if let Some(answer) = reply {
         show(
             &control,
-            &world(
+            &world_here(
+                &root,
                 &folder,
                 json!({}),
                 json!({"autoClosable":true,"agentWorker":true,"lastRun":{"id":2,"stopReason":"stop","reply":answer}}),
@@ -984,7 +1000,8 @@ async fn scored_review(reply: Option<&str>) {
 #[tokio::test]
 async fn a_fast_review_scores_the_holder_before_the_batch_links_its_results() {
     let root = Scratch::new();
-    let (control, _, _, _, item) = assigned(&root).await;
+    let (control, _, folder, _, item) = assigned(&root).await;
+    show(&control, &world_here(&root, &folder, json!({}), json!({})));
     done(&control, "work1", "Ready.").await;
     let state = control.host.state();
     let args = serde_json::from_value(
@@ -1025,7 +1042,7 @@ async fn a_late_review_never_scores_the_next_assignment() {
             .unwrap();
         show(
             &control,
-            &world(&folder, json!({"sessionPath":next}), json!({})),
+            &world_here(&root, &folder, json!({"sessionPath":next}), json!({})),
         );
         assert_eq!(
             uses_after_review(&root, &control).await,
