@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.18.11] - 2026-12-17
+
+Windows와 macOS에서 여러 작업이 동시에 돌아갈 때 입력 지연과 화면 멈춤을 줄이고, 봇의 교차 리뷰 진행 상황을 할일목록에서 바로 볼 수 있게 했습니다.
+
+- **창 반응 속도** — 긴 답변이 들어오는 동안에도 입력과 클릭에 더 빨리 반응합니다. 바뀐 탭과 초안만 갱신하고, 여러 작업의 상태를 모아서 저장합니다. 답변에 코드가 있으면 각 코드 블록이 완성될 때 구문을 강조합니다.
+- **Windows 자원 관리** — CPU와 메모리가 부족해지는 시점을 더 일찍 감지합니다. 백그라운드 작업의 우선순위를 낮춰 부하가 클 때도 창과 터미널이 입력에 빠르게 반응하도록 했습니다.
+- **macOS 대화상자와 Dock** — 파일 선택 창이나 알림창을 띄울 때 다른 창의 조작이 막히지 않습니다. 작업이 끝난 뒤에도 Dock의 진행 표시가 메모리에 남던 문제를 고쳤습니다. (#756)
+- **유휴 상태와 숨긴 창** — 기기 연결과 사용량을 불필요하게 다시 확인하거나 별도 프로그램을 실행하는 횟수를 줄였습니다. 봇 얼굴은 움직일 때만 다시 그립니다. 창을 숨기거나 최소화하면 작업은 계속하면서 그 창으로 보내는 실시간 출력만 멈춥니다. 창을 다시 열면 최신 내용이 표시됩니다. (#757, #758)
+- **대량 출력과 저장** — 명령이 끝날 때 마지막 출력까지 읽고, 복구하거나 종료하기 전에 대화와 사용량 기록의 저장을 마칩니다. 빌드로 파일이 한꺼번에 바뀌어도 같은 저장소의 Git 상태를 중복 조회하는 일이 줄었습니다.
+- **봇 할일목록** — 교차 리뷰가 시작되면 해당 작업 행에 ‘리뷰 중’ 배지와 함께 리뷰어의 현재 활동, 모델, 경과 시간과 토큰 사용량이 표시됩니다. 그 자리에서 리뷰를 열거나 중지할 수 있고, 리뷰가 끝나면 ‘검토·병합 대기’로 돌아갑니다. (#762)
+- **사이드바** — 할 일이 없는 봇은 한 줄로 표시합니다. 작업이 있으면 봇 이름 아래에 상태별 건수를 표시하고, 할일목록에 없는 채팅에서 작업 중일 때도 알려 줍니다.
+- **입력창** — 방패 아이콘 하나로 실행 설정을 엽니다. 승인 방식, 위임, 속도 등 직접 조절할 항목을 모았습니다. 목표와 오토파일럿은 명령 팔레트나 앱 메뉴에서 열 수 있습니다. (#760)
+- **스킬과 도구 검색** — 요청에 적은 스킬 이름, 작업 경로와 구체적인 검색어를 우선해 이 세션에서 쓸 수 있는 스킬과 도구를 찾습니다. 외부 MCP 도구 목록을 잠시 재사용하고, 같은 대화에서는 불러온 도구를 다음 요청에도 쓸 수 있습니다. 서버 연결이나 로그인이 필요하면 해결 방법을 안내합니다.
+- **통합 계획 실행(PTC)** — 한 계획에서 이전 대화를 찾아보고 스킬을 확인하거나 읽기 전용 MCP 도구를 호출할 수 있습니다. 외부 서버에서 받은 결과는 그대로 확인하거나 같은 서버에 다시 조회할 때만 쓸 수 있어, 다른 서버로 넘어가거나 쓰기 작업에 쓰이지 않습니다.
+- **워커와 스킬 개선** — 이 컴퓨터에서 새 워커를 열 때 필요한 스킬과 이미 허용된 MCP 서버를 지정할 수 있습니다. Momo는 검증 결과와 병합 기록을 바탕으로 실제로 열어 보거나 워커에 지정한 스킬의 성과를 자동으로 집계합니다. 검증을 통과한 해결책은 스킬 개선안에 반영하고, 수정 후 실패가 반복되면 권한에 따라 이전 버전으로 되돌리거나 복원을 제안합니다. (#766)
+- **긴 대화 이어받기** — Antigravity에서 이미지 한도에 닿거나 계정을 바꿔 새 대화로 이어갈 때, 기존 지침과 지금 보낸 질문 전체를 먼저 담고 남은 공간에 최근 대화 내용을 채웁니다.
+- **기본 스킬** — Matt 스킬 모음의 프로젝트 설정 안내에서 심볼릭 링크가 가리키는 원본을 직접 수정하라는 지침을 제거했습니다.
+
+<!-- en -->
+
+Momo stays more responsive when several tasks run at once on Windows and macOS, and you can follow a bot’s cross-review directly on its task board.
+
+- **Window responsiveness** — Typing and clicks respond faster as long replies stream in. Momo updates only the tabs and drafts that change, saves task updates in batches and highlights code once each block is complete.
+- **Windows resource use** — Momo detects CPU and memory pressure earlier and lowers the priority of background work to keep windows and terminals responsive under load.
+- **macOS dialogs and Dock** — You can keep using other windows while a file picker or alert is open. Fixed a memory leak in the Dock progress indicator when work finished. (#756)
+- **Idle and hidden windows** — Momo makes fewer redundant connection and usage checks, starts fewer helper processes and redraws bot faces only when they move. Hiding or minimizing a window pauses live output to that window while work continues. The window catches up when you bring it back. (#757, #758)
+- **Large outputs and saved history** — Momo reads the last lines of output as a command exits and finishes saving conversation and usage records before recovery or shutdown. Builds that change many files at once trigger fewer duplicate Git status checks for the same repository.
+- **Bot task board** — A cross-review now appears in the task’s own row with a “Reviewing” badge, the reviewer’s current activity, model, elapsed time and token usage. You can open or stop the review there. When it ends, the row returns to “Ready to review and merge”. (#762)
+- **Sidebar** — Idle bots take up one line. Bots with open tasks show counts by status below their names. You can also see when a bot is working in a chat without a task on the board.
+- **Composer** — A single shield icon opens Run settings, with controls for tool approval, delegation, speed and other session choices. Open Goal and Autopilot from the command palette or app menu. (#760)
+- **Skill and tool search** — Momo gives priority to skill names, paths and specific terms in your request when finding skills and tools available in the session. It briefly caches external MCP tool lists and keeps loaded tools available across turns in the same chat. If a server needs a connection or sign-in, Momo explains what to do.
+- **Multi-step plans (PTC)** — A single plan can recall earlier conversations, look up skills and call read-only MCP tools. Results from an external server can be displayed or used for another read on that same server. They cannot feed a write or go to another server.
+- **Workers and skill improvements** — You can assign skills and previously approved MCP servers to new workers on this computer. Momo uses check results and merge records to track outcomes automatically for skills that were opened or assigned to a worker. It uses verified fixes to suggest skill improvements. If a revision repeatedly fails, Momo can restore the earlier version or suggest a rollback, depending on permissions. (#766)
+- **Long conversations** — When Antigravity continues in a new chat after reaching the image limit or switching accounts, it keeps standing instructions and your entire current question, then fits recent history into the remaining space.
+- **Built-in skills** — The Matt skill pack’s project setup guide no longer tells agents to edit the target of a symbolic link directly.
+
 ## [0.18.10] - 2026-12-16
 
 봇이 워커의 완료 보고를 놓치거나 입력창의 후속 제안이 잘리던 문제를 고치고, 데스크톱에서 탭이 저절로 움직이거나 열리지 않도록 했습니다.
