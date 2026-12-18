@@ -682,6 +682,135 @@ describe("the numbered global list", () => {
 	});
 });
 
+describe("a list whose machine never stops changing", () => {
+	/** Every ask answers the newest row after `delay` ms; `changes` pushes a bare change every `every` ms. */
+	function churning(delay = 0) {
+		vi.useFakeTimers();
+		let listeners: Array<(change: IpcSessionsChanged) => void> = [];
+		const state = { version: 0, reads: 0, reading: 0, most: 0 };
+		const list = async () => {
+			state.reads++;
+			state.most = Math.max(state.most, ++state.reading);
+			const version = state.version;
+			if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+			state.reading--;
+			return [row(`/v${version}`)];
+		};
+		vi.stubGlobal("window", {
+			setTimeout,
+			clearTimeout,
+			omp: {
+				sessions: {
+					list,
+					listShared: async () => {
+						const sessions = await list();
+						return { version: `e.${state.reads}`, sessions };
+					},
+				},
+				events: {
+					onSessionsChanged: (listener: (change: IpcSessionsChanged) => void) => {
+						listeners.push(listener);
+						return () => {
+							listeners = listeners.filter(each => each !== listener);
+						};
+					},
+				},
+			},
+		});
+		const changes = async (count: number, every: number, device?: string) => {
+			for (let i = 0; i < count; i++) {
+				state.version++;
+				for (const listener of listeners) listener(device === undefined ? {} : { device });
+				await vi.advanceTimersByTimeAsync(every);
+			}
+		};
+		return { state, changes };
+	}
+	const shown = (feed: ReturnType<typeof sessionListFeed>) =>
+		Number(feed.store.getState().sessions[0]?.path.slice("/v".length));
+	afterEach(() => vi.useRealTimers());
+
+	for (const [scope, device] of [
+		["global", "dev-studio"],
+		["global", undefined],
+		["local", undefined],
+	] as const)
+		it(`reads the ${device ? "paired host's" : "own"} ${scope} list within a bound, not once per change`, async () => {
+			const { state, changes } = churning();
+			const feed = sessionListFeed(scope, device);
+			const release = feed.retain();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(state.reads).toBe(1);
+			// 30 s of changes 300 ms apart: the 350 ms quiet a read waits for never comes.
+			for (let i = 0; i < 10; i++) {
+				await changes(10, 300, device);
+				expect(state.version - shown(feed)).toBeLessThanOrEqual(7);
+			}
+			expect(state.reads).toBeGreaterThanOrEqual(13);
+			expect(state.reads).toBeLessThanOrEqual(16);
+			// They stop: the last one is shown after the usual quiet, and nothing reads on.
+			await vi.advanceTimersByTimeAsync(350);
+			expect(shown(feed)).toBe(state.version);
+			const reads = state.reads;
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(state.reads).toBe(reads);
+			release();
+		});
+
+	it("reads once, 350 ms after it, for a lone change or a short burst", async () => {
+		const { state, changes } = churning();
+		const feed = sessionListFeed("local");
+		const release = feed.retain();
+		await vi.advanceTimersByTimeAsync(0);
+		for (const burst of [1, 4]) {
+			const before = state.reads;
+			await changes(burst, 100);
+			await vi.advanceTimersByTimeAsync(249);
+			expect(state.reads).toBe(before);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(state.reads).toBe(before + 1);
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(state.reads).toBe(before + 1);
+			expect(shown(feed)).toBe(state.version);
+		}
+		release();
+	});
+
+	it("rests between reads that take longer than the bound, and still ends on the last change", async () => {
+		const { state, changes } = churning(5000);
+		const feed = sessionListFeed("global", "dev-slow");
+		const release = feed.retain();
+		// 70 s: a 5 s read and at most 2 s of rest each, so about ten reads, never two at once.
+		await changes(233, 300, "dev-slow");
+		expect(state.reads).toBeGreaterThanOrEqual(9);
+		expect(state.reads).toBeLessThanOrEqual(11);
+		expect(state.most).toBe(1);
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(shown(feed)).toBe(state.version);
+		release();
+	});
+
+	it("leaves no read behind when its last holder goes, at any point of the wait", async () => {
+		for (const [delay, wait] of [
+			[0, 1500],
+			[5000, 1500],
+			[5000, 3000],
+		] as const) {
+			resetSessionListFeeds();
+			const { state, changes } = churning(delay);
+			const feed = sessionListFeed("global", "dev-gone");
+			const release = feed.retain();
+			await vi.advanceTimersByTimeAsync(0);
+			await changes(wait / 300, 300, "dev-gone");
+			const reads = state.reads;
+			release();
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(state.reads).toBe(reads);
+			vi.useRealTimers();
+		}
+	});
+});
+
 describe("the snapshot a list keeps", () => {
 	const SESSIONS_KEY = "omp.snap.1.sessions.local.";
 
