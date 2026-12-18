@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.18.17] - 2026-12-19
+
+모델을 바꿔도 대화와 초안이 유지되고, 대기 중인 메시지는 선택한 모델이 확인된 뒤에만 전송됩니다.
+
+- **모델 전환과 입력창** — 모델을 바로 바꾸거나 다음 메시지부터 바꾸도록 예약하면 전환이 끝날 때까지 입력창과 작업 보드의 메시지 전송을 보류합니다. 재연결 후 모델을 다시 골라야 하면 입력창에 전송이 보류된 이유가 표시됩니다. 계정을 바꿀 때 같은 대화가 두 번 표시되던 문제도 고쳤습니다. (#817, #869)
+- **시간 초과와 사용 한도** — 모델을 바꿀 때 대화 기록을 불러오는 데 5초가 넘으면 같은 대화를 한 번 더 조회합니다. 사용 한도에 걸려 계정이 자동으로 바뀔 때 긴 대화에서도 마지막 요청을 유지합니다. 마지막 요청이 요약에만 남아 있으면 그 요약을 전달합니다. 이미지만 보낸 경우에는 이미지 요청이었다는 표시를 남깁니다. (#872)
+- **원격 대화 목록과 숨김 설정** — 페어링한 컴퓨터에서 대화가 계속 바뀌어도 재연결 후 목록이 표시됩니다. 목록을 읽지 못하면 기다리던 요청이 최신 목록을 다시 조회합니다. 페어링한 기기의 에이전트가 대화를 요청하면 조회 전후에 숨김 여부를 확인해 숨긴 대화는 보내지 않습니다. (#852, #841)
+- **원격 대화 열기** — 대화가 삭제됐는지, 탭을 시작하거나 등록하지 못했는지 구분합니다. 이 컴퓨터에서 이미 연 대화는 기존 탭으로 이동하고, 다른 컴퓨터에서 열려 있으면 해당 기기를 안내합니다. 대화 경로를 확인할 수 있으면 안내에서 같은 컴퓨터로 다시 시도할 수 있습니다. 휴대폰에서는 같은 탭에 뷰어로 참여할 수 있습니다. (#830)
+- **원격 워커** — 관리형 워커를 만들기 전에 원격 컴퓨터의 설정이나 작업 상태를 바꾸지 않고 실행 환경을 확인합니다. 사용할 계정이 없을 때와 조회에 실패했을 때를 구분합니다. 작업을 맡긴 세션과 현재 담당 워커를 확인해 이전 워커의 명령과 보고를 차단합니다. 재연결하면 보고 전송을 재개합니다. 워커 시작에 실패해 변경 사항을 되돌리던 중에 연결이 끊겼다면 남은 정리 작업도 마칩니다. (#816, #821)
+- **완료 보고와 작업 기록** — 탭을 닫았거나 워커가 쉬고 있어도 작업을 실행한 기기에서 기록을 조회합니다. 재시작 후 탭을 복원하거나 만료된 첨부를 다시 올려도 같은 완료 보고를 알아봅니다. 재전송할 때 보고 ID가 충돌하거나 자동 완료된 작업의 보고가 발신함에 남던 문제를 고쳤습니다. (#809)
+- **미리보기와 입력창** — 첫 페이지를 열 때 화면 배치와 페이지 이동이 서로 기다리며 멈추던 문제를 고쳤습니다. 로컬 서버가 늦게 시작되면 자동으로 다시 연결합니다. 페이지를 열자마자 다른 주소로 이동할 때도 멈추지 않습니다. 제목 없는 페이지의 방문 기록에 이전 제목이 붙지 않고 다운로드 후에도 뒤로 가기와 앞으로 가기가 작동합니다. 입력창의 작업 중 표시가 일정한 속도로 움직이는지 확인하는 테스트도 보강했습니다. (#810, #870, #812, #819)
+- **내장 스킬** — ECC 2.2.3 스킬 팩의 문서 관리, E2E 테스트, 보안 검토, Spring Boot 검증 지침을 갱신했습니다.
+
+<!-- en -->
+
+Switching models keeps your conversation and draft, and queued messages wait until Momo confirms the model you chose.
+
+- **Model changes and the composer** — Whether you switch immediately or choose a model for your next message, the composer and work board both wait for confirmation before sending. If you need to choose the model again after reconnecting, the composer explains why your message is on hold. Switching accounts no longer shows the same conversation twice. (#817, #869)
+- **Timeouts and usage limits** — If loading the conversation takes more than five seconds during a switch, Momo retries once. When a usage limit triggers an automatic account switch, Momo keeps your last request even in long conversations. If only a summary of the last request remains, Momo passes it along. An image marker identifies requests that contained only an image. (#872)
+- **Remote conversations and privacy** — The list now loads after you reconnect even while conversations keep changing on the paired computer. If a read fails, waiting requests fetch the latest list. When an agent on a paired device requests a conversation, Momo checks its visibility before and after loading it and withholds hidden conversations. (#852, #841)
+- **Opening a remote conversation** — Momo distinguishes a deleted conversation from a tab that failed to start or register. Momo switches to a matching tab on this computer or tells you which other computer has the conversation open. When the session path is available, the notice lets you retry on the same host. On a phone, you can join as a viewer. (#830)
+- **Remote workers** — Before creating a managed worker, Momo checks the remote computer’s setup without changing its settings or task state. The error tells you whether the check failed or no eligible account was available. Momo verifies who assigned the task and which worker owns it to block commands and reports from previous workers. After reconnecting, Momo resumes report delivery and finishes cleaning up failed launches. (#816, #821)
+- **Completion reports and work history** — You can read a worker’s history on the computer where it ran even after the tab closes or the worker goes to sleep. Momo recognizes a repeated completion report after it restores tabs on restart or uploads an expired attachment again. Fixed report ID conflicts on retry and reports left in the outbox after a task finished automatically. (#809)
+- **Preview and the composer** — Fixed a stall when the first page and the window layout waited for each other. Preview reconnects when a local server starts late and follows redirects as soon as a page loads. Untitled pages no longer inherit the previous title in history. Back and Forward work after a download. Improved checks that the composer’s activity indicators keep moving at a steady pace. (#810, #870, #812, #819)
+- **Built-in skills** — Refreshed the ECC 2.2.3 guidance for documentation, end-to-end testing, security reviews, and Spring Boot verification.
+
 ## [0.18.16] - 2026-12-18
 
 Codex 봇이 Momo 도구로 워커에게 작업을 맡길 수 있도록 승인 처리를 고치고, 계정을 바꿔도 홈 대화가 이어지도록 했습니다.
