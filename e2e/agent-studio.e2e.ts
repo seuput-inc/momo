@@ -12,6 +12,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "playwright";
+import { en } from "../src/renderer/locales/en";
 import { AGENT_TEMPLATES } from "../src/shared/agent-templates";
 import type { RpcAgentDefinitionInfo } from "../src/shared/rpc-types";
 import { exitApp, launchApp, openDestination } from "./harness";
@@ -142,7 +143,7 @@ test("agent editor and template gallery write definitions omp discovers", async 
 		await create.getByRole("tab", { name: "This project" }).click();
 		const name = create.getByRole("textbox", { name: "Name" });
 		await name.fill("main");
-		await expect(create.getByText("'main' and 'sub' are reserved by omp.")).toBeVisible();
+		await expect(create.getByText(en["agentStudio.name.error.reserved"] ?? "")).toBeVisible();
 		await name.fill("legacy");
 		await create.getByRole("tab", { name: "All projects" }).click();
 		await expect(create.getByText("An agent with this name already exists in this folder.")).toBeVisible();
