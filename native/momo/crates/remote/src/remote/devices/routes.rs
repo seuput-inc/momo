@@ -141,6 +141,7 @@ pub const DESKTOP_METHODS: &[&str] = &[
     "host.git.facts",
     "host.git.evidence",
     "host.git.landing",
+    "host.item.backend",
     "host.item.artifact",
     super::host_call::ARTIFACT_READ_METHOD,
     "host.previewRelay.open",

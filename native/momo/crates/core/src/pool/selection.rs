@@ -1313,7 +1313,45 @@ fn journal_owner(registry: &AccountRegistry, handle: &ResumeHandle) -> Option<St
         .then_some(id)
 }
 
+pub(super) fn worker_launch(route: &Value) -> Value {
+    let role = route["role"].as_str().unwrap_or("worker");
+    json!({"fresh":true,"restoredAccount":{"role":role,"workerRoute":route}})
+}
+
+/// The authenticated peer supplies only a role hint. No caller tab, account, saved
+/// session or rotation commit can come from the wire. Return only the backend.
+pub(crate) fn paired_worker_backend(registry: &AccountRegistry, params: &Value) -> R<Value> {
+    let invalid = || Fault::invalid_params("Invalid worker route");
+    let route = params.get("workerRoute").ok_or_else(invalid)?;
+    if !route.is_null() {
+        let pool = worker_pool(route).ok_or_else(invalid)?;
+        if !route["role"].is_string()
+            || route["slot"]
+                .as_u64()
+                .is_none_or(|slot| slot > u32::MAX as u64)
+            || (!route["nature"].is_null() && pool.nature.is_none())
+        {
+            return Err(invalid());
+        }
+    }
+    let failed = || fault("backend_lookup_failed", "Worker runtime lookup failed");
+    let selected =
+        select_launch_inner(registry, &worker_launch(route), true).map_err(|_| failed())?;
+    let Some(id) = selected["accountId"].as_str() else {
+        return Ok(Value::Null);
+    };
+    let account = registry.get_account(id).ok_or_else(failed)?;
+    Ok(json!(
+        (account.enabled && account.status == crate::accounts::AccountStatus::Ready)
+            .then_some(account.backend)
+    ))
+}
+
 fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
+    select_launch_inner(registry, item, false)
+}
+
+fn select_launch_inner(registry: &AccountRegistry, item: &Value, probe: bool) -> R<Value> {
     use crate::accounts::{AccountModelRef, AccountStatus};
     let saved = &item["restoredAccount"];
     let handle = serde_json::from_value::<ResumeHandle>(item["resumeHandle"].clone()).ok();
@@ -1397,15 +1435,19 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
                 if let Some(ctx) = super::ctx_of(super::DESKTOP) {
                     ctx.with(|pool| pool.worker_load(&mut worker));
                 }
-                let choice = worker
-                    .launch(
-                        &crate::usage::book_for_dir(registry.user_data()),
-                        &accounts,
-                        &models,
-                        config.rotation_strategy,
-                        item["tab"].is_string(),
-                    )
-                    .ok_or_else(|| failed("No eligible account has available quota."))?;
+                let Some(choice) = worker.launch(
+                    &crate::usage::book_for_dir(registry.user_data()),
+                    &accounts,
+                    &models,
+                    config.rotation_strategy,
+                    !probe && item["tab"].is_string(),
+                ) else {
+                    return if probe {
+                        Ok(Value::Null)
+                    } else {
+                        Err(failed("No eligible account has available quota."))
+                    };
+                };
                 let mut selected = from_ref(&choice);
                 selected["spawnRotation"] = json!("already_selected");
                 return Ok(selected);
@@ -1641,6 +1683,30 @@ mod tests {
                 assert_eq!(pool.tab_status(entry, "/bot")["modelId"], "gemini-4-neon");
             });
         }
+    }
+
+    #[test]
+    fn paired_worker_backend_uses_host_role_and_returns_only_the_runtime() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let params =
+            json!({"workerRoute":{"role":"review","slot":0},"tab":"ignored","accountId":"ignored"});
+        let probe = || paired_worker_backend(&registry, &params).unwrap();
+        assert_eq!(probe(), Value::Null);
+        let [first, sibling, other] = super::super::turn::worker_pool_accounts(&registry);
+        let book = crate::usage::book_for_dir(profile.path());
+        let until = crate::clock::now_ms() + 60_000;
+        assert_eq!(probe(), json!(first.backend));
+        assert!(book.assignments_snapshot().is_empty());
+        book.cool_down(&first.id, "google", until);
+        book.cool_down(&sibling.id, "google", until);
+        assert_eq!(probe(), json!(other.backend));
+        book.cool_down(&other.id, "openai", until);
+        assert_eq!(probe(), Value::Null);
+        assert!(
+            paired_worker_backend(&registry, &json!({"workerRoute":{"role":"bogus","slot":0}}))
+                .is_err()
+        );
     }
 
     #[test]
