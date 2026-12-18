@@ -133,6 +133,28 @@ async function remoteStatus(page: Page, deviceId: string): Promise<string | unde
 	return (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.device === deviceId)?.status;
 }
 
+/** The host owns the running session. Identify it by the file the device opened before losing the link. */
+async function startDelayedReply(page: Page, tabId: string): Promise<string> {
+	await send(page, "fixture later");
+	await expect(page.getByText("Working on it")).toBeVisible({ timeout: 30_000 });
+	const tab = (await page.evaluate(() => window.omp.tabs.list())).find(entry => entry.tabId === tabId);
+	if (!tab?.device || !tab.sessionPath) throw new Error("No host session for the streaming reply");
+	return tab.sessionPath;
+}
+
+async function expectHostReady(page: Page, sessionPath: string): Promise<void> {
+	await expect
+		.poll(
+			() =>
+				page.evaluate(async file => {
+					const all = await window.omp.sessions.summaries();
+					return all?.sessions.filter(row => row.sessionPath === file).map(row => row.status);
+				}, sessionPath),
+			{ timeout: 30_000 },
+		)
+		.toEqual(["ready"]);
+}
+
 /** A profile survives restarts. The page, errors and teardown always follow its latest launch. */
 function remoteApp(profile: RemoteProfile) {
 	let current: RemoteInstance | undefined;
@@ -422,11 +444,10 @@ test("a host's tab back after a lost link keeps its page and catches up in place
 		const a = client.page;
 		const b = host.page;
 		const deviceId = await connect();
-		await openHostFolder(a, deviceId, host.profile.project);
+		const tabId = await openHostFolder(a, deviceId, host.profile.project);
 		const rows = a.locator("[data-transcript-kind]");
 		await expect(rows.filter({ hasText: "History answer 599." })).toHaveCount(1, { timeout: 30_000 });
-		await send(a, "fixture later");
-		await expect(a.getByText("Working on it")).toBeVisible({ timeout: 30_000 });
+		const sessionPath = await startDelayedReply(a, tabId);
 		const draft = "a draft typed before the link went";
 		await a.locator("textarea").first().fill(draft);
 		// 100 ms each way from here: a page that reads the whole transcript again pays for it in round trips.
@@ -518,21 +539,7 @@ test("a host's tab back after a lost link keeps its page and catches up in place
 		await proxy.drop();
 		await expect(a.locator(`[data-remote-reconnecting="${deviceId}"]`)).toBeVisible({ timeout: 30_000 });
 		// The host's omp finishes the reply while the device is away.
-		await expect
-			.poll(
-				async () =>
-					(
-						await b.evaluate(() =>
-							window.omp.sessions
-								.summaries()
-								.then(all => all?.sessions.filter(row => row.openFor !== undefined) ?? []),
-						)
-					).map(entry => entry.status),
-				{
-					timeout: 30_000,
-				},
-			)
-			.toEqual(["ready"]);
+		await expectHostReady(b, sessionPath);
 		const restoredAt = Date.now();
 		await proxy.restore();
 		await expect(rows.filter({ hasText: "Finished while you were away" })).toHaveCount(1, { timeout: 60_000 });
@@ -971,27 +978,12 @@ test("a suggestion a host's tab made while the link was down shows once the link
 		const a = client.page;
 		const b = host.page;
 		const deviceId = await connect();
-		await openHostFolder(a, deviceId, host.profile.project);
-		await send(a, "fixture later");
-		await expect(a.getByText("Working on it")).toBeVisible({ timeout: 30_000 });
+		const tabId = await openHostFolder(a, deviceId, host.profile.project);
+		const sessionPath = await startDelayedReply(a, tabId);
 		await proxy.drop();
 		await expect(a.locator(`[data-remote-reconnecting="${deviceId}"]`)).toBeVisible({ timeout: 30_000 });
 		// The host's omp finishes the reply, and makes its suggestion, while the device is away.
-		await expect
-			.poll(
-				async () =>
-					(
-						await b.evaluate(() =>
-							window.omp.sessions
-								.summaries()
-								.then(all => all?.sessions.filter(row => row.openFor !== undefined) ?? []),
-						)
-					).map(entry => entry.status),
-				{
-					timeout: 30_000,
-				},
-			)
-			.toEqual(["ready"]);
+		await expectHostReady(b, sessionPath);
 		await b.waitForTimeout(1_000);
 		await proxy.restore();
 		await expect(a.getByText("Finished while you were away")).toHaveCount(1, { timeout: 60_000 });

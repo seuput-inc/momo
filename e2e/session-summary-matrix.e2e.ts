@@ -16,7 +16,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { captureTo, controlToolCaller, cssString, exitApp, fixtureSessionPid } from "./harness";
+import { captureTo, closeBrowser, controlToolCaller, cssString, exitApp, fixtureSessionPid } from "./harness";
 import {
 	connectHost,
 	type LinkProxy,
@@ -79,6 +79,12 @@ interface Outcome {
 type Command = { type: "prompt"; message: string } | { type: "bash"; command: string };
 
 const tabsOf = (page: Page) => page.evaluate(() => window.omp.tabs.list());
+
+async function expectReady(page: Page, tabId: string, timeout?: number): Promise<void> {
+	await expect
+		.poll(async () => (await tabsOf(page)).find(tab => tab.tabId === tabId)?.status, { timeout })
+		.toBe("ready");
+}
 
 async function runCommand(page: Page, tabId: string, command: Command): Promise<void> {
 	const response = await page.evaluate(([id, body]) => window.omp.rpc.commandForTab(id, body), [
@@ -298,6 +304,7 @@ test("a session's row says the same on this computer, a paired computer and the 
 				await expect.poll(focused, { timeout: 30_000 }).toBeTruthy();
 				const view = await focused();
 				if (!view) throw new Error("Missing paired view");
+				await expectReady(b, view);
 				await runCommand(b, view, { type: "prompt", message: "Second fixture input" });
 				// The automatic title uses the same endpoint in a separate session. Count only replies in this owner's journal.
 				await expect
@@ -318,19 +325,22 @@ test("a session's row says the same on this computer, a paired computer and the 
 						() =>
 							b.evaluate(
 								async ({ device, ref }) =>
-									(await window.omp.sessions.listShared(device)).sessions.find(r => r.sessionRef === ref)
-										?.heldOnHost === true,
+									(await window.omp.sessions.listShared(device)).sessions
+										.filter(r => r.sessionRef === ref && r.catalogHistory)
+										.map(r => r.heldOnHost === true),
 								{ device: deviceId, ref: row.sessionRef },
 							),
 						{ timeout: 30_000 },
 					)
-					.toBe(false);
+					.toEqual([false]);
 				const reopened = await b.evaluate(
 					async ({ device, ref, cwd }) =>
 						(await window.omp.tabs.spawn({ device, sessionPath: ref, cwd, kind: "agent" }))?.tabId,
 					{ device: deviceId, ref: row.sessionRef, cwd: hostProfile.project },
 				);
 				if (!reopened) throw new Error("Saved native journal did not reopen");
+				// A newly allocated peer tab can still be starting when spawn returns. Send once it is attached.
+				await expectReady(b, reopened);
 				await runCommand(b, reopened, { type: "prompt", message: "Third fixture input" });
 				await expect
 					.poll(
@@ -477,7 +487,7 @@ test("a session's row says the same on this computer, a paired computer and the 
 		};
 		const endTurn = async (session: Session) => {
 			if ((await tabOf(session))?.status === "running") await shell(session, "fixture:finish");
-			await expect.poll(async () => (await tabOf(session))?.status, { timeout: 20_000 }).toBe("ready");
+			await expectReady(session.page, session.tabId, 20_000);
 		};
 		const startSubagents = (session: Session) => shell(session, "fixture:subagents");
 		const finishSubagent = (session: Session, id: "sa-explore" | "sa-nested") =>
@@ -485,9 +495,7 @@ test("a session's row says the same on this computer, a paired computer and the 
 
 		/** A named, titled session with a file: one answered turn in `tabId`. */
 		const seed = async (page: Page, tabId: string, title: string): Promise<Session> => {
-			await expect
-				.poll(async () => (await tabsOf(page)).find(tab => tab.tabId === tabId)?.status, { timeout: 60_000 })
-				.toBe("ready");
+			await expectReady(page, tabId, 60_000);
 			await runCommand(page, tabId, { type: "bash", command: `fixture:title:${title}` });
 			await runCommand(page, tabId, { type: "prompt", message: "hello" });
 			await answered(page, tabId);
@@ -687,7 +695,7 @@ test("a session's row says the same on this computer, a paired computer and the 
 					{ timeout: 60_000 },
 				)
 				.toBe(true);
-			await expect.poll(async () => (await tabOf(hidden))?.status, { timeout: 60_000 }).toBe("ready");
+			await expectReady(hidden.page, hidden.tabId, 60_000);
 			await expectRow("6", "the dead omp's subagents dropped", hidden, { signal: "none", running: 0 });
 			await captureAll("6-after-crash");
 			await startTurn(hidden);
@@ -874,7 +882,7 @@ test("a session's row says the same on this computer, a paired computer and the 
 	} finally {
 		await proxy?.close();
 		await link?.close();
-		await browser.close();
+		await closeBrowser(browser);
 		for (const instance of [client, host]) if (instance) await exitApp(instance.app);
 		await fs.rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	}
@@ -978,7 +986,7 @@ test("a paired computer and its phone read the owner's closed native journal whi
 		});
 	} finally {
 		await proxy?.close();
-		await browser.close();
+		await closeBrowser(browser);
 		for (const app of [viewer, host]) if (app) await exitApp(app.app);
 		await fs.rm(parent, { recursive: true, force: true });
 	}

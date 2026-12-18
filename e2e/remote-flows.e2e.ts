@@ -20,7 +20,16 @@ import { ko } from "../src/renderer/locales/ko";
 import { tinyPptx, tinyXlsx } from "./file-viewer-fixtures";
 import * as native from "./fixture/native-driver";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_NEWER_OMP_VERSION } from "./fixture/version";
-import { capture, cssString, exitApp, openDestination, openPanelView, openSettingsAdvanced, variants } from "./harness";
+import {
+	capture,
+	cssString,
+	exitApp,
+	openDestination,
+	openPanelView,
+	openSettingsAdvanced,
+	sessionRow,
+	variants,
+} from "./harness";
 import {
 	connectHost,
 	type Language,
@@ -162,7 +171,9 @@ for (const language of variants(["en", "ko"] as const))
 					await aside.getByRole("button", { name: /export const one/ }).click();
 					await expect(aside.locator("[data-viewer-kind]")).toBeVisible();
 					await aside.getByRole("button", { name: t("filesPanel.back"), exact: true }).click();
-					await aside.getByRole("button", { name: t("filesPanel.contentSearch.toggle"), exact: true }).click();
+					const names = aside.getByRole("radio", { name: t("filesPanel.names"), exact: true });
+					await names.click();
+					await expect(names).toBeChecked();
 				});
 
 				await test.step("changes: commit, push, history", async () => {
@@ -462,11 +473,7 @@ for (const language of variants(["en", "ko"] as const))
 
 					// A's own tab: A's roles, and nothing of the host's Momo in the app card.
 					// A's own tab's row: its session file once omp named one, else the live tab.
-					const own = (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.tabId === localTab.tabId);
-					const ownRow = a.locator(
-						`[data-session-path="tab:${localTab.tabId}"], [data-session-path=${cssString(own?.sessionPath ?? "")}]`,
-					);
-					await focusTab(localTab.tabId, ownRow.first());
+					await focusTab(localTab.tabId, await sessionRow(a, localTab.tabId));
 					await openRoles();
 					const ownRoles = settings.locator("#settings-models-roles");
 					// The role pickers ("Model for {role}") are loaded once the first one shows.
@@ -493,15 +500,7 @@ for (const language of variants(["en", "ko"] as const))
 					await capture(a, `${language}-${theme}-host-appearance`);
 					await closeSettings();
 					// A local tab brings A's own back, and nothing of B's was saved.
-					const own = (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.tabId === localTab.tabId);
-					await focusTab(
-						localTab.tabId,
-						a
-							.locator(
-								`[data-session-path="tab:${localTab.tabId}"], [data-session-path=${cssString(own?.sessionPath ?? "")}]`,
-							)
-							.first(),
-					);
+					await focusTab(localTab.tabId, await sessionRow(a, localTab.tabId));
 					await expect.poll(scheme).toBe(theme);
 					expect(
 						JSON.parse(await fs.readFile(path.join(clientProfile.desktop, "prefs.json"), "utf8")),

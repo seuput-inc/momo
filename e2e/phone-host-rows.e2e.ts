@@ -24,7 +24,7 @@ import * as path from "node:path";
 import { chromium, devices, expect, type Page, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { captureTo, cssString, exitApp } from "./harness";
+import { captureTo, closeBrowser, cssString, exitApp } from "./harness";
 import {
 	connectHost,
 	launchRemote,
@@ -264,8 +264,14 @@ test("a paired host's rows on the phone and the serving computer follow the host
 			.not.toBe("");
 		await seed(device.page, frontOfM, "M's own session");
 		await expect.poll(() => serveSites(deviceProfile.tailscale).length, { timeout: 30_000 }).toBeGreaterThan(0);
-		const firstSite = serveSites(deviceProfile.tailscale).at(-1);
-		if (!firstSite) throw new Error("M's Mobile web published no serve handler");
+		// A previous loopback listener can still be listed. Serve's map order does not identify this launch.
+		const published = async (page: Page) => {
+			const url = await page.evaluate(async () => (await window.omp.mobileWeb.getState()).url);
+			const site = serveSites(deviceProfile.tailscale).find(target => `https://${target.site}` === url);
+			if (!site) throw new Error("No serve handler for the URL published by M's Mobile web");
+			return site;
+		};
+		const firstSite = await published(device.page);
 		proxy = await ServeProxy.start(firstSite, REMOTE_LOGIN);
 		const phoneContext = await browser.newContext({ ...devices["Pixel 8"] });
 		const phone = await phoneContext.newPage();
@@ -312,10 +318,16 @@ test("a paired host's rows on the phone and the serving computer follow the host
 				timeout: 60_000,
 			})
 			.toBe("ready");
-		const site = serveSites(deviceProfile.tailscale).at(-1);
-		if (site) proxy.retarget(site);
+		proxy.retarget(await published(m));
 		// The page reconnects to M on its own, as a phone does after its host restarted.
-		await phonePaired(phone);
+		try {
+			await phonePaired(phone);
+		} catch (error) {
+			await test
+				.info()
+				.attach("phone-reconnect.txt", { body: `${await workerState(phone)}\n${proxy.requestLog()}` });
+			throw error;
+		}
 
 		// After the relaunch M opens a new tab on S: S runs it for M ("a session another device's tab holds").
 		await m.locator(`[data-sidebar-device=${cssString(deviceId)}]`).waitFor({ timeout: 30_000 });
@@ -575,7 +587,7 @@ test("a paired host's rows on the phone and the serving computer follow the host
 		await phoneContext.close();
 	} finally {
 		await proxy?.close();
-		await browser.close();
+		await closeBrowser(browser);
 		for (const instance of [device, host]) if (instance) await exitApp(instance.app);
 		if (madeB) await fs.rm(madeB, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 		await fs.rm(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
