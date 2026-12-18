@@ -1,4 +1,6 @@
+use crate::registry::Identity;
 use serde_json::Value;
+use tokio::sync::watch;
 
 #[derive(Default)]
 pub struct Pending {
@@ -62,14 +64,76 @@ impl Pending {
 /// Numbers a page's loads. A `Page.navigate` reply arrives after later operations already ran, so only the newest
 /// load's reply may speak for the page: an older one failing is that load being replaced, not the page failing.
 #[derive(Default)]
-pub struct Loads(u64);
+pub struct Loads {
+    number: u64,
+    paused: watch::Sender<Option<(String, Identity)>>,
+}
 impl Loads {
     pub fn begin(&mut self) -> u64 {
-        self.0 += 1;
-        self.0
+        self.cancel_gates();
+        self.number += 1;
+        self.number
     }
     pub fn is_current(&self, load: u64) -> bool {
-        self.0 == load
+        self.number == load
+    }
+
+    pub(super) fn gate(&self) -> Gate {
+        Gate(self.paused.subscribe())
+    }
+
+    /// Close the old channel, including for a policy task still waiting for its pause.
+    /// No decision can cross a host load, a document commit or a frame detach.
+    pub(super) fn cancel_gates(&mut self) {
+        self.paused = watch::channel(None).0;
+    }
+
+    /// Only the primary session's root document. The policy task can run ahead of this
+    /// ordered stream, including one or more frameStartedLoading events for its own request.
+    pub(super) fn observe(&self, change: RootRequest<'_>, identity: Identity) {
+        let pause = match change {
+            RootRequest::Start => None,
+            RootRequest::Paused(id) => Some((id.to_owned(), identity)),
+        };
+        self.paused.send_replace(pause);
+    }
+}
+
+pub(super) enum RootRequest<'a> {
+    Start,
+    Paused(&'a str),
+}
+
+impl<'a> RootRequest<'a> {
+    pub(super) fn decode(method: &str, params: &'a Value) -> Option<Self> {
+        match method {
+            "Fetch.requestPaused" if params["resourceType"] == "Document" => {
+                Some(Self::Paused(params["requestId"].as_str()?))
+            }
+            "Page.frameStartedNavigating" => Some(Self::Start),
+            "Network.requestWillBeSent" if params["type"] == "Document" => Some(Self::Start),
+            _ => None,
+        }
+    }
+}
+
+/// A root request must pass policy against the exact document seen at its Fetch pause.
+/// A new host load can supersede it even before Chromium reports the next navigation.
+pub(super) struct Gate(watch::Receiver<Option<(String, Identity)>>);
+
+impl Gate {
+    /// The browser service's existing policy deadline bounds this wait and the authorization together.
+    pub(super) async fn wait(&mut self, request: &str) -> Option<Identity> {
+        let pause = self
+            .0
+            .wait_for(|pause| pause.as_ref().is_some_and(|(id, _)| id == request))
+            .await
+            .ok()?;
+        Some(pause.as_ref()?.1)
+    }
+
+    pub(super) fn current(&self) -> bool {
+        matches!(self.0.has_changed(), Ok(false))
     }
 }
 
@@ -115,6 +179,97 @@ pub fn replaces_main_load(params: &Value, root: Option<&str>) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn pause(loads: &Loads, id: &str, identity: Identity) {
+        let params = json!({"resourceType":"Document","requestId":id,"networkId":"chain",
+                "request":{"url":"https://site.invalid/"}});
+        let event = RootRequest::decode("Fetch.requestPaused", &params).unwrap();
+        loads.observe(event, identity);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn policy_that_overtakes_two_loading_starts_uses_the_generation_at_its_pause() {
+        let mut registry = crate::registry::Registry::default();
+        registry.create_view(1, 2).unwrap();
+        let mut loads = Loads::default();
+        loads.begin();
+        let first = registry.invalidate(2).unwrap();
+        let mut gate = loads.gate();
+        let mut waiting = std::pin::pin!(gate.wait("fetch"));
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("policy ran before the observer saw this pause"),
+            _ = std::future::ready(()) => {}
+        }
+        let second = registry.invalidate(2).unwrap();
+        assert!(!registry.current(first));
+        pause(&loads, "fetch", second);
+        let observed = waiting.await.unwrap();
+        assert_eq!(observed, second);
+        assert!(registry.current(observed));
+        registry.invalidate(2).unwrap();
+        assert!(!registry.current(observed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_load_or_document_revokes_both_waiting_and_answered_gates() {
+        let identity = Identity {
+            wc: 2,
+            win: None,
+            generation: 1,
+        };
+        for new_load in [false, true] {
+            let mut loads = Loads::default();
+            let mut waiting = loads.gate();
+            pause(&loads, "earlier", identity);
+            let mut answered = loads.gate();
+            assert_eq!(answered.wait("earlier").await, Some(identity));
+            assert!(answered.current());
+            if new_load {
+                loads.begin();
+            } else {
+                loads.cancel_gates();
+            }
+            pause(&loads, "later", identity);
+            assert_eq!(waiting.wait("later").await, None);
+            assert!(!answered.current());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_redirect_or_same_url_navigation_needs_its_own_fetch_decision() {
+        let identity = Identity {
+            wc: 2,
+            win: None,
+            generation: 1,
+        };
+        let loads = Loads::default();
+        pause(&loads, "first", identity);
+        let mut first = loads.gate();
+        assert_eq!(first.wait("first").await, Some(identity));
+        // A redirect can retain the network id and even the URL.
+        pause(&loads, "second", identity);
+        assert!(!first.current());
+        let mut second = loads.gate();
+        assert_eq!(second.wait("second").await, Some(identity));
+        assert!(
+            RootRequest::decode(
+                "Fetch.requestPaused",
+                &json!({"resourceType":"Image","requestId":"image"}),
+            )
+            .is_none()
+        );
+        assert!(second.current());
+        loads.observe(
+            RootRequest::decode(
+                "Page.frameStartedNavigating",
+                &json!({"url":"https://site.invalid/"}),
+            )
+            .unwrap(),
+            identity,
+        );
+        assert!(!second.current());
+    }
 
     #[test]
     fn history_takes_the_latest_web_commit_once_at_stop_and_drops_a_failed_load() {

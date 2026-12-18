@@ -103,6 +103,18 @@ struct Entry {
     refresh_flags: AtomicU8,
     refresh_queued: AtomicBool,
 }
+impl Entry {
+    fn is_root_frame(&self, session: &str, frame: &str) -> bool {
+        self.page.session_id == session
+            && self
+                .document
+                .lock()
+                .expect("Preview document")
+                .frame
+                .as_deref()
+                == Some(frame)
+    }
+}
 #[derive(Clone)]
 struct Route {
     wc: u64,
@@ -162,6 +174,21 @@ impl NavigationHandler for NavigationGate {
             let Ok(entry) = pages.entry(route.wc) else {
                 return false;
             };
+            // Fetch policy and the page observer consume independent queues. Bind the
+            // decision to this pause in page order, after its own loading notifications.
+            let root = entry.is_root_frame(&navigation.session_id, &navigation.frame_id);
+            let mut gate = root.then(|| entry.loads.lock().expect("Preview loads").gate());
+            let identity = if let Some(gate) = &mut gate {
+                let Some(observed) = gate.wait(&navigation.request_id).await else {
+                    return false;
+                };
+                observed
+            } else {
+                identity
+            };
+            let current = || {
+                original(identity).is_ok() && gate.as_ref().is_none_or(navigation::Gate::current)
+            };
             let url = match runtime()
                 .gateway
                 .original_url(&entry.partition, &navigation.url)
@@ -171,6 +198,9 @@ impl NavigationHandler for NavigationGate {
                 Ok(None) => navigation.url.clone(),
                 Err(_) => return false,
             };
+            if !current() {
+                return false;
+            }
             let (main, watched) = {
                 let document = entry.document.lock().expect("Preview document");
                 (
@@ -204,14 +234,7 @@ impl NavigationHandler for NavigationGate {
                 );
                 if !matches!(tokio::time::timeout_at(deadline, receive).await,
                     Ok(Ok(Ok(answer))) if answer["prevent"].as_bool() == Some(false))
-                {
-                    return false;
-                }
-                if !runtime()
-                    .registry
-                    .lock()
-                    .expect("registry")
-                    .current(identity)
+                    || !current()
                 {
                     return false;
                 }
@@ -2165,7 +2188,10 @@ fn unmap_urls<'a>(
         Ok(())
     })
 }
-async fn invalidate_document(entry: &Entry, wc: u64) {
+async fn invalidate_document(entry: &Entry, wc: u64, event: &str) {
+    if event != "Page.frameStartedLoading" {
+        entry.loads.lock().expect("Preview loads").cancel_gates();
+    }
     {
         let _submitting = entry.submitting.lock().expect("native frame submission");
         {
@@ -2286,7 +2312,7 @@ async fn observe(
                             .expect("Preview document")
                             .native_contexts
                             .detached(session);
-                        invalidate_document(&entry, route.wc).await;
+                        invalidate_document(&entry, route.wc, &event.method).await;
                     }
                     if primary {
                         let _ = close(&pages, route.wc).await;
@@ -2363,6 +2389,19 @@ async fn observe(
         let Ok(identity) = pages.current(route.wc) else {
             continue;
         };
+        if let Some(change) = navigation::RootRequest::decode(&event.method, &event.params)
+            && let (Some(session), Some(frame)) = (
+                event.session_id.as_deref(),
+                event.params["frameId"].as_str(),
+            )
+            && entry.is_root_frame(session, frame)
+        {
+            entry
+                .loads
+                .lock()
+                .expect("Preview loads")
+                .observe(change, identity);
+        }
         if event.method != "Page.screencastFrame" {
             let mut params = event.params.as_ref().clone();
             if unmap_urls(&entry.partition, &mut params).await.is_err() {
@@ -2456,7 +2495,7 @@ async fn observe(
                         .frame
                         .as_deref())
         {
-            invalidate_document(&entry, route.wc).await;
+            invalidate_document(&entry, route.wc, &event.method).await;
         }
         entry
             .document

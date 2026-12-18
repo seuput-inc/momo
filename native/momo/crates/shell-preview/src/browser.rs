@@ -34,6 +34,8 @@ impl LaunchConfig {
 pub struct Navigation {
     pub session_id: String,
     pub frame_id: String,
+    /// Fetch's requestId identifies this pause, including the particular hop of a redirect.
+    pub request_id: String,
     pub url: String,
 }
 
@@ -1214,6 +1216,7 @@ async fn policy_event(
                         .clone()
                         .ok_or_else(|| Error::new("cdp", "Missing navigation session"))?,
                     frame_id: string_field(&event.params, "frameId")?,
+                    request_id: id.clone(),
                     url: url.to_owned(),
                 };
                 allowed = tokio::time::timeout(Duration::from_secs(2), handler.allow(navigation))
@@ -1297,6 +1300,52 @@ mod tests {
     use super::*;
     use crate::transport::test_support::{command, connected};
     use tokio::io::{AsyncWriteExt, BufReader};
+
+    #[tokio::test]
+    async fn redirect_policy_and_the_browser_reply_use_the_fetch_hop_id() {
+        struct DenyRedirect;
+        impl NavigationHandler for DenyRedirect {
+            fn allow(&self, navigation: Navigation) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+                assert_eq!(navigation.request_id, "second");
+                assert_eq!(navigation.frame_id, "root");
+                assert_eq!(navigation.session_id, "page");
+                Box::pin(async { false })
+            }
+        }
+        let (transport, peer) = connected(Duration::from_secs(10));
+        let (read, mut write) = tokio::io::split(peer);
+        let mut read = BufReader::new(read);
+        let task = tokio::spawn(async move {
+            let event = Event {
+                method: "Fetch.requestPaused".into(),
+                session_id: Some("page".into()),
+                params: Arc::new(json!({
+                    "requestId":"second","redirectedRequestId":"first","networkId":"chain",
+                    "resourceType":"Document","frameId":"root","request":{"url":"https://site.invalid/"}
+                })),
+            };
+            let initializations = Initializations::new(None, Duration::from_secs(10));
+            policy_event(
+                &transport,
+                &event,
+                Some(&DenyRedirect),
+                &initializations,
+                None,
+            )
+            .await
+        });
+        let target = command(&mut read).await;
+        assert_eq!(target["method"], "Target.getTargetInfo");
+        reply(&mut write, &target, r#""result":{"targetInfo":{}}"#).await;
+        let failed = command(&mut read).await;
+        assert_eq!(failed["method"], "Fetch.failRequest");
+        assert_eq!(
+            failed["params"],
+            json!({"requestId":"second","errorReason":"Aborted"})
+        );
+        reply(&mut write, &failed, r#""result":{}"#).await;
+        task.await.unwrap().unwrap();
+    }
 
     async fn closing(targets: Value) -> (Result<()>, bool, Vec<String>) {
         let (transport, peer) = connected(Duration::from_secs(10));
