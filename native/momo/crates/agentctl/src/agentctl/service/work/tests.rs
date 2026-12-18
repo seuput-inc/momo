@@ -1191,6 +1191,22 @@ async fn stored_edits_resolve_relative_paths_in_the_owner_not_the_session_index(
 }
 
 #[tokio::test]
+async fn model_roles_for_a_bot_skip_an_unsupported_host_session() {
+    let mut state = family();
+    for tab in state["tabs"].as_array_mut().unwrap() {
+        tab["backend"] = json!({"kind":"direct_api", "provider":"open_ai"});
+    }
+    let (control, asked) = rig(state, Caps::default(), main_of(|_, _| None));
+    let models = control
+        .bots_command(json!({"action":"createModels","callerTabId":"main0001"}))
+        .await;
+    assert!(!asked.lock().unwrap().iter().any(|(method, args)| {
+        method == "command" && args["command"]["type"] == "get_model_roles"
+    }));
+    assert_eq!(models.unwrap(), json!({"roles":[]}));
+}
+
+#[tokio::test]
 async fn create_models_reads_only_model_roles_on_the_selected_computer() {
     let mut state = family();
     state["devices"] = json!([{"id":"dev-studio","name":"Studio","state":"online"}]);

@@ -2,6 +2,16 @@ use super::*;
 
 const BATCH: &str = "rpc:events";
 
+#[test]
+fn disk_full_push_projects_only_file_names_from_newer_cores() {
+    let notice: DiskFullParams = serde_json::from_value(json!({
+        "host": 7, "files": ["prefs.json"], "paths": ["/private/prefs.json"]
+    }))
+    .unwrap();
+    assert_eq!(notice.host, 7);
+    assert_eq!(json!(notice), json!({"files": ["prefs.json"]}));
+}
+
 #[derive(Deserialize)]
 struct Item {
     ch: String,

@@ -1005,6 +1005,17 @@ impl Pool {
         {
             payload.insert("backend".into(), value);
         }
+        // Review belongs to the desktop hosting the tab. Older hosts may
+        // forward the read to a CLI or direct API session that cannot answer.
+        if self.desktop.is_some()
+            && !entry.hosted_view
+            && (entry.device.is_none()
+                || entry
+                    .remote_tab()
+                    .is_some_and(|peer| peer.supports_review()))
+        {
+            payload.insert("agentControlReview".into(), Value::Bool(true));
+        }
         // A closed tab's reopen hands it back (`tabs.spawn`): an Antigravity tab with no conversation id yet has
         // only this handle to reach its pending journal.
         if let Some(handle) = &entry.resume_handle

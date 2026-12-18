@@ -8,10 +8,11 @@ import * as path from "node:path";
 
 /** Every key some process outside omp loads (`@oh-my-pi/<key>`); touchpoints.test.ts holds it to the call sites. */
 export const OMP_PACKAGE_MODULES = [
-	"omp-stats",
 	"omp-stats/aggregator",
 	"omp-stats/db",
+	"omp-stats/frustration",
 	"omp-stats/live",
+	"omp-stats/server",
 	"pi-ai",
 	"pi-ai/oauth",
 	"pi-ai/providers/antigravity-cli/credentials",

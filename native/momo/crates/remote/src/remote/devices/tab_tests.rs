@@ -369,6 +369,40 @@ async fn opens_and_starts_the_tab_on_the_host_then_re_emits_the_hosts_events() {
 }
 
 #[tokio::test]
+async fn review_support_follows_the_current_host_status() {
+    let mut opts = options();
+    opts.backend = Some(json!({"kind":"provider_cli","provider":"codex"}));
+    let r = rig_with(opts);
+    r.tab.start();
+    settle().await;
+    let roles = json!({"type":"get_model_roles","id":"read-1"});
+    let review = json!({"type":"agent_control_review","live":true});
+    let before = r.link.methods();
+    let result = r.tab.command(roles.clone(), None).await.unwrap();
+    assert_eq!(result["data"], json!({"roles":[]}));
+    assert_eq!(result["id"], "read-1");
+    r.tab.command(review.clone(), None).await.unwrap();
+    assert_eq!(r.link.methods(), before);
+    status(
+        &r.tab,
+        "ready",
+        json!({"statusPayload":{"agentControlReview":true}}),
+    );
+    assert_eq!(r.tab.status_payload()["agentControlReview"], true);
+    r.tab.command(roles, None).await.unwrap();
+    r.tab.command(review.clone(), None).await.unwrap();
+    assert_eq!(&r.link.methods()[before.len()..], &["tab.command"]);
+    assert_eq!(r.link.sent().last().unwrap().params["command"], review);
+    status(&r.tab, "ready", json!({}));
+    assert!(r.tab.status_payload().get("agentControlReview").is_none());
+    r.tab
+        .command(json!({"type":"agent_control_review"}), None)
+        .await
+        .unwrap();
+    assert_eq!(r.link.methods().len(), before.len() + 1);
+}
+
+#[tokio::test]
 async fn shows_the_hosts_queued_start_then_its_start_and_ready() {
     let r = rig();
     r.tab.start();

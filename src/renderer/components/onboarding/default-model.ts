@@ -25,7 +25,8 @@ export async function readDefaultModelRole(tabRpc: TabRpc): Promise<string | nul
 			if (!role || typeof role !== "object" || !("id" in role) || role.id !== "default") continue;
 			return "model" in role && typeof role.model === "string" && role.model ? role.model : null;
 		}
-		return null;
+		// A session with no roles has no default to save.
+		return data.roles.length === 0 ? undefined : null;
 	} catch {
 		return undefined;
 	}

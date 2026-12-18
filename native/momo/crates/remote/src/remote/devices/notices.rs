@@ -36,7 +36,7 @@ pub const PROJECTS_EVENT: &str = "host.projects.changed";
 pub const SESSIONS_DELETED_EVENT: &str = "host.sessionsDeleted";
 /// What a legacy reader lists of the host's bots changed (`BOTS_EVENT`: a `SharedBotsDelta`).
 pub const BOTS_EVENT: &str = "host.bots.changed";
-/// The host's item feed changed (`ITEMS_V2_CHANGED`: exactly `{ protocol: 2 }`).
+/// The host's item feed changed (`ITEMS_V2_CHANGED`: `{ protocol: 2 }`).
 pub const ITEMS_V2_CHANGED: &str = "host.bots.itemsV2Changed";
 
 /// The host asks whether this computer, an item's owner, grants its managed worker (`host.item.check`: `{ request,
@@ -333,11 +333,9 @@ fn bots_delta(data: &Value) -> bool {
         && rows("remove", &Value::is_string)
 }
 
-/// Exactly `{ protocol: 2 }` (`ItemsV2Changed`).
+/// The link identifies the host. Only the protocol matters for invalidation.
 fn items_changed(data: &Value) -> bool {
-    data.as_object().is_some_and(|data| {
-        data.len() == 1 && data.get("protocol").and_then(Value::as_f64) == Some(2.0)
-    })
+    data.get("protocol").and_then(Value::as_f64) == Some(2.0)
 }
 
 /// `{ counts: { [provider]: non-negative integer } }` (`ModelWaitCountsSchema`): the counts as sent.
@@ -788,9 +786,16 @@ mod tests {
             notice(ITEMS_V2_CHANGED, &json!({"protocol": 2})),
             Some(("itemsV2", Value::Null))
         );
+        assert_eq!(
+            notice(
+                ITEMS_V2_CHANGED,
+                &json!({"protocol": 2, "device": "other", "revision": 9})
+            ),
+            Some(("itemsV2", Value::Null))
+        );
         for bad in [
             json!({"protocol": 1}),
-            json!({"protocol": 2, "x": 1}),
+            json!({"protocol": "2"}),
             json!(null),
         ] {
             assert_eq!(notice(ITEMS_V2_CHANGED, &bad), None);

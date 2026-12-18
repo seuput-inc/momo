@@ -4,6 +4,7 @@ import { sendWithReceipt } from "../lib/prompt-delivery";
 import { createTabRpc } from "../lib/tab-rpc";
 import { type ComposerStore, useComposerStore } from "./composer";
 import { type MessagesStore, useMessagesStore } from "./messages";
+import type { ModelStore } from "./model";
 import type { QueueStore } from "./queue";
 import type { SessionStore } from "./session";
 import {
@@ -59,6 +60,20 @@ function toolMessages(path: string, result: string): AgentMessage[] {
 }
 
 describe("tab session runtimes", () => {
+	it("does not request model roles on a native session even when another session is focused", async () => {
+		const native = createTabRuntime("tab-a");
+		const stock = createTabRuntime("tab-b");
+		setFocusedSessionRuntime("tab-b");
+		sessionRuntimeStore<ModelStore>("tab-a", "model")!.setState({ nativeBackend: true });
+		const sent = vi.mocked(window.omp.rpc.commandForTab).mockClear();
+		const request = { type: "get_model_roles", compact: true } as const;
+		expect(await native.command(request)).toMatchObject({ success: true, data: { roles: [] } });
+		await native.command({ type: "agent_control_review", live: true });
+		expect(sent).not.toHaveBeenCalled();
+		await stock.command(request);
+		expect(sent).toHaveBeenCalledWith("tab-b", request, undefined);
+	});
+
 	it("keeps drafts, transcripts, and overlapping tool-call ids isolated per visible session", () => {
 		createTabRuntime("tab-a");
 		createTabRuntime("tab-b");

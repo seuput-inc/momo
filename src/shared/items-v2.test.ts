@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { ItemChangeRequestSchema, ItemsV2RequestSchema, parseItemsV2Reply, projectLegacyItemsV2 } from "./items-v2";
+import {
+	ItemChangeRequestSchema,
+	ItemChangeResultSchema,
+	ItemsV2RequestSchema,
+	parseItemsV2Reply,
+	projectLegacyItemsV2,
+} from "./items-v2";
 
 const at = "2026-01-02T00:00:00Z";
 const bot = {
@@ -33,6 +39,52 @@ const feed = { protocol: 2, action: "itemsFeed" } as const;
 const page = { protocol: 2, action: "itemsPage", id: bot.id } as const;
 const detail = { protocol: 2, action: "itemDetail", id: "i1", bot: bot.id } as const;
 const receipt = { protocol: 2, action: "itemReceipt", id: "i1", bot: bot.id, requestId: "retry" } as const;
+
+describe("protocol 2 across host versions", () => {
+	it("keeps known usage and drops new fields from snapshots, updates and live activity", () => {
+		const seed = projectLegacyItemsV2(feed, old([{ ...item(1), status: "working", usageTotal: 42 }]));
+		if (seed.kind !== "seed") throw new Error("expected seed");
+		const open = [{ ...seed.open[0], usageBreakdown: { input: 10 } }];
+		const counts = { one: { ...seed.counts.one, waitingCount: 2 } };
+		expect(parseItemsV2Reply(feed, { ...seed, revision: 2, open, counts })).toEqual(seed);
+		const delta = {
+			protocol: 2,
+			kind: "delta",
+			base: seed.version,
+			version: "v2.1",
+			set: seed.open,
+			counts: seed.counts,
+			remove: [],
+		};
+		expect(parseItemsV2Reply({ ...feed, since: seed.version }, { ...delta, set: open, counts, revision: 3 })).toEqual(
+			delta,
+		);
+		const request = { protocol: 2, action: "itemsLive", bot: bot.id } as const;
+		const live = (usageTotal: unknown) => ({ protocol: 2, live: [{ item: "i1", usageTotal, newRate: 10 }] });
+		expect(parseItemsV2Reply(request, live(42))).toEqual({ protocol: 2, live: [{ item: "i1", usageTotal: 42 }] });
+		expect(() => parseItemsV2Reply(request, live(-1))).toThrow();
+	});
+
+	it("strips additions to returned cursors without allowing them in requests", () => {
+		const next = { at: 100, number: 2, extra: "new" };
+		const reply = parseItemsV2Reply(page, { protocol: 2, closed: [], closedTotal: 1, next });
+		expect(reply.next).toEqual({ at: 100, number: 2 });
+		expect(ItemsV2RequestSchema.safeParse({ ...page, before: reply.next }).success).toBe(true);
+		expect(ItemsV2RequestSchema.safeParse({ ...page, before: next }).success).toBe(false);
+	});
+
+	it("discards extra batch receipt fields while checking the committed versions", () => {
+		const batch = (version: unknown) => ({
+			revision: 3,
+			itemBatchResult: { ids: ["i1"], changed: [{ id: "i1", version, usageTotal: 42 }], count: 1, refused: null },
+		});
+		expect(ItemChangeResultSchema.parse(batch(2))).toEqual({
+			itemBatchResult: { ids: ["i1"], changed: [{ id: "i1", version: 2 }], refused: null },
+		});
+		expect(ItemChangeResultSchema.safeParse(batch("2")).success).toBe(false);
+		expect(ItemChangeResultSchema.safeParse({ state: { items: [] } }).success).toBe(false);
+	});
+});
 
 describe("previous host item projection", () => {
 	it("drops notification fields in both older host formats without losing pending questions", () => {

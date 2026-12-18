@@ -30,7 +30,7 @@ import { useProjectNames, useWorktreeKindLabels } from "../../../lib/project-ori
 import { questionAttentionKind } from "../../../lib/question-inbox";
 import { costKinds, costWords } from "../../../lib/spend";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
+import { useAgentReviewStore, useReviewOnMount } from "../../../stores/agent-review";
 import { isAutopilotTab, isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
 import type { ExtensionUiStore } from "../../../stores/extension-ui";
 import { selectInlineQuestion, useInlineQuestionsUi } from "../../../stores/inline-questions";
@@ -38,7 +38,7 @@ import { useMessagesStore } from "../../../stores/messages";
 import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
-import { useTabAwaitsAccount, useTabsStore } from "../../../stores/tabs";
+import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
 import { type ToolEntry, useToolsStore } from "../../../stores/tools";
@@ -283,11 +283,7 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
-	const awaitsAccount = useTabAwaitsAccount(tabId);
-	useEffect(() => {
-		ensureAgentReviewSubscription();
-		if (tabId && !awaitsAccount) void useAgentReviewStore.getState().refresh(tabId);
-	}, [tabId, awaitsAccount]);
+	useReviewOnMount(tabId);
 	const boardCwd = useSessionStore(state => state.cwd);
 	const boardProject = useProjectNames(useMemo(() => (boardCwd ? [boardCwd] : []), [boardCwd]));
 	// Only a linked worktree gets a line: `acme-web · Parallel work` instead of its folder name; a run `acme-web` and its rocket.

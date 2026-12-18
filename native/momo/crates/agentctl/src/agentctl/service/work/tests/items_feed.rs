@@ -859,6 +859,43 @@ async fn compact_mutations_never_reroute_missing_offline_or_colliding_targets() 
 }
 
 #[tokio::test]
+async fn paired_item_replies_drop_extensions_before_reusing_a_cursor_or_confirming_a_batch() {
+    let mut world = bot_world("demo");
+    world["devices"] = json!([{"id":"peer","name":"Peer","state":"online"}]);
+    let (host, _) = rig(world, Caps::default(), |method, args| match method {
+        "remoteItemsQuery" => Ok(json!({
+            "protocol":2,"closed":[],"closedTotal":1,
+            "next":{"at":100,"number":2,"opaque":"new"}
+        })),
+        "remoteItemsChange" => Ok(json!({
+            "revision":3,
+            "itemBatchResult":{
+                "ids":["i1"],"count":1,"refused":null,
+                "changed":[{"id":"i1","version":2,"usageTotal":42}]
+            }
+        })),
+        _ => panic!("unexpected {method} {args}"),
+    });
+    let request = json!({"action":"itemBatch","ids":["i1"],"requestId":"all","status":"done"});
+    assert_eq!(
+        host.items_change(json!("peer"), request.clone())
+            .await
+            .unwrap(),
+        json!({"itemBatchResult":{"ids":["i1"],"changed":[{"id":"i1","version":2}],"refused":null}})
+    );
+    let mut wrong = request;
+    wrong["ids"] = json!(["other"]);
+    assert!(host.items_change(json!("peer"), wrong).await.is_err());
+    let mut page = json!({"protocol":2,"action":"itemsPage","id":"b","device":"peer"});
+    let reply = host.items_query(page.clone()).await.unwrap();
+    assert_eq!(reply["next"], json!({"at":100,"number":2}));
+    page["before"] = reply["next"].clone();
+    host.items_query(page.clone()).await.unwrap();
+    page["before"]["opaque"] = json!("new");
+    assert!(host.items_query(page).await.is_err());
+}
+
+#[tokio::test]
 async fn compact_batch_reopens_an_archive_and_replays_the_committed_versions() {
     let root = Scratch::new();
     let (host, _) = rig(

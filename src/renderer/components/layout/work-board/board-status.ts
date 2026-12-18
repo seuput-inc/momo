@@ -6,11 +6,11 @@ import { attentionClause } from "../../../lib/attention";
 import { useT } from "../../../lib/i18n";
 import { useModelWait } from "../../../lib/model-wait";
 import { questionAttentionKind } from "../../../lib/question-inbox";
-import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
+import { useReviewOnMount } from "../../../stores/agent-review";
 import { isAutopilotTab, isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
-import { useTabAwaitsAccount, useTabsStore } from "../../../stores/tabs";
+import { useTabsStore } from "../../../stores/tabs";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
 import { useAutopilotStateText } from "../../autopilot/use-autopilot-state-text";
 import { useTodoFreshness } from "../../chat/dock/TodoFreshness";
@@ -46,14 +46,7 @@ export function useBoardStatus(): BoardStatus {
 	const runtimeTabId = useRuntimeTabId();
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const opened = useOpenedChildren(runtimeTabId ?? activeTabId);
-	const awaitsAccount = useTabAwaitsAccount(runtimeTabId ?? activeTabId);
-	// The board asks for the opened sessions when it mounts; the chevron mounts it only when expanded, so it asks
-	// itself (a phone viewing a desktop's session knows the children only from this list).
-	useEffect(() => {
-		const tabId = runtimeTabId ?? activeTabId;
-		ensureAgentReviewSubscription();
-		if (tabId && !awaitsAccount) void useAgentReviewStore.getState().refresh(tabId);
-	}, [runtimeTabId, activeTabId, awaitsAccount]);
+	useReviewOnMount(runtimeTabId ?? activeTabId);
 	const hasOpened = opened.rows.length > 0;
 	// The board's rows of those sessions are a lazy chunk: loaded before the panel opens, so a tap on Now's line shows
 	// them with the zone instead of a frame after it.

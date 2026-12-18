@@ -322,10 +322,8 @@ mod tests {
         );
 
         let (queries, _worker) = mpsc::channel(1);
-        let endpoint = Arc::new(Endpoint {
-            listener: TcpListener::bind(("127.0.0.1", 0)).await.unwrap(),
-            queries,
-        });
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let endpoint = Arc::new(Endpoint::new(listener, queries).unwrap());
         manager.state.lock().unwrap().phase = Phase::Ready(endpoint.clone());
         let http = tokio::spawn(async move {
             let (mut client, _) = endpoint.listener.accept().await.unwrap();

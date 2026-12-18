@@ -828,6 +828,7 @@ pub(in crate::pool) async fn command(
     // bridge, as for the page (`usage.read`, `models.list`); another runtime's
     // lane answers them itself below.
     if (kind == "get_settings" && request["paths"] == json!(["tools.approvalMode"]))
+        || kind == "get_model_roles"
         || (stock && matches!(kind.as_str(), "get_usage" | "get_providers"))
         || pool::desktop_gui::repository_command(&kind)
         || matches!(kind.as_str(), "get_mcp_servers" | "mcp_add" | "mcp_reauth")

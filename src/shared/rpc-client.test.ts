@@ -3,6 +3,16 @@ import { createSessionRpcClient } from "./rpc-client";
 import type { RpcResponse } from "./rpc-types";
 
 describe("model RPC timeouts", () => {
+	it("keeps a legacy host's internal backend restriction out of model role errors", async () => {
+		const rpc = createSessionRpcClient(async command => ({
+			type: "response",
+			command: command.type,
+			success: false,
+			error: "Command `get_model_roles` is only available on the OMP backend (active backend: claude_code)",
+		}));
+		expect(await rpc.getModelRoles()).toMatchObject({ success: true, data: { roles: [] } });
+	});
+
 	it("gives model switches enough time for provider/session reconfiguration", async () => {
 		const calls: Array<{ type: string; timeoutMs: number | undefined }> = [];
 		const response: RpcResponse = { type: "response", command: "set_model", success: true };

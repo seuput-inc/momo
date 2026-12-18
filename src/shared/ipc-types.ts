@@ -2088,6 +2088,8 @@ export interface IpcTabInfo {
 	status: TabStatus;
 	/** Execution backend bound to this tab; absent defaults to stock OMP. */
 	backend?: IpcAgentBackendId;
+	/** The host answers child-session reads itself, including on sessions without a bridge. */
+	agentControlReview?: true;
 	/** Backend-neutral resume handle the core holds for this tab (`ResumeHandle`); Reopen Closed Tab hands it back. */
 	resumeHandle?: unknown;
 	/** Registered account id currently bound to this tab, when selected via accounts. */

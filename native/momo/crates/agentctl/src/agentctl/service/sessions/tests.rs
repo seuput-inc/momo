@@ -423,6 +423,39 @@ async fn an_open_marks_the_child_a_worker_and_sends_its_message_wrapped() {
 }
 
 #[tokio::test]
+async fn native_worker_model_roles_are_not_requested_for_a_bare_model_id() {
+    let mut child = tab("c1", "/s/c1.jsonl");
+    child["backend"] = json!({"kind":"provider_cli", "provider":"codex"});
+    let (control, asked) = rig(
+        79_319,
+        vec![tab("a", "/s/a.jsonl"), child],
+        json!({}),
+        |method, args| match method {
+            "spawn" => Ok(json!({"tabId":"c1"})),
+            "command" if args["command"]["type"] == "get_available_models" => {
+                Ok(json!({"success":true,"data":{"models":[{"provider":"acme","id":"alpha"}]}}))
+            }
+            "command" if args["command"]["type"] == "get_model_roles" => {
+                Ok(json!({"success":false,"error":"unsupported_backend_command"}))
+            }
+            other => main_of(other, args),
+        },
+    );
+    let result = control
+        .run("a", "momo_session_open", json!({"model":"alpha"}), None)
+        .await;
+    let commands = child_commands(&asked, "c1");
+    assert!(!commands.iter().any(|cmd| cmd["type"] == "get_model_roles"));
+    assert!(!result.is_error, "{}", result.text);
+    assert!(
+        commands
+            .iter()
+            .any(|cmd| cmd["type"] == "set_model" && cmd["modelId"] == "alpha")
+    );
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn orchestration_roles_are_allocated_once_per_child_before_spawn() {
     let (control, asked) = rig(
         79_312,

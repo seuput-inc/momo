@@ -100,7 +100,7 @@ impl From<ControlTab> for View {
 
 /// Pool facts captured with one push. No card, plan, prompt or caller payload is needed.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct TabSnapshot {
     tab_id: String,
     title: String,
@@ -658,7 +658,7 @@ pub async fn close_all(events: &Events) {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct PushParams {
     server: u64,
     seq: u64,
