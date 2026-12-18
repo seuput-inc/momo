@@ -8,7 +8,12 @@ import { useCallback, useEffect, useRef } from "react";
 import type { AgentMessage, AvailableCommand } from "../../../../shared/rpc-types";
 import { refreshNextPromptAfterBash } from "../../../hooks/use-next-prompt";
 import { hydrateTabSession } from "../../../hooks/use-rpc-events";
-import { isGuiOnlyBuiltinCommand, planComposerSubmit, settleComposerResponse } from "../../../lib/composer-submit";
+import {
+	isComposerCommand,
+	isGuiOnlyBuiltinCommand,
+	planComposerSubmit,
+	settleComposerResponse,
+} from "../../../lib/composer-submit";
 import { expandEmoticons } from "../../../lib/emoji";
 import { rememberHistoryImages } from "../../../lib/history-images";
 import { useT } from "../../../lib/i18n";
@@ -18,7 +23,6 @@ import { holdMessage, sendsHeld } from "../../../lib/outbox-delivery";
 import { danglingPasteFragment, dropReferencedPastes, expandPasteMarkers } from "../../../lib/paste-blobs";
 import { sendWithReceipt } from "../../../lib/prompt-delivery";
 import { promptImages } from "../../../lib/prompt-images";
-import { IMAGE_ONLY_CHIP } from "../../../lib/queue-chip";
 import { parseQueueShorthand, splitQueuedMessages } from "../../../lib/queue-input";
 import { parseSlashCommand } from "../../../lib/slash-command";
 import { useTabRpc } from "../../../lib/tab-rpc";
@@ -167,7 +171,7 @@ export function useComposerSubmit({
 			// link is back (lib/outbox-delivery.ts). A command, a shell line or a queue list needs the computer's answer
 			// now: it stays in the field.
 			if (originTab && sendsHeld(originTab)) {
-				if (typedMode || message.startsWith("/") || parseQueueShorthand(message) !== undefined) {
+				if (typedMode || isComposerCommand(message, commands) || parseQueueShorthand(message) !== undefined) {
 					toast({ variant: "warning", message: t("outbox.messagesOnly") });
 					return;
 				}
@@ -288,15 +292,11 @@ export function useComposerSubmit({
 				void (async () => {
 					let sent = 0;
 					let pending: AgentMessage | undefined;
-					let cancelPictures: (() => void) | undefined;
 					try {
 						for (let index = 0; index < dispatchItems.length; index++) {
 							if (!originStillActive()) throw new Error("Tab changed during queue dispatch");
 							const item = dispatchItems[index] ?? "";
 							const itemImages = index === 0 ? payload : undefined;
-							if (itemImages?.length && (hostDecides || !startImmediately)) {
-								cancelPictures = queue.getState().expectImages(item || IMAGE_ONLY_CHIP, itemImages);
-							}
 							const isExtensionCommand = extensionCommandNames.has(parseSlashCommand(item)?.name ?? "");
 							pending = originMessages.getState().noteOwnSend(item, itemImages);
 							const response = await sendWithReceipt({
@@ -312,7 +312,6 @@ export function useComposerSubmit({
 							});
 							if (!response.success) throw new Error(response.error ?? "queue dispatch failed");
 							pending = undefined;
-							cancelPictures = undefined;
 							sent += 1;
 						}
 						// Only a fully dispatched shorthand enters history. A partial run
@@ -321,7 +320,6 @@ export function useComposerSubmit({
 						useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
 						if (originStillActive()) dropReferencedPastes(message);
 					} catch (error) {
-						cancelPictures?.();
 						if (pending) originMessages.getState().forgetOwnSend(pending);
 						if (sent === 0) {
 							// Zero items sent: restore the original draft (markers) and images.
@@ -396,7 +394,7 @@ export function useComposerSubmit({
 			const previousImages = images;
 			// A running turn may stay inside a tool while the host accepts the steer. Show it in chat
 			// immediately, just like the prompt that started the run.
-			const optimisticMessage = !message.startsWith("/")
+			const optimisticMessage = !submit.isCommand
 				? promptEcho(originMessages.getState(), expandedMessage, payload, isStreaming)
 				: undefined;
 			if (optimisticMessage) originMessages.getState().appendLiveMessage(optimisticMessage);
@@ -415,16 +413,12 @@ export function useComposerSubmit({
 			setSending(true);
 			// Give React a chance to paint the cleared draft before serializing large attachments.
 			setTimeout(async () => {
-				let cancelPictures: (() => void) | undefined;
 				let accepted = false;
 				try {
 					if (!originStillActive()) {
 						if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
 						restoreDraft(message, previousImages);
 						return;
-					}
-					if (payload.length && (isStreaming || hostDecides) && optimisticMessage) {
-						cancelPictures = queue.getState().expectImages(expandedMessage || IMAGE_ONLY_CHIP, payload);
 					}
 					const response = optimisticMessage
 						? await sendWithReceipt({
@@ -447,7 +441,6 @@ export function useComposerSubmit({
 					await settleComposerResponse(response, () => hydrateTabSession(originTabId));
 				} catch (error) {
 					if (!accepted) {
-						cancelPictures?.();
 						if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
 						restoreDraft(message, previousImages);
 					}

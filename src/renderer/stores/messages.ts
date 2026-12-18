@@ -195,6 +195,10 @@ export function onPromptDelivery(pending: AgentMessage, receive: () => void): ()
 	return () => deliveries.delete(pending);
 }
 
+export function confirmPromptDelivery(pending: AgentMessage): void {
+	deliveries.get(pending)?.();
+}
+
 function matchesPrompt(echo: AgentMessage, delivered: AgentMessage): boolean {
 	const text = userText(delivered);
 	const typed = userText(echo);
@@ -219,7 +223,7 @@ function recordDelivery(
 			entry => isWaitingEcho(entry) && !entry.steering && samePromptPictures(entry, message),
 		);
 	if (index >= 0) {
-		deliveries.get(messages[index])?.();
+		confirmPromptDelivery(messages[index]);
 		messages[index] = {
 			...message,
 			optimistic: true,
@@ -230,7 +234,7 @@ function recordDelivery(
 	}
 	const own = ownSends.findIndex(entry => matchesPrompt(entry, message));
 	if (own >= 0) {
-		deliveries.get(ownSends[own])?.();
+		confirmPromptDelivery(ownSends[own]);
 		ownSends.splice(own, 1);
 	}
 	const fromOther = shared && own < 0 && message.promptFrom === undefined;
@@ -291,7 +295,7 @@ function stillWaiting(fetched: AgentMessage[], previous: AgentMessage[], live: A
 			)
 		)
 			return true;
-		deliveries.get(message)?.();
+		confirmPromptDelivery(message);
 		return false;
 	};
 }
@@ -626,7 +630,7 @@ export const createMessagesStore = () =>
 									? runPrompt
 									: null;
 							if (prompt) {
-								deliveries.get(prompt)?.();
+								confirmPromptDelivery(prompt);
 								const delivered = { ...prompt, optimisticDelivered: true };
 								inserted.add(delivered);
 								messages = [...messages.slice(0, before), delivered, ...messages.slice(before)];

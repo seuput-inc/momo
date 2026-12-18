@@ -7,6 +7,7 @@ import type { IpcOpenExtensionRequest } from "../../shared/ipc-types";
 import type { ExtensionUIRequest, RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import type { ExtensionUiStore } from "../stores/extension-ui";
 import type { MessagesStore } from "../stores/messages";
+import type { QueueStore } from "../stores/queue";
 import type { SessionTab } from "../stores/tabs";
 import type { WebRuntime } from "../web/runtime";
 import type { WsConnectionState } from "../web/ws-transport";
@@ -161,6 +162,39 @@ describe("outbox delivery", () => {
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(sentPrompts()).toHaveLength(1);
 	});
+
+	it.each([false, true])(
+		"stops a retry when the queue identifies the converted picture (restart %s)",
+		async restart => {
+			vi.useFakeTimers();
+			const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
+			const { sessionRuntimeStore } = await import("../stores/session-runtime-context");
+			const { ensureTabRuntime, replaceTabRuntime } = await import("../stores/tab-runtime");
+			ensureTabRuntime(tab.id);
+			commandForTab.mockResolvedValueOnce({ ...ok, success: false, code: "rpc_delivery_unknown", error: "timeout" });
+			holdMessage(tab, { text: "same", images: [{ type: "image", data: "AQ==", mimeType: "image/avif" }] });
+			const id = useOutboxStore.getState().items[0].id;
+			setLink("open");
+			stop = installOutboxDelivery();
+			await vi.advanceTimersByTimeAsync(1900);
+			if (restart) replaceTabRuntime(tab.id);
+			const queue = sessionRuntimeStore<QueueStore>(tab.id, "queue")!;
+			const chip = (clientMessageId: string) => ({
+				id: `chip-${clientMessageId}`,
+				text: "same",
+				editable: true,
+				timestamp: 1,
+				images: [{ type: "image" as const, data: "Ag==", mimeType: "image/png", clientMessageId }],
+			});
+			queue.getState().setFromFrame({ steering: [chip("other")], followUp: [] });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(useOutboxStore.getState().items).toHaveLength(1);
+			queue.getState().setFromFrame({ steering: [chip("other"), chip(id)], followUp: [] });
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(sentPrompts()).toHaveLength(1);
+			expect(useOutboxStore.getState().items).toEqual([]);
+		},
+	);
 
 	it.each(["rpc_delivery_unknown", "busy"])("retries %s with the same id", async code => {
 		vi.useFakeTimers();

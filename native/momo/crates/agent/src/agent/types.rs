@@ -836,6 +836,9 @@ impl SessionSpec {
 pub struct TurnAttachment {
     pub name: String,
     pub mime_type: String,
+    /// Composer receipt retained by the journal and live transcript across image conversion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

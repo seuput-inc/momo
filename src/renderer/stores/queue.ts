@@ -13,12 +13,13 @@
  */
 import { createStore } from "zustand/vanilla";
 import type { AgentMessage, ImageContent, RpcGetQueueResult, RpcQueuedMessage } from "../../shared/rpc-types";
-import { samePromptPictures } from "../lib/prompt-images";
+import { pictures, samePromptPictures } from "../lib/prompt-images";
 import { IMAGE_ONLY_CHIP, queueChipLabel } from "../lib/queue-chip";
-import { useMessagesStore, userText } from "./messages";
+import { confirmPromptDelivery, useMessagesStore, userText } from "./messages";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
 
 export type QueueLane = "steering" | "followUp";
+const LANES = ["steering", "followUp"] as const;
 
 /** Where an edited or lane-switched message landed: stock re-queues it, so it is the last of its lane now. */
 export interface QueueMoved {
@@ -31,11 +32,13 @@ export interface QueueMoved {
 	kind: "edit" | "lane";
 }
 
-/** A sent message's pictures wait here for the chip that stock's queue will show for it (its id is assigned in main). */
-interface PendingImages {
+/** One slot per dispatch. The RPC can answer before the first frame that names the chip. */
+interface PendingPrompt {
 	text: string;
 	images: ImageContent[];
-	at: number;
+	echo?: AgentMessage;
+	lane?: QueueLane;
+	settledAt?: number;
 }
 
 /** An edited message sent again: its new chip, whenever a snapshot first lists it, is where the edit landed. */
@@ -45,8 +48,8 @@ interface PendingEdit {
 	at: number;
 }
 
-/** A picture that never found its chip (the send failed, or the message started a turn instead) is forgotten after this. */
-const PENDING_IMAGES_TTL_MS = 10_000;
+/** Keep a place for a late frame after the RPC answers, even if it started a turn and no chip follows. */
+const QUEUE_FRAME_GRACE_MS = 10_000;
 /** How long `moved` stays set for the tray to point at the row. */
 const MOVED_MS = 4_000;
 
@@ -59,6 +62,10 @@ export interface QueueStore {
 	refresh: () => Promise<boolean>;
 	/** Apply an authoritative queue_update frame. */
 	setFromFrame: (snapshot: RpcGetQueueResult) => void;
+	/** Claim a new row once, in dispatch order within its lane. Cancel on refusal. */
+	expectPrompt: (echo: AgentMessage, lane: QueueLane) => (keep: boolean) => void;
+	/** A process restart replaced the queue while the original send was still outstanding. */
+	recoverReceipts: (snapshot: RpcGetQueueResult) => void;
 	/**
 	 * A message with pictures was just sent into a running turn (a steer or follow-up): stock's queue lanes carry
 	 * text only, so the renderer keeps the pictures and attaches them to the chip that shows up with that text
@@ -76,7 +83,38 @@ export interface QueueStore {
 export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 	/** Invalidates stale get_queue responses inside this tab runtime. */
 	let refreshVersion = 0;
-	let pending: PendingImages[] = [];
+	let pending: PendingPrompt[] = [];
+	// Until all outstanding sends settle, a drained row may still be replayed.
+	const observed = new Set<string>();
+	function prunePending() {
+		const now = Date.now();
+		// Keep the order intact through a slow upload or a missing reply.
+		if (pending.some(entry => entry.settledAt === undefined)) return;
+		pending = pending.filter(entry => now - (entry.settledAt ?? now) < QUEUE_FRAME_GRACE_MS);
+		if (!pending.length) observed.clear();
+	}
+	function register(entry: PendingPrompt) {
+		prunePending();
+		for (const id of textById.keys()) observed.add(id);
+		if (entry.echo) pending = pending.filter(other => other.echo !== entry.echo);
+		pending.push(entry);
+		return () => {
+			pending = pending.filter(other => other !== entry);
+		};
+	}
+	function claim(lane: QueueLane, item: RpcQueuedMessage): PendingPrompt | undefined {
+		if (!pending.length || observed.has(item.id)) return;
+		observed.add(item.id);
+		const index = pending.findIndex(
+			entry =>
+				(!entry.lane || entry.lane === lane) &&
+				(entry.echo ? matchesQueuedPrompt(entry.echo, item) : entry.text === (item.text || IMAGE_ONLY_CHIP)),
+		);
+		if (index < 0) return;
+		const [entry] = pending.splice(index, 1);
+		if (entry.echo) confirmPromptDelivery(entry.echo);
+		return entry;
+	}
 	/** Pictures by chip id, and the text each chip had in the last snapshot (an edit changes it and drops them). */
 	const imagesById = new Map<string, ImageContent[]>();
 	let textById = new Map<string, string>();
@@ -85,22 +123,18 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 	return createStore<QueueStore>()((set, get) => {
 		/** Attach remembered pictures to the lanes' items and put the UI language's word on a picture-only chip. */
 		const enrich = (snapshot: RpcGetQueueResult): Pick<QueueStore, "steering" | "followUp"> => {
-			const now = Date.now();
-			pending = pending.filter(entry => now - entry.at < PENDING_IMAGES_TTL_MS);
+			prunePending();
 			const nextText = new Map<string, string>();
-			const lanes = [snapshot.steering, snapshot.followUp].map(items =>
-				items.map(item => {
+			const lanes = LANES.map(lane =>
+				snapshot[lane].map(item => {
 					nextText.set(item.id, item.text);
 					if (textById.has(item.id) && textById.get(item.id) !== item.text) imagesById.delete(item.id);
 					// Native snapshots carry their own attachments, including an empty array for text-only rows.
 					let images = item.images ?? imagesById.get(item.id);
-					if (!textById.has(item.id)) {
-						const index = pending.findIndex(entry => entry.text === (item.text || IMAGE_ONLY_CHIP));
-						if (index !== -1) {
-							const expected = pending.splice(index, 1)[0];
-							images ??= expected.images;
-							imagesById.set(item.id, images);
-						}
+					const expected = claim(lane, item);
+					if (expected?.images.length) {
+						images ??= expected.images;
+						imagesById.set(item.id, images);
 					}
 					const text = item.text === IMAGE_ONLY_CHIP ? queueChipLabel(item.text, images?.length ?? 0) : item.text;
 					return text === item.text && !images ? item : { ...item, text, ...(images ? { images } : {}) };
@@ -116,7 +150,7 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 			set(enrich(snapshot));
 			const edit = pendingEdit;
 			if (!edit) return;
-			if (Date.now() - edit.at >= PENDING_IMAGES_TTL_MS) {
+			if (Date.now() - edit.at >= QUEUE_FRAME_GRACE_MS) {
 				pendingEdit = undefined;
 				return;
 			}
@@ -153,13 +187,23 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 				refreshVersion += 1;
 				apply(snapshot);
 			},
-			expectImages: (text, images) => {
-				const expected = { text, images, at: Date.now() };
-				if (images.length > 0) pending.push(expected);
-				return () => {
-					pending = pending.filter(item => item !== expected);
+			recoverReceipts: snapshot => {
+				for (const lane of LANES) for (const item of snapshot[lane]) claim(lane, item);
+			},
+			expectPrompt: (echo, lane) => {
+				const entry: PendingPrompt = {
+					text: userText(echo) || IMAGE_ONLY_CHIP,
+					images: pictures(echo),
+					echo,
+					lane,
+				};
+				const cancel = register(entry);
+				return keep => {
+					if (keep) entry.settledAt = Date.now();
+					else cancel();
 				};
 			},
+			expectImages: (text, images) => register({ text, images, settledAt: Date.now() }),
 			expectEdited: (text, lane) => {
 				const edit = { text, lane, at: Date.now() };
 				pendingEdit = edit;
@@ -184,7 +228,12 @@ export const useQueueStore = createScopedStoreHook("queue", defaultQueueStore);
 /** Native queues carry attachments. Stock may report just the chip text until delivery. */
 export function matchesQueuedPrompt(echo: AgentMessage, item: RpcQueuedMessage): boolean {
 	const text = userText(echo);
-	if (item.text !== text && item.text !== queueChipLabel(text, item.images?.length)) return false;
+	if (
+		item.text !== text &&
+		item.text !== (text || IMAGE_ONLY_CHIP) &&
+		item.text !== queueChipLabel(text, item.images?.length)
+	)
+		return false;
 	return !item.images || samePromptPictures(echo, { role: "user", content: item.images });
 }
 

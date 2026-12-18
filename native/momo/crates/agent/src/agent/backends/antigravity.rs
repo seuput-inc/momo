@@ -9078,6 +9078,7 @@ done"#,
     #[cfg(unix)]
     fn png(name: &str, data: &str) -> crate::agent::TurnAttachment {
         crate::agent::TurnAttachment {
+            client_message_id: None,
             name: name.into(),
             mime_type: "image/png".into(),
             data_base64: Some(data.into()),

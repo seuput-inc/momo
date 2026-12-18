@@ -901,6 +901,7 @@ mod tests {
         let mut lane = lane(dir.path());
         let mut input = TurnInput::text("compare");
         input.attachments.push(TurnAttachment {
+            client_message_id: None,
             name: "wake.png".into(),
             mime_type: "image/png".into(),
             data_base64: Some("AQ==".into()),
@@ -928,6 +929,7 @@ mod tests {
         input.turn_id = Some("momo-mail:wake".into());
         let almost_full = vec![0u8; 8 * 1024 * 1024 - 1];
         input.attachments.push(TurnAttachment {
+            client_message_id: None,
             name: "wake.png".into(),
             mime_type: "image/png".into(),
             data_base64: Some(base64::engine::general_purpose::STANDARD.encode(almost_full)),

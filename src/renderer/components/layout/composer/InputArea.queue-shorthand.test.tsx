@@ -374,6 +374,79 @@ describe("InputArea queue shorthand submit", () => {
 		},
 	);
 
+	it("accepts a late successful RPC while recovering from the receipt deadline", async () => {
+		useTimeoutClock();
+		await mount(true);
+		const reply = Promise.withResolvers<RpcResponse>();
+		const recovery = Promise.withResolvers<void>();
+		vi.spyOn(sessionHydration, "hydrateTabSession").mockReturnValueOnce(recovery.promise);
+		prompt.mockReturnValueOnce(reply.promise);
+		await typeInto(findTextarea(), "still uploading");
+		await pressEnter(findTextarea());
+		await flush();
+		await advance(30_000);
+		reply.resolve(ok());
+		await flush();
+		recovery.resolve();
+		await advance(2_000);
+		expect(useComposerStore.getState()).toMatchObject({ sending: false, draft: "" });
+		expect(useToastStore.getState().toasts).toEqual([]);
+		expect(useInputHistoryStore.getState().entries.map(item => item.prompt)).toEqual(["still uploading"]);
+		expect(prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["steering", "followUp"] as const)(
+		"reserves the first %s chip for the first of two identical sends",
+		async lane => {
+			useTimeoutClock();
+			await mount();
+			const text = lane === "steering" ? "same" : "-> same";
+			const rpc = lane === "steering" ? steer : followUp;
+			const second = Promise.withResolvers<RpcResponse>();
+			rpc.mockResolvedValueOnce(ok()).mockReturnValueOnce(second.promise);
+			for (let i = 0; i < 2; i++) {
+				await typeInto(findTextarea(), text);
+				await pressEnter(findTextarea());
+				await flush();
+			}
+			expect(rpc).toHaveBeenCalledTimes(2);
+			await advance(11_000);
+			const chip = { id: "from-first", text: "same", editable: true, timestamp: 1 };
+			const frame = { steering: [], followUp: [], [lane]: [chip] };
+			await act(async () => useQueueStore.getState().setFromFrame(frame));
+			expect(useComposerStore.getState().sending).toBe(true);
+			// A reconnect can replay the first queue id after the lane drained.
+			await act(async () => {
+				useQueueStore.getState().setFromFrame({ steering: [], followUp: [] });
+				useQueueStore.getState().setFromFrame(frame);
+			});
+			second.resolve({ type: "response", command: "prompt", success: false, error: "refused" });
+			await flush();
+			expect(useComposerStore.getState()).toMatchObject({ sending: false, draft: text });
+		},
+	);
+
+	it.each([true, false])("tracks a path as a prompt when its RPC never answers (delivered %s)", async delivered => {
+		useTimeoutClock();
+		await mount(true);
+		prompt.mockReturnValueOnce(new Promise(() => {}));
+		const path = "/tmp/repro";
+		await typeInto(findTextarea(), path);
+		await pressEnter(findTextarea());
+		await flush();
+		expect(prompt).toHaveBeenCalledWith(path, []);
+		expect(useMessagesStore.getState().liveMessages[0]?.optimistic).toBe(true);
+		if (delivered) {
+			await act(async () =>
+				useMessagesStore
+					.getState()
+					.applyEvents([{ type: "message_end", message: { role: "user", content: path, timestamp: 21 } }]),
+			);
+		} else await advance(35_000);
+		expect(useComposerStore.getState()).toMatchObject({ sending: false, draft: delivered ? "" : path });
+		expect(useMessagesStore.getState().liveMessages).toHaveLength(delivered ? 1 : 0);
+	});
+
 	it("releases a ready composer when the remote request never answers", async () => {
 		useTimeoutClock();
 		await mount(true);

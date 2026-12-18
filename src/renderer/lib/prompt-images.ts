@@ -16,10 +16,29 @@ export function promptImages(images: readonly ImageContent[], deliveryId?: strin
 	return images.map(image => ({ ...image, clientMessageId }));
 }
 
-function pictures(message: AgentMessage): ImageContent[] {
+export function pictures(message: AgentMessage): ImageContent[] {
 	return message.role === "user" && Array.isArray(message.content)
 		? message.content.filter(block => block.type === "image")
 		: [];
+}
+
+// A phone uploads the blocks before it can invoke the RPC. The signal belongs
+// to this attempt only, even when an outbox retry uses the same delivery id.
+const uploads = new Map<string, AbortSignal>();
+
+export function trackPromptUpload(pending: AgentMessage): (() => void) | undefined {
+	const id = pictures(pending)[0]?.clientMessageId;
+	if (!id) return;
+	const controller = new AbortController();
+	uploads.set(id, controller.signal);
+	return () => {
+		if (uploads.get(id) === controller.signal) uploads.delete(id);
+		controller.abort();
+	};
+}
+
+export function promptUploadSignal(id: string | undefined): AbortSignal | undefined {
+	return id ? uploads.get(id) : undefined;
 }
 
 /** A web page gets new URLs for the same pictures on each read. A scrubbed snapshot has neither URL nor bytes. */

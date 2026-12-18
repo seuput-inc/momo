@@ -4,6 +4,7 @@ import type { AgentMessage, RpcResponse } from "../../shared/rpc-types";
 import { onPromptDelivery, optimisticUserWasCommitted } from "../stores/messages";
 import { matchesQueuedPrompt, type QueueLane, type QueueStore } from "../stores/queue";
 import { READY_WAIT_CAP_MS } from "../stores/tab-ready-gate";
+import { trackPromptUpload } from "./prompt-images";
 
 // A socket can keep answering pings after losing just one reply. Allow for the host's
 // normal command deadline and link slack, and for a tab still waiting to start.
@@ -27,17 +28,22 @@ export async function sendWithReceipt({
 	starting?: boolean;
 	recover?: () => Promise<{ messages: AgentMessage[]; queue?: QueueStore } | undefined>;
 }): Promise<RpcResponse> {
-	const { steering, followUp } = queue.getState();
-	const known = new Set([...steering, ...followUp].map(item => item.id));
-	const queued = (state: QueueStore) =>
-		state[lane].some(item => !known.has(item.id) && matchesQueuedPrompt(pending, item));
 	const accepted: RpcResponse = { type: "response", command: "prompt", success: true };
+	// A reconnect may have replaced the outbox listener's store. Only a host
+	// image carrying this delivery id can prove a pre-existing row is ours.
+	if (
+		pending.id &&
+		queue
+			.getState()
+			[lane].some(item => item.images?.[0]?.clientMessageId === pending.id && matchesQueuedPrompt(pending, item))
+	)
+		return accepted;
 	const received = Promise.withResolvers<RpcResponse>();
 	const accept = () => received.resolve(accepted);
 	const stopMessages = onPromptDelivery(pending, accept);
-	const stopQueue = queue.subscribe(state => {
-		if (queued(state)) accept();
-	});
+	const settleQueue = queue.getState().expectPrompt(pending, lane);
+	const stopUploads = trackPromptUpload(pending);
+	let keepQueueSlot = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		const deadline = new Promise<never>((_, reject) => {
@@ -49,14 +55,26 @@ export async function sendWithReceipt({
 		let failure: unknown;
 		let refused: RpcResponse | undefined;
 		try {
-			const reply = await Promise.race([received.promise, request(), deadline]);
-			if (reply.success || (reply.code !== "rpc_delivery_unknown" && reply.code !== "remote_timeout")) return reply;
+			// Losing the first race to the deadline does not cancel the host call.
+			// Keep a successful answer eligible throughout the recovery read.
+			const rpc = request().then(reply => {
+				if (reply.success) received.resolve(reply);
+				return reply;
+			});
+			const reply = await Promise.race([received.promise, rpc, deadline]);
+			if (reply.success || (reply.code !== "rpc_delivery_unknown" && reply.code !== "remote_timeout")) {
+				keepQueueSlot = reply.success;
+				return reply;
+			}
 			refused = reply;
 		} catch (error) {
 			const code = ipcErrorCode(error);
 			if (code && code !== "remote_timeout") throw error;
 			failure = error;
 		}
+		// An outbox item keeps its identity while it waits to retry. Its queue
+		// receipt can still arrive after this attempt stops listening.
+		keepQueueSlot = pending.id !== undefined;
 		if (recover) {
 			clearTimeout(timer);
 			const limit = new Promise<void>(resolve => {
@@ -65,23 +83,23 @@ export async function sendWithReceipt({
 			// A process restart keeps the composer but replaces both stores we observed.
 			const refreshed = recover().then(
 				replacement => {
-					if (
-						replacement &&
-						(optimisticUserWasCommitted(pending, replacement.messages) ||
-							(replacement.queue && queued(replacement.queue)))
-					)
-						return accepted;
+					if (replacement?.queue) queue.getState().recoverReceipts(replacement.queue);
+					if (replacement && optimisticUserWasCommitted(pending, replacement.messages)) return accepted;
 				},
 				() => undefined,
 			);
 			const result = await Promise.race([received.promise, refreshed, limit]);
-			if (result) return result;
+			if (result) {
+				keepQueueSlot = true;
+				return result;
+			}
 		}
 		if (refused) return refused;
 		throw failure;
 	} finally {
 		clearTimeout(timer);
 		stopMessages();
-		stopQueue();
+		settleQueue(keepQueueSlot);
+		stopUploads?.();
 	}
 }

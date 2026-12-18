@@ -10,6 +10,7 @@
  */
 import { holdsBlock, replaceBlocks, type WebUploadedImage } from "../../shared/web-protocol";
 import { trackFilePick } from "../lib/file-pick";
+import { promptUploadSignal } from "../lib/prompt-images";
 import { base64ToBytes } from "./download";
 import type { FetchLike } from "./session";
 
@@ -21,6 +22,7 @@ export type UploadFailure = "too-large" | "refused" | "network";
 export interface UploadDeps {
 	fetch: FetchLike;
 	base?: string;
+	signal?: AbortSignal;
 }
 
 let inFlight = 0;
@@ -47,7 +49,12 @@ export async function holdUpload<T>(work: () => Promise<T>): Promise<T> {
 export async function uploadFile(file: File, deps: UploadDeps): Promise<string> {
 	const body = new FormData();
 	body.append("file", file, file.name);
-	const response = await deps.fetch(`${deps.base ?? ""}/upload`, { method: "POST", body, credentials: "same-origin" });
+	const response = await deps.fetch(`${deps.base ?? ""}/upload`, {
+		method: "POST",
+		body,
+		credentials: "same-origin",
+		signal: deps.signal,
+	});
 	if (!response.ok) throw new UploadRefused(response.status);
 	const reply: unknown = await response.json();
 	if (typeof reply === "object" && reply !== null && "path" in reply && typeof reply.path === "string" && reply.path) {
@@ -110,6 +117,7 @@ interface InlineImage {
 	type: "image";
 	data: string;
 	mimeType: string;
+	clientMessageId?: string;
 }
 
 function isInlineImage(value: unknown): value is InlineImage {
@@ -138,7 +146,11 @@ export async function liftInlineImages(args: readonly unknown[], deps: UploadDep
 		const file = new File([base64ToBytes(data) as Uint8Array<ArrayBuffer>], imageFileName(block.mimeType), {
 			type: block.mimeType,
 		});
-		return { ...block, upload: await sendUpload(file, deps) };
+		const signal = promptUploadSignal(block.clientMessageId) ?? deps.signal;
+		const upload = await sendUpload(file, { ...deps, signal });
+		// Even if fetch completed despite cancellation, do not invoke the old turn.
+		signal?.throwIfAborted();
+		return { ...block, upload };
 	});
 	return lifted as unknown[];
 }

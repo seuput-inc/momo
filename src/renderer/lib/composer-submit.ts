@@ -51,7 +51,7 @@ export type ComposerSubmit =
 	/** A GUI-native command opened/executed its affordance synchronously. */
 	| { kind: "handled" }
 	/** Dispatch this lazy request; on success call {@link settleComposerResponse}. */
-	| { kind: "send"; request: () => Promise<RpcResponse> };
+	| { kind: "send"; isCommand: boolean; request: () => Promise<RpcResponse> };
 
 function runGuiAffordance(affordance: CommandAffordance, args?: string): boolean {
 	const reportFailure = (cause: unknown): void => {
@@ -134,6 +134,10 @@ function commandNames(commands: AvailableCommand[]): Set<string> {
 	return names;
 }
 
+export function isComposerCommand(typed: string, commands: AvailableCommand[]): boolean {
+	return isSlashCommandText(typed, typed.startsWith("/") && commands.length > 0 ? commandNames(commands) : undefined);
+}
+
 export function planComposerSubmit(input: {
 	message: string;
 	/** The draft as the user saw it (paste markers folded); a slash command is read from it. Defaults to `message`. */
@@ -151,10 +155,7 @@ export function planComposerSubmit(input: {
 }): ComposerSubmit {
 	const { message, images, isStreaming, commands, rpc = window.omp.rpc } = input;
 	const typed = input.typed ?? message;
-	const isSlashCommand = isSlashCommandText(
-		typed,
-		typed.startsWith("/") && commands.length > 0 ? commandNames(commands) : undefined,
-	);
+	const isSlashCommand = isComposerCommand(typed, commands);
 	if (isSlashCommand && isStreaming) {
 		const commandName = parseSlashCommand(message)?.name;
 		if (commandName !== undefined && SESSION_REPLACING_COMMANDS[commandName]) {
@@ -176,6 +177,7 @@ export function planComposerSubmit(input: {
 	if (compact) {
 		return {
 			kind: "send",
+			isCommand: true,
 			request: async () => {
 				const { response, cancelled, skipped } = await runManualMaintenance("compact", () =>
 					rpc.compact(compact.instructions),
@@ -196,10 +198,11 @@ export function planComposerSubmit(input: {
 	for (const name of unavailableSkillTokens(message, commands))
 		toast({ variant: "warning", message: translate("input.skills.off", { name }) });
 	if (!isSlashCommand && isStreaming && !input.hostDecides)
-		return { kind: "send", request: () => rpc.steer(message, images) };
+		return { kind: "send", isCommand: false, request: () => rpc.steer(message, images) };
 	// Only stock knows whether a goal or another sender started a turn since Enter.
 	return {
 		kind: "send",
+		isCommand: isSlashCommand,
 		request: () => (isSlashCommand ? rpc.prompt(message, images) : rpc.prompt(message, images, "steer")),
 	};
 }

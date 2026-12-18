@@ -79,10 +79,11 @@ describe.skipIf(!existsSync(realRoot))("image.toModel on the installed omp", () 
 		expect(["image/png", "image/jpeg"]).toContain(converted.result?.mimeType);
 		// A phone's AVIF takes the same road (ws-router.ts convertsForModel). Stock converts with Bun.Image, which reads
 		// AVIF only where the OS decodes it (bunReadsAvif): elsewhere it refuses, as for any unread picture.
-		const avif = await toModel(AVIF, "image/avif");
+		const avif = await toModel(AVIF, "image/avif", id);
 		if (!bunReadsAvif()) expect(avif.error).toBeTruthy();
 		else {
 			expect(avif.error).toBeUndefined();
+			expect(avif.result?.clientMessageId).toBe(id);
 			expect(["image/png", "image/jpeg"]).toContain(avif.result?.mimeType);
 		}
 

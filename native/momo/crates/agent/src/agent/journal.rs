@@ -2186,15 +2186,11 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
                     if !msg.content.is_empty() {
                         blocks.push(transcript_text(msg.content));
                     }
-                    for att in msg.attachments {
-                        if att.mime_type.starts_with("image/")
-                            && let Some(data) = att.data_base64
-                        {
-                            let mut image = json!({"type":"image", "mimeType":att.mime_type});
-                            image["data"] = Value::String(data);
-                            blocks.push(image);
-                        }
-                    }
+                    blocks.extend(
+                        msg.attachments
+                            .into_iter()
+                            .filter_map(super::attachments::transcript_image),
+                    );
                     let mut user = json!({ "role": "user", "content": "" });
                     if !blocks.is_empty() {
                         user["content"] = Value::Array(blocks);
@@ -5588,6 +5584,7 @@ mod tests {
         let store = Arc::new(JournalStore::new(dir.path()));
         let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
         let image = |bytes: usize| TurnAttachment {
+            client_message_id: Some(format!("shot-{bytes}")),
             name: "shot.png".into(),
             mime_type: "image/png".into(),
             data_base64: Some(base64::Engine::encode(
@@ -5644,7 +5641,10 @@ mod tests {
         assert!(!header.metadata.contains_key("previousPendingId"));
 
         let reopened = open("conv-fresh");
-        assert_eq!(reopened.omp_messages().len(), 2);
+        let messages = reopened.omp_messages();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["content"][1]["clientMessageId"], "shot-100");
+        assert_eq!(messages[1]["content"][1]["clientMessageId"], "shot-50");
         assert_eq!(reopened.turn_input(), 2);
         assert_eq!(reopened.media_before(2).bytes, 50);
         assert_eq!(reopened.media_before(2).count, 1);
@@ -5660,6 +5660,7 @@ mod tests {
         let store = Arc::new(JournalStore::new(dir.path()));
         let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
         let image = |bytes: usize| TurnAttachment {
+            client_message_id: None,
             name: "shot.png".into(),
             mime_type: "image/png".into(),
             data_base64: Some(base64::Engine::encode(

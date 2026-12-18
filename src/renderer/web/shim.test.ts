@@ -3,6 +3,9 @@ import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import type { OmpTransport } from "../../shared/omp-api";
 import { PREVIEW_STREAM_PDF } from "../../shared/preview";
 import { loadLocale, setLanguageOverride, translate } from "../lib/i18n";
+import { sendWithReceipt } from "../lib/prompt-delivery";
+import { createMessagesStore, promptEcho } from "../stores/messages";
+import { createQueueStore } from "../stores/queue";
 import type { WebChrome } from "./chrome";
 import { LocalChannels } from "./deep-link";
 import type { SaveOutcome } from "./download";
@@ -469,12 +472,39 @@ describe("the web shim", () => {
 			expect(log.errors).toEqual(['web.upload.refused{"name":"b.txt"}']);
 		});
 
+		it("never dispatches an expired prompt after a slow image upload completes", async () => {
+			vi.useFakeTimers();
+			try {
+				const upload = Promise.withResolvers<Response>();
+				const { web, invoked } = setup({}, { fetch: () => upload.promise });
+				const images = [
+					{ type: "image" as const, mimeType: "image/png", data: bytes("png"), clientMessageId: "one" },
+				];
+				const sending = sendWithReceipt({
+					request: () => web.api.rpc.commandForTab("t1", { type: "prompt", message: "slow", images }),
+					pending: promptEcho(createMessagesStore().getState(), "slow", images),
+					queue: createQueueStore(),
+					lane: "steering",
+				});
+				const timedOut = expect(sending).rejects.toThrow("remote_timeout");
+				await vi.advanceTimersByTimeAsync(35_000);
+				await timedOut;
+				upload.resolve(new Response(JSON.stringify({ path: "/up/late.png" })));
+				await vi.advanceTimersByTimeAsync(0);
+				expect(uploadsInFlight()).toBe(0);
+				expect(invoked).toEqual([]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
 		it("sends a prompt's pictures by upload and the prompt names the host's copies (a frame holds 1 MB)", async () => {
 			const { web, invoked, fetches, fetchReply } = setup();
 			let answered = 0;
 			fetchReply.current = () => new Response(JSON.stringify({ path: `/up/${++answered}/image.jpeg` }));
-			const jpeg = { type: "image" as const, mimeType: "image/jpeg", data: bytes("JPEG bytes") };
-			const png = { type: "image" as const, mimeType: "image/png", data: bytes("PNG") };
+			const clientMessageId = crypto.randomUUID();
+			const jpeg = { type: "image" as const, mimeType: "image/jpeg", data: bytes("JPEG bytes"), clientMessageId };
+			const png = { type: "image" as const, mimeType: "image/png", data: bytes("PNG"), clientMessageId };
 			await web.api.rpc.commandForTab("t1", { type: "prompt", message: "look", images: [jpeg, png] });
 			expect(fetches.map(f => f.url)).toEqual(["/upload", "/upload"]);
 			const sent = await Promise.all(
@@ -499,8 +529,8 @@ describe("the web shim", () => {
 							type: "prompt",
 							message: "look",
 							images: [
-								{ type: "image", mimeType: "image/jpeg", upload: "/up/1/image.jpeg" },
-								{ type: "image", mimeType: "image/png", upload: "/up/2/image.jpeg" },
+								{ type: "image", mimeType: "image/jpeg", upload: "/up/1/image.jpeg", clientMessageId },
+								{ type: "image", mimeType: "image/png", upload: "/up/2/image.jpeg", clientMessageId },
 							],
 						},
 					},
