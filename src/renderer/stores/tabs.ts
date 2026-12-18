@@ -1453,7 +1453,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				const sessionChanged = tabSessionChanged(existing, info);
 				if (existing && failureOf(existing)) priorFailures.set(info.tabId, existing.status);
 				if (sessionChanged) {
-					replaceTabRuntime(info.tabId);
+					replaceTabRuntime(info.tabId, info);
 				}
 				if (
 					newRuntime ||
@@ -2345,7 +2345,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// the fresh runtime — otherwise static store access falls through to the
 		// module-level default stores until the next switch/reconcile.
 		if (sessionChanged) {
-			replaceTabRuntime(payload.tabId);
+			replaceTabRuntime(payload.tabId, payload);
 			if (active) setFocusedSessionRuntime(payload.tabId);
 		}
 		// A background tab's run settled → done badge until the user visits.

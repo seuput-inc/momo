@@ -186,13 +186,17 @@ function SessionTranscript() {
 	const tabId = useRuntimeTabId();
 	const botChat = useBotChat(tabId);
 	const homeName = useBotHomeName();
+	const handoff = useMessagesStore(s => s.handoff);
 	const messages = useMessagesStore(s => s.messages);
 	const liveMessages = useMessagesStore(s => s.liveMessages);
 	const prevCursor = useMessagesStore(s => s.prevCursor);
 	const isLoadingPage = useMessagesStore(s => s.isLoadingPage);
 	const restoredAt = useMessagesStore(s => s.restoredAt);
 	const pageError = useMessagesStore(s => s.pageError);
-	const displayMessages = useMemo(() => transcriptRows(messages, liveMessages), [messages, liveMessages]);
+	const displayMessages = useMemo(
+		() => transcriptRows(messages, liveMessages, handoff),
+		[messages, liveMessages, handoff],
+	);
 	const streamingMessage = useMessagesStore(s => s.streamingMessage);
 	const hasStreamingText = useMessagesStore(hasStreamingReply);
 	const hasStreamingThinking = useMessagesStore(s => isRenderableMessageText(s.streamingThinking));

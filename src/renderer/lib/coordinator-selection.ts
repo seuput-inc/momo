@@ -30,6 +30,11 @@ export function startingSelection(
 	return null;
 }
 
+/** Only stock OMP uses its provider as the route within the registered account. */
+export function liveModelRoute(model: ModelInfo | null | undefined, omp: boolean) {
+	return model?.subProvider ?? (omp && model?.provider !== "omp" ? model?.provider : undefined);
+}
+
 /** The chip and picker share the pane's choice. Registry order and defaults belong only to unbound tabs. */
 export function useCoordinatorSelection(
 	tabId: string | null,
@@ -57,15 +62,14 @@ export function useCoordinatorSelection(
 			saved ?? (unresolved ? { accountId, modelId: unresolved, subProvider: listed?.subProvider } : undefined);
 		return alias ? startingSelection(alias, [account], defaultCoordinator) : null;
 	}
-	// A CLI has one catalog. Only OMP uses the stock provider as the route within the account.
-	const provider = account.kind === "omp" && model?.provider !== "omp" ? model?.provider : undefined;
 	return {
 		accountId,
 		modelId,
 		subProvider:
 			account.kind === "provider_cli"
 				? null
-				: (model?.subProvider ?? provider ?? (bound?.modelId === modelId ? bound.subProvider : null)),
+				: (liveModelRoute(model, account.kind === "omp") ??
+					(bound?.modelId === modelId ? bound.subProvider : null)),
 	};
 }
 
