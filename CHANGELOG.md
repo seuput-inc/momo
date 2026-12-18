@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.15] - 2026-12-18
+
+페어링한 기기에서 보낸 메시지의 전달 확인이 늦어질 때 입력창이 막히거나 전송 표시가 멈추고 같은 메시지가 두 번 전송되던 문제를 고쳤습니다.
+
+- **메시지 전송** — 다른 컴퓨터나 휴대폰에서 보낸 메시지는 호스트의 응답, 대기열에 새로 들어간 항목, 대화 기록에 나타난 메시지 중 하나로 전달을 확인합니다. 응답이 늦어도 ‘전달 확인 안 됨’ 배너가 다음 전송을 막지 않고 전송 중 표시가 멈춰 있지 않습니다. 전달되지 않은 초안만 입력창으로 되돌리고, 다시 보낸 메시지가 늦게 도착한 원래 메시지와 함께 두 번 실행되지 않습니다. (#796)
+- **사진 첨부** — 업로드 중에 사진의 형식이 바뀌거나 앱을 다시 시작해도 어느 메시지의 사진인지 유지합니다. 사진을 넣은 대기 메시지는 실제로 전달된 뒤에만 대기열에서 빠지고, 사진이 대화에 늦게 표시되어도 해당 메시지에 붙습니다. (#796)
+- **격리 계정의 대화 열기** — 격리 계정으로 실행한 대화를 열 때, 특히 페어링한 기기에서 열 때 ‘Invalid session path’ 오류가 나던 문제를 고쳤습니다. 대화는 그 대화를 가진 컴퓨터의 계정 폴더에서 찾고, 다른 기기의 요청은 저장 위치를 직접 지정할 수 없습니다. (#794)
+- **릴리즈 파이프라인** — Windows 릴리즈 E2E를 네 갈래로 나누고, 앱 바이너리를 기다리는 동안 Chromium 다운로드와 테스트 선택을 먼저 끝냅니다. Rust 캐시 키에는 작업 공간 루트 설정만 반영해 일부 크레이트를 고쳐도 캐시 전체가 비지 않습니다. 설치된 앱 업데이트 검증은 앱 빌드 작업의 마지막 검사가 통과하면 바로 시작합니다. 앱 동작은 바뀌지 않습니다. (#740)
+
+<!-- en -->
+
+When a message sent from a paired device took a while to confirm, the composer no longer locks up, the sending indicator no longer gets stuck, and the message is no longer sent twice.
+
+- **Sending messages** — For messages sent from another computer or a phone, Momo confirms delivery from the host’s reply, a new queue entry or the message appearing in the conversation. A slow reply no longer shows a “Delivery not confirmed” banner that blocks your next message, and the sending indicator no longer stays on. Momo puts back only drafts that weren’t delivered, and a retried message no longer runs a second time alongside a late original. (#796)
+- **Attached pictures** — Momo keeps track of which message a picture belongs to, even if its format changes during upload or the app restarts. A queued message with pictures leaves the queue only once it’s delivered, and pictures that appear late in the conversation attach to the right message. (#796)
+- **Opening isolated-account chats** — Opening a chat that ran under an isolated account, especially from a paired device, no longer fails with “Invalid session path”. Momo looks for the chat in that account’s folder on the computer that owns it, and requests from other devices can’t choose where it’s stored. (#794)
+- **Release pipeline** — The Windows release E2E tests run in four shards, and each shard downloads Chromium and selects its tests while it waits for the app binaries. The Rust cache key reflects only the workspace root settings, so editing one crate no longer empties every cache. The installed-app update checks start as soon as the app build’s last check passes. The app itself is unchanged. (#740)
+
 ## [0.18.14] - 2026-12-18
 
 Windows에서 워크트리가 많을 때 화면 멈춤과 메모리 급증을 줄이고, 봇이 서로 독립적인 작업을 한꺼번에 시작하는 방식을 기본으로 설정했습니다.
