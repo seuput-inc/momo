@@ -1035,7 +1035,7 @@ async fn reads_and_removes_the_launch_agent() {
             .await,
         unit_of(true, true)
     );
-    unit.remove(None).await;
+    unit.remove(None, None).await.unwrap();
     assert_eq!(
         *calls.lock().unwrap(),
         [format!("launchctl bootout gui/501/{LAUNCHD_LABEL}")]
@@ -1105,38 +1105,40 @@ async fn reads_the_logon_entry() {
 }
 
 #[tokio::test]
-async fn removes_the_logon_entry_then_ends_what_it_recorded_never_by_image_name() {
+async fn logon_removal_uses_the_staged_service_host_never_a_recorded_pid() {
     let dir = temp();
     let shown = dir.to_string_lossy().into_owned();
+    let bin = dir.join("ai-memory.exe");
+    let bin = bin.to_str().unwrap();
     fs::write(
         dir.join("service-host.json"),
         r#"{"supervisor_pid":4001,"server_pid":4002}"#,
     )
     .unwrap();
     let (calls, exec) = recorder(|_| (0, String::new()));
-    Unit::logon(exec).remove(Some(&shown)).await;
+    Unit::logon(exec)
+        .remove(Some(&shown), Some(bin))
+        .await
+        .unwrap();
     assert_eq!(
         *calls.lock().unwrap(),
         [
-            r"reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ai-memory /f",
-            "taskkill /PID 4001 /T /F",
-            "taskkill /PID 4002 /T /F",
+            format!("{bin} --data-dir {shown} service-host --stop"),
+            r"reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ai-memory /f"
+                .to_owned(),
         ]
     );
-    // Without a readable service-host.json only the entry goes.
-    let (calls, exec) = recorder(|_| (0, String::new()));
+
+    // Failure is not permission to erase the registration or fall back to taskkill.
+    let (calls, exec) = recorder(|_| (1, String::new()));
     let unit = Unit::logon(exec);
-    unit.remove(Some(&dir.join("none").to_string_lossy())).await;
-    fs::write(dir.join("service-host.json"), "{broken").unwrap();
-    unit.remove(Some(&shown)).await;
-    assert_eq!(calls.lock().unwrap().len(), 2);
-    assert!(
-        calls
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|call| !call.starts_with("taskkill"))
+    assert!(unit.remove(Some(&shown), Some(bin)).await.is_err());
+    assert!(unit.remove(Some(&shown), None).await.is_err());
+    assert_eq!(
+        *calls.lock().unwrap(),
+        [format!("{bin} --data-dir {shown} service-host --stop")]
     );
+    assert!(dir.join("service-host.json").exists());
     let _ = fs::remove_dir_all(&dir);
 }
 

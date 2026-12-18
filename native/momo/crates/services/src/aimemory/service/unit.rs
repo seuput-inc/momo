@@ -1,6 +1,6 @@
 //! ai-memory's per-user service as the operating system sees it: the launchd LaunchAgent (macOS) or the HKCU `Run`
-//! logon entry (Windows) that `ai-memory setup` installs. ai-memory has no command that stops or removes only its
-//! service (`uninstall` also removes every agent's wiring), so Momo asks the OS. `ours` (the unit runs a binary
+//! logon entry (Windows) that `ai-memory setup` installs. Momo removes only this unit, never an agent's wiring.
+//! The staged service host owns its Windows process identity checks. `ours` (the unit runs a binary
 //! Momo staged, `<tools>/ai-memory/…`, or the one in use) tells a unit `setup` may repoint from one that runs
 //! someone else's ai-memory, which Momo removes before installing its own: only Momo's own build serves.
 
@@ -214,7 +214,7 @@ impl Unit {
 
     /// Stop the server and remove the unit (it comes back with the next `setup`). `data_dir`: ai-memory's data folder,
     /// whose `service-host.json` names the supervisor and server the logon entry started.
-    pub async fn remove(&self, data_dir: Option<&str>) {
+    pub async fn remove(&self, data_dir: Option<&str>, binary: Option<&str>) -> Result<(), String> {
         match &self.kind {
             Kind::TestPid(path) => {
                 if let Some(pid) = read_text(path)
@@ -234,26 +234,26 @@ impl Unit {
                 let _ = std::fs::remove_file(plist);
             }
             Kind::Logon => {
-                (self.exec)("reg", &["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]).await;
-                // The supervisor (`service-host`) restarts the server, so it goes first; both are named by its file.
-                let Some(host) =
-                    data_dir.and_then(|dir| read_text(&Path::new(dir).join("service-host.json")))
-                else {
-                    return;
-                };
-                let Ok(Value::Object(host)) = serde_json::from_str::<Value>(&host) else {
-                    return;
-                };
-                for name in ["supervisor_pid", "server_pid"] {
-                    let pid = host.get(name).and_then(Value::as_f64);
-                    if let Some(pid) = pid
-                        .filter(|pid| pid.fract() == 0.0 && *pid > 0.0 && *pid <= u32::MAX as f64)
-                    {
-                        let pid = (pid as u32).to_string();
-                        (self.exec)("taskkill", &["/PID", &pid, "/T", "/F"]).await;
-                    }
+                let dir = data_dir.ok_or("Memory service data folder is unknown.")?;
+                let bin = binary
+                    .filter(|bin| Path::new(bin).is_absolute())
+                    .ok_or("Memory service executable is unavailable.")?;
+                if (self.exec)(bin, &["--data-dir", dir, "service-host", "--stop"])
+                    .await
+                    .code
+                    != 0
+                {
+                    return Err("The memory service could not be safely stopped.".into());
+                }
+                if (self.exec)("reg", &["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
+                    .await
+                    .code
+                    != 0
+                {
+                    return Err("The memory service logon entry could not be removed.".into());
                 }
             }
         }
+        Ok(())
     }
 }

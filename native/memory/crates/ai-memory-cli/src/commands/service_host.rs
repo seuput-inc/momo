@@ -67,6 +67,10 @@ const MAX_QUICK_FAILURES: u32 = 5;
 pub(crate) struct HostState {
     pub(crate) supervisor_pid: u32,
     pub(crate) server_pid: Option<u32>,
+    #[serde(default)]
+    supervisor_started: Option<u64>,
+    #[serde(default)]
+    server_started: Option<u64>,
 }
 
 /// Where the host keeps its state for this data dir.
@@ -91,115 +95,276 @@ fn write_state(path: &Path, state: HostState) -> Result<()> {
     Ok(())
 }
 
-/// When `pid` is a live ai-memory process, its start time. A recorded pid the
-/// system has since handed to another program does not count, and the start
-/// time tells a later ai-memory process on the same pid apart.
-fn ai_memory_start_time(pid: u32) -> Option<u64> {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    let pid = Pid::from_u32(pid);
-    let mut system = System::new();
-    system.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::new(),
+/// Include ourselves in every probe. A failed system query and an empty
+/// process list must never be mistaken for positive evidence of a dead host.
+fn processes(
+    mut ids: Vec<sysinfo::Pid>,
+    kind: sysinfo::ProcessRefreshKind,
+) -> Result<sysinfo::System> {
+    let own = sysinfo::Pid::from_u32(std::process::id());
+    ids.push(own);
+    let mut table = sysinfo::System::new();
+    table.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&ids), true, kind);
+    anyhow::ensure!(
+        table.process(own).is_some(),
+        "memory service process query failed"
     );
-    system
-        .process(pid)
-        .filter(|process| {
-            process
-                .name()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .starts_with("ai-memory")
-        })
-        .map(sysinfo::Process::start_time)
+    Ok(table)
 }
 
-/// Whether `pid` is a live ai-memory process.
+fn ai_memory_start_time(pid: u32) -> Result<Option<u64>> {
+    let id = sysinfo::Pid::from_u32(pid);
+    let table = processes(vec![id], sysinfo::ProcessRefreshKind::new())?;
+    let Some(process) = table.process(id) else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        process.name().eq_ignore_ascii_case("ai-memory.exe") && process.start_time() != 0,
+        "cannot verify memory service process"
+    );
+    Ok(Some(process.start_time()))
+}
+
 pub(crate) fn is_live_ai_memory(pid: u32) -> bool {
-    ai_memory_start_time(pid).is_some()
+    matches!(ai_memory_start_time(pid), Ok(Some(_)))
+}
+
+/// Only these exact service roles own this data directory. In particular a
+/// terminal bridge or foreground server is never part of a supervisor's tree.
+fn service_command(data: &Path, command: &[std::ffi::OsString], supervisor: bool) -> bool {
+    let Some((_, args)) = command.split_first() else {
+        return false;
+    };
+    let [flag, dir, rest @ ..] = args else {
+        return false;
+    };
+    if flag != "--data-dir" || plain_arg(Path::new(dir)) != plain_arg(data) {
+        return false;
+    }
+    let rest = match rest {
+        [flag, _, rest @ ..] if flag == "--config" => rest,
+        rest => rest,
+    };
+    if supervisor {
+        rest == ["service-host", "--supervise"]
+    } else {
+        rest == ["serve", "--transport", "http", "--enable-web"]
+    }
+}
+
+/// The snapshot holds the process handles open through fallback termination.
+/// Windows cannot give another process the same PID while its handle is held.
+struct HostProcesses {
+    state: HostState,
+    table: sysinfo::System,
+}
+
+impl HostProcesses {
+    fn read(path: &Path) -> Result<Option<Self>> {
+        use sysinfo::{Pid, ProcessRefreshKind, UpdateKind};
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        anyhow::ensure!(meta.is_file(), "invalid service host record");
+        let written = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs();
+        let state = read_state(path).context("unreadable service host record")?;
+        let data = path.parent().context("missing service data directory")?;
+        anyhow::ensure!(
+            state.supervisor_pid != 0
+                && !matches!(state.server_pid, Some(0))
+                && state.server_pid != Some(state.supervisor_pid),
+            "invalid service process ids"
+        );
+        let ids: Vec<_> = std::iter::once(state.supervisor_pid)
+            .chain(state.server_pid)
+            .map(Pid::from_u32)
+            .collect();
+        let table = processes(
+            ids.clone(),
+            ProcessRefreshKind::new()
+                .with_cmd(UpdateKind::Always)
+                .with_exe(UpdateKind::Always),
+        )?;
+        for id in ids {
+            let Some(process) = table.process(id) else {
+                continue;
+            };
+            let supervisor = id.as_u32() == state.supervisor_pid;
+            let saved = if supervisor {
+                state.supervisor_started
+            } else {
+                state.server_started
+            };
+            let image = process
+                .exe()
+                .and_then(Path::file_name)
+                .context("cannot verify memory service executable")?;
+            anyhow::ensure!(
+                image.eq_ignore_ascii_case("ai-memory.exe")
+                    && matches_start(saved, process.start_time(), written)
+                    && service_command(data, process.cmd(), supervisor)
+                    && (supervisor
+                        || process.parent().map(Pid::as_u32) == Some(state.supervisor_pid)),
+                "memory service process identity changed"
+            );
+        }
+        anyhow::ensure!(
+            read_state(path) == Some(state),
+            "memory service record changed"
+        );
+        Ok(Some(Self { state, table }))
+    }
+
+    fn start(&self, pid: u32) -> Result<Option<u64>> {
+        let Some(held) = self.table.process(sysinfo::Pid::from_u32(pid)) else {
+            return Ok(None);
+        };
+        let current = ai_memory_start_time(pid)?;
+        anyhow::ensure!(
+            current.is_none_or(|started| started == held.start_time()),
+            "memory service process changed"
+        );
+        Ok(current)
+    }
+}
+
+// Older installations have only PIDs. Verify the birth predates the
+// supervisor's atomic record as well as checking the role and data directory.
+fn matches_start(saved: Option<u64>, actual: u64, written: u64) -> bool {
+    actual != 0 && actual <= written && saved.is_none_or(|old| old == actual)
 }
 
 /// The recorded host when its supervisor is still alive.
 pub(crate) fn running(state_file: &Path) -> Option<HostState> {
-    read_state(state_file).filter(|state| is_live_ai_memory(state.supervisor_pid))
+    let host = HostProcesses::read(state_file).ok()??;
+    host.table
+        .process(sysinfo::Pid::from_u32(host.state.supervisor_pid))
+        .map(|_| host.state)
 }
 
 /// Every live pid the host recorded, supervisor first; `uninstall
 /// --purge-data` leaves them out of its live-process check because it is
 /// about to stop them.
 pub(crate) fn live_pids(state_file: &Path) -> Vec<u32> {
-    read_state(state_file)
-        .map(|state| {
-            std::iter::once(state.supervisor_pid)
-                .chain(state.server_pid)
-                .filter(|pid| is_live_ai_memory(*pid))
+    HostProcesses::read(state_file)
+        .ok()
+        .flatten()
+        .map(|host| {
+            std::iter::once(host.state.supervisor_pid)
+                .chain(host.state.server_pid)
+                .filter(|pid| host.table.process(sysinfo::Pid::from_u32(*pid)).is_some())
                 .collect()
         })
         .unwrap_or_default()
 }
 
-/// Stop a running host. A host that is not running is no error. The state
-/// file and the stop request go with it.
-///
-/// # Errors
-/// When the stop request cannot be written, or when the supervisor did not
-/// answer it in time and `taskkill` could not be run or refused a process
-/// that is still alive afterwards.
+/// The supervisor and every stop client serialize each check and mutation,
+/// releasing the lock while waiting for a cooperative shutdown.
+fn lock_record(path: &Path) -> Result<std::fs::File> {
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(file)
+}
+
+fn ensure_record(path: &Path, state: HostState) -> Result<()> {
+    anyhow::ensure!(
+        read_state(path) == Some(state),
+        "memory service record changed"
+    );
+    Ok(())
+}
+
+fn remove_record(path: &Path, state: HostState) -> Result<()> {
+    let _guard = lock_record(path)?;
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    ensure_record(path, state)?;
+    remove_if_present(path)?;
+    remove_if_present(&stop_request_file(path))
+}
+
+/// Stop the verified host, leaving the registration intact on any failure.
 pub(crate) fn stop(state_file: &Path, runner: &dyn CommandRunner) -> Result<()> {
+    let Some(host) = HostProcesses::read(state_file)? else {
+        return Ok(());
+    };
     stop_with(
         state_file,
+        host.state,
         runner,
-        &ai_memory_start_time,
+        &|pid| host.start(pid),
         STOP_TIMEOUT,
         STOP_POLL,
     )
 }
 
-/// [`stop`] with the process probe and the wait injected. `start_time` gives
-/// a pid's start time while it is a live ai-memory process.
-///
-/// A live supervisor gets the stop request and `timeout` to exit with its
-/// server. A recorded process that is still the same one afterwards (the
-/// supervisor ignored the request, or had died and left its server behind)
-/// gets `taskkill`, the supervisor's tree first.
+/// A live supervisor gets a cooperative stop request. Only a hung supervisor
+/// or an orphaned server may need taskkill. Never include descendants.
 fn stop_with(
     state_file: &Path,
+    state: HostState,
     runner: &dyn CommandRunner,
-    start_time: &dyn Fn(u32) -> Option<u64>,
+    start_time: &dyn Fn(u32) -> Result<Option<u64>>,
     timeout: Duration,
     poll: Duration,
 ) -> Result<()> {
-    let request = stop_request_file(state_file);
-    if let Some(state) = read_state(state_file) {
-        let track = |pid: u32| start_time(pid).map(|started| (pid, started));
-        let supervisor = track(state.supervisor_pid);
-        let tracked: Vec<(u32, u64)> = supervisor
-            .into_iter()
-            .chain(state.server_pid.and_then(track))
-            .collect();
-        let still_running = |&(pid, started): &(u32, u64)| start_time(pid) == Some(started);
-        if supervisor.is_some() {
-            ai_memory_wiki::write_atomic(&request, b"")
-                .with_context(|| format!("writing {}", request.display()))?;
-            let deadline = Instant::now() + timeout;
-            while tracked.iter().any(still_running) && Instant::now() < deadline {
-                std::thread::sleep(poll);
-            }
-        }
-        for target in tracked.iter().filter(|target| still_running(target)) {
-            let pid_text = target.0.to_string();
-            let outcome = runner.run("taskkill", &["/PID", &pid_text, "/T", "/F"])?;
-            if !outcome.success && still_running(target) {
-                anyhow::bail!(
-                    "`taskkill /PID {pid_text} /T /F` failed: {}",
-                    outcome.stderr.trim()
-                );
-            }
+    let mut tracked = Vec::new();
+    for pid in std::iter::once(state.supervisor_pid).chain(state.server_pid) {
+        if let Some(started) = start_time(pid)? {
+            tracked.push((pid, started));
         }
     }
-    remove_if_present(&request)?;
-    remove_if_present(state_file)
+    let supervisor = tracked
+        .first()
+        .is_some_and(|(pid, _)| *pid == state.supervisor_pid);
+    {
+        let _guard = lock_record(state_file)?;
+        ensure_record(state_file, state)?;
+        if supervisor {
+            let request = stop_request_file(state_file);
+            ai_memory_wiki::write_atomic(&request, b"")
+                .with_context(|| format!("writing {}", request.display()))?;
+        }
+    }
+    let still_running =
+        |&(pid, started): &(u32, u64)| -> Result<bool> { Ok(start_time(pid)? == Some(started)) };
+    if supervisor {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline
+            && tracked
+                .iter()
+                .try_fold(false, |any, target| -> Result<bool> {
+                    Ok(any || still_running(target)?)
+                })?
+        {
+            std::thread::sleep(poll);
+        }
+    }
+    for target in tracked {
+        let _guard = lock_record(state_file)?;
+        if !still_running(&target)? {
+            continue;
+        }
+        ensure_record(state_file, state)?;
+        let pid_text = target.0.to_string();
+        runner.run("taskkill", &["/PID", &pid_text, "/F"])?;
+        anyhow::ensure!(
+            !still_running(&target)?,
+            "could not stop memory service process {pid_text}"
+        );
+    }
+    remove_record(state_file, state)
 }
 
 fn remove_if_present(path: &Path) -> Result<()> {
@@ -314,6 +479,12 @@ pub async fn run(config: &Config, args: ServiceHostArgs, config_path: Option<&Pa
         anyhow::bail!(
             "{}", i18n.text("cli-service-host-service-host-is-the-windows-logon-entry-s-launcher-on-this-platform-ai-memor"));
     }
+    if args.stop {
+        return stop(
+            &state_file(&config.data_dir),
+            &super::user_service::SystemRunner,
+        );
+    }
     // `current_exe()` can return a `\\?\` verbatim path; the host launches
     // itself and the server with it, so strip the prefix there too (#1280).
     let exe = std::env::current_exe()
@@ -329,21 +500,29 @@ pub async fn run(config: &Config, args: ServiceHostArgs, config_path: Option<&Pa
 
     let state_path = state_file(&config.data_dir);
     let own_pid = std::process::id();
-    if running(&state_path).is_some_and(|state| state.supervisor_pid != own_pid) {
-        // A second logon, or `setup` racing the Run entry: one host serves.
-        return Ok(());
-    }
-    // A request left behind by a stop that never finished must not end this
-    // host as soon as it starts.
     let stop_request = stop_request_file(&state_path);
-    remove_if_present(&stop_request)?;
-    write_state(
-        &state_path,
-        HostState {
-            supervisor_pid: own_pid,
-            server_pid: None,
-        },
-    )?;
+    let mut owned = HostState {
+        supervisor_pid: own_pid,
+        server_pid: None,
+        supervisor_started: Some(ai_memory_start_time(own_pid)?.context("missing supervisor")?),
+        server_started: None,
+    };
+    {
+        let _guard = lock_record(&state_path)?;
+        if let Some(previous) = HostProcesses::read(&state_path)? {
+            if previous.start(previous.state.supervisor_pid)?.is_some() {
+                return Ok(());
+            }
+            if let Some(server) = previous.state.server_pid {
+                anyhow::ensure!(
+                    previous.start(server)?.is_none(),
+                    "memory server is still running"
+                );
+            }
+        }
+        remove_if_present(&stop_request)?;
+        write_state(&state_path, owned)?;
+    }
     let mut server_args = install;
     server_args.extend(["serve", "--transport", "http", "--enable-web"].map(Into::into));
     let outcome = tokio::task::spawn_blocking(move || {
@@ -351,11 +530,19 @@ pub async fn run(config: &Config, args: ServiceHostArgs, config_path: Option<&Pa
         supervise(
             |started| windows::run_hidden(&exe, &server_args, started, &stop_requested),
             |pid| {
-                let state = HostState {
-                    supervisor_pid: own_pid,
-                    server_pid: Some(pid),
+                let mut record = || -> Result<()> {
+                    let _guard = lock_record(&state_path)?;
+                    ensure_record(&state_path, owned)?;
+                    let next = HostState {
+                        server_pid: Some(pid),
+                        server_started: ai_memory_start_time(pid)?,
+                        ..owned
+                    };
+                    write_state(&state_path, next)?;
+                    owned = next;
+                    Ok(())
                 };
-                if let Err(error) = write_state(&state_path, state) {
+                if let Err(error) = record() {
                     tracing::warn!(error = %format!("{error:#}"), "service-host: recording the server pid");
                 }
             },
@@ -363,12 +550,12 @@ pub async fn run(config: &Config, args: ServiceHostArgs, config_path: Option<&Pa
             Instant::now,
             stop_requested,
         )
-        .map(|succeeded| (succeeded, state_path))
+        .map(|succeeded| (succeeded, state_path, owned))
     })
     .await
     .context(i18n.text("cli-service-host-the-service-host-supervisor-stopped-unexpectedly"))?;
-    let (succeeded, state_path) = outcome?;
-    std::fs::remove_file(&state_path).ok();
+    let (succeeded, state_path, owned) = outcome?;
+    remove_record(&state_path, owned)?;
     if !succeeded {
         tracing::error!(
             "service-host: the server failed {MAX_QUICK_FAILURES} times within {}s of starting; \
@@ -586,8 +773,7 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(5));
     }
 
-    /// Records every command; `taskkill` on a pid marks it, and its tree,
-    /// dead in the fake process table.
+    /// Model both the exact PID and tree forms of taskkill.
     struct Taskkill<'a> {
         calls: &'a RefCell<Vec<String>>,
         dead: &'a RefCell<Vec<u32>>,
@@ -606,7 +792,7 @@ mod tests {
                 let pid: u32 = args[1].parse().unwrap();
                 let mut dead = self.dead.borrow_mut();
                 dead.push(pid);
-                if self.tree.first() == Some(&pid) {
+                if args.contains(&"/T") && self.tree.first() == Some(&pid) {
                     dead.extend_from_slice(self.tree);
                 }
             }
@@ -628,10 +814,36 @@ mod tests {
             HostState {
                 supervisor_pid: SUPERVISOR,
                 server_pid: Some(SERVER),
+                supervisor_started: Some(SUPERVISOR.into()),
+                server_started: Some(SERVER.into()),
             },
         )
         .unwrap();
         path
+    }
+
+    #[test]
+    fn process_identity_includes_the_data_directory_role_and_original_birth() {
+        let data = Path::new("/service");
+        let args = |suffix: &str| {
+            format!("ai-memory.exe --data-dir /service {suffix}")
+                .split_whitespace()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let host = args("--config /service/config.toml service-host --supervise");
+        let server = args("serve --transport http --enable-web");
+        assert!(service_command(data, &host, true));
+        assert!(service_command(data, &server, false));
+        assert!(!service_command(data, &server, true));
+        assert!(!service_command(data, &host, false));
+        assert!(!service_command(Path::new("/other"), &server, false));
+        assert!(!service_command(data, &args("mcp-bridge"), false));
+        assert!(!service_command(data, &args("serve"), false));
+        assert!(matches_start(Some(10), 10, 12));
+        assert!(!matches_start(Some(10), 11, 12));
+        assert!(!matches_start(None, 13, 12));
+        assert!(!matches_start(None, 0, 12));
     }
 
     /// A supervisor that answers the stop request takes its server with it,
@@ -658,8 +870,9 @@ mod tests {
         };
         stop_with(
             &path,
+            read_state(&path).unwrap(),
             &runner,
-            &probe,
+            &|pid| Ok(probe(pid)),
             Duration::from_secs(60),
             Duration::from_millis(1),
         )
@@ -671,7 +884,7 @@ mod tests {
     }
 
     /// A supervisor that ignores the request (an older binary, a hung one)
-    /// gets `taskkill` on its tree once the timeout runs out.
+    /// gets stopped by identity, without killing unrelated descendants.
     #[test]
     fn stop_falls_back_to_taskkill_when_the_supervisor_does_not_answer() {
         let tmp = tempfile::tempdir().unwrap();
@@ -686,15 +899,19 @@ mod tests {
         let probe = |pid: u32| (!dead.borrow().contains(&pid)).then_some(u64::from(pid));
         stop_with(
             &path,
+            read_state(&path).unwrap(),
             &runner,
-            &probe,
+            &|pid| Ok(probe(pid)),
             Duration::from_millis(20),
             Duration::from_millis(1),
         )
         .unwrap();
         assert_eq!(
             *calls.borrow(),
-            vec![format!("taskkill /PID {SUPERVISOR} /T /F")]
+            vec![
+                format!("taskkill /PID {SUPERVISOR} /F"),
+                format!("taskkill /PID {SERVER} /F")
+            ]
         );
         assert!(!path.exists());
         assert!(!stop_request_file(&path).exists());
@@ -721,17 +938,15 @@ mod tests {
         let began = Instant::now();
         stop_with(
             &path,
+            read_state(&path).unwrap(),
             &runner,
-            &probe,
+            &|pid| Ok(probe(pid)),
             Duration::from_secs(60),
             Duration::from_millis(1),
         )
         .unwrap();
         assert!(began.elapsed() < Duration::from_secs(5));
-        assert_eq!(
-            *calls.borrow(),
-            vec![format!("taskkill /PID {SERVER} /T /F")]
-        );
+        assert_eq!(*calls.borrow(), vec![format!("taskkill /PID {SERVER} /F")]);
     }
 
     /// A recorded pid now held by another ai-memory process (same pid, other
@@ -756,8 +971,9 @@ mod tests {
         };
         stop_with(
             &path,
+            read_state(&path).unwrap(),
             &runner,
-            &probe,
+            &|pid| Ok(probe(pid)),
             Duration::from_millis(20),
             Duration::from_millis(1),
         )
@@ -765,20 +981,112 @@ mod tests {
         assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
     }
 
+    struct NoCalls;
+    impl CommandRunner for NoCalls {
+        fn run(
+            &self,
+            program: &str,
+            _args: &[&str],
+        ) -> Result<super::super::user_service::CommandOutcome> {
+            panic!("{program} must not run for a dead or unverified host");
+        }
+    }
+
+    #[test]
+    fn a_replacement_between_inspection_and_stop_keeps_its_record_and_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = recorded_host(tmp.path());
+        let original = read_state(&path).unwrap();
+        let replacement = HostState {
+            supervisor_started: Some(999),
+            ..original
+        };
+        write_state(&path, replacement).unwrap();
+        let request = stop_request_file(&path);
+        std::fs::write(&request, b"successor").unwrap();
+        assert!(
+            stop_with(
+                &path,
+                original,
+                &NoCalls,
+                &|_| Ok(None),
+                Duration::ZERO,
+                Duration::ZERO
+            )
+            .is_err()
+        );
+        assert!(remove_record(&path, original).is_err());
+        assert_eq!(read_state(&path), Some(replacement));
+        assert_eq!(std::fs::read(request).unwrap(), b"successor");
+    }
+
+    #[test]
+    fn a_replacement_during_shutdown_keeps_its_record_and_request() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = recorded_host(tmp.path());
+        let original = read_state(&path).unwrap();
+        let replacement = HostState {
+            supervisor_pid: SUPERVISOR + 1,
+            ..original
+        };
+        let request = stop_request_file(&path);
+        let probe = |pid| {
+            if request.exists() {
+                write_state(&path, replacement)?;
+                std::fs::write(&request, b"successor")?;
+                return Ok(None);
+            }
+            Ok(Some(u64::from(pid)))
+        };
+        assert!(
+            stop_with(
+                &path,
+                original,
+                &NoCalls,
+                &probe,
+                Duration::ZERO,
+                Duration::ZERO
+            )
+            .is_err()
+        );
+        assert_eq!(read_state(&path), Some(replacement));
+        assert_eq!(std::fs::read(request).unwrap(), b"successor");
+    }
+
+    #[test]
+    fn failed_inspection_or_a_live_foreign_pid_does_not_erase_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = recorded_host(tmp.path());
+        let state = read_state(&path).unwrap();
+        assert!(
+            stop_with(
+                &path,
+                state,
+                &NoCalls,
+                &|_| anyhow::bail!("process query failed"),
+                Duration::ZERO,
+                Duration::ZERO
+            )
+            .is_err()
+        );
+        assert_eq!(read_state(&path), Some(state));
+        assert!(!stop_request_file(&path).exists());
+        let legacy = format!(
+            r#"{{"supervisor_pid":{},"server_pid":null}}"#,
+            std::process::id()
+        );
+        for record in [legacy.as_str(), "{broken"] {
+            std::fs::write(&path, record).unwrap();
+            assert!(stop(&path, &NoCalls).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
+            assert!(!stop_request_file(&path).exists());
+        }
+    }
+
     /// A state file naming no live ai-memory process means no host runs, and
     /// stopping it then runs nothing and still removes the stale file.
     #[test]
     fn a_stale_state_file_is_not_a_running_host() {
-        struct NoCalls;
-        impl CommandRunner for NoCalls {
-            fn run(
-                &self,
-                program: &str,
-                _args: &[&str],
-            ) -> Result<super::super::user_service::CommandOutcome> {
-                panic!("{program} must not run for a dead host");
-            }
-        }
         let tmp = tempfile::tempdir().unwrap();
         let path = state_file(tmp.path());
         assert_eq!(running(&path), None);
@@ -787,6 +1095,8 @@ mod tests {
             HostState {
                 supervisor_pid: u32::MAX - 1,
                 server_pid: Some(u32::MAX - 2),
+                supervisor_started: None,
+                server_started: None,
             },
         )
         .unwrap();
@@ -859,7 +1169,14 @@ mod tests {
         let error = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(run(&config, ServiceHostArgs { supervise: false }, None))
+            .block_on(run(
+                &config,
+                ServiceHostArgs {
+                    supervise: false,
+                    stop: false,
+                },
+                None,
+            ))
             .unwrap_err()
             .to_string();
         assert!(error.contains("Windows logon entry"), "{error}");

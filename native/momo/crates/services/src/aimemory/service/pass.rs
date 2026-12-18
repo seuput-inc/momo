@@ -445,8 +445,10 @@ impl Service {
     async fn unit_remove(&self) -> Result<(), Failure> {
         match &self.unit {
             Some(unit) => {
-                unit.remove(self.state().data_dir.as_deref()).await;
-                Ok(())
+                let state = self.state();
+                unit.remove(state.data_dir.as_deref(), state.binary.as_deref())
+                    .await
+                    .map_err(Failure::step)
             }
             None => self
                 .ask("unit", false, json!({ "op": "remove" }))
@@ -839,7 +841,7 @@ impl Service {
         let deadline = self.now() + self.deps.health_wait_ms as i64;
         while self.healthy().await {
             if self.now() >= deadline {
-                return Ok(());
+                return Err(Failure::step("The memory service is still running."));
             }
             self.sleep(HEALTH_STEP_MS).await;
         }
@@ -852,8 +854,13 @@ impl Service {
         self.stop_polling();
         let purged = async {
             self.step_to("purge");
-            if self.unit_inspect().await?.installed {
+            let unit = self.unit_inspect().await?;
+            if unit.installed && unit.ours {
                 self.remove_unit().await?;
+            } else if unit.installed || self.healthy().await {
+                return Err(Failure::step(
+                    "Cannot delete data while another memory service is active.",
+                ));
             }
             self.wipe_data().await?;
             self.patch(|state| {

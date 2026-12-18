@@ -9,7 +9,7 @@
 
 use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -27,19 +27,11 @@ fn read_state(path: &Path) -> Option<HostState> {
     serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
 }
 
-/// Kill whatever the host recorded when the test ends, pass or fail.
-struct HostGuard(PathBuf);
+/// Reuse the same verified shutdown path even after a test failure.
+struct HostGuard(std::process::Command);
 impl Drop for HostGuard {
     fn drop(&mut self) {
-        if let Some(state) = read_state(&self.0) {
-            for pid in std::iter::once(state.supervisor_pid).chain(state.server_pid) {
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/T", "/F"])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
-            }
-        }
+        let _ = self.0.status();
     }
 }
 
@@ -98,7 +90,7 @@ mod slow {
         assert!(command(&["init"]).status().unwrap().success());
 
         let state_file = data_dir.join("service-host.json");
-        let _guard = HostGuard(state_file.clone());
+        let mut guard = HostGuard(command(&["service-host", "--stop"]));
         let started = Instant::now();
         assert!(command(&["service-host"]).status().unwrap().success());
         assert!(
@@ -139,7 +131,7 @@ mod slow {
         // its server through the handle it owns and exits, with no taskkill.
         let host = read_state(&state_file).expect("the restarted host's state");
         let server = host.server_pid.expect("the restarted server's pid");
-        std::fs::write(data_dir.join("service-host.stop"), b"").unwrap();
+        assert!(guard.0.status().unwrap().success());
         wait_for("the host to stop", Duration::from_secs(20), || {
             !alive(host.supervisor_pid) && !alive(server)
         });

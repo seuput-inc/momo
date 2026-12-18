@@ -3432,6 +3432,9 @@ pub struct ServiceHostArgs {
     /// Run the supervisor in this process instead of starting it detached.
     #[arg(long)]
     pub supervise: bool,
+    /// Stop only this data directory's supervised processes. Leave registry changes to the caller.
+    #[arg(long, conflicts_with = "supervise")]
+    pub stop: bool,
 }
 
 /// Arguments for hidden `render-plugins`.

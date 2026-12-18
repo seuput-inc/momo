@@ -843,10 +843,10 @@ fn install_windows(unit: &ServiceUnit, runner: &dyn CommandRunner) -> Result<Ser
     if current && super::service_host::running(&host.state_file).is_some() {
         return Ok(ServiceChange::Unchanged);
     }
+    super::service_host::stop(&host.state_file, runner)?;
     if !current {
         runner.set_run_key_value(&unit.contents)?;
     }
-    super::service_host::stop(&host.state_file, runner)?;
     let exe = host.exe.to_string_lossy();
     let args: Vec<&str> = host.args.iter().map(String::as_str).collect();
     let started = runner.run_launcher(&exe, &args)?;
@@ -1745,6 +1745,22 @@ mod tests {
         );
         assert!(unit.exists(&current));
         assert!(!unit.exists(&fresh));
+    }
+
+    #[test]
+    fn a_host_that_cannot_be_verified_keeps_the_previous_logon_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let spec = spec(root.path());
+        let unit = render(ServiceManager::WindowsRun, &spec).unwrap();
+        std::fs::create_dir_all(&spec.data_dir).unwrap();
+        let record = super::super::service_host::state_file(&spec.data_dir);
+        std::fs::write(&record, "{broken").unwrap();
+        let runner = FakeRunner::default();
+        assert!(install(&unit, &runner).is_err());
+        let calls = runner.calls.borrow();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].starts_with("reg query"));
+        assert_eq!(std::fs::read_to_string(record).unwrap(), "{broken");
     }
 
     /// `reg add` failing stops the install before the host is started.
