@@ -201,6 +201,19 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toMatch(/!if "\$\{REASON\}" == "incomplete"\n\s+\$\{IfNot\} \$\{Silent\}/);
 	});
 
+	it("ends once the app it started proved its start, so the template never starts a second Momo.exe --updated", () => {
+		// electron-builder's one-click installSection.nsh starts the app again after customInstall (`doStartApp`); that
+		// second launch only handed `--updated` to the first and never wrote `shell.ended` (every update on Windows).
+		expect(shipping).toMatch(
+			/!insertmacro ompRestoreOldFolder "start-failed"\n\s+\$\{endIf\}\n\s+!insertmacro ompSkipTemplateStart\n\s+\$\{elseIf\} \$ompBackupMode != ""/,
+		);
+		expect(shipping).toMatch(
+			/!macro ompSkipTemplateStart\n\s+!ifndef BUILD_UNINSTALLER\n\s+!ifdef ONE_CLICK\n\s+!insertmacro ompLog "started:[^\n]*\n\s+SetErrorLevel 0\n\s+Quit\n/,
+		);
+		// Only the setup's own proven start ends it early: one that starts nothing still runs the template's start.
+		expect(shipping.match(/!insertmacro ompSkipTemplateStart/g)?.length).toBe(1);
+	});
+
 	it("clears inherited PSModulePath, waits for Momo to exit before killing, retries the backup rename, and allows explicit --retry-failed", () => {
 		// Clearing PSModulePath before IS_POWERSHELL_AVAILABLE keeps Windows PowerShell 5.1 able to load CimCmdlets
 		// even when launched by an older Momo build or from PowerShell 7.

@@ -924,6 +924,14 @@ mod tests {
         assert_eq!(launched(&json!({"kind":"focus"})), Some(Open::Show));
         assert_eq!(launched(&json!({"kind":"url"})), None);
         assert_eq!(launched(&json!({"kind":"other"})), None);
+        // The setup's second start after an update shows nothing: the relaunch keeps how the app sat.
+        assert_eq!(
+            launched(&shell_core::startup::second_instance(&[
+                "Momo.exe".into(),
+                "--updated".into()
+            ])),
+            None
+        );
     }
 
     #[test]

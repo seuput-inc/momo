@@ -10,8 +10,14 @@ pub const USER_DATA_ENV: &str = "MOMO_TEST_USER_DATA_DIR";
 
 /// The running instance checks directories in its own cwd. Keep the spelling:
 /// main refuses relative paths rather than opening them against either launch's cwd.
+/// A launch with `--updated` is the Windows setup's start of the app after an update while the app it started first
+/// (and waited for, `resources/installer.nsh`) already runs: it asks for nothing (`none`), so an update's relaunch that
+/// came back hidden, minimized or behind stays so, as the user's rule wants.
 pub fn second_instance(argv: &[String]) -> serde_json::Value {
     let args = argv.get(1..).unwrap_or_default();
+    if args.iter().any(|arg| arg == "--updated") {
+        return serde_json::json!({ "kind": "none", "reason": "updated" });
+    }
     if let Some(url) = args.iter().find(|arg| arg.starts_with("momo://")) {
         return serde_json::json!({ "kind": "url", "url": url });
     }
@@ -278,6 +284,24 @@ mod tests {
         assert_eq!(
             second_instance(&args(&["exe", ".", "momo://new", "momo://session/abc"])),
             serde_json::json!({ "kind": "url", "url": "momo://new" }),
+        );
+    }
+
+    #[test]
+    fn the_setup_s_second_start_after_an_update_asks_for_nothing() {
+        for argv in [
+            args(&["Momo.exe", "--updated"]),
+            args(&["Momo.exe", "--updated", "momo://new", "."]),
+        ] {
+            assert_eq!(
+                second_instance(&argv),
+                serde_json::json!({ "kind": "none", "reason": "updated" }),
+            );
+        }
+        // Only that switch: another that starts the same way is an ordinary launch.
+        assert_eq!(
+            second_instance(&args(&["Momo.exe", "--updated-notes"])),
+            serde_json::json!({ "kind": "focus" }),
         );
     }
 

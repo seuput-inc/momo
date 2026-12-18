@@ -352,9 +352,8 @@ Var pid
 ; use. The backup of the old folder stays until the new shell wrote app-started.json for this version (waiting up to
 ; 120 s); without it the new app's processes end, the old folder and its uninstall entry come back, the old app starts and
 ; the setup exits 2 with `start-failed` in %TEMP%\momo-setup.log. A setup that does not start the app after it
-; installs (silent, no --force-run) cannot ask it to prove anything, so it has nothing to wait for. The template's own
-; start after this runs, when the proof came, reaches the running app: a second launch of the same profile only
-; forwards its arguments.
+; installs (silent, no --force-run) cannot ask it to prove anything, so it has nothing to wait for. Once the proof came
+; the setup ends (ompSkipTemplateStart), so the template's own start never runs.
 !macro ompStartAndVerify
   !ifndef BUILD_UNINSTALLER
     StrCpy $ompStart "0"
@@ -418,9 +417,25 @@ Var pid
         Sleep 3000
         !insertmacro ompRestoreOldFolder "start-failed"
       ${endIf}
+      !insertmacro ompSkipTemplateStart
     ${elseIf} $ompBackupMode != ""
       RMDir /r "$ompBackup"
     ${endIf}
+  !endif
+!macroend
+
+; The app this setup started runs and proved its start. electron-builder's one-click template starts the app once more
+; after customInstall (installSection.nsh `doStartApp`, when the setup is not silent or has --force-run, which every
+; update has): a second Momo.exe --updated that only handed its arguments to the first and exited (`shell.handedOver`
+; in tauri-shell.jsonl twice an update on Windows, a launch with no `shell.ended`). The setup ends here as that
+; template ends after its start (`quitSuccess`: exit code 0).
+!macro ompSkipTemplateStart
+  !ifndef BUILD_UNINSTALLER
+    !ifdef ONE_CLICK
+      !insertmacro ompLog "started: ${VERSION} proved its start; the setup does not start it again"
+      SetErrorLevel 0
+      Quit
+    !endif
   !endif
 !macroend
 
