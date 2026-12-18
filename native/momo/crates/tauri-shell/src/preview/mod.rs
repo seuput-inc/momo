@@ -91,13 +91,13 @@ struct Entry {
     /// never owns, and when its frontend ends by itself that page hears `devtools-closed` `{devtools: <this wc>}`.
     inspects: Option<u64>,
     closing: tokio::sync::Mutex<()>,
-    surface_change: tokio::sync::Mutex<()>,
+    surface_change: view::SurfaceChange,
     document: Mutex<Document>,
     /// Taken before `document` and before the registry, never after either: a navigation's submission and its
     /// load number move together, and a failure's admission holds it through the UI's publication.
     loads: Mutex<navigation::Loads>,
     publisher: Mutex<Option<native::FramePublisher>>,
-    submitting: Mutex<()>,
+    submitting: Mutex<SurfaceUpdate>,
     surface_acks: Mutex<HashSet<(u64, i64)>>,
     surface_ack_tasks: Mutex<Vec<oneshot::Receiver<Result<(), String>>>>,
     surface_ack_errors: Mutex<Vec<String>>,
@@ -157,6 +157,16 @@ impl Pages {
     }
 }
 struct NavigationGate(Arc<Pages>);
+#[cfg(feature = "test-automation")]
+fn log_gate(wc: Option<u64>, request: &str, phase: &'static str) {
+    crate::log::log(
+        "preview.navigation.gate",
+        json!({
+            "wcId":wc,"request":format!("{:016x}", contexts::fingerprint(request)),"phase":phase
+        }),
+    );
+}
+
 impl NavigationHandler for NavigationGate {
     fn allow(&self, navigation: Navigation) -> Pin<Box<dyn Future<Output = bool> + Send>> {
         let pages = Arc::clone(&self.0);
@@ -180,10 +190,19 @@ impl NavigationHandler for NavigationGate {
             // decision to this pause in page order, after its own loading notifications.
             let root = entry.is_root_frame(&navigation.session_id, &navigation.frame_id);
             let mut gate = root.then(|| entry.loads.lock().expect("Preview loads").gate());
-            if let Some(gate) = &mut gate
-                && gate.wait(&navigation.request_id).await.is_none()
-            {
-                return false;
+            if let Some(gate) = &mut gate {
+                #[cfg(feature = "test-automation")]
+                log_gate(Some(route.wc), &navigation.request_id, "waiting");
+                let observed = gate.wait(&navigation.request_id).await.is_some();
+                #[cfg(feature = "test-automation")]
+                log_gate(
+                    Some(route.wc),
+                    &navigation.request_id,
+                    if observed { "released" } else { "revoked" },
+                );
+                if !observed {
+                    return false;
+                }
             }
             let current = || {
                 let Some(gate) = &gate else {
@@ -245,6 +264,18 @@ impl NavigationHandler for NavigationGate {
             }
             true
         })
+    }
+
+    #[cfg(feature = "test-automation")]
+    fn navigation_expired(&self, session: &str, request: &str) {
+        let wc = self
+            .0
+            .routes
+            .lock()
+            .expect("Preview routes")
+            .get(session)
+            .map(|route| route.wc);
+        log_gate(wc, request, "expired");
     }
 
     /// A server's sign-in challenge to the page: main shows the person a credentials form (Electron's `login`); its
@@ -1260,7 +1291,13 @@ async fn execute(
                             .resize_framed(layout, frames::frame_pixels(viewport))
                             .await
                     } else {
-                        entry.page.resize(layout).await
+                        entry
+                            .surface_change
+                            .call(
+                                "Emulation.setDeviceMetricsOverride",
+                                entry.page.resize(layout),
+                            )
+                            .await
                     }
                     .map_err(wire)?;
                     if let Some(page) = runtime().registry.lock().expect("registry").page_mut(wc) {
@@ -1560,7 +1597,7 @@ async fn register(
         context,
         inspects,
         closing: tokio::sync::Mutex::new(()),
-        surface_change: tokio::sync::Mutex::new(()),
+        surface_change: view::SurfaceChange::new(wc),
         loads: Mutex::new(navigation::Loads::default()),
         document: Mutex::new(Document {
             frame: None,
@@ -1590,7 +1627,7 @@ async fn register(
             native_contexts: contexts::BindingContexts::default(),
         }),
         publisher: Mutex::new(None),
-        submitting: Mutex::new(()),
+        submitting: Mutex::default(),
         surface_acks: Mutex::new(HashSet::new()),
         surface_ack_tasks: Mutex::new(Vec::new()),
         surface_ack_errors: Mutex::new(Vec::new()),
@@ -1800,12 +1837,16 @@ where
 }
 async fn close(pages: &Pages, wc: u64) -> Result<(), WireError> {
     let entry = pages.entry(wc)?;
-    let _surface_change = entry.surface_change.lock().await;
+    let _surface_change = entry.surface_change.lock("close").await;
     let _closing = entry.closing.lock().await;
     pages.dialogs.end(wc);
     pages.streams.end(wc);
     let key = {
-        let _submitting = entry.submitting.lock().expect("native frame submission");
+        let mut submitting = entry.submitting.lock().expect("native frame submission");
+        if let Some(ack) = submitting.discard_frame() {
+            schedule_frame_ack(&entry, ack);
+        }
+        submitting.pending = None;
         let mut registry = runtime().registry.lock().expect("registry");
         let key = registry.page(wc).and_then(|page| match page.kind {
             Kind::PreviewView { view, .. } => Some(native::SurfaceKey {
@@ -1822,7 +1863,10 @@ async fn close(pages: &Pages, wc: u64) -> Result<(), WireError> {
     let native_cleanup = async {
         let mut errors = Vec::new();
         if let Some(key) = key
-            && let Err(error) = surface::dispose(key).await
+            && let Err(error) = entry
+                .surface_change
+                .call("dispose", surface::dispose(key))
+                .await
         {
             errors.push(format!("surface: {}", error.message));
         }
@@ -2072,6 +2116,42 @@ fn schedule_frame_ack(entry: &Entry, ack: i64) {
         let _ = done.send(result);
     });
 }
+/// Caller holds the frame submission lock, including during close and invalidation.
+fn submit_frame(entry: &Entry, frame: native::EncodedFrame) {
+    let key = frame.key;
+    let ack = frame.ack;
+    let Some(publisher) = entry.publisher.lock().expect("native publisher").clone() else {
+        schedule_frame_ack(entry, ack);
+        return;
+    };
+    entry
+        .surface_acks
+        .lock()
+        .expect("native frame acknowledgements")
+        .insert((key.generation, ack));
+    match publisher.submit(frame) {
+        Ok(()) => {}
+        Err(native::FrameSubmitError::Rejected(error)) => {
+            let owned = entry
+                .surface_acks
+                .lock()
+                .expect("native frame acknowledgements")
+                .remove(&(key.generation, ack));
+            if owned {
+                schedule_frame_ack(entry, ack);
+            }
+            crate::log::log("preview.frame.rejected", json!({"error":error.to_string()}));
+        }
+        Err(native::FrameSubmitError::Accepted { errors }) => {
+            for error in errors {
+                crate::log::log(
+                    "preview.frame.accepted_error",
+                    json!({"error":error.to_string()}),
+                );
+            }
+        }
+    }
+}
 /// A fresh capture of the whole page as its held paint (`invalidate`): a still page sends no screencast frame.
 async fn repaint(entry: &Arc<Entry>, wc: u64, identity: Identity) -> Result<(), WireError> {
     // A still page has no reason to send another screencast event.
@@ -2118,7 +2198,7 @@ fn paint_ready(wc: u64, width: u32, height: u32, scale: f64) {
 }
 async fn set_painting(entry: &Entry, on: bool) -> Result<(), WireError> {
     {
-        let _submitting = entry.submitting.lock().expect("native frame submission");
+        let mut submitting = entry.submitting.lock().expect("native frame submission");
         let mut doc = entry.document.lock().expect("Preview document");
         if doc.painting == on {
             return Ok(());
@@ -2128,16 +2208,27 @@ async fn set_painting(entry: &Entry, on: bool) -> Result<(), WireError> {
         doc.last_paint = None;
         if !on {
             doc.frame_pixels = None;
+            if let Some(ack) = submitting.discard_frame() {
+                schedule_frame_ack(entry, ack);
+            }
         }
     }
     let result = if on {
         entry
-            .page
-            .start_screencast(json!({"format":"png","everyNthFrame":1}))
+            .surface_change
+            .call(
+                "Page.startScreencast",
+                entry
+                    .page
+                    .start_screencast(json!({"format":"png","everyNthFrame":1})),
+            )
             .await
     } else {
         ack_retained(entry).await;
-        entry.page.stop_screencast().await
+        entry
+            .surface_change
+            .call("Page.stopScreencast", entry.page.stop_screencast())
+            .await
     };
     if let Err(error) = result {
         entry.document.lock().expect("Preview document").painting = !on;
@@ -2194,53 +2285,149 @@ fn unmap_urls<'a>(
         Ok(())
     })
 }
-async fn invalidate_document(entry: &Entry, wc: u64, change: navigation::FrameChange) {
+
+/// Protected by the frame submission lock. While the UI is changing documents,
+/// keep only the newest frame for the newest generation. A still page may never
+/// send a second frame. Each displaced frame still needs exactly one ACK.
+#[derive(Default)]
+struct SurfaceUpdate {
+    pending: Option<PendingSurface>,
+}
+struct PendingSurface {
+    key: native::SurfaceKey,
+    frame: Option<native::EncodedFrame>,
+}
+
+impl PendingSurface {
+    /// Return the receipt to release now. A late frame cannot displace this
+    /// document's frame or acquire its generation.
+    fn retain(&mut self, frame: native::EncodedFrame) -> Option<i64> {
+        if frame.key != self.key {
+            return Some(frame.ack);
+        }
+        self.frame.replace(frame).map(|old| old.ack)
+    }
+}
+
+impl SurfaceUpdate {
+    /// The observer owns the jobs. One job per busy surface follows the most
+    /// recent invalidation, without queuing UI calls for intervening documents.
+    fn dispatch(
+        &mut self,
+        key: native::SurfaceKey,
+        work: &mut tokio::task::JoinSet<()>,
+        update: impl Future<Output = ()> + Send + 'static,
+    ) -> Option<i64> {
+        let next = PendingSurface { key, frame: None };
+        if let Some(old) = self.pending.replace(next) {
+            return old.frame.map(|frame| frame.ack);
+        }
+        work.spawn(update);
+        None
+    }
+
+    fn finish(&mut self, key: native::SurfaceKey) -> Option<PendingSurface> {
+        self.pending.take_if(|pending| pending.key == key)
+    }
+
+    fn discard_frame(&mut self) -> Option<i64> {
+        self.pending.as_mut()?.frame.take().map(|frame| frame.ack)
+    }
+}
+
+fn invalidate_document(
+    entry: &Arc<Entry>,
+    wc: u64,
+    change: navigation::FrameChange,
+    work: &mut tokio::task::JoinSet<()>,
+) {
+    let mut submitting = entry.submitting.lock().expect("native frame submission");
     {
-        let _submitting = entry.submitting.lock().expect("native frame submission");
-        {
-            let mut loads = entry.loads.lock().expect("Preview loads");
-            let mut registry = runtime().registry.lock().expect("registry");
-            let Some(before) = registry.page(wc).map(|page| page.identity) else {
-                return;
-            };
-            let Some(after) = registry.invalidate(wc) else {
-                return;
-            };
-            loads.invalidate(change, before, after);
-        }
-        {
-            let mut document = entry.document.lock().expect("Preview document");
-            if change == navigation::FrameChange::Root {
-                Refresh::cancel(&mut document.refresh);
-            }
-            document.frame_pixels = None;
-            document.last_paint = None;
-            document.marked = None;
-            document.text_target = None;
-            document.selection = native::TextRange::default();
-        }
-        *entry.ax_snapshot.lock().expect("native AX snapshot") = None;
+        let mut loads = entry.loads.lock().expect("Preview loads");
+        let mut registry = runtime().registry.lock().expect("registry");
+        let Some(before) = registry.page(wc).map(|page| page.identity) else {
+            return;
+        };
+        let Some(after) = registry.invalidate(wc) else {
+            return;
+        };
+        loads.invalidate(change, before, after);
     }
-    let _surface_change = entry.surface_change.lock().await;
-    if let Ok(key) = surface::key(wc) {
-        match surface::synchronize(key).await {
-            Ok(publisher) => {
-                let registry = runtime().registry.lock().expect("registry");
-                if registry.page(wc).is_some_and(|page| {
-                    page.state == crate::registry::PageState::Live
-                        && page.identity.generation == key.generation
-                        && matches!(page.kind,Kind::PreviewView{view,..} if view==key.view)
-                }) {
-                    *entry.publisher.lock().expect("native publisher") = publisher;
-                    request_refresh(entry, key, TEXT | AX);
-                }
+    {
+        let mut document = entry.document.lock().expect("Preview document");
+        if change == navigation::FrameChange::Root {
+            Refresh::cancel(&mut document.refresh);
+        }
+        document.frame_pixels = None;
+        document.last_paint = None;
+        document.native_geometry = None;
+        document.marked = None;
+        document.text_target = None;
+        document.selection = native::TextRange::default();
+    }
+    *entry.ax_snapshot.lock().expect("native AX snapshot") = None;
+
+    let Ok(key) = surface::key(wc) else { return };
+    // Text and accessibility refreshes must not read the old surface's geometry
+    // while the UI is catching up with the new document.
+    entry.publisher.lock().expect("native publisher").take();
+    // A layout operation can hold surface_change until Chromium resumes this
+    // very navigation. Only the synchronous invalidation belongs in CDP order.
+    let target = Arc::clone(entry);
+    if let Some(ack) = submitting.dispatch(key, work, async move {
+        loop {
+            let _change = target.surface_change.lock("synchronize").await;
+            if synchronize_pending(&target).await {
+                break;
             }
-            Err(error) => crate::log::log(
-                "preview.surface.synchronize",
-                json!({"wcId":wc,"error":error.message}),
-            ),
+        }
+    }) {
+        schedule_frame_ack(entry, ack);
+    }
+}
+
+/// The caller owns surface_change. A newer invalidation during the UI call
+/// leaves its key and first frame untouched for the next turn.
+async fn synchronize_pending(entry: &Entry) -> bool {
+    let Some(key) = entry
+        .submitting
+        .lock()
+        .expect("native frame submission")
+        .pending
+        .as_ref()
+        .map(|pending| pending.key)
+    else {
+        return true;
+    };
+    let result = entry
+        .surface_change
+        .call("synchronize", surface::synchronize(key))
+        .await;
+    let mut submitting = entry.submitting.lock().expect("native frame submission");
+    let Some(PendingSurface { frame, .. }) = submitting.finish(key) else {
+        return false;
+    };
+    match result {
+        Ok(publisher) if surface::key(key.wc).ok() == Some(key) => {
+            *entry.publisher.lock().expect("native publisher") = publisher;
+            if let Some(frame) = frame {
+                submit_frame(entry, frame);
+            }
+            request_refresh(entry, key, TEXT | AX);
+        }
+        result => {
+            if let Some(frame) = frame {
+                schedule_frame_ack(entry, frame.ack);
+            }
+            if let Err(error) = result {
+                crate::log::log(
+                    "preview.surface.synchronize",
+                    json!({"wcId":key.wc,"code":error.code}),
+                );
+            }
         }
     }
+    true
 }
 /// Applies one browser's events to its pages. When its stream ends (the browser exited) only that browser's pages
 /// close: a persistent profile's browser ending never takes an ephemeral page or another profile's.
@@ -2252,6 +2439,7 @@ async fn observe(
     #[cfg(feature = "test-automation")]
     let mut handling = (String::new(), Instant::now());
     let mut refreshes = tokio::task::JoinSet::<Refresh>::new();
+    let mut surfaces = tokio::task::JoinSet::new();
     loop {
         #[cfg(feature = "test-automation")]
         if handling.1.elapsed() >= Duration::from_millis(500) {
@@ -2261,6 +2449,12 @@ async fn observe(
             );
         }
         let next = tokio::select! {
+            result = surfaces.join_next(), if !surfaces.is_empty() => {
+                if let Some(Err(error)) = result {
+                    crate::log::log("preview.surface.task",json!({"panic":error.is_panic()}));
+                }
+                continue;
+            }
             result = refreshes.join_next(), if !refreshes.is_empty() => {
                 if let Some(Ok(refresh)) = result {
                     refresh.publish(&pages);
@@ -2329,7 +2523,12 @@ async fn observe(
                             .expect("Preview document")
                             .native_contexts
                             .detached(session);
-                        invalidate_document(&entry, route.wc, navigation::FrameChange::Child).await;
+                        invalidate_document(
+                            &entry,
+                            route.wc,
+                            navigation::FrameChange::Child,
+                            &mut surfaces,
+                        );
                     }
                     if primary {
                         let _ = close(&pages, route.wc).await;
@@ -2513,7 +2712,7 @@ async fn observe(
                 .as_deref(),
         );
         if let Some(change) = change {
-            invalidate_document(&entry, route.wc, change).await;
+            invalidate_document(&entry, route.wc, change, &mut surfaces);
         }
         entry
             .document
@@ -2604,7 +2803,7 @@ async fn observe(
                     Ok(frame) => {
                         let (width, height, scale) = (frame.width(), frame.height(), frame.scale());
                         {
-                            let _submitting =
+                            let mut submitting =
                                 entry.submitting.lock().expect("native frame submission");
                             if original(identity).is_err() {
                                 if pages.current(route.wc).is_ok() {
@@ -2646,44 +2845,17 @@ async fn observe(
                                 document.pending_ack = offscreen.then_some(frame.ack());
                                 document.last_paint = Some(Instant::now());
                             }
-                            let key = surface::key(route.wc);
-                            let publisher =
-                                entry.publisher.lock().expect("native publisher").clone();
-                            match (publisher, key) {
-                                (Some(publisher), Ok(key)) => {
-                                    entry
-                                        .surface_acks
-                                        .lock()
-                                        .expect("native frame acknowledgements")
-                                        .insert((key.generation, frame.ack()));
-                                    match publisher.submit(frame.native(key)) {
-                                        Ok(()) => {}
-                                        Err(native::FrameSubmitError::Rejected(error)) => {
-                                            let owned = entry
-                                                .surface_acks
-                                                .lock()
-                                                .expect("native frame acknowledgements")
-                                                .remove(&(key.generation, frame.ack()));
-                                            if owned {
-                                                schedule_frame_ack(&entry, frame.ack());
-                                            }
-                                            crate::log::log(
-                                                "preview.frame.rejected",
-                                                json!({"error":error.to_string()}),
-                                            );
-                                        }
-                                        Err(native::FrameSubmitError::Accepted { errors }) => {
-                                            for error in errors {
-                                                crate::log::log(
-                                                    "preview.frame.accepted_error",
-                                                    json!({"error":error.to_string()}),
-                                                );
-                                            }
-                                        }
+                            if let Ok(key) = surface::key(route.wc) {
+                                let frame = frame.native(key);
+                                if let Some(pending) = &mut submitting.pending {
+                                    if let Some(ack) = pending.retain(frame) {
+                                        schedule_frame_ack(&entry, ack);
                                     }
+                                } else {
+                                    submit_frame(&entry, frame);
                                 }
-                                _ if !offscreen => schedule_frame_ack(&entry, frame.ack()),
-                                _ => {}
+                            } else if !offscreen {
+                                schedule_frame_ack(&entry, frame.ack());
                             }
                         }
                         paint_ready(route.wc, width, height, scale);
@@ -3584,5 +3756,135 @@ mod refresh_tests {
         assert!(latest.take_current(&mut pending));
         registry.begin_close(2).unwrap();
         assert!(!latest.apply(&mut registry));
+    }
+}
+
+// A layout request can be waiting for a renderer that needs the first Fetch
+// decision. The observer must consume the pause even if the surface is busy.
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_the_latest_document_can_consume_the_held_frame() {
+        let mut updates = SurfaceUpdate::default();
+        let mut work = tokio::task::JoinSet::new();
+        let first = native::SurfaceKey {
+            view: 1,
+            wc: 2,
+            generation: 1,
+        };
+        let second = native::SurfaceKey {
+            generation: 2,
+            ..first
+        };
+        let frame = |key, ack| native::EncodedFrame {
+            key,
+            ack,
+            png: Arc::default(),
+            pixel_width: 1,
+            pixel_height: 1,
+            scale: 1.,
+            metadata: native::FrameMetadata {
+                device_width: 1.,
+                device_height: 1.,
+                page_scale_factor: 1.,
+                offset_top: 0.,
+                scroll_offset_x: 0.,
+                scroll_offset_y: 0.,
+            },
+        };
+        assert_eq!(updates.dispatch(first, &mut work, async {}), None);
+        let held = updates.pending.as_mut().unwrap();
+        assert_eq!(held.retain(frame(first, 9)), None);
+        assert_eq!(held.retain(frame(first, 10)), Some(9));
+        assert_eq!(updates.dispatch(second, &mut work, async {}), Some(10));
+        assert_eq!(work.len(), 1);
+        let held = updates.pending.as_mut().unwrap();
+        assert_eq!(held.retain(frame(second, 11)), None);
+        assert_eq!(held.retain(frame(first, 12)), Some(12));
+        assert!(updates.finish(first).is_none());
+        let delivered = updates.finish(second).unwrap().frame.unwrap();
+        assert_eq!((delivered.key, delivered.ack), (second, 11));
+        assert!(updates.discard_frame().is_none());
+        assert!(updates.finish(second).is_none());
+        assert_eq!(updates.dispatch(second, &mut work, async {}), None);
+        assert_eq!(
+            updates.pending.as_mut().unwrap().retain(frame(second, 13)),
+            None
+        );
+        assert_eq!(updates.discard_frame(), Some(13));
+        assert_eq!(updates.discard_frame(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_navigation_precedes_the_layout_reply_and_ui_completion() {
+        for layout_held in [true, false] {
+            let mut registry = crate::registry::Registry::default();
+            registry.create_view(1, 2).unwrap();
+            let mut loads = navigation::Loads::default();
+            loads.begin();
+            let mut gate = loads.gate();
+            let surface = Arc::new(view::SurfaceChange::new(2));
+            let layout = if layout_held {
+                Some(surface.lock("setBounds").await)
+            } else {
+                None
+            };
+            let (started, waiting) = oneshot::channel();
+            let (reply, response) = oneshot::channel::<()>();
+            let mut work = tokio::task::JoinSet::new();
+            let lock = Arc::clone(&surface);
+            let mut updates = SurfaceUpdate::default();
+            let observer = async {
+                let change = navigation::FrameChange::decode(
+                    "Page.frameStartedLoading",
+                    &json!({"frameId":"root"}),
+                    true,
+                    Some("root"),
+                )
+                .unwrap();
+                let before = registry.page(2).unwrap().identity;
+                let after = registry.invalidate(2).unwrap();
+                loads.invalidate(change, before, after);
+                let key = native::SurfaceKey {
+                    wc: 2,
+                    view: 1,
+                    generation: after.generation,
+                };
+                assert_eq!(
+                    updates.dispatch(key, &mut work, async move {
+                        started.send(()).unwrap();
+                        let _surface_change = lock.lock("synchronize").await;
+                        lock.call("synchronize", response).await.unwrap();
+                    }),
+                    None
+                );
+                // The task has been polled and is blocked on the lock or the UI reply.
+                waiting.await.unwrap();
+                let params = json!({"resourceType":"Document", "requestId":"first"});
+                let pause =
+                    navigation::RootRequest::decode("Fetch.requestPaused", &params).unwrap();
+                loads.observe(pause, after);
+                after
+            };
+            let policy = async {
+                let allowed =
+                    tokio::time::timeout(Duration::from_secs(2), gate.wait("first")).await;
+                // The renderer or UI can answer only when Fetch resumes or aborts.
+                drop(layout);
+                reply.send(()).unwrap();
+                allowed
+            };
+            let (decision, identity) = tokio::join!(biased; policy, observer);
+            assert_eq!(
+                decision.expect("Fetch timed out behind layout"),
+                Some(identity)
+            );
+            assert_eq!(gate.current("first"), Some(identity));
+            while let Some(result) = work.join_next().await {
+                result.unwrap();
+            }
+        }
     }
 }
