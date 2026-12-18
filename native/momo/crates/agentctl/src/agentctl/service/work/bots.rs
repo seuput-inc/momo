@@ -214,12 +214,17 @@ impl RedeliverDeps for OutboxTabs<'_> {
             } else {
                 DELAYED_REPORT.to_owned()
             };
+            let source = host.outbox()?.done_source(&mail);
             let answer = host
                 .send_done_versions(tab_id, &mail, &images, Some(guidance))
                 .await
                 .ok()??;
             // The sweep may even settle the outbox before auto_done runs.
-            if self.control.mailbox.received_done(tab_id, &mail) {
+            if self
+                .control
+                .mailbox
+                .received_done(tab_id, &mail, source.as_deref())
+            {
                 self.control.arrive(tab_id);
             }
             return Some(answer);
@@ -830,7 +835,7 @@ impl AgentControl {
             let mut senders: Vec<String> = Vec::new();
             for &chat in &chats {
                 for mail in outbox.kept_for(chat) {
-                    outbox.settle(&mail.id);
+                    outbox.discard(&mail.id);
                     // A sender is a session file on this computer (a paired device's or a tab-only one is not told).
                     if let Some(from) = mail
                         .from

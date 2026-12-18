@@ -995,6 +995,19 @@ mod tests {
     }
 
     async fn auto_done_retry(restart: bool, deleted: bool, lost: bool, settle_first: bool) {
+        retry_report(restart, deleted, lost, settle_first, None).await;
+    }
+
+    async fn retry_report(
+        restart: bool,
+        deleted: bool,
+        lost: bool,
+        settle_first: bool,
+        path: Option<&str>,
+    ) {
+        use crate::agentctl::journal::attachments::{
+            AttachedSet, AttachmentRef, LandedFile, UPLOAD_TTL_MS, sha256_hex,
+        };
         use crate::agentctl::rules::mail::{Mail, MailKind};
         use crate::agentctl::service::work::mail_sender;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -1019,6 +1032,21 @@ mod tests {
             sender.now(),
         );
         mail.instruction = Some("Original board guidance".into());
+        if let Some(path) = path {
+            mail.attachments = Some(AttachedSet {
+                files: vec![LandedFile {
+                    file: AttachmentRef {
+                        sha256: sha256_hex(b"sample"),
+                        name: "result.txt".into(),
+                        mime_type: "text/plain".into(),
+                        size: 6,
+                    },
+                    path: path.into(),
+                    landed_at: sender.now() - UPLOAD_TTL_MS - 1.0,
+                }],
+                ..Default::default()
+            });
+        }
         assert!(
             sender
                 .mailbox
@@ -1030,6 +1058,14 @@ mod tests {
         sender.redeliver_mail_now().await;
         assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
         assert!(!queues.lock().unwrap()[0].contains("Original board guidance"));
+        if path.is_some() {
+            let pending = sender.host.outbox().unwrap().pending();
+            let landed = &pending[0].attachments.as_ref().unwrap().files[0];
+            assert_eq!(landed.path, "/up/result.txt");
+            assert!(landed.landed_at >= mail.at);
+            assert!(queues.lock().unwrap()[0].contains("/up/result.txt"));
+        }
+        let finished_on_receipt = sender.mailbox.dispatch_finished("work1", "bot1");
         accept_done(dir.path());
         if settle_first {
             sender.redeliver_mail_now().await;
@@ -1067,6 +1103,19 @@ mod tests {
             "retry result: {retry:?}"
         );
         retry.unwrap();
+        if path.is_some() {
+            assert!(finished_on_receipt);
+            let mut changed = mail.clone();
+            changed.attachments.as_mut().unwrap().files[0].file.sha256 = sha256_hex(b"edited");
+            assert!(
+                sender
+                    .mailbox
+                    .post(changed)
+                    .await
+                    .unwrap_err()
+                    .contains("already names another report")
+            );
+        }
         mail.text = "Another report under the same id".into();
         assert!(
             sender
@@ -1078,6 +1127,26 @@ mod tests {
         );
         assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
         sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_settle_restart_and_deletion() {
+        auto_done_retry(true, true, false, true).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_upload_renews_the_same_path() {
+        retry_report(false, false, false, true, Some("/up/result.txt")).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_upload_changes_the_path() {
+        retry_report(false, false, false, true, Some("/old/result.txt")).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_upload_and_restart() {
+        retry_report(true, true, false, false, Some("/old/result.txt")).await;
     }
 
     #[tokio::test]

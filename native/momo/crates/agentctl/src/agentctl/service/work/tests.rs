@@ -2047,9 +2047,15 @@ pub(crate) fn mail_sender(
         &files,
         move |method, args| match method {
             "mail" => receive(args),
+            "land" => Ok(json!({"ok":true, "path":"/up/result.txt"})),
             _ => main(method, args),
         },
     );
+    control
+        .host
+        .attachments
+        .put_now(&Arc::new(b"sample".to_vec()))
+        .unwrap();
     if deleted {
         let worker = control.fated(&control.host.state().tabs[3], None);
         control.fates().deleted(worker, "throwaway", None);

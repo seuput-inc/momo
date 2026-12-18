@@ -645,6 +645,7 @@ impl Mailbox {
         &self,
         receiver: &str,
         held: &crate::agentctl::journal::mail_outbox::OutboxMail,
+        source: Option<&str>,
     ) -> bool {
         let Some(from) = held.details["from"].as_str() else {
             return false;
@@ -659,9 +660,13 @@ impl Mailbox {
         let last = &state.last;
         if last.kind != Done
             || last.id != held.id
-            || last.attachments != held.attachments
             || held.delivery != delivery_for(Done)
-            || !held.matches_done(&mail_text(last), &mail_details(last))
+            || !held.matches_done(
+                source,
+                &mail_text(last),
+                &mail_details(last),
+                last.attachments.as_ref(),
+            )
         {
             return false;
         }

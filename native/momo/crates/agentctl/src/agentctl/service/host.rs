@@ -944,8 +944,12 @@ impl Host {
                 tab.device.clone(),
             ))
         });
-        if matches!(registration, Registration::Conflict) {
-            return Err(Fail::other("This report id already names another report"));
+        match registration {
+            Registration::Conflict => {
+                return Err(Fail::other("This report id already names another report"));
+            }
+            Registration::Settled => return Ok(true),
+            _ => {}
         }
         // Paused chats wait for resume. A sleeping receiver has no lane until it
         // starts again. In both cases the outbox hands over the same id later.

@@ -162,19 +162,68 @@ fn report_body(content: &str) -> Option<&str> {
         .map(|(body, _)| body)
 }
 
+fn digest(value: impl serde::Serialize) -> String {
+    crate::sha256_hex(&serde_json::to_vec(&value).expect("JSON mail"))
+}
+
+// Upload time is local bookkeeping. Bind each path to its actual file (including
+// its hash), even though the receiver's display details only name the file.
+fn done_digest(content: &str, details: &Value, attached: Option<&AttachedSet>) -> String {
+    let attachments = attached.map(|set| {
+        let files: Vec<_> = set
+            .files
+            .iter()
+            .map(|file| (&file.file, &file.path))
+            .collect();
+        (&set.images, files)
+    });
+    let body = report_body(content);
+    digest((
+        body.is_some(),
+        body.unwrap_or(content),
+        details,
+        attachments,
+    ))
+}
+
 impl OutboxMail {
-    pub(crate) fn matches_done(&self, content: &str, details: &Value) -> bool {
-        self.details["kind"] == "done"
-            && self.details == *details
-            && (self.content == content
-                || matches!((report_body(&self.content), report_body(content)),
-                (Some(kept), Some(new)) if kept == new))
+    fn done_digest(&self) -> String {
+        done_digest(&self.content, &self.details, self.attachments.as_ref())
+    }
+
+    pub(crate) fn matches_done(
+        &self,
+        source: Option<&str>,
+        content: &str,
+        details: &Value,
+        attached: Option<&AttachedSet>,
+    ) -> bool {
+        if self.attachments_corrupt || self.details["kind"] != "done" || details["kind"] != "done" {
+            return false;
+        }
+        let key = done_digest(content, details, attached);
+        // Older settlement notices stored a digest of just the exact text and details.
+        key == self.done_digest()
+            || source == Some(key.as_str())
+            || source.is_some_and(|old| {
+                self.attachments.as_ref() == attached && old == digest((content, details))
+            })
+    }
+
+    fn receipt_key(&self, key: &str) -> String {
+        digest((
+            &self.session_path,
+            &self.device,
+            self.delivery.to_json(),
+            key,
+        ))
     }
 }
 
 pub(crate) enum Registration {
     New,
     Retry(Box<OutboxMail>),
+    Settled,
     Conflict,
 }
 
@@ -186,15 +235,27 @@ pub(crate) enum Registration {
 struct DoneReplay {
     #[serde(default)]
     confirmed: bool,
-    // A settlement notification can also have its machine-generated body dated.
+    // The first report, before uploads moved or a settlement notice was dated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<String>,
     #[serde(default)]
     instructions: Vec<String>,
 }
 
-fn source_digest(content: &str, details: &Value) -> String {
-    crate::sha256_hex(&serde_json::to_vec(&(content, details)).expect("JSON mail"))
+impl DoneReplay {
+    fn active(&self) -> bool {
+        self.confirmed || self.source.is_some() || !self.instructions.is_empty()
+    }
+}
+
+// Once journaled, keep only scoped fingerprints. A restarted sender can post
+// the original again after the worker and its generated guidance are gone.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct DoneReceipt {
+    id: String,
+    at: f64,
+    original: String,
+    accepted: String,
 }
 
 struct State {
@@ -202,22 +263,21 @@ struct State {
     now: Clock,
     /// Oldest first.
     entries: Vec<(OutboxMail, DoneReplay)>,
+    receipts: Vec<DoneReceipt>,
 }
 
 impl State {
-    fn trim(&mut self) {
+    fn trim(&mut self) -> bool {
         let oldest = (self.now)() - MAIL_OUTBOX_TTL_MS;
-        let before = self.entries.len();
+        let before = self.entries.len() + self.receipts.len();
         self.entries
             .retain(|(entry, _)| entry.at >= oldest && !entry.never_replayed());
-        let mut changed = self.entries.len() != before;
-        while self.entries.len() > MAIL_OUTBOX_MAX {
-            self.entries.remove(0);
-            changed = true;
-        }
-        if changed {
-            self.save();
-        }
+        self.receipts.retain(|receipt| receipt.at >= oldest);
+        self.entries
+            .drain(..self.entries.len().saturating_sub(MAIL_OUTBOX_MAX));
+        self.receipts
+            .drain(..self.receipts.len().saturating_sub(MAIL_OUTBOX_MAX));
+        self.entries.len() + self.receipts.len() != before
     }
 
     fn save(&self) -> bool {
@@ -227,11 +287,16 @@ impl State {
                 .iter()
                 .map(|(mail, replay)| {
                     let mut value = mail.to_json();
-                    if replay.confirmed || !replay.instructions.is_empty() {
+                    if replay.active() {
                         value["doneReplay"] = serde_json::json!(replay);
                     }
                     value
                 })
+                .chain(
+                    self.receipts
+                        .iter()
+                        .map(|receipt| serde_json::json!({"doneReceipt":receipt})),
+                )
                 .collect(),
         );
         if let Err(error) = write_text(file, &text, Some(0o600)) {
@@ -256,6 +321,7 @@ impl MailOutbox {
             file,
             now,
             entries: Vec::new(),
+            receipts: Vec::new(),
         };
         if let Some(file) = state.file.clone() {
             for item in read_array(&file) {
@@ -272,6 +338,10 @@ impl MailOutbox {
                         Some(held) => *held = (entry, replay),
                         None => state.entries.push((entry, replay)),
                     }
+                } else if let Some(receipt) = item.get("doneReceipt")
+                    && let Ok(receipt) = serde_json::from_value(receipt.clone())
+                {
+                    state.receipts.push(receipt);
                 }
             }
             // What an older build kept that is never sent again leaves the file at once.
@@ -301,20 +371,35 @@ impl MailOutbox {
             return Registration::New;
         }
         let mut state = self.state();
+        if let Some(receipt) = state
+            .receipts
+            .iter()
+            .find(|r| r.id == entry.id && r.at >= (state.now)() - MAIL_OUTBOX_TTL_MS)
+        {
+            let key = entry.receipt_key(&entry.done_digest());
+            return if !entry.attachments_corrupt
+                && (key == receipt.original || key == receipt.accepted)
+            {
+                Registration::Settled
+            } else {
+                Registration::Conflict
+            };
+        }
         if let Some((held, replay)) = state.entries.iter().find(|(held, _)| held.id == entry.id)
-            && (replay.confirmed || !replay.instructions.is_empty())
+            && replay.active()
         {
             // The sender tab may be gone. Its fallback id and the new attempt's
             // timestamp are not part of the report received by this session.
             if held.session_path == entry.session_path
                 && held.device == entry.device
                 && held.delivery == entry.delivery
-                && held.attachments == entry.attachments
-                && held.attachments_corrupt == entry.attachments_corrupt
-                && (held.matches_done(&entry.content, &entry.details)
-                    || replay.source.as_ref().is_some_and(|digest| {
-                        *digest == source_digest(&entry.content, &entry.details)
-                    }))
+                && !entry.attachments_corrupt
+                && held.matches_done(
+                    replay.source.as_deref(),
+                    &entry.content,
+                    &entry.details,
+                    entry.attachments.as_ref(),
+                )
             {
                 return Registration::Retry(Box::new(held.clone()));
             }
@@ -325,6 +410,16 @@ impl MailOutbox {
         state.trim();
         state.save();
         Registration::New
+    }
+
+    pub(crate) fn done_source(&self, mail: &OutboxMail) -> Option<String> {
+        self.state()
+            .entries
+            .iter()
+            .find(|(held, _)| held == mail)?
+            .1
+            .source
+            .clone()
     }
 
     /// Newest first. An empty list means the receiver already took the saved bytes.
@@ -365,8 +460,8 @@ impl MailOutbox {
             return;
         };
         if !replay.confirmed {
-            if !held.matches_done(accepted.0, accepted.1) {
-                replay.source = Some(source_digest(original.0, original.1));
+            if original != accepted || held.attachments.is_some() {
+                replay.source.get_or_insert_with(|| held.done_digest());
             }
             accepted.0.clone_into(&mut held.content);
             held.details.clone_from(accepted.1);
@@ -399,9 +494,12 @@ impl MailOutbox {
     /// The files of a report landed again (their uploads were deleted): its text and files as they stand now.
     pub fn relanded(&self, id: &str, content: &str, details: &Value, attachments: &AttachedSet) {
         let mut state = self.state();
-        let Some((kept, _)) = state.entries.iter_mut().find(|(held, _)| held.id == id) else {
+        let Some((kept, replay)) = state.entries.iter_mut().find(|(held, _)| held.id == id) else {
             return;
         };
+        if kept.details["kind"] == "done" {
+            replay.source.get_or_insert_with(|| kept.done_digest());
+        }
         kept.content = content.to_owned();
         kept.details = details.clone();
         kept.attachments = Some(attachments.clone());
@@ -419,12 +517,32 @@ impl MailOutbox {
 
     /// The receiver's journal holds `id`: nothing more to do for it.
     pub fn settle(&self, id: &str) {
+        self.remove(id, true);
+    }
+
+    pub(crate) fn discard(&self, id: &str) {
+        self.remove(id, false);
+    }
+
+    fn remove(&self, id: &str, journaled: bool) {
         let mut state = self.state();
-        let before = state.entries.len();
-        state.entries.retain(|(held, _)| held.id != id);
-        if state.entries.len() != before {
-            state.save();
+        let Some(index) = state.entries.iter().position(|(held, _)| held.id == id) else {
+            return;
+        };
+        let (mail, replay) = state.entries.remove(index);
+        if journaled
+            && replay.confirmed
+            && let Some(source) = replay.source
+        {
+            state.receipts.push(DoneReceipt {
+                id: mail.id.clone(),
+                at: mail.at,
+                original: mail.receipt_key(&source),
+                accepted: mail.receipt_key(&mail.done_digest()),
+            });
+            state.trim();
         }
+        state.save();
     }
 
     /// The chat at `session_path` on this computer moved to another account or backend, and the session it left
@@ -447,7 +565,9 @@ impl MailOutbox {
     /// The reports still waiting for their receiver's journal, oldest first; one past its age is dropped.
     pub fn pending(&self) -> Vec<OutboxMail> {
         let mut state = self.state();
-        state.trim();
+        if state.trim() {
+            state.save();
+        }
         state.entries.iter().map(|(mail, _)| mail.clone()).collect()
     }
 }

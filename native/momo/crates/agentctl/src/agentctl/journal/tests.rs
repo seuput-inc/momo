@@ -637,11 +637,15 @@ fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
     let outbox = open();
     outbox.keep(original.clone());
     outbox.done_instructions(&original, "first".into()).unwrap();
-    outbox.relanded(&original.id, &original.content, &original.details, &files);
+    let mut renewed = files.clone();
+    renewed.files[0].landed_at += 500.0;
+    outbox.relanded(&original.id, &original.content, &original.details, &renewed);
     outbox.keep(original.clone());
     let outbox = open();
+    let mut updated = original.clone();
+    updated.attachments = Some(renewed.clone());
     assert_eq!(
-        outbox.done_instructions(&original, "next".into()).unwrap(),
+        outbox.done_instructions(&updated, "next".into()).unwrap(),
         ["next", "first"]
     );
 
@@ -653,7 +657,10 @@ fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
         (&original.content, &original.details),
         (&accepted.content, &accepted.details),
     );
-    outbox.relanded(&accepted.id, &accepted.content, &accepted.details, &files);
+    renewed.files[0].landed_at += 500.0;
+    renewed.files[0].path = "/new/result".into();
+    outbox.relanded(&accepted.id, &accepted.content, &accepted.details, &renewed);
+    accepted.attachments = Some(renewed);
     let outbox = open();
     assert!(matches!(
         outbox.register(original.clone()),
@@ -662,15 +669,35 @@ fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
     let mut changed = original.clone();
     changed.details["text"] = json!("Different report");
     assert!(matches!(outbox.register(changed), Registration::Conflict));
+    let mut replaced = original.clone();
+    replaced.attachments.as_mut().unwrap().files[0].file.sha256 = "b".repeat(64);
+    assert!(matches!(
+        outbox.register(replaced.clone()),
+        Registration::Conflict
+    ));
     assert!(
         outbox
             .done_instructions(&accepted, "later".into())
             .unwrap()
             .is_empty()
     );
-    assert_eq!(outbox.pending(), [accepted]);
+    assert_eq!(outbox.pending(), [accepted.clone()]);
     outbox.settle(&original.id);
-    assert!(open().pending().is_empty());
+    let settled = open();
+    assert!(matches!(settled.register(replaced), Registration::Conflict));
+    let mut other = original.clone();
+    other.device = Some("other".into());
+    assert!(matches!(settled.register(other), Registration::Conflict));
+    assert!(matches!(
+        settled.register(original.clone()),
+        Registration::Settled
+    ));
+    assert!(matches!(settled.register(accepted), Registration::Settled));
+    assert!(settled.pending().is_empty());
+    assert!(settled.attachment_shas().is_empty());
+    let expired = MailOutbox::with_clock(Some(file.clone()), fixed(MAIL_OUTBOX_TTL_MS + 2_000.0));
+    original.at += MAIL_OUTBOX_TTL_MS;
+    assert!(matches!(expired.register(original), Registration::New));
 }
 
 #[test]
