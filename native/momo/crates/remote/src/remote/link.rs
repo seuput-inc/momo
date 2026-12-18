@@ -163,6 +163,8 @@ impl Conn {
     /// destroy did (`connection closed`).
     pub async fn receive(&mut self, timeout: Duration) -> Result<(Value, Vec<u8>), ReceiveError> {
         let deadline = Instant::now() + timeout;
+        // An inline buffer makes every caller reserve another 16 KiB per await in debug builds.
+        let mut chunk = vec![0u8; 16 * 1024];
         loop {
             if let Some(payload) = self.pending.pop_front() {
                 let secure = self.opener.is_some();
@@ -194,7 +196,6 @@ impl Conn {
             if self.ended {
                 return Err(ReceiveError::Closed);
             }
-            let mut chunk = [0u8; 16 * 1024];
             let read = tokio::select! {
                 read = self.reader.read(&mut chunk) => read,
                 () = sleep_until(deadline) => return Err(ReceiveError::TimedOut),
