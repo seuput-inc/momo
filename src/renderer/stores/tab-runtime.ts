@@ -39,19 +39,29 @@ export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 // per-tab queue. No further turn may use that runtime's old label until the
 // host answers, or a newer pick commits. A rejected retry proves nothing
 // about the earlier request.
-const modelRequests = new WeakMap<SessionRuntime, object>();
+const modelRequests = new WeakMap<SessionRuntime, object[]>();
 export function beginModelRequest(tabId: string) {
 	const runtime = sessionRuntime(tabId);
 	const token = {};
-	const previous = runtime && modelRequests.get(runtime);
-	if (runtime) modelRequests.set(runtime, token);
-	const current = () => runtime !== null && sessionRuntime(tabId) === runtime && modelRequests.get(runtime) === token;
+	// A timed-out pick can still be refused while a retry is in front of it.
+	// Remove each refusal in place so subsequent retries cannot revive it.
+	const pending = (runtime && modelRequests.get(runtime)) ?? [];
+	pending.push(token);
+	if (runtime) modelRequests.set(runtime, pending);
+	const current = () =>
+		runtime !== null && sessionRuntime(tabId) === runtime && modelRequests.get(runtime)?.at(-1) === token;
 	return {
 		current,
 		settle(committed: boolean) {
-			if (!runtime || !current()) return;
-			if (!committed && previous) modelRequests.set(runtime, previous);
-			else modelRequests.delete(runtime);
+			if (!runtime || modelRequests.get(runtime) !== pending) return;
+			if (committed) {
+				// A confirmed latest pick supersedes every earlier host mutation.
+				if (current()) modelRequests.delete(runtime);
+				return;
+			}
+			const index = pending.indexOf(token);
+			if (index !== -1) pending.splice(index, 1);
+			if (!pending.length) modelRequests.delete(runtime);
 		},
 	};
 }

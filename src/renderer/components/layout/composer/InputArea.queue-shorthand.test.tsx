@@ -8,6 +8,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { emptyOrchestrationConfig } from "../../../../shared/orchestration";
 import type { AgentMessage, MessagesPage, RpcCommand, RpcResponse } from "../../../../shared/rpc-types";
 import * as sessionHydration from "../../../hooks/session-hydration";
 import { resetSessionSurface } from "../../../hooks/use-session-switch";
@@ -25,6 +26,7 @@ import { reportLatency } from "../../../test-support/interaction-latency";
 import "../../../lib/dictation-live";
 import "../../../lib/dictation-text";
 import "../../../lib/stt-prepare";
+import { useAccountsStore } from "../../../stores/accounts";
 import { useComposerStore } from "../../../stores/composer";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useFirstRunStore } from "../../../stores/first-run";
@@ -32,6 +34,7 @@ import { useInputHistoryStore } from "../../../stores/input-history";
 import { useMessagesStore } from "../../../stores/messages";
 import { useModelStore } from "../../../stores/model";
 import { useNextPromptStore } from "../../../stores/next-prompt";
+import { useOrchestrationStore } from "../../../stores/orchestration";
 import { useQueueStore } from "../../../stores/queue";
 import { useSessionStore } from "../../../stores/session";
 import {
@@ -41,12 +44,14 @@ import {
 	withSessionRuntime,
 } from "../../../stores/session-runtime-context";
 import { useSettingsStore } from "../../../stores/settings";
+import { READY_WAIT_CAP_MS } from "../../../stores/tab-ready-gate";
 import { createTabRuntime, replaceTabRuntime } from "../../../stores/tab-runtime";
 import { pushTabExtensionUiRequest, useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { queueTurnSelection } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
 import { type FakeMic, FakeStream, installFakeMic, uninstallFakeMic } from "../../../test-support/dictation";
+import { CoordinatorModelPicker } from "../../dialogs/CoordinatorModelPicker";
 import { preloadDictationViews } from "./ComposerUnderField";
 import { InputArea } from "./InputArea";
 import * as imageUtils from "./input-area-utils";
@@ -392,6 +397,122 @@ describe("InputArea queue shorthand submit", () => {
 		expect(sends).toEqual(newer ? ["latest/keep this"] : []);
 		expect(useComposerStore.getState()).toMatchObject({ sending: false, draft: newer ? "" : "keep this" });
 	});
+
+	it.each(["return accepted", "return refused", "older refusal first", "newer refusal first"])(
+		"routes Enter from Neon through overlapping picker requests (%s)",
+		async scenario => {
+			useTimeoutClock();
+			await mount(true);
+			const neon = { id: "gemini-4-neon", provider: "google", name: "Gemini 4 Neon" };
+			const sol = { id: "gpt-6.2-sol", provider: "openai-codex", name: "GPT-6.2 Sol" };
+			const accounts = [neon, sol].map((model, i) => ({
+				id: i ? "codex" : "agy",
+				label: i ? "Codex" : "Antigravity",
+				kind: "provider_cli",
+				backend: { kind: "provider_cli", provider: i ? "codex" : "antigravity" },
+				status: { state: "ready" },
+				enabled: true,
+				cachedModels: [model],
+			}));
+			const first = Promise.withResolvers<boolean>();
+			const second = Promise.withResolvers<boolean>();
+			let live = accounts[0];
+			const setSelection = vi.fn(async ({ accountId }: { accountId: string }) => {
+				const accepted = await (accountId === "codex" ? first : second).promise;
+				if (accepted) live = accounts.find(a => a.id === accountId)!;
+				return accepted ? { ok: true } : { ok: false, error: "refused" };
+			});
+			Object.assign(window.omp, {
+				accounts: { list: async () => ({ accounts, revision: 1 }) },
+				tabs: { setSelection },
+				orchestration: {
+					get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }),
+					update: async ({ config }: { config: object }) => ({ ok: true, config, revision: 2 }),
+				},
+			});
+			const sends: string[] = [];
+			const command = window.omp.rpc.commandForTab;
+			window.omp.rpc.commandForTab = async (id, cmd, timeout) => {
+				if (cmd.type === "get_state")
+					return ok({ model: live.cachedModels[0], accountId: live.id, backend: live.backend });
+				if (cmd.type === "prompt") sends.push([live.id, live.cachedModels[0].id, cmd.message].join("/"));
+				return command(id, cmd, timeout);
+			};
+			const host = document.body.appendChild(document.createElement("div"));
+			const picker = createRoot(host as unknown as Element);
+			const pick = async (tab: string, model: string) => {
+				await act(async () => useUiStore.getState().openModelPicker());
+				await act(async () => document.querySelector<HTMLElement>(`[data-tab-id="${tab}"]`)!.click());
+				await act(async () => document.querySelector<HTMLElement>(`[data-model-id="${model}"]`)!.click());
+			};
+			const enter = async () => {
+				await pressEnter(findTextarea());
+				await flush();
+			};
+			const queued = scenario.startsWith("return");
+			try {
+				await act(async () => {
+					useModelStore.setState({ accountId: live.id, model: neon });
+					useSessionStore.setState({ isStreaming: queued });
+					picker.render(
+						<I18nProvider>
+							<CoordinatorModelPicker />
+						</I18nProvider>,
+					);
+				});
+				await pick("openai", sol.id);
+				if (queued) await act(async () => useSessionStore.setState({ isStreaming: false }));
+				expect(setSelection).toHaveBeenCalledOnce();
+				await typeInto(findTextarea(), "keep");
+				await enter();
+				expect(useComposerStore.getState().draft).toBe("");
+				expect(sends).toEqual([]);
+				if (!queued) await advance(READY_WAIT_CAP_MS);
+				await pick("google", neon.id);
+				if (queued) {
+					await act(async () => first.resolve(true));
+					expect(sends).toEqual([]);
+					expect(setSelection).toHaveBeenNthCalledWith(
+						2,
+						expect.objectContaining({ accountId: "agy", modelId: neon.id }),
+					);
+					await act(async () => second.resolve(scenario === "return accepted"));
+					if (scenario === "return refused") {
+						expect(sends).toEqual([]);
+						expect(useComposerStore.getState()).toMatchObject({ draft: "keep", sending: false });
+						expect(useModelStore.getState()).toMatchObject({ accountId: "codex", model: { id: sol.id } });
+						return;
+					}
+				} else {
+					expect(setSelection).toHaveBeenCalledTimes(2);
+					if (scenario === "older refusal first") {
+						await act(async () => first.resolve(false));
+						await act(async () => second.resolve(false));
+					} else {
+						await act(async () => second.resolve(false));
+						await enter();
+						expect(sends).toEqual([]);
+						await act(async () => first.resolve(false));
+					}
+					expect(useComposerStore.getState().draft).toBe("keep");
+					await enter();
+				}
+				expect(sends).toEqual(["agy/gemini-4-neon/keep"]);
+				expect(useModelStore.getState()).toMatchObject({ accountId: "agy", model: { id: neon.id } });
+				expect(useComposerStore.getState()).toMatchObject({ draft: "", sending: false });
+			} finally {
+				await act(async () => {
+					first.resolve(false);
+					second.resolve(false);
+					picker.unmount();
+					host.remove();
+					useUiStore.getState().closeModelPicker();
+					useAccountsStore.getState().reset();
+					useOrchestrationStore.getState().reset();
+				});
+			}
+		},
+	);
 
 	it.each(["unsupported_capability", "invalid_params"])(
 		"restores a rejected draft for immediate resend (%s)",

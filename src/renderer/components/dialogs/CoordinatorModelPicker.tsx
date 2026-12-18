@@ -231,16 +231,14 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 			currentSelection?.accountId === selection.accountId &&
 			(currentSelection.subProvider ?? null) === selection.subProvider &&
 			roleModelKey(activeAccounts, currentSelection) === roleModelKey(activeAccounts, selection);
-		const target = original
-			? undefined
-			: {
-					model: option.model,
-					selection,
-					nativeBackend: option.account.backend.kind !== "omp",
-					levels: option.model.reasoning === false ? [] : option.model.reasoningEfforts?.filter(isThinkingLevel),
-					apply,
-				};
-		if (queueTurnSelection(effectiveTabId, { target })) {
+		const target = {
+			model: option.model,
+			selection,
+			nativeBackend: option.account.backend.kind !== "omp",
+			levels: option.model.reasoning === false ? [] : option.model.reasoningEfforts?.filter(isThinkingLevel),
+			apply,
+		};
+		if (queueTurnSelection(effectiveTabId, { target, original })) {
 			close();
 			return true;
 		}

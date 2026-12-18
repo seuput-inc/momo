@@ -471,15 +471,14 @@ function LegacyOmpModelPicker() {
 		if (
 			target &&
 			queueTurnSelection(tabId, {
-				target: original
-					? undefined
-					: {
-							model: target,
-							auto,
-							nativeBackend: false,
-							levels: target.reasoning === false ? [] : undefined,
-							apply: pick,
-						},
+				original,
+				target: {
+					model: target,
+					auto,
+					nativeBackend: false,
+					levels: target.reasoning === false ? [] : undefined,
+					apply: pick,
+				},
 			})
 		) {
 			close();

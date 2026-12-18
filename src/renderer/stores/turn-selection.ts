@@ -143,7 +143,7 @@ export function applyModelSelection(tabId: string | null, apply: TurnModel["appl
  */
 export function queueTurnSelection(
 	tabId: string | null,
-	change: { target: TurnModel | undefined } | { effort: Effort },
+	change: { target: TurnModel; original?: boolean } | { effort: Effort },
 	hostBusy = false,
 ): boolean {
 	const runtime = sessionRuntime(tabId);
@@ -159,7 +159,12 @@ export function queueTurnSelection(
 	};
 	const before = model.getState();
 	if (!hostBusy && !busy() && !before.nextTurn) return false;
-	const next = { ...before.nextTurn, ...change };
+	const next = { ...before.nextTurn };
+	if ("target" in change) {
+		// Returning to the live choice cancels a queued pick only before dispatch.
+		// Once the host can commit it, explicitly switch back before releasing Enter.
+		next.target = change.original && !(tabId && inFlight.has(tabId)) ? undefined : change.target;
+	} else next.effort = change.effort;
 	if (!next.target && next.effort === (before.thinkingConfigured ?? before.thinkingLevel)) next.effort = undefined;
 	if (!next.target && !next.effort) {
 		model.setState({ nextTurn: null });
