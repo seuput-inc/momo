@@ -411,7 +411,13 @@ fn status_arg(arg: &Value) -> Option<StatusArg> {
             }
             payload.insert("restart".into(), json!({"attempt": a, "maxAttempts": m}));
         }
-        for key in ["sessionHeld", "slow", "queued", "needsAccount"] {
+        for key in [
+            "sessionHeld",
+            "slow",
+            "queued",
+            "needsAccount",
+            "agentControlReview",
+        ] {
             opt_true(raw, key, payload)?;
         }
         Ok(())
@@ -860,6 +866,11 @@ impl RemoteTab {
 
     pub fn status_payload(&self) -> Value {
         payload_of(&self.lock())
+    }
+
+    /// The host can answer child-session reads independently of the session's backend.
+    pub fn supports_review(&self) -> bool {
+        self.lock().detail.get("agentControlReview") == Some(&Value::Bool(true))
     }
 
     pub fn resume_path(&self) -> Option<String> {
@@ -1845,6 +1856,26 @@ impl RemoteTab {
         let mut submitted = false;
         let result: Result<Value, LinkError> = async {
             self.open().await?;
+            // A page can ask through the active-tab transport before it has a runtime.
+            // Check the host that actually opened, including an older host after reattach.
+            if matches!(kind.as_str(), "get_model_roles" | "agent_control_review")
+                && self
+                    .backend()
+                    .is_some_and(|backend| backend["kind"] != "omp")
+                && (kind == "get_model_roles" || !self.supports_review())
+            {
+                let data = if kind == "get_model_roles" {
+                    json!({"roles":[]})
+                } else {
+                    Value::Null
+                };
+                let mut reply =
+                    json!({"type":"response","command":kind,"success":true,"data":data});
+                if let Some(id) = command.get("id") {
+                    reply["id"] = id.clone();
+                }
+                return Ok(reply);
+            }
             let item = command.get("itemTab").is_some()
                 || command.get("itemFirst").is_some()
                 || kind == "agent_control_item_mail";

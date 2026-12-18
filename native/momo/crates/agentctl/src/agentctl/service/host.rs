@@ -1136,6 +1136,26 @@ impl Host {
         command: &RpcCommand,
         deadline: Deadline,
     ) -> R<RpcResponse> {
+        // Both a worker's bare model id and a bot's model picker pass here. Without
+        // a roles bridge, use the account catalog and never send a role lookup.
+        if command["type"] == "get_model_roles"
+            && self
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == tab_id)
+                .and_then(|tab| {
+                    tab.backend
+                        .or_else(|| tab.native_handle.as_ref().map(|h| h.backend))
+                })
+                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+        {
+            return Ok(RpcResponse {
+                success: true,
+                data: Some(json!({"roles":[]})),
+                ..Default::default()
+            });
+        }
         let mut args = json!({ "tabId": tab_id, "command": command });
         match deadline {
             Deadline::Default => {}

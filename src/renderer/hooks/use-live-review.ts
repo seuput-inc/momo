@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useTabRpc } from "../lib/tab-rpc";
-import { useTabAwaitsAccount } from "../stores/tabs";
+import { useReviewAvailable } from "../stores/agent-review";
 
 /** While a child runs, a shown surface asks main for its step and cost this often (main pushes them only when they moved). */
 export const LIVE_REVIEW_MS = 2_000;
@@ -14,9 +14,8 @@ const asking = new Map<string, { holders: number; stop: () => void }>();
  */
 export function useLiveReview(tabId: string | null, running: boolean): void {
 	const rpc = useTabRpc();
-	// A tab waiting for an account has no omp to ask.
-	const awaitsAccount = useTabAwaitsAccount(tabId);
-	const asks = running && !awaitsAccount;
+	const available = useReviewAvailable(tabId);
+	const asks = running && available;
 	useEffect(() => {
 		if (!asks) return;
 		const key = tabId ?? "";

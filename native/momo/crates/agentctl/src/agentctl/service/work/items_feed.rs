@@ -53,6 +53,8 @@ fn integer(v: &Value, min: u64, max: u64) -> R<u64> {
         .ok_or_else(invalid)
 }
 
+const CURSOR: &[&str] = &["at", "number"];
+
 fn keys(v: &Value, allowed: &[&str]) -> R<()> {
     if v.as_object()
         .is_some_and(|obj| obj.keys().all(|key| allowed.contains(&key.as_str())))
@@ -61,6 +63,15 @@ fn keys(v: &Value, allowed: &[&str]) -> R<()> {
     } else {
         Err(invalid())
     }
+}
+
+// A newer host can add fields to replies. Never copy its additions into a follow-up request.
+fn reply_fields(value: &mut Value, known: &[&str]) -> R<()> {
+    value
+        .as_object_mut()
+        .ok_or_else(invalid)?
+        .retain(|key, _| known.contains(&key.as_str()));
+    Ok(())
 }
 
 enum Query<'a> {
@@ -137,7 +148,7 @@ impl<'a> Query<'a> {
                 let before = v
                     .get("before")
                     .map(|c| -> R<_> {
-                        keys(c, &["at", "number"])?;
+                        keys(c, CURSOR)?;
                         let at = c["at"]
                             .as_i64()
                             .filter(|n| n.unsigned_abs() <= MAX_SAFE)
@@ -659,7 +670,8 @@ impl AgentControl {
             return self.answer_items_v2(query, false).await;
         }
         let device = text(&device, 256)?;
-        let answer: Value = if self.host.native_services() {
+        let page = matches!(query, Query::Page { .. });
+        let mut answer: Value = if self.host.native_services() {
             if matches!(query, Query::Feed(_))
                 && let Some(cached) = {
                     let across = self.across();
@@ -689,6 +701,9 @@ impl AgentControl {
         };
         if answer["protocol"] != 2 {
             return fail("The paired computer did not answer the protocol 2 item query.");
+        }
+        if page && let Some(next) = answer.get_mut("next").filter(|v| !v.is_null()) {
+            reply_fields(next, CURSOR)?;
         }
         Ok(answer)
     }
@@ -930,7 +945,7 @@ impl AgentControl {
         }
         let device = text(&device, 256)?;
         validate_change(&request)?;
-        let result: Value = if self.host.native_services() {
+        let mut result: Value = if self.host.native_services() {
             // The live link authenticates the host and refuses an offline mutation
             // before sending it. Never retry an unacknowledged change via the port.
             self.host
@@ -954,20 +969,22 @@ impl AgentControl {
                 )
                 .await?
         };
-        keys(&result, &["refused", "itemBatchResult"])?;
-        if result
-            .get("refused")
-            .is_some_and(|v| v != "question_changed")
+        // A legacy state snapshot cannot confirm a write, even when the expected receipt is empty.
+        if result.get("state").is_some()
+            || result
+                .get("refused")
+                .is_some_and(|v| v != "question_changed")
             || (request["action"] == "itemBatch") != result.get("itemBatchResult").is_some()
         {
             return fail("The paired computer did not confirm the item change.");
         }
-        if let Some(batch) = result.get("itemBatchResult") {
-            keys(batch, &["ids", "changed", "refused"])?;
+        reply_fields(&mut result, &["refused", "itemBatchResult"])?;
+        if let Some(batch) = result.get_mut("itemBatchResult") {
+            reply_fields(batch, &["ids", "changed", "refused"])?;
             if batch["ids"] != request["ids"]
-                || !batch["changed"].as_array().is_some_and(|rows| {
-                    rows.iter().all(|r| {
-                        keys(r, &["id", "version"]).is_ok()
+                || !batch["changed"].as_array_mut().is_some_and(|rows| {
+                    rows.iter_mut().all(|r| {
+                        reply_fields(r, &["id", "version"]).is_ok()
                             && r["id"].is_string()
                             && r["version"].as_u64().is_some()
                     })

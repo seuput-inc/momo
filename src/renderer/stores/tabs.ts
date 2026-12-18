@@ -122,7 +122,7 @@ import {
 	setFocusedSessionRuntime,
 	useRuntimeTabId,
 } from "./session-runtime-context";
-import { installTabReadyGate, READY_WAIT_CAP_MS } from "./tab-ready-gate";
+import { installTabLookup, installTabReadyGate, READY_WAIT_CAP_MS } from "./tab-ready-gate";
 import { ensureTabRuntime, replaceTabRuntime } from "./tab-runtime";
 import { toast, toastError } from "./toast";
 import { CLOSED_FILE_VIEW, useUiStore } from "./ui";
@@ -137,6 +137,7 @@ export interface SessionTab {
 	kind: SessionKind;
 	/** Execution backend bound to this tab; absent defaults to stock OMP. */
 	backend?: IpcAgentBackendId;
+	agentControlReview?: true;
 	accountId?: string;
 	modelId?: string;
 	/** For display while waiting for an older host's catalog. Never a model id or snapshot field. */
@@ -737,6 +738,7 @@ function projectSessionTab(
 			: previous?.backend !== undefined
 				? { backend: previous.backend }
 				: {}),
+		...(info.agentControlReview === true ? { agentControlReview: true as const } : {}),
 		// The core sends the handle it holds on every snapshot; a backend switch drops it there, so none is kept here.
 		resumeHandle: info.resumeHandle,
 		placeholder: info.placeholder ?? previous?.placeholder,
@@ -2510,6 +2512,7 @@ useTabsStore.subscribe(state => {
 // A command for a tab whose omp is still starting waits for it (tab-runtime.ts): a new session's composer works at
 // once and the first message leaves when the omp is ready. A tab that is gone, failed or exited releases it too;
 // the command then fails the way it always did, and the composer restores the draft.
+installTabLookup(tabId => useTabsStore.getState().tabs.find(tab => tab.id === tabId));
 installTabReadyGate(tabId => {
 	// A tab waiting for another omp to let go of its session opens it by itself, then starts: its commands wait too.
 	const starting = () => {

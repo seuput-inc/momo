@@ -15,7 +15,7 @@ use super::events::Sink;
 use super::frame::Frame;
 use super::link::{Ask, Link, Push};
 use super::router::{self, Connection};
-use super::{Activity, Caller, SessionState, TabSnapshot, Tuning, View};
+use super::{Activity, Caller, PushParams, SessionState, Tuning, View};
 use crate::fs::disk::make_temp_dir;
 
 /// A table of `captured.json`.
@@ -54,12 +54,18 @@ fn resolved_and_watched_states_match_the_control_backend() {
         assert_eq!(json!(View::from(tab)), answer);
         let mut facts = json!({
             "tabId":"t", "title":"task title", "status":status, "busy":busy, "resuming":resuming,
-            "hasAsk":ask, "hidden":false
+            "hasAsk":ask, "hidden":false, "usageTotal":42
         });
         let snapshot = |raw| {
-            serde_json::from_value::<TabSnapshot>(raw)
-                .unwrap()
-                .visible()
+            serde_json::from_value::<PushParams>(json!({
+                "server": 1, "seq": 2, "kind": "views", "tabs": [raw], "revision": 3
+            }))
+            .unwrap()
+            .tabs
+            .unwrap()
+            .pop()
+            .unwrap()
+            .visible()
         };
         assert_eq!(json!(snapshot(facts.clone()).unwrap()), answer);
         facts["hidden"] = json!(true);

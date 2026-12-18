@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { reviewReadsInFlightForTest, useAgentReviewStore } from "./agent-review";
+import type { ModelStore } from "./model";
+import { deleteSessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
+import { ensureTabRuntime } from "./tab-runtime";
 import { useTabsStore } from "./tabs";
 
 afterEach(() => {
@@ -23,6 +26,55 @@ it("asks nothing of a tab waiting for an account: no omp runs behind it", async 
 	useTabsStore.setState({ tabs: [{ id: "boss", cwd: "/p", status: "waiting", needsAccount: true } as never] });
 	await expect(useAgentReviewStore.getState().refresh("boss")).resolves.toBe(false);
 	expect(commandForTab).not.toHaveBeenCalled();
+});
+
+it("checks the hydrated runtime before the tab list catches up", async () => {
+	const commandForTab = vi.fn(async () => ({ success: true, data: { items: [] } }));
+	vi.stubGlobal("window", { omp: { rpc: { commandForTab } } });
+	ensureTabRuntime("early");
+	try {
+		sessionRuntimeStore<ModelStore>("early", "model")!.setState({ nativeBackend: true });
+		expect(await useAgentReviewStore.getState().refresh("early")).toBe(true);
+		expect(commandForTab).not.toHaveBeenCalled();
+	} finally {
+		deleteSessionRuntime("early");
+	}
+});
+
+it("reads a native session's children only when its host can answer, preserving earlier pushes", async () => {
+	const commandForTab = vi.fn(async () => ({ success: true, data: { items: [] } }));
+	vi.stubGlobal("window", { omp: { rpc: { commandForTab } } });
+	const status = {
+		tabId: "boss",
+		cwd: "/p",
+		kind: "agent",
+		status: "ready",
+		device: "peer",
+		backend: { kind: "provider_cli", provider: "codex" },
+	} as const;
+	const review = useAgentReviewStore.getState();
+	useTabsStore.getState().applyTabStatus(status);
+	review.apply({ tabId: "boss", items: [{ tabId: "kid" } as never] });
+	// No read is required for a strict reconnect pass to finish.
+	expect(await review.refresh("boss")).toBe(true);
+	expect(commandForTab).not.toHaveBeenCalled();
+	expect(useAgentReviewStore.getState().byTab.boss).toHaveLength(1);
+	useTabsStore.getState().applyTabStatus({ ...status, agentControlReview: true });
+	expect(await review.refresh("boss")).toBe(true);
+	expect(commandForTab).toHaveBeenCalledWith("boss", { type: "agent_control_review" });
+});
+
+it("checks the tab's backend before hydration, then follows an account switch", async () => {
+	const commandForTab = vi.fn(async () => ({ success: true, data: { roles: [{ id: "default" }] } }));
+	vi.stubGlobal("window", { omp: { rpc: { commandForTab } } });
+	const status = { tabId: "t", cwd: "/p", kind: "agent", status: "ready" } as const;
+	useTabsStore.getState().applyTabStatus({ ...status, backend: { kind: "direct_api", provider: "open_ai" } });
+	const runtime = ensureTabRuntime("t");
+	const request = { type: "get_model_roles" } as const;
+	expect(await runtime.command(request)).toMatchObject({ success: true, data: { roles: [] } });
+	expect(commandForTab).not.toHaveBeenCalled();
+	useTabsStore.getState().applyTabStatus({ ...status, backend: { kind: "omp" } });
+	expect(await runtime.command(request)).toMatchObject({ data: { roles: [{ id: "default" }] } });
 });
 
 it("notifies no subscriber when main pushes a list, costs and depth it already holds", () => {

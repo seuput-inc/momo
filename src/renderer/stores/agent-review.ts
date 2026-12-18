@@ -5,6 +5,7 @@
  * `agent_control_review` command. A local tab change retires obsolete waits before the next full push.
  * With the list comes what every session it opened runs on and has cost (`usage`), the landed ones included.
  */
+import { useEffect } from "react";
 import { create } from "zustand";
 import type {
 	AgentChildUsage,
@@ -15,7 +16,34 @@ import type {
 } from "../../shared/agent-control";
 import { parseWorkerResult } from "../../shared/agent-control";
 import { withChanged } from "../lib/same-value";
-import { type SessionTab, tabAwaitsAccount, useTabsStore } from "./tabs";
+import { supportsSessionRead } from "./tab-runtime";
+import { type SessionTab, useTabsStore } from "./tabs";
+
+export function useReviewAvailable(tabId: string | null): boolean {
+	return useTabsStore(state => {
+		const target = tabId ?? state.activeTabId;
+		return (
+			!target ||
+			supportsSessionRead(
+				target,
+				"agent_control_review",
+				state.tabs.find(tab => tab.id === target),
+			)
+		);
+	});
+}
+
+/** The board and its disclosure may mount before a paired host announces support. */
+export function useReviewOnMount(tabId: string | null): void {
+	const available = useReviewAvailable(tabId);
+	useEffect(() => {
+		ensureAgentReviewSubscription();
+		if (!tabId || !available) return;
+		// Both the board and its disclosure may already be mounted.
+		for (const read of reads) if (read.tabId === tabId && !read.overtaken) return;
+		void useAgentReviewStore.getState().refresh(tabId);
+	}, [tabId, available]);
+}
 
 interface AgentReviewStore {
 	/** Parent tab → the sessions it opened that still wait or run. */
@@ -84,8 +112,11 @@ export const useAgentReviewStore = create<AgentReviewStore>()((set, get) => ({
 		});
 	},
 	refresh: async tabId => {
-		// A tab waiting for an account has no omp to ask: the read waits for the account (the surfaces read again then).
-		if (tabAwaitsAccount(tabId)) return false;
+		const tab = useTabsStore.getState().tabs.find(tab => tab.id === tabId);
+		if (!supportsSessionRead(tabId, "agent_control_review", tab)) {
+			// Web resync counts only applicable reads. Preserve a push this host already sent.
+			return !tab?.needsAccount;
+		}
 		const before = get().byTab[tabId];
 		const read = { tabId, overtaken: false };
 		reads.add(read);

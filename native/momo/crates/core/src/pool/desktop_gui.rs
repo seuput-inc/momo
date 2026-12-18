@@ -272,6 +272,10 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             ))
         })
         .ok_or_else(disconnected)?;
+    // A paired page or an agent may still be looking at the previous account.
+    if !omp && kind == "get_model_roles" {
+        return Ok(json!({"roles":[]}));
+    }
     if matches!(
         kind,
         "transcribe_cancel" | "transcribe_audio" | "stt_prepare" | "stt_warm" | "stt_stream_start"
@@ -726,6 +730,40 @@ fn repository_page_commands_have_native_handlers() {
         }
     }
     assert!(checked >= 50);
+}
+
+#[tokio::test]
+async fn model_roles_use_only_a_supported_bridge_and_review_stays_available() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    let name = "model-roles-bridge";
+    let (task, mut calls) = crate::sidecar::register_test_bridge_lane(name);
+    ctx.name_lane("held", Some(name.into()));
+    crate::sidecar::unregister_test_lane(name);
+    let command = json!({"type":"get_model_roles","compact":true});
+    ctx.with(|pool| {
+        pool.entry_mut("held").unwrap().backend = Some(crate::agent::BackendId::ProviderCli(
+            crate::agent::ProviderCliKind::Codex,
+        ));
+    });
+    let roles = page(&ctx, "held", &json!({"command":command}))
+        .await
+        .unwrap();
+    assert_eq!(roles["data"], json!({"roles":[]}), "{roles}");
+    assert!(calls.try_recv().is_err());
+    ctx.with(|pool| {
+        let status = pool.tab_status(pool.entry("held").unwrap(), "/work");
+        assert_eq!(status.get("agentControlReview"), Some(&Value::Bool(true)));
+        pool.entry_mut("held").unwrap().backend = Some(crate::agent::BackendId::Omp);
+    });
+    super::desktop_control::command(&ctx, "held", command, Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(
+        calls.try_recv().unwrap(),
+        ("model_roles".into(), json!({"compact":true}))
+    );
+    ctx.name_lane("held", None);
+    task.await.unwrap();
 }
 
 #[tokio::test]

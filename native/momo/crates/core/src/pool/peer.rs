@@ -328,6 +328,8 @@ fn send_status(ctx: &Ctx, tab: &str, payload: &Value, only: Option<u64>) {
         }
         let mut state = payload["status"].as_str().unwrap_or(&e.status);
         let mut detail = payload.clone();
+        // This host answers review through desktop_control, even for a tab without a bridge.
+        detail["agentControlReview"] = Value::Bool(true);
         if state == "waiting" {
             state = "error";
             detail["needsAccount"] = json!(true);

@@ -43,6 +43,7 @@ struct Launch {
 }
 
 struct Endpoint {
+    local: front::Target,
     listener: TcpListener,
     queries: mpsc::Sender<page::Query>,
 }
@@ -51,6 +52,18 @@ struct Endpoint {
 const STATUS_PROBE: Duration = Duration::from_secs(2);
 
 impl Endpoint {
+    fn new(listener: TcpListener, queries: mpsc::Sender<page::Query>) -> io::Result<Self> {
+        let local = front::Target {
+            port: listener.local_addr()?.port(),
+            bearer: front::bearer()?,
+        };
+        Ok(Self {
+            local,
+            listener,
+            queries,
+        })
+    }
+
     /// `None`: the read passed its deadline and the server did not answer even its status (Orca's dead scan
     /// worker, 25 Nov 2026): its loop is stuck, so the caller replaces it. A server that still answers its status
     /// was only slow, and the read fails as before.
@@ -58,15 +71,10 @@ impl Endpoint {
         &self,
         p: front::Fetch,
     ) -> Result<Option<Box<serde_json::value::RawValue>>, Fault> {
-        let port = self
-            .listener
-            .local_addr()
-            .map_err(|e| Fault::new("stats_api_error", e.to_string()))?
-            .port();
         let read = async {
-            match front::fetch(port, p).await {
+            match front::fetch(&self.local, p).await {
                 Err(fault) if fault.code == front::TIMED_OUT => {
-                    if front::answers(port, STATUS_PROBE).await {
+                    if front::answers(&self.local, STATUS_PROBE).await {
                         Err(Fault::new("stats_api_error", fault.message))
                     } else {
                         Ok(None)
@@ -211,7 +219,11 @@ async fn database(
     }
 }
 
-async fn serving(host: &Host, input: ChildStdin, output: ChildStdout) -> io::Result<()> {
+async fn serving(host: &Host, mut input: ChildStdin, output: ChildStdout) -> io::Result<()> {
+    // Each worker gets its own credential via the private pipe, never argv, environment or logs.
+    let bearer = front::bearer()?;
+    input.write_all(bearer.as_bytes()).await?;
+    input.write_all(b"\n").await?;
     let mut output = BufReader::new(output);
     let mut buf = Vec::new();
     let upstream = loop {
@@ -219,14 +231,14 @@ async fn serving(host: &Host, input: ChildStdin, output: ChildStdout) -> io::Res
             return Ok(());
         }
         if let Some(port) = ready_port(&String::from_utf8_lossy(&buf)) {
-            break port;
+            break front::Target { port, bearer };
         }
         buf.clear();
     };
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     eprintln!("[stats-server] ready on http://{}", listener.local_addr()?);
     let (queries, rx) = mpsc::channel(16);
-    let endpoint = Arc::new(Endpoint { listener, queries });
+    let endpoint = Arc::new(Endpoint::new(listener, queries)?);
     {
         let mut state = host.state.lock().unwrap();
         state.budget.note_ready();
@@ -234,7 +246,7 @@ async fn serving(host: &Host, input: ChildStdin, output: ChildStdout) -> io::Res
     }
     host.ready.notify_waiters();
     tokio::select! {
-        result = front::serve(&endpoint.listener, upstream, &endpoint.queries) => result,
+        result = front::serve(&endpoint, upstream) => result,
         result = database(input, output, rx) => result,
     }
 }
@@ -510,7 +522,7 @@ mod tests {
     async fn a_read_pinning_the_old_listener_ends_when_its_worker_exits() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let (queries, worker) = mpsc::channel(1);
-        let endpoint = Endpoint { listener, queries };
+        let endpoint = Endpoint::new(listener, queries).unwrap();
         let p = serde_json::from_value(json!({"id": 1, "path": "/api/status"})).unwrap();
         let read = endpoint.fetch(p);
         tokio::pin!(read);

@@ -40,6 +40,20 @@ const onDevice: ModelInfo = { provider: "apple", id: "on-device", contextWindow:
 const opus: ModelInfo = { provider: "acme", id: "acme-opus-5", name: "Acme Opus 5" };
 
 describe("ensureServingDefault", () => {
+	it("does not try to save a default on a session without role support", async () => {
+		const { rpc, calls } = fakeRpc(undefined);
+		calls.getModelRoles.mockResolvedValueOnce(ok({ roles: [] }));
+		expect(
+			await ensureServingDefault(rpc, null, {
+				providers: [acme],
+				configs: [],
+				models: [opus],
+				current: opus,
+			}),
+		).toEqual({ kind: "unchanged" });
+		expect(calls.setModelRole).not.toHaveBeenCalled();
+	});
+
 	it("moves a session that started on the on-device model to the connected provider and pins it", async () => {
 		const { calls, rpc } = fakeRpc(undefined);
 		const outcome = await ensureServingDefault(rpc, null, {

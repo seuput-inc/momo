@@ -2059,7 +2059,6 @@ fn listed_tabs(data: &RawValue) -> Option<std::collections::HashSet<String>> {
 }
 
 #[derive(Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
 struct DiskFullParams {
     #[serde(skip_serializing)]
     host: u64,

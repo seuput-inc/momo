@@ -40,12 +40,15 @@ export const ItemChangeRequestSchema = z.union([
 		})
 		.check(z.refine(r => (r.id === undefined) !== (r.ids === undefined))),
 ]);
-export const ItemChangeResultSchema = z.strictObject({
+// Requests reject unknown keys. Replies from another host version project only the fields we understand.
+export const ItemChangeResultSchema = z.object({
+	// A legacy state snapshot cannot confirm a compact write.
+	state: z.optional(z.never()),
 	refused: z.optional(z.literal("question_changed")),
 	itemBatchResult: z.optional(
-		z.strictObject({
+		z.object({
 			ids: texts,
-			changed: z.array(z.strictObject({ id: key, version: nat })),
+			changed: z.array(z.object({ id: key, version: nat })),
 			refused: z.nullable(text),
 		}),
 	),
@@ -53,7 +56,7 @@ export const ItemChangeResultSchema = z.strictObject({
 export const ITEMS_LINKED_MAX = 128;
 const sessionKey = boundedKey(32768);
 const protocol = z.literal(2);
-const cursor = z.strictObject({ at: z.int(), number });
+const cursorFields = { at: z.int(), number };
 export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
 	z.strictObject({ protocol, action: z.literal("itemsFeed"), since: z.optional(key) }),
 	z.strictObject({
@@ -70,7 +73,7 @@ export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
 		protocol,
 		action: z.literal("itemsPage"),
 		id: key,
-		before: z.optional(cursor),
+		before: z.optional(z.strictObject(cursorFields)),
 		unreadSince: z.optional(nat),
 	}),
 	z
@@ -177,7 +180,7 @@ const event = z.object({
 	link: optionalText,
 	state: optionalText,
 });
-const summary = z.strictObject({
+const summary = z.object({
 	...fields,
 	touched: z.number(),
 	askedAt: z.nullable(z.int()),
@@ -195,7 +198,7 @@ export type ListedBotsState = Omit<BotsState, "items" | "remote"> & {
 };
 const isClosed = (row: { status: string }) => row.status === "done" || row.status === "canceled";
 const open = summary.check(z.refine(r => !isClosed(r)));
-const counts = z.record(key, z.strictObject({ openCount: nat, closedTotal: nat, archiveRevision: nat }));
+const counts = z.record(key, z.object({ openCount: nat, closedTotal: nat, archiveRevision: nat }));
 const workerLive = z.object({
 	...tokenMeter,
 	tool: optionalText,
@@ -281,7 +284,7 @@ const room = z.object({
 		}),
 	),
 });
-const seed = z.strictObject({
+const seed = z.object({
 	...meta,
 	kind: z.literal("seed"),
 	version: key,
@@ -291,7 +294,7 @@ const seed = z.strictObject({
 	remote: z.optional(z.array(z.object({ device: key, name: text, online: z.boolean() }))),
 	rooms: z.optional(z.array(room)),
 });
-const delta = z.strictObject({
+const delta = z.object({
 	...meta,
 	kind: z.literal("delta"),
 	base: key,
@@ -302,14 +305,14 @@ const delta = z.strictObject({
 });
 const reply = {
 	itemsFeed: z.discriminatedUnion("kind", [seed, delta]),
-	itemsLinked: z.strictObject({
+	itemsLinked: z.object({
 		...meta,
-		links: z.array(z.strictObject({ session: sessionKey, number, title: text, doneId: z.optional(key) })),
+		links: z.array(z.object({ session: sessionKey, number, title: text, doneId: z.optional(key) })),
 	}),
-	itemsLive: z.strictObject({
+	itemsLive: z.object({
 		...meta,
 		live: z.array(
-			z.strictObject({
+			z.object({
 				...tokenMeter,
 				/** The item in progress (its id). */
 				item: key,
@@ -324,23 +327,11 @@ const reply = {
 			}),
 		),
 	}),
-	botHome: z.strictObject({
+	botHome: z.object({
 		...meta,
 		bot: key,
 		workers: z.array(worker),
-		live: z.array(
-			z.strictObject({
-				...tokenMeter,
-				item: key,
-				session: optionalText,
-				tool: optionalText,
-				detail: optionalText,
-				phase: optionalText,
-				model: optionalText,
-				progress: optionalText,
-				elapsed: z.optional(nat),
-			}),
-		),
+		live: z.array(z.extend(workerLive, { item: key, session: optionalText })),
 		routines: z.array(
 			// Older paired hosts send an extra ownership field on every routine.
 			z.object({
@@ -352,7 +343,7 @@ const reply = {
 		),
 		backgroundTasks: z.optional(
 			z.array(
-				z.strictObject({
+				z.object({
 					id: key,
 					title: text,
 					kind: z.enum(["terminal", "schedule", "task"]),
@@ -360,22 +351,22 @@ const reply = {
 				}),
 			),
 		),
-		identity: z.strictObject({
+		identity: z.object({
 			specialty: z.optional(z.nullable(text)),
 			soulExists: z.boolean(),
 			memoryExists: z.boolean(),
 		}),
 	}),
-	itemsPage: z.strictObject({
+	itemsPage: z.object({
 		...meta,
 		closed: z.array(summary.check(z.refine(isClosed))).check(z.maxLength(50)),
 		closedTotal: nat,
 		/** Excludes canceled rows. Older hosts only provide the combined total. */
 		doneTotal: z.optional(nat),
-		next: z.nullable(cursor),
+		next: z.nullable(z.object(cursorFields)),
 		unreadTotal: z.optional(nat),
 	}),
-	itemDetail: z.strictObject({
+	itemDetail: z.object({
 		...meta,
 		item: details,
 		events: z.array(event).check(z.maxLength(50)),
@@ -383,7 +374,7 @@ const reply = {
 		beforeEvent: z.nullable(positive),
 		afterEvent: z.nullable(positive),
 	}),
-	itemReceipt: z.strictObject({
+	itemReceipt: z.object({
 		...meta,
 		outcome: z.enum(["answered", "commented", "changed", "question_changed", "unknown"]),
 	}),

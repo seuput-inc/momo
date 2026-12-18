@@ -7,7 +7,7 @@ import { exitApp, fixtureOmp, launchApp, openDestination } from "./harness";
 
 /**
  * Stand-in for the user's `@oh-my-pi/omp-stats`, loaded by the real
- * resources/gui-bridge/stats-host.ts: `startServer` binds only once the test
+ * resources/gui-bridge/stats-host.ts: the server module loads only once the test
  * creates the gate file, so the app sees a stats server that comes up late.
  */
 const FAKE_STATS = `
@@ -23,27 +23,22 @@ const OVERVIEW = {
 	timeSeries: [],
 };
 const SYNC = { sync: { phase: "idle", current: 0, total: 0, lastSyncedAt: 1 } };
-export async function startServer(port: number, hostname: string) {
-	const gate = process.env.MOMO_TEST_STATS_GATE ?? "";
-	const { promise, resolve } = Promise.withResolvers<void>();
-	const poll = setInterval(async () => {
-		if (await Bun.file(gate).exists()) resolve();
-	}, 100);
-	await promise;
-	clearInterval(poll);
-	const server = Bun.serve({
-		port,
-		hostname,
-		fetch(req) {
-			const { pathname } = new URL(req.url);
-			if (pathname === "/api/stats/overview") return json(OVERVIEW);
-			if (pathname === "/api/sync" || pathname === "/api/status") return json(SYNC);
-			return json({});
-		},
-	});
-	return { hostname, port: server.port, stop: () => server.stop(true) };
+const gate = process.env.MOMO_TEST_STATS_GATE ?? "";
+const { promise, resolve } = Promise.withResolvers<void>();
+const poll = setInterval(async () => {
+	if (await Bun.file(gate).exists()) resolve();
+}, 100);
+await promise;
+clearInterval(poll);
+export function handleApi(req: Request) {
+	const { pathname } = new URL(req.url);
+	if (pathname === "/api/stats/overview") return json(OVERVIEW);
+	if (pathname === "/api/sync" || pathname === "/api/status") return json(SYNC);
+	return json({});
 }
-export const formatStatsDashboardUrl = (hostname: string, port: number) => \`http://\${hostname}:\${port}\`;
+export function setStatsJudgeProvider() {}
+export function getTimeRangeConfig() { return {}; }
+export const statsLive = () => ({ start() {} });
 export function closeDb() {}
 `;
 
@@ -65,23 +60,16 @@ test("a stats server that binds late fills the open stats page with no reload", 
 		JSON.stringify({
 			name: "@oh-my-pi/omp-stats",
 			type: "module",
-			exports: { ".": "./index.ts", "./db": "./rest.ts", "./aggregator": "./rest.ts", "./live": "./rest.ts" },
+			exports: {
+				"./server": "./index.ts",
+				"./frustration": "./index.ts",
+				"./db": "./index.ts",
+				"./aggregator": "./index.ts",
+				"./live": "./index.ts",
+			},
 		}),
 	);
 	await fs.writeFile(path.join(stats, "index.ts"), FAKE_STATS);
-	await fs.writeFile(
-		path.join(stats, "rest.ts"),
-		"export function getTimeRangeConfig() { return {}; }\nexport const statsLive = () => ({ start() {} });\n",
-	);
-	// stats-host also loads stock's frustration judge from the agent package.
-	const agentPackage = path.join(modules, "pi-coding-agent");
-	const manifest = JSON.parse(await fs.readFile(path.join(agentPackage, "package.json"), "utf8"));
-	manifest.exports["./judgment/standalone"] = "./judgment.ts";
-	await fs.writeFile(path.join(agentPackage, "package.json"), JSON.stringify(manifest));
-	await fs.writeFile(
-		path.join(agentPackage, "judgment.ts"),
-		"export async function openStandaloneJudge() { return { judge: null }; }\n",
-	);
 	const gate = path.join(profile, "stats-gate");
 	const app = await launchApp({
 		project,

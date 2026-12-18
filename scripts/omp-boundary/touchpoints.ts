@@ -2185,14 +2185,17 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		area: "helper",
 		contract: "internal",
 		summary:
-			"Independent Bun processes that load stock modules: the stats server (`@oh-my-pi/omp-stats` and its db, aggregator and live modules), the judge for stats and pi-catalog's provider-models for the boot catalog.",
+			"Independent Bun processes that load stock modules: stock stats API, db, aggregator and live modules, the judge for stats and pi-catalog's provider-models for the boot catalog.",
 		files: [
 			"resources/gui-bridge/stats-host.ts",
 			"resources/gui-bridge/boot-model.ts",
 			"native/momo/crates/core/src/stats/bot.rs",
 		],
 		stock: [
-			"@oh-my-pi/omp-stats",
+			"@oh-my-pi/omp-stats/server",
+			"@oh-my-pi/omp-stats/frustration",
+			"handleApi",
+			"setStatsJudgeProvider",
 			"@oh-my-pi/omp-stats/db",
 			"@oh-my-pi/omp-stats/aggregator",
 			"@oh-my-pi/omp-stats/live",

@@ -589,6 +589,14 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		// Each candidate model once on the wire (a host with many providers sent a paired device 882 KB of repeats).
 		getModelRoles: async () => {
 			const response = await rpcCommand({ type: "get_model_roles", compact: true });
+			// A paired host can still have switched its session while this read was in flight.
+			if (
+				!response.success &&
+				(response.code === "unsupported_backend_command" ||
+					/only available on the \w+ backend\b/i.test(response.error))
+			) {
+				return { type: "response", command: response.command, success: true, data: { roles: [] } };
+			}
 			return response.success ? { ...response, data: expandModelRoles(response.data) } : response;
 		},
 		setModelRole: (role, modelId) => rpcCommand({ type: "set_model_role", role, modelId }),

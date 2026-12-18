@@ -71,3 +71,29 @@ describe("a tab waiting for an account", () => {
 		expect(command).toHaveBeenCalledWith({ type: "agent_control_review", live: true });
 	});
 });
+
+it("starts and stops live review with the target session's host support", async () => {
+	const tab = {
+		id: "t1",
+		cwd: "/p",
+		status: "running",
+		kind: "agent",
+		unreadDone: false,
+		backend: { kind: "direct_api", provider: "open_ai" },
+	} as const;
+	const seedHost = (supported: boolean) =>
+		useTabsStore.setState({
+			tabs: [{ ...tab, ...(supported ? { agentControlReview: true as const } : {}) }],
+			activeTabId: "t1",
+		});
+	seedHost(false);
+	act(() => root.render(<Probe />));
+	await advance(6_000);
+	expect(command).not.toHaveBeenCalled();
+	act(() => seedHost(true));
+	await advance(2_000);
+	expect(command).toHaveBeenCalledTimes(1);
+	act(() => seedHost(false));
+	await advance(6_000);
+	expect(command).toHaveBeenCalledTimes(1);
+});

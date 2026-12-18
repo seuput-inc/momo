@@ -151,6 +151,35 @@ describe("work board without a review section", () => {
 });
 
 describe("work board opened sessions", () => {
+	it("reads once when a paired host first announces native review support", async () => {
+		await mount();
+		commandForTab.mockClear();
+		const announce = (supported: boolean) =>
+			act(async () => {
+				useTabsStore.setState({
+					tabs: [
+						{
+							id: "t1",
+							cwd: "/w",
+							status: "ready",
+							kind: "agent",
+							unreadDone: false,
+							device: "peer",
+							backend: { kind: "provider_cli", provider: "codex" },
+							...(supported ? { agentControlReview: true as const } : {}),
+						},
+					],
+				});
+			});
+		const reads = () => commandForTab.mock.calls.filter(([, sent]) => sent.type === "agent_control_review");
+		await announce(false);
+		expect(reads()).toHaveLength(0);
+		await announce(true);
+		expect(reads()).toHaveLength(1);
+		await announce(true);
+		expect(reads()).toHaveLength(1);
+	});
+
 	// The children that wait for an answer are rows of Needs you; the others, with the fold of the finished, of Now.
 	const opened = () => pane.querySelector('[data-board-section="now"]');
 	const needs = () => pane.querySelector('[data-board-section="needs"]');

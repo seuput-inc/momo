@@ -5,7 +5,7 @@ import { createAutopilotStore } from "./autopilot";
 import { type ComposerStore, createComposerStore } from "./composer";
 import { createExtensionUiStore } from "./extension-ui";
 import { createMessagesStore, type MessagesStore } from "./messages";
-import { createModelStore } from "./model";
+import { createModelStore, type ModelStore } from "./model";
 import { createQueueStore } from "./queue";
 import { createSessionStore, type SessionStore } from "./session";
 import {
@@ -20,7 +20,7 @@ import {
 import { createSettingsStore } from "./settings";
 import { createSubagentGraphStore } from "./subagent-graph";
 import { createSubagentsStore, type SubagentsStore } from "./subagents";
-import { tabReady } from "./tab-ready-gate";
+import { tabForCommand, tabReady } from "./tab-ready-gate";
 import { createTodoStore } from "./todo";
 import { createToolsStore } from "./tools";
 
@@ -62,6 +62,18 @@ export function bindRestartCuts(messages: StoreApi<MessagesStore>, subagents: St
 	apply(messages.getState());
 }
 
+/** The desktop can serve reviews itself. Older hosts and model roles need the session bridge. */
+export function supportsSessionRead(
+	tabId: string,
+	command: "get_model_roles" | "agent_control_review",
+	tab = tabForCommand(tabId),
+): boolean {
+	if (tab?.needsAccount) return false;
+	if (command === "agent_control_review" && tab?.agentControlReview) return true;
+	if (tab?.backend) return tab.backend.kind === "omp";
+	return sessionRuntimeStore<ModelStore>(tabId, "model")?.getState().nativeBackend !== true;
+}
+
 export function createTabRuntime(tabId: string): SessionRuntime {
 	let generation = 0;
 	const command = async (rpcCommand: RpcCommand, timeoutMs?: number): Promise<RpcResponse> => {
@@ -93,6 +105,17 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 		if (starting) {
 			await starting;
 			if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
+		}
+		if (
+			(rpcCommand.type === "get_model_roles" || rpcCommand.type === "agent_control_review") &&
+			!supportsSessionRead(tabId, rpcCommand.type)
+		) {
+			return {
+				type: "response",
+				command: rpcCommand.type,
+				success: true,
+				data: rpcCommand.type === "get_model_roles" ? { roles: [] } : null,
+			};
 		}
 		const response = await window.omp.rpc.commandForTab(tabId, rpcCommand, timeoutMs);
 		// Session metadata can retire a runtime before the host's receipt arrives. A turn
