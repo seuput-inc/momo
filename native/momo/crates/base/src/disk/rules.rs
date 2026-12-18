@@ -805,10 +805,12 @@ pub async fn plan(
             Verdict::Keep { .. } => None,
         };
         rows.push(PlanRow {
+            // A preview also describes the eventual branch action. Only a
+            // deletion has a fresh identity, which must still match the scan.
             delete_branch: candidate.retire_branch()
                 && identity
                     .as_ref()
-                    .is_some_and(|current| current.branch == candidate.target.branch),
+                    .is_none_or(|current| current.branch == candidate.target.branch),
             candidate,
             rule_reasons,
             last_activity_at,
@@ -1643,6 +1645,9 @@ mod tests {
         // Squash-merged: in the default branch by content, with a commit of its own (Orca's `merged`).
         git_run(&repo, &["merge", "-q", "--squash", "omp/agent/merged"]);
         git_run(&repo, &["commit", "-q", "-m", "squash merged"]);
+        let (_, personal) = super::super::removal::tests::repo_with(&root, "personal", "personal");
+        let (_, unused) =
+            super::super::removal::tests::repo_with(&root, "unused", "momo/agent/unused");
         let file = root.join("cleanup.json");
         let git = crate::git::run::test_support::git();
         let targets = vec![
@@ -1658,6 +1663,20 @@ mod tests {
                 repo: Some(repo.to_string_lossy().into_owned()),
                 repo_name: None,
                 branch: Some("omp/agent/merged".into()),
+                main: false,
+            },
+            Target {
+                path: personal.to_string_lossy().into_owned(),
+                repo: Some(repo.to_string_lossy().into_owned()),
+                repo_name: None,
+                branch: Some("personal".into()),
+                main: false,
+            },
+            Target {
+                path: unused.to_string_lossy().into_owned(),
+                repo: Some(repo.to_string_lossy().into_owned()),
+                repo_name: None,
+                branch: Some("momo/agent/unused".into()),
                 main: false,
             },
         ];
@@ -1699,6 +1718,8 @@ mod tests {
             }
         );
         assert!(plan_now.rows[1].delete_branch);
+        assert!(!plan_now.rows[2].delete_branch);
+        assert!(plan_now.rows[3].delete_branch);
         // Three hours on, it matches; activity never counts from before the upgrade.
         let later = now + 3 * 3_600_000;
         let plan_later = plan(
@@ -1731,6 +1752,8 @@ mod tests {
                 }
             );
             assert!(plan_later.rows[1].identity.is_some());
+            assert!(plan_later.rows[1].delete_branch);
+            assert!(!plan_later.rows[2].delete_branch);
         }
         #[allow(clippy::cast_precision_loss)]
         let floor = upgraded as f64;
