@@ -82,7 +82,9 @@ test("renames the host from the device, the host itself and the device from the 
 				.toBe("Office desk");
 			await shoot(client as RemoteInstance, "host-renamed");
 			await a.getByRole("button", { name: /^(Back to session|세션으로 돌아가기)$/ }).click();
-			await expect(a.locator(`[data-sidebar-device="${hostId}"]`)).toContainText("Office desk");
+			const device = a.locator(`[data-sidebar-device="${hostId}"]`);
+			await expect(device.getByText("Office desk", { exact: true })).toBeVisible();
+			await expect(device).toContainText("Office desk");
 		});
 
 		await test.step("the name survives A's relaunch and reconnect", async () => {
