@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 
-use crate::disk::tree::write_atomic_if;
+use crate::disk::tree::write_durable_bytes;
 
 const VAULT_DIR_NAME: &str = ".vault";
 const KEY_FILE_NAME: &str = "master.key";
@@ -219,7 +219,7 @@ impl SecretVault {
         blob.extend_from_slice(SECRET_HEADER);
         blob.extend_from_slice(&nonce_bytes);
         blob.extend_from_slice(&ciphertext);
-        write_atomic_if(&path, &blob, Some(0o600), 0o700, &|| true)
+        write_durable_bytes(&path, &blob, Some(0o600), 0o700)
             .map_err(|fault| format!("failed to persist encrypted secret: {}", fault.message))?;
         Ok(())
     }

@@ -443,7 +443,21 @@ pub fn write_durable(
     file: &Path,
     write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
 ) -> Result<(), Fault> {
-    write_durable_checked(file, write, |_| Ok(()))
+    write_durable_checked(file, Some(0o600), write, |_| Ok(()))
+}
+
+/// Like `write_atomic_if` for profile state that must survive a power loss.
+/// A linked config is written at its resolved target with the original mode.
+pub fn write_durable_bytes(
+    file: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    dir_mode: u32,
+) -> Result<(), Fault> {
+    if let Some(parent) = file.parent() {
+        make_dirs(parent, dir_mode)?;
+    }
+    write_durable_checked(file, mode, |writer| writer.write_all(bytes), |_| Ok(()))
 }
 
 /// A transient access error must never look like an absent primary or backup.
@@ -494,6 +508,7 @@ pub fn write_json<T: serde::de::DeserializeOwned>(
     }
     write_durable_checked(
         file,
+        Some(0o600),
         |writer| writer.write_all(bytes),
         |temp| {
             let staged = fs::read(temp).map_err(|e| fault(&e, "read", temp))?;
@@ -513,15 +528,22 @@ pub fn write_json<T: serde::de::DeserializeOwned>(
 
 fn write_durable_checked(
     file: &Path,
+    mode: Option<u32>,
     write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
     check: impl FnOnce(&Path) -> Result<(), Fault>,
 ) -> Result<(), Fault> {
-    let (mut staged, handle) = atomic_temp(file, Some(0o600))?;
+    let (mut staged, handle) = atomic_temp(file, mode)?;
     let mut writer = io::BufWriter::with_capacity(256 * 1024, handle);
     write(&mut writer)
         .and_then(|()| writer.flush())
-        .and_then(|()| writer.get_ref().sync_all())
         .map_err(|e| fault(&e, "write", &staged.path))?;
+    if let Some(mode) = mode {
+        chmod(&staged.path, mode)?;
+    }
+    writer
+        .get_ref()
+        .sync_all()
+        .map_err(|e| fault(&e, "fsync", &staged.path))?;
     drop(writer);
     check(&staged.path)?;
     #[cfg(windows)]
@@ -565,6 +587,29 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_failed_file_sync_cannot_publish_the_staged_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile");
+        write_durable_bytes(&path, b"good", Some(0o600), 0o700).unwrap();
+        let error = write_durable(&path, |writer| {
+            writer.write_all(b"new")?;
+            writer.flush()?;
+            // Make the actual sync fail after a successful write. Unix cannot sync a
+            // pipe and Windows requires a writable handle for FlushFileBuffers.
+            #[cfg(unix)]
+            let unsyncable = fs::File::from(std::os::fd::OwnedFd::from(io::pipe()?.1));
+            #[cfg(windows)]
+            let unsyncable = fs::File::open(&path)?;
+            *writer.get_mut() = unsyncable;
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.message.contains("fsync"), "{error:?}");
+        assert_eq!(fs::read(&path).unwrap(), b"good");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

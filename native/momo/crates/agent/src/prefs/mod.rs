@@ -207,6 +207,16 @@ fn recover(file: &Path, bytes: &[u8]) -> Result<Store, Fault> {
 /// One recovery report for the profile's stores. Registry backups and older
 /// preferences without a savedAt field use the backup file's modification time.
 pub(crate) fn record_recovery(file: &Path, aside: &Path, restored: bool, backup_at: Option<i64>) {
+    let action = if restored {
+        "restored from backup"
+    } else {
+        "reset to defaults"
+    };
+    eprintln!(
+        "momo-core: {} {action}, damaged file preserved as {}",
+        file.file_name().unwrap_or_default().to_string_lossy(),
+        aside.file_name().unwrap_or_default().to_string_lossy()
+    );
     let backup_at = backup_at.or_else(|| {
         if !restored {
             return None;

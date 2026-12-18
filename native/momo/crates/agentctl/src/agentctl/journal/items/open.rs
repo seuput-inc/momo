@@ -44,7 +44,12 @@ fn enable_wal(db: &Connection) -> io::Result<()> {
     if journal != "wal" {
         return Err(invalid("could not enable the items write-ahead log"));
     }
-    Ok(())
+    // The writer stays open. Checkpoint passively at about 1 MiB of 4 KiB pages.
+    // A reader may pin a larger log. Reclaim the excess on reuse once it lets go.
+    db.pragma_update(None, "wal_autocheckpoint", 256)
+        .map_err(sql)?;
+    db.pragma_update(None, "journal_size_limit", 1024 * 1024)
+        .map_err(sql)
 }
 
 fn initialize(db: &mut Connection, original: Option<&str>) -> io::Result<()> {
@@ -445,6 +450,44 @@ fn items_wal_does_not_mark_an_invalid_database_as_committed() {
     assert_eq!(fs::read(&path).unwrap(), before);
     assert!(!file.with_extension("sqlite3.committed").exists());
     assert!(!fs::metadata(&file).unwrap().permissions().readonly());
+}
+
+#[cfg(test)]
+#[test]
+fn items_wal_reclaims_a_pinned_log_on_reuse_without_reopening_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("items.json");
+    let wal = file.with_extension("sqlite3-wal");
+    let wal_len = || File::open(&wal).unwrap().metadata().unwrap().len();
+    let mut items = Items::new(Some(file.clone())).unwrap();
+    let reader = Connection::open(file.with_extension("sqlite3")).unwrap();
+    let count = || {
+        reader
+            .query_row("SELECT count(*) FROM item", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    reader.execute_batch("BEGIN").unwrap();
+    assert_eq!(count(), 0);
+    let payload = "x".repeat(1280 * 1024);
+    items
+        .add(
+            serde_json::from_value(serde_json::json!({
+                "id":"i","bot":"b","number":1,"session":"s","title":"task",
+                "status":"working","description":payload
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(count(), 0);
+    assert!(wal_len() > 1024 * 1024);
+    reader.execute_batch("COMMIT").unwrap();
+
+    // The first commit can now finish the checkpoint. The next starts a new WAL cycle.
+    items.new_board("one");
+    items.new_board("two");
+    assert!(wal_len() <= 1024 * 1024);
+    assert_eq!(count(), 1);
+    assert_eq!(items.committed_get("i").unwrap().description, Some(payload));
 }
 
 #[cfg(test)]

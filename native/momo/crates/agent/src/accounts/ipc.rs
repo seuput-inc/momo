@@ -260,10 +260,7 @@ pub fn agent_call(channel: &str, args: &[Value]) -> Result<Value, Fault> {
     let answer = match channel {
         "accounts:verify" if requests_catalog_refresh(args) => return force_catalogs(&reg),
         "accounts:list" => to_ipc_value(&account_snapshot(&reg)?)?,
-        "orchestration:get" => to_ipc_value(
-            &reg.orchestration_get()
-                .map_err(|err| Fault::new("corrupt_orchestration_store", err))?,
-        )?,
+        "orchestration:get" => to_ipc_value(&reg.orchestration_get_checked()?)?,
         "orchestration:update" => {
             let raw = args.first().filter(|v| !v.is_null()).ok_or_else(|| {
                 Fault::new(
@@ -567,10 +564,7 @@ pub fn ipc_accounts_remove(ctx: IpcContext, args: Vec<Value>) -> Handled {
 pub fn ipc_orchestration_get(ctx: IpcContext, _args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let reg = registry_for(ctx.user_data.as_deref());
-        let orch = reg
-            .orchestration_get()
-            .map_err(|err| Fault::new("corrupt_orchestration_store", err))?;
-        to_ipc_value(&orch)
+        to_ipc_value(&reg.orchestration_get_checked()?)
     })
 }
 
@@ -929,9 +923,7 @@ fn rpc_accounts_resolve_session(call: Call) -> Answer {
 
 fn rpc_orchestration_get(_call: Call) -> Answer {
     Box::pin(async move {
-        let orch = super::shared_registry()
-            .orchestration_get()
-            .map_err(|err| Fault::new("corrupt_orchestration_store", err))?;
+        let orch = super::shared_registry().orchestration_get_checked()?;
         Reply::json(&orch)
     })
 }

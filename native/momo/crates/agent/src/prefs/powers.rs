@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use yaml_edit::YamlNode;
 
 use super::{read_key, remove_key, write_key};
-use crate::disk::tree::write_atomic_if;
+use crate::disk::tree::write_durable_bytes;
 use crate::server::Fault;
 use crate::yaml;
 
@@ -119,7 +119,7 @@ fn reset_stock_powers(file: &Path) -> Result<Vec<String>, String> {
     let target =
         std::fs::canonicalize(file).map_err(|error| format!("{}: {error}", file.display()))?;
     let mode = file_mode(&target)?;
-    write_atomic_if(&target, doc.to_string().as_bytes(), mode, 0o700, &|| true)
+    write_durable_bytes(&target, doc.to_string().as_bytes(), mode, 0o700)
         .map_err(|fault| fault.message)?;
     Ok(removed)
 }

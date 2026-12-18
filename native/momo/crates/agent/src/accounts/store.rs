@@ -23,7 +23,8 @@ use crate::agent::backends::direct_api::validate_direct_api_url;
 use crate::agent::journal::now_unix_ms;
 use crate::agent::service::redact_secrets;
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
-use crate::disk::tree::{quarantine, read_backup, read_optional, write_atomic_if, write_json};
+use crate::disk::tree::{quarantine, read_backup, read_optional, write_durable_bytes, write_json};
+use crate::server::Fault;
 
 use super::cleanup::{self, ProfileUsers};
 use super::models::{clean_catalog, curated_models_for, placeholder};
@@ -3319,7 +3320,7 @@ impl AccountRegistry {
         let root = temp.path().join(".gemini");
         prepare_agy_conversations(&self.user_data, &root).ok()?;
         let file = root.join(AGY_TOKEN);
-        if write_atomic_if(&file, text.as_bytes(), Some(0o600), 0o700, &|| true).is_err() {
+        if write_durable_bytes(&file, text.as_bytes(), Some(0o600), 0o700).is_err() {
             return None;
         }
         let identity = cli_profile_identity(kind, binary, temp.path(), windows).await?;
@@ -3674,11 +3675,27 @@ impl AccountRegistry {
     }
 
     /// Reads the persisted [`OrchestrationConfig`] and its monotonic revision.
-    /// Fails closed on corrupt `orchestration.json` (never silently treating it as empty).
     pub fn orchestration_get(&self) -> Result<OrchestrationGetResponse, String> {
+        self.orchestration_get_checked()
+            .map_err(|fault| fault.message)
+    }
+
+    /// Role resolution needs both documents. Keep the failing store's code through IPC.
+    pub(super) fn orchestration_get_checked(&self) -> Result<OrchestrationGetResponse, Fault> {
         let mut guard = self.state.relock();
-        self.ensure_accounts_loaded(&mut guard)?;
-        self.ensure_orchestration_loaded(&mut guard)?;
+        self.ensure_accounts_loaded(&mut guard).map_err(|err| {
+            Fault::new(
+                "corrupt_accounts_store",
+                format!("Cannot load {ACCOUNTS_FILE_NAME} for orchestration: {err}"),
+            )
+        })?;
+        self.ensure_orchestration_loaded(&mut guard)
+            .map_err(|err| {
+                Fault::new(
+                    "corrupt_orchestration_store",
+                    format!("Cannot load {ORCHESTRATION_FILE_NAME}: {err}"),
+                )
+            })?;
         Ok(OrchestrationGetResponse {
             config: orchestration_snapshot(&guard),
             revision: guard.orchestration_doc.revision,
@@ -4057,7 +4074,7 @@ fn copy_file_0600(src: &Path, dst: &Path) -> std::io::Result<()> {
         ));
     }
     let bytes = fs::read(src)?;
-    write_atomic_if(dst, &bytes, Some(0o600), 0o700, &|| true)
+    write_durable_bytes(dst, &bytes, Some(0o600), 0o700)
         .map_err(|fault| std::io::Error::other(fault.message))?;
     Ok(())
 }
