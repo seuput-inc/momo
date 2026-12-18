@@ -172,14 +172,16 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 				// A late acknowledgement never replays the turn or saves a default.
 				// Reconcile only from this runtime, never from the expired pick.
 				if (!res.ok) request.settle(false);
-				else if (request.current()) {
-					await refreshModelState(effectiveTabId, request.current);
-					const live = sessionRuntimeStore<ModelStore>(effectiveTabId, "model")?.getState();
-					if (request.current() && selectionMatches(live, selection)) {
-						recordTabSelection(effectiveTabId, selection);
-						request.settle(true);
-					}
-				}
+				else
+					request.lateSuccess(async () => {
+						const state = await refreshModelState(effectiveTabId, request.current);
+						if (!selectionMatches(state, selection)) return;
+						const live = sessionRuntimeStore<ModelStore>(effectiveTabId, "model")?.getState();
+						if (request.current() && selectionMatches(live, selection)) {
+							recordTabSelection(effectiveTabId, selection);
+							request.settle(true);
+						}
+					});
 				return false;
 			}
 			request.settle(res.ok);

@@ -39,10 +39,11 @@ export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 // per-tab queue. No further turn may use that runtime's old label until the
 // host answers, or a newer pick commits. A rejected retry proves nothing
 // about the earlier request.
-const modelRequests = new WeakMap<SessionRuntime, object[]>();
+type ModelRequest = { reconcile?: () => Promise<void> };
+const modelRequests = new WeakMap<SessionRuntime, ModelRequest[]>();
 export function beginModelRequest(tabId: string) {
 	const runtime = sessionRuntime(tabId);
-	const token = {};
+	const token: ModelRequest = {};
 	// A timed-out pick can still be refused while a retry is in front of it.
 	// Remove each refusal in place so subsequent retries cannot revive it.
 	const pending = (runtime && modelRequests.get(runtime)) ?? [];
@@ -52,6 +53,12 @@ export function beginModelRequest(tabId: string) {
 		runtime !== null && sessionRuntime(tabId) === runtime && modelRequests.get(runtime)?.at(-1) === token;
 	return {
 		current,
+		// A late success may be hidden behind a newer pick. Only a refusal
+		// of that pick makes the earlier receipt relevant again.
+		lateSuccess(reconcile: () => Promise<void>) {
+			token.reconcile = reconcile;
+			if (current()) void reconcile();
+		},
 		settle(committed: boolean) {
 			if (!runtime || modelRequests.get(runtime) !== pending) return;
 			if (committed) {
@@ -59,9 +66,11 @@ export function beginModelRequest(tabId: string) {
 				if (current()) modelRequests.delete(runtime);
 				return;
 			}
+			const wasCurrent = current();
 			const index = pending.indexOf(token);
 			if (index !== -1) pending.splice(index, 1);
 			if (!pending.length) modelRequests.delete(runtime);
+			else if (wasCurrent) void pending.at(-1)?.reconcile?.();
 		},
 	};
 }
