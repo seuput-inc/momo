@@ -144,6 +144,7 @@ impl Services {
             pending.spawn(async move {
                 let _ = svc.call("memsync.hostOnline", params).await;
             });
+            pending.spawn(crate::pool::peer::readopt(host.clone()));
         }
         *previous = hosts;
     }

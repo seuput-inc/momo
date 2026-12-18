@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::state::{Ctx, Entry, Pool, R};
-use super::{DESKTOP, ctx_of, desktop_control, desktop_gui, no_desktop, windows::Acquire};
+use super::{DESKTOP, ctx_of, desktop_control, desktop_gui, no_desktop, peer, windows::Acquire};
 use crate::hub::{self, Outcome};
+use crate::remote::devices::tab::RemoteTab;
 use crate::resume::{CONNECTIVITY_KIND, RESUME_KIND};
 use crate::server::Fault;
 
@@ -21,9 +22,16 @@ const NETWORK: u64 = 7;
 struct Owner {
     profile: PathBuf,
     link: bool,
-    launched: bool,
-    // A peer's marker belongs to its host service, never to a local tab with the same path.
+    /// Set once the launch has its windows and their saved tabs back.
+    launched: tokio::sync::watch::Sender<bool>,
+    /// Set once the launch has given its markers' turns their tabs back.
+    revived: tokio::sync::watch::Sender<bool>,
+    /// The machine's last `setAwaiting` for a tab while the pool has not applied it, and how many are on their way.
+    awaiting: HashMap<String, (bool, usize)>,
+    /// The launch markers of paired devices' turns, which name the device's own tab (`rtab`) for `open_tab`.
     peers: Vec<Value>,
+    /// Each tab's turn at the last `sync`: `true` while one runs, else the number of the last one that ended.
+    turns: HashMap<String, Value>,
     listeners: HashMap<u64, u64>,
     pending: HashMap<u64, oneshot::Sender<Value>>,
     timers: HashMap<(u64, u64), oneshot::Sender<()>>,
@@ -35,6 +43,10 @@ thread_local! {
 }
 
 pub(super) fn open(profile: PathBuf, link: bool) -> R<()> {
+    open_with(profile, link, hub::Local { ask, push })
+}
+
+fn open_with(profile: PathBuf, link: bool, owner: hub::Local) -> R<()> {
     OWNER.with_borrow_mut(|o| {
         *o = Owner {
             profile,
@@ -42,17 +54,31 @@ pub(super) fn open(profile: PathBuf, link: bool) -> R<()> {
             ..Default::default()
         }
     });
-    let owner = hub::Local { ask, push };
     hub::open_local(&CONNECTIVITY_KIND, NETWORK, &json!({}), owner)?;
     hub::open_local(
         &RESUME_KIND,
         RESUME,
         &json!({
-            "delays":[30000,120000,600000],"limitLookMs":600000,"quotaFallbackMs":900000,
-            "commandTimeoutMs":120000,"launchAttempts":3
+            "delays":waits("MOMO_RETRY_DELAYS_MS", &[30_000.0, 120_000.0, 600_000.0]),
+            "limitLookMs":waits("MOMO_LIMIT_LOOK_MS", &[600_000.0])[0],
+            "quotaFallbackMs":900000,"commandTimeoutMs":120000,"launchAttempts":3
         }),
         owner,
     )
+}
+
+/// The waits e2e runs shorten (comma-separated milliseconds). Anything unusable keeps the default.
+fn waits(name: &str, default: &[f64]) -> Vec<f64> {
+    parse_waits(std::env::var(name).ok().as_deref(), default)
+}
+
+fn parse_waits(raw: Option<&str>, default: &[f64]) -> Vec<f64> {
+    raw.unwrap_or_default()
+        .split(',')
+        .map(|ms| ms.trim().parse().ok())
+        .map(|ms| ms.filter(|ms: &f64| ms.is_finite() && *ms > 0.0))
+        .collect::<Option<_>>()
+        .unwrap_or_else(|| default.to_vec())
 }
 
 async fn call(id: u64, method: &str, value: Value) -> R<Value> {
@@ -89,7 +115,6 @@ pub(super) fn marked_tabs() -> HashSet<String> {
             .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(bytes).ok())
             .unwrap_or_default()
             .into_iter()
-            .filter(|row| row["peer"].is_null())
             .filter_map(|row| row["tab"].as_str().map(str::to_owned))
             .collect()
     })
@@ -100,6 +125,19 @@ async fn env(ctx: &Ctx, tab: &str) -> R<Value> {
     // A device tab may still be resolving its folder. Its host owns resumption.
     if let Some(rows) = facts.as_array_mut() {
         rows.retain(|row| row["device"].is_null());
+        for row in rows {
+            if let Some((device, _)) = row["tabId"].as_str().and_then(peer::owner) {
+                row["peer"] = json!(device);
+            }
+            // The pool hears a wait's start and end a step later than the machine decided it. Read before that,
+            // a wait that is over would be marked again.
+            if let Some(awaiting) = row["tabId"]
+                .as_str()
+                .and_then(|tab| OWNER.with_borrow(|o| Some(o.awaiting.get(tab)?.0)))
+            {
+                row["awaitingConnection"] = json!(awaiting);
+            }
+        }
     }
     let fact = facts
         .as_array()
@@ -113,10 +151,29 @@ async fn env(ctx: &Ctx, tab: &str) -> R<Value> {
     )
 }
 
+/// Waits until the launch has its windows and their saved tabs back; false when this desktop ends before.
+pub(super) async fn restored() -> bool {
+    let mut launched = OWNER.with_borrow(|o| o.launched.subscribe());
+    launched.wait_for(|launched| *launched).await.is_ok()
+}
+
+/// Waits until the launch has given the interrupted turns their tabs back; false when this desktop ends before.
+pub(super) async fn revived() -> bool {
+    let mut revived = OWNER.with_borrow(|o| o.revived.subscribe());
+    revived.wait_for(|revived| *revived).await.is_ok()
+}
+
 pub(super) async fn launch() -> R<()> {
-    if OWNER.with_borrow_mut(|o| std::mem::replace(&mut o.launched, true)) {
+    if OWNER.with_borrow(|o| o.launched.send_replace(true)) {
         return Ok(());
     }
+    let launched = relaunch().await;
+    // A launch that failed gives no more tabs back either: nobody waits for it.
+    OWNER.with_borrow(|o| o.revived.send_replace(true));
+    launched
+}
+
+async fn relaunch() -> R<()> {
     // Feed the initial link as an edge so an offline start arms recovery
     // even if the renderer misses the first online event.
     if !OWNER.with_borrow(|o| o.link) {
@@ -127,9 +184,52 @@ pub(super) async fn launch() -> R<()> {
 
 pub(super) async fn sync(ctx: &Ctx) -> R<()> {
     if !frozen(ctx) {
-        call(RESUME, "sync", json!({"env":env(ctx,"").await?})).await?;
+        peer::forget_reopened(ctx);
+        let mut env = env(ctx, "").await?;
+        if let Some(started) = missed_start(&env) {
+            call(RESUME, "sync", json!({"env":started})).await?;
+            // That turn can have ended a wait the facts read before it still show.
+            env = self::env(ctx, "").await?;
+        }
+        call(RESUME, "sync", json!({"env":env})).await?;
     }
     Ok(())
+}
+
+/// The facts as they stood when a turn started that has already ended. The pool syncs once per batch of a tab's
+/// events, and a short turn starts and ends within one, but the machine ends a launch marker and a held wait at a
+/// turn's start: without it the marker of a turn that went on would stay in the file and continue it again.
+fn missed_start(env: &Value) -> Option<Value> {
+    let facts = env["facts"].as_array()?;
+    let turns = facts.iter().filter_map(|fact| {
+        let turn = match &fact["running"] {
+            Value::Bool(true) => json!(true),
+            _ => fact["lastRun"]["id"].clone(),
+        };
+        Some((fact["tabId"].as_str()?.to_owned(), turn))
+    });
+    let turns: HashMap<_, _> = turns.collect();
+    let before = OWNER.with_borrow_mut(|o| std::mem::replace(&mut o.turns, turns.clone()));
+    let missed = |tab: &str| {
+        turns[tab].is_number()
+            && before
+                .get(tab)
+                .is_none_or(|turn| *turn != true && *turn != turns[tab])
+    };
+    if !turns.keys().any(|tab| missed(tab)) {
+        return None;
+    }
+    let mut env = env.clone();
+    for fact in env["facts"].as_array_mut()? {
+        if fact["tabId"].as_str().is_some_and(missed)
+            && let Some(fact) = fact.as_object_mut()
+        {
+            fact.insert("running".into(), json!(true));
+            fact.remove("lastRun");
+            fact.remove("retry");
+        }
+    }
+    Some(env)
 }
 
 pub(super) async fn status(ctx: &Ctx, tab: &str) -> R<()> {
@@ -173,11 +273,9 @@ fn marker_file() -> PathBuf {
 
 fn store(markers: &Value) -> R<()> {
     let mut rows = markers.as_array().cloned().unwrap_or_default();
-    if OWNER.with_borrow(|o| !o.peers.is_empty()) {
-        if enabled()? {
-            OWNER.with_borrow(|o| rows.extend_from_slice(&o.peers));
-        } else {
-            OWNER.with_borrow_mut(|o| o.peers.clear());
+    for row in rows.iter_mut().filter(|row| row["peer"].is_string()) {
+        if let Some((_, rtab)) = row["tab"].as_str().and_then(peer::owner) {
+            row["rtab"] = json!(rtab);
         }
     }
     let bytes = serde_json::to_vec(&rows).map_err(Fault::internal)?;
@@ -190,10 +288,24 @@ fn store(markers: &Value) -> R<()> {
 }
 
 async fn open_tab(ctx: &Ctx, m: &Value) -> R<Value> {
-    if !m["peer"].is_null() {
-        return Ok(Value::Null);
-    }
-    let Some(win) = ctx.with(|p| p.desktop.as_ref()?.published.first().copied()) else {
+    // A paired device's turn goes on in the device's own tab here, never in a window of this computer.
+    let device = m["peer"].as_str().map(|device| {
+        let rtab = OWNER.with_borrow(|o| {
+            let row = o
+                .peers
+                .iter()
+                .find(|row| row["peer"] == device && row["sessionPath"] == m["sessionPath"])?;
+            row["rtab"].as_str().map(str::to_owned)
+        });
+        let rtab = rtab.or_else(|| m["tab"].as_str().map(str::to_owned));
+        (device.to_owned(), rtab.unwrap_or_default())
+    });
+    let win = if device.is_some() {
+        Some(peer::HOST)
+    } else {
+        ctx.with(|p| p.desktop.as_ref()?.published.first().copied())
+    };
+    let Some(win) = win else {
         return Ok(Value::Null);
     };
     let tab = ctx.with(Pool::mint_tab_id);
@@ -221,7 +333,7 @@ async fn open_tab(ctx: &Ctx, m: &Value) -> R<Value> {
     let args = Acquire {
         win,
         tab: tab.clone(),
-        agent_opened: true,
+        agent_opened: device.is_none(),
         cwd: m["cwd"].as_str().unwrap_or_default().to_owned(),
         session_path: m["sessionPath"].as_str().map(str::to_owned),
         kind: m["kind"].as_str().unwrap_or("agent").to_owned(),
@@ -229,6 +341,11 @@ async fn open_tab(ctx: &Ctx, m: &Value) -> R<Value> {
         resume_handle: serde_json::from_value(m["resumeHandle"].clone()).ok(),
         ..Default::default()
     };
+    if let Some(key) = device {
+        return Ok(json!(
+            Box::pin(peer::revive(ctx, key, args, binding.as_ref())).await?
+        ));
+    }
     Ok(json!(
         Box::pin(ctx.acquire(args, binding.as_ref()))
             .await?
@@ -328,6 +445,27 @@ async fn command(ctx: &Ctx, item: &Value) -> R<Value> {
     })
 }
 
+/// The host holds a paired device tab's wait, scheduled retry and cut-off turn: the person's Cancel, Continue or
+/// Dismiss here goes there, and one that cannot reach it fails instead of only clearing this computer's row.
+async fn host_wait(ctx: &Ctx, tab: &str, op: &str) -> R<()> {
+    let Some(host) = ctx.with(|p| p.entry(tab)?.remote_tab()) else {
+        return Err(Fault::new(
+            "remote_offline",
+            "The device running this tab is offline",
+        ));
+    };
+    tell_host(&host, op).await
+}
+
+async fn tell_host(host: &std::sync::Arc<RemoteTab>, op: &str) -> R<()> {
+    match op {
+        "cancel" => host.cancel_host_wait().await,
+        "continue" => host.continue_host_cut().await,
+        _ => host.dismiss_host_cut().await,
+    }
+    .map_err(|error| Fault::new(error.code, error.message))
+}
+
 fn ask(_id: u64, q: &str, item: Value) -> hub::LocalFuture<R<Value>> {
     let q = q.to_owned();
     Box::pin(async move {
@@ -340,17 +478,23 @@ fn ask(_id: u64, q: &str, item: Value) -> hub::LocalFuture<R<Value>> {
                     .or_else(|| std::fs::read(file).ok())
                     .and_then(|bytes| serde_json::from_slice::<Vec<Value>>(&bytes).ok())
                     .unwrap_or_default();
-                let (peers, markers): (Vec<_>, Vec<_>) =
-                    rows.into_iter().partition(|m| m["peer"].is_string());
-                OWNER.with_borrow_mut(|o| o.peers = peers);
-                Ok(json!({"enabled":enabled()?,"markers":markers}))
+                let peers = rows.iter().filter(|m| m["peer"].is_string());
+                OWNER.with_borrow_mut(|o| o.peers = peers.cloned().collect());
+                Ok(json!({"enabled":enabled()?,"markers":rows}))
             }
             "look" | "settled" => env(&ctx, tab).await,
-            "hostWait" => Ok(json!({"handled":false,"env":env(&ctx,tab).await?})),
+            "hostWait" => {
+                if ctx.with(|p| p.entry(tab).is_some_and(|e| e.device.is_some())) {
+                    host_wait(&ctx, tab, item["op"].as_str().unwrap_or_default()).await?;
+                    return Ok(json!({"handled":true}));
+                }
+                Ok(json!({"handled":false,"env":env(&ctx,tab).await?}))
+            }
             "noteStopped" => ctx.note_stopped(tab).await.map(|_| Value::Null),
             "tabForSession" if item["peer"].is_null() => Ok(ctx
                 .session_owner(item["session"].as_str().unwrap_or_default(), None)["tabId"]
                 .clone()),
+            // `open_tab` finds the tab that shows a device's session, or opens the device's own.
             "tabForSession" => Ok(Value::Null),
             "openTab" => open_tab(&ctx, &item["marker"]).await,
             "resumeRank" => Ok(Value::Array(
@@ -565,9 +709,28 @@ fn push(id: u64, item: Value) {
         Some(
             "changed" | "setResuming" | "setCutOff" | "setScheduled" | "setAwaiting" | "abortRetry",
         ) => {
+            let waiting = (item["k"] == "setAwaiting").then(|| {
+                let tab = item["tab"].as_str().unwrap_or_default().to_owned();
+                OWNER.with_borrow_mut(|o| {
+                    let (last, coming) = o.awaiting.entry(tab.clone()).or_default();
+                    *last = item["awaiting"] == true;
+                    *coming += 1;
+                });
+                tab
+            });
             hub::spawn(async move {
                 if let Err(e) = update(item).await {
                     eprintln!("[resume] {}", e.message);
+                }
+                if let Some(tab) = waiting {
+                    OWNER.with_borrow_mut(|o| {
+                        if let Some((_, coming)) = o.awaiting.get_mut(&tab) {
+                            *coming -= 1;
+                            if *coming == 0 {
+                                o.awaiting.remove(&tab);
+                            }
+                        }
+                    });
                 }
             });
         }
@@ -611,6 +774,11 @@ async fn update(item: Value) -> R<()> {
 
 #[cfg(test)]
 pub(super) fn test_desktop() -> (tempfile::TempDir, Ctx) {
+    test_desktop_with(hub::Local { ask, push })
+}
+
+#[cfg(test)]
+fn test_desktop_with(resume: hub::Local) -> (tempfile::TempDir, Ctx) {
     use crate::pool::{self, Desktop, desktop_slot, state::Entry};
 
     let profile = tempfile::tempdir().unwrap();
@@ -639,8 +807,52 @@ pub(super) fn test_desktop() -> (tempfile::TempDir, Ctx) {
         });
         p.entries.push(entry);
     });
-    open(profile.path().to_owned(), true).unwrap();
+    open_with(profile.path().to_owned(), true, resume).unwrap();
     (profile, ctx)
+}
+
+/// The machine's calls to a tab's omp answered here, so no test starts a real one: a tab reads as its entry does, and
+/// every command starts a turn.
+#[cfg(test)]
+fn without_omp(id: u64, q: &str, item: Value) -> hub::LocalFuture<R<Value>> {
+    let answer = match q {
+        "startTab" => ctx_of(DESKTOP).unwrap().with(|p| {
+            let e = p.entry(item["tab"].as_str().unwrap()).unwrap();
+            json!({"sidecar":e.seq,"status":e.status,"payloadStatus":e.status,"sessionHeld":false,
+                "needsAccount":false,"rpc":true,"listening":e.status!="ready"})
+        }),
+        "command" => json!({"response":{"success":true,"data":{"turn":true}}}),
+        _ => return ask(id, q, item),
+    };
+    Box::pin(async move { Ok(answer) })
+}
+
+#[cfg(test)]
+pub(super) fn test_desktop_without_omp() -> (tempfile::TempDir, Ctx) {
+    let (profile, ctx) = test_desktop_with(hub::Local {
+        ask: without_omp,
+        push,
+    });
+    // A tab opened in the test gets a real, unstarted lane, and a number of its own.
+    ctx.with(|p| {
+        p.entries[0].seq = p.next_seq();
+        p.desktop.as_mut().unwrap().inputs = json!({"prefs":profile.path().join("prefs.json")});
+    });
+    (profile, ctx)
+}
+
+/// This computer's relaunch over `markers`, as the last process left them in the file.
+#[cfg(test)]
+pub(super) async fn test_relaunch(markers: &Value) -> Value {
+    store(markers).unwrap();
+    launch().await.unwrap();
+    hub::run_here();
+    test_markers()
+}
+
+#[cfg(test)]
+pub(super) fn test_markers() -> Value {
+    serde_json::from_slice(&std::fs::read(marker_file()).unwrap()).unwrap()
 }
 
 #[cfg(test)]
@@ -953,7 +1165,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn relaunch_waits_once_for_the_existing_tab_and_keeps_peer_markers_separate() {
+    async fn relaunch_waits_once_for_the_existing_tab_and_never_lends_it_to_an_unknown_device() {
         let (_profile, ctx) = desktop();
         let marker = json!({"window":6,"tab":"old","cwd":"/work","kind":"agent",
             "sessionPath":"/work/example.jsonl","reason":"running","startedAt":1.0});
@@ -970,7 +1182,7 @@ mod tests {
         let saved =
             serde_json::from_slice::<Value>(&std::fs::read(marker_file()).unwrap()).unwrap();
         assert_eq!(saved[0]["tab"], "held");
-        assert_eq!(saved[1], peer);
+        assert_eq!(saved.as_array().unwrap().len(), 1, "{saved}");
         ctx.with(|p| p.entries[0].status = "ready".into());
         status(&ctx, "held").await.unwrap();
         assert!(OWNER.with_borrow(|o| o.listeners.is_empty()));
@@ -1077,6 +1289,192 @@ mod tests {
         let read = ask(RESUME, "launchRead", json!({})).await.unwrap();
         assert_eq!(read["markers"].as_array().unwrap().len(), 1);
         assert_eq!(read["markers"][0]["tab"], "held");
+    }
+
+    #[tokio::test]
+    async fn a_device_turn_is_marked_with_the_device_it_runs_for() {
+        use crate::pool::peer;
+        let (_profile, ctx) = desktop();
+        launch().await.unwrap();
+        ctx.with(|p| {
+            p.entries[0].win_id = peer::HOST;
+            p.entries[0].tracking.run.running = true;
+        });
+        ctx.register_session_file("held", "/work/example.jsonl")
+            .await
+            .unwrap();
+        // A device that only views the tab does not own its turn.
+        peer::test_view("held", "viewer", "r1", false);
+        ctx.on_running_change().await.unwrap();
+        assert_eq!(test_markers()[0]["reason"], "running");
+        assert!(test_markers()[0]["peer"].is_null());
+        peer::test_view("held", "laptop", "r1", true);
+        ctx.on_running_change().await.unwrap();
+        assert_eq!(test_markers()[0]["peer"], "laptop");
+    }
+
+    #[tokio::test]
+    async fn a_continued_turn_that_ends_within_one_batch_takes_its_launch_marker_with_it() {
+        let (_profile, ctx) = test_desktop_without_omp();
+        ctx.register_session_file("held", "/work/example.jsonl")
+            .await
+            .unwrap();
+        let kept = test_relaunch(
+            &json!([{"window":6,"tab":"old","cwd":"/work","kind":"agent",
+            "sessionPath":"/work/example.jsonl","reason":"network","startedAt":1.0}]),
+        )
+        .await;
+        // The retry was answered and its turn has not been seen yet: the marker stays for a crash right here.
+        assert_eq!(kept[0]["reason"], "network");
+        assert_eq!(kept[0]["tab"], "held");
+        let answer = json!({"role":"assistant","content":[],"stopReason":"stop"});
+        let turn = json!([{"type":"agent_start"}, {"type":"message_end","message":answer},
+            {"type":"agent_end","messages":[answer]}]);
+        ctx.feed("held", "events", &turn, false).await.unwrap();
+        hub::run_here();
+        assert_eq!(test_markers(), json!([]));
+    }
+
+    /// `held` waits for the connection after a turn the network failed.
+    async fn waiting_for_the_network() -> (tempfile::TempDir, Ctx) {
+        let (profile, ctx) = test_desktop_without_omp();
+        ctx.register_session_file("held", "/work/example.jsonl")
+            .await
+            .unwrap();
+        launch().await.unwrap();
+        let offline = json!({"online":false, "isOnline":false});
+        call(NETWORK, "report", offline).await.unwrap();
+        let failed = json!({"role":"assistant","content":[],"stopReason":"error",
+            "errorMessage":"getaddrinfo ENOTFOUND api.example.com"});
+        let turn = json!([{"type":"agent_start"}, {"type":"message_end","message":failed},
+            {"type":"agent_end","messages":[failed]}]);
+        ctx.feed("held", "events", &turn, false).await.unwrap();
+        hub::run_here();
+        assert_eq!(test_markers()[0]["reason"], "network");
+        assert!(ctx.with(|p| p.entries[0].awaiting_connection));
+        (profile, ctx)
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_network_wait_leaves_no_marker() {
+        let (_profile, ctx) = waiting_for_the_network().await;
+        peer_step(&ctx, "cancelWait", "held").await.unwrap();
+        hub::run_here();
+        assert!(!ctx.with(|p| p.entries[0].awaiting_connection));
+        assert_eq!(test_markers(), json!([]));
+        assert!(OWNER.with_borrow(|o| o.awaiting.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_short_turn_that_ends_a_network_wait_leaves_no_marker() {
+        let (_profile, ctx) = waiting_for_the_network().await;
+        let answer = json!({"role":"assistant","content":[],"stopReason":"stop"});
+        let turn = json!([{"type":"agent_start"}, {"type":"message_end","message":answer},
+            {"type":"agent_end","messages":[answer]}]);
+        ctx.feed("held", "events", &turn, false).await.unwrap();
+        hub::run_here();
+        assert!(!ctx.with(|p| p.entries[0].awaiting_connection));
+        assert_eq!(test_markers(), json!([]));
+    }
+
+    #[test]
+    fn e2e_shortens_the_waits_and_an_unusable_value_keeps_them() {
+        let default = [30_000.0, 120_000.0];
+        assert_eq!(parse_waits(Some("200, 1500"), &default), [200.0, 1500.0]);
+        for raw in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("200,"),
+            Some("-1"),
+            Some("inf"),
+            Some("soon"),
+        ] {
+            assert_eq!(parse_waits(raw, &default), default, "{raw:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_device_tabs_cancel_never_reads_as_a_wait_of_this_computer() {
+        let (_profile, ctx) = desktop();
+        for op in ["cancel", "continue", "dismiss"] {
+            let item = json!({"tab":"held","op":op});
+            let own = ask(RESUME, "hostWait", item.clone()).await.unwrap();
+            assert_eq!(own["handled"], false);
+            ctx.with(|p| p.entries[0].device = Some("studio".into()));
+            let away = ask(RESUME, "hostWait", item).await.unwrap_err();
+            assert_eq!(away.code, "remote_offline");
+            ctx.with(|p| p.entries[0].device = None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_device_tabs_wait_and_cut_turn_are_answered_by_the_host() {
+        use crate::remote::devices::{
+            client::LinkState,
+            tab::{LinkError, Out, Sink, TabLink, TabOptions},
+        };
+        use futures_util::future::BoxFuture;
+        use std::sync::{Arc, Mutex};
+
+        struct Host(Mutex<Vec<(String, Value)>>);
+        impl TabLink for Host {
+            fn device(&self) -> String {
+                "studio".into()
+            }
+            fn state(&self) -> LinkState {
+                LinkState::Online
+            }
+            fn request(
+                &self,
+                method: &str,
+                params: Value,
+                _: Option<u64>,
+            ) -> BoxFuture<'static, Result<Value, LinkError>> {
+                self.0.lock().unwrap().push((method.into(), params));
+                let answer = match method {
+                    "tab.open" => Ok(json!({"cwd":"/work","kind":"agent","attached":true})),
+                    "tab.dismissCut" => Err(LinkError::new("remote_timeout", "No answer")),
+                    _ => Ok(Value::Null),
+                };
+                Box::pin(async move { answer })
+            }
+        }
+        struct Quiet;
+        impl Sink for Quiet {
+            fn emit(&self, _: Out) {}
+        }
+        let link = Arc::new(Host(Mutex::default()));
+        let options = TabOptions {
+            rtab: "r1".into(),
+            cwd: "/work".into(),
+            kind: "agent".into(),
+            fresh: false,
+            worker_route: None,
+            backend: None,
+            resume_handle: None,
+            session_title: None,
+            lists_ref: None,
+            offline_message: Arc::new(String::new),
+            unanswered_message: Arc::new(String::new),
+            keep_on_host: Arc::new(|| false),
+            max_command_timeout_ms: 1000,
+            known_codes: Arc::default(),
+            bytes: None,
+            sign_in: None,
+        };
+        let host = RemoteTab::new(options, link.clone(), Arc::new(Quiet));
+        for (op, method) in [
+            ("cancel", "tab.cancelWait"),
+            ("continue", "tab.continueCut"),
+            ("dismiss", "tab.dismissCut"),
+        ] {
+            let told = tell_host(&host, op).await;
+            let asked = link.0.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(asked, (method.to_owned(), json!({"rtab":"r1"})));
+            // A host that did not take it is told to the person, never read as done.
+            assert_eq!(told.is_err(), op == "dismiss");
+        }
     }
 
     #[tokio::test]
