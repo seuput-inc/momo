@@ -4553,7 +4553,16 @@ impl AgentBackend {
     }
 
     pub(super) fn pid(&self) -> Option<u32> {
-        self.active.as_ref().and_then(|a| a.pid)
+        let active = self.active.as_ref()?;
+        if self.backend == BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex) {
+            // A new app-server lease replaces the process without replacing the lane.
+            // During a swap there may be no unambiguous process to report.
+            return match crate::procs::live_cli::of_lane(&active.session_id).as_slice() {
+                [pid] => Some(*pid),
+                _ => None,
+            };
+        }
+        active.pid
     }
 
     pub(super) fn may_sleep(&self) -> bool {
@@ -8378,6 +8387,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn codex_pid_follows_the_live_lease_after_reconnection() {
+        let adapter = Arc::new(crate::agent::backends::CodexCliAdapter::new());
+        let lane = "codex-pid-after-reconnect";
+        let session = quiet_session(adapter.as_ref(), lane.into());
+        let mut backend = AgentBackend::new(adapter.id(), None, None, None);
+        backend.active = Some(ActiveAgent {
+            session_id: lane.into(),
+            pid: Some(700001),
+            ..active_agent(adapter, session)
+        });
+        let first = crate::procs::live_cli::register(lane, Some(700001));
+        assert_eq!(backend.pid(), Some(700001));
+        drop(first);
+        assert_eq!(backend.pid(), None);
+        let _replacement = crate::procs::live_cli::register(lane, Some(700002));
+        assert_eq!(backend.pid(), Some(700002));
+    }
+
+    #[tokio::test]
     async fn a_revoked_adapter_resumes_the_same_chat_with_a_fresh_lease_before_the_next_prompt() {
         use super::super::lane::Msg;
         use crate::control::session::Lease;
@@ -11058,6 +11086,13 @@ the task"
         // The lane never keeps expanded bytes or installs the public blob address as journal data.
         std::fs::remove_file(path).unwrap();
         assert!(ask(5, read).unwrap()["data"]["data"].is_null());
+        let page = ask(
+            6,
+            json!({"type":"get_transcript_page","id":"partial","fromEnd":true}),
+        )
+        .unwrap();
+        assert_eq!(page["data"]["messages"][0]["content"][0]["text"], "latest");
+        assert_eq!(page["data"]["messages"][1]["content"], json!([]));
         drop(ask);
         assert_eq!(agent.transcript.history[2]["content"][0]["data"], address);
     }

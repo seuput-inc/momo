@@ -19,9 +19,11 @@ struct Reference<'a> {
     digest: &'a str,
     stored: usize,
     decoded: usize,
+    // A compact replay may name bytes in the verified legacy journal itself.
+    source: Option<(&'a str, u64)>,
 }
 
-fn valid_digest(digest: &str) -> bool {
+pub(super) fn valid_digest(digest: &str) -> bool {
     digest.len() == 64
         && digest
             .bytes()
@@ -33,7 +35,16 @@ fn parse(value: &str) -> Option<Reference<'_>> {
     if !valid_digest(digest) {
         return None;
     }
-    let (stored, decoded) = lengths.split_once(':')?;
+    let (stored, tail) = lengths.split_once(':')?;
+    let (decoded, source) = if let Some((decoded, location)) = tail.split_once(':') {
+        let (id, offset) = location.split_once(':')?;
+        if super::validate_journal_id(id).ok()? != id {
+            return None;
+        }
+        (decoded, Some((id, offset.parse().ok()?)))
+    } else {
+        (tail, None)
+    };
     let length = |s: &str| {
         let value = s.parse::<usize>().ok()?;
         (s.as_bytes()[0].is_ascii_digit() && (s.len() == 1 || !s.starts_with('0'))).then_some(value)
@@ -44,12 +55,31 @@ fn parse(value: &str) -> Option<Reference<'_>> {
         digest,
         stored,
         decoded,
+        source,
     })
 }
 
 /// Media accounting for a CLI conversation does not need to read the pictures.
 pub(super) fn reference_len(value: &str) -> Option<usize> {
     parse(value).map(|r| r.decoded)
+}
+
+pub(super) fn blob_digest(data: &str) -> Option<&str> {
+    parse(data).filter(|r| r.source.is_none()).map(|r| r.digest)
+}
+
+pub(super) fn mail_images(content: &Value) -> Vec<String> {
+    content
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "image")
+        .flat_map(|block| {
+            ["data", "dataBase64", "data_base64"]
+                .into_iter()
+                .filter_map(move |field| blob_digest(block[field].as_str()?).map(str::to_owned))
+        })
+        .collect()
 }
 
 fn decoded_len(data: &str) -> usize {
@@ -60,7 +90,7 @@ fn decoded_len(data: &str) -> usize {
     payload.trim_end_matches('=').len() * 3 / 4
 }
 
-fn storage_dir(root: &Path, folder: &str, create: bool) -> Result<PathBuf, AgentError> {
+pub(super) fn storage_dir(root: &Path, folder: &str, create: bool) -> Result<PathBuf, AgentError> {
     let check = |path: &Path| {
         if create {
             crate::disk::tree::make_dirs(path, 0o700).map_err(|error| AgentError::Transport {
@@ -78,7 +108,10 @@ fn storage_dir(root: &Path, folder: &str, create: bool) -> Result<PathBuf, Agent
     Ok(dir)
 }
 
-fn check_file(path: &Path, stored: Option<usize>) -> Result<std::fs::Metadata, AgentError> {
+pub(super) fn check_file(
+    path: &Path,
+    stored: Option<usize>,
+) -> Result<std::fs::Metadata, AgentError> {
     let invalid = || untrusted_journal(path, "does not match its content reference");
     let meta = regular_journal(path)?.ok_or_else(invalid)?;
     #[cfg(unix)]
@@ -91,7 +124,7 @@ fn check_file(path: &Path, stored: Option<usize>) -> Result<std::fs::Metadata, A
     Ok(meta)
 }
 
-fn open_file(path: &Path, stored: Option<usize>) -> Result<std::fs::File, AgentError> {
+pub(super) fn open_file(path: &Path, stored: Option<usize>) -> Result<std::fs::File, AgentError> {
     let invalid = || untrusted_journal(path, "is not a regular file");
     let meta = check_file(path, stored)?;
     let file = crate::hooks::open_session(path).ok_or_else(invalid)?;
@@ -114,6 +147,10 @@ fn referenced_image<'a>(
 }
 
 fn save(root: &Path, data: &mut String) -> Result<(), AgentError> {
+    if parse(data).is_some_and(|reference| reference.source.is_some()) {
+        // Only an actual rewrite or promotion needs a durable copy.
+        load(root, data)?;
+    }
     if data.starts_with(PREFIX) {
         // A lazy journal rewrite can supply the reference again. Check the file
         // without allocating its contents. A reader verifies the digest on use.
@@ -148,12 +185,12 @@ pub(super) fn save_report(root: &Path, json: &str) -> Result<String, AgentError>
     Ok(digest)
 }
 
-pub(super) fn load_report(root: &Path, digest: &str) -> Result<String, AgentError> {
+pub(super) fn load_report(root: &Path, digest: &str, max_bytes: u64) -> Result<String, AgentError> {
     if !valid_digest(digest) {
         return Err(untrusted_journal(root, "has an invalid report reference"));
     }
     let path = storage_dir(root, "reports", false)?.join(digest);
-    load_blob(&path, digest, None)
+    load_blob(&path, digest, None, max_bytes)
 }
 
 fn save_blob(
@@ -191,9 +228,17 @@ fn save_blob(
     Ok(())
 }
 
-fn load_blob(path: &Path, digest: &str, stored: Option<usize>) -> Result<String, AgentError> {
+fn load_blob(
+    path: &Path,
+    digest: &str,
+    stored: Option<usize>,
+    max_bytes: u64,
+) -> Result<String, AgentError> {
     let file = open_file(path, stored)?;
     let len = file.metadata()?.len();
+    if len > max_bytes {
+        return Err(untrusted_journal(path, "exceeds the attachment scan limit"));
+    }
     let mut data = String::new();
     file.take(len.saturating_add(1)).read_to_string(&mut data)?;
     if data.len() as u64 != len || crate::sha256_hex(data.as_bytes()) != digest {
@@ -207,8 +252,47 @@ fn load_blob(path: &Path, digest: &str, stored: Option<usize>) -> Result<String,
 
 fn load(root: &Path, data: &mut String) -> Result<(), AgentError> {
     if data.starts_with(PREFIX) {
-        let (reference, path) = referenced_image(root, data)?;
-        let stored = load_blob(&path, reference.digest, Some(reference.stored))?;
+        let reference =
+            parse(data).ok_or_else(|| untrusted_journal(root, "has an invalid image reference"))?;
+        // An already displayed page can still name a retired journal. Its
+        // successor published exactly these bytes under the verified digest.
+        let source = reference
+            .source
+            .map(|(id, offset)| (JournalStore::new(root), id, offset));
+        let stored = if let Some((store, id, offset)) = source
+            && store.trusted_root()?
+            && regular_journal(&store.path_for(id)?)?.is_some()
+        {
+            // Offset is relative to the end of the header: renaming a chat can change its length.
+            let (_, file) = store.verified_catalog_file(id)?;
+            let mut reader = std::io::BufReader::new(file);
+            let header = reader.skip_until(b'\n')? as u64;
+            let start = header
+                .checked_add(offset)
+                .ok_or_else(|| untrusted_journal(root, "invalid image offset"))?;
+            reader.seek(std::io::SeekFrom::Start(start))?;
+            let mut value = String::new();
+            reader
+                .take(reference.stored as u64)
+                .read_to_string(&mut value)?;
+            if value.len() != reference.stored
+                || crate::sha256_hex(value.as_bytes()) != reference.digest
+                || END
+                    .find(value.as_bytes())
+                    .is_some_and(|hit| !value[hit.start()..].trim_matches('=').is_empty())
+            {
+                return Err(untrusted_journal(root, "invalid inline image reference"));
+            }
+            value
+        } else {
+            let path = storage_dir(root, "images", false)?.join(reference.digest);
+            load_blob(
+                &path,
+                reference.digest,
+                Some(reference.stored),
+                reference.stored as u64,
+            )?
+        };
         if decoded_len(&stored) != reference.decoded {
             return Err(untrusted_journal(
                 root,
@@ -251,7 +335,11 @@ fn blocks(root: &Path, content: &mut Value, visit: Visit<'_>) -> Result<(), Agen
     Ok(())
 }
 
-fn entry_images(root: &Path, entry: &mut JournalEntry, visit: Visit<'_>) -> Result<(), AgentError> {
+pub(super) fn entry_images(
+    root: &Path,
+    entry: &mut JournalEntry,
+    visit: Visit<'_>,
+) -> Result<(), AgentError> {
     match entry {
         JournalEntry::Message { message, .. } if message.role == ConversationRole::User => {
             for item in &mut message.attachments {
@@ -279,32 +367,123 @@ pub(super) fn externalize(root: &Path, entry: &mut JournalEntry) -> Result<(), A
     entry_images(root, entry, &mut save)
 }
 
-pub(super) fn restore(root: &Path, entry: &mut JournalEntry) -> Result<(), AgentError> {
-    entry_images(root, entry, &mut load)
+fn keep_image(root: &Path, data: &mut String, expand: bool) -> bool {
+    if !data.starts_with(PREFIX) {
+        return true;
+    }
+    if expand {
+        return load(root, data).is_ok();
+    }
+    // Defer the full hash check until display. Old inline references are
+    // generated by this replay and verified against their source on use.
+    parse(data).is_some_and(|reference| {
+        reference.source.is_some()
+            || referenced_image(root, data)
+                .and_then(|(_, path)| check_file(&path, Some(reference.stored)))
+                .is_ok()
+    })
 }
 
-pub(super) fn store_mail(root: &Path, mail: &mut SessionMail) -> Result<(), AgentError> {
-    blocks(root, &mut mail.content, &mut save)
+pub(super) fn restore_attachments(root: &Path, items: &mut Vec<TurnAttachment>, expand: bool) {
+    items.retain_mut(|item| {
+        attachment(root, item, &mut |_, data| {
+            keep_image(root, data, expand)
+                .then_some(())
+                .ok_or_else(|| untrusted_journal(root, "picture unavailable"))
+        })
+        .is_ok()
+    });
+}
+
+fn restore_blocks(root: &Path, content: &mut Value, expand: bool) {
+    if let Some(entries) = content.as_array_mut() {
+        entries.retain_mut(|block| {
+            block["type"] != "image"
+                || ["data", "dataBase64", "data_base64"]
+                    .into_iter()
+                    .all(|key| match block.get_mut(key) {
+                        Some(Value::String(data)) => keep_image(root, data, expand),
+                        _ => true,
+                    })
+        });
+    }
+}
+
+pub(super) fn replay(
+    root: &Path,
+    entry: &mut JournalEntry,
+    expand: bool,
+) -> Result<(), AgentError> {
+    match entry {
+        JournalEntry::Message { message, .. } if message.role == ConversationRole::User => {
+            restore_attachments(root, &mut message.attachments, expand);
+        }
+        JournalEntry::Metadata { key, value, .. }
+            if key.starts_with("momo-mail:") && value.contains(PREFIX) =>
+        {
+            if let Ok(mut mail) = serde_json::from_str::<SessionMail>(value)
+                && mail.key == *key
+            {
+                restore_blocks(root, &mut mail.content, expand);
+                *value = serde_json::to_string(&mail)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn restore(root: &Path, entry: &mut JournalEntry) -> Result<(), AgentError> {
+    replay(root, entry, true)
+}
+
+// Replace bytes in the lane only after the referencing JSONL has committed.
+fn address(_: &Path, data: &mut String) -> Result<(), AgentError> {
+    if let Some(reference) = parse(data).filter(|r| r.source.is_some()) {
+        // The durable write copied this inline picture. The source journal
+        // can now be retired, so the live history must use the blob too.
+        *data = format!(
+            "{PREFIX}{}:{}:{}",
+            reference.digest, reference.stored, reference.decoded
+        );
+    } else if !data.starts_with(PREFIX) {
+        *data = format!(
+            "{PREFIX}{}:{}:{}",
+            crate::sha256_hex(data.as_bytes()),
+            data.len(),
+            decoded_len(data)
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn compact_mail(root: &Path, mail: &mut SessionMail) -> Result<(), AgentError> {
+    blocks(root, &mut mail.content, &mut address)
+}
+
+pub(super) fn compact_attachment(root: &Path, item: &mut TurnAttachment) -> Result<(), AgentError> {
+    attachment(root, item, &mut address)
 }
 
 pub(super) fn restore_mail(root: &Path, mail: &mut SessionMail) -> Result<(), AgentError> {
-    blocks(root, &mut mail.content, &mut load)
+    restore_blocks(root, &mut mail.content, true);
+    Ok(())
 }
 
-pub(super) fn restore_attachment(root: &Path, item: &mut TurnAttachment) -> Result<(), AgentError> {
+#[cfg(test)]
+fn restore_attachment(root: &Path, item: &mut TurnAttachment) -> Result<(), AgentError> {
     attachment(root, item, &mut load)
 }
 
-pub(super) fn externalize_attachment(
-    root: &Path,
-    item: &mut TurnAttachment,
-) -> Result<(), AgentError> {
+#[cfg(test)]
+fn externalize_attachment(root: &Path, item: &mut TurnAttachment) -> Result<(), AgentError> {
     attachment(root, item, &mut save)
 }
 
 pub(super) fn expand_images(root: &Path, row: &mut Value) -> Result<(), AgentError> {
     if let Some(content) = row.get_mut("content") {
-        blocks(root, content, &mut load)?;
+        restore_blocks(root, content, true);
     }
     Ok(())
 }
@@ -320,6 +499,7 @@ static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u:[^A-Za-z0-9+/=]
 
 struct Candidate {
     offset: usize,
+    original: usize,
     token: String,
     file: std::fs::File,
     digest: String,
@@ -343,6 +523,7 @@ fn stage(
     discard: bool,
 ) -> Result<Option<Candidate>, AgentError> {
     use std::hash::{BuildHasher, RandomState};
+    let original = *consumed - (line.len() - offset);
     let mut file = (!discard).then(tempfile::tempfile).transpose()?;
     let mut hash = Sha256::new();
     let mut stored = 0;
@@ -381,6 +562,7 @@ fn stage(
     file.rewind()?;
     Ok(Some(Candidate {
         offset,
+        original,
         token,
         file,
         digest: crate::hex(&hash.finalize()),
@@ -395,6 +577,7 @@ fn stage(
 /// inline image. The caller uses the original byte count to recover a torn tail.
 pub(super) fn read_compact_line(
     root: &Path,
+    source: (&str, u64),
     reader: &mut impl BufRead,
     line: &mut Vec<u8>,
     state: bool,
@@ -458,7 +641,13 @@ pub(super) fn read_compact_line(
         if part.image
             && let Some(decoded) = part.decoded
         {
-            let reference = publish(root, &part.digest, part.stored, decoded, part.file)?;
+            let (id, start) = source;
+            let reference = format!(
+                "{PREFIX}{}:{}:{decoded}:{id}:{}",
+                part.digest,
+                part.stored,
+                start + part.original as u64
+            );
             line.extend_from_slice(reference.as_bytes());
         } else {
             part.file.read_to_end(line)?;
@@ -493,14 +682,18 @@ mod tests {
         let digest = save_report(root, &report).unwrap();
         assert_eq!(digest, crate::sha256_hex(report.as_bytes()));
         assert_eq!(save_report(root, &report).unwrap(), digest);
-        assert_eq!(load_report(root, &digest).unwrap(), report);
-        assert!(load_report(root, &format!("../reports/{digest}")).is_err());
+        assert!(load_report(root, &digest, (report.len() - 1) as u64).is_err());
+        assert_eq!(
+            load_report(root, &digest, report.len() as u64).unwrap(),
+            report
+        );
+        assert!(load_report(root, &format!("../reports/{digest}"), u64::MAX).is_err());
         assert!(!root.join("images").exists());
         let path = root.join("reports").join(&digest);
         fs::write(&path, report.replace("id", "no")).unwrap();
-        assert!(load_report(root, &digest).is_err());
+        assert!(load_report(root, &digest, u64::MAX).is_err());
         fs::remove_file(path).unwrap();
-        assert!(load_report(root, &digest).is_err());
+        assert!(load_report(root, &digest, u64::MAX).is_err());
     }
 
     #[test]
@@ -536,9 +729,20 @@ mod tests {
         for original in [turn, mail.entry().unwrap()] {
             let mut raw = serde_json::to_vec(&original).unwrap();
             raw.extend_from_slice(b"\r\nnext\n");
+            let file = JournalStore::new(dir.path())
+                .create_if_absent(&super::super::JournalHeader::new(
+                    "legacy",
+                    super::super::BackendId::ProviderCli(super::super::ProviderCliKind::Codex),
+                ))
+                .unwrap();
+            let mut bytes = std::fs::read(&file).unwrap();
+            bytes.truncate(bytes.iter().position(|b| *b == b'\n').unwrap() + 1);
+            bytes.extend_from_slice(&raw);
+            std::fs::write(&file, bytes).unwrap();
             let mut reader = std::io::BufReader::with_capacity(4093, raw.as_slice());
             let mut line = Vec::new();
-            let n = read_compact_line(dir.path(), &mut reader, &mut line, false).unwrap();
+            let n = read_compact_line(dir.path(), ("legacy", 0), &mut reader, &mut line, false)
+                .unwrap();
             assert_eq!(n, raw.len() - 5);
             assert!(line.ends_with(b"\r\n"));
             assert!(line.len() < 2 * CHUNK);
@@ -547,12 +751,13 @@ mod tests {
             assert_eq!(actual, original);
             line.clear();
             assert_eq!(
-                read_compact_line(dir.path(), &mut reader, &mut line, false).unwrap(),
+                read_compact_line(dir.path(), ("legacy", 0), &mut reader, &mut line, false)
+                    .unwrap(),
                 5
             );
             assert_eq!(line, b"next\n");
         }
-        assert_eq!(fs::read_dir(dir.path().join("images")).unwrap().count(), 1);
+        assert!(!dir.path().join("images").exists());
     }
 
     #[test]
@@ -583,7 +788,14 @@ mod tests {
             torn,
         ] {
             let mut line = Vec::new();
-            let n = read_compact_line(dir.path(), &mut raw.as_slice(), &mut line, false).unwrap();
+            let n = read_compact_line(
+                dir.path(),
+                ("legacy", 0),
+                &mut raw.as_slice(),
+                &mut line,
+                false,
+            )
+            .unwrap();
             assert_eq!(n, raw.len());
             assert_eq!(line, raw);
         }

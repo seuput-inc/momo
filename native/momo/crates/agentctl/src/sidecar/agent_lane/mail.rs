@@ -309,7 +309,13 @@ impl AgentBackend {
             self.context_usage.reading = reading;
         }
         self.mail_notes.clear();
-        let mut reports: Vec<_> = saved.mail.values().collect();
+        // Keep damaged report receipts for deduplication, but never replace
+        // usable user text with a missing body or inject it into the next turn.
+        let mut reports: Vec<_> = saved
+            .mail
+            .values()
+            .filter(|m| !m.content.is_object())
+            .collect();
         reports.sort_by_key(|m| m.timestamp);
 
         // Pass 1: strip passive (non-waking) mail note prefixes from user messages first, recording
@@ -424,6 +430,7 @@ impl AgentBackend {
                     .and_then(|rest| rest.split_once("]\n"))
                 && let Some(mail) = saved.mail.get(key)
                 && mail.wakes_turn()
+                && !mail.content.is_object()
             {
                 *msg = mail.message();
             }
@@ -689,8 +696,6 @@ impl AgentBackend {
             store.create_if_absent(&header).map_err(fault)?;
         }
         let key = format!("momo-mail:{}", crate::hex(&Sha256::digest(id.as_bytes())));
-        let previous = store.prior_mail(&journal, &key).map_err(fault)?;
-        let prior = previous.as_ref();
         let mail = SessionMail {
             key: key.clone(),
             details: details.clone(),
@@ -700,6 +705,8 @@ impl AgentBackend {
             timestamp: now_ms,
             accepted: false,
         };
+        let previous = store.delivery_receipt(&journal, &mail).map_err(fault)?;
+        let prior = previous.as_ref();
         let stored = if prior.is_none() {
             Some(store.append_mail(&journal, &mail).map_err(fault)?)
         } else {

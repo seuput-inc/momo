@@ -4,6 +4,7 @@
 //! `<journal_dir>/<journal_id>.jsonl` so [`ResumeHandle`] (`direct:<journal_id>`) survives app
 //! restarts and idle hibernation with crash-safe corrupt-tail recovery.
 
+mod blobs;
 mod images;
 mod index;
 mod reports;
@@ -973,6 +974,11 @@ impl JournalWriter {
             return if durable { self.sync() } else { Ok(()) };
         };
         let path = store.path_for(journal_id)?;
+        let _blobs = entries
+            .iter()
+            .any(has_blobs)
+            .then(|| blobs::lock(store, false))
+            .transpose()?;
         let line = encode_batch(store.root(), entries)?;
         if self.open.as_ref().is_some_and(|old| old != &path) {
             self.sync()?;
@@ -1396,6 +1402,10 @@ impl JournalStore {
     /// Atomically rewrites an entire [`JournalSnapshot`] to disk via temp-file + rename.
     pub fn save_snapshot_atomic(&self, snapshot: &JournalSnapshot) -> Result<PathBuf, AgentError> {
         let path = self.path_for(&snapshot.journal_id)?;
+        let _blobs = (!snapshot.mail.is_empty()
+            || snapshot.messages.iter().any(|m| !m.attachments.is_empty()))
+        .then(|| blobs::lock(self, false))
+        .transpose()?;
         // Hash and encode outside the stripe. A concurrent writer must not lose its append.
         let revision = {
             let mut files = JournalFiles::enter(&path)?;
@@ -1746,9 +1756,9 @@ impl JournalStore {
 
     pub fn append_mail(&self, id: &str, mail: &SessionMail) -> Result<SessionMail, AgentError> {
         journal_io(|| {
+            self.append_entry(id, &mail.entry()?)?;
             let mut saved = mail.clone();
-            images::store_mail(self.root(), &mut saved)?;
-            self.append_entry(id, &saved.entry()?)?;
+            images::compact_mail(self.root(), &mut saved)?;
             Ok(saved)
         })
     }
@@ -1907,11 +1917,12 @@ impl JournalStore {
         source: JournalDeleteSource,
     ) -> Result<Option<JournalHeader>, AgentError> {
         let path = self.path_for(journal_id)?;
-        let mut files = JournalFiles::enter(&path)?;
-        files.close(&path)?;
         if !self.trusted_root()? {
             return Ok(None);
         }
+        let _blobs = blobs::lock(self, true)?;
+        let mut files = JournalFiles::enter(&path)?;
+        files.close(&path)?;
         let Some(before) = regular_journal(&path)? else {
             return Ok(None);
         };
@@ -1950,6 +1961,7 @@ impl JournalStore {
         {
             return Err(untrusted_journal(&path, "has invalid header fields"));
         }
+        let released = blobs::references(self, &file)?;
         // Checked again right before the unlink: a root or file swapped for a link meanwhile is refused.
         if !self.trusted_root()? || fs::canonicalize(&self.root)? != real_root {
             return Err(untrusted_journal(&path, "root changed before deletion"));
@@ -1967,7 +1979,14 @@ impl JournalStore {
             }
         }
         match fs::remove_file(&path) {
-            Ok(()) => Ok(Some(header)),
+            Ok(()) => {
+                drop(files);
+                drop(file);
+                if let Err(error) = released.reclaim(self) {
+                    eprintln!("[journal] attachment cleanup incomplete: {}", error.code());
+                }
+                Ok(Some(header))
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(AgentError::from(error)),
         }
@@ -2077,13 +2096,16 @@ pub fn now_unix_ms() -> u64 {
     crate::clock::wall_ms()
 }
 
-fn encode_stored(root: &Path, buf: &mut Vec<u8>, entry: &JournalEntry) -> Result<(), AgentError> {
-    let images = match entry {
+fn has_blobs(entry: &JournalEntry) -> bool {
+    match entry {
         JournalEntry::Message { message, .. } => !message.attachments.is_empty(),
         JournalEntry::Metadata { key, .. } => key.starts_with("momo-mail:"),
         _ => false,
-    };
-    if images {
+    }
+}
+
+fn encode_stored(root: &Path, buf: &mut Vec<u8>, entry: &JournalEntry) -> Result<(), AgentError> {
+    if has_blobs(entry) {
         let mut stored = entry.clone();
         images::externalize(root, &mut stored)?;
         reports::pack(root, &mut stored)?;
@@ -2187,7 +2209,16 @@ fn read_journal(
         let len = if replay == Replay::History {
             input.read_until(b'\n', &mut line)?
         } else {
-            images::read_compact_line(root, &mut input, &mut line, replay == Replay::State)?
+            images::read_compact_line(
+                root,
+                (
+                    journal_id,
+                    valid_end.saturating_sub(read.progress.header_end),
+                ),
+                &mut input,
+                &mut line,
+                replay == Replay::State,
+            )?
         };
         if len == 0 {
             break;
@@ -2212,13 +2243,10 @@ fn read_journal(
                 }
                 let mut entry = entry;
                 reports::unpack(root, &mut entry, replay == Replay::History)?;
-                if replay == Replay::History {
-                    images::restore(root, &mut entry)?;
-                } else if replay == Replay::Compact
-                    || matches!(entry, JournalEntry::Metadata { .. })
-                {
-                    images::externalize(root, &mut entry)?;
+                if valid_end == 0 && matches!(entry, JournalEntry::Header(_)) {
+                    read.progress.header_end = len as u64;
                 }
+                images::replay(root, &mut entry, replay == Replay::History)?;
                 read.progress.observe(valid_end, &entry);
                 apply_entry(snapshot, entry, replay, &mut read.progress);
                 valid_end += len as u64;
@@ -2618,7 +2646,10 @@ impl CliWrites {
         entries: Vec<JournalEntry>,
         durable: bool,
     ) -> Result<(), AgentError> {
-        if !durable && tokio::runtime::Handle::try_current().is_ok() {
+        if !durable
+            && !entries.iter().any(has_blobs)
+            && tokio::runtime::Handle::try_current().is_ok()
+        {
             let path = store.path_for(id)?;
             let queue = self.queue.get_or_insert_with(|| CliQueue::register(&path));
             let mut pending = queue.relock();
@@ -2715,6 +2746,7 @@ pub struct CliTranscriptJournal {
 }
 
 impl CliTranscriptJournal {
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(
         backend: BackendId,
         cwd: PathBuf,
@@ -2722,6 +2754,16 @@ impl CliTranscriptJournal {
         store: Option<Arc<JournalStore>>,
         initial_native_id: Option<&str>,
     ) -> Self {
+        Self::open(backend, cwd, model, store, initial_native_id).expect("test journal opens")
+    }
+
+    pub(crate) fn open(
+        backend: BackendId,
+        cwd: PathBuf,
+        model: Option<String>,
+        store: Option<Arc<JournalStore>>,
+        initial_native_id: Option<&str>,
+    ) -> Result<Self, AgentError> {
         let mut journal = Self {
             account_id: None,
             backend,
@@ -2753,10 +2795,21 @@ impl CliTranscriptJournal {
         if let Some(native_id) = initial_native_id.map(str::trim).filter(|id| !id.is_empty()) {
             let jid = cli_journal_id(backend, native_id);
             if let Some(store) = &journal.store
-                && store.exists(&jid).unwrap_or(false)
-                && let Ok((mut snapshot, revision)) = store.repaired(&jid, Replay::Compact)
-                && snapshot.backend.is_none_or(|recorded| recorded == backend)
+                && store.trusted_root()?
+                && regular_journal(&store.path_for(&jid)?)?.is_some()
             {
+                // Only a missing file is a fresh session. A failed replay must never
+                // start writing again at sequence one in an existing conversation.
+                let header = store.header(&jid)?.ok_or_else(|| AgentError::Protocol {
+                    message: "Missing or invalid CLI journal header".into(),
+                })?;
+                if header.backend != backend {
+                    return Err(AgentError::InvalidResumeHandle {
+                        expected: backend,
+                        found: header.backend,
+                    });
+                }
+                let (mut snapshot, revision) = store.repaired(&jid, Replay::Compact)?;
                 // A turn a crash left open is closed here, once: its started calls show as interrupted, never run
                 // again. A failed write leaves the rest to the next open (`close_interrupted_turn` is idempotent).
                 if let Some(open) = snapshot.open_turn.clone() {
@@ -2785,7 +2838,7 @@ impl CliTranscriptJournal {
             journal.journal_id = Some(jid);
             journal.native_id = Some(native_id.to_owned());
         }
-        journal
+        Ok(journal)
     }
 
     /// The explicit selection or, on resume without one, the last model in this conversation.
@@ -2800,6 +2853,14 @@ impl CliTranscriptJournal {
         mut self,
         prior: &[super::types::HistoryMessage],
     ) -> Result<Self, AgentError> {
+        self.seed_handoff(prior)?;
+        Ok(self)
+    }
+
+    pub(super) fn seed_handoff(
+        &mut self,
+        prior: &[super::types::HistoryMessage],
+    ) -> Result<(), AgentError> {
         if !prior.is_empty()
             && self.history.is_empty()
             && self.native_id.as_deref().is_some_and(is_pending_native_id)
@@ -2810,7 +2871,7 @@ impl CliTranscriptJournal {
                 .resize(self.history.len(), now_unix_ms());
             self.flush_to_disk()?;
         }
-        Ok(self)
+        Ok(())
     }
 
     pub fn bind_native_id(&mut self, native_id: &str) -> Result<(), AgentError> {
@@ -3313,11 +3374,15 @@ impl CliTranscriptJournal {
             return;
         };
         let backend = self.backend;
-        self.retired_native_ids.retain(|native| {
-            store
-                .delete(&cli_journal_id(backend, native), Some(backend))
-                .is_err()
-        });
+        if !self.retired_native_ids.is_empty() {
+            journal_io(|| {
+                self.retired_native_ids.retain(|native| {
+                    store
+                        .delete(&cli_journal_id(backend, native), Some(backend))
+                        .is_err()
+                });
+            });
+        }
     }
 
     /// The open turn's input message (the end of the conversation outside a turn): where a new conversation that
@@ -3447,9 +3512,6 @@ impl CliTranscriptJournal {
         let mut entries = Vec::new();
         let mut seq = self.next_seq;
         for index in self.persisted_count..self.history.len() {
-            for attachment in &mut self.history[index].attachments {
-                journal_io(|| images::externalize_attachment(store.root(), attachment))?;
-            }
             let timestamp_ms = self
                 .message_timestamps
                 .get(index)
@@ -3491,6 +3553,11 @@ impl CliTranscriptJournal {
             seq = seq.saturating_add(1);
         }
         self.writes.append(store, jid, entries, durable)?;
+        for message in &mut self.history[self.persisted_count..] {
+            for attachment in &mut message.attachments {
+                images::compact_attachment(store.root(), attachment)?;
+            }
+        }
         self.next_seq = seq;
         self.persisted_count = self.history.len();
         self.context_dirty = false;

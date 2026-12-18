@@ -115,13 +115,13 @@ async fn open_cli_transcript(
     let native = handle.or(spec.resume.as_ref()).map(|h| h.native_id.clone());
     let account = spec.account_id.clone();
     let transcript = tokio::task::spawn_blocking(move || {
-        CliTranscriptJournal::new(backend, cwd, model, store, native.as_deref())
-            .with_account(account)
+        CliTranscriptJournal::open(backend, cwd, model, store, native.as_deref())
+            .map(|transcript| transcript.with_account(account))
     })
     .await
     .map_err(|error| AgentError::Transport {
         message: error.to_string(),
-    })?;
+    })??;
     spec.model = transcript.model().map(str::to_owned);
     Ok(transcript)
 }

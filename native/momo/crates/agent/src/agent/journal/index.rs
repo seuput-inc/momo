@@ -13,6 +13,7 @@ pub(super) enum Replay {
 #[derive(Clone, Default)]
 pub(super) struct Progress {
     pub messages: usize,
+    pub header_end: u64,
     pub last_reply: Option<String>,
     last_interrupted: bool,
     had_tools: bool,
@@ -263,9 +264,7 @@ impl JournalStore {
                         serde_json::from_slice(&bytes)?
                         && message.role == ConversationRole::User
                     {
-                        for item in &mut message.attachments {
-                            images::restore_attachment(self.root(), item)?;
-                        }
+                        images::restore_attachments(self.root(), &mut message.attachments, true);
                         return Ok((true, Some(message)));
                     }
                 }
@@ -278,6 +277,38 @@ impl JournalStore {
         Ok(journaled_mail_ids(
             self.catalog_state(id)?.snapshot.mail.values(),
         ))
+    }
+
+    /// A retry supplies the original bytes. A digest match proves the exact
+    /// delivery even if one of its stored blobs has since disappeared.
+    pub fn delivery_receipt(
+        &self,
+        id: &str,
+        incoming: &SessionMail,
+    ) -> Result<Option<SessionMail>, AgentError> {
+        let state = self.catalog_state(id)?;
+        if let Some(saved) = state.snapshot.mail.get(&incoming.key)
+            && let Some(digest) = saved.content["reportSha256"].as_str()
+        {
+            let mut candidate = incoming.clone();
+            images::compact_mail(self.root(), &mut candidate)?;
+            let bytes = serde_json::to_vec(&(&candidate.details, &candidate.content))?;
+            if saved.wake == incoming.wake
+                && saved.details["id"] == incoming.details["id"]
+                && digest == crate::sha256_hex(&bytes)
+            {
+                let mut result = saved.clone();
+                result.details.clone_from(&incoming.details);
+                result.content.clone_from(&incoming.content);
+                return Ok(Some(result));
+            }
+            // Expanding the stored body may omit a missing image. That partial
+            // display is not proof that a retry with fewer images is identical.
+            return Err(AgentError::InvalidSpec {
+                message: "This report id already names another report".into(),
+            });
+        }
+        self.prior_mail(id, &incoming.key)
     }
 
     pub fn prior_mail(&self, id: &str, key: &str) -> Result<Option<SessionMail>, AgentError> {
@@ -320,6 +351,311 @@ mod tests {
                     data_base64: Some(data.into()),
                 }],
             ),
+        }
+    }
+
+    #[test]
+    fn missing_or_damaged_blobs_leave_the_transcript_receipts_and_sequence_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let id = cli_journal_id(backend, "damaged");
+        let path = store.create_new(&JournalHeader::new(&id, backend)).unwrap();
+        let mut entry = picture("AQ==");
+        if let JournalEntry::Message { message, .. } = &mut entry {
+            for data in ["Ag==", "Aw=="] {
+                let mut extra = message.attachments[0].clone();
+                extra.data_base64 = Some(data.into());
+                message.attachments.push(extra);
+            }
+        }
+        let mut held = note("held", "Aw==");
+        held.wake = true;
+        held.accepted = true;
+        let valid = note("valid", "Aw==");
+        store.append_entry(&id, &entry).unwrap();
+        store.append_mail(&id, &held).unwrap();
+        store.append_mail(&id, &valid).unwrap();
+        let digest = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .find_map(|line| {
+                let JournalEntry::Metadata { value, .. } = serde_json::from_str(line).ok()? else {
+                    return None;
+                };
+                let mail: SessionMail = serde_json::from_str(&value).ok()?;
+                (mail.key == held.key)
+                    .then(|| mail.content["reportSha256"].as_str().unwrap().to_owned())
+            })
+            .unwrap();
+        let image = |data: &str| {
+            dir.path()
+                .join("images")
+                .join(crate::sha256_hex(data.as_bytes()))
+        };
+        fs::remove_file(image("AQ==")).unwrap();
+        fs::write(image("Ag=="), "QQ==").unwrap();
+        let report = dir.path().join("reports").join(&digest);
+        fs::write(&report, "invalid").unwrap();
+        let history = store.load(&id).unwrap();
+        assert_eq!(history.messages[0].content, "prompt");
+        assert_eq!(history.messages[0].attachments.len(), 1);
+        assert_eq!(
+            history.messages[0].attachments[0].data_base64.as_deref(),
+            Some("Aw==")
+        );
+        assert_eq!(history.mail[&valid.key], valid);
+        assert!(history.mail[&held.key].accepted);
+        fs::remove_file(&report).unwrap();
+        assert_eq!(store.held_mail(&id).unwrap().len(), 2);
+        let saved = store.catalog_mail(&id).unwrap();
+        assert!(saved.mail[&held.key].accepted);
+        assert_eq!(
+            store.delivery_receipt(&id, &held).unwrap(),
+            Some(held.clone())
+        );
+        assert!(saved.mail[&valid.key].content.is_array());
+        let mut resumed = CliTranscriptJournal::open(
+            backend,
+            dir.path().into(),
+            None,
+            Some(store.clone()),
+            Some("damaged"),
+        )
+        .unwrap();
+        assert_eq!(resumed.next_seq, 2);
+        resumed.record_user("next", &[], None, None).unwrap();
+        let history = store.catalog_history(&id).unwrap();
+        assert_eq!(history.messages.len(), 2);
+        assert_eq!(history.last_seq, 3);
+        assert!(history.mail[&held.key].accepted);
+    }
+
+    #[test]
+    fn a_missing_image_cannot_change_the_report_accepted_under_a_delivery_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        store
+            .create_new(&JournalHeader::new("home", backend))
+            .unwrap();
+        let mut wake = note("same", "AQ==");
+        wake.wake = true;
+        store.append_mail("home", &wake).unwrap();
+        fs::remove_file(dir.path().join("images").join(crate::sha256_hex(b"AQ=="))).unwrap();
+        let mut altered = wake.clone();
+        altered.content.as_array_mut().unwrap().pop();
+        assert!(store.delivery_receipt("home", &altered).is_err());
+        assert_eq!(store.delivery_receipt("home", &wake).unwrap(), Some(wake));
+    }
+
+    #[test]
+    fn promoting_an_inline_picture_survives_retirement_and_another_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let pending = "momo-pending-inline";
+        let id = cli_journal_id(backend, pending);
+        let old = store.create_new(&JournalHeader::new(&id, backend)).unwrap();
+        let data = "QUJD".repeat(96 * 1024);
+        let mut file = OpenOptions::new().append(true).open(&old).unwrap();
+        writeln!(file, "{}", serde_json::to_string(&picture(&data)).unwrap()).unwrap();
+        drop(file);
+        let mut cli = CliTranscriptJournal::new(
+            backend,
+            dir.path().into(),
+            None,
+            Some(store.clone()),
+            Some(pending),
+        );
+        let mut displayed = cli.omp_messages().remove(0);
+        cli.bind_native_id("confirmed").unwrap();
+        cli.release_retired_journal();
+        assert!(!old.exists());
+        let mut row = cli.omp_messages().remove(0);
+        assert!(images::blob_digest(row["content"][1]["data"].as_str().unwrap()).is_some());
+        store.expand_images(&mut row).unwrap();
+        assert_eq!(row["content"][1]["data"], data);
+        store.expand_images(&mut displayed).unwrap();
+        assert_eq!(displayed["content"][1]["data"], data);
+        cli.continue_as("continued", 1).unwrap();
+        let snapshot = store.load(&cli_journal_id(backend, "continued")).unwrap();
+        assert_eq!(
+            snapshot.messages[0].attachments[0].data_base64.as_ref(),
+            Some(&data)
+        );
+    }
+
+    #[test]
+    fn an_invalid_existing_journal_cannot_restart_at_sequence_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let id = cli_journal_id(backend, "existing");
+        let path = store.create_new(&JournalHeader::new(&id, backend)).unwrap();
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "invalid").unwrap();
+        writeln!(file, "{}", serde_json::to_string(&picture("AAAA")).unwrap()).unwrap();
+        drop(file);
+        let before = fs::read(&path).unwrap();
+        assert!(
+            CliTranscriptJournal::open(
+                backend,
+                dir.path().into(),
+                None,
+                Some(store),
+                Some("existing")
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn first_snapshot_with_blobs_creates_the_profile_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path().join("journals"));
+        let mut snapshot = JournalSnapshot::empty("first");
+        snapshot.backend = Some(BackendId::ProviderCli(ProviderCliKind::Codex));
+        let mail = note("one", "AQ==");
+        snapshot.mail.insert(mail.key.clone(), mail.clone());
+        store.save_snapshot_atomic(&snapshot).unwrap();
+        assert_eq!(store.load("first").unwrap().mail[&mail.key], mail);
+    }
+
+    #[test]
+    fn deleting_the_final_owner_collects_only_its_images_and_reports() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        for id in ["first", "second", "other"] {
+            store.create_new(&JournalHeader::new(id, backend)).unwrap();
+            let data = if id == "other" { "Aw==" } else { "AQ==" };
+            store.append_mail(id, &note("same", data)).unwrap();
+        }
+        let count = |folder: &str| fs::read_dir(dir.path().join(folder)).unwrap().count();
+        assert_eq!((count("images"), count("reports")), (2, 2));
+        store.delete("first", Some(backend)).unwrap();
+        assert_eq!((count("images"), count("reports")), (2, 2));
+        assert_eq!(
+            store.load("second").unwrap().mail["momo-mail:same"],
+            note("same", "AQ==")
+        );
+        store.delete("second", Some(backend)).unwrap();
+        assert_eq!((count("images"), count("reports")), (1, 1));
+        assert_eq!(
+            store.load("other").unwrap().mail["momo-mail:same"],
+            note("same", "Aw==")
+        );
+        store.delete("other", Some(backend)).unwrap();
+        assert_eq!((count("images"), count("reports")), (0, 0));
+    }
+
+    #[test]
+    fn an_unreadable_surviving_receipt_cannot_release_shared_attachments() {
+        for damage in ["torn", "nested", "oversized"] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = JournalStore::new(dir.path());
+            let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+            for id in ["first", "second"] {
+                store.create_new(&JournalHeader::new(id, backend)).unwrap();
+                store.append_mail(id, &note("same", "AQ==")).unwrap();
+            }
+            let path = store.path_for("second").unwrap();
+            let original = fs::read_to_string(&path).unwrap();
+            let (head, row) = original.split_once('\n').unwrap();
+            let broken = match damage {
+                "torn" => row.trim_end().trim_end_matches('}').to_owned(),
+                "nested" => {
+                    let mut entry: JournalEntry = serde_json::from_str(row).unwrap();
+                    let JournalEntry::Metadata { value, .. } = &mut entry else {
+                        panic!("expected mail")
+                    };
+                    value.pop();
+                    serde_json::to_string(&entry).unwrap()
+                }
+                // Split the marker across the scanner's buffer boundary.
+                _ => {
+                    let start = row.find("reportSha256").unwrap();
+                    " ".repeat(blobs::MAX_SCAN_ROW - start - 4)
+                        + row.trim_end().trim_end_matches('}')
+                }
+            };
+            fs::write(&path, format!("{head}\n{broken}\n")).unwrap();
+            store.delete("first", Some(backend)).unwrap();
+            fs::write(&path, original).unwrap();
+            assert_eq!(
+                store.load("second").unwrap().mail["momo-mail:same"],
+                note("same", "AQ=="),
+                "{damage}"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_publication_and_last_owner_deletion_preserve_the_new_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        for id in ["old", "new"] {
+            store.create_new(&JournalHeader::new(id, backend)).unwrap();
+        }
+        let mail = note("delivery", "AQ==");
+        store.append_mail("old", &mail).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let deletion = scope.spawn(|| {
+                ready.wait();
+                store.delete("old", Some(backend)).unwrap()
+            });
+            ready.wait();
+            store.append_mail("new", &mail).unwrap();
+            assert!(deletion.join().unwrap());
+        });
+        assert_eq!(store.load("new").unwrap().mail[&mail.key], mail);
+        store.delete("new", Some(backend)).unwrap();
+        for folder in ["images", "reports"] {
+            assert_eq!(fs::read_dir(dir.path().join(folder)).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn old_inline_mail_and_pictures_restore_without_writable_blob_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let id = cli_journal_id(backend, "before-blobs");
+        let path = store.create_new(&JournalHeader::new(&id, backend)).unwrap();
+        // A regular file blocks directory creation even on a privileged test runner.
+        for folder in ["images", "reports"] {
+            fs::write(dir.path().join(folder), "read-only").unwrap();
+        }
+        let data = "QUJD".repeat(96 * 1024);
+        let mail = note("inline", &data);
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        for entry in [picture(&data), mail.entry().unwrap()] {
+            writeln!(file, "{}", serde_json::to_string(&entry).unwrap()).unwrap();
+        }
+        drop(file);
+        let cli = CliTranscriptJournal::open(
+            backend,
+            dir.path().into(),
+            None,
+            Some(store.clone()),
+            Some("before-blobs"),
+        )
+        .unwrap();
+        let mut row = cli.omp_messages().remove(0);
+        assert!(row["content"][1]["data"].as_str().unwrap().len() < 256);
+        store.set_catalog_title(&id, backend, "renamed").unwrap();
+        store.expand_images(&mut row).unwrap();
+        assert_eq!(row["content"][1]["data"], data);
+        assert_eq!(store.prior_mail(&id, &mail.key).unwrap(), Some(mail));
+        for folder in ["images", "reports"] {
+            assert_eq!(
+                fs::read_to_string(dir.path().join(folder)).unwrap(),
+                "read-only"
+            );
         }
     }
 
@@ -449,6 +785,8 @@ mod tests {
         let indexed = store.catalog_state(&id).unwrap();
         let cold = start.elapsed();
         assert!(indexed.snapshot.messages.is_empty());
+        assert!(!dir.path().join("images").exists());
+        assert!(!dir.path().join("reports").exists());
         let retained = serde_json::to_vec(&indexed.snapshot.mail).unwrap().len();
         assert!(retained < 1024 * count);
         assert_eq!(indexed.progress.messages, count);
@@ -547,14 +885,20 @@ mod tests {
             .filter_map(|line| {
                 let entry = serde_json::from_str::<JournalEntry>(line).unwrap();
                 match entry {
-                    JournalEntry::Metadata { key, .. } if key.starts_with("momo-mail:") => {
-                        Some(key)
+                    JournalEntry::Metadata { key, value, .. } if key.starts_with("momo-mail:") => {
+                        let mail: SessionMail = serde_json::from_str(&value).unwrap();
+                        // A previous release only recognises the original key and this accepted bit.
+                        assert_eq!(key, mail.key);
+                        Some((key, mail.accepted))
                     }
                     _ => None,
                 }
             })
             .collect::<Vec<_>>();
-        assert_eq!(keys, ["momo-mail:pending"]);
+        assert_eq!(
+            keys,
+            [(accepted.key.clone(), true), (pending.key.clone(), false)]
+        );
         assert_eq!(fs::read_dir(dir.path().join("images")).unwrap().count(), 1);
         let history = store.catalog_history(&target).unwrap();
         assert_eq!(history.mail[&accepted.key], accepted);

@@ -21,23 +21,33 @@ pub(super) fn pack(root: &Path, entry: &mut JournalEntry) -> Result<(), AgentErr
         let body = serde_json::to_string(&(&mail.details, &mail.content))?;
         let digest = images::save_report(root, &body)?;
         mail.details = json!({"id":mail.details.get("id")});
-        mail.content = json!({"reportSha256":digest});
+        // A missing report must not make its pictures impossible to reclaim.
+        mail.content =
+            json!({"reportSha256":digest, "imageSha256": images::mail_images(&mail.content)});
     }
-    // Never queue a report an earlier conversation already accepted. Keep its
-    // receipt and reference for duplicate checks and the historical chat row.
-    if mail.accepted {
-        *key = format!("{HELD}{}", &key["momo-mail:".len()..]);
-    }
+    // Older readers find receipts only under the original key. The accepted
+    // bit keeps a completed delivery out of both versions' retry queues.
     *value = serde_json::to_string(&mail)?;
     Ok(())
 }
 
 pub(super) fn body(root: &Path, mail: &mut SessionMail) -> Result<(), AgentError> {
-    if let Some(digest) = mail.content.get("reportSha256").and_then(Value::as_str) {
-        let json = images::load_report(root, digest)?;
-        (mail.details, mail.content) = serde_json::from_str(&json)?;
-    }
+    body_limited(root, mail, u64::MAX);
     Ok(())
+}
+
+pub(super) fn body_limited(root: &Path, mail: &mut SessionMail, max_bytes: u64) {
+    if let Some(digest) = mail.content.get("reportSha256").and_then(Value::as_str) {
+        // Leave a damaged report as a receipt. Its id, original digest, wake
+        // mode and acceptance still govern retries even when the body is lost.
+        if let Ok(json) = images::load_report(root, digest, max_bytes)
+            && let Ok((details, content)) = serde_json::from_str::<(Value, Value)>(&json)
+            && details.get("id") == mail.details.get("id")
+            && (content.is_string() || content.is_array())
+        {
+            (mail.details, mail.content) = (details, content);
+        }
+    }
 }
 
 pub(super) fn unpack(root: &Path, entry: &mut JournalEntry, full: bool) -> Result<(), AgentError> {

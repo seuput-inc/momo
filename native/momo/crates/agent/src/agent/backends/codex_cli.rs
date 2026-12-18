@@ -2671,13 +2671,13 @@ async fn check_auto_approve_sandbox(
         CodexTransportMode::AppServer,
         runtime.cli_version.clone(),
         tx,
-        CliTranscriptJournal::new(
+        CliTranscriptJournal::open(
             BackendId::ProviderCli(ProviderCliKind::Codex),
             runtime.spec.cwd.clone(),
             None,
             None,
             None,
-        ),
+        )?,
     ));
     acquire_and_attach_app_server(&probe, shared_pool).await?;
     let checked = probe.probe_workspace_sandbox().await;
@@ -2748,7 +2748,6 @@ impl AgentAdapter for CodexCliAdapter {
             let pending = spec
                 .resume
                 .take_if(|h| crate::agent::journal::is_pending_native_id(&h.native_id));
-            let transcript = transcript.with_handoff(&spec.initial_history)?;
             let runtime = Arc::new(CodexSessionRuntime::new(
                 spec,
                 binary,
@@ -2777,6 +2776,16 @@ impl AgentAdapter for CodexCliAdapter {
                 }
             }
 
+            // No journal for a replacement rejected by the sandbox or thread handshake.
+            // Persist before publishing the handle so a restart before the first send is safe.
+            let seeded = runtime
+                .journal
+                .transcript()
+                .seed_handoff(&runtime.spec.initial_history);
+            if let Err(error) = seeded {
+                runtime.detach_app_server_and_wait(true, false).await;
+                return Err(error);
+            }
             let mut session = AgentSession::new_tagged(session_id, backend, caps, rx);
             if let Some(child_pid) = pid {
                 session = session.with_pid(child_pid);
