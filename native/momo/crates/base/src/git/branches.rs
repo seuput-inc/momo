@@ -1223,6 +1223,16 @@ pub async fn remove_linked(
         .map(|removed| removed.primary))
 }
 
+fn unused_by_checkouts(linked: &Output, reference: &str) -> bool {
+    linked.code == 0
+        && !linked.truncated
+        && linked.stdout.starts_with(b"worktree ")
+        && !linked
+            .text()
+            .split('\0')
+            .any(|part| part.strip_prefix("branch ") == Some(reference))
+}
+
 /// `update-ref -d` of `reference` against the very tip judged, so a branch something moved meanwhile stays.
 pub async fn delete_at(
     git: &Git,
@@ -1248,12 +1258,7 @@ pub async fn delete_at(
     let linked = git
         .raw(primary, &["worktree", "list", "--porcelain", "-z"])
         .await?;
-    if linked.code != 0
-        || linked
-            .text()
-            .split('\0')
-            .any(|part| part.strip_prefix("branch ") == Some(reference))
-    {
+    if !unused_by_checkouts(&linked, reference) {
         return Ok(Removal::BranchKept);
     }
     let deleted = git
@@ -1976,6 +1981,21 @@ pub mod tests {
 
     use super::*;
     use crate::git::scm::test_support::sh;
+
+    #[test]
+    fn a_partial_listing_cannot_release_a_branch() {
+        let mut linked = Output {
+            code: 0,
+            stdout: b"worktree /main\0branch refs/heads/main\0\0".to_vec(),
+            stderr: String::new(),
+            truncated: true,
+        };
+        let agent = "refs/heads/momo/agent/example";
+        assert!(!unused_by_checkouts(&linked, agent));
+        linked.truncated = false;
+        assert!(unused_by_checkouts(&linked, agent));
+        assert!(!unused_by_checkouts(&linked, "refs/heads/main"));
+    }
 
     /// Rows captured from the TypeScript (`parseNumstat`, `dirtiness`, the `cherry`, `patch-id` and `merge-tree -z`
     /// reads, `parseWorktreeList`, `classifyOrphan`) before it was deleted.
