@@ -191,7 +191,41 @@ fn windows_file_paths_convert_separators_before_entering_the_verbatim_namespace(
     assert!(wide_path("C:\\bad\0name").is_err());
 }
 
-/// `fs.copyFile` on Windows uses CopyFileW, including its alternate data streams and exclusive-create behavior.
+/// Bytes currently waiting in a child process's stdout pipe. The caller must
+/// be the sole reader and have no other read outstanding.
+#[cfg(windows)]
+pub fn pipe_available(pipe: &impl std::os::windows::io::AsRawHandle) -> std::io::Result<u32> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn PeekNamedPipe(
+            handle: std::os::windows::io::RawHandle,
+            buffer: *mut std::ffi::c_void,
+            size: u32,
+            read: *mut u32,
+            available: *mut u32,
+            left: *mut u32,
+        ) -> i32;
+    }
+    let mut available = 0;
+    // SAFETY: The borrowed pipe outlives this synchronous query. No payload
+    // is requested and the sole output points to a writable DWORD.
+    let ok = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut available,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(available)
+    }
+}
+
 #[cfg(windows)]
 pub fn pipe_client_pid(pipe: &impl std::os::windows::io::AsRawHandle) -> Option<u32> {
     #[link(name = "kernel32")]
@@ -204,6 +238,7 @@ pub fn pipe_client_pid(pipe: &impl std::os::windows::io::AsRawHandle) -> Option<
     (unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } != 0).then_some(pid)
 }
 
+/// `fs.copyFile` on Windows uses CopyFileW, including its alternate data streams and exclusive-create behavior.
 #[cfg(windows)]
 pub fn copy_file(source: &str, target: &str, exclusive: bool) -> std::io::Result<()> {
     #[link(name = "kernel32")]

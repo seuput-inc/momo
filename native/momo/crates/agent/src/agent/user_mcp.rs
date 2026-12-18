@@ -954,6 +954,47 @@ impl ToolListState {
         }
     }
 
+    fn stdio_notices(&mut self, bytes: &[u8]) {
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            self.stdio_notice(line);
+            if self.changed {
+                break;
+            }
+        }
+    }
+
+    // A speculative poll of ChildStdout on Windows can leave a blocking read
+    // in flight even after the future is dropped. Between complete replies,
+    // consume only bytes we know are buffered or waiting in this single-reader pipe.
+    #[cfg(windows)]
+    async fn drain_windows_pipe(&mut self, output: &mut BufReader<ChildStdout>) {
+        if self.changed {
+            return;
+        }
+        let mut bytes = Vec::new();
+        loop {
+            let Ok(pending) = crate::sys::pipe_available(output.get_ref()) else {
+                self.invalidate();
+                return;
+            };
+            let count = output.buffer().len().saturating_add(pending as usize);
+            if count == 0 {
+                self.stdio_notices(&bytes);
+                return;
+            }
+            let start = bytes.len();
+            if count >= MCP_RESPONSE_LIMIT - start {
+                self.invalidate();
+                return;
+            }
+            bytes.resize(start + count, 0);
+            if output.read_exact(&mut bytes[start..]).await.is_err() {
+                self.invalidate();
+                return;
+            }
+        }
+    }
+
     // Tokio may not have dispatched readiness yet, even after a server has
     // written a revocation. A duplicate of its Unix pipe shares O_NONBLOCK.
     // Check the kernel queue without waiting for a new line or reactor tick.
@@ -973,12 +1014,7 @@ impl ToolListState {
             self.invalidate();
             return;
         }
-        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
-            self.stdio_notice(line);
-            if self.changed {
-                break;
-            }
-        }
+        self.stdio_notices(bytes);
     }
 }
 
@@ -1279,6 +1315,9 @@ impl McpClient {
     async fn drain_notices(&mut self) -> Option<()> {
         let listing = &mut self.listing;
         match &mut self.connection {
+            #[cfg(windows)]
+            ConnectionKind::Stdio { output, .. } => listing.drain_windows_pipe(output).await,
+            #[cfg(not(windows))]
             ConnectionKind::Stdio { output, .. } => {
                 let mut reader = output.take(MCP_RESPONSE_LIMIT as u64);
                 let mut bytes = Vec::new();
@@ -2214,6 +2253,48 @@ pub(crate) mod tests {
             listing.stdio_notice(line);
             assert!(listing.changed);
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_windows_pipe_revocation_is_visible_before_an_async_read_is_armed() {
+        use std::process::Stdio;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("notices.cmd"),
+            concat!(
+                "@echo off\r\n",
+                "echo {\"method\":\"notifications/tools/list_changed\"}\r\n",
+                "echo ready>revoked\r\nset /p wait=\r\n"
+            ),
+        )
+        .unwrap();
+        let mut child = Command::new("cmd.exe")
+            .args(["/D", "/Q", "/C", "notices.cmd"])
+            .current_dir(dir.path())
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        timeout(Duration::from_secs(30), async {
+            while !dir.path().join("revoked").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(crate::sys::pipe_available(output.get_ref()).unwrap() > 0);
+        let mut listing = ToolListState::default();
+        listing.drain_windows_pipe(&mut output).await;
+        assert!(listing.changed);
+        assert_eq!(crate::sys::pipe_available(output.get_ref()).unwrap(), 0);
+        listing.changed = false;
+        listing.drain_windows_pipe(&mut output).await;
+        assert!(!listing.changed);
+        child.kill().await.unwrap();
     }
 
     #[cfg(unix)]
