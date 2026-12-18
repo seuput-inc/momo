@@ -16,8 +16,9 @@ import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import { BLOCKING_UI_METHODS, type ExtensionUIResponse, type RpcResponse } from "../../shared/rpc-types";
 import type { ExtensionUiStore } from "../stores/extension-ui";
 import { useInputHistoryStore } from "../stores/input-history";
-import type { MessagesStore } from "../stores/messages";
+import { type MessagesStore, onPromptDelivery } from "../stores/messages";
 import { type OutboxItem, type OutboxSend, outboxFor, outboxSession, useOutboxStore } from "../stores/outbox";
+import type { QueueStore } from "../stores/queue";
 import { useRemoteStore } from "../stores/remote";
 import { sessionRuntimeStore } from "../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../stores/tabs";
@@ -25,6 +26,8 @@ import { toast } from "../stores/toast";
 import { webRuntime } from "../web/runtime";
 import type { WsConnectionState } from "../web/ws-transport";
 import { translate } from "./i18n";
+import { sendWithReceipt } from "./prompt-delivery";
+import { promptImages } from "./prompt-images";
 import { createTabRpc } from "./tab-rpc";
 
 type LinkedTab = Pick<SessionTab, "device">;
@@ -118,28 +121,53 @@ type Outcome = "delivered" | "later" | { failed: string };
 
 async function deliverMessage(item: OutboxItem, tab: SessionTab): Promise<Outcome> {
 	if (item.send.kind !== "message") return "delivered";
-	const { text, images } = item.send;
-	// The host's echo of this message is this page's own, not "from another device".
-	sessionRuntimeStore<MessagesStore>(tab.id, "messages")?.getState().noteOwnSend(text);
-	let response: RpcResponse;
-	try {
-		response = await window.omp.rpc.commandForTab(tab.id, {
+	const { text } = item.send;
+	const images = promptImages(item.send.images, item.id);
+	const messages = sessionRuntimeStore<MessagesStore>(tab.id, "messages");
+	const queue = sessionRuntimeStore<QueueStore>(tab.id, "queue");
+	const pending = messages?.getState().noteOwnSend(text, images, item.id);
+	const record = () => {
+		const rpc = createTabRpc(command => window.omp.rpc.commandForTab(tab.id, command));
+		useInputHistoryStore.getState().record(text, tab.cwd, rpc, tab.device);
+	};
+	// A receipt between attempts or after a failed retry still completes the
+	// original item. A delivery already recorded by another path is a no-op.
+	const finishLate = () => {
+		const outbox = useOutboxStore.getState();
+		if (!outbox.items.some(held => held.id === item.id)) return;
+		outbox.drop(item.id);
+		record();
+	};
+	const later = (): Outcome => {
+		if (pending) onPromptDelivery(pending, () => queueMicrotask(finishLate));
+		return "later";
+	};
+	const request = () =>
+		window.omp.rpc.commandForTab(tab.id, {
 			type: "prompt",
 			message: text,
 			images,
 			streamingBehavior: "steer",
 			deliveryId: item.id,
 		});
+	let response: RpcResponse;
+	try {
+		response =
+			pending && queue
+				? await sendWithReceipt({ request, queue, pending, lane: "steering", onLateSuccess: finishLate })
+				: await request();
 	} catch (error) {
-		if (!linkUp(tab)) return "later";
+		if (!linkUp(tab) || ipcErrorCode(error) === "remote_timeout") return later();
+		if (pending) messages?.getState().forgetOwnSend(pending);
 		return { failed: error instanceof Error ? error.message : String(error) };
 	}
 	if (response.success) {
-		const rpc = createTabRpc(command => window.omp.rpc.commandForTab(tab.id, command));
-		useInputHistoryStore.getState().record(text, tab.cwd, rpc, tab.device);
+		record();
 		return "delivered";
 	}
-	if ((response.code && LATER_CODES[response.code]) || !linkUp(tab)) return "later";
+	if (response.code === "rpc_delivery_unknown" || response.code === "remote_timeout" || !linkUp(tab)) return later();
+	if (pending) messages?.getState().forgetOwnSend(pending);
+	if (response.code && LATER_CODES[response.code]) return "later";
 	return { failed: response.error ?? translate("input.sendFailed") };
 }
 
@@ -270,7 +298,16 @@ export function installOutboxDelivery(): () => void {
 				const before = previous.items.find(old => old.id === item.id);
 				return before === undefined || before.state === "failed";
 			});
-			if (due) deliverOutbox();
+			// The active pass advances past its own successful sends. A failed
+			// head can disappear later, after that pass stopped and disarmed retries.
+			const unblocked = previous.items.some(
+				item =>
+					item.state === "failed" &&
+					!next.items.some(held => held.id === item.id) &&
+					outboxFor(previous.items, item.session)[0]?.id === item.id &&
+					outboxFor(next.items, item.session)[0]?.state === "held",
+			);
+			if (due || unblocked) deliverOutbox();
 		}),
 		useTabsStore.subscribe((next, previous) => {
 			if (next.tabs !== previous.tabs && useOutboxStore.getState().items.length > 0) deliverOutbox();

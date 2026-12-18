@@ -5,26 +5,30 @@
  */
 
 import { useCallback, useEffect, useRef } from "react";
-import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import type { AgentMessage, AvailableCommand } from "../../../../shared/rpc-types";
 import { refreshNextPromptAfterBash } from "../../../hooks/use-next-prompt";
 import { hydrateTabSession } from "../../../hooks/use-rpc-events";
-import { isGuiOnlyBuiltinCommand, planComposerSubmit, settleComposerResponse } from "../../../lib/composer-submit";
+import {
+	isComposerCommand,
+	isGuiOnlyBuiltinCommand,
+	planComposerSubmit,
+	settleComposerResponse,
+} from "../../../lib/composer-submit";
 import { expandEmoticons } from "../../../lib/emoji";
-import { errorDetail } from "../../../lib/error-detail";
 import { rememberHistoryImages } from "../../../lib/history-images";
 import { useT } from "../../../lib/i18n";
 import { parseComposerMode } from "../../../lib/input-modes";
 import { clearSessionContext } from "../../../lib/messages";
 import { holdMessage, sendsHeld } from "../../../lib/outbox-delivery";
 import { danglingPasteFragment, dropReferencedPastes, expandPasteMarkers } from "../../../lib/paste-blobs";
-import { IMAGE_ONLY_CHIP } from "../../../lib/queue-chip";
+import { sendWithReceipt } from "../../../lib/prompt-delivery";
+import { promptImages } from "../../../lib/prompt-images";
 import { parseQueueShorthand, splitQueuedMessages } from "../../../lib/queue-input";
 import { parseSlashCommand } from "../../../lib/slash-command";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { type ComposerImage, type ComposerStore, useComposerStore } from "../../../stores/composer";
 import { useInputHistoryStore } from "../../../stores/input-history";
-import { type MessagesStore, useMessagesStore } from "../../../stores/messages";
+import { type MessagesStore, promptEcho, useMessagesStore } from "../../../stores/messages";
 import { type QueueStore, useQueueStore } from "../../../stores/queue";
 import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
@@ -103,16 +107,21 @@ export function useComposerSubmit({
 			const originTabId = runtimeTabId;
 			const originSession = sessionRuntimeStore<SessionStore>(originTabId, "session");
 			const originComposer = sessionRuntimeStore<ComposerStore>(originTabId, "composer") ?? useComposerStore;
-			if (originComposer.getState().sending || originComposer.getState().submissionUncertain) return;
+			if (originComposer.getState().sending) return;
 
 			const originMessages = sessionRuntimeStore<MessagesStore>(originTabId, "messages") ?? useMessagesStore;
 			const originSessionId = originSession?.getState().sessionId ?? useSessionStore.getState().sessionId;
 			const originCwd = (originSession?.getState() ?? useSessionStore.getState()).cwd;
-			const originDevice = useTabsStore.getState().tabs.find(tab => tab.id === originTabId)?.device;
+			const queue = sessionRuntimeStore<QueueStore>(originTabId, "queue") ?? useQueueStore;
 			// A shared tab, or any tab a phone sends to, can be sent to by another device at the same moment:
 			// whether a message joins the run (steer/follow-up) or starts one is the host's word, not this window's.
 			const originTab = useTabsStore.getState().tabs.find(tab => tab.id === originTabId);
-			const hostDecides = webRuntime() !== null || originTab?.shared === true || (originTab?.viewerCount ?? 0) > 0;
+			const originDevice = originTab?.device;
+			const hostDecides =
+				originDevice !== undefined ||
+				webRuntime() !== null ||
+				originTab?.shared === true ||
+				(originTab?.viewerCount ?? 0) > 0;
 			const originStillActive = () =>
 				originSession
 					? sessionRuntimeStore<ComposerStore>(originTabId, "composer") === originComposer
@@ -127,23 +136,21 @@ export function useComposerSubmit({
 					originSession ? originComposer : undefined,
 				);
 
-			let uncertain = false;
-			const showSendError = (title: string, error: unknown) =>
-				uncertain
-					? toast({
-							variant: "error",
-							title: t("input.deliveryUnknownTitle"),
-							message: t("input.deliveryUnknown"),
-							detail: errorDetail(error),
-						})
-					: toastError({ title, error });
-			const markUncertain = (error?: unknown) => {
-				const code = ipcErrorCode(error);
-				if (code && code !== "remote_timeout") return;
-				uncertain = true;
-				if (!originStillActive()) return;
-				originComposer.getState().setSubmissionUncertain(true);
-				if (originSession) void hydrateTabSession(originTabId);
+			const receipt = {
+				queue,
+				starting: status === "starting",
+				recover: originSession
+					? async () => {
+							if (!originStillActive()) return;
+							await hydrateTabSession(originTabId);
+							const fresh = sessionRuntimeStore<MessagesStore>(originTabId, "messages");
+							if (!fresh || fresh === originMessages || !originStillActive()) return;
+							return {
+								messages: fresh.getState().messages,
+								queue: sessionRuntimeStore<QueueStore>(originTabId, "queue")?.getState(),
+							};
+						}
+					: undefined,
 			};
 
 			// Paste markers expand to full blob content on every dispatch path (bash, python, prompt, queue
@@ -164,7 +171,7 @@ export function useComposerSubmit({
 			// link is back (lib/outbox-delivery.ts). A command, a shell line or a queue list needs the computer's answer
 			// now: it stays in the field.
 			if (originTab && sendsHeld(originTab)) {
-				if (typedMode || message.startsWith("/") || parseQueueShorthand(message) !== undefined) {
+				if (typedMode || isComposerCommand(message, commands) || parseQueueShorthand(message) !== undefined) {
 					toast({ variant: "warning", message: t("outbox.messagesOnly") });
 					return;
 				}
@@ -224,9 +231,8 @@ export function useComposerSubmit({
 					.then(async response => {
 						if (originStillActive()) originMessages?.getState().removeMessage(pending);
 						if (!response.success) {
-							if (response.code === "rpc_delivery_unknown") markUncertain();
 							restoreDraft(message, previousImages);
-							showSendError(failedTitle, response);
+							toastError({ title: failedTitle, error: response });
 							return;
 						}
 						accepted = true;
@@ -240,10 +246,9 @@ export function useComposerSubmit({
 							toastError({ title: t("input.refreshFailed"), error });
 							return;
 						}
-						markUncertain(error);
 						if (originStillActive()) originMessages?.getState().removeMessage(pending);
 						restoreDraft(message, previousImages);
-						showSendError(failedTitle, error);
+						toastError({ title: failedTitle, error });
 					})
 					.finally(() => {
 						if (originStillActive()) setSending(false);
@@ -257,7 +262,7 @@ export function useComposerSubmit({
 			// images ride on the first item only.
 			const queueBody = parseQueueShorthand(message);
 			if (queueBody !== undefined) {
-				const payload = images.map(image => image.content);
+				const payload = promptImages(images.map(image => image.content));
 				// Split the folded draft, then expand each item: a pasted block stays inside its own item.
 				const items = splitQueuedMessages(queueBody).map(expandProse);
 				// Bare prefix + no images hits the usage warning, it does NOT enqueue
@@ -278,7 +283,6 @@ export function useComposerSubmit({
 					return;
 				}
 				const startImmediately = hostDecides || (!isStreaming && queuedMessageCount === 0);
-				if (hostDecides) for (const item of dispatchItems) originMessages.getState().noteOwnSend(item);
 				// session.followUp throws on extension-command text (agent-session.ts:5508-5510),
 				// so those items go through prompt, whose slash chain executes them.
 				const extensionCommandNames = new Set(
@@ -287,30 +291,27 @@ export function useComposerSubmit({
 				setSending(true);
 				void (async () => {
 					let sent = 0;
-					let deliveryPending = false;
+					let pending: AgentMessage | undefined;
 					try {
 						for (let index = 0; index < dispatchItems.length; index++) {
 							if (!originStillActive()) throw new Error("Tab changed during queue dispatch");
 							const item = dispatchItems[index] ?? "";
 							const itemImages = index === 0 ? payload : undefined;
-							if (itemImages?.length && (hostDecides || !startImmediately)) {
-								(sessionRuntimeStore<QueueStore>(originTabId, "queue") ?? useQueueStore)
-									.getState()
-									.expectImages(item || IMAGE_ONLY_CHIP, itemImages);
-							}
 							const isExtensionCommand = extensionCommandNames.has(parseSlashCommand(item)?.name ?? "");
-							deliveryPending = true;
-							const response =
-								startImmediately && index === 0
-									? await rpc.prompt(item, itemImages, "followUp")
-									: isExtensionCommand
-										? await rpc.prompt(item, itemImages)
-										: await rpc.followUp(item, itemImages);
-							deliveryPending = false;
-							if (!response.success) {
-								if (response.code === "rpc_delivery_unknown") markUncertain();
-								throw new Error(response.error ?? "queue dispatch failed");
-							}
+							pending = originMessages.getState().noteOwnSend(item, itemImages);
+							const response = await sendWithReceipt({
+								...receipt,
+								pending,
+								lane: "followUp",
+								request: () =>
+									startImmediately && index === 0
+										? rpc.prompt(item, itemImages, "followUp")
+										: isExtensionCommand
+											? rpc.prompt(item, itemImages)
+											: rpc.followUp(item, itemImages),
+							});
+							if (!response.success) throw new Error(response.error ?? "queue dispatch failed");
+							pending = undefined;
 							sent += 1;
 						}
 						// Only a fully dispatched shorthand enters history. A partial run
@@ -319,7 +320,7 @@ export function useComposerSubmit({
 						useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
 						if (originStillActive()) dropReferencedPastes(message);
 					} catch (error) {
-						if (deliveryPending) markUncertain(error);
+						if (pending) originMessages.getState().forgetOwnSend(pending);
 						if (sent === 0) {
 							// Zero items sent: restore the original draft (markers) and images.
 							restoreDraft(message, previousImages);
@@ -339,7 +340,7 @@ export function useComposerSubmit({
 						}
 						toast({
 							variant: "error",
-							title: uncertain ? t("input.deliveryUnknownTitle") : t("input.sendFailed"),
+							title: t("input.sendFailed"),
 							message:
 								sent > 0 ? t("input.queue.partial", { sent, total: dispatchItems.length }) : String(error),
 						});
@@ -354,7 +355,7 @@ export function useComposerSubmit({
 			// slash commands always go through prompt (server parses them even
 			// while streaming), session-replacing commands are blocked while
 			// busy, and local-only resolutions rehydrate the transcript.
-			const payload = images.map(image => image.content);
+			const payload = promptImages(images.map(image => image.content));
 			const submit = planComposerSubmit({
 				message: expandedMessage,
 				typed: message,
@@ -393,35 +394,16 @@ export function useComposerSubmit({
 			const previousImages = images;
 			// A running turn may stay inside a tool while the host accepts the steer. Show it in chat
 			// immediately, just like the prompt that started the run.
-			const optimisticMessage: AgentMessage | undefined = !message.startsWith("/")
-				? {
-						role: "user",
-						content: [{ type: "text", text: expandedMessage }, ...payload],
-						timestamp: Date.now(),
-						optimistic: true,
-						...(isStreaming && { steering: true }),
-						optimisticAfterEntryId:
-							originMessages.getState().liveMessages.findLast(entry => entry.entryId)?.entryId ??
-							originMessages.getState().messages.findLast(entry => entry.entryId)?.entryId ??
-							null,
-					}
+			const optimisticMessage = !submit.isCommand
+				? promptEcho(originMessages.getState(), expandedMessage, payload, isStreaming)
 				: undefined;
 			if (optimisticMessage) originMessages.getState().appendLiveMessage(optimisticMessage);
-			// A delivery can beat its RPC reply. Free the composer then so Enter can steer again.
-			// A late reply must never unlock the next submission.
-			let stopWatching: (() => void) | undefined;
 			let released = false;
 			const releaseSend = () => {
 				if (released) return;
 				released = true;
-				stopWatching?.();
 				if (originStillActive()) setSending(false);
 			};
-			if (optimisticMessage) {
-				stopWatching = originMessages.subscribe(state => {
-					if (!state.liveMessages.includes(optimisticMessage)) releaseSend();
-				});
-			}
 			// Sending owns the live edge: pull the transcript back to the bottom even
 			// when the user had scrolled up through history before pressing Enter.
 			(originSession ?? useSessionStore).getState().pinTranscriptToBottom();
@@ -429,51 +411,43 @@ export function useComposerSubmit({
 			setImages([]);
 			setMenu(null);
 			setSending(true);
-			// A message with pictures that joins the run shows up as a text-only queue chip: remember its pictures
-			// for the tray (the chip's id is assigned later, in main).
-			if (payload.length > 0 && (isStreaming || hostDecides) && !message.startsWith("/")) {
-				(sessionRuntimeStore<QueueStore>(originTabId, "queue") ?? useQueueStore)
-					.getState()
-					.expectImages(expandedMessage || IMAGE_ONLY_CHIP, payload);
-			}
-			let accepted = false;
-			// Let React commit the cleared draft before contextBridge serializes the
-			// request payload. On large sessions/attachments that synchronous bridge
-			// work used to make Enter look ignored for a noticeable beat.
-			setTimeout(() => {
-				if (!originStillActive()) {
-					stopWatching?.();
-					if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
-					restoreDraft(message, previousImages);
-					return;
-				}
-				void submit
-					.request()
-					.then(async response => {
-						if (!response.success) {
-							if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
-							restoreDraft(message, previousImages);
-							if (response.code === "rpc_delivery_unknown") markUncertain();
-							showSendError(t("input.sendFailed"), response);
-							return;
-						}
-						accepted = true;
-						useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
-						if (!originStillActive()) return;
-						dropReferencedPastes(message);
-						await settleComposerResponse(response, () => hydrateTabSession(originTabId));
-					})
-					.catch(error => {
-						if (accepted) {
-							toastError({ title: t("input.refreshFailed"), error });
-							return;
-						}
-						markUncertain(error);
+			// Give React a chance to paint the cleared draft before serializing large attachments.
+			setTimeout(async () => {
+				let accepted = false;
+				try {
+					if (!originStillActive()) {
 						if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
 						restoreDraft(message, previousImages);
-						showSendError(t("input.sendFailed"), error);
-					})
-					.finally(releaseSend);
+						return;
+					}
+					const response = optimisticMessage
+						? await sendWithReceipt({
+								...receipt,
+								pending: optimisticMessage,
+								lane: "steering",
+								request: submit.request,
+								recover: async () => {
+									releaseSend();
+									return receipt.recover?.();
+								},
+							})
+						: await submit.request();
+					if (!response.success) throw response;
+					accepted = true;
+					releaseSend();
+					useInputHistoryStore.getState().record(historyText, originCwd, rpc, originDevice);
+					if (!originStillActive()) return;
+					dropReferencedPastes(message);
+					await settleComposerResponse(response, () => hydrateTabSession(originTabId));
+				} catch (error) {
+					if (!accepted) {
+						if (optimisticMessage) originMessages.getState().removeLiveMessage(optimisticMessage);
+						restoreDraft(message, previousImages);
+					}
+					toastError({ title: t(accepted ? "input.refreshFailed" : "input.sendFailed"), error });
+				} finally {
+					releaseSend();
+				}
 			}, 0);
 		},
 		[

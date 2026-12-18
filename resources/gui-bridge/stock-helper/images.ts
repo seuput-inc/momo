@@ -45,6 +45,13 @@ export const methods: Record<string, (params: unknown) => Promise<unknown>> = {
 		const supported = await ensureSupported(imageBlock(params));
 		if (!supported) throw new Error("This picture could not be read");
 		const resized = await resizeImage(supported, { excludeWebP: true });
-		return { type: "image", data: resized.data, mimeType: resized.mimeType };
+		// The phone sent this block before conversion. Carry its receipt across the new encoding.
+		const id = typeof params === "object" && params && "clientMessageId" in params && params.clientMessageId;
+		return {
+			type: "image",
+			data: resized.data,
+			mimeType: resized.mimeType,
+			...(typeof id === "string" && /^[a-f0-9-]{36}$/i.test(id) && { clientMessageId: id }),
+		};
 	},
 };

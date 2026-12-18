@@ -6227,6 +6227,7 @@ pub mod tests {
     #[tokio::test]
     async fn forwards_supported_image_attachments_and_rejects_unsupported_mime_types() {
         let img = TurnAttachment {
+            client_message_id: None,
             name: "shot.png".to_owned(),
             mime_type: "image/png".to_owned(),
             path: None,
@@ -6310,6 +6311,7 @@ pub mod tests {
             .unwrap();
         let mut bad_input = TurnInput::text("parse pdf");
         bad_input.attachments.push(TurnAttachment {
+            client_message_id: None,
             name: "doc.pdf".to_owned(),
             mime_type: "application/pdf".to_owned(),
             path: None,
@@ -6345,6 +6347,7 @@ pub mod tests {
 
         let mut bad_input = TurnInput::text("read attached notes");
         bad_input.attachments.push(TurnAttachment {
+            client_message_id: None,
             name: "notes.txt".to_owned(),
             mime_type: "text/plain".to_owned(),
             path: None,

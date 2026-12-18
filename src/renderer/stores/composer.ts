@@ -170,7 +170,6 @@ export interface EditingQueued {
 export interface ComposerStore {
 	draft: string;
 	sending: boolean;
-	submissionUncertain: boolean;
 	/** A Stop was sent for the running turn and the turn has not ended yet: a second click or Esc sends nothing. */
 	stopping: boolean;
 	/** When the first Esc of "Esc again to stop" was pressed; null when none waits (an edit of the draft disarms it). */
@@ -191,7 +190,6 @@ export interface ComposerStore {
 	editsRequeueing: number;
 	noteRequeueing: (delta: 1 | -1) => void;
 	setSending: (value: boolean) => void;
-	setSubmissionUncertain: (value: boolean) => void;
 	setStopping: (value: boolean) => void;
 	/** Arm "Esc again to stop"; disarms itself after `DOUBLE_ESC_MS`. */
 	armStop: (now?: number) => void;
@@ -248,7 +246,6 @@ export const createComposerStore = (tabId?: string) =>
 	createStore<ComposerStore>()((set, get) => ({
 		draft: "",
 		sending: false,
-		submissionUncertain: false,
 		stopping: false,
 		stopArmedAt: null,
 		restoredQueue: [],
@@ -258,7 +255,6 @@ export const createComposerStore = (tabId?: string) =>
 		editsRequeueing: 0,
 		noteRequeueing: delta => set(state => ({ editsRequeueing: Math.max(0, state.editsRequeueing + delta) })),
 		setSending: sending => set({ sending }),
-		setSubmissionUncertain: submissionUncertain => set({ submissionUncertain }),
 		setStopping: stopping => set({ stopping }),
 		armStop: (now = Date.now()) => {
 			set({ stopArmedAt: now });
@@ -391,7 +387,6 @@ export const createComposerStore = (tabId?: string) =>
 				images: [],
 				pictureSlots: [],
 				sending: false,
-				submissionUncertain: false,
 				stopping: false,
 				stopArmedAt: null,
 				restoredQueue: [],

@@ -657,14 +657,8 @@ impl AgentTranscriptBridge {
                 blocks.push(json!({ "type": "text", "text": text }));
             }
             for att in attachments {
-                if att.mime_type.starts_with("image/")
-                    && let Some(data) = &att.data_base64
-                {
-                    blocks.push(json!({
-                        "type": "image",
-                        "data": data,
-                        "mimeType": att.mime_type,
-                    }));
+                if let Some(image) = crate::agent::attachments::transcript_image(att.clone()) {
+                    blocks.push(image);
                 } else {
                     blocks.push(json!({
                         "type": "text",
@@ -1857,6 +1851,12 @@ fn parse_turn_attachments(
     parsed: &Value,
     backend: BackendId,
 ) -> Result<Vec<TurnAttachment>, Fault> {
+    let client_message_id = |item: &Value| {
+        item["clientMessageId"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .map(str::to_owned)
+    };
     let mut attachments = Vec::new();
     if let Some(images) = parsed.get("images")
         && !images.is_null()
@@ -1904,6 +1904,7 @@ fn parse_turn_attachments(
             attachments.push(TurnAttachment {
                 name,
                 mime_type: mime,
+                client_message_id: client_message_id(item),
                 path: None,
                 data_base64: data,
             });
@@ -1960,6 +1961,7 @@ fn parse_turn_attachments(
             attachments.push(TurnAttachment {
                 name,
                 mime_type,
+                client_message_id: client_message_id(item),
                 path,
                 data_base64,
             });
@@ -10747,6 +10749,31 @@ the task"
     }
 
     #[test]
+    fn converted_image_keeps_its_client_message_id_in_live_and_persisted_prompts() {
+        // The 2x2 AVIF in stock-helper-images.test.ts after the phone host converts it to PNG.
+        let image = json!({
+            "type": "image", "mimeType": "image/png",
+            "data": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGNsaGj4z8DAwMAEIkAYACYoAoOzgGuDAAAAAElFTkSuQmCC",
+            "clientMessageId": "49f48829-b38f-4fdb-920a-83724939a66a"
+        });
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
+        let input = parse_turn_attachments(&json!({"images": [image]}), backend).unwrap();
+        let mut bridge = AgentTranscriptBridge::default();
+        bridge.record_user_message("tab", "", &input, Some(1), 1);
+        let mut live = Vec::new();
+        bridge.deliver_prompts("tab", 1, &mut live);
+        let end = live
+            .iter()
+            .find(|event| event["type"] == "message_end")
+            .unwrap();
+        assert_eq!(end["message"]["content"][0], image);
+        let page = bridge
+            .transcript_page(&json!({"fromEnd":true,"imageRefs":true}))
+            .unwrap();
+        assert_eq!(page["messages"][0]["content"][0], image);
+    }
+
+    #[test]
     fn transcript_pagination_supports_tail_cursors_and_if_version() {
         let mut bridge = AgentTranscriptBridge::default();
         bridge.record_user_message("direct:p1", "one", &[], Some(1), 1);
@@ -10888,6 +10915,7 @@ the task"
         let attachments: Vec<_> = [1u8, 2]
             .into_iter()
             .map(|fill| TurnAttachment {
+                client_message_id: None,
                 name: format!("shot-{fill}.png"),
                 mime_type: "image/png".into(),
                 path: None,

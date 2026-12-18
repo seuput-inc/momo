@@ -55,11 +55,6 @@ export function readAgentPrompt(text: string) {
 	return { ...agent, body: route ? body.slice(0, route.start).trimEnd() : body, routedSkills: route?.names };
 }
 
-/** Match the sender's original echo even if a routed stock prompt arrives first on a history page. */
-export function withoutRoutedNote(text: string): string {
-	return text.includes("<momo-routed-skills>") ? text.replace(BOT_NOTE, "") : text;
-}
-
 /** Stock bot notes and worker briefs are journaled as part of the user message. */
 export function promptSkills(text: string): string[] {
 	if (!text.includes("<momo-routed-skills>")) return [];

@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IpcOpenExtensionRequest } from "../../shared/ipc-types";
 import type { ExtensionUIRequest, RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import type { ExtensionUiStore } from "../stores/extension-ui";
+import type { MessagesStore } from "../stores/messages";
+import type { QueueStore } from "../stores/queue";
 import type { SessionTab } from "../stores/tabs";
 import type { WebRuntime } from "../web/runtime";
+import type { ShimEnv } from "../web/shim";
 import type { WsConnectionState } from "../web/ws-transport";
 
 const stored = new Map<string, string>();
@@ -124,6 +127,218 @@ describe("outbox delivery", () => {
 		await vi.waitFor(() => expect(second.useOutboxStore.getState().items).toEqual([]));
 		expect(sentPrompts()[0]).toEqual({ message: "one", deliveryId: id });
 	});
+
+	it.each(["before", "after"])("never replays a held picture delivered %s the reply times out", async when => {
+		vi.useFakeTimers();
+		const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
+		const { sessionRuntimeStore } = await import("../stores/session-runtime-context");
+		const { ensureTabRuntime } = await import("../stores/tab-runtime");
+		ensureTabRuntime(tab.id);
+		const messages = sessionRuntimeStore<MessagesStore>(tab.id, "messages")!;
+		messages.getState().setSharedTab(true);
+		const lost = Promise.withResolvers<RpcResponse>();
+		commandForTab.mockReturnValueOnce(lost.promise);
+		holdMessage(tab, { text: "[Image #1]", images: [{ type: "image", mimeType: "image/png", data: "AQ==" }] });
+		setLink("open");
+		stop = installOutboxDelivery();
+		const request = commandForTab.mock.calls[0][1];
+		if (request.type !== "prompt") throw new Error("missing prompt");
+		const picture = { ...request.images![0], data: "Ag==", mimeType: "image/webp" };
+		expect(picture.clientMessageId).toBe(request.deliveryId);
+		const timeOut = () => lost.resolve({ ...ok, success: false, code: "rpc_delivery_unknown", error: "timeout" });
+		if (when === "after") {
+			timeOut();
+			await vi.advanceTimersByTimeAsync(1900);
+		}
+		messages.getState().applyEvents([
+			{
+				type: "message_end",
+				message: { role: "user", content: [{ type: "text", text: request.message }, picture], timestamp: 1 },
+			},
+		]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useOutboxStore.getState().items).toEqual([]);
+		expect(messages.getState().liveMessages[0].fromOtherViewer).toBeUndefined();
+		if (when === "before") timeOut();
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(sentPrompts()).toHaveLength(1);
+	});
+
+	async function uploadPicture(retry = false, next?: string) {
+		vi.useFakeTimers();
+		const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
+		const { ensureTabRuntime } = await import("../stores/tab-runtime");
+		const { createWebOmp } = await import("../web/shim");
+		ensureTabRuntime(tab.id);
+		const upload = Promise.withResolvers<Response>();
+		const fetch = vi.fn((_url: string, _init?: RequestInit) => upload.promise);
+		const first = Promise.withResolvers<RpcResponse>();
+		const invoke = vi.fn(async () => ok);
+		if (retry) {
+			fetch.mockResolvedValueOnce(new Response(JSON.stringify({ path: "/up/first.png" })));
+			invoke.mockReturnValueOnce(first.promise);
+		}
+		const { api } = createWebOmp({ fetch, transport: { invoke }, t: (key: string) => key } as unknown as ShimEnv);
+		commandForTab.mockImplementation(async (id, command) =>
+			command.type === "prompt" ? api.rpc.commandForTab(id, command) : ok,
+		);
+		holdMessage(tab, { text: "slow", images: [{ type: "image", data: "AQ==", mimeType: "image/png" }] });
+		if (next) holdMessage(tab, { text: next, images: [] });
+		const id = useOutboxStore.getState().items[0].id;
+		setLink("open");
+		stop = installOutboxDelivery();
+		return { useOutboxStore, tab, upload, fetch, invoke, id, first };
+	}
+
+	it.each(["success", "refusal", "restart"])(
+		"accepts a late RPC reply while the same outbox picture is uploading again (%s)",
+		async outcome => {
+			const { first, tab, id, fetch, invoke, upload, useOutboxStore } = await uploadPicture(true);
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(useOutboxStore.getState().items).toMatchObject([{ id, state: "held" }]);
+			if (outcome === "restart") (await import("../stores/tab-runtime")).replaceTabRuntime(tab.id);
+			await vi.advanceTimersByTimeAsync(2_000);
+			expect(fetch).toHaveBeenCalledTimes(2);
+			expect(invoke).toHaveBeenCalledTimes(1);
+			const retry = fetch.mock.calls[1][1]?.signal;
+			expect(retry?.aborted).toBe(false);
+			first.resolve(ok);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(retry?.aborted).toBe(true);
+			expect(useOutboxStore.getState().items).toEqual([]);
+			upload.resolve(
+				outcome === "refusal"
+					? new Response("{}", { status: 403 })
+					: new Response(JSON.stringify({ path: "/up/retry.png" })),
+			);
+			await vi.advanceTimersByTimeAsync(35_000);
+			expect(invoke).toHaveBeenCalledTimes(1);
+			expect(useOutboxStore.getState().items).toEqual([]);
+		},
+	);
+
+	it.each(["held", "failed"])("completes a %s outbox item on the first RPC's late success", async state => {
+		const { first, id, fetch, invoke, upload, useOutboxStore } = await uploadPicture(true);
+		await vi.advanceTimersByTimeAsync(30_000);
+		if (state === "failed") {
+			await vi.advanceTimersByTimeAsync(2_000);
+			upload.resolve(new Response("{}", { status: 403 }));
+			await vi.advanceTimersByTimeAsync(0);
+		}
+		expect(useOutboxStore.getState().items).toMatchObject([{ id, state }]);
+		first.resolve(ok);
+		await vi.advanceTimersByTimeAsync(35_000);
+		expect(fetch).toHaveBeenCalledTimes(state === "held" ? 1 : 2);
+		expect(invoke).toHaveBeenCalledTimes(1);
+		expect(useOutboxStore.getState().items).toEqual([]);
+	});
+
+	it("immediately resumes the session when late success removes a failed upload ahead of another message", async () => {
+		const { first, id, fetch, invoke, upload, useOutboxStore } = await uploadPicture(true, "next");
+		const nextId = useOutboxStore.getState().items[1].id;
+		await vi.advanceTimersByTimeAsync(32_000);
+		upload.resolve(new Response("{}", { status: 403 }));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useOutboxStore.getState().items).toMatchObject([
+			{ id, state: "failed" },
+			{ id: nextId, state: "held" },
+		]);
+		expect(invoke).toHaveBeenCalledTimes(1);
+		first.resolve(ok);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useOutboxStore.getState().items).toEqual([]);
+		expect(sentPrompts().at(-1)).toEqual({ message: "next", deliveryId: nextId });
+		await vi.advanceTimersByTimeAsync(35_000);
+		expect(fetch).toHaveBeenCalledTimes(2);
+		expect(invoke).toHaveBeenCalledTimes(2);
+	});
+
+	it("accepts a replayed chip only once it identifies the picture from the previous attempt", async () => {
+		const { tab, id, fetch, invoke, upload, useOutboxStore } = await uploadPicture(true);
+		const { sessionRuntimeStore } = await import("../stores/session-runtime-context");
+		const queue = sessionRuntimeStore<QueueStore>(tab.id, "queue")!;
+		await vi.advanceTimersByTimeAsync(30_000);
+		const chip = { id: "chip", text: "slow", editable: true, timestamp: 1 };
+		queue.getState().setFromFrame({ steering: [chip], followUp: [] });
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(fetch).toHaveBeenCalledTimes(2);
+		const images = [{ type: "image" as const, data: "Ag==", mimeType: "image/webp", clientMessageId: id }];
+		queue.getState().setFromFrame({ steering: [{ ...chip, images }], followUp: [] });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fetch.mock.calls[1][1]?.signal?.aborted).toBe(true);
+		upload.resolve(new Response(JSON.stringify({ path: "/up/retry.png" })));
+		await vi.advanceTimersByTimeAsync(35_000);
+		expect(invoke).toHaveBeenCalledTimes(1);
+		expect(useOutboxStore.getState().items).toEqual([]);
+	});
+
+	it.each(["omitted", "empty", "no id"])("ignores a matching caption during upload (images %s)", async shape => {
+		const { tab, id, fetch, invoke, upload, useOutboxStore } = await uploadPicture();
+		const { sessionRuntimeStore } = await import("../stores/session-runtime-context");
+		const queue = sessionRuntimeStore<QueueStore>(tab.id, "queue")!;
+		const images = shape === "no id" ? [{ type: "image" as const, data: "AQ==", mimeType: "image/png" }] : [];
+		queue.getState().setFromFrame({
+			steering: [
+				{ id: "other", text: "slow", editable: true, timestamp: 1, ...(shape !== "omitted" && { images }) },
+			],
+			followUp: [],
+		});
+		await vi.advanceTimersByTimeAsync(0);
+		expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+		expect(useOutboxStore.getState().items).toMatchObject([{ id, state: "sending" }]);
+		expect(invoke).not.toHaveBeenCalled();
+		upload.resolve(new Response(JSON.stringify({ path: "/up/slow.png" })));
+		await vi.advanceTimersByTimeAsync(35_000);
+		expect(invoke).toHaveBeenCalledTimes(1);
+		expect(useOutboxStore.getState().items).toEqual([]);
+		expect(queue.getState().steering[0].images).toEqual(shape === "omitted" ? undefined : images);
+	});
+
+	it("keeps one outbox upload in flight through multiple retry intervals and dispatches once", async () => {
+		const { id, fetch, invoke, upload, useOutboxStore } = await uploadPicture();
+		await vi.advanceTimersByTimeAsync(65_000);
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(invoke).not.toHaveBeenCalled();
+		expect(useOutboxStore.getState().items).toMatchObject([{ id, state: "sending" }]);
+		upload.resolve(new Response(JSON.stringify({ path: "/up/slow.png" })));
+		await vi.advanceTimersByTimeAsync(35_000);
+		expect(sentPrompts()).toEqual([{ message: "slow", deliveryId: id }]);
+		expect(invoke).toHaveBeenCalledTimes(1);
+		expect(useOutboxStore.getState().items).toEqual([]);
+	});
+
+	it.each([false, true])(
+		"stops a retry when the queue identifies the converted picture (restart %s)",
+		async restart => {
+			vi.useFakeTimers();
+			const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
+			const { sessionRuntimeStore } = await import("../stores/session-runtime-context");
+			const { ensureTabRuntime, replaceTabRuntime } = await import("../stores/tab-runtime");
+			ensureTabRuntime(tab.id);
+			commandForTab.mockResolvedValueOnce({ ...ok, success: false, code: "rpc_delivery_unknown", error: "timeout" });
+			holdMessage(tab, { text: "same", images: [{ type: "image", data: "AQ==", mimeType: "image/avif" }] });
+			const id = useOutboxStore.getState().items[0].id;
+			setLink("open");
+			stop = installOutboxDelivery();
+			await vi.advanceTimersByTimeAsync(1900);
+			if (restart) replaceTabRuntime(tab.id);
+			const queue = sessionRuntimeStore<QueueStore>(tab.id, "queue")!;
+			const chip = (clientMessageId: string) => ({
+				id: `chip-${clientMessageId}`,
+				text: "same",
+				editable: true,
+				timestamp: 1,
+				images: [{ type: "image" as const, data: "Ag==", mimeType: "image/png", clientMessageId }],
+			});
+			queue.getState().setFromFrame({ steering: [chip("other")], followUp: [] });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(useOutboxStore.getState().items).toHaveLength(1);
+			queue.getState().setFromFrame({ steering: [chip("other"), chip(id)], followUp: [] });
+			await vi.advanceTimersByTimeAsync(3000);
+			expect(sentPrompts()).toHaveLength(1);
+			expect(useOutboxStore.getState().items).toEqual([]);
+		},
+	);
 
 	it.each(["rpc_delivery_unknown", "busy"])("retries %s with the same id", async code => {
 		vi.useFakeTimers();

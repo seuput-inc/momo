@@ -1,8 +1,14 @@
 import { createStore } from "zustand/vanilla";
-import type { AgentMessage, AgentSessionEvent, MessagesPage, ReadGroupTarget } from "../../shared/rpc-types";
+import type {
+	AgentMessage,
+	AgentSessionEvent,
+	ImageContent,
+	MessagesPage,
+	ReadGroupTarget,
+} from "../../shared/rpc-types";
 import { messageIdentity, sameDelivery, sameMessageContent } from "../lib/message-identity";
 import { samePromptPictures } from "../lib/prompt-images";
-import { withoutRoutedNote } from "../lib/prompt-text";
+import { withoutLaneWrappers } from "../lib/prompt-text";
 import { applyTurnMeterEvent, EMPTY_TURN_METER, type TurnMeter } from "../lib/turn-meter";
 import { createScopedStoreHook } from "./session-runtime-context";
 
@@ -72,11 +78,12 @@ export interface MessagesStore {
 	sharedTab: boolean;
 	setSharedTab: (shared: boolean) => void;
 	/**
-	 * Texts this window sent on a shared tab without a local echo (an explicit follow-up): their deliveries
+	 * Prompts this window sent on a shared tab without a local echo (an explicit follow-up): their deliveries
 	 * are this window's own, not another viewer's (`recordDelivery`).
 	 */
-	ownSends: string[];
-	noteOwnSend: (text: string) => void;
+	ownSends: AgentMessage[];
+	noteOwnSend: (text: string, images?: ImageContent[], id?: string) => AgentMessage;
+	forgetOwnSend: (pending: AgentMessage) => void;
 	/** Drop delivered live rows after an idle transcript hydrate; keep unsent local echo. */
 	clearDeliveredLiveMessages: () => void;
 	/**
@@ -106,7 +113,7 @@ const initialState = {
 	restoredAt: null as number | null,
 	tailVersion: null as string | null,
 	turnMeter: EMPTY_TURN_METER,
-	ownSends: [] as string[],
+	ownSends: [] as AgentMessage[],
 	readTargets: new Map() as ReadonlyMap<string, ReadGroupTarget | null>,
 	runPrompt: null as AgentMessage | null,
 	transcriptResync: false,
@@ -139,7 +146,7 @@ function holds(list: readonly AgentMessage[], message: AgentMessage, partial: bo
 	if (identity === undefined) return false;
 	for (let index = list.length - 1; index >= 0; index--) {
 		const entry = list[index];
-		if (entry?.role !== message.role || entry.timestamp !== message.timestamp) continue;
+		if (entry?.role !== message.role || (!message.id && entry.timestamp !== message.timestamp)) continue;
 		if (isOptimisticUser(entry) && !entry.optimisticDelivered) continue;
 		if (partial ? messageIdentity(entry) === identity : sameDelivery(entry, message)) return true;
 	}
@@ -148,10 +155,10 @@ function holds(list: readonly AgentMessage[], message: AgentMessage, partial: bo
 
 /** A committed prompt keeps the "from another viewer" mark its live delivery carried (a reload names the sender). */
 function withViewerOrigins(committed: AgentMessage[], live: readonly AgentMessage[]): AgentMessage[] {
-	const flagged = new Set(live.filter(message => message.fromOtherViewer).map(userText));
-	if (flagged.size === 0) return committed;
+	const flagged = live.filter(message => message.fromOtherViewer);
+	if (flagged.length === 0) return committed;
 	return committed.map(message =>
-		message.role === "user" && !message.fromOtherViewer && flagged.has(userText(message))
+		message.role === "user" && !message.fromOtherViewer && holds(flagged, message, false)
 			? { ...message, fromOtherViewer: true }
 			: message,
 	);
@@ -164,30 +171,75 @@ export function userText(message: AgentMessage): string {
 	return (content ?? []).map(block => (block.type === "text" ? block.text : "")).join("");
 }
 
-/**
- * Match a steer by text. Stock marks its delivery as steering, while a host that restarted the
- * request delivers a plain user message. Neither a follow-up nor another viewer's prompt should
- * claim that echo. A private tab's opening prompt can still be expanded by the host.
- * `ownSends` holds explicit follow-ups sent without echoes and is consumed in place.
- */
+/** The same anchor protects a visible prompt and an explicit follow-up from older copies of their text. */
+export function promptEcho(state: MessagesStore, text: string, images: ImageContent[], steering = false): AgentMessage {
+	return {
+		role: "user",
+		content: [{ type: "text", text }, ...images],
+		timestamp: Date.now(),
+		optimistic: true,
+		...(steering && { steering: true }),
+		optimisticAfterEntryId:
+			state.liveMessages.findLast(entry => entry.entryId)?.entryId ??
+			state.messages.findLast(entry => entry.entryId)?.entryId ??
+			null,
+	};
+}
+
+// Key the receipt by the exact object the reducer claims. Removing an echo on a
+// rejection, a reset or a tab switch must never be mistaken for a host receipt.
+// An RPC reply ends the receipt wait, but the queue reservation must still
+// hear a later transcript echo. An outbox retry replaces only its own listener.
+const deliveries = {
+	receipt: new WeakMap<AgentMessage, () => void>(),
+	queue: new WeakMap<AgentMessage, () => void>(),
+};
+
+export function onPromptDelivery(
+	pending: AgentMessage,
+	receive: () => void,
+	kind: keyof typeof deliveries = "receipt",
+): () => void {
+	const listeners = deliveries[kind];
+	listeners.set(pending, receive);
+	return () => {
+		if (listeners.get(pending) === receive) listeners.delete(pending);
+	};
+}
+
+export function confirmPromptDelivery(pending: AgentMessage): void {
+	for (const listeners of Object.values(deliveries)) {
+		const receive = listeners.get(pending);
+		listeners.delete(pending);
+		receive?.();
+	}
+}
+
+function matchesPrompt(echo: AgentMessage, delivered: AgentMessage): boolean {
+	const text = userText(delivered);
+	const typed = userText(echo);
+	return (typed === text || typed === withoutLaneWrappers(text)) && samePromptPictures(echo, delivered);
+}
+
+/** Stock may deliver a steer as a new turn, with no steering flag. */
 function recordDelivery(
 	messages: AgentMessage[],
 	message: AgentMessage,
 	shared: boolean,
-	ownSends: string[],
+	ownSends: AgentMessage[],
 ): AgentMessage {
 	if (message.role !== "user") {
 		messages.push(message);
 		return message;
 	}
-	// The stock router appends a private bot note after the shared viewer sent its echo.
-	const text = withoutRoutedNote(userText(message));
-	let index = messages.findIndex(
-		entry => isWaitingEcho(entry) && userText(entry) === text && samePromptPictures(entry, message),
-	);
-	if (index < 0 && !shared && !message.steering)
-		index = messages.findIndex(entry => isWaitingEcho(entry) && !entry.steering);
+	let index = messages.findIndex(entry => isWaitingEcho(entry) && matchesPrompt(entry, message));
+	// A private tab's opening prompt can be expanded by the host.
+	if (index < 0 && !shared && !message.steering && !message.promptFrom && !message.fromOtherViewer)
+		index = messages.findIndex(
+			entry => isWaitingEcho(entry) && !entry.steering && samePromptPictures(entry, message),
+		);
 	if (index >= 0) {
+		confirmPromptDelivery(messages[index]);
 		messages[index] = {
 			...message,
 			optimistic: true,
@@ -196,8 +248,11 @@ function recordDelivery(
 		};
 		return messages[index];
 	}
-	const own = shared ? ownSends.indexOf(text) : -1;
-	if (own >= 0) ownSends.splice(own, 1);
+	const own = ownSends.findIndex(entry => matchesPrompt(entry, message));
+	if (own >= 0) {
+		confirmPromptDelivery(ownSends[own]);
+		ownSends.splice(own, 1);
+	}
 	const fromOther = shared && own < 0 && message.promptFrom === undefined;
 	const delivered: AgentMessage = fromOther ? { ...message, fromOtherViewer: true } : message;
 	messages.push(delivered);
@@ -205,10 +260,11 @@ function recordDelivery(
 }
 
 /** Match the delivered prompt after its anchor, without consuming an unrelated queued prompt. */
-function optimisticUserWasCommitted(
+export function optimisticUserWasCommitted(
 	message: AgentMessage,
 	fetched: AgentMessage[],
 	previousTail?: AgentMessage[],
+	claim?: (entry: AgentMessage, id: string) => boolean,
 ): boolean {
 	if (!isOptimisticUser(message) || message.optimisticAfterEntryId === undefined) return false;
 	const anchorIndex =
@@ -229,19 +285,35 @@ function optimisticUserWasCommitted(
 		const entry = fetched[i];
 		if (entry.entryId === undefined || entry.role !== "user") continue;
 		if (clipped && previousTail?.some(old => old.entryId === entry.entryId)) continue;
-		if (sameMessageContent(message, entry)) return true;
-		// A snapshot can overtake message_end. Compare the original blocks, including attachments.
-		if (isWaitingEcho(message) && userText(entry).includes("<momo-routed-skills>")) {
-			const content =
-				typeof entry.content === "string"
-					? withoutRoutedNote(entry.content)
-					: entry.content?.map(block =>
-							block.type === "text" ? { ...block, text: withoutRoutedNote(block.text) } : block,
-						);
-			if (sameMessageContent(message, { ...entry, content })) return true;
+		if (isWaitingEcho(message) ? matchesPrompt(message, entry) : sameMessageContent(message, entry)) {
+			if (claim && !claim(entry, entry.entryId)) continue;
+			return true;
 		}
 	}
 	return false;
+}
+
+/** A host row can settle just one local send even when two drafts were identical. */
+function stillWaiting(fetched: AgentMessage[], previous: AgentMessage[], live: AgentMessage[], hasOlder = false) {
+	const claimed = new Set<string>();
+	const claim = (entry: AgentMessage, id: string) => {
+		if (claimed.has(id) || previous.some(old => old.entryId === id) || holds(live, entry, false)) return false;
+		claimed.add(id);
+		return true;
+	};
+	return (message: AgentMessage) => {
+		if (
+			!optimisticUserWasCommitted(
+				message,
+				fetched,
+				hasOlder ? previous : undefined,
+				isWaitingEcho(message) ? claim : undefined,
+			)
+		)
+			return true;
+		confirmPromptDelivery(message);
+		return false;
+	};
 }
 
 /**
@@ -373,10 +445,18 @@ export const createMessagesStore = () =>
 			set({ transcriptResync: false });
 			return true;
 		},
-		noteOwnSend: text => set(state => ({ ownSends: [...state.ownSends.slice(-31), text] })),
+		noteOwnSend: (text, images = [], id) => {
+			const state = get();
+			const prior = id && state.ownSends.find(message => message.id === id);
+			if (prior) return prior;
+			const pending = { ...promptEcho(state, text, images), id };
+			set({ ownSends: [...state.ownSends.slice(-31), pending] });
+			return pending;
+		},
+		forgetOwnSend: pending => set(state => ({ ownSends: state.ownSends.filter(item => item !== pending) })),
 		applyEvents: events => {
 			const state = get();
-			const ownSends = [...state.ownSends];
+			let ownSends = [...state.ownSends];
 			let {
 				messages,
 				liveMessages,
@@ -552,6 +632,7 @@ export const createMessagesStore = () =>
 							const persisted = committed.some(message => message.entryId);
 							const missingPrompt = persisted && !committed.some(message => message.role === "user");
 							const shown = shownBetweenRuns(liveMessages, committed);
+							const previous = messages;
 							messages = upsertCommittedMessages(messages, shown.before, inserted);
 							const before = messages.length;
 							messages = upsertCommittedMessages(messages, committed, inserted);
@@ -565,6 +646,7 @@ export const createMessagesStore = () =>
 									? runPrompt
 									: null;
 							if (prompt) {
+								confirmPromptDelivery(prompt);
 								const delivered = { ...prompt, optimisticDelivered: true };
 								inserted.add(delivered);
 								messages = [...messages.slice(0, before), delivered, ...messages.slice(before)];
@@ -572,12 +654,11 @@ export const createMessagesStore = () =>
 							if (state.sharedTab && missingPrompt && liveMessages.some(isWaitingEcho)) transcriptResync = true;
 							if (persisted) {
 								// A prompt queued locally after this run ended is not part of its commit.
+								const waiting = stillWaiting(messages, previous, liveMessages);
 								liveMessages = liveMessages.filter(
-									message =>
-										message !== prompt &&
-										isWaitingEcho(message) &&
-										!optimisticUserWasCommitted(message, messages),
+									message => message !== prompt && isWaitingEcho(message) && waiting(message),
 								);
+								ownSends = ownSends.filter(waiting);
 								// The committed messages carry their read metadata themselves.
 								if (readTargets.size > 0) {
 									changedTargets = new Map();
@@ -671,7 +752,9 @@ export const createMessagesStore = () =>
 					if (identity) committedByIdentity.get(identity)?.push(message);
 				}
 			}
+			const waiting = stillWaiting(fetched, state.messages, state.liveMessages, hasOlder);
 			const liveMessages = state.liveMessages.filter(message => {
+				if (isWaitingEcho(message)) return waiting(message);
 				const identity = messageIdentity(message);
 				const matches = identity ? committedByIdentity.get(identity) : undefined;
 				const index = matches?.findIndex(entry => sameMessageContent(message, entry)) ?? -1;
@@ -679,8 +762,9 @@ export const createMessagesStore = () =>
 					matches?.splice(index, 1);
 					return false;
 				}
-				return !optimisticUserWasCommitted(message, fetched, hasOlder ? state.messages : undefined);
+				return waiting(message);
 			});
+			const ownSends = state.ownSends.filter(waiting);
 			// A tab that sat in the background heard neither the end of the reply it last saw streaming nor anything
 			// after it: the transcript holds that reply now, and its text left in the buffers would show a second time
 			// under the run's live card until the next reply streams (the owner's report, 6 Nov 2026).
@@ -688,9 +772,16 @@ export const createMessagesStore = () =>
 			const messagesUnchanged =
 				fetched.length === state.messages.length &&
 				fetched.every((message, index) => message === state.messages[index]);
-			if (messagesUnchanged && liveMessages.length === state.liveMessages.length && !streamEnded) return;
+			if (
+				messagesUnchanged &&
+				liveMessages.length === state.liveMessages.length &&
+				ownSends.length === state.ownSends.length &&
+				!streamEnded
+			)
+				return;
 			set({
 				messages: fetched,
+				...(ownSends.length !== state.ownSends.length && { ownSends }),
 				liveMessages: liveMessages.length === state.liveMessages.length ? state.liveMessages : liveMessages,
 				...(streamEnded ? EMPTY_MESSAGE_STREAM : {}),
 			});

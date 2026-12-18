@@ -133,6 +133,20 @@ pub fn image_block(att: &TurnAttachment) -> Value {
     json!({"type":"image", "data": att.data_base64, "mimeType":att.mime_type.trim().to_ascii_lowercase()})
 }
 
+/// A user image as shown live and after a journal replay. Only the transcript needs the receipt.
+pub fn transcript_image(att: TurnAttachment) -> Option<Value> {
+    if !att.mime_type.starts_with("image/") {
+        return None;
+    }
+    let data = att.data_base64?;
+    let mut image = json!({"type":"image", "mimeType":att.mime_type});
+    image["data"] = Value::String(data);
+    if let Some(id) = att.client_message_id {
+        image["clientMessageId"] = Value::String(id);
+    }
+    Some(image)
+}
+
 pub fn content(
     prompt: &str,
     attachments: &[TurnAttachment],
@@ -155,6 +169,7 @@ pub fn pictures() -> Vec<TurnAttachment> {
     ["AQ==", "Ag=="]
         .into_iter()
         .map(|data| TurnAttachment {
+            client_message_id: None,
             name: "image.png".into(),
             mime_type: "image/png".into(),
             data_base64: Some(data.into()),
@@ -167,6 +182,7 @@ pub fn pictures() -> Vec<TurnAttachment> {
 fn decoded_len_matches_the_decoded_payload() {
     for raw in [&b""[..], b"a", b"ab", b"abc", b"abcd", &[0u8; 1000]] {
         let att = TurnAttachment {
+            client_message_id: None,
             name: "image.png".into(),
             mime_type: "image/png".into(),
             data_base64: Some(STANDARD.encode(raw)),

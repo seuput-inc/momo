@@ -9,10 +9,59 @@ export function imageBytes(data: string, mimeType: string): string {
 	return data?.startsWith(prefix) ? data.slice(prefix.length) : data;
 }
 
-function pictures(message: AgentMessage): ImageContent[] {
+/** A retry of an outbox item keeps its id. A new send of a recalled picture gets a new one. */
+export function promptImages(images: readonly ImageContent[], deliveryId?: string): ImageContent[] {
+	if (!images.length) return [];
+	const clientMessageId = deliveryId ?? crypto.randomUUID();
+	return images.map(image => ({ ...image, clientMessageId }));
+}
+
+export function pictures(message: AgentMessage): ImageContent[] {
 	return message.role === "user" && Array.isArray(message.content)
 		? message.content.filter(block => block.type === "image")
 		: [];
+}
+
+// The web shim takes this attempt's hook only when it actually starts a POST.
+// Desktop sends with the same image shape go straight to the RPC.
+interface PromptUpload {
+	signal: AbortSignal;
+	dispatch: () => void;
+}
+const uploads = new Map<string, () => PromptUpload>();
+
+export function trackPromptUpload(
+	pending: AgentMessage,
+	onUpload: () => void,
+	onDispatch: () => void,
+): (() => void) | undefined {
+	const id = pictures(pending)[0]?.clientMessageId;
+	if (!id) return;
+	let active: AbortController | undefined;
+	const begin = () => {
+		uploads.delete(id);
+		onUpload();
+		const controller = new AbortController();
+		active = controller;
+		return {
+			signal: controller.signal,
+			dispatch: () => {
+				// A late receipt from a previous outbox attempt can cancel this retry.
+				controller.signal.throwIfAborted();
+				active = undefined;
+				onDispatch();
+			},
+		};
+	};
+	uploads.set(id, begin);
+	return () => {
+		if (uploads.get(id) === begin) uploads.delete(id);
+		active?.abort();
+	};
+}
+
+export function beginPromptUpload(id: string | undefined): PromptUpload | undefined {
+	return id ? uploads.get(id)?.() : undefined;
 }
 
 /** A web page gets new URLs for the same pictures on each read. A scrubbed snapshot has neither URL nor bytes. */
@@ -20,11 +69,15 @@ export function samePromptPictures(left: AgentMessage, right: AgentMessage): boo
 	const a = pictures(left);
 	const b = pictures(right);
 	if (a.length !== b.length) return false;
-	if (!a.length) return true;
 	if (left.entryId && right.entryId && left.entryId !== right.entryId) return false;
-	if (left.optimistic && !left.optimisticDelivered && (right.promptFrom || right.fromOtherViewer)) return false;
+	const waiting = left.optimistic && !left.optimisticDelivered;
+	if (waiting && (right.promptFrom || right.fromOtherViewer)) return false;
 	return a.every((image, i) => {
 		const other = b[i];
+		if (image.clientMessageId && other.clientMessageId) {
+			if (image.clientMessageId !== other.clientMessageId) return false;
+			if (left.optimistic) return true;
+		}
 		if (image.mimeType !== other.mimeType) return false;
 		const web = image.blobUrl?.startsWith(WEB_BLOB_URL_PREFIX);
 		const otherWeb = other.blobUrl?.startsWith(WEB_BLOB_URL_PREFIX);

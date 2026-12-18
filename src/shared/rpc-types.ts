@@ -2618,6 +2618,8 @@ export function isThinkingLevel(value: unknown): value is ThinkingLevel {
 
 export interface ImageContent {
 	type: "image";
+	/** One submitted prompt. Stock keeps image block fields when it resizes or re-encodes the bytes. */
+	clientMessageId?: string;
 	data: string;
 	mimeType: string;
 	/**

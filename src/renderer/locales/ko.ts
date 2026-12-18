@@ -7429,10 +7429,6 @@ export const ko: Record<string, string> = {
 	"benchmark.removeModel": "{model} 제거",
 	"benchmark.requestScale": "모델 요청은 최대 {count}회예요. 혼합 워크로드는 이 실행 안에서 번갈아 실행돼요.",
 	"shareDialog.previewTrimmed": "이 미리보기에는 이미 크기 축소가 적용됐어요. 표시된 내용이 그대로 업로드돼요.",
-	"input.deliveryUnknownTitle": "전달 확인 안 됨",
-	"input.deliveryUnknown":
-		"턴이 이미 실행 중일 수 있어요. 이 초안을 다시 보내기 전에 세션 기록과 대기열을 확인하세요.",
-	"input.allowResend": "확인했어요, 전송 허용",
 	"settings.section.general": "일반",
 	"settings.section.appearance": "화면 및 입력",
 	"settings.section.keyboard": "키보드 단축키",

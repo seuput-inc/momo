@@ -1358,7 +1358,6 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 						composer?.draft ||
 							composer?.pictureSlots.length ||
 							composer?.sending ||
-							composer?.submissionUncertain ||
 							composer?.restoredQueue.length ||
 							composer?.editingQueued ||
 							queue?.steering.length ||

@@ -411,6 +411,7 @@ mod tests {
 
     fn image(name: &str) -> TurnAttachment {
         TurnAttachment {
+            client_message_id: None,
             name: name.into(),
             mime_type: "image/png".into(),
             data_base64: Some("iVBORw0KGgo=".into()),
