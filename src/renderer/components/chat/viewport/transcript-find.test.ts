@@ -2,7 +2,15 @@ import { DOMParser, parseHTML } from "linkedom";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Row } from "../chat-stream-utils";
 import { findMatches } from "./find-match";
-import { countOccurrences, findHits, findScrollDelta, prepareFind, rowFindTexts, startingHit } from "./transcript-find";
+import {
+	countOccurrences,
+	findHits,
+	findScrollDelta,
+	nearestFirst,
+	prepareFind,
+	rowFindTexts,
+	startingHit,
+} from "./transcript-find";
 
 // Rows are read as drawn (find-text.ts): a DOM to draw them in.
 const { document, window, Event, HTMLElement, Element, Node, Text } = parseHTML("<html><body></body></html>");
@@ -26,6 +34,17 @@ const reply = (text: string): Row => ({
 });
 
 describe("transcript find", () => {
+	it("visits rows lazily from the reader, breaking ties below first", () => {
+		expect([...nearestFirst(0, 0)]).toEqual([]);
+		expect([...nearestFirst(5, 2)]).toEqual([2, 3, 1, 4, 0]);
+		expect([...nearestFirst(3, 4)]).toEqual([2, 1, 0]);
+		expect([...nearestFirst(3, -1)]).toEqual([0, 1, 2]);
+		const order = nearestFirst(50_000, 49_998);
+		expect(order.next().value).toBe(49_998);
+		expect(order.next().value).toBe(49_999);
+		expect(order.next().value).toBe(49_997);
+	});
+
 	it("counts every occurrence in prompts and replies, mounted or not, and nothing else", () => {
 		const rows: Row[] = [
 			prompt("An apple a day"),

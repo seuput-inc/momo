@@ -428,23 +428,17 @@ fn limit_build_jobs_inner(
         }
     }
 
-    // NODE_OPTIONS: enforce a dynamic V8 heap cap while preserving user-provided flags.
-    let heap_flag = format!(
-        "--max-old-space-size={}",
-        node_heap_mb(snap, active_workers)
-    );
-    match find_key(env, "NODE_OPTIONS").map(str::to_owned) {
-        Some(key) => {
-            let current = env.get(&key).cloned().unwrap_or_default();
-            if current.trim().is_empty() {
-                env.insert(key, heap_flag);
-            } else if !current.contains("--max-old-space-size") {
-                env.insert(key, format!("{current} {heap_flag}"));
-            }
-        }
-        None => {
-            env.insert("NODE_OPTIONS".into(), heap_flag);
-        }
+    // This is a share for ordinary tools at worker launch. A build that later holds
+    // its own heavy slot can re-budget only the default we supplied.
+    let key = find_key(env, "NODE_OPTIONS")
+        .unwrap_or("NODE_OPTIONS")
+        .to_owned();
+    let current = env.get(&key).map_or("", String::as_str);
+    if !current.replace('_', "-").contains("--max-old-space-size") {
+        let mb = node_heap_mb(snap, active_workers);
+        let space = if current.is_empty() { "" } else { " " };
+        env.insert(key, format!("{current}{space}--max-old-space-size={mb}"));
+        env.insert("MOMO_NODE_HEAP_MB".into(), mb.to_string());
     }
 
     // Auto-enable sccache when installed and RUSTC_WRAPPER is absent or empty.
@@ -594,6 +588,7 @@ mod tests {
         limit_build_jobs_inner(&mut eight, snap, 8, &[], None);
         assert_eq!(eight["CARGO_BUILD_JOBS"], "1");
         assert_eq!(eight["NODE_OPTIONS"], "--max-old-space-size=1024");
+        assert_eq!(eight["MOMO_NODE_HEAP_MB"], "1024");
 
         let mut warn = BTreeMap::new();
         limit_build_jobs_inner(
@@ -623,6 +618,26 @@ mod tests {
         );
         assert_eq!(crit["CARGO_BUILD_JOBS"], "1");
         assert_eq!(crit["NODE_OPTIONS"], "--max-old-space-size=1024");
+    }
+
+    #[test]
+    fn explicit_heap_limits_are_never_marked_as_worker_defaults() {
+        for options in [
+            "--max-old-space-size=1024",
+            "--max_old_space_size=1024 --use-system-ca",
+            "--max-old-space-size-percentage=25",
+        ] {
+            let mut env = BTreeMap::from([("NODE_OPTIONS".into(), options.to_owned())]);
+            limit_build_jobs_inner(
+                &mut env,
+                momo_checks::heavy::budget_snapshot(),
+                1,
+                &[],
+                None,
+            );
+            assert_eq!(env["NODE_OPTIONS"], options);
+            assert!(!env.contains_key("MOMO_NODE_HEAP_MB"));
+        }
     }
 
     #[test]

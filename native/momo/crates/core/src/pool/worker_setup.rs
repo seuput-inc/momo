@@ -5,10 +5,28 @@
 use super::state::{Ctx, R};
 use super::{desktop_control, desktop_gui, spawn};
 use crate::agentctl::service;
+use crate::agentctl::service::types::WorktreeSetupReport;
 use crate::autopilot::checkout;
 use crate::server::Fault;
 use serde_json::Value;
 use tokio::sync::watch;
+
+fn setup_failure(report: Value) -> Option<String> {
+    let hook = match serde_json::from_value::<WorktreeSetupReport>(report) {
+        Ok(hook) if hook.ok => return None,
+        Ok(hook) => hook,
+        Err(error) => return Some(format!("Invalid setup report: {error}")),
+    };
+    let reason = if hook.timed_out || hook.exit_code.is_some() {
+        service::text::hook_failure(&hook)
+    } else {
+        format!("{} ended without an exit status", hook.script)
+    };
+    Some(format!(
+        "{reason}. Log: {}\n{}",
+        hook.log_path, hook.output_tail
+    ))
+}
 
 impl Ctx {
     pub(super) fn begin_worker_setup(&self, tab: &str, cwd: &str) {
@@ -60,10 +78,8 @@ impl Ctx {
                 return;
             };
             let failure = match result {
-                Ok(Some(report)) if report["ok"] == false => {
-                    Some(report["outputTail"].as_str().unwrap_or_default().to_owned())
-                }
-                Ok(_) => None,
+                Ok(Some(report)) => setup_failure(report),
+                Ok(None) => None,
                 Err(error) => Some(error.message),
             };
             if let Some(message) = failure {
@@ -98,6 +114,30 @@ impl Ctx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slot_wait_line_never_hides_how_setup_ended() {
+        let mut report = serde_json::json!({
+            "ok":false, "script":".momo/worktree-setup", "timedOut":true,
+            "exitCode":null, "durationMs":120000, "logPath":"setup.log",
+            "outputTail":"waiting for a heavy slot"
+        });
+        let timeout = setup_failure(report.clone()).unwrap();
+        assert!(timeout.contains("timed out after 120s"));
+        assert!(timeout.contains("setup.log"));
+        assert!(timeout.contains("waiting for a heavy slot"));
+        report["timedOut"] = false.into();
+        assert!(
+            setup_failure(report.clone())
+                .unwrap()
+                .contains("without an exit status")
+        );
+        report["exitCode"] = 7.into();
+        report["outputTail"] = "".into();
+        assert!(setup_failure(report.clone()).unwrap().contains("exit 7"));
+        report["ok"] = true.into();
+        assert_eq!(setup_failure(report), None);
+    }
 
     #[tokio::test]
     async fn a_worker_turn_waits_for_setup_and_cannot_move_to_a_reused_id() {

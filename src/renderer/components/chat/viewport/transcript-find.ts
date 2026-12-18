@@ -28,6 +28,16 @@ export interface FindHit {
 /** At most this many matches are counted: past it a one-letter query would only cost time. */
 export const FIND_MAX_HITS = 5000;
 
+/** Visit the reader's row first. A new keystroke can discard the rest without
+ * ever allocating or walking an array the size of the transcript. */
+export function* nearestFirst(count: number, anchor: number): Generator<number> {
+	const start = Math.min(Math.max(anchor, 0), Math.max(count - 1, 0));
+	for (let distance = 0; start + distance < count || start - distance >= 0; distance++) {
+		if (start + distance < count) yield start + distance;
+		if (distance > 0 && start - distance >= 0) yield start - distance;
+	}
+}
+
 /** Each message's visible text parts, folded for matching (find-match.ts), once per message. */
 const indexed = new WeakMap<AgentMessage, FoldedText[]>();
 
@@ -70,7 +80,11 @@ function textOnly(message: AgentMessage): AgentMessage {
 function drawTexts(message: AgentMessage, render: (element: ReactElement) => string): string[] {
 	try {
 		const html = render(
-			createElement(I18nProvider, null, createElement(MessageBubble, { message: textOnly(message) })),
+			createElement(
+				I18nProvider,
+				null,
+				createElement(MessageBubble, { message: textOnly(message), indexing: true }),
+			),
 		);
 		// A parsed document of its own: nothing in it loads or runs.
 		const page = new DOMParser().parseFromString(

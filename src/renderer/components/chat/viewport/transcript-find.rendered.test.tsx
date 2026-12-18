@@ -12,9 +12,12 @@ import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { I18nProvider } from "../../../lib/i18n";
+import * as controls from "../../common";
 import type { Row } from "../chat-stream-utils";
 import { MessageBubble } from "../MessageBubble";
+import { tabFindQuery } from "./find-query";
 import { partSpans, type VisiblePart, visibleParts } from "./find-text";
+import TranscriptFindBar from "./TranscriptFindBar";
 import { findHits, prepareFind, rowFindTexts } from "./transcript-find";
 
 const { document, window, Event, HTMLElement, Element, Node, Text } = parseHTML("<html><body></body></html>");
@@ -31,6 +34,72 @@ Object.assign(globalThis, {
 });
 
 beforeAll(() => prepareFind());
+
+it("paints the input before reading rows and cancels a superseded search", async () => {
+	let bar!: controls.FindBarProps;
+	const field = vi.spyOn(controls, "FindBar").mockImplementation(props => {
+		bar = props;
+		return <span>{props.status}</span>;
+	});
+	vi.useFakeTimers();
+	vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => setTimeout(callback, 16));
+	vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+	const root = createRoot(document.createElement("div"));
+	const row: Row = {
+		kind: "message",
+		message: { role: "user", content: "apricot", timestamp: 1 },
+	};
+	const rows = [row];
+	const access = vi.fn(() => row);
+	Object.defineProperty(rows, 0, { get: access });
+	const showRow = vi.fn();
+	try {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<TranscriptFindBar
+						tabId="tab"
+						rows={rows}
+						rowKeys={["prompt"]}
+						firstRowInView={() => 0}
+						showRow={showRow}
+						scrollBy={() => {}}
+						scrollerRef={{ current: null }}
+						focusField={{ current: null }}
+						onClose={() => {}}
+						mountedKey="prompt"
+					/>
+				</I18nProvider>,
+			),
+		);
+		await act(() => bar.onQuery("a"));
+		expect(bar.query).toBe("a");
+		expect(access).not.toHaveBeenCalled();
+		await act(async () => vi.advanceTimersByTime(20));
+		await act(() => bar.onQuery("apple"));
+		expect(access).not.toHaveBeenCalled();
+		await act(async () => vi.advanceTimersByTime(20));
+		await act(async () => vi.advanceTimersByTime(150));
+		expect(access).toHaveBeenCalled();
+		expect(bar.canStep).toBe(false);
+		expect(showRow).not.toHaveBeenCalled();
+		await act(() => bar.onQuery("apricot"));
+		await act(async () => vi.advanceTimersByTime(20));
+		await act(async () => vi.advanceTimersByTime(150));
+		expect(bar.status).toBe("1/1");
+		expect(showRow).toHaveBeenCalledWith(0);
+		await act(() => bar.onQuery(""));
+		await act(() => bar.onQuery("apricot"));
+		expect(tabFindQuery("tab")).toBe("");
+		await act(async () => vi.advanceTimersByTime(20));
+		expect(tabFindQuery("tab")).toBe("apricot");
+	} finally {
+		await act(async () => root.unmount());
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+		field.mockRestore();
+	}
+});
 
 // ── The reference: an independent statement of what a reader would call an occurrence ──────────────────────────────
 
