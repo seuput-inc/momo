@@ -18,6 +18,9 @@ use crate::usage::rotation::WorkerPool;
 
 const READY_WAIT: Duration = Duration::from_secs(15);
 const READ_WAIT: Duration = Duration::from_secs(5);
+// A ready lane gets one retry including any outstanding delivery. With
+// adapter receipts and candidate startup this budgets 5 + 8 + 5 + 15 s.
+const RETRY_WAIT: Duration = Duration::from_secs(8);
 const UNREAD: &str =
     "Could not read the tab's conversation before switching; restart the tab and try again";
 
@@ -529,27 +532,29 @@ fn history_role(row: &Value) -> Option<&'static str> {
     }
 }
 
+fn history_message(row: &Value) -> Option<HistoryMessage> {
+    let role = history_role(row)?.to_owned();
+    let content = match &row["content"] {
+        Value::String(text) => text.trim().to_owned(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str().filter(|s| !s.is_empty()))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned(),
+        _ => return None,
+    };
+    (!content.is_empty()).then_some(HistoryMessage { role, content })
+}
+
 /// Same compact transcript as the switch handoff. Tool results, thoughts, images and
 /// unrelated custom notices do not follow a user to another account.
 fn history(messages: &[Value]) -> Vec<HistoryMessage> {
     let mut result: Vec<_> = messages
         .iter()
         .rev()
-        .filter_map(|row| {
-            let role = history_role(row)?.to_owned();
-            let content = match &row["content"] {
-                Value::String(text) => text.trim().to_owned(),
-                Value::Array(parts) => parts
-                    .iter()
-                    .filter_map(|part| part["text"].as_str().filter(|s| !s.is_empty()))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .trim()
-                    .to_owned(),
-                _ => return None,
-            };
-            (!content.is_empty()).then_some(HistoryMessage { role, content })
-        })
+        .filter_map(history_message)
         .take(40)
         .collect();
     result.reverse();
@@ -569,10 +574,10 @@ fn journaled_mail(messages: &[Value]) -> Vec<String> {
 
 /// A missing collection is not evidence of an empty conversation. Keep the
 /// lane's refusal (None) distinct for mirrors that route the read to WSL.
-async fn lane_messages(lane: &LocalLane) -> R<Option<Vec<Value>>> {
+async fn lane_messages(lane: &LocalLane, wait: Duration) -> R<Option<Vec<Value>>> {
     let command =
         LocalCommand::from_page(&json!({"type":"get_messages"})).ok_or_else(|| failed(UNREAD))?;
-    let Some(mut answer) = lane.command(command, READ_WAIT).await? else {
+    let Some(mut answer) = lane.command(command, wait).await? else {
         return Ok(None);
     };
     if answer["success"] != true {
@@ -590,7 +595,7 @@ async fn lane_messages(lane: &LocalLane) -> R<Option<Vec<Value>>> {
 /// Only a journaled report counts. An adapter may show a report it hasn't taken yet.
 async fn lane_mail(lane: &LocalLane, adapter: bool) -> Option<Vec<String>> {
     if !adapter {
-        return Some(journaled_mail(&lane_messages(lane).await.ok()??));
+        return Some(journaled_mail(&lane_messages(lane, READ_WAIT).await.ok()??));
     }
     let command = LocalCommand::internal(json!({"type":"get_journaled_mail"}));
     let answer = lane.command(command, READ_WAIT).await.ok()??;
@@ -787,43 +792,42 @@ impl<'a> Change<'a> {
         })
     }
 
-    /// A running lane may have an unwritten handoff. Never replace it with an
-    /// empty tail (also what the saved readers return on a missing or bad file).
-    async fn saved_snapshot(
-        &self,
-        running: bool,
-    ) -> R<Option<(Vec<HistoryMessage>, Option<Vec<String>>)>> {
-        let quota_retry = self.current(|entry| entry.quota_retry.is_some())?;
-        let (history, held) = self
-            .read_saved(move |file, handle| {
-                let rows = if let Some(handle) = handle.filter(|h| h.backend != BackendId::Omp) {
-                    crate::agent::ipc::shared_service()
-                        .registry()
-                        .persisted_messages(handle)
-                } else if let Some(file) = file.filter(|path| path.ends_with(".jsonl")) {
-                    crate::agent::ipc::saved_session_messages(file)
-                } else {
-                    Vec::new()
-                };
-                let history = Self::handoff(&rows, quota_retry);
-                saved_mail(file, handle, running).map(|held| (history, held))
-            })
-            .await?;
-        if running && history.is_empty() {
-            return Err(failed(UNREAD));
-        }
-        Ok(Some((history, Some(held))))
+    fn check_source(&self, source: &LocalLane) -> R<()> {
+        self.current(|entry| {
+            entry.page.lane == self.lane
+                && entry
+                    .local_lane
+                    .as_ref()
+                    .is_some_and(|lane| lane.same_lane(source))
+        })?
+        .then_some(())
+        .ok_or_else(missing)
     }
 
-    fn handoff(rows: &[Value], quota_retry: bool) -> Vec<HistoryMessage> {
+    fn handoff(rows: &[Value], quota_retry: bool) -> R<Vec<HistoryMessage>> {
         let mut snapshot = history(rows);
         if quota_retry {
+            use crate::agentctl::rules::mail::{MailKind, delivery_for};
+            // A worker's request can be a waking mail. Passive notes, older
+            // prompts and tool results cannot replace the latest request.
+            let request = rows
+                .iter()
+                .rposition(|row| {
+                    history_role(row) == Some("user")
+                        && (row["customType"] != MAIL_CUSTOM_TYPE
+                            || row["details"]["kind"]
+                                .as_str()
+                                .and_then(MailKind::parse)
+                                .is_none_or(|kind| delivery_for(kind).trigger_turn))
+                })
+                .ok_or_else(|| failed(UNREAD))?;
+            if !history_message(&rows[request]).is_some_and(|prompt| snapshot.contains(&prompt)) {
+                return Err(failed(UNREAD));
+            }
             // A new login cannot resume the previous account's private thread.
             // Preserve evidence of completed work without copying tool payloads.
-            let tools = rows
+            let tools = rows[request + 1..]
                 .iter()
-                .rev()
-                .take_while(|row| history_role(row) != Some("user"))
                 .filter(|row| row["role"] == "toolResult" && row["isError"] != true)
                 .filter_map(|row| row["toolName"].as_str())
                 .collect::<std::collections::BTreeSet<_>>();
@@ -837,13 +841,13 @@ impl<'a> Change<'a> {
                 });
             }
         }
-        snapshot
+        Ok(snapshot)
     }
 
     /// A saved snapshot includes the journal's report ids. A live snapshot
     /// leaves the final read to left_mail unless it was refreshed after delivery.
     async fn snapshot(&self) -> R<Option<(Vec<HistoryMessage>, Option<Vec<String>>)>> {
-        let (status, waiting, saved) = self.current(|entry| {
+        let (status, waiting, saved, quota_retry) = self.current(|entry| {
             (
                 entry.status.clone(),
                 waiting(entry),
@@ -851,15 +855,34 @@ impl<'a> Change<'a> {
                     || entry.session_file.is_some()
                     || entry.session_id.is_some()
                     || entry.prompted > 0,
+                entry.quota_retry.is_some(),
             )
         })?;
+        if quota_retry && (waiting || matches!(status.as_str(), "error" | "exited")) {
+            return Err(failed(UNREAD));
+        }
         if waiting {
             // An invalidated mirror may still hold an in-flight snapshot from
             // before the account disappeared. Let it finish before replacing it.
             if !self.desktop {
                 return Ok(None);
             }
-            return self.saved_snapshot(false).await;
+            // Only an account-less chat with no running session uses disk history.
+            return self
+                .read_saved(|file, handle| {
+                    let rows = if let Some(handle) = handle.filter(|h| h.backend != BackendId::Omp)
+                    {
+                        crate::agent::ipc::shared_service()
+                            .registry()
+                            .persisted_messages(handle)
+                    } else if let Some(file) = file.filter(|path| path.ends_with(".jsonl")) {
+                        crate::agent::ipc::saved_session_messages(file)
+                    } else {
+                        Vec::new()
+                    };
+                    saved_mail(file, handle, false).map(|held| Some((history(&rows), Some(held))))
+                })
+                .await;
         }
         if matches!(status.as_str(), "error" | "exited") {
             return if saved {
@@ -878,33 +901,50 @@ impl<'a> Change<'a> {
         let (lane, in_flight) =
             self.current(|entry| (entry.local_lane.clone(), entry.mail.under_way()))?;
         let lane = lane.ok_or_else(|| failed(UNREAD))?;
-        let mut read = lane_messages(&lane).await;
-        // New reports wait behind the reservation. One already admitted may
-        // have arrived after the read: carry its text as well as its receipt.
-        if in_flight && matches!(read, Ok(Some(_))) {
-            drop(read);
-            self.ctx.mail_quiet(self.tab).await?;
-            self.current(|_| ())?;
-            read = lane_messages(&lane).await;
-        }
-        let rows = match read {
-            Ok(Some(rows)) => rows,
-            // A WSL guest routes get_messages over its guest RPC connection.
-            Ok(None) if !self.desktop => return Ok(None),
-            Ok(None) => return Err(failed(UNREAD)),
-            // The same unresponsive lane cannot be relied on for a second
-            // full transcript. Read both the saved tail and the whole journal
-            // after mail_quiet, while no more reports can reach this session.
-            Err(error) if error.code == "timeout" => {
-                self.ctx.mail_quiet(self.tab).await?;
-                return self.saved_snapshot(true).await;
+        match lane_messages(&lane, READ_WAIT).await {
+            Ok(Some(rows)) if !in_flight => {
+                self.check_source(&lane)?;
+                return Ok(Some((Self::handoff(&rows, quota_retry)?, None)));
             }
+            // A WSL guest routes get_messages over its guest RPC connection.
+            Ok(None) if !self.desktop && !quota_retry => return Ok(None),
+            Ok(None) => return Err(failed(UNREAD)),
+            Ok(Some(_)) => {}
+            Err(error) if error.code == "timeout" => {}
             Err(error) => return Err(error),
+        }
+
+        // Only the live session knows the active branch, pending handoff and
+        // reports stored separately from chat messages. The reservation holds
+        // new mail back. Let any admitted delivery finish before the final read.
+        let mut rows = tokio::time::timeout(RETRY_WAIT, async {
+            self.ctx.mail_quiet(self.tab).await?;
+            self.check_source(&lane)?;
+            lane_messages(&lane, RETRY_WAIT)
+                .await?
+                .ok_or_else(|| failed(UNREAD))
+        })
+        .await
+        .map_err(|_| failed(UNREAD))??;
+        let held = if self.previous_backend.is_some_and(|b| b != BackendId::Omp) {
+            let held = lane_mail(&lane, true)
+                .await
+                .ok_or_else(|| failed(MAIL_UNREAD))?;
+            // A wake that was only displayed is still in the sender's outbox.
+            // It will arrive on the new lane, so do not also copy its body.
+            let taken: std::collections::HashSet<_> = held.iter().map(String::as_str).collect();
+            rows.retain(|row| {
+                row["customType"] != MAIL_CUSTOM_TYPE
+                    || row["details"]["id"]
+                        .as_str()
+                        .is_none_or(|id| taken.contains(id))
+            });
+            held
+        } else {
+            journaled_mail(&rows)
         };
-        let quota_retry = self.current(|entry| entry.quota_retry.is_some())?;
-        let held = (in_flight && self.previous_backend.unwrap_or(BackendId::Omp) == BackendId::Omp)
-            .then(|| journaled_mail(&rows));
-        Ok(Some((Self::handoff(&rows, quota_retry), held)))
+        self.check_source(&lane)?;
+        Ok(Some((Self::handoff(&rows, quota_retry)?, Some(held))))
     }
 
     /// The report ids the session this switch leaves answers for, which the chat's new session must never run again:
@@ -926,14 +966,7 @@ impl<'a> Change<'a> {
         if let Some(source) = &lane
             && let Some(held) = lane_mail(source, adapter).await
         {
-            self.current(|entry| {
-                entry
-                    .local_lane
-                    .as_ref()
-                    .is_some_and(|current| current.same_lane(source))
-            })?
-            .then_some(())
-            .ok_or_else(missing)?;
+            self.check_source(source)?;
             return Ok(held);
         }
         // Its lane is gone or could not say: the session's saved journal or file answers, and with nothing to read
@@ -2481,13 +2514,214 @@ mod tests {
         assert_eq!(history[1].content, "late report");
     }
 
+    // Delay the old lane until after the first RPC deadline without sleeping
+    // on the wall clock. The lane then drains both the abandoned read and any
+    // retry, in order, until the switch finishes.
+    async fn answer_late<T>(old: tokio::runtime::Runtime, work: impl Future<Output = T>) -> T {
+        let (stop, done) = tokio::sync::oneshot::channel();
+        let serve = async {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            tokio::task::spawn_blocking(move || old.block_on(done))
+                .await
+                .unwrap()
+                .unwrap();
+        };
+        let switch = async {
+            let result = work.await;
+            stop.send(()).unwrap();
+            result
+        };
+        tokio::join!(switch, serve).0
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_switch_keeps_a_cli_report_stored_separately_from_the_messages() {
+        use crate::agent::ProviderCliKind;
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let (_profile, ctx) = super::super::desktop_resume::test_desktop();
+        for provider in [
+            ProviderCliKind::Codex,
+            ProviderCliKind::ClaudeCode,
+            ProviderCliKind::Antigravity,
+        ] {
+            switch_with_pending_report(&ctx, BackendId::ProviderCli(provider)).await;
+        }
+    }
+
+    async fn switch_with_pending_report(ctx: &Ctx, backend: BackendId) {
+        use crate::agent::backends::direct_api::ConversationMessage;
+        use crate::agent::journal::{JournalEntry, JournalHeader, SessionMail};
+
+        let handle = ResumeHandle::new(backend, momo_base::snowflake::next());
+        let id = handle.journal_id().unwrap();
+        let service = crate::agent::ipc::shared_service();
+        let store = service.registry().journal_store().unwrap();
+        let path = store.create_new(&JournalHeader::new(&id, backend)).unwrap();
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1,
+                    message: ConversationMessage::user("question"),
+                },
+            )
+            .unwrap();
+        let report = SessionMail {
+            key: "momo-mail:note".into(),
+            details: json!({"kind":"note","id":"note"}),
+            content: json!("pending report"),
+            wake: false,
+            folded: false,
+            timestamp: 2,
+            accepted: false,
+        };
+        store.append_mail(&id, &report).unwrap();
+        if backend == BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity) {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .unwrap()
+                .write_all(br#"{"type":"message","seq":2"#)
+                .unwrap();
+            assert!(store.load(&id).unwrap().recovered_corrupt_tail);
+        }
+        assert_eq!(service.registry().persisted_messages(&handle).len(), 1);
+        assert_eq!(
+            service
+                .registry()
+                .persisted_journaled_mail(&handle)
+                .unwrap(),
+            ["note"]
+        );
+        let lane = "late-report-body";
+        let old = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _sent = {
+            let _old = old.enter();
+            sidecar::register_test_command_lane_with_state(
+                lane,
+                Some(json!({
+                    "messages":[{"role":"user","content":"question"}, report.message(),
+                        {"role":"custom","customType":MAIL_CUSTOM_TYPE,
+                         "details":{"id":"shown"},"content":"outbox will redeliver"}],
+                    "journaledMail":["note"]
+                })),
+            )
+        };
+        ctx.name_lane("held", Some(lane.into()));
+        ctx.with(|p| {
+            let entry = &mut p.entries[0];
+            entry.backend = Some(backend);
+            entry.resume_handle = Some(handle);
+        });
+        let target = Choice::new(BackendId::Omp, "next".into(), None, None);
+        let change = Change::reserve(ctx, 6, "held", target, None).unwrap();
+        let result = answer_late(old, async {
+            let (history, saved) = change.snapshot().await?.unwrap();
+            let held = change.left_mail(saved).await?;
+            Ok::<_, Fault>((history, held))
+        })
+        .await;
+        sidecar::unregister_test_lane(lane);
+        store.delete(&id, Some(backend)).unwrap();
+        let (history, held) = result.unwrap();
+        assert_eq!(held, ["note"]);
+        assert_eq!(
+            history
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            ["question", "pending report"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_switch_refuses_a_truncated_file_with_an_inactive_branch() {
+        let (profile, ctx) = super::super::desktop_resume::test_desktop();
+        let file = profile.path().join("branches.jsonl");
+        let lines = [
+            json!({"type":"session","id":"original"}),
+            json!({"type":"message","id":"a","message":{"role":"user","content":"old"}}),
+            json!({"type":"message","id":"b","parentId":"a","message":{"role":"assistant","content":"inactive"}}),
+            json!({"type":"message","id":"c","parentId":"a","message":{"role":"assistant","content":"active"}}),
+        ];
+        let mut saved = lines
+            .iter()
+            .map(|row| format!("{row}\n"))
+            .collect::<String>();
+        saved.push_str(r#"{"type":"message","id":"d","parentId":"c""#);
+        std::fs::write(&file, saved).unwrap();
+        let old = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let lane = "unknown-active-branch";
+        let _sent = {
+            let _old = old.enter();
+            sidecar::register_test_command_lane(lane)
+        };
+        ctx.name_lane("held", Some(lane.into()));
+        ctx.note_draft("held", 6, "set_next_prompt_draft", false);
+        ctx.with(|p| p.entries[0].session_file = Some(file.to_string_lossy().into_owned()));
+        let target = Choice::new(BackendId::Omp, "next".into(), None, None);
+        let change = Change::reserve(&ctx, 6, "held", target, None).unwrap();
+        let start = tokio::time::Instant::now();
+        let result = change.snapshot().await;
+        drop(change);
+        old.shutdown_background();
+        sidecar::unregister_test_lane(lane);
+        assert!(
+            result.is_err(),
+            "cannot verify active conversation: {result:?}"
+        );
+        assert!(start.elapsed() < Duration::from_secs(15));
+        assert!(ctx.has_draft("held"));
+        assert!(ctx.with(|p| !p.entries[0].switching_backend));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_switch_never_auto_continues_tool_evidence_without_a_request() {
+        let (profile, ctx) = super::super::desktop_resume::test_desktop();
+        let file = profile.path().join("tools.jsonl");
+        let tool = json!({"role":"toolResult","toolName":"write","content":"private"});
+        std::fs::write(&file, json!({"type":"message","message":tool}).to_string()).unwrap();
+        let lane = "quota-no-request";
+        let old = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut sent = {
+            let _old = old.enter();
+            sidecar::register_test_command_lane_with_state(lane, Some(json!({"messages":[tool]})))
+        };
+        ctx.name_lane("held", Some(lane.into()));
+        let token = ctx.with(|p| {
+            p.entries[0].session_file = Some(file.to_string_lossy().into_owned());
+            p.entries[0].begin_quota_retry()
+        });
+        let target = Choice::new(BackendId::Omp, "next".into(), None, None);
+        let change = Change::reserve(&ctx, 6, "held", target, Some(token)).unwrap();
+        let result = answer_late(old, change.snapshot()).await;
+        drop(change);
+        sidecar::unregister_test_lane(lane);
+        assert!(result.is_err(), "no request to resume: {result:?}");
+        assert!(sent.try_recv().is_err());
+        let note = json!({"role":"custom","customType":MAIL_CUSTOM_TYPE,
+            "details":{"kind":"note"},"content":"passive report"});
+        assert!(Change::handoff(&[note.clone(), tool.clone()], true).is_err());
+        let older = json!({"role":"user","content":"finished task"});
+        let latest = json!({"role":"user","content":[{"type":"image"}]});
+        assert!(Change::handoff(&[older, latest, note, tool], true).is_err());
+    }
+
     #[test]
-    fn a_timed_out_switch_retries_from_saved_history_and_waits_for_in_flight_mail() {
+    fn a_timed_out_switch_retries_live_and_waits_for_in_flight_mail() {
         use super::super::turn::MailAdmit;
         use tokio::runtime::Builder;
 
-        // Hold the old runtime's inbox until after the new selection. The pool
-        // still runs its real RPC timeout, on a paused clock.
+        // Keep the old runtime unresponsive through two failed attempts, then
+        // let it drain its abandoned requests during the last attempt.
         let old = Builder::new_current_thread().build().unwrap();
         let pool = Builder::new_current_thread()
             .enable_time()
@@ -2508,6 +2742,8 @@ mod tests {
                     assert_eq!(
                         item["initialHistory"],
                         json!([
+                            {"role":"user","content":"unsaved handoff"},
+                            {"role":"user","content":"early report"},
                             {"role":"user","content":"question"},
                             {"role":"assistant","content":"answer"},
                             {"role":"user","content":"late report"}
@@ -2538,13 +2774,22 @@ mod tests {
             ctx.name_lane("held", Some(lane.into()));
             ctx.note_draft("held", 6, "set_next_prompt_draft", false);
             let pick = || {
-                let choice = Choice::new(account.backend, account.id.clone(), Some("new".into()), None);
+                let choice = Choice::new(
+                    account.backend,
+                    account.id.clone(),
+                    Some("new".into()),
+                    None,
+                );
                 Change::reserve(&ctx, 6, "held", choice, None).unwrap()
             };
             // With no readable conversation the original lane and draft survive.
             assert!(pick().apply(&registry).await.is_err());
-            std::fs::write(&file, b"truncated").unwrap();
-            assert_eq!(pick().apply(&registry).await.unwrap_err().message, UNREAD);
+            std::fs::write(
+                &file,
+                r#"{"type":"message","message":{"role":"user","content":"stale"}}"#,
+            )
+            .unwrap();
+            assert!(pick().apply(&registry).await.is_err());
             assert!(ctx.has_draft("held"));
             ctx.with(|p| {
                 let entry = &p.entries[0];
@@ -2552,44 +2797,48 @@ mod tests {
                 assert_eq!(entry.model_id.as_deref(), Some("old"));
                 assert!(!entry.switching_backend);
             });
-            let report = |id: &str| json!({"type":"custom_message","customType":MAIL_CUSTOM_TYPE,
-                "content":"late report","details":{"id":id}});
+            let report = |id: &str| {
+                json!({"role":"custom","customType":MAIL_CUSTOM_TYPE,
+                "content":format!("{id} report"),"details":{"id":id}})
+            };
             let late = report("late");
             let MailAdmit::Pass(pass) = ctx.mail_admit("held", &late).await.unwrap() else {
                 panic!("the report has not arrived yet");
             };
-            let rows = [
-                json!({"type":"session","id":"old"}),
-                report("early"),
-                json!({"type":"message","message":{"role":"toolResult","content":"x".repeat(1 << 20)}}),
-                json!({"type":"message","message":{"role":"user","content":"question"}}),
-                json!({"type":"message","message":{"role":"assistant","content":"answer"}}),
-            ];
-            let lines = rows.iter().map(|row| format!("{row}\n")).collect::<String>();
-            std::fs::write(&file, lines).unwrap();
             let arrival = async {
-                use std::io::Write;
-                tokio::time::sleep(READ_WAIT + Duration::from_secs(1)).await;
-                let mut log = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
-                writeln!(log, "{late}").unwrap();
+                tokio::time::sleep(READ_WAIT + Duration::from_millis(500)).await;
+                *state.lock().unwrap() = Some(json!({"messages":[
+                    {"role":"user","content":"unsaved handoff"},
+                    report("early"),
+                    {"role":"toolResult","content":"x".repeat(1 << 20)},
+                    {"role":"user","content":"question"},
+                    {"role":"assistant","content":"answer"},
+                    late
+                ]}));
                 pass.delivered(&late);
             };
             let change = pick();
-            let (result, ()) = tokio::join!(change.apply(&registry), arrival);
+            let (result, ()) = answer_late(old, async {
+                tokio::join!(change.apply(&registry), arrival)
+            })
+            .await;
             result.unwrap();
             drop(change);
             for id in ["early", "late"] {
-                assert!(matches!(ctx.mail_admit("held", &report(id)).await.unwrap(), MailAdmit::Held(_)));
+                assert!(matches!(
+                    ctx.mail_admit("held", &report(id)).await.unwrap(),
+                    MailAdmit::Held(_)
+                ));
             }
-            assert!(matches!(ctx.mail_admit("held", &report("unsent")).await.unwrap(), MailAdmit::Pass(_)));
+            assert!(matches!(
+                ctx.mail_admit("held", &report("unsent")).await.unwrap(),
+                MailAdmit::Pass(_)
+            ));
             ctx
         });
-        // TurnTarget is ordered behind all the abandoned reads in the inbox.
-        let source = sidecar::local_lane(lane).unwrap();
-        old.block_on(source.turn_target()).unwrap();
         sidecar::unregister_test_lane(lane);
         assert!(sent.try_recv().is_err());
-        assert_eq!(state.lock().unwrap().as_ref().unwrap()["reads"], 3);
+        assert_eq!(state.lock().unwrap().as_ref().unwrap()["reads"], 6);
         assert!(ctx.has_draft("held"));
         ctx.with(|p| {
             let entry = &p.entries[0];
