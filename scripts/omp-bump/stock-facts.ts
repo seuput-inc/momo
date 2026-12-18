@@ -29,6 +29,11 @@ export interface StockFacts {
 	roleNames: string[];
 	/** The `/login` auth policies' ids plus the model catalog's provider ids. */
 	providerIds: string[];
+	/**
+	 * Every provider the auth rules pause (`disabled "<reason>"`), a scheduled pause (`from=`) included before its
+	 * instant: stock lists each in `auth.unpausedProviders` from that instant on, so its words are needed before it.
+	 */
+	pausedProviders: { label: string; description: string }[];
 	/** The variables the Visuals section of `system/system-prompt.md` reads. */
 	visualsVariables: string[];
 }
@@ -41,7 +46,7 @@ interface ModelRoles {
 	MODEL_ROLES: Record<string, { name: string }>;
 }
 interface Auth {
-	authProviders(): readonly { id: string }[];
+	authProviders(): readonly { id: string; name: string; disabled?: string }[];
 }
 interface Providers {
 	providerEntries(): Readonly<Record<string, unknown>>;
@@ -57,13 +62,23 @@ async function collectProviderIds(): Promise<string[]> {
 	];
 }
 
+async function collectPausedProviders(): Promise<StockFacts["pausedProviders"]> {
+	const auth = await loadOmpModule<Auth>("pi-catalog/compat/auth", "authProviders");
+	return auth
+		.authProviders()
+		.flatMap(provider =>
+			provider.disabled === undefined ? [] : [{ label: provider.name, description: provider.disabled }],
+		);
+}
+
 export async function collectStockFacts(): Promise<StockFacts> {
 	const root = process.env.OMP_PACKAGE_ROOT;
 	if (!root) throw new Error("OMP_PACKAGE_ROOT is required");
-	const [settings, roles, providerIds] = await Promise.all([
+	const [settings, roles, providerIds, pausedProviders] = await Promise.all([
 		loadOmpModule<AllSettings>("pi-coding-agent/config/all-settings", "orderedSettings"),
 		loadOmpModule<ModelRoles>("pi-coding-agent/config/model-roles", "MODEL_ROLE_IDS", "MODEL_ROLES"),
 		collectProviderIds(),
+		collectPausedProviders(),
 	]);
 	const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { version?: string };
 	const systemPrompt = readFileSync(path.join(root, "src", "prompts", "system", "system-prompt.md"), "utf8");
@@ -84,6 +99,7 @@ export async function collectStockFacts(): Promise<StockFacts> {
 		roleIds: [...roles.MODEL_ROLE_IDS],
 		roleNames: Object.values(roles.MODEL_ROLES).map(role => role.name),
 		providerIds,
+		pausedProviders,
 		visualsVariables: templateVariables(visualsTemplate(systemPrompt)),
 	};
 }

@@ -83,6 +83,14 @@ export interface DictionaryDiff {
 const shown = (facts: StockFacts) => facts.settings.filter(s => isSettingSupportedInGui({ path: s.id, tab: s.tab }));
 const optionTexts = (settings: StockSettingFacts[]) =>
 	settings.flatMap(s => s.options.flatMap(o => [o.label, o.description])).filter((t): t is string => !!t);
+/**
+ * `auth.unpausedProviders` lists only the pauses in effect when omp starts, so a scheduled one (`disabled … from=`)
+ * appears on its date with no release in between: its words are needed from the omp that schedules it.
+ */
+const pausedTexts = (settings: StockSettingFacts[], facts: StockFacts) =>
+	settings.some(s => s.id === "auth.unpausedProviders")
+		? facts.pausedProviders.flatMap(provider => [provider.label, provider.description])
+		: [];
 const ownRoleIds = new Set(MOMO_ROLES.map(role => role.id));
 const ownRoleNames = new Set(MOMO_ROLES.map(role => role.name));
 const keyed = (keys: readonly string[]): Needed[] => keys.map(key => ({ key }));
@@ -141,8 +149,8 @@ export const DICTIONARIES: readonly Dictionary[] = [
 		id: "settings.option",
 		file: "src/renderer/components/settings/schema-option-ko.ts",
 		required: true,
-		needs: facts => keyed(optionTexts(shown(facts))),
-		has: facts => optionTexts(facts.settings),
+		needs: facts => keyed([...new Set([...optionTexts(shown(facts)), ...pausedTexts(shown(facts), facts)])]),
+		has: facts => [...optionTexts(facts.settings), ...pausedTexts(facts.settings, facts)],
 		covers: text => !!KO_SCHEMA_OPTION_TEXT[text],
 		listed: Object.keys(KO_SCHEMA_OPTION_TEXT),
 	},

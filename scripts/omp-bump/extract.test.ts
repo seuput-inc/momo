@@ -32,6 +32,8 @@ interface FakeOmp {
 	roleIds: string[];
 	roleNames: string[];
 	providerIds: string[];
+	/** Auth policies that pause their provider (`disabled "<reason>"`), each one of `providerIds`. */
+	paused?: { id: string; name: string; disabled: string; disabledFrom?: number }[];
 	visuals: string[];
 }
 
@@ -61,7 +63,7 @@ function writeTree(name: string, omp: FakeOmp): string {
 			exports: { "./compat/*": { import: "./src/compat/*.ts" } },
 		}),
 		[path.join(catalog, "src", "compat", "auth.ts")]:
-			`export function authProviders() { return ${JSON.stringify(omp.providerIds.map(id => ({ id })))}; }`,
+			`export function authProviders() { return ${JSON.stringify(omp.providerIds.map(id => omp.paused?.find(p => p.id === id) ?? { id }))}; }`,
 		[path.join(catalog, "src", "compat", "providers.ts")]: "export function providerEntries() { return {}; }",
 	};
 	for (const [file, text] of Object.entries(files)) {
@@ -128,8 +130,23 @@ const newer: FakeOmp = {
 	visuals: [...older.visuals.filter(name => name !== droppedVisual), "renderFake"],
 };
 
+/** The older omp plus a provider pause scheduled for a date still ahead, which Settings does not list yet. */
+const scheduled: FakeOmp = {
+	...older,
+	version: "1.0.1",
+	paused: [
+		{
+			id: older.providerIds[0] ?? "",
+			name: "Fake paused",
+			disabled: "Fake paused shut down on 2999-01-01.",
+			disabledFrom: Date.UTC(2999, 0, 1),
+		},
+	],
+};
+
 const olderRoot = writeTree("older", older);
 const newerRoot = writeTree("newer", newer);
+const scheduledRoot = writeTree("scheduled", scheduled);
 
 describe("omp-bump extraction", () => {
 	it("finds nothing to add or drop when the omp holds exactly what Momo's dictionaries list", () => {
@@ -184,5 +201,18 @@ describe("omp-bump extraction", () => {
 		const passing = extract(olderRoot, "--check");
 		expect(passing.status).toBe(0);
 		expect(passing.stdout.trim()).toBe("omp 1.0.0: every required dictionary covers it");
+	}, 60_000);
+
+	it("needs a scheduled provider pause's words from the omp that schedules it, before Settings lists it", () => {
+		// Stock adds the pause to `auth.unpausedProviders` only once its `from=` instant passed (Yolo-Auto on
+		// 2026-12-18 failed a release that way), so waiting for the option itself is too late.
+		expect(older.settings.some(setting => setting.id === "auth.unpausedProviders")).toBe(true);
+		const run = extract(scheduledRoot, "--check");
+		expect(run.status).toBe(1);
+		expect(run.stderr.trim().split("\n")).toEqual([
+			"omp 1.0.1 has 2 strings Momo's dictionaries lack:",
+			"  settings.option (src/renderer/components/settings/schema-option-ko.ts): Fake paused",
+			"  settings.option (src/renderer/components/settings/schema-option-ko.ts): Fake paused shut down on 2999-01-01.",
+		]);
 	}, 60_000);
 });
