@@ -507,6 +507,51 @@ describe("tabs store boot reconciliation", () => {
 		},
 	);
 
+	it.each([
+		{ kind: "provider_cli", provider: "claude_code" },
+		{ kind: "provider_cli", provider: "codex" },
+		{ kind: "provider_cli", provider: "antigravity" },
+		{ kind: "direct_api", provider: "open_ai" },
+		{ kind: "omp" },
+	] as const)("shows the previous turn once after switching from stock OMP to %j", async backend => {
+		seedTabs();
+		const { applyTabStatus } = useTabsStore.getState();
+		const tab = tabInfo("t0", "/alpha");
+		applyTabStatus({ ...tab, backend: { kind: "omp" }, accountId: "one", sessionId: "before" });
+		const turn: AgentMessage[] = [msg("question"), { ...msg("reply"), role: "assistant", timestamp: 2 }];
+		useMessagesStore.setState({ messages: turn });
+		useComposerStore.getState().setDraft("next");
+		// Lane::on_agent_started seeds the new journal for CLI and Direct API accounts.
+		const journal = backend.kind === "omp" ? [] : turn;
+		omp.rpc.getState.mockResolvedValue(ok(serverState({ backend })));
+		omp.rpc.getTranscriptPage.mockResolvedValue(ok({ messages: journal, totalMessages: journal.length }));
+		const request = beginModelRequest("t0", "two");
+		applyTabStatus({ ...tab, backend, accountId: "two", sessionId: "srv" });
+		request.settle(true);
+		await hydrateTabSession("t0");
+		const { messages, liveMessages, handoff } = useMessagesStore.getState();
+		const visible = transcriptRows(messages, liveMessages, handoff);
+		expect(visible).toHaveLength(2);
+		expect(visible).toEqual(turn);
+		expect(messages).toEqual(journal);
+		expect(useComposerStore.getState().draft).toBe("next");
+	});
+
+	it.each(["pending", "confirmed"])("discards a %s account handoff on switch_session", async phase => {
+		seedTabs();
+		const { applyTabStatus } = useTabsStore.getState();
+		const tab = tabInfo("t0", "/alpha");
+		applyTabStatus({ ...tab, accountId: "one", sessionId: "s-old" });
+		fillLiveStores("old");
+		const request = beginModelRequest("t0", "two");
+		if (phase === "confirmed") request.settle(true);
+		const reply = await ensureTabRuntime("t0").command({ type: "switch_session", sessionPath: "/other" });
+		expect(reply.success).toBe(true);
+		applyTabStatus({ ...tab, accountId: "two", sessionId: "other", sessionPath: "/other" });
+		expect(useMessagesStore.getState().handoff).toEqual([]);
+		expect(useComposerStore.getState().draft).toBe("");
+	});
+
 	it.each(["refused", "different account", "different folder", "different device"])(
 		"does not carry a draft to an unrelated replacement (%s)",
 		scenario => {

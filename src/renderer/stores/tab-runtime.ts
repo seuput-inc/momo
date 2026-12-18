@@ -282,7 +282,11 @@ export function replaceTabRuntime(tabId: string, next?: IpcTabStatusPayload): Se
 		if (tab?.sessionId && next?.sessionId === tab.sessionId) {
 			if (!request) confirmedHandoffs.set(runtime, handoff);
 		} else if (request) request.handoff = undefined;
-		sessionRuntimeStore<MessagesStore>(tabId, "messages")?.setState({ handoff: handoff.rows });
+		// Lane::on_agent_started already seeds CLI and Direct API transcripts.
+		// Only stock OMP (also the default for an absent backend) needs display rows.
+		if ((next?.backend?.kind ?? "omp") === "omp") {
+			sessionRuntimeStore<MessagesStore>(tabId, "messages")?.setState({ handoff: handoff.rows });
+		}
 	}
 	if (composer) {
 		// The pending send still owns this draft. Its ACK/failure must settle into
