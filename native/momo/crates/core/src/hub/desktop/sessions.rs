@@ -546,4 +546,43 @@ mod tests {
         let notice = wire.event(notices::SESSIONS_DELETED_EVENT).await;
         assert_eq!(notice["paths"], removed["result"]["paths"]);
     }
+
+    async fn on_hub<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        hub::post(move || {
+            let _ = tx.send(run());
+        });
+        rx.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_host_list_read_that_failed_does_not_hold_back_the_next_change() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let key = "peer:absent-host";
+        let (events, _frames, mut rx) = Events::capture();
+        on_hub(move || session_list::attach(key.into(), events)).await;
+        let ctx = IpcContext {
+            caller: Caller {
+                key: "test".into(),
+                window: None,
+                conn_id: None,
+                device_id: None,
+                schedule_reservation_id: None,
+                native_window: Some(false),
+            },
+            user_data: None,
+        };
+        let query = json!({"scope":"global","versioned":true,"device":"absent-host"});
+        assert!(ipc::ipc_sessions_list(ctx, vec![query]).await.is_err());
+        let after = on_hub(move || {
+            session_list::remote_change("absent-host", Value::Null);
+            let after = session_list::publication(key, None).unwrap();
+            session_list::detach(key);
+            after
+        })
+        .await;
+        assert_eq!(after["generation"], 1);
+        assert!(rx.try_recv().is_ok(), "the windows are told to read again");
+    }
 }

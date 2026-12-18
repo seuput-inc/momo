@@ -422,7 +422,17 @@ async fn read(key: &str, run: impl Future<Output = Result<Value, Fault>>) -> Res
     let cell = scan(&format!("{key}:{}:{}", before["id"], before["generation"]));
     let copy = cell
         .get_or_try_init(|| async {
-            let mut data = run.await?;
+            let mut data = match run.await {
+                Ok(data) => data,
+                Err(error) => {
+                    // The host's next change must not wait for an answer that never comes.
+                    if key.starts_with("peer:") {
+                        let failed = json!({"id":before["id"],"generation":before["generation"],"failed":true});
+                        let _ = publication(key, Some(failed)).await;
+                    }
+                    return Err(error);
+                }
+            };
             if !before.is_null() {
                 let mut after = publication(
                     key,
