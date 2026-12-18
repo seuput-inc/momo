@@ -842,7 +842,8 @@ impl AgentAdapter for ClaudeCliAdapter {
                 &mut spec,
                 journal_store,
                 initial_resume.as_ref(),
-            );
+            )
+            .await?;
 
             let initial_mode = spec.approval_mode;
             let runtime = Arc::new(ClaudeSessionRuntime {

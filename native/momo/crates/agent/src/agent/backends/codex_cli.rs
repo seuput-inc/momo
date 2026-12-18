@@ -2699,7 +2699,8 @@ impl AgentAdapter for CodexCliAdapter {
                 spec.resume = Some(pending);
             }
             let session_id = spec.session_id.clone();
-            let transcript = super::open_cli_transcript(backend, &mut spec, journal_store, None);
+            let transcript =
+                super::open_cli_transcript(backend, &mut spec, journal_store, None).await?;
             // The pending id belongs to Momo's journal until Codex starts its first thread.
             let pending = spec
                 .resume

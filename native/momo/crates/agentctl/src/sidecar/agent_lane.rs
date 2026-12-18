@@ -17,6 +17,7 @@ pub(super) use queue::QueuedPrompt;
 
 use crate::agent::concrete_model;
 use crate::relock::Relock;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -168,8 +169,8 @@ const APPROVE_ONCE: &str = "Approve";
 const APPROVE_DENY: &str = "Deny";
 
 use crate::agent::journal::{
-    RESTART_TURN_MARKER, RESTART_TURN_PROMPT, RETRY_TURN_MARKER, RETRY_TURN_PROMPT,
-    usable_session_title,
+    JournalStore, RESTART_TURN_MARKER, RESTART_TURN_PROMPT, RETRY_TURN_MARKER, RETRY_TURN_PROMPT,
+    image_reference_len, usable_session_title,
 };
 
 /// Provider journals keep the user input, not its system instructions. Carry
@@ -271,19 +272,6 @@ pub(super) fn normalize_continuation_entry(msg: Value) -> Value {
         out["entryId"] = entry_id.clone();
     }
     out
-}
-
-fn last_journal_message_interrupted(
-    messages: &[crate::agent::backends::direct_api::ConversationMessage],
-) -> bool {
-    use crate::agent::backends::direct_api::ConversationRole;
-    match messages.last() {
-        Some(msg) => match msg.role {
-            ConversationRole::User | ConversationRole::Tool => true,
-            ConversationRole::Assistant => msg.is_error || !msg.tool_calls.is_empty(),
-        },
-        None => false,
-    }
 }
 
 fn last_transcript_message_interrupted(history: &[Value]) -> bool {
@@ -595,6 +583,17 @@ impl AgentTranscriptBridge {
         self.turn_messages.push(message);
     }
 
+    /// Stock session files can supply inline images, but cannot authorize reads from
+    /// another chat's native journal image store.
+    pub(super) fn hydrate_stock_history(&mut self, session_scope: &str, mut messages: Vec<Value>) {
+        for row in &mut messages {
+            if let Some(blocks) = row.get_mut("content").and_then(Value::as_array_mut) {
+                blocks.retain(|block| !Self::saved_picture(block));
+            }
+        }
+        self.hydrate_history(session_scope, messages);
+    }
+
     /// Seeds transcript history from persisted adapter messages (e.g. Direct API journal resume)
     /// when the in-memory transcript is empty, assigning deterministic per-entry `entryId`s.
     pub(super) fn hydrate_history(&mut self, session_scope: &str, messages: Vec<Value>) {
@@ -839,7 +838,13 @@ impl AgentTranscriptBridge {
     fn tail_start(&self, floor: usize, end: usize) -> usize {
         fn payload(value: &Value) -> usize {
             match value {
-                Value::String(s) => s.len(),
+                // A journal address is short even when its expanded base64 would fill the page.
+                Value::String(s) => image_reference_len(s).map_or(s.len(), |bytes| {
+                    bytes
+                        .min(crate::sessions::transcript::PAGE_BUDGET)
+                        .div_ceil(3)
+                        * 4
+                }),
                 Value::Array(a) => a.iter().map(payload).sum(),
                 Value::Object(o) => o.iter().map(|(k, v)| k.len() + payload(v)).sum(),
                 _ => 0,
@@ -862,6 +867,41 @@ impl AgentTranscriptBridge {
         floor
     }
 
+    #[cfg(test)]
+    pub(super) fn transcript_page(&self, request: &Value) -> Result<Value, Fault> {
+        self.page_with_images(request, None)
+    }
+
+    /// Only a row selected for display or a blob read needs its journal pictures in memory.
+    /// Keep the stored row intact so a page read never pins the bytes in the lane.
+    fn display_row<'a>(
+        row: &'a Value,
+        store: Option<&JournalStore>,
+    ) -> Result<Cow<'a, Value>, Fault> {
+        if !row["content"]
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(Self::saved_picture))
+        {
+            return Ok(Cow::Borrowed(row));
+        }
+        let mut copy = row.clone();
+        let unavailable = || Fault::new("io", "Saved picture unavailable");
+        store
+            .ok_or_else(unavailable)?
+            .expand_images(&mut copy)
+            .map_err(|_| unavailable())?;
+        Ok(Cow::Owned(copy))
+    }
+
+    fn saved_picture(block: &Value) -> bool {
+        block["type"] == "image"
+            && block.as_object().is_some_and(|fields| {
+                fields
+                    .values()
+                    .any(|field| field.as_str().and_then(image_reference_len).is_some())
+            })
+    }
+
     /// Serves stock-compatible `get_transcript_page` pagination over the committed transcript.
     ///
     /// A backward cursor names the row its page began with ([`OLDER_THAN`]): the rows above that row stay as they are
@@ -870,7 +910,11 @@ impl AgentTranscriptBridge {
     /// that race again ("Couldn't load earlier messages", the owner's Antigravity bot chat, 15 Dec 2026). It is stale
     /// only when that row is gone (a cleared conversation, a steer the backend never took). A page that begins at a row
     /// without an id, and a forward cursor, still hold the version and the offset.
-    pub(super) fn transcript_page(&self, request: &Value) -> Result<Value, Fault> {
+    fn page_with_images(
+        &self,
+        request: &Value,
+        store: Option<&JournalStore>,
+    ) -> Result<Value, Fault> {
         let version = format!("agent-v{}", self.version);
         let total = self.history.len();
         let cursor = request.get("cursor").and_then(Value::as_str);
@@ -943,18 +987,8 @@ impl AgentTranscriptBridge {
             "totalMessages": total,
             "startIndex": start,
         });
-        page["messages"] = if request.get("imageRefs") == Some(&Value::Bool(true)) {
-            let mut minted = self.image_refs.relock();
-            let rows = self.history[start..end].iter().map(|row| {
-                let entry = row["entryId"].as_str().unwrap_or_default();
-                image_refs::with_refs(row, None, &mut |reference| {
-                    minted.insert(reference.to_owned(), entry.to_owned());
-                })
-            });
-            Value::Array(rows.collect())
-        } else {
-            Value::Array(self.history[start..end].to_vec())
-        };
+        let refs = request.get("imageRefs") == Some(&Value::Bool(true));
+        page["messages"] = self.display_rows(&self.history[start..end], refs, store)?;
         if back && start > 0 {
             page["prevCursor"] = match self.history[start]["entryId"].as_str() {
                 Some(anchor) => json!(format!("{OLDER_THAN}{anchor}")),
@@ -967,9 +1001,32 @@ impl AgentTranscriptBridge {
         Ok(page)
     }
 
+    fn display_rows(
+        &self,
+        selected: &[Value],
+        refs: bool,
+        store: Option<&JournalStore>,
+    ) -> Result<Value, Fault> {
+        let mut rows = Vec::with_capacity(selected.len());
+        for row in selected {
+            let row = Self::display_row(row, store)?;
+            rows.push(if refs {
+                let entry = row["entryId"].as_str().unwrap_or_default();
+                image_refs::with_refs(&row, None, &mut |reference| {
+                    self.image_refs
+                        .relock()
+                        .insert(reference.to_owned(), entry.to_owned());
+                })
+            } else {
+                row.into_owned()
+            });
+        }
+        Ok(Value::Array(rows))
+    }
+
     /// The base64 of a picture a page handed out by reference (`imageRefs`): from the row it was minted from, else from
     /// any row that still holds it (the newest first). None when no row does (a cleared conversation).
-    pub(super) fn image_blob(&self, reference: &str) -> Option<String> {
+    fn image_blob(&self, reference: &str, store: Option<&JournalStore>) -> Option<String> {
         let minted = self.image_refs.relock().get(reference).cloned();
         let row = minted.and_then(|entry| {
             self.history
@@ -977,8 +1034,11 @@ impl AgentTranscriptBridge {
                 .rev()
                 .find(|row| !entry.is_empty() && row["entryId"].as_str() == Some(entry.as_str()))
         });
-        row.and_then(|row| image_refs::picture(row, None, reference))
+        row.and_then(|row| Self::display_row(row, store).ok())
+            .and_then(|row| image_refs::picture(&row, None, reference))
             .or_else(|| {
+                // A missing or unknown reference may still be inline. Never expand
+                // the whole journal to answer a device's arbitrary hash.
                 self.history
                     .iter()
                     .rev()
@@ -991,6 +1051,7 @@ impl AgentTranscriptBridge {
         self.effort = effort;
     }
 
+    #[cfg(test)]
     pub(super) fn all_messages(&self) -> Vec<Value> {
         self.history.clone()
     }
@@ -5156,7 +5217,9 @@ impl AgentBackend {
                 })))
             }
             "get_transcript_page" => {
-                let page = self.transcript.transcript_page(parsed)?;
+                let page = self
+                    .transcript
+                    .page_with_images(parsed, self.effective_registry().journal_store())?;
                 let mut response = json!({
                     "id": req_id,
                     "type": "response",
@@ -5179,7 +5242,7 @@ impl AgentBackend {
                     "type": "response",
                     "command": "read_image_blob",
                     "success": true,
-                    "data": { "data": self.transcript.image_blob(reference) },
+                    "data": { "data": self.transcript.image_blob(reference, self.effective_registry().journal_store()) },
                 })))
             }
             "get_journaled_mail" => Ok(DispatchOutcome::Immediate(json!({
@@ -5189,15 +5252,22 @@ impl AgentBackend {
                 "success": true,
                 "data": { "ids": self.journaled_mail()? },
             }))),
-            "get_transcript" | "get_messages" => Ok(DispatchOutcome::Immediate(json!({
-                "id": req_id,
-                "type": "response",
-                "command": command,
-                "success": true,
-                "data": {
-                    "messages": self.transcript.all_messages(),
-                },
-            }))),
+            "get_transcript" | "get_messages" => {
+                let registry = self.effective_registry();
+                let mut response = json!({
+                    "id": req_id,
+                    "type": "response",
+                    "command": command,
+                    "success": true,
+                    "data": {},
+                });
+                response["data"]["messages"] = self.transcript.display_rows(
+                    &self.transcript.history,
+                    false,
+                    registry.journal_store(),
+                )?;
+                Ok(DispatchOutcome::Immediate(response))
+            }
             "get_last_assistant_text" => Ok(DispatchOutcome::Immediate(json!({
                 "id": req_id,
                 "type": "response",
@@ -6501,9 +6571,6 @@ impl AgentBackend {
     }
 
     fn continuation_prompt(&self, is_retry: bool) -> Option<(String, Vec<Value>, String)> {
-        use crate::agent::backends::direct_api::ConversationRole;
-        use crate::agent::journal::TurnCheckpointOutcome;
-
         if self.active_turn_in_flight()
             || self.is_streaming()
             || self.start_in_flight
@@ -6522,38 +6589,17 @@ impl AgentBackend {
         } else {
             (RESTART_TURN_MARKER, RESTART_TURN_PROMPT)
         };
+        let pending = self
+            .resume_handle
+            .as_ref()
+            .is_some_and(|h| crate::agent::journal::is_pending_native_id(&h.native_id));
         if let Ok((store, journal_id)) = self.mail_store()
-            && let Ok(snapshot) = store.catalog_history(&journal_id)
+            && let Ok((interrupted, user)) = store.recovery_input(&journal_id, pending)
         {
-            let interrupted = snapshot.open_turn.is_some()
-                || match snapshot.last_turn_outcome {
-                    Some(TurnCheckpointOutcome::Completed) => false,
-                    Some(
-                        TurnCheckpointOutcome::Interrupted
-                        | TurnCheckpointOutcome::Aborted
-                        | TurnCheckpointOutcome::Error,
-                    ) => true,
-                    None => last_journal_message_interrupted(&snapshot.messages),
-                };
             if !interrupted {
                 return None;
             }
-            let pending_session = self
-                .resume_handle
-                .as_ref()
-                .is_some_and(|h| crate::agent::journal::is_pending_native_id(&h.native_id));
-            let had_tools = snapshot
-                .messages
-                .iter()
-                .any(|m| m.role == ConversationRole::Tool || !m.tool_calls.is_empty());
-            if pending_session
-                && !had_tools
-                && let Some(last_user) = snapshot
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == ConversationRole::User)
-            {
+            if let Some(last_user) = user {
                 let orig = last_user
                     .content
                     .strip_prefix(RESTART_TURN_MARKER)
@@ -10894,6 +10940,118 @@ the task"
         assert_eq!(gone.code, "stale_cursor");
     }
 
+    fn transcript_reader(
+        agent: &mut AgentBackend,
+    ) -> impl FnMut(u64, Value) -> Result<Value, Fault> + '_ {
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        move |seq, command| {
+            let mut no_reply = None;
+            match agent.dispatch_command(
+                &command.to_string(),
+                "tab-agy",
+                "/repo",
+                seq,
+                1,
+                1000,
+                inbox.clone(),
+                &mut no_reply,
+            ) {
+                Ok(DispatchOutcome::Immediate(answer)) => Ok(answer),
+                Ok(_) => panic!("{command} was not answered at once"),
+                Err(fault) => Err(fault),
+            }
+        }
+    }
+
+    #[test]
+    fn a_stock_handoff_cannot_claim_native_journal_pictures() {
+        let address = format!("momo-image:sha256:{}:4:3", "1".repeat(64));
+        let mut bridge = AgentTranscriptBridge::default();
+        bridge.hydrate_stock_history(
+            "stock",
+            vec![json!({"role":"user","content":[
+                {"type":"text","text":"keep this"},
+                {"type":"image","data":"AAAA"},
+                {"type":"image","data":address},
+                {"type":"image","dataBase64":address},
+                {"type":"image","data_base64":address}
+            ]})],
+        );
+        let page = bridge.transcript_page(&json!({})).unwrap();
+        assert_eq!(
+            page["messages"][0]["content"],
+            json!([
+                {"type":"text","text":"keep this"},
+                {"type":"image","data":"AAAA"}
+            ])
+        );
+    }
+
+    #[test]
+    fn a_restored_lane_reads_only_the_pictures_on_the_requested_page() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("images");
+        std::fs::create_dir(&images).unwrap();
+        let picture = |size: usize| {
+            let data = base64::engine::general_purpose::STANDARD.encode(vec![7; size]);
+            let digest = crate::sha256_hex(data.as_bytes());
+            let address = format!("momo-image:sha256:{digest}:{}:{size}", data.len());
+            (images.join(digest), data, address)
+        };
+        // The earlier picture exceeds the page budget and isn't even on disk yet.
+        let (older_path, older, first) = picture(crate::sessions::transcript::PAGE_BUDGET);
+        let (path, data, address) = picture(4096);
+        std::fs::write(&path, &data).unwrap();
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+            None,
+            None,
+            None,
+        );
+        agent.registry = Some(Arc::new(AdapterRegistry::with_local_tools_in(dir.path())));
+        agent.transcript.hydrate_history(
+            "agy",
+            vec![
+                json!({"role":"user","content":[{"type":"image","data":first}]}),
+                json!({"role":"user","content":[{"type":"text","text":"latest"}]}),
+                json!({"role":"custom","customType":"momo.mail","content":[
+                    {"type":"image","mimeType":"image/png","data":address,"clientMessageId":"receipt"}
+                ]}),
+            ],
+        );
+        let mut ask = transcript_reader(&mut agent);
+        let mut tail = json!({"type":"get_transcript_page","id":"t","fromEnd":true});
+        let local = ask(1, tail.clone()).unwrap();
+        assert_eq!(local["data"]["startIndex"], 1);
+        let block = &local["data"]["messages"][1]["content"][0];
+        assert_eq!(block["data"], data);
+        assert_eq!(block["clientMessageId"], "receipt");
+
+        tail["imageRefs"] = json!(true);
+        let page = ask(2, tail).unwrap();
+        let reference = &page["data"]["messages"][1]["content"][0]["data"];
+        assert_eq!(
+            reference,
+            &format!("blob:sha256:{}", crate::sha256_hex(&[7; 4096]))
+        );
+        let read = json!({"type":"read_image_blob","id":"b","ref":reference});
+        assert_eq!(ask(3, read.clone()).unwrap()["data"]["data"], data);
+
+        std::fs::write(older_path, &older).unwrap();
+        for command in ["get_messages", "get_transcript"] {
+            let all = ask(4, json!({"type":command,"id":"m"})).unwrap();
+            let rows = &all["data"]["messages"];
+            assert_eq!(rows[0]["content"][0]["data"], older);
+            assert_eq!(rows[2]["content"][0]["data"], data);
+        }
+        // The lane never keeps expanded bytes or installs the public blob address as journal data.
+        std::fs::remove_file(path).unwrap();
+        assert!(ask(5, read).unwrap()["data"]["data"].is_null());
+        drop(ask);
+        assert_eq!(agent.transcript.history[2]["content"][0]["data"], address);
+    }
+
     /// A paired device reads a bot chat whose newest turn holds screenshots past what one link frame carries (16 MiB,
     /// `remote/codec.rs` `MAX_FRAME_BYTES`): the host refused the tail page whole and the chat showed nothing but
     /// "Couldn't load earlier messages" (the owner's Antigravity bot chat on a paired computer, 15 Dec 2026). With
@@ -10925,24 +11083,7 @@ the task"
         agent
             .transcript
             .record_user_message("agy", "screenshots", &attachments, Some(1), 1);
-        let (inbox, _rx) = mpsc::unbounded_channel();
-        let mut ask = |seq: u64, command: Value| {
-            let mut no_reply = None;
-            match agent.dispatch_command(
-                &command.to_string(),
-                "tab-agy",
-                "/repo",
-                seq,
-                1,
-                1000,
-                inbox.clone(),
-                &mut no_reply,
-            ) {
-                Ok(DispatchOutcome::Immediate(answer)) => Ok(answer),
-                Ok(_) => panic!("{command} was not answered at once"),
-                Err(fault) => Err(fault),
-            }
-        };
+        let mut ask = transcript_reader(&mut agent);
         let tail = json!({"type": "get_transcript_page", "id": "t", "fromEnd": true, "limit": 200});
         let whole = ask(1, tail.clone()).unwrap();
         assert!(serde_json::to_vec(&whole).unwrap().len() > LINK_FRAME_CAP);

@@ -340,8 +340,7 @@ impl AdapterRegistry {
         if !store.exists(&journal_id)? {
             return Ok(Vec::new());
         }
-        let saved = store.catalog_mail(&journal_id)?;
-        Ok(super::journal::journaled_mail_ids(saved.mail.values()))
+        store.held_mail(&journal_id)
     }
 
     pub fn journal_id(backend: BackendId, session: &str) -> Option<String> {

@@ -104,26 +104,26 @@ fn lookup_session<T>(sessions: &Sessions<T>, session: &AgentSession) -> Result<A
 
 /// The CLI must launch with the model its journal restored, including after the
 /// provider assigned a new ID to a pending conversation.
-fn open_cli_transcript(
+async fn open_cli_transcript(
     backend: BackendId,
     spec: &mut SessionSpec,
     store: Option<Arc<JournalStore>>,
     handle: Option<&ResumeHandle>,
-) -> CliTranscriptJournal {
-    let transcript = journal_io(|| {
-        CliTranscriptJournal::new(
-            backend,
-            spec.cwd.clone(),
-            spec.model.take(),
-            store,
-            handle
-                .or(spec.resume.as_ref())
-                .map(|h| h.native_id.as_str()),
-        )
-        .with_account(spec.account_id.clone())
-    });
+) -> Result<CliTranscriptJournal, AgentError> {
+    let cwd = spec.cwd.clone();
+    let model = spec.model.take();
+    let native = handle.or(spec.resume.as_ref()).map(|h| h.native_id.clone());
+    let account = spec.account_id.clone();
+    let transcript = tokio::task::spawn_blocking(move || {
+        CliTranscriptJournal::new(backend, cwd, model, store, native.as_deref())
+            .with_account(account)
+    })
+    .await
+    .map_err(|error| AgentError::Transport {
+        message: error.to_string(),
+    })?;
     spec.model = transcript.model().map(str::to_owned);
-    transcript
+    Ok(transcript)
 }
 
 /// The provider can update the resume handle while a turn is being recorded.

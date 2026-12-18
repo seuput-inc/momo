@@ -4,7 +4,17 @@
 //! `<journal_dir>/<journal_id>.jsonl` so [`ResumeHandle`] (`direct:<journal_id>`) survives app
 //! restarts and idle hibernation with crash-safe corrupt-tail recovery.
 
+mod images;
+mod index;
+mod reports;
+
 use crate::relock::Relock;
+use index::{Indexed, Progress, Replay};
+
+pub fn image_reference_len(data: &str) -> Option<usize> {
+    images::reference_len(data)
+}
+
 use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, HashMap};
@@ -963,7 +973,7 @@ impl JournalWriter {
             return if durable { self.sync() } else { Ok(()) };
         };
         let path = store.path_for(journal_id)?;
-        let line = encode_batch(entries)?;
+        let line = encode_batch(store.root(), entries)?;
         if self.open.as_ref().is_some_and(|old| old != &path) {
             self.sync()?;
         }
@@ -975,10 +985,10 @@ impl JournalWriter {
     }
 }
 
-fn encode_batch(entries: &[JournalEntry]) -> Result<Vec<u8>, AgentError> {
+fn encode_batch(root: &Path, entries: &[JournalEntry]) -> Result<Vec<u8>, AgentError> {
     let mut line = Vec::new();
     for item in entries {
-        encode_jsonl_line(&mut line, item)?;
+        encode_stored(root, &mut line, item)?;
     }
     Ok(line)
 }
@@ -1006,8 +1016,8 @@ impl JournalFiles {
         let Some(first) = entries.first() else {
             return Ok(());
         };
-        if let Err(error) =
-            encode_batch(&entries).and_then(|line| self.append(path, first, line, false))
+        if let Err(error) = encode_batch(path.parent().expect("journal root"), &entries)
+            .and_then(|line| self.append(path, first, line, false))
         {
             let mut pending = queue.relock();
             pending.scheduled = false;
@@ -1034,7 +1044,7 @@ impl JournalFiles {
         let key = journal_key(path);
         if let Some((file, stamp)) = self.dirty.get_mut(key.as_ref()) {
             if fs::metadata(path).is_ok_and(|m| *stamp == JournalStamp::of(&m)) {
-                append_bytes_with_rollback(file, stamp.len, &line, durable)?;
+                append_bytes_with_rollback(path, file, stamp.len, &line, durable)?;
                 if durable {
                     self.dirty.remove(key.as_ref());
                 } else if let Ok(meta) = file.metadata() {
@@ -1053,8 +1063,9 @@ impl JournalFiles {
             .create(true)
             .truncate(false)
             .open(path)?;
-        let orig_len = file.metadata()?.len();
-        if orig_len > 0 {
+        let stamp = JournalStamp::of(&file.metadata()?);
+        let orig_len = stamp.len;
+        if orig_len > 0 && !index::complete(path, stamp) {
             let last = read_last_non_empty_line(&mut file, orig_len)?;
             let tail = last
                 .as_deref()
@@ -1079,7 +1090,13 @@ impl JournalFiles {
             }
             if !tail_valid {
                 file.rewind()?;
-                let (_, end) = replay_journal(clean_id, &mut file)?;
+                let (_, end) = read_journal(
+                    root,
+                    clean_id,
+                    &mut file,
+                    Replay::State,
+                    Indexed::empty(clean_id),
+                )?;
                 let mut clean_bytes = repair_prefix(file, end.unwrap_or(orig_len))?;
                 clean_bytes.extend_from_slice(&line);
                 return write_bytes_atomic(root, path, &clean_bytes);
@@ -1091,7 +1108,7 @@ impl JournalFiles {
                 line.insert(0, b'\n');
             }
         }
-        append_bytes_with_rollback(&mut file, orig_len, &line, durable)?;
+        append_bytes_with_rollback(path, &mut file, orig_len, &line, durable)?;
         if !durable {
             if let Ok(meta) = file.metadata() {
                 self.dirty
@@ -1212,7 +1229,7 @@ impl JournalStore {
     /// Appends one serialized [`JournalEntry`] line durably to the journal file.
     ///
     /// Serialized under the per-journal lock. If a prior partial write left a truncated or
-    /// corrupt trailing line on disk, it repairs the tail via [`replay_journal`] and
+    /// corrupt trailing line on disk, it repairs the tail via [`read_journal`] and
     /// atomically rewrites the journal with the new entry (temp-file + sync + rename) so retries
     /// never turn a partial write into interior corruption. On the normal append path, if writing
     /// or syncing fails partway, the file is truncated back to its pre-write offset so no
@@ -1230,24 +1247,58 @@ impl JournalStore {
     pub fn load(&self, journal_id: &str) -> Result<JournalSnapshot, AgentError> {
         let clean_id = validate_journal_id(journal_id)?;
         let path = self.root.join(format!("{clean_id}.jsonl"));
-        let _guard = JournalFiles::enter(&path)?;
-        Ok(replay_journal(clean_id, fs::File::open(path)?)?.0)
+        journal_io(|| {
+            let (mut file, stamp) = index::open_at_boundary(&path)?;
+            Ok(read_journal(
+                &self.root,
+                clean_id,
+                (&mut file).take(stamp.len),
+                Replay::History,
+                Indexed::empty(clean_id),
+            )?
+            .0
+            .snapshot)
+        })
     }
 
-    /// Replays a journal from disk and atomically rewrites the file whenever tail recovery
-    /// triggered or a non-empty file was missing its trailing `\n` terminator.
     pub fn load_and_repair(&self, journal_id: &str) -> Result<JournalSnapshot, AgentError> {
-        let clean_id = validate_journal_id(journal_id)?;
-        let path = self.root.join(format!("{clean_id}.jsonl"));
-        let mut files = JournalFiles::enter(&path)?;
-        files.close(&path)?;
-        let mut file = fs::File::open(&path)?;
-        let (snapshot, repair) = replay_journal(clean_id, &mut file)?;
-        if let Some(end) = repair {
-            let clean_bytes = repair_prefix(file, end)?;
-            write_bytes_atomic(&self.root, &path, &clean_bytes)?;
+        journal_io(|| {
+            self.repaired(journal_id, Replay::History)
+                .map(|(snapshot, _)| snapshot)
+        })
+    }
+
+    // Never keep the stripe during a replay. The checked handle and its captured end
+    // give a single point-in-time read. Only publish a repair of that exact revision.
+    fn repaired(
+        &self,
+        journal_id: &str,
+        mode: Replay,
+    ) -> Result<(JournalSnapshot, Option<JournalStamp>), AgentError> {
+        let id = validate_journal_id(journal_id)?;
+        let path = self.path_for(id)?;
+        loop {
+            let (mut file, stamp) = index::open_at_boundary(&path)?;
+            let (mut read, repair) = read_journal(
+                &self.root,
+                id,
+                (&mut file).take(stamp.len),
+                mode,
+                Indexed::empty(id),
+            )?;
+            if let Some(end) = repair {
+                let clean_bytes = repair_prefix(file, end)?;
+                let mut files = JournalFiles::enter(&path)?;
+                files.close(&path)?;
+                if JournalStamp::of(&fs::metadata(&path)?) != stamp {
+                    continue;
+                }
+                write_bytes_atomic(&self.root, &path, &clean_bytes)?;
+            } else if mode == Replay::Compact {
+                index::remember_history(&path, stamp, &mut read);
+            }
+            return Ok((read.snapshot, repair.is_none().then_some(stamp)));
         }
-        Ok(snapshot)
     }
 
     /// Closes the turn a crash left open in `snapshot` (just loaded from this store): appends the messages of
@@ -1261,18 +1312,48 @@ impl JournalStore {
         let Some(open) = &snapshot.open_turn else {
             return Ok(0);
         };
-        // Another checkpoint can register between load_and_repair and this
-        // close. Re-read only an interrupted turn and hold the stripe through
-        // its repair so a second closer cannot duplicate the recovery.
-        let path = self.path_for(&snapshot.journal_id)?;
-        let mut files = JournalFiles::enter(&path)?;
-        let latest = replay_journal(&snapshot.journal_id, fs::File::open(&path)?)?.0;
-        let same_turn = latest.open_turn.as_ref().is_some_and(|current| {
+        let open = open.clone();
+        journal_io(|| self.close_current(snapshot, open, Replay::History, None))
+    }
+
+    fn close_current(
+        &self,
+        snapshot: &mut JournalSnapshot,
+        open: OpenTurnCheckpoint,
+        mode: Replay,
+        revision: Option<JournalStamp>,
+    ) -> Result<usize, AgentError> {
+        let id = snapshot.journal_id.clone();
+        let id = id.as_str();
+        let path = self.path_for(id)?;
+        let mut files = loop {
+            if let Some(revision) = revision {
+                let files = JournalFiles::enter(&path)?;
+                if JournalStamp::of(&fs::metadata(&path)?) == revision {
+                    break files;
+                }
+            }
+            let (file, stamp) = index::open_at_boundary(&path)?;
+            let latest = read_journal(
+                &self.root,
+                id,
+                file.take(stamp.len),
+                mode,
+                Indexed::empty(id),
+            )?
+            .0
+            .snapshot;
+            let files = JournalFiles::enter(&path)?;
+            if JournalStamp::of(&fs::metadata(&path)?) == stamp {
+                *snapshot = latest;
+                break files;
+            }
+        };
+        let same_turn = snapshot.open_turn.as_ref().is_some_and(|current| {
             current.turn_id == open.turn_id
                 && current.turn_gen == open.turn_gen
                 && current.message_index == open.message_index
         });
-        *snapshot = latest;
         if !same_turn {
             return Ok(0);
         }
@@ -1300,9 +1381,14 @@ impl JournalStore {
                 recovered: true,
             }),
         });
-        files.append(&path, &entries[0], encode_batch(&entries)?, true)?;
+        files.append(
+            &path,
+            &entries[0],
+            encode_batch(self.root(), &entries)?,
+            true,
+        )?;
         for entry in entries {
-            apply_entry(snapshot, entry, &mut Replay::History);
+            apply_entry(snapshot, entry, Replay::History, &mut Progress::default());
         }
         Ok(added)
     }
@@ -1310,8 +1396,12 @@ impl JournalStore {
     /// Atomically rewrites an entire [`JournalSnapshot`] to disk via temp-file + rename.
     pub fn save_snapshot_atomic(&self, snapshot: &JournalSnapshot) -> Result<PathBuf, AgentError> {
         let path = self.path_for(&snapshot.journal_id)?;
-        let mut files = JournalFiles::enter(&path)?;
-        files.close(&path)?;
+        // Hash and encode outside the stripe. A concurrent writer must not lose its append.
+        let revision = {
+            let mut files = JournalFiles::enter(&path)?;
+            files.close(&path)?;
+            regular_journal(&path)?.as_ref().map(JournalStamp::of)
+        };
         let mut buf = Vec::new();
 
         if let Some(backend) = snapshot.backend {
@@ -1325,7 +1415,7 @@ impl JournalStore {
                 metadata: snapshot.metadata.clone(),
                 created_at_ms: snapshot.created_at_ms.unwrap_or_else(now_unix_ms),
             };
-            encode_jsonl_line(&mut buf, &JournalEntry::Header(header))?;
+            encode_stored(&self.root, &mut buf, &JournalEntry::Header(header))?;
         }
 
         let ts = now_unix_ms();
@@ -1333,7 +1423,8 @@ impl JournalStore {
         for (idx, message) in snapshot.messages.iter().enumerate() {
             seq += 1;
             let msg_ts = snapshot.message_timestamps.get(idx).copied().unwrap_or(ts);
-            encode_jsonl_line(
+            encode_stored(
+                &self.root,
                 &mut buf,
                 &JournalEntry::Message {
                     seq,
@@ -1343,11 +1434,12 @@ impl JournalStore {
             )?;
         }
         for mail in snapshot.mail.values() {
-            encode_jsonl_line(&mut buf, &mail.entry()?)?;
+            encode_stored(&self.root, &mut buf, &mail.entry()?)?;
         }
         for usage in &snapshot.usage_records {
             seq += 1;
-            encode_jsonl_line(
+            encode_stored(
+                &self.root,
                 &mut buf,
                 &JournalEntry::Usage {
                     seq,
@@ -1359,7 +1451,8 @@ impl JournalStore {
         if snapshot.backend.is_none() {
             for (key, value) in &snapshot.metadata {
                 seq += 1;
-                encode_jsonl_line(
+                encode_stored(
+                    &self.root,
                     &mut buf,
                     &JournalEntry::Metadata {
                         seq,
@@ -1371,7 +1464,8 @@ impl JournalStore {
             }
         }
         seq += 1;
-        encode_jsonl_line(
+        encode_stored(
+            &self.root,
             &mut buf,
             &JournalEntry::Checkpoint {
                 seq,
@@ -1386,7 +1480,8 @@ impl JournalStore {
         if let Some(open) = &snapshot.open_turn {
             for turn in open.to_checkpoints() {
                 seq += 1;
-                encode_jsonl_line(
+                encode_stored(
+                    &self.root,
                     &mut buf,
                     &JournalEntry::Checkpoint {
                         seq,
@@ -1399,6 +1494,13 @@ impl JournalStore {
             }
         }
 
+        let mut files = JournalFiles::enter(&path)?;
+        files.close(&path)?;
+        if regular_journal(&path)?.as_ref().map(JournalStamp::of) != revision {
+            return Err(AgentError::Transport {
+                message: "Journal changed while saving a snapshot".into(),
+            });
+        }
         write_bytes_atomic(&self.root, &path, &buf)?;
         Ok(path)
     }
@@ -1593,16 +1695,9 @@ impl JournalStore {
         if !handle.compatible_with_account(account) {
             return None;
         }
-        let snapshot = self.catalog_state(&handle.journal_id()?).ok()?;
-        if snapshot.backend != Some(handle.backend)
-            || snapshot
-                .metadata
-                .get("accountId")
-                .is_some_and(|id| Some(id.as_str()) != account)
-        {
-            return None;
-        }
-        snapshot.last_model().map(str::to_owned)
+        journal_io(|| self.recent_model(handle, account))
+            .ok()
+            .flatten()
     }
 
     /// A verified header with the same handle rewound for replay or a streaming statistics read.
@@ -1622,33 +1717,64 @@ impl JournalStore {
         Ok((header, file))
     }
 
-    pub fn catalog_history(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
-        self.catalog_read(id, Replay::History)
-    }
-
-    fn catalog_read(&self, id: &str, replay: Replay) -> Result<JournalSnapshot, AgentError> {
-        let _files = JournalFiles::enter(&self.path_for(id)?)?;
+    fn catalog_boundary(&self, id: &str) -> Result<(fs::File, JournalStamp), AgentError> {
+        let _guard = JournalFiles::enter(&self.path_for(id)?)?;
         let (_, file) = self.verified_catalog_file(id)?;
-        Ok(read_journal(id, file, replay)?.0)
+        let stamp = JournalStamp::of(&file.metadata()?);
+        Ok((file, stamp))
     }
 
-    fn catalog_state(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
-        self.catalog_read(
-            id,
-            Replay::State {
-                messages: 0,
-                last_reply: None,
-            },
-        )
+    pub fn catalog_history(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
+        journal_io(|| {
+            let (file, stamp) = self.catalog_boundary(id)?;
+            let len = stamp.len;
+            Ok(read_journal(
+                &self.root,
+                id,
+                file.take(len),
+                Replay::History,
+                Indexed::empty(id),
+            )?
+            .0
+            .snapshot)
+        })
+    }
+
+    pub fn expand_images(&self, row: &mut Value) -> Result<(), AgentError> {
+        journal_io(|| images::expand_images(&self.root, row))
+    }
+
+    pub fn append_mail(&self, id: &str, mail: &SessionMail) -> Result<SessionMail, AgentError> {
+        journal_io(|| {
+            let mut saved = mail.clone();
+            images::store_mail(self.root(), &mut saved)?;
+            self.append_entry(id, &saved.entry()?)?;
+            Ok(saved)
+        })
+    }
+
+    pub fn expand_mail(&self, mail: &mut SessionMail) -> Result<(), AgentError> {
+        journal_io(|| {
+            reports::body(&self.root, mail)?;
+            images::restore_mail(&self.root, mail)
+        })
     }
 
     pub fn catalog_mail(&self, id: &str) -> Result<JournalMail, AgentError> {
-        let state = self.catalog_state(id)?;
+        let index = self.catalog_state(id)?;
+        let state = &index.snapshot;
+        let mut mail = state.mail.clone();
+        journal_io(|| {
+            for item in mail.values_mut() {
+                reports::body(self.root(), item)?;
+            }
+            Ok::<_, AgentError>(())
+        })?;
         Ok(JournalMail {
             context_reading: state.context_reading(),
-            mail: state.mail,
-            mail_positions: state.mail_positions,
-            usage_records: state.usage_records,
+            mail,
+            mail_positions: state.mail_positions.clone(),
+            usage_records: state.usage_records.clone(),
         })
     }
 
@@ -1951,6 +2077,21 @@ pub fn now_unix_ms() -> u64 {
     crate::clock::wall_ms()
 }
 
+fn encode_stored(root: &Path, buf: &mut Vec<u8>, entry: &JournalEntry) -> Result<(), AgentError> {
+    let images = match entry {
+        JournalEntry::Message { message, .. } => !message.attachments.is_empty(),
+        JournalEntry::Metadata { key, .. } => key.starts_with("momo-mail:"),
+        _ => false,
+    };
+    if images {
+        let mut stored = entry.clone();
+        images::externalize(root, &mut stored)?;
+        reports::pack(root, &mut stored)?;
+        return encode_jsonl_line(buf, &stored);
+    }
+    encode_jsonl_line(buf, entry)
+}
+
 fn encode_jsonl_line(buf: &mut Vec<u8>, entry: &JournalEntry) -> Result<(), AgentError> {
     serde_json::to_writer(&mut *buf, entry)?;
     buf.push(b'\n');
@@ -1989,11 +2130,13 @@ fn read_last_non_empty_line(
 }
 
 fn append_bytes_with_rollback(
+    path: &Path,
     file: &mut fs::File,
     orig_len: u64,
     payload: &[u8],
     durable: bool,
 ) -> std::io::Result<()> {
+    let before = file.metadata().ok().map(|m| JournalStamp::of(&m));
     file.seek(SeekFrom::End(0))?;
     let write_res = file
         .write_all(payload)
@@ -2003,6 +2146,9 @@ fn append_bytes_with_rollback(
         let _ = file.set_len(orig_len);
         let _ = file.sync_data();
         return Err(err);
+    }
+    if let (Some(before), Ok(meta)) = (before, file.metadata()) {
+        index::appended(path, before, JournalStamp::of(&meta));
     }
     Ok(())
 }
@@ -2021,41 +2167,28 @@ fn replace_journal(
     })
 }
 
-/// Resume needs the whole history, including checkpoints and mail. Keep only one input line
-/// alongside it. Return a valid prefix length only when a writer needs to repair the file.
-fn replay_journal(
-    journal_id: &str,
-    file: impl Read,
-) -> Result<(JournalSnapshot, Option<u64>), AgentError> {
-    read_journal(journal_id, file, Replay::History)
-}
-
-// Mail and model lookups often run with the full transcript already in memory.
-// Validate every line and follow the same checkpoint and mail rules, but release
-// each message (including pictures and tool output) before reading the next.
-enum Replay {
-    History,
-    State {
-        messages: usize,
-        last_reply: Option<String>,
-    },
-}
-
+/// All views use the same tail recovery, validation and checkpoint rules.
 fn read_journal(
+    root: &Path,
     journal_id: &str,
     file: impl Read,
-    mut replay: Replay,
-) -> Result<(JournalSnapshot, Option<u64>), AgentError> {
+    replay: Replay,
+    mut read: Indexed,
+) -> Result<(Indexed, Option<u64>), AgentError> {
     let mut input = BufReader::with_capacity(64 * 1024, file);
-    let mut snapshot = JournalSnapshot::empty(journal_id);
+    let snapshot = &mut read.snapshot;
     let mut line = Vec::new();
     let mut line_number = 0;
-    let mut valid_end = 0;
+    let mut valid_end = read.end;
     let mut terminated = true;
     let mut first_bad = None;
     loop {
         line.clear();
-        let len = input.read_until(b'\n', &mut line)?;
+        let len = if replay == Replay::History {
+            input.read_until(b'\n', &mut line)?
+        } else {
+            images::read_compact_line(root, &mut input, &mut line, replay == Replay::State)?
+        };
         if len == 0 {
             break;
         }
@@ -2077,7 +2210,17 @@ fn read_journal(
                         ),
                     });
                 }
-                apply_entry(&mut snapshot, entry, &mut replay);
+                let mut entry = entry;
+                reports::unpack(root, &mut entry, replay == Replay::History)?;
+                if replay == Replay::History {
+                    images::restore(root, &mut entry)?;
+                } else if replay == Replay::Compact
+                    || matches!(entry, JournalEntry::Metadata { .. })
+                {
+                    images::externalize(root, &mut entry)?;
+                }
+                read.progress.observe(valid_end, &entry);
+                apply_entry(snapshot, entry, replay, &mut read.progress);
                 valid_end += len as u64;
             }
             Err(reason) => {
@@ -2086,19 +2229,18 @@ fn read_journal(
             }
         }
     }
-    if let Replay::State {
-        last_reply: Some(model),
-        ..
-    } = replay
+    read.end = valid_end;
+    if replay == Replay::State
+        && let Some(model) = &read.progress.last_reply
     {
-        snapshot.model = Some(model);
+        snapshot.model = Some(model.clone());
     }
     snapshot.recovered_corrupt_tail = first_bad.is_some();
     let repair = (snapshot.recovered_corrupt_tail || !terminated).then_some(valid_end);
-    Ok((snapshot, repair))
+    Ok((read, repair))
 }
 
-/// Only a repair needs a second copy. Read the verified prefix from the same handle under the journal lock.
+/// Only a repair needs a second copy. Read the verified prefix from the same handle.
 fn repair_prefix(mut file: fs::File, end: u64) -> std::io::Result<Vec<u8>> {
     file.rewind()?;
     let mut clean = Vec::new();
@@ -2125,7 +2267,12 @@ fn trim_ascii_bytes(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
-fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry, replay: &mut Replay) {
+fn apply_entry(
+    snapshot: &mut JournalSnapshot,
+    entry: JournalEntry,
+    replay: Replay,
+    progress: &mut Progress,
+) {
     match entry {
         JournalEntry::Header(header) => {
             snapshot.backend = Some(header.backend);
@@ -2145,7 +2292,7 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry, replay: &mut
             snapshot.last_seq = snapshot.last_seq.max(seq);
             // Older agy journals can already contain the prompt echo. Clean the
             // in-memory replay for both a resumed tab and an offline transcript.
-            if matches!(replay, Replay::History)
+            if replay != Replay::State
                 && snapshot.backend == Some(BackendId::ProviderCli(ProviderCliKind::Antigravity))
                 && message.role == ConversationRole::Assistant
                 && !message.is_error
@@ -2162,20 +2309,9 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry, replay: &mut
                     }
                 }
             }
-            match replay {
-                Replay::History => {
-                    snapshot.messages.push(message);
-                    snapshot.message_timestamps.push(timestamp_ms);
-                }
-                Replay::State {
-                    messages,
-                    last_reply,
-                } => {
-                    *messages += 1;
-                    if let Some(model) = reply_model(&message) {
-                        *last_reply = Some(model.to_owned());
-                    }
-                }
+            if replay != Replay::State {
+                snapshot.messages.push(message);
+                snapshot.message_timestamps.push(timestamp_ms);
             }
         }
         JournalEntry::Usage { seq, usage, .. } => {
@@ -2209,10 +2345,7 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry, replay: &mut
                 snapshot
                     .mail_positions
                     .entry(key.clone())
-                    .or_insert(match replay {
-                        Replay::History => snapshot.messages.len(),
-                        Replay::State { messages, .. } => *messages,
-                    });
+                    .or_insert(progress.messages);
                 snapshot.mail.insert(key, mail);
             } else {
                 snapshot.metadata.insert(key, value);
@@ -2621,12 +2754,14 @@ impl CliTranscriptJournal {
             let jid = cli_journal_id(backend, native_id);
             if let Some(store) = &journal.store
                 && store.exists(&jid).unwrap_or(false)
-                && let Ok(mut snapshot) = store.load_and_repair(&jid)
+                && let Ok((mut snapshot, revision)) = store.repaired(&jid, Replay::Compact)
                 && snapshot.backend.is_none_or(|recorded| recorded == backend)
             {
                 // A turn a crash left open is closed here, once: its started calls show as interrupted, never run
                 // again. A failed write leaves the rest to the next open (`close_interrupted_turn` is idempotent).
-                let _ = store.close_interrupted_turn(&mut snapshot);
+                if let Some(open) = snapshot.open_turn.clone() {
+                    let _ = store.close_current(&mut snapshot, open, Replay::Compact, revision);
+                }
                 if journal.model.is_none() {
                     journal.model = snapshot.last_model().map(str::to_owned);
                 }
@@ -2708,7 +2843,7 @@ impl CliTranscriptJournal {
                 if let (Some(store), Some(old)) = (&self.store, &self.journal_id)
                     && store.exists(old)?
                 {
-                    mail = store.catalog_mail(old)?.mail;
+                    mail = store.catalog_state(old)?.snapshot.mail.clone();
                 }
                 self.retired_native_ids.extend(self.native_id.take());
             }
@@ -3292,6 +3427,9 @@ impl CliTranscriptJournal {
         let mut entries = Vec::new();
         let mut seq = self.next_seq;
         for index in self.persisted_count..self.history.len() {
+            for attachment in &mut self.history[index].attachments {
+                journal_io(|| images::externalize_attachment(store.root(), attachment))?;
+            }
             let timestamp_ms = self
                 .message_timestamps
                 .get(index)
@@ -3525,7 +3663,8 @@ mod tests {
         };
         store.append_entry(&id, &mail.entry().unwrap()).unwrap();
         user_message(&store, &id, "[momo-mail:note]\nreport");
-        let state = store.catalog_state(&id).unwrap();
+        let index = store.catalog_state(&id).unwrap();
+        let state = &index.snapshot;
         assert_eq!(state.last_model(), Some("selected"));
         assert_eq!(state.mail_positions[&mail.key], 2);
         assert!(state.mail[&mail.key].accepted);

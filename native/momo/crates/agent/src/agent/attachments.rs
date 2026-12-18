@@ -126,7 +126,10 @@ pub fn decoded(att: &TurnAttachment) -> Result<Vec<u8>, AgentError> {
 /// Bytes `att`'s inline data comes to once decoded, read off its base64 length (no copy is made).
 pub fn decoded_len(att: &TurnAttachment) -> u64 {
     let data = att.data_base64.as_deref().unwrap_or_default();
-    data.trim_end_matches('=').len() as u64 * 3 / 4
+    super::journal::image_reference_len(data).map_or_else(
+        || data.trim_end_matches('=').len() as u64 * 3 / 4,
+        |n| n as u64,
+    )
 }
 
 pub fn image_block(att: &TurnAttachment) -> Value {

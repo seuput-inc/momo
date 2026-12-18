@@ -4016,7 +4016,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                 &mut spec,
                 journal_store,
                 Some(&journal_handle),
-            );
+            )
+            .await?;
 
             // A pending conversation has reached no agy yet: what a switch handed over still goes with its first turn.
             let handoff_history = if is_pending_conversation(&journal_handle.native_id) {
