@@ -1,7 +1,7 @@
 /**
  * The composer's model picker is dense: a compact search focused on open,
- * one-line rows (provider mark + name + muted context size), one group per
- * enabled account (#58's Coordinator picker), a bounded height that scrolls,
+ * one-line rows (provider mark + name + muted context size), one tab per
+ * provider (#518's shared list), a bounded height that scrolls,
  * arrow/Enter keys. Fake omp with two providers (fixture + the signed-in
  * Anthropic of `MOMO_TEST_MODELS`), all under the test profile's OMP account.
  * Captures: en/ko × light/dark (test output directory; set MODEL_PICKER_SHOTS=<dir> to also copy them there).
@@ -84,10 +84,20 @@ for (const [language, theme] of variants(RUNS)) {
 		await expect(search).toBeFocused();
 
 		const options = dialog.getByRole("option");
-		// One group per enabled account: the test profile's OMP account, its omp's models in it (fixture and Anthropic's).
-		const group = dialog.locator(`[data-account-model-group="${E2E_OMP_ACCOUNT_ID}"]`);
-		await expect(group).toBeVisible({ timeout: 30_000 });
+		// One tab per provider of the test profile's OMP account (its omp's fixture and Anthropic's models), one tab in view.
+		await expect
+			.poll(() => dialog.locator("[data-model-provider-tab]").count(), { timeout: 30_000 })
+			.toBeGreaterThanOrEqual(2);
+		await dialog.locator('[data-model-provider-tab="anthropic"]').click();
+		await expect(search).toBeFocused();
+		const group = dialog.locator("[data-model-provider-group]");
+		await expect(group).toHaveCount(1);
+		await expect(group).toHaveAttribute("data-model-provider-group", "anthropic");
 		await expect.poll(() => group.getByRole("option").count(), { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
+		for (const account of await options.evaluateAll(rows =>
+			rows.map(row => row.getAttribute("data-model-account-id")),
+		))
+			expect(account).toBe(E2E_OMP_ACCOUNT_ID);
 		// One line per row, at the small control height at most.
 		for (const box of await options.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height))) {
 			expect(box).toBeLessThanOrEqual(29);
