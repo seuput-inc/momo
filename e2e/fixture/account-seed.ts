@@ -112,6 +112,8 @@ export async function writeFixtureSettings(desktop: string, env: NodeJS.ProcessE
 		"MOMO_TEST_WORK_AGENTS",
 		"MOMO_TEST_WORK_RICH",
 		"MOMO_TEST_WORK_TYPES_FAIL",
+		"OMP_E2E_RELAY_FILE",
+		"OMP_E2E_STOCK_RELAY",
 	];
 	await mkdir(desktop, { recursive: true });
 	await writeFile(

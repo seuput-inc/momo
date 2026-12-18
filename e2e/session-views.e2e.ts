@@ -162,9 +162,10 @@ for (const language of variants(["en", "ko"] as const))
 					"Excel · ",
 				);
 				await expect(replyCards.locator('[data-file-card="csv"][data-state="ready"]')).toContainText("North");
-				await expect(replyCards.locator('[data-file-card="presentation"][data-state="ready"]')).toContainText(
-					"Roadmap 2025",
-				);
+				// The deck includes a raster, so its card uses that thumbnail ahead of the text excerpt.
+				const deck = replyCards.locator('[data-file-card="presentation"][data-state="ready"]');
+				await expect(deck).toContainText(language === "en" ? "2 slides" : "2장");
+				await expect(deck.locator('[data-preview="host"] img')).toHaveJSProperty("naturalWidth", 120);
 				await expect(replyCards.locator('[data-file-card][data-state="missing"]')).toHaveCount(0);
 				await expect(page.locator("[data-reply-files]")).toHaveCount(0);
 				await replyCards.scrollIntoViewIfNeeded();

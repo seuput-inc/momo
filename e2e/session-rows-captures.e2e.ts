@@ -4,8 +4,8 @@
  * (`dev-harness/fixture-targets.ts`): a repository with a picture on `main`, the same one on a long agent branch, a
  * repository without a picture (its letter mark) on a detached HEAD, an unborn branch and a folder in no repository;
  * the paired host's section (`host-1`) shows the same rows from the host, one of them with three subagents at work.
- * Checked on a desktop window, a narrow (220 px) sidebar and a phone: every session row is two lines and leads with
- * its picture, the long branch ends in an ellipsis with its whole name as its title, the ⋯ sits on the second line,
+ * Checked on a desktop window, a narrow (220 px) sidebar, a touch tablet and a phone. Each row leads with its picture,
+ * the branch below its title. The drawer lets long titles wrap. Touch menus span both lines,
  * and the work board names the focused session's branch. `MOMO_SESSION_ROWS_SHOTS=<dir>` also writes captures.
  */
 import * as fs from "node:fs/promises";
@@ -13,7 +13,8 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Locator, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { freePort } from "./fixture/test-ports";
-import { cssString } from "./harness";
+import { cssString, hitSizes } from "./harness";
+import { openWorkBoardZone } from "./work-rail";
 
 const SHOTS = process.env.MOMO_SESSION_ROWS_SHOTS;
 const PROJECT = "/Users/dev/projects/momo";
@@ -44,7 +45,7 @@ test.afterAll(async () => {
 });
 
 interface Surface {
-	name: "desktop" | "narrow" | "phone";
+	name: "desktop" | "narrow" | "tablet" | "phone";
 	context: Parameters<Browser["newContext"]>[0];
 	sidebarWidth?: number;
 }
@@ -52,6 +53,10 @@ interface Surface {
 const SURFACES: readonly Surface[] = [
 	{ name: "desktop", context: { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 } },
 	{ name: "narrow", context: { viewport: { width: 1280, height: 860 }, deviceScaleFactor: 2 }, sidebarWidth: 220 },
+	{
+		name: "tablet",
+		context: { viewport: { width: 1000, height: 1100 }, isMobile: true, hasTouch: true },
+	},
 	{
 		name: "phone",
 		context: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
@@ -75,7 +80,9 @@ async function openHarness(surface: Surface, theme: "light" | "dark", lang: "en"
 			surface.sidebarWidth,
 		);
 	const page = await context.newPage();
-	await page.goto(`${origin}/harness.html?theme=${theme}&lang=${lang}&rows=7`);
+	await page.goto(
+		`${origin}/harness.html?theme=${theme}&lang=${lang}&rows=7${surface.name === "desktop" ? "&platform=darwin" : ""}`,
+	);
 	await expect(page.locator("[data-titlebar-session-name]")).toBeVisible({ timeout: 30_000 });
 	await page.waitForFunction(() => window.__harness?.summaries !== undefined, undefined, { timeout: 45_000 });
 	// The paired host runs its momo session with three subagents at work: that row's family chip counts them. A second
@@ -140,10 +147,11 @@ function placeHead(element: Element) {
 	};
 }
 
-/** A head left out because its line is narrower than its floor: hidden, never a sliver under the ⋯. */
-function expectHeadOut(placed: ReturnType<typeof placeHead>): void {
-	expect(placed, JSON.stringify(placed)).toMatchObject({ out: true, shown: false });
-	expect(placed.line, JSON.stringify(placed)).toBeLessThan(placed.floor + 1);
+/** On a narrow list the font decides whether the mark and eight letters fit. No sliver under the menu. */
+function expectCutOrHidden(placed: ReturnType<typeof placeHead>, surface: Surface): void {
+	if (surface.name === "narrow" && placed.line < placed.floor + 1)
+		expect(placed, JSON.stringify(placed)).toMatchObject({ out: true, shown: false });
+	else expect(placed, JSON.stringify(placed)).toMatchObject({ out: false, shown: true, cut: true });
 }
 
 async function checkRows(page: Page, surface: Surface): Promise<void> {
@@ -159,21 +167,22 @@ async function checkRows(page: Page, surface: Surface): Promise<void> {
 	const liveHead = await live.locator('[data-session-head="branch"]').evaluate(readHeadIn);
 	if (surface.name !== "narrow") expect(liveHead).toMatchObject({ onLine: true, visible: "release" });
 	else if (liveHead.onLine) expect(liveHead.visible).toBe("release");
-	// Its title's faded letters are a frame of the moving light, never a still dim state: the light's window runs
-	// (components.css `omp-live-shine-text`, whose holds put the band off the title) and is further on two frames later.
-	const motion = await live.locator(".omp-live-shine-window").evaluate(async node => {
-		const animation = node.getAnimations()[0] as CSSAnimation | undefined;
-		const before = Number(animation?.currentTime ?? 0);
-		const frames = Promise.withResolvers<void>();
-		requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
-		await frames.promise;
-		return {
-			name: animation?.animationName,
-			state: animation?.playState,
-			advanced: Number(animation?.currentTime ?? 0) > before,
-		};
-	});
-	expect(motion).toEqual({ name: "omp-live-shine-text", state: "running", advanced: true });
+	// A software compositor can hold several frames at one time. Wait for the title light to advance.
+	const light = live.locator(".omp-live-shine-window");
+	const before = await light.evaluate(node => Number(node.getAnimations()[0]?.currentTime ?? 0));
+	await expect
+		.poll(() =>
+			light.evaluate((node, before) => {
+				const animation = node.getAnimations()[0];
+				return (
+					animation instanceof CSSAnimation &&
+					animation.animationName === "omp-live-shine-text" &&
+					animation.playState === "running" &&
+					Number(animation.currentTime) > before
+				);
+			}, before),
+		)
+		.toBe(true);
 	const local = rowFor(list, sessionFile(PROJECT, "sess-1"));
 	// The repository's own picture once `sessions.artwork` answered; the website has none: its letter.
 	await expect(local.locator('[data-project-artwork="image"] img')).toBeVisible();
@@ -183,80 +192,71 @@ async function checkRows(page: Page, surface: Surface): Promise<void> {
 	await expect(local.locator('[data-session-head="branch"]')).toHaveText("main");
 	// The long branch gives way to an ellipsis; its whole name is its title. Where its line is narrower than the
 	// branch's floor (its glyph and first letters), the head leaves the line whole instead of a sliver under the ⋯
-	// (session-row-target.tsx `data-head-out`): the 220 px list leaves 69 px beside a 74 px floor.
+	// (session-row-target.tsx `data-head-out`).
 	const long = rowFor(list, sessionFile(PROJECT, "sess-2")).locator('[data-session-head="branch"]');
 	await expect(long).toHaveAttribute("title", new RegExp(LONG_BRANCH));
-	const placed = await long.evaluate(placeHead);
-	if (surface.name === "narrow") expectHeadOut(placed);
-	else expect(placed, JSON.stringify(placed)).toMatchObject({ out: false, shown: true, cut: true });
-	// Two agent branches that differ only at their end read apart: past the shared `omp/agent/` only `…/` shows, the
-	// middle gives way and the last segment stays; the whole name stays the title. In the 220 px sidebar their floor
-	// (`…/` and the last segment) does not fit either, so both leave their lines the same way.
-	const twinHeads = [sessionFile(PROJECT, "sess-row-2"), sessionFile(PROJECT, "sess-row-4")].map(file =>
-		rowFor(list, file).locator('[data-session-head="branch"]'),
-	);
-	if (surface.name === "narrow") {
-		for (const head of twinHeads) {
-			await expect(head).toHaveAttribute("title", /omp\/agent\/settings-panel-(light|dark)/);
-			expectHeadOut(await head.evaluate(placeHead));
+	expectCutOrHidden(await long.evaluate(placeHead), surface);
+	// The last segment keeps the two branches distinguishable wherever the branch is shown.
+	for (const [id, tail] of [
+		["sess-row-2", "-light"],
+		["sess-row-4", "-dark"],
+	] as const) {
+		const head = rowFor(list, sessionFile(PROJECT, id)).locator('[data-session-head="branch"]');
+		await expect(head).toHaveAttribute("title", new RegExp(`omp/agent/settings-panel${tail}`));
+		const placed = await head.evaluate(placeHead);
+		if (surface.name === "narrow") {
+			expectCutOrHidden(placed, surface);
+			if (placed.out) continue;
 		}
-	} else {
-		const twins = [];
-		for (const head of twinHeads) {
-			await head.scrollIntoViewIfNeeded();
-			twins.push(await head.evaluate(readHeadIn));
-		}
-		for (const [head, tail] of [
-			[twins[0], "-light"],
-			[twins[1], "-dark"],
-		] as const) {
-			expect(head?.title).toContain(`omp/agent/settings-panel${tail}`);
-			expect(head?.onLine, head?.title).toBe(true);
-			expect(head?.visible.startsWith("…/"), head?.title).toBe(true);
-			expect(head?.visible.endsWith(tail), head?.title).toBe(true);
-			expect(head?.visible.length, head?.title).toBeGreaterThanOrEqual(8);
-		}
-		expect(twins[0]?.visible).not.toBe(twins[1]?.visible);
+		await head.scrollIntoViewIfNeeded();
+		const shown = await head.evaluate(readHeadIn);
+		expect(shown.onLine, shown.title).toBe(true);
+		expect(shown.visible.startsWith("…/"), shown.title).toBe(true);
+		expect(shown.visible.endsWith(tail), shown.title).toBe(true);
+		expect(shown.visible.length, shown.title).toBeGreaterThanOrEqual(8);
 	}
 
 	// The owner's order on a short line, on every row: the age gives way whole before the branch loses a letter, the
 	// branch keeps at least eight characters or goes with its mark (never the mark alone), a working arc stays whole in
 	// the row's leading status lane, and the family chip and the ⋯ stay whole beside the line.
-	const lines = await list.locator(".omp-sidebar-session-row:visible").evaluateAll(rows =>
-		rows.map(row => {
-			const give = row.querySelector(".omp-session-row-give")?.getBoundingClientRect();
-			const shown = (element: Element | null | undefined) => {
-				if (!element || !give) return false;
-				const box = element.getBoundingClientRect();
-				return box.width > 0 && box.top < give.bottom - 1 && box.right <= give.right + 0.5;
-			};
-			const head = row.querySelector("[data-session-head]");
-			const text = head?.querySelector(".truncate");
-			const end = row.querySelector("[data-sidebar-row-menu]")?.parentElement?.getBoundingClientRect();
-			return {
-				name: row.textContent ?? "",
-				hasHead: Boolean(head),
-				head: shown(head),
-				cut: text ? text.scrollWidth > text.clientWidth + 0.5 : false,
-				age: shown(row.querySelector("[data-session-row-age] > time")),
-				working: Boolean(row.querySelector("[data-session-working]")),
-				arc: (() => {
-					const lane = row.querySelector("[data-status-lane]")?.getBoundingClientRect();
-					const arc = row.querySelector("[data-session-working] .omp-working-arc")?.getBoundingClientRect();
-					return Boolean(
-						arc && lane && arc.width > 0 && arc.left >= lane.left - 0.5 && arc.right <= lane.right + 0.5,
-					);
-				})(),
-				endClear: Boolean(!end || !give || end.left >= give.right - 0.5),
-			};
-		}),
-	);
-	expect(lines.length).toBeGreaterThan(4);
-	for (const line of lines) {
-		if (line.cut || (line.hasHead && !line.head)) expect(line.age, `${line.name}: age before branch`).toBe(false);
-		if (line.working) expect(line.arc, `${line.name}: arc stays`).toBe(true);
-		expect(line.endClear, `${line.name}: chip and ⋯ beside the line`).toBe(true);
-	}
+	// Branch placement follows font loading and the ResizeObserver that measures the available line.
+	await expect(async () => {
+		const lines = await list.locator(".omp-sidebar-session-row:visible").evaluateAll(rows =>
+			rows.map(row => {
+				const give = row.querySelector(".omp-session-row-give")?.getBoundingClientRect();
+				const shown = (element: Element | null | undefined) => {
+					if (!element || !give) return false;
+					const box = element.getBoundingClientRect();
+					return box.width > 0 && box.top < give.bottom - 1 && box.right <= give.right + 0.5;
+				};
+				const head = row.querySelector("[data-session-head]");
+				const text = head?.querySelector(".truncate");
+				const end = row.querySelector("[data-sidebar-row-menu]")?.parentElement?.getBoundingClientRect();
+				return {
+					name: row.textContent ?? "",
+					hasHead: Boolean(head),
+					head: shown(head),
+					cut: text ? text.scrollWidth > text.clientWidth + 0.5 : false,
+					age: shown(row.querySelector("[data-session-row-age] > time")),
+					working: Boolean(row.querySelector("[data-session-working]")),
+					arc: (() => {
+						const lane = row.querySelector("[data-status-lane]")?.getBoundingClientRect();
+						const arc = row.querySelector("[data-session-working] .omp-working-arc")?.getBoundingClientRect();
+						return Boolean(
+							arc && lane && arc.width > 0 && arc.left >= lane.left - 0.5 && arc.right <= lane.right + 0.5,
+						);
+					})(),
+					endClear: Boolean(!end || !give || end.left >= give.right - 0.5),
+				};
+			}),
+		);
+		expect(lines.length).toBeGreaterThan(4);
+		for (const line of lines) {
+			if (line.cut || (line.hasHead && !line.head)) expect(line.age, `${line.name}: age before branch`).toBe(false);
+			if (line.working) expect(line.arc, `${line.name}: arc stays`).toBe(true);
+			expect(line.endClear, `${line.name}: chip and ⋯ beside the line`).toBe(true);
+		}
+	}).toPass({ timeout: 5000 });
 	const heads = await Promise.all(
 		(await list.locator("[data-session-head]:visible").all()).map(head => head.evaluate(readHeadIn)),
 	);
@@ -290,22 +290,36 @@ async function checkRows(page: Page, surface: Surface): Promise<void> {
 	expect(await visibleAge()).toBe(true);
 	expect(await branchStart()).toBe(atRest);
 
-	// Every session row: two lines in the slim density (40 px for a mouse, 48 under a finger, whose hit height stays
-	// 44), the picture first, the ⋯ under the title's line, nothing past the row's edge.
+	// Desktop rows keep both lines in 40 px. The drawer can grow past its 48 px row only for a wrapped title.
 	const rows = list.locator(".omp-sidebar-session-row:visible");
 	const count = await rows.count();
-	const touch = surface.name === "phone";
+	const touch = surface.context?.hasTouch;
+	if (touch) {
+		const targets = await hitSizes(rows.locator("[data-sidebar-row-menu]"));
+		expect(targets.length).toBeGreaterThan(0);
+		for (const { hit } of targets) expect(Math.min(hit.height, hit.width)).toBeGreaterThanOrEqual(44);
+	}
 	for (let index = 0; index < count; index++) {
 		const row = rows.nth(index);
 		const box = await row.boundingBox();
 		if (!box) continue;
+		const name = row.locator("button[data-roving-item]").first();
+		const title = await name.boundingBox();
+		const extra =
+			surface.name === "phone" && title
+				? Math.max(0, title.height - (await name.evaluate(node => parseFloat(getComputedStyle(node).lineHeight))))
+				: 0;
 		expect(box.height, `row ${index} height`).toBeGreaterThanOrEqual(touch ? 44 : 38);
-		expect(box.height, `row ${index} height`).toBeLessThanOrEqual(touch ? 50 : 42);
+		expect(box.height, `row ${index} height`).toBeLessThanOrEqual(touch ? 50 + extra : 42);
 		const picture = await row.locator("[data-project-artwork]").boundingBox();
-		expect(picture?.height, `row ${index} picture`).toBe(touch ? 28 : 24);
-		const title = await row.locator("button[data-roving-item]").first().boundingBox();
+		expect(picture?.height, `row ${index} picture`).toBe(surface.name === "tablet" ? 28 : 24);
 		const more = await row.locator("[data-sidebar-row-menu]").boundingBox();
-		if (title && more) expect(more.y + more.height / 2).toBeGreaterThan(title.y + title.height);
+		if (title && more) {
+			if (touch) {
+				expect(more.x).toBeGreaterThanOrEqual(title.x + title.width);
+				expect(Math.abs(more.y + more.height / 2 - box.y - box.height / 2)).toBeLessThan(1);
+			} else expect(more.y + more.height / 2).toBeGreaterThan(title.y + title.height);
+		}
 		const overflow = await row.evaluate(element => element.scrollWidth - element.clientWidth);
 		expect(overflow, `row ${index} overflow`).toBeLessThanOrEqual(1);
 	}
@@ -446,7 +460,8 @@ for (const surface of SURFACES)
 				// The work board names the focused session's branch from the same target. It docks only with room
 				// beside the transcript column.
 				await page.setViewportSize({ width: 1720, height: 860 });
-				const branch = page.locator('[data-board-session="branch"]');
+				const board = await openWorkBoardZone(page, "current");
+				const branch = board.locator('[data-board-session="branch"]');
 				await expect(branch).toContainText("main");
 				if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `desktop-board-${theme}-${lang}.png`) });
 			}
@@ -459,7 +474,7 @@ for (const surface of SURFACES)
 			const line = await target.locator("[data-sidebar-row-end]").boundingBox();
 			if (!line) throw new Error("the row has no second line");
 			const [x, y] = [line.x + line.width / 2, line.y + line.height / 2];
-			if (surface.name === "phone") await page.touchscreen.tap(x, y);
+			if (surface.context?.hasTouch) await page.touchscreen.tap(x, y);
 			else await page.mouse.click(x, y);
 			await expect
 				.poll(() =>

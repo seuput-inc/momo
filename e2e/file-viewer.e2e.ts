@@ -138,21 +138,30 @@ test("file viewer renders pdf, image, csv, code, office and binary files", async
 		await expect(aside.locator("[data-hex-dump]")).toContainText("00 01 02 ff 4f 4d 50 00");
 		await expect(aside.locator("[data-viewer-fallback]")).toContainText("Open with default app");
 
-		// A transcript image opens over the chat pane only: sidebar and side panel stay visible.
+		// Markdown reply images use the whole window. The viewer reaches over both sidebars.
 		await page.locator("textarea").first().fill("fixture image");
 		await page.getByRole("button", { name: "Send", exact: true }).click();
 		await page.locator("[data-zoomable-image]").first().click();
 		const viewer = page.getByRole("dialog", { name: "chart" });
 		await expect(viewer).toBeVisible();
-		expect(await viewer.evaluate(element => element.closest(".omp-session-pane") !== null)).toBe(true);
-		const paneBox = await page.locator(".omp-session-pane").first().boundingBox();
-		const viewerBox = await viewer.boundingBox();
-		if (!paneBox || !viewerBox) throw new Error("expected layout boxes");
-		expect(viewerBox.x).toBeGreaterThanOrEqual(paneBox.x);
-		expect(viewerBox.x + viewerBox.width).toBeLessThanOrEqual(paneBox.x + paneBox.width);
-		await expect(page.getByRole("searchbox", { name: "Filter sessions" })).toBeVisible();
+		await expect(viewer.locator("[data-image-viewer] img")).toHaveJSProperty("naturalWidth", 96);
+		await expect
+			.poll(() =>
+				viewer.evaluate(element => {
+					const box = element.getBoundingClientRect();
+					const margin = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+					return (
+						box.left >= 0 &&
+						box.right <= innerWidth &&
+						box.left <= margin + 1 &&
+						innerWidth - box.right <= margin + 1
+					);
+				}),
+			)
+			.toBe(true);
 		await page.keyboard.press("Escape");
 		await expect(viewer).toHaveCount(0);
+		await expect(aside.locator("[data-hex-dump]")).toBeVisible();
 		expect(errors).toEqual([]);
 		expect(network).toEqual([]);
 	} finally {

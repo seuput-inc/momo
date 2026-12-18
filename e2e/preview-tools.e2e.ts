@@ -190,7 +190,8 @@ for (const [language, theme] of variants([
 			await expect(status).toHaveText(`w=${fillWidth}`);
 			const resize = aside.getByRole("separator");
 			await resize.press("Home");
-			await expect(resize).toHaveAttribute("aria-valuenow", "360");
+			await expect(resize).toHaveAttribute("aria-valuemin", "220");
+			await expect(resize).toHaveAttribute("aria-valuenow", "220");
 			const resizedWidth = await surface.evaluate(element => Math.round(element.getBoundingClientRect().width));
 			expect(resizedWidth).not.toBe(fillWidth);
 			await expect.poll(pageLayout).toEqual({ width: resizedWidth, title: `w=${resizedWidth}` });

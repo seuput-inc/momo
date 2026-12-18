@@ -1,7 +1,7 @@
 /**
  * The session row menu on this computer's rows and a paired host's, on two instances with the fake omp
  * (remote-harness.ts): one builder lists both (layout/sidebar/session-menu.ts), so a host's stored session has the
- * edits this computer's has and neither has Open, Open in new tab or Copy file path. Checked on the real surface: the
+ * edits this computer's has and both offer Copy path. Checked on the real surface: the
  * labels of a session a tab holds and of a stored one, on each device. Opt-in: `MOMO_SESSION_MENU_SHOTS=<dir>`
  * writes `<device>-<state>-<lang>.png` of the open menu beside its row. The rules themselves are pinned by
  * `session-menu.test.ts` and `Sidebar.test.tsx`.
@@ -160,6 +160,7 @@ for (const language of ["en", "ko"] as const)
 				...edits.slice(6),
 				text("sidebar.menu.hideFromAgents"),
 				text("sidebar.menu.copyTitle"),
+				text("sidebar.menu.copyPath"),
 				text("sidebar.menu.reveal"),
 				text("common.delete"),
 			]);
@@ -180,6 +181,7 @@ for (const language of ["en", "ko"] as const)
 				text("sidebar.menu.links"),
 				...edits.slice(1),
 				text("sidebar.menu.copyTitle"),
+				text("sidebar.menu.copyPath"),
 				text("common.delete"),
 			]);
 			await captureMenu(a, `host-stored-${language}`);

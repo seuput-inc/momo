@@ -142,9 +142,9 @@ test("ten of fifty rows turn the arc in their status lane, keep their width and 
 	expect(await width()).toBe(idleWidth);
 
 	// Two transform loops per arc, on one shared phase; nothing else in the sidebar loops but the titles' light.
-	const loops = await page.evaluate(() =>
-		document
-			.getAnimations()
+	const loops = await sidebar.evaluate(list =>
+		list
+			.getAnimations({ subtree: true })
 			.filter(animation => animation instanceof CSSAnimation && animation.playState === "running")
 			.map(animation => {
 				const effect = animation.effect as KeyframeEffect;
@@ -174,10 +174,10 @@ test("ten of fifty rows turn the arc in their status lane, keep their width and 
 		document.dispatchEvent(new Event("visibilitychange"));
 	});
 	await expect(sidebar.locator(".omp-working-arc[data-paused]")).toHaveCount(WORKING - 1);
-	const playing = await page.evaluate(
-		() =>
-			document
-				.getAnimations()
+	const playing = await sidebar.evaluate(
+		list =>
+			list
+				.getAnimations({ subtree: true })
 				.filter(a => a instanceof CSSAnimation && a.animationName.startsWith("omp-working-arc"))
 				.filter(a => a.playState === "running").length,
 	);

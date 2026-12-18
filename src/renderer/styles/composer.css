@@ -1048,7 +1048,8 @@ html[data-shell="phone"] .omp-composer-toolbar :is(.omp-context-usage-trigger, [
    they give back goes to the model's name. */
 html[data-shell="phone"] .omp-composer-scroll > :is(.omp-composer-add, [data-run-settings-trigger]) {
 	min-width: 34px;
-	--hit-gap-x: 2px;
+	/* The reach starts inside the 1 px border on each edge. */
+	--hit-gap-x: 4px;
 }
 
 html[data-shell="phone"] .omp-composer-scroll > .omp-composer-add {
@@ -1279,6 +1280,17 @@ html[data-input="touch"] [data-choice-row] > [data-setting-info] {
    its box: `--hit-gap-*` 0, work-card.css). */
 html[data-input="touch"] .omp-work-rail {
 	height: 36px;
+	/* Keep the divider within the tap area. A border makes the buttons one pixel shorter. */
+	box-shadow: inset 0 -1px var(--sc-line);
+	border-bottom: 0;
+}
+
+html[data-input="touch"] .omp-work-rail[data-compact] {
+	box-shadow: inset 0 -1px var(--sc-line-strong);
+}
+
+html[data-input="touch"] .omp-work-rail .omp-work-chip {
+	min-width: 36px;
 }
 
 .omp-work-rail-part {
@@ -1455,7 +1467,7 @@ button.omp-work-rail-part:focus-visible,
 	min-width: 40px;
 }
 
-[data-sheet-kind="work-rail"] .omp-list-row {
+[data-sheet-panel][data-sheet-kind="work-rail"] .omp-list-row {
 	min-height: 44px;
 	padding-block: 0;
 }

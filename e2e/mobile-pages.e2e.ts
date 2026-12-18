@@ -250,8 +250,11 @@ for (const { engine, device } of variants(
 				// The list is the page: full-width rows, no section behind it.
 				await expect(nav).toBeVisible();
 				await expect(content).toHaveCount(0);
-				const row = await page.locator('[data-settings-nav="appearance"]').boundingBox();
-				expect(row?.width ?? 0).toBeGreaterThan((device.options?.viewport?.width ?? 0) - 32);
+				const row = page.locator('[data-settings-nav="appearance"]');
+				const gap = await row.evaluate(
+					element => (element.parentElement?.clientWidth ?? 0) - element.getBoundingClientRect().width,
+				);
+				expect(Math.abs(gap)).toBeLessThanOrEqual(1);
 				expect(await overflow(page, "[data-settings-page]")).toEqual({ document: 0, offenders: [] });
 				expect(await smallTargets(page, "[data-settings-page]")).toEqual([]);
 				await capture(page, "settings-list", tagOf(engine.name, device, LIGHT_EN));
@@ -454,10 +457,9 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
-		test("the model picker is a full-height sheet with its search pinned on a phone", async () => {
+		test("the model picker is a content-sized sheet with its search pinned on a phone", async () => {
 			const page = await openHarness(browser, device, LIGHT_EN, "&accounts=antigravity");
-			// A phone's model chip is in the status row above the composer.
-			await page.locator(device.phone ? "[data-model-chip]" : "[data-model-chip]").click();
+			await page.locator("[data-model-chip]").click();
 			const dialog = page.getByRole("dialog");
 			const search = dialog.getByRole("combobox", { name: "Search models" });
 			await expect(search).toBeVisible();
@@ -471,8 +473,9 @@ for (const { engine, device } of variants(
 			expect((panel?.x ?? -1) + (panel?.width ?? 0)).toBeLessThanOrEqual(viewport.width + 0.5);
 			if (device.phone) {
 				await expect(page.locator('[data-presentation="sheet"]')).toBeVisible();
-				// Full height: the sheet runs from just under the status bar to the bottom edge.
-				expect(panel?.height ?? 0).toBeGreaterThan(viewport.height * 0.85);
+				// The compact sheet grows with its options up to 72dvh, anchored to the bottom.
+				expect(panel?.height).toBeLessThanOrEqual(viewport.height * 0.72 + 1);
+				await expect(options.first()).toBeInViewport({ ratio: 0.99 });
 				expect((panel?.y ?? 0) + (panel?.height ?? 0)).toBeGreaterThanOrEqual(viewport.height - 1);
 				// Rows are 44 px: a picker row is one big target, not a small control.
 				for (const box of await options.evaluateAll(nodes =>
@@ -518,7 +521,7 @@ for (const { engine, device } of variants(
 			await page.context().close();
 		});
 
-		test("first run: the popular providers lead as one column of 44 px cards, the rest below", async () => {
+		test("first run: the popular providers lead in a grid of 44 px cards, the rest below", async () => {
 			const page = await openHarness(browser, device, LIGHT_EN, "&firstrun=1");
 			const step = page.locator('[data-first-run-step="connect"]');
 			await expect(step).toBeVisible({ timeout: 30_000 });
@@ -536,8 +539,8 @@ for (const { engine, device } of variants(
 				}),
 			);
 			if (device.phone) {
-				// One column: every card starts at the same x and spans the same width, and none is under 44 px.
-				expect(new Set(boxes.map(box => box.x)).size).toBe(1);
+				// Even the 360 px phone fits two cards in its 328 px picker.
+				expect(new Set(boxes.map(box => box.x)).size).toBe(2);
 				expect(new Set(boxes.map(box => box.width)).size).toBe(1);
 			}
 			for (const box of boxes) expect(box.height).toBeGreaterThanOrEqual(44);

@@ -475,7 +475,7 @@ html[data-shell="phone"] .omp-panel-tabbar > button {
 }
 html[data-shell] .omp-panel-topbar {
 	--hit-gap-x: 10px;
-	--hit-gap-y: 16px;
+	--hit-gap-y: calc(36px - 100%);
 }
 html[data-input="touch"] .omp-panel-topbar {
 	column-gap: 10px;
@@ -556,8 +556,30 @@ html[data-shell] .omp-topbar:not(.omp-titlebar) {
 	--hit-gap-x: 10px;
 	--hit-gap-y: 10px;
 }
-html[data-shell]:not([data-shell="phone"]) .omp-titlebar [data-titlebar-session-name] {
-	--hit-gap-y: 6px;
+
+/* Reach the full 36 px row from each button's padding box, with or without a border. */
+html[data-input="touch"] .omp-titlebar button {
+	--hit-gap-y: calc(36px - 100%);
+}
+
+html[data-input="touch"] .omp-inspector .omp-explorer > :first-child {
+	min-height: 36px;
+	--hit-gap-x: 6px;
+	--hit-gap-y: calc(36px - 100%);
+}
+
+html[data-input="touch"] [data-sidebar-footer] :is(button[data-rail-pin], [data-sidebar-usage-toggle]) {
+	min-height: 36px;
+}
+
+html[data-input="touch"] [data-memory-bar] [data-icon-button] {
+	--hit-gap-x: 0px;
+	min-width: 36px;
+}
+
+/* Leave 12 px between the settings icon and the first role's Add button for their two hit areas. */
+html[data-input="touch"] [data-orchestration-section] > :first-child {
+	margin-bottom: var(--sc-space-2);
 }
 
 /* The page's own back control in that bar (MasterDetailBack) is drawn 28 px like the bar's icons, so it is a 36 px
@@ -776,10 +798,16 @@ html[data-shell] [data-terminal-keys] {
 html[data-shell="phone"] [data-terminal-keys] {
 	padding-block: 0;
 }
+html[data-shell="phone"] [data-terminal-keys] button {
+	min-height: var(--sc-row-action);
+}
 
 /* Inline code and a reply's keys (<kbd>) keep to the 12 px floor (0.85em of a 13.5 px reply is 11.5). */
 html[data-shell="phone"] :is(.markdown-body, .omp-streaming-tail) :is(:not(pre) > code, kbd) {
 	font-size: max(12px, 0.88em);
+}
+html[data-shell="phone"] .omp-md-image-chip > .text-omp-xs {
+	font-size: var(--sc-font-xs);
 }
 
 /* Safe areas: a side sheet (the side panel on a tablet) and a docked sidebar (portrait tablet) clear the notch and
@@ -984,13 +1012,23 @@ html[data-shell="phone"] [data-metric-value] {
 		min-height: 36px;
 	}
 
-	/* The header's buttons reach 2 px past the bar's foot; the bar stacks above the transcript so a step chip or row
-	   scrolled up to that edge never takes their taps. */
+	/* The bar stacks above the transcript so a step chip scrolled up to its edge never takes a header tap. */
 	html[data-shell="phone"] .omp-titlebar {
 		position: relative;
 		z-index: var(--sc-z-raised);
 	}
 
+	/* A 190 px keyboard viewport leaves 153 px below the title. Trim the gaps and textarea baseline
+	   whether the keyboard resizes the viewport or overlays it (--kb-inset). */
+	html[data-shell="phone"][data-kb="open"] .omp-next-chips[data-touch] {
+		margin-bottom: 0;
+	}
+	html[data-shell="phone"][data-kb="open"] [data-composer-field-row] {
+		--field-top: var(--sc-space-0-5);
+	}
+	html[data-shell="phone"][data-kb="open"] [data-composer-input] {
+		display: block;
+	}
 }
 @media (orientation: landscape) and (max-height: 480px) {
 	html[data-shell="phone"] .omp-changes {
@@ -1067,9 +1105,6 @@ html[data-input="touch"] [data-debug-examples] {
 html[data-input="touch"] [data-icon-button]:where(:not([data-icon-size="inline"])) {
 	min-inline-size: 32px;
 	min-block-size: 32px;
-	/* Standalone controls own the full target. Inline actions share their chip or row. */
-	--hit-gap-x: var(--sc-touch-target);
-	--hit-gap-y: var(--sc-touch-target);
 }
 
 html[data-input="touch"] .machine-setup-heading {
@@ -1110,7 +1145,7 @@ html[data-input="touch"]:not([data-shell="phone"]) .sheet-body {
 	padding-block: 1rem;
 }
 
-html[data-input="touch"]:not([data-shell="phone"]) .sheet-footer {
+html[data-input="touch"]:where(:not([data-shell="phone"])) .sheet-footer {
 	padding-inline: 1.25rem;
 	padding-block: 0.75rem;
 }

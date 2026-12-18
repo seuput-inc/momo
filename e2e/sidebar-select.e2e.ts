@@ -112,6 +112,13 @@ const LOCAL: Lists = {
 	rows: "[data-session-group] [data-session-path], [data-archived-list] [data-session-path]",
 };
 
+/** An idle viewer can start with the project folded. Open its list before looking for a session. */
+async function unfoldProject(sidebar: Locator): Promise<void> {
+	const group = sidebar.getByRole("button", { name: "project", exact: true });
+	await expect(group).toBeVisible({ timeout: 30_000 });
+	if ((await group.getAttribute("aria-expanded")) !== "true") await group.click();
+}
+
 /**
  * The list's rows in DOM order, by section and session file name: project rows, loose children and archived rows.
  * Empty while the list is not on screen (a phone's drawer is closed after a pick).
@@ -436,6 +443,7 @@ test("a paired computer's section: selecting a host's row selects it and moves n
 		if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
 		const archived = section.locator('[data-archived-list] [data-device-session$="s-5.jsonl"]');
 		await expect(archived).toBeVisible();
+		await unfoldProject(host.page.locator(".omp-session-sidebar"));
 		await archived.click({ button: "right" });
 		await a.getByRole("menuitem", { name: "Restore", exact: true }).click();
 		const hostRow = host.page.locator('[data-session-group] [data-session-path$="s-5.jsonl"]');
@@ -557,9 +565,7 @@ test("a phone's drawer: selecting a row selects it and moves no row, archived an
 			return;
 		await phone.locator("header button:has(svg.lucide-menu)").evaluate(button => (button as HTMLElement).click());
 		await expect(phone.locator(drawer)).toBeVisible({ timeout: 30_000 });
-		const group = phone.locator(drawer).getByRole("button", { name: "project", exact: true });
-		await expect(group).toBeVisible({ timeout: 30_000 });
-		if ((await group.getAttribute("aria-expanded")) !== "true") await group.click();
+		await unfoldProject(phone.locator(drawer));
 		const toggle = phone.locator(`${drawer} [data-sidebar-archived] button[aria-expanded]`).first();
 		await expect(toggle).toBeVisible({ timeout: 30_000 });
 		if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
@@ -645,9 +651,8 @@ test("a split's rows read selected only where the window shows the split: a desk
 	await phone.goto(`${proxy.url}/`);
 	await phonePaired(phone);
 
-	// Two sessions side by side show both rows selected. A phone page narrowed to a phone's width shows the focused one
-	// alone (a drawer), so one row is selected; an Electron window keeps its desktop layout however narrow it is made
-	// (use-shell-mode.ts), so the split is still drawn and both rows still read selected. Widened again, both are.
+	// A narrow desktop keeps the list beside a single pane and its switcher. The phone puts the list in a drawer.
+	// Widening either view restores both panes and both selections.
 	const splitCase = async (
 		page: Page,
 		resize: (width: number, height: number) => Promise<void>,
@@ -656,15 +661,8 @@ test("a split's rows read selected only where the window shows the split: a desk
 		const tabs = () => page.evaluate(() => window.omp.tabs.list());
 		const row = (id: string) => page.locator(`[data-session-path$="${id}.jsonl"]`).first();
 		const selected = page.locator('[data-session-group] [data-active="true"]');
-		// A phone page lists the project folded; the person unfolds it.
-		const unfold = async () => {
-			const group = page
-				.locator('[aria-label="Sidebar"], [data-drawer]')
-				.getByRole("button", { name: "project", exact: true });
-			await expect(group).toBeVisible({ timeout: 30_000 });
-			if ((await group.getAttribute("aria-expanded")) !== "true") await group.click();
-		};
-		await unfold();
+		const sidebar = page.locator(".omp-session-sidebar");
+		await unfoldProject(sidebar);
 		for (const id of ["s-3", "s-2"]) {
 			await row(id).locator("button").first().click();
 			await expect
@@ -699,13 +697,13 @@ test("a split's rows read selected only where the window shows the split: a desk
 		await expect(row("s-2")).toHaveAttribute("data-active", "true");
 		await expect(row("s-3")).toHaveAttribute("data-active", "true");
 
-		await resize(390, 844);
+		await resize(narrowShowsDrawer ? 390 : 800, 844);
 		if (narrowShowsDrawer) {
 			const focused = (await tabs()).find(tab => tab.active)?.sessionPath ?? "";
 			expect(focused, "a focused tab").not.toBe("");
 			await page.locator("header button:has(svg.lucide-menu)").evaluate(button => (button as HTMLElement).click());
 			await expect(page.locator("[data-drawer] .omp-session-sidebar")).toBeVisible({ timeout: 30_000 });
-			await unfold();
+			await unfoldProject(sidebar);
 			await expect(selected, "only the focused tab's row, in the drawer").toHaveCount(1);
 			await expect(page.locator(`[data-session-path=${cssString(focused)}]`).first()).toHaveAttribute(
 				"data-active",

@@ -2,9 +2,11 @@ import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { type Bot, type BotsRequest, type BotsState, ITEMS_V2_CHANGED, type Item } from "../src/shared/bots";
+import { freePort } from "./fixture/test-ports";
 import { captureTo } from "./harness";
 import { type Look, openLook } from "./responsive-audit";
 import { SURFACES } from "./responsive-surfaces";
+import { openWorkBoardZone } from "./work-rail";
 
 /**
  * The Questions entry's unanswered count: the badge beside the rail's icon where the list docks (the icon itself holds
@@ -27,15 +29,14 @@ declare global {
 let server: ViteDevServer;
 let origin: string;
 test.beforeAll(async () => {
+	const port = await freePort();
 	server = await createServer({
 		configFile: path.resolve("vite.harness.config.ts"),
-		server: { host: "127.0.0.1", port: 0 },
+		server: { host: "127.0.0.1", port, strictPort: true },
 		logLevel: "error",
 	});
 	await server.listen();
-	const address = server.httpServer?.address();
-	if (!address || typeof address === "string") throw new Error("No harness port");
-	origin = `http://127.0.0.1:${address.port}`;
+	origin = `http://127.0.0.1:${port}`;
 });
 test.afterAll(() => server?.close());
 
@@ -307,15 +308,18 @@ for (const lang of ["en", "ko"] as const) {
 				}
 				const [desktop, phone] = pages as [Page, Page];
 				await expect(questionsCount(desktop)).toContainText("7");
+				// A destination keeps the rail and hides the session list, including its Bots link.
+				await desktop.locator('[data-app-rail-item="sessions"]').click();
 				await desktop.locator("[data-sidebar-bots-open]:visible").click();
 				await desktop.locator('[data-bots-page-detail="Maple"]').click();
-				const botNeeds = desktop.locator("[data-bot-needs-you]");
+				const botNeeds = desktop.locator('[data-bot-items-group="needs_you"]');
 				for (const item of state.items.filter(item => item.bot === "Maple")) {
 					await expect(botNeeds.getByText(item.title, { exact: true })).toBeVisible();
 				}
 				await desktop.locator('[data-sidebar-nav-row="questions"]:visible').click();
 				await desktop.locator('[data-question-row="ask"] button').click();
-				await expect(desktop.locator('[data-board-waiting="input-request"]:visible')).toHaveCount(1);
+				const board = await openWorkBoardZone(desktop, "needs");
+				await expect(board.locator('[data-board-waiting="input-request"]:visible')).toHaveCount(1);
 				await desktop.locator('[data-sidebar-nav-row="questions"]:visible').click();
 				const sender = width === 390 ? phone : desktop;
 				const first = sender.locator('[data-item-id="question-0"] [role="radio"]').first();

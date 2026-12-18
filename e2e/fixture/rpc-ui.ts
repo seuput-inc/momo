@@ -1737,11 +1737,11 @@ export function runRpcUi(): void {
 		});
 	/** The spec owns a private real stock session; only its relay methods cross this fixture boundary. */
 	const stockRelay = async (method: "browser.relay_start" | "browser.relay_stop") => {
-		const address = process.env.OMP_E2E_STOCK_RELAY;
+		const address = fixtureEnv.OMP_E2E_STOCK_RELAY;
 		if (!address) throw new Error("OMP_E2E_STOCK_RELAY is not set");
 		const result = await bridgeRequest<{ url?: string }>(address, method);
-		if (result.url && process.env.OMP_E2E_RELAY_FILE)
-			fs.writeFileSync(process.env.OMP_E2E_RELAY_FILE, JSON.stringify({ url: result.url }));
+		if (result.url && fixtureEnv.OMP_E2E_RELAY_FILE)
+			fs.writeFileSync(fixtureEnv.OMP_E2E_RELAY_FILE, JSON.stringify({ url: result.url }));
 		return result;
 	};
 	/** `prompt_origin_set` calls whose prompt has not been sent yet. */

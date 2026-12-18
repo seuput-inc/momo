@@ -219,17 +219,17 @@ test("a tablet usage deep link scrolls settings without displacing the shell", a
 		const geometry = await page.evaluate(() => {
 			const root = document.querySelector<HTMLElement>(".omp-app-root");
 			const shell = document.querySelector<HTMLElement>(".omp-shell");
-			const sidebar = document.querySelector<HTMLElement>(".omp-session-sidebar");
+			const rail = document.querySelector<HTMLElement>("[data-app-rail]");
 			const content = document.querySelector<HTMLElement>(".settings-content");
 			const target = document.getElementById("settings-accounts-list");
-			if (!root || !shell || !sidebar || !content || !target) throw new Error("settings did not mount");
+			if (!root || !shell || !rail || !content || !target) throw new Error("settings did not mount");
 			return {
 				rootScroll: root.scrollTop,
 				rootTop: root.getBoundingClientRect().top,
 				rootBottom: root.getBoundingClientRect().bottom,
 				shellTop: shell.getBoundingClientRect().top,
 				shellBottom: shell.getBoundingClientRect().bottom,
-				sidebarBottom: sidebar.getBoundingClientRect().bottom,
+				railBottom: rail.getBoundingClientRect().bottom,
 				targetTop: target.getBoundingClientRect().top,
 				contentTop: content.getBoundingClientRect().top,
 				contentBottom: content.getBoundingClientRect().bottom,
@@ -238,7 +238,7 @@ test("a tablet usage deep link scrolls settings without displacing the shell", a
 		expect(geometry.rootScroll).toBe(0);
 		expect(geometry.shellTop).toBeCloseTo(geometry.rootTop, 0);
 		expect(geometry.shellBottom).toBeCloseTo(geometry.rootBottom, 0);
-		expect(geometry.sidebarBottom).toBeCloseTo(geometry.rootBottom, 0);
+		expect(geometry.railBottom).toBeCloseTo(geometry.rootBottom, 0);
 		expect(geometry.targetTop).toBeGreaterThanOrEqual(geometry.contentTop);
 		expect(geometry.targetTop).toBeLessThan(geometry.contentBottom);
 	} finally {
@@ -270,7 +270,7 @@ for (const { engine, device } of variants(
 			await expect(root).toHaveAttribute("data-shell", device.shell);
 			await expect(root).toHaveAttribute("data-input", "touch");
 			// Touch targets: the title bar's buttons are dense to look at (the icon ones 36 px or less across) and
-			// reach about 40 px (the bar's height) through their invisible hit area, which stops at the midpoint to
+			// reach 36 px (the bar's height) through their invisible hit area, which stops at the midpoint to
 			// the next button so no control covers a neighbour (the icons sit 14 px apart).
 			const bar = await hitSizes(page.locator("header button"));
 			expect(Math.min(...bar.map(({ hit }) => Math.min(hit.width, hit.height)))).toBeGreaterThanOrEqual(36);
@@ -324,7 +324,13 @@ for (const { engine, device } of variants(
 				await expect(sheet).toBeVisible();
 				// A phone keeps its list in a drawer: no rail beside the session.
 				await expect(page.locator("[data-app-rail]")).toHaveCount(0);
-				await expect(page.locator("[data-panel-tabbar] button")).toHaveCount(4); // The four views; no More menu.
+				await expect(page.locator("[data-panel-tabbar] button")).toHaveText([
+					"Work",
+					"Terminal",
+					"Changes",
+					"Preview",
+					"Files",
+				]);
 				const box = await settledBox(sheet);
 				const viewport = page.viewportSize();
 				expect(box.width).toBeCloseTo(viewport?.width ?? 0, 0);
@@ -363,7 +369,7 @@ for (const { engine, device } of variants(
 			const railBox = await settledBox(rail);
 			const composerBox = await page.locator(".omp-composer-box").boundingBox();
 			if (!composerBox) throw new Error("no composer");
-			expect(railBox.height).toBeLessThanOrEqual(36.5);
+			expect(railBox.height).toBeCloseTo(36, 0);
 			expect(railBox.y).toBeGreaterThanOrEqual(composerBox.y);
 			expect(railBox.y + railBox.height).toBeLessThanOrEqual(composerBox.y + composerBox.height);
 			await expect(rail.locator('[data-rail-part="todos"]')).toContainText("1/3");
@@ -406,6 +412,10 @@ for (const { engine, device } of variants(
 							.filter(box => box.height < 40).length,
 				);
 				expect(small).toBe(0);
+				// A standalone icon keeps its full reach, even when a compact title bar bounds nearby groups.
+				const close = await hitSizes(sheet.locator("[data-dialog-close]"));
+				expect(close).toHaveLength(1);
+				expect(close[0]?.hit).toEqual({ width: 44, height: 44 });
 				await page.goBack();
 				await expect(sheet).toHaveCount(0);
 				await expect(opener).toHaveAttribute("aria-expanded", "false");
