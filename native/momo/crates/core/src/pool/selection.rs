@@ -550,15 +550,54 @@ fn history_message(row: &Value) -> Option<HistoryMessage> {
 
 /// Same compact transcript as the switch handoff. Tool results, thoughts, images and
 /// unrelated custom notices do not follow a user to another account.
-fn history(messages: &[Value]) -> Vec<HistoryMessage> {
+fn history(
+    messages: &[Value],
+    mut request: Option<(usize, HistoryMessage)>,
+) -> Vec<HistoryMessage> {
     let mut result: Vec<_> = messages
         .iter()
+        .enumerate()
         .rev()
-        .filter_map(history_message)
+        .filter_map(|(index, row)| {
+            if request.as_ref().is_some_and(|(at, _)| *at == index) {
+                return request.take().map(|(_, prompt)| prompt);
+            }
+            history_message(row)
+        })
         .take(40)
         .collect();
+    // Preserve the request once, even when the last 40 turns are all replies.
+    if let Some((_, prompt)) = request {
+        result.push(prompt);
+    }
     result.reverse();
     result
+}
+
+/// A quota continuation may have only stock's summary or an image prompt.
+/// HistoryMessage carries text, so use stock's image chip and never copy bytes.
+fn quota_prompt(row: &Value) -> Option<HistoryMessage> {
+    if row["role"] == "compactionSummary" {
+        let summary = row["summary"].as_str()?.trim();
+        return (!summary.is_empty()).then(|| HistoryMessage {
+            role: "assistant".into(),
+            content: format!("Conversation summary: {summary}"),
+        });
+    }
+    history_message(row).or_else(|| {
+        let image = row["content"].as_array()?.iter().any(|part| {
+            part["type"] == "image"
+                && ["data", "dataBase64", "data_base64"].iter().any(|key| {
+                    part[*key]
+                        .as_str()
+                        .is_some_and(|data| !data.trim().is_empty())
+                })
+        });
+        image.then(|| HistoryMessage {
+            role: "user".into(),
+            content: "[Image]".into(),
+        })
+    })
 }
 
 /// The report ids a session's messages hold (`momo.mail` rows' `details.id`): its journal answers for them, and the
@@ -805,41 +844,41 @@ impl<'a> Change<'a> {
     }
 
     fn handoff(rows: &[Value], quota_retry: bool) -> R<Vec<HistoryMessage>> {
-        let mut snapshot = history(rows);
-        if quota_retry {
-            use crate::agentctl::rules::mail::{MailKind, delivery_for};
-            // A worker's request can be a waking mail. Passive notes, older
-            // prompts and tool results cannot replace the latest request.
-            let request = rows
-                .iter()
-                .rposition(|row| {
-                    history_role(row) == Some("user")
+        if !quota_retry {
+            return Ok(history(rows, None));
+        }
+        use crate::agentctl::rules::mail::{MailKind, delivery_for};
+        // A worker's request can be a waking mail. Passive notes, older
+        // prompts and tool results cannot replace the latest request.
+        let request = rows
+            .iter()
+            .rposition(|row| {
+                row["role"] == "compactionSummary"
+                    || history_role(row) == Some("user")
                         && (row["customType"] != MAIL_CUSTOM_TYPE
                             || row["details"]["kind"]
                                 .as_str()
                                 .and_then(MailKind::parse)
                                 .is_none_or(|kind| delivery_for(kind).trigger_turn))
-                })
-                .ok_or_else(|| failed(UNREAD))?;
-            if !history_message(&rows[request]).is_some_and(|prompt| snapshot.contains(&prompt)) {
-                return Err(failed(UNREAD));
-            }
-            // A new login cannot resume the previous account's private thread.
-            // Preserve evidence of completed work without copying tool payloads.
-            let tools = rows[request + 1..]
-                .iter()
-                .filter(|row| row["role"] == "toolResult" && row["isError"] != true)
-                .filter_map(|row| row["toolName"].as_str())
-                .collect::<std::collections::BTreeSet<_>>();
-            if !tools.is_empty() {
-                snapshot.push(HistoryMessage {
-                    role: "assistant".into(),
-                    content: format!(
-                        "Completed tool calls: {}",
-                        tools.into_iter().collect::<Vec<_>>().join(", ")
-                    ),
-                });
-            }
+            })
+            .ok_or_else(|| failed(UNREAD))?;
+        let prompt = quota_prompt(&rows[request]).ok_or_else(|| failed(UNREAD))?;
+        let mut snapshot = history(rows, Some((request, prompt)));
+        // A new login cannot resume the previous account's private thread.
+        // Preserve evidence of completed work without copying tool payloads.
+        let tools = rows[request + 1..]
+            .iter()
+            .filter(|row| row["role"] == "toolResult" && row["isError"] != true)
+            .filter_map(|row| row["toolName"].as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        if !tools.is_empty() {
+            snapshot.push(HistoryMessage {
+                role: "assistant".into(),
+                content: format!(
+                    "Completed tool calls: {}",
+                    tools.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            });
         }
         Ok(snapshot)
     }
@@ -880,7 +919,8 @@ impl<'a> Change<'a> {
                     } else {
                         Vec::new()
                     };
-                    saved_mail(file, handle, false).map(|held| Some((history(&rows), Some(held))))
+                    saved_mail(file, handle, false)
+                        .map(|held| Some((history(&rows, None), Some(held))))
                 })
                 .await;
         }
@@ -917,15 +957,20 @@ impl<'a> Change<'a> {
         // Only the live session knows the active branch, pending handoff and
         // reports stored separately from chat messages. The reservation holds
         // new mail back. Let any admitted delivery finish before the final read.
-        let mut rows = tokio::time::timeout(RETRY_WAIT, async {
-            self.ctx.mail_quiet(self.tab).await?;
-            self.check_source(&lane)?;
-            lane_messages(&lane, RETRY_WAIT)
-                .await?
-                .ok_or_else(|| failed(UNREAD))
-        })
-        .await
-        .map_err(|_| failed(UNREAD))??;
+        let deadline = tokio::time::Instant::now() + RETRY_WAIT;
+        tokio::time::timeout_at(deadline, self.ctx.mail_quiet(self.tab))
+            .await
+            .map_err(|_| {
+                fault(
+                    "busy",
+                    "Still waiting for a report to arrive. Try switching again shortly.",
+                )
+            })??;
+        self.check_source(&lane)?;
+        let mut rows = tokio::time::timeout_at(deadline, lane_messages(&lane, RETRY_WAIT))
+            .await
+            .map_err(|_| failed(UNREAD))??
+            .ok_or_else(|| failed(UNREAD))?;
         let held = if self.previous_backend.is_some_and(|b| b != BackendId::Omp) {
             let held = lane_mail(&lane, true)
                 .await
@@ -2220,7 +2265,7 @@ mod tests {
             json!({"role":"custom","customType":"momo.mail","content":" question "}),
             json!({"role":"assistant","content":[{"text":"one"},{"image":"blob"},{"text":"two"}]}),
         ]);
-        let kept = history(&rows);
+        let kept = history(&rows, None);
         assert_eq!(kept.len(), 40);
         assert_eq!(kept[0].content, "4");
         assert_eq!(kept[38].role, "user");
@@ -2681,6 +2726,133 @@ mod tests {
         assert!(ctx.with(|p| !p.entries[0].switching_backend));
     }
 
+    // Drive the terminal rejection through retry_quota, capture what the
+    // replacement was opened with and check which lane got the continuation.
+    async fn quota_handoff(id: u64, messages: Vec<Value>) -> Value {
+        thread_local! {
+            static HISTORY: std::cell::RefCell<Value> = const { std::cell::RefCell::new(Value::Null) };
+        }
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let [first, second] = super::super::turn::quota_accounts(&registry);
+        let owner = crate::hub::Local {
+            ask: |id, q, item| {
+                let answer = if q == "switchBackend" {
+                    HISTORY.replace(item["initialHistory"].clone());
+                    let lane = item["accountId"].as_str().unwrap();
+                    super::super::ctx_of(id)
+                        .unwrap()
+                        .name_lane("child", Some(lane.into()));
+                    json!({"switched":true,"lane":lane})
+                } else {
+                    Value::Null
+                };
+                Box::pin(async move { Ok(answer) })
+            },
+            push: |_, _| {},
+        };
+        crate::hub::open_local(&super::super::KIND, id, &json!({}), owner).unwrap();
+        let ctx = super::super::ctx_of(id).unwrap();
+        let mut old = sidecar::register_test_command_lane_with_state(
+            &first.id,
+            Some(json!({"messages":messages})),
+        );
+        let mut next = sidecar::register_test_command_lane(&second.id);
+        let mut entry = Entry::new(1, "child".into(), 6, "agent".into(), "ready".into());
+        entry.backend = Some(first.backend);
+        entry.account_id = Some(first.id.clone());
+        entry.model_id = Some(first.cached_models[0].id.clone());
+        entry.agent_opened = true;
+        ctx.with(|pool| {
+            pool.accounts_override = Some(registry);
+            pool.entries.push(entry);
+        });
+        ctx.name_lane("child", Some(first.id.clone()));
+        ctx.feed(
+            "child",
+            "events",
+            &json!([
+                {"type":"agent_start"},
+                {"type":"agent_end","messages":[{"role":"assistant","stopReason":"error",
+                    "errorMessage":"Your workspace is out of credits"}]}
+            ]),
+            false,
+        )
+        .await
+        .unwrap();
+        sidecar::unregister_test_lane(&first.id);
+        sidecar::unregister_test_lane(&second.id);
+        assert!(old.try_recv().is_err());
+        let retry = next.try_recv().expect("the new account resumes the turn");
+        assert_eq!(retry["origin"]["surface"], "continuation");
+        assert!(next.try_recv().is_err());
+        HISTORY.take()
+    }
+
+    #[tokio::test]
+    async fn retry_quota_keeps_the_request_before_the_last_forty_replies() {
+        for count in [40, 60] {
+            let request = json!({"role":"user","content":"finish the report"});
+            let mut rows = vec![request.clone()];
+            rows.extend(
+                (0..count).map(|i| json!({"role":"assistant","content":format!("reply {i}")})),
+            );
+            let history = quota_handoff(87200 + count, rows).await;
+            assert_eq!(history.as_array().unwrap().len(), 41);
+            assert_eq!(history[0], request);
+            assert_eq!(history[1]["content"], format!("reply {}", count - 40));
+            assert_eq!(history[40]["content"], format!("reply {}", count - 1));
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_quota_carries_a_compacted_request() {
+        let summary =
+            json!({"role":"compactionSummary","summary":"Finish the report from the saved draft."});
+        let history = quota_handoff(87201, vec![summary]).await;
+        assert_eq!(history.as_array().unwrap().len(), 1);
+        assert!(
+            history[0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Finish the report from the saved draft.")
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_quota_marks_an_image_only_request() {
+        let image = json!({"type":"image","mimeType":"image/png","data":"c3ludGhldGlj"});
+        let history = quota_handoff(87202, vec![json!({"role":"user","content":[image]})]).await;
+        assert_eq!(history, json!([{"role":"user","content":"[Image]"}]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_report_still_in_flight_explains_why_the_switch_timed_out() {
+        use super::super::turn::MailAdmit;
+        let (_profile, ctx) = super::super::desktop_resume::test_desktop();
+        let lane = "switch-waiting-for-mail";
+        let _sent = sidecar::register_test_command_lane_with_state(
+            lane,
+            Some(json!({"messages":[{"role":"user","content":"question"}]})),
+        );
+        ctx.name_lane("held", Some(lane.into()));
+        let mail = json!({"details":{"id":"slow-report"}});
+        let MailAdmit::Pass(pass) = ctx.mail_admit("held", &mail).await.unwrap() else {
+            panic!("the report has not arrived yet");
+        };
+        let target = Choice::new(BackendId::Omp, "next".into(), None, None);
+        let change = Change::reserve(&ctx, 6, "held", target, None).unwrap();
+        let start = tokio::time::Instant::now();
+        let error = change.snapshot().await.unwrap_err();
+        drop(change);
+        drop(pass);
+        sidecar::unregister_test_lane(lane);
+        assert_eq!(start.elapsed(), RETRY_WAIT);
+        assert_eq!(error.code, "busy");
+        assert!(error.message.contains("report"));
+        assert!(!ctx.with(|p| p.entries[0].switching_backend));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn slow_switch_never_auto_continues_tool_evidence_without_a_request() {
         let (profile, ctx) = super::super::desktop_resume::test_desktop();
@@ -2713,6 +2885,9 @@ mod tests {
         let older = json!({"role":"user","content":"finished task"});
         let latest = json!({"role":"user","content":[{"type":"image"}]});
         assert!(Change::handoff(&[older, latest, note, tool], true).is_err());
+        assert!(Change::handoff(&[], true).is_err());
+        let empty = json!({"role":"compactionSummary","summary":"   "});
+        assert!(Change::handoff(&[empty], true).is_err());
     }
 
     #[test]
