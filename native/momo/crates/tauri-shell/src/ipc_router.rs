@@ -19,9 +19,10 @@ use crate::relock::Relock;
 use crate::{page_dialogs, tray};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -310,19 +311,97 @@ pub(crate) struct PendingCoreCall {
 }
 
 impl PendingCoreCall {
+    /// The core's answer, as it came: a refusal is logged (`failure_line`), never changed.
     pub(crate) async fn wait(self) -> Result<Option<Value>, Value> {
         let result = match self.pending {
             Ok(pending) => pending.wait().await,
             Err(error) => Err(error),
         };
         if let Err(error) = &result {
-            log(
-                "ipc.core.failed",
-                json!({"channel":self.channel,"caller":self.caller,"error":error}),
+            let line = failure_line(
+                &self.channel,
+                &self.caller,
+                error,
+                &mut OFFLINE.relock(),
+                Instant::now(),
             );
+            if let Some((event, fields)) = line {
+                log(event, fields);
+            }
         }
         result
     }
+}
+
+/// The code a paired computer that is not connected answers with. A port that carried the refusal (`port_error`)
+/// keeps it at the start of the message, `[remote_offline] Studio is offline`.
+const OFFLINE_CODE: &str = "remote_offline";
+
+/// A refusal because a paired computer is offline: the page already shows it so, and it reconnects by itself.
+fn expected_offline(error: &Value) -> bool {
+    error["code"] == OFFLINE_CODE
+        || error["message"]
+            .as_str()
+            .and_then(|message| message.strip_prefix('['))
+            .and_then(|message| message.strip_prefix(OFFLINE_CODE))
+            .is_some_and(|rest| rest.starts_with("] "))
+}
+
+/// How often expected offline refusals are written down.
+const OFFLINE_REPORT: Duration = Duration::from_secs(60);
+
+/// Offline refusals since the last `ipc.core.offline` line, by channel.
+#[derive(Debug, Default)]
+struct OfflineTally {
+    since: Option<Instant>,
+    counts: BTreeMap<String, u64>,
+}
+
+impl OfflineTally {
+    /// Counts one on `channel`; the line to write when a minute passed since the last (the first is written at once):
+    /// `{count, channels: {channel: count}, sinceMs}` with what came since, `sinceMs` null for the first.
+    fn note(&mut self, channel: &str, now: Instant) -> Option<Value> {
+        *self.counts.entry(channel.to_owned()).or_default() += 1;
+        if self
+            .since
+            .is_some_and(|since| now.saturating_duration_since(since) < OFFLINE_REPORT)
+        {
+            return None;
+        }
+        let since_ms = self.since.map(|since| {
+            u64::try_from(now.saturating_duration_since(since).as_millis()).unwrap_or(u64::MAX)
+        });
+        self.since = Some(now);
+        let channels = std::mem::take(&mut self.counts);
+        let count: u64 = channels.values().sum();
+        Some(json!({"count": count, "channels": channels, "sinceMs": since_ms}))
+    }
+}
+
+static OFFLINE: Mutex<OfflineTally> = Mutex::new(OfflineTally {
+    since: None,
+    counts: BTreeMap::new(),
+});
+
+/// What a core call's refusal writes in the log: `ipc.core.failed {channel, caller, error}`, or for a paired computer
+/// that is offline (`expected_offline`, three quarters of those lines on a Windows PC over 18 days, which buried the
+/// real failures) a count in `ipc.core.offline` (`OfflineTally`), mostly nothing.
+fn failure_line(
+    channel: &str,
+    caller: &Value,
+    error: &Value,
+    offline: &mut OfflineTally,
+    now: Instant,
+) -> Option<(&'static str, Value)> {
+    if expected_offline(error) {
+        return offline
+            .note(channel, now)
+            .map(|fields| ("ipc.core.offline", fields));
+    }
+    Some((
+        "ipc.core.failed",
+        json!({"channel":channel,"caller":caller,"error":error}),
+    ))
 }
 
 /// Enqueues a core-owned channel call synchronously onto `core_ipc` so arrival order is preserved
@@ -515,6 +594,113 @@ mod tests {
         assert_eq!(disk_full_snapshot(), next);
         set_disk_full(&json!({"files": []}));
         assert_eq!(disk_full_snapshot(), json!({"files": []}));
+    }
+
+    #[test]
+    fn an_offline_paired_computer_s_refusals_are_counted_not_logged_as_failures() {
+        // The shapes a Windows PC logged as `ipc.core.failed`, three quarters of them.
+        let offline = [
+            json!({"code": "remote_offline", "message": "Desktop is offline"}),
+            json!({"code": "port_error", "message": "[remote_offline] Laptop is offline"}),
+            json!({"code": "remote_offline", "message": "Studio went offline"}),
+        ];
+        for error in &offline {
+            assert!(expected_offline(error), "{error}");
+        }
+        for error in [
+            json!({"code": "remote_timeout", "message": "[remote_timeout] host.bots.itemsV2 timed out after 30000 ms"}),
+            json!({"code": "core_exited", "message": "momo-core ended"}),
+            json!({"code": "port_error", "message": "Item feed read was superseded"}),
+            json!({"code": "port_error", "message": "[remote_offline_x] y"}),
+            json!({"code": "port_error", "message": "remote_offline] y"}),
+            json!("remote_offline"),
+        ] {
+            assert!(!expected_offline(&error), "{error}");
+        }
+        let mut tally = OfflineTally::default();
+        let t0 = Instant::now();
+        let caller = json!({"window": 1});
+        let line = |channel: &str, error: &Value, tally: &mut OfflineTally, at: Duration| {
+            failure_line(channel, &caller, error, tally, t0 + at)
+        };
+        // The first is written at once; the rest of that minute is only counted.
+        assert_eq!(
+            line("sessions:targets", &offline[1], &mut tally, Duration::ZERO),
+            Some((
+                "ipc.core.offline",
+                json!({"count": 1, "channels": {"sessions:targets": 1}, "sinceMs": null})
+            ))
+        );
+        for (channel, error) in [
+            ("remote:accounts", &offline[0]),
+            ("sessions:targets", &offline[1]),
+            ("sessions:list", &offline[2]),
+        ] {
+            assert_eq!(
+                line(channel, error, &mut tally, Duration::from_secs(30)),
+                None
+            );
+        }
+        // A real failure meanwhile is still a line of its own.
+        let failed = json!({"code": "core_exited", "message": "momo-core ended"});
+        assert_eq!(
+            line(
+                "sessions:list",
+                &failed,
+                &mut tally,
+                Duration::from_secs(31)
+            ),
+            Some((
+                "ipc.core.failed",
+                json!({"channel": "sessions:list", "caller": caller, "error": failed})
+            ))
+        );
+        assert_eq!(
+            line("sessions:list", &offline[0], &mut tally, OFFLINE_REPORT),
+            Some((
+                "ipc.core.offline",
+                json!({
+                    "count": 4,
+                    "channels": {"remote:accounts": 1, "sessions:list": 2, "sessions:targets": 1},
+                    "sinceMs": 60_000,
+                })
+            ))
+        );
+        assert_eq!(
+            line(
+                "sessions:list",
+                &offline[0],
+                &mut tally,
+                OFFLINE_REPORT + Duration::from_secs(1)
+            ),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refusal_reaches_the_caller_unchanged_whether_logged_or_counted() {
+        let caller = Caller::Main {
+            key: "c1".into(),
+            window: Some(-1),
+            conn_id: Some("1".into()),
+            device_id: Some("phone".into()),
+            schedule_reservation_id: None,
+            native_window: Some(false),
+        };
+        for error in [
+            json!({"code": "port_error", "message": "[remote_offline] Laptop is offline"}),
+            json!({"code": "core_exited", "message": "momo-core ended"}),
+        ] {
+            let refused = error.clone();
+            let pending = start_core_call_with(
+                &caller,
+                Dir::Invoke,
+                "sessions:targets",
+                &json!([]),
+                move |_, _, _, _| Err(refused),
+            );
+            assert_eq!(pending.wait().await, Err(error));
+        }
     }
 
     #[test]
