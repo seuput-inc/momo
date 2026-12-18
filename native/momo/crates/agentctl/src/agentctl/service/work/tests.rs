@@ -1940,6 +1940,55 @@ async fn a_paused_bot_holds_its_mail_and_a_resume_hands_each_held_report_over_on
 }
 
 #[tokio::test]
+async fn delayed_done_keeps_the_result_but_drops_obsolete_board_and_deleted_session_advice() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |_, _| None).await;
+    let (_, error) = run(&control, "momo_bot", json!({"action":"pause","bot":"Ada"})).await;
+    assert!(!error);
+    for from in ["send1", "work1"] {
+        let details = json!({"id":from,"from":from,"kind":"done","text":"Result: ok"});
+        let content = format!(
+            "<momo-mail from=\"{from}\" kind=\"done\">\nResult: ok\n</momo-mail>\nmomo_session_read #806 아직 working\nReady: #807"
+        );
+        control
+            .host
+            .mail(
+                "bot1",
+                &content,
+                &details,
+                crate::agentctl::rules::mail::delivery_for(
+                    crate::agentctl::rules::mail::MailKind::Done,
+                ),
+            )
+            .await
+            .unwrap();
+    }
+    let state = control.host.state();
+    let gone = control.fated(&state.tabs[2], None);
+    control.fates().deleted(gone, "throwaway", None);
+    let mut world = bot_world(&state.tabs[1].cwd);
+    world["tabs"].as_array_mut().unwrap().remove(2);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let (_, error) = run(&control, "momo_bot", json!({"action":"resume","bot":"Ada"})).await;
+    assert!(!error);
+    let mails = mails_to(&asked, "bot1");
+    assert_eq!(mails.len(), 2);
+    for mail in mails {
+        let text = mail["content"].as_str().unwrap();
+        assert!(text.contains("Result: ok"));
+        assert!(!text.contains("#806") && !text.contains("#807"), "{text}");
+        if mail["details"]["from"] == "send1" {
+            assert!(
+                text.contains("deleted") && !text.contains("momo_session_read"),
+                "{text}"
+            );
+        } else {
+            assert!(text.contains("momo_session_read"), "{text}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_send_to_a_paused_bot_is_refused_and_nothing_changes() {
     let root = Scratch::new();
     let (control, asked, id) = ada(&root, Mails::default(), |_, _| None).await;

@@ -1157,6 +1157,23 @@ impl AgentControl {
         fields
     }
 
+    /// Even a delivered aside may wait in the receiver's input queue.
+    pub(super) fn done_guidance(&self, worker: &ControlTab, opener: Option<&ControlTab>) -> String {
+        let mut guidance = "Judge the report against the acceptance you gave. If already collected or deleted, use this report and skip session lookup. Otherwise, if needed, use momo_compare or momo_session_read before merging or replying.".to_owned();
+        if let Some(reminder) = self.working_item_done_reminder(worker) {
+            guidance.push(' ');
+            guidance.push_str(&reminder);
+        }
+        if let Some(opener) = opener {
+            let hint = self.parallel_hint(opener, None);
+            if !hint.is_empty() {
+                guidance.push_str("\nBoard snapshot at report time. Check momo_item list first and start only items still planned and unassigned.");
+                guidance.push_str(&hint);
+            }
+        }
+        guidance
+    }
+
     /// `momo_report` (`#report`): an opened session tells its opener (or a sibling) about its work; any session
     /// tells another one working in the same checkout what it is about to do, or asks it to hold or commit.
     pub(super) async fn report(
@@ -1354,21 +1371,8 @@ impl AgentControl {
         });
         mail.dispatch = args.dispatch.clone().filter(|d| !d.is_empty());
         if to_parent && kind == MailKind::Done {
-            let reminder = self.working_item_done_reminder(caller);
-            let hint = tabs
-                .iter()
-                .find(|tab| tab.tab_id == to)
-                .map(|tab| self.parallel_hint(tab, None))
-                .unwrap_or_default();
-            if reminder.is_some() || !hint.is_empty() {
-                let mut instruction = "Judge it against the acceptance you gave (momo_compare, momo_session_read), then merge or reply.".to_owned();
-                if let Some(reminder) = reminder {
-                    instruction.push(' ');
-                    instruction.push_str(&reminder);
-                }
-                instruction.push_str(&hint);
-                mail.instruction = Some(instruction);
-            }
+            mail.instruction =
+                Some(self.done_guidance(caller, tabs.iter().find(|tab| tab.tab_id == to)));
         }
         // A queued aside is not yet part of the worker's context. Only the
         // receiver's transcript can fence reports from the preceding turn.

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::super::host::{Deadline, Host};
+use super::super::host::Deadline;
 use super::super::resolve::{OpenOptions, journal_refs};
 use super::super::sessions::native_history_ref;
 use super::super::types::{BotArgs, ControlDevice, ControlTab, SendArgs, StoredSession, TabStatus};
@@ -149,7 +149,7 @@ pub fn new_id(prefix: &str) -> String {
 
 /// The outbox pass over the receivers' live tabs on this computer and its paired devices; a paused bot's chat is held.
 struct OutboxTabs<'a> {
-    host: &'a Host,
+    control: &'a AgentControl,
 }
 
 /// The tab may switch sessions even after reach returns. The receiver checks
@@ -162,7 +162,7 @@ fn session_mail_details(mail: &Mail, session: &str) -> Value {
 
 impl RedeliverDeps for OutboxTabs<'_> {
     fn tab_of(&self, session_path: &str, device: Option<&str>) -> Option<String> {
-        let state = self.host.state();
+        let state = self.control.host.state();
         state
             .tabs
             .iter()
@@ -173,14 +173,44 @@ impl RedeliverDeps for OutboxTabs<'_> {
     }
 
     fn held(&self, session_path: &str, device: Option<&str>) -> bool {
-        self.host.holds(session_path, device)
+        self.control.host.holds(session_path, device)
     }
 
     async fn send(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
-        if self.host.start_for_mail(tab_id, mail.delivery) {
+        if self.control.host.start_for_mail(tab_id, mail.delivery) {
             return None;
         }
-        self.host.redeliver_mail(tab_id, mail).await
+        // The report body escapes mail tags. Replace only Momo's trailing
+        // instructions, including those saved by older versions.
+        if mail.details["kind"] == "done"
+            && let Some(from) = mail.details["from"].as_str()
+            && let Some((body, _)) = mail.content.split_once("\n</momo-mail>")
+        {
+            let state = self.control.host.state();
+            let worker = state.tabs.iter().find(|tab| {
+                (tab.tab_id == from || tab.former_ids.iter().any(|id| id == from))
+                    && tab.device == mail.from_device
+                    && tab.session_path.as_deref().unwrap_or(&tab.tab_id)
+                        == mail.from.as_deref().unwrap_or(from)
+            });
+            let guidance = if let Some(worker) = worker {
+                let opener = state.tabs.iter().find(|tab| tab.tab_id == tab_id);
+                self.control.done_guidance(worker, opener)
+            } else if self
+                .control
+                .fate_of(&state, from)
+                .is_some_and(|fate| fate.state == FateState::Deleted)
+            {
+                "The worker session was deleted. Use this report and skip session lookup."
+                    .to_owned()
+            } else {
+                "This is a delayed report. Use this result and confirm current status before taking further action.".to_owned()
+            };
+            let mut updated = mail.clone();
+            updated.content = format!("{body}\n</momo-mail>\n{guidance}");
+            return self.control.host.redeliver_mail(tab_id, &updated).await;
+        }
+        self.control.host.redeliver_mail(tab_id, mail).await
     }
 }
 
@@ -658,7 +688,7 @@ impl AgentControl {
             mem.redelivering = true;
         }
         loop {
-            redeliver_mail(&outbox, &OutboxTabs { host: &self.host }).await;
+            redeliver_mail(&outbox, &OutboxTabs { control: self }).await;
             let mut mem = self.mem();
             if !mem.redeliver_again {
                 mem.redelivering = false;
@@ -887,7 +917,7 @@ impl AgentControl {
             let tab = if std::mem::take(&mut wake) {
                 self.host.reach(session).await?
             } else {
-                OutboxTabs { host: &self.host }.tab_of(session, None)
+                OutboxTabs { control: self }.tab_of(session, None)
             };
             let Some(tab) = tab else { break };
             if self.host.holds(session, None) {

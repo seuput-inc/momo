@@ -1693,7 +1693,7 @@ impl AgentControl {
             .collect::<Vec<_>>()
             .join(", ");
         Some(format!(
-            "연결된 아이템 {refs}이(가) 아직 working 상태입니다. 검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요."
+            "보고 당시 연결된 아이템 {refs}은 working 상태였습니다. `momo_item list`로 현재 상태를 확인하고 이미 처리된 항목은 건너뛰세요. 검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요."
         ))
     }
 

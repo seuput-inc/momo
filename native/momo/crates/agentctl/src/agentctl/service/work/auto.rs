@@ -855,7 +855,7 @@ impl AgentControl {
             mail
         };
         mail.dispatch = dispatch;
-        let base_instruction = "This child session ended its turn without calling momo_report. Inspect its work with momo_session_read or send follow-up instructions with momo_session_send.";
+        let base_instruction = "This child session ended its turn without calling momo_report. If already collected or deleted, use this report and skip session lookup. Otherwise inspect its work with momo_session_read or send follow-up instructions with momo_session_send.";
         mail.instruction = Some(match self.working_item_done_reminder(tab) {
             Some(reminder) => format!("{base_instruction} {reminder}"),
             None => base_instruction.to_owned(),
@@ -950,7 +950,7 @@ impl AgentControl {
             mail
         };
         mail.dispatch = owed.dispatch.clone();
-        let base_instruction = "It was still working when it reported, so a momo_merge or collect then was early. Merge it now (momo_merge), or judge it (momo_compare, momo_session_read) and reply.";
+        let base_instruction = "It was still working when it reported, so a momo_merge or collect then was early. If already collected or deleted, use the earlier report and skip session lookup. Otherwise confirm it is still idle before you merge (momo_merge), or judge it (momo_compare, momo_session_read) and reply.";
         mail.instruction = Some(match self.working_item_done_reminder(tab) {
             Some(reminder) => format!("{base_instruction} {reminder}"),
             None => base_instruction.to_owned(),
