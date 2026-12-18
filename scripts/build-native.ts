@@ -349,6 +349,14 @@ export function stageFromOtherCheckout(
 	return undefined;
 }
 
+/** Windows has room to optimize the shared JSON and hub code. A workspace-wide override would also
+ * raise the macOS build cost and invalidate the Rust dependency caches (native-rust, Build and staging). */
+export function nativeBuildArgs(platform: string = process.platform): string[] {
+	const args = ["build", "--locked", "--release", "--workspace"];
+	if (platform === "win32") args.push("--config", "profile.release.package.momo-base.opt-level=1");
+	return args;
+}
+
 /**
  * Builds the workspace and stages its binaries; returns the folder that holds them. cargo decides what is stale, so
  * a second call costs a fraction of a second. `quiet` keeps cargo's progress out of a test run's output.
@@ -363,7 +371,7 @@ export function buildNative(options: { quiet?: boolean } = {}): string {
 		);
 	const source = sourceSha256();
 	const started = Date.now();
-	const run = spawnSync(cargo, ["build", "--locked", "--release", "--workspace"], {
+	const run = spawnSync(cargo, nativeBuildArgs(), {
 		cwd: NATIVE_DIR,
 		env: {
 			...cargoEnv(cargo),
