@@ -83,9 +83,28 @@ impl Loads {
     }
 
     /// Close the old channel, including for a policy task still waiting for its pause.
-    /// No decision can cross a host load, a document commit or a frame detach.
+    /// No decision can cross a host load, a root commit or a root detach.
     pub(super) fn cancel_gates(&mut self) {
         self.paused = watch::channel(None).0;
+    }
+
+    /// A child changes the surface generation, but the same root Fetch request
+    /// is still paused. Never bridge a generation lost for any other reason.
+    pub(super) fn invalidate(&mut self, change: FrameChange, before: Identity, after: Identity) {
+        match change {
+            FrameChange::Root => return self.cancel_gates(),
+            FrameChange::Loading => return,
+            FrameChange::Child => {}
+        }
+        self.paused.send_if_modified(|pause| {
+            if let Some((_, identity)) = pause
+                && *identity == before
+            {
+                *identity = after;
+                return true;
+            }
+            false
+        });
     }
 
     /// Only the primary session's root document. The policy task can run ahead of this
@@ -96,6 +115,33 @@ impl Loads {
             RootRequest::Paused(id) => Some((id.to_owned(), identity)),
         };
         self.paused.send_replace(pause);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FrameChange {
+    Child,
+    Root,
+    Loading,
+}
+
+impl FrameChange {
+    pub(super) fn decode(
+        method: &str,
+        params: &Value,
+        primary: bool,
+        root: Option<&str>,
+    ) -> Option<Self> {
+        let is_root = primary && root.is_some() && params["frameId"].as_str() == root;
+        match method {
+            "Page.frameNavigated" if primary && params.pointer("/frame/parentId").is_none() => {
+                Some(Self::Root)
+            }
+            "Page.frameDetached" if is_root => Some(Self::Root),
+            "Page.frameNavigated" | "Page.frameDetached" => Some(Self::Child),
+            "Page.frameStartedLoading" if is_root => Some(Self::Loading),
+            _ => None,
+        }
     }
 }
 
@@ -132,8 +178,12 @@ impl Gate {
         Some(pause.as_ref()?.1)
     }
 
-    pub(super) fn current(&self) -> bool {
-        matches!(self.0.has_changed(), Ok(false))
+    // The caller holds the loads lock across this read and the registry check.
+    pub(super) fn current(&self, request: &str) -> Option<Identity> {
+        self.0.has_changed().ok()?;
+        let pause = self.0.borrow();
+        let (id, identity) = pause.as_ref()?;
+        (id == request).then_some(*identity)
     }
 }
 
@@ -188,6 +238,79 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn child_changes_preserve_only_the_current_root_pause_until_root_replacement() {
+        let mut registry = crate::registry::Registry::default();
+        registry.create_view(1, 2).unwrap();
+        let mut identity = registry.invalidate(2).unwrap();
+        let mut loads = Loads::default();
+        for (method, params, primary) in [
+            (
+                "Page.frameNavigated",
+                json!({"frame":{"id":"child","parentId":"root"}}),
+                true,
+            ),
+            ("Page.frameDetached", json!({"frameId":"child"}), true),
+            (
+                "Page.frameNavigated",
+                json!({"frame":{"id":"child"}}),
+                false,
+            ),
+            ("Page.frameDetached", json!({"frameId":"root"}), false),
+        ] {
+            let child = FrameChange::decode(method, &params, primary, Some("root")).unwrap();
+            assert_eq!(child, FrameChange::Child);
+            pause(&loads, "fetch", identity);
+            let mut gate = loads.gate();
+            assert_eq!(gate.wait("fetch").await, Some(identity));
+            let next = registry.invalidate(2).unwrap();
+            loads.invalidate(child, identity, next);
+            assert!(!registry.current(identity));
+            assert_eq!(gate.current("fetch"), Some(next));
+            // Policy may also subscribe after the child has already gone away.
+            let mut late = loads.gate();
+            assert_eq!(
+                tokio::time::timeout(std::time::Duration::from_secs(2), late.wait("fetch"))
+                    .await
+                    .unwrap(),
+                Some(next)
+            );
+            identity = next;
+        }
+        for (method, params) in [
+            ("Page.frameNavigated", json!({"frame":{"id":"new-root"}})),
+            ("Page.frameDetached", json!({"frameId":"root"})),
+        ] {
+            let root = FrameChange::decode(method, &params, true, Some("root")).unwrap();
+            assert_eq!(root, FrameChange::Root);
+            pause(&loads, "fetch", identity);
+            let mut gate = loads.gate();
+            assert_eq!(gate.wait("fetch").await, Some(identity));
+            let next = registry.invalidate(2).unwrap();
+            loads.invalidate(root, identity, next);
+            assert_eq!(gate.current("fetch"), None);
+            identity = next;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_child_cannot_revalidate_a_stale_root_pause() {
+        let mut registry = crate::registry::Registry::default();
+        registry.create_view(1, 2).unwrap();
+        let mut loads = Loads::default();
+        let first = registry.invalidate(2).unwrap();
+        pause(&loads, "old", first);
+        let mut gate = loads.gate();
+        assert_eq!(gate.wait("old").await, Some(first));
+        let replaced = registry.invalidate(2).unwrap();
+        loads.invalidate(
+            FrameChange::Child,
+            replaced,
+            registry.invalidate(2).unwrap(),
+        );
+        assert!(!registry.current(gate.current("old").unwrap()));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn policy_that_overtakes_two_loading_starts_uses_the_generation_at_its_pause() {
         let mut registry = crate::registry::Registry::default();
         registry.create_view(1, 2).unwrap();
@@ -224,7 +347,7 @@ mod tests {
             pause(&loads, "earlier", identity);
             let mut answered = loads.gate();
             assert_eq!(answered.wait("earlier").await, Some(identity));
-            assert!(answered.current());
+            assert!(answered.current("earlier").is_some());
             if new_load {
                 loads.begin();
             } else {
@@ -232,7 +355,7 @@ mod tests {
             }
             pause(&loads, "later", identity);
             assert_eq!(waiting.wait("later").await, None);
-            assert!(!answered.current());
+            assert!(answered.current("earlier").is_none());
         }
     }
 
@@ -249,7 +372,7 @@ mod tests {
         assert_eq!(first.wait("first").await, Some(identity));
         // A redirect can retain the network id and even the URL.
         pause(&loads, "second", identity);
-        assert!(!first.current());
+        assert!(first.current("first").is_none());
         let mut second = loads.gate();
         assert_eq!(second.wait("second").await, Some(identity));
         assert!(
@@ -259,7 +382,7 @@ mod tests {
             )
             .is_none()
         );
-        assert!(second.current());
+        assert!(second.current("second").is_some());
         loads.observe(
             RootRequest::decode(
                 "Page.frameStartedNavigating",
@@ -268,7 +391,7 @@ mod tests {
             .unwrap(),
             identity,
         );
-        assert!(!second.current());
+        assert!(second.current("second").is_none());
     }
 
     #[test]

@@ -180,16 +180,18 @@ impl NavigationHandler for NavigationGate {
             // decision to this pause in page order, after its own loading notifications.
             let root = entry.is_root_frame(&navigation.session_id, &navigation.frame_id);
             let mut gate = root.then(|| entry.loads.lock().expect("Preview loads").gate());
-            let identity = if let Some(gate) = &mut gate {
-                let Some(observed) = gate.wait(&navigation.request_id).await else {
-                    return false;
-                };
-                observed
-            } else {
-                identity
-            };
+            if let Some(gate) = &mut gate
+                && gate.wait(&navigation.request_id).await.is_none()
+            {
+                return false;
+            }
             let current = || {
-                original(identity).is_ok() && gate.as_ref().is_none_or(navigation::Gate::current)
+                let Some(gate) = &gate else {
+                    return original(identity).is_ok();
+                };
+                let _loads = entry.loads.lock().expect("Preview loads");
+                gate.current(&navigation.request_id)
+                    .is_some_and(|paused| original(paused).is_ok())
             };
             let url = match runtime()
                 .gateway
@@ -2192,21 +2194,19 @@ fn unmap_urls<'a>(
         Ok(())
     })
 }
-async fn invalidate_document(entry: &Entry, wc: u64, event: &str) {
-    if event != "Page.frameStartedLoading" {
-        entry.loads.lock().expect("Preview loads").cancel_gates();
-    }
+async fn invalidate_document(entry: &Entry, wc: u64, change: navigation::FrameChange) {
     {
         let _submitting = entry.submitting.lock().expect("native frame submission");
         {
+            let mut loads = entry.loads.lock().expect("Preview loads");
             let mut registry = runtime().registry.lock().expect("registry");
-            if !registry
-                .page(wc)
-                .is_some_and(|page| page.state == crate::registry::PageState::Live)
-                || registry.invalidate(wc).is_none()
-            {
+            let Some(before) = registry.page(wc).map(|page| page.identity) else {
                 return;
-            }
+            };
+            let Some(after) = registry.invalidate(wc) else {
+                return;
+            };
+            loads.invalidate(change, before, after);
         }
         {
             let mut document = entry.document.lock().expect("Preview document");
@@ -2326,7 +2326,7 @@ async fn observe(
                             .expect("Preview document")
                             .native_contexts
                             .detached(session);
-                        invalidate_document(&entry, route.wc, &event.method).await;
+                        invalidate_document(&entry, route.wc, navigation::FrameChange::Child).await;
                     }
                     if primary {
                         let _ = close(&pages, route.wc).await;
@@ -2498,18 +2498,19 @@ async fn observe(
         } else {
             events::decode(&event)
         };
-        if event.method == "Page.frameNavigated"
-            || event.method == "Page.frameDetached"
-            || (event.method == "Page.frameStartedLoading"
-                && event.params["frameId"].as_str()
-                    == entry
-                        .document
-                        .lock()
-                        .expect("Preview document")
-                        .frame
-                        .as_deref())
-        {
-            invalidate_document(&entry, route.wc, &event.method).await;
+        let change = navigation::FrameChange::decode(
+            &event.method,
+            &event.params,
+            session == entry.page.session_id,
+            entry
+                .document
+                .lock()
+                .expect("Preview document")
+                .frame
+                .as_deref(),
+        );
+        if let Some(change) = change {
+            invalidate_document(&entry, route.wc, change).await;
         }
         entry
             .document
