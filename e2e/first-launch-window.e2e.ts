@@ -1,12 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type TestInfo, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron, type Page } from "playwright";
+import { AI_MEMORY_BUILD_MANIFEST, AI_MEMORY_VERSION, type AiMemoryState } from "../src/shared/ai-memory";
 import * as native from "./fixture/native-driver";
-import { isPackaged, requestPageQuit, shellPid } from "./fixture/shell-launch";
+import { isPackaged, requestPageQuit, shellExecutable, shellPid } from "./fixture/shell-launch";
 import { desktopWindowState, exitApp, fixtureOmp, setWindowMaximized, windowsDrawsMica } from "./harness";
 import {
 	descendantsIn,
@@ -168,7 +170,13 @@ function handleReport(service: WinProcess[]): string | null {
  * command it ran, omp — while ai-memory's own per-user service may, since it is designed to outlive the app. The shell's
  * process tree identifies this launch even when other tests run the same binary.
  */
-async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: string, info: TestInfo): Promise<void> {
+async function quitAndCheck(
+	app: ElectronApplication,
+	how: QuitPath,
+	profile: string,
+	info: TestInfo,
+	memory: TestMemory | undefined,
+): Promise<void> {
 	const launcher = app.process();
 	const closed = Promise.withResolvers<"closed">();
 	launcher.once("close", () => closed.resolve("closed"));
@@ -236,7 +244,7 @@ async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: st
 		return now.filter(
 			process =>
 				started.has(processKey(process)) ||
-				lower(process.commandLine).includes(lower(profile)) ||
+				(lower(process.commandLine).includes(lower(profile)) && !(memory && ownsService(memory, process))) ||
 				(/^ai-memory(\.exe)?$/i.test(process.name) &&
 					!isAiMemoryService(process) &&
 					!foreign.has(processKey(process))),
@@ -253,17 +261,126 @@ async function quitAndCheck(app: ElectronApplication, how: QuitPath, profile: st
 /** HKCU's logon entries: ai-memory's service is the `ai-memory` value. */
 const RUN_KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
 
-/**
- * Stop the ai-memory service a test's app installed (what Settings' "off" does: its logon entry, then its processes,
- * which run the copy staged in the tools dir), so the next launch starts its own.
- */
-function removeAiMemoryService(): void {
-	spawnSync("reg", ["delete", RUN_KEY, "/v", "ai-memory", "/f"], { stdio: "ignore", windowsHide: true });
-	const staged = path.join(process.env.LOCALAPPDATA ?? "", "momo", "tools", "ai-memory").toLowerCase();
-	for (const running of windowsProcesses()) {
-		if (!running.exe?.toLowerCase().startsWith(staged)) continue;
-		spawnSync("taskkill", ["/pid", String(running.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+interface TestMemory {
+	binary: string;
+	data: string;
+	digest: string;
+}
+
+// Windows can report the test's TEMP by its short, final or verbatim name.
+function samePath(value: string | null | undefined, expected: string): boolean {
+	if (!value) return false;
+	try {
+		return realpathSync.native(value).toLowerCase() === realpathSync.native(expected).toLowerCase();
+	} catch {
+		return false;
 	}
+}
+
+// A private profile stages its own executable. Neither an executable name
+// nor a PID is proof that a service belongs to this launch.
+function ownsService(memory: TestMemory, running: WinProcess): boolean {
+	if (!isAiMemoryService(running) || !samePath(running.exe, memory.binary)) return false;
+	const args =
+		/^(?:"[^"]+"|\S+)\s+--data-dir\s+(?:"([^"]+)"|(\S+))\s+(?:--config\s+(?:"[^"]+"|\S+)\s+)?(?:service-host --supervise|serve --transport http --enable-web)$/i.exec(
+			running.commandLine ?? "",
+		);
+	return samePath(args?.[1] ?? args?.[2], memory.data);
+}
+
+function memoryPhase(state: AiMemoryState) {
+	// A detail can contain setup output including URLs and credentials. Keep
+	// only known error names and numeric OS errors, even in assertion text.
+	const causes = state.detail?.match(
+		/\b(?:ENOENT|EBUSY|EACCES|EPERM|EPIPE|ENOSPC|EADDRINUSE|EADDRNOTAVAIL|ECONNREFUSED|ETIMEDOUT|os error \d+|exit code \d+|timed out|access denied|waiting for bun|no output|setup failed|init failed|self-check|install-hooks|install-mcp|install-skills|step_stalled|still running|could not be safely stopped|extension root is not complete|could not start|does not answer|not a build record|hash mismatch)\b/gi,
+	);
+	return {
+		phase: state.phase,
+		step: state.step,
+		unsupported: state.unsupported,
+		wiring: state.wiring,
+		causes: [...new Set(causes)],
+	};
+}
+
+// Capture the failed step before teardown, without command arguments, tokens or user paths.
+async function memoryEvidence(
+	info: TestInfo,
+	host: number,
+	memory: TestMemory | undefined,
+	desktop: string,
+	timeline: Map<string, number>,
+) {
+	const all = windowsProcesses();
+	const children = new Set(processTree(all, host).map(processKey));
+	const processes = all
+		.filter(p => children.has(processKey(p)) || (memory && isAiMemoryService(p) && samePath(p.exe, memory.binary)))
+		.map(p => ({
+			pid: p.pid,
+			ppid: p.ppid,
+			name: p.name,
+			created: p.created,
+			ownedService: !!memory && ownsService(memory, p),
+			step: p.commandLine?.match(
+				/\s(setup|init|service-host|serve|install-hooks|install-mcp|install-skills|--supervise)(?=\s|$)/,
+			)?.[1],
+		}));
+	const wiring = path.join(desktop, "ai-memory", "omp-ext");
+	const report = {
+		phases: [...timeline].map(([event, elapsedMs]) => ({ elapsedMs, ...JSON.parse(event) })),
+		processes,
+		staged: !!memory && existsSync(memory.binary),
+		hostRecord: !!memory && existsSync(path.join(memory.data, "service-host.json")),
+		scratch: existsSync(`${wiring}.setup`),
+		extension: existsSync(path.join(wiring, "index.ts")),
+		logon: spawnSync("reg", ["query", RUN_KEY, "/v", "ai-memory"], { stdio: "ignore", windowsHide: true }).status,
+	};
+	await info.attach("memory-startup", { body: JSON.stringify(report, null, 2), contentType: "application/json" });
+}
+
+async function removeAiMemoryService(memory: TestMemory): Promise<void> {
+	if (!existsSync(memory.binary)) return;
+	const digest = createHash("sha256")
+		.update(await fs.readFile(memory.binary))
+		.digest("hex");
+	expect(digest).toBe(memory.digest);
+	// The product checks service-host.json, process birth, role and data
+	// directory and retains the process handles across shutdown.
+	if (existsSync(path.join(memory.data, "service-host.json"))) {
+		execFileSync(memory.binary, ["--data-dir", memory.data, "service-host", "--stop"], {
+			windowsHide: true,
+			timeout: 30_000,
+		});
+	}
+	await expect
+		.poll(() =>
+			windowsProcesses()
+				.filter(p => ownsService(memory, p))
+				.map(processKey),
+		)
+		.toEqual([]);
+	// A later registration can belong to a different launch. Only remove
+	// the exact quoted program and data directory written by this one.
+	const remove = String.raw`
+		$ErrorActionPreference = 'Stop'
+		$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run', $true)
+		if ($key) {
+			$entry = $key.GetValue('ai-memory')
+			$prefix = '"' + $env:TEST_MEMORY_BIN + '" --data-dir "' + $env:TEST_MEMORY_DATA + '"'
+			if ($entry -match ('^' + [regex]::Escape($prefix) + ' --config "[^"]+" service-host$') -and $key.GetValue('ai-memory') -ceq $entry) {
+				$key.DeleteValue('ai-memory')
+			}
+		}
+	`;
+	execFileSync(
+		"powershell.exe",
+		["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(remove, "utf16le").toString("base64")],
+		{
+			windowsHide: true,
+			timeout: 15_000,
+			env: { ...process.env, TEST_MEMORY_BIN: memory.binary, TEST_MEMORY_DATA: memory.data },
+		},
+	);
 }
 
 /**
@@ -281,7 +398,7 @@ async function withPackagedApp(
 	const override = process.env.MOMO_E2E_EXE;
 	const unpacked = path.resolve("dist/win-unpacked/Momo.exe");
 	const executable = override || (existsSync(unpacked) ? unpacked : null);
-	const profile = await fs.mkdtemp(path.join(os.tmpdir(), "momo-first-launch-"));
+	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-first-launch-")));
 	const userData = path.join(profile, "desktop");
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(userData), fs.mkdir(agent)]);
@@ -302,7 +419,8 @@ async function withPackagedApp(
 	// ai-memory's service is global to the user: one this test's app started is stopped again at the end, so the next
 	// launch starts (and is checked with) its own; one that was already there is left alone.
 	const startsService =
-		spawnSync("reg", ["query", RUN_KEY, "/v", "ai-memory"], { stdio: "ignore", windowsHide: true }).status !== 0;
+		spawnSync("reg", ["query", RUN_KEY, "/v", "ai-memory"], { stdio: "ignore", windowsHide: true }).status === 1;
+	let memory: TestMemory | undefined;
 	const mainOutput: string[] = [];
 	const consoleLines: string[] = [];
 	const consoleErrors: string[] = [];
@@ -311,6 +429,28 @@ async function withPackagedApp(
 	// Playwright's handle on a closed app has no process any more: the test's own quit leaves nothing to exit.
 	let closed = false;
 	try {
+		if (startsService) {
+			const manifest = path.join(
+				path.dirname(executable ?? shellExecutable()),
+				"resources",
+				"ai-memory-bin",
+				AI_MEMORY_BUILD_MANIFEST,
+			);
+			if (existsSync(manifest)) {
+				const { binarySha256: digest } = JSON.parse(await fs.readFile(manifest, "utf8"));
+				expect(digest).toMatch(/^[0-9a-f]{64}$/);
+				const stage = `${AI_MEMORY_VERSION}-${digest.slice(0, 8)}`;
+				memory = {
+					binary: path.join(userData, "tools", "ai-memory", stage, "ai-memory.exe"),
+					data: path.join(profile, "memory-data"),
+					digest,
+				};
+				env.AI_MEMORY_DATA_DIR = memory.data;
+			}
+		} else {
+			// An existing registration still has to pass the app's health check.
+			env.MOMO_AI_MEMORY_NO_SERVICE = "1";
+		}
 		const launchedApp = await electron.launch({
 			...(executable ? { executablePath: executable } : {}),
 			args: [
@@ -355,16 +495,35 @@ async function withPackagedApp(
 			// The packaged app's memory: the staged ai-memory.exe, ai-memory's own `setup` (its logon entry and its
 			// service host, which outlives the app by design) and Momo's extension root.
 			const state = () => page.evaluate(() => window.omp.aiMemory.getState());
+			const timeline = new Map<string, number>();
+			const started = Date.now();
 			await expect
-				.poll(async () => (await state()).phase, { timeout: 240_000, message: "ai-memory never got ready" })
+				.poll(
+					async () => {
+						const current = memoryPhase(await state());
+						const event = JSON.stringify(current);
+						if (!timeline.has(event)) timeline.set(event, Date.now() - started);
+						return current.phase;
+					},
+					{ timeout: 240_000, message: "ai-memory never got ready" },
+				)
 				.toBe("ready")
 				.catch(async error => {
-					throw new Error(`${String(error)}\n${JSON.stringify(await state())}`);
+					await memoryEvidence(info, shellPid(launchedApp), memory, userData, timeline).catch(() =>
+						console.warn("Could not capture memory startup diagnostics"),
+					);
+					throw new Error(`${String(error)}\n${[...timeline.keys()].join("\n")}`);
 				});
+			if (startsService) {
+				if (!memory) throw new Error("Missing packaged memory build manifest");
+				const live = await state();
+				expect(samePath(live.binary, memory.binary), "active executable belongs to this profile").toBe(true);
+				expect(samePath(live.dataDir, memory.data), "service data belongs to this test").toBe(true);
+			}
 		}
 		expect(pageErrors).toEqual([]);
 		expect(consoleErrors).toEqual([]);
-		await quitAndCheck(app, quit, profile, info);
+		await quitAndCheck(app, quit, profile, info, memory);
 	} finally {
 		try {
 			captureScreen(info.outputPath("desktop.png"), null);
@@ -380,7 +539,7 @@ async function withPackagedApp(
 			.cp(path.join(userData, "logs"), info.outputPath("userdata-logs"), { recursive: true })
 			.catch(() => undefined);
 		if (app && !closed) await exitApp(app);
-		if (startsService) removeAiMemoryService();
+		if (memory) await removeAiMemoryService(memory);
 		await fs.rm(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 	}
 }
