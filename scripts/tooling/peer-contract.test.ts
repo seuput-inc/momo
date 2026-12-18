@@ -1,6 +1,6 @@
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { beforeAll, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { pairedAccountRequest, REMOTE_ACCOUNTS } from "../../src/shared/account-channels";
 import { createOmpApi } from "../../src/shared/omp-api";
 
@@ -46,8 +46,8 @@ const machine = captures(
 
 // Reading every Rust source file on a cold external volume is fixture setup.
 // Keep the contract assertions independent of the disk's seek time.
-const directCalls = new Set<string>();
-beforeAll(() => {
+function nativeCalls() {
+	const directCalls = new Set<string>();
 	for (const file of globSync("*/src/**/*.rs", { cwd: root })) {
 		if (/(?:^|[/\\_])tests?(?:[/\\._]|$)/.test(file)) continue;
 		const code = source(file);
@@ -59,7 +59,9 @@ beforeAll(() => {
 			directCalls.add(name);
 		for (const name of captures(code, /\brequest_in\(\s*[^,]+,\s*[^,]+,\s*"([\w.]+)"/g)) directCalls.add(name);
 	}
-}, 120_000);
+	return directCalls;
+}
+const directCalls = nativeCalls();
 
 it("binds the paired computer requests sent by the native clients exactly once", () => {
 	expect(registered.length).toEqual(table.split(",").filter(entry => entry.trim()).length);
