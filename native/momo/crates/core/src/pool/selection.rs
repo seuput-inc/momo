@@ -1413,6 +1413,13 @@ fn select_launch_inner(registry: &AccountRegistry, item: &Value, probe: bool) ->
                 .filter(eligible)
                 .any(|a| a.id == r.account_id && a.status == AccountStatus::Ready)
     };
+    let unavailable = |message: &str| {
+        if probe {
+            Ok(Value::Null)
+        } else {
+            Err(failed(message))
+        }
+    };
     let from_ref = |r: &AccountModelRef| json!({"accountId":r.account_id,"model":concrete_model(&r.model_id),"subProvider":r.sub_provider,"speed":r.speed,"effort":r.effort});
     for lookup in options.order() {
         let same = lookup == "sameBackend";
@@ -1442,11 +1449,7 @@ fn select_launch_inner(registry: &AccountRegistry, item: &Value, probe: bool) ->
                     config.rotation_strategy,
                     !probe && item["tab"].is_string(),
                 ) else {
-                    return if probe {
-                        Ok(Value::Null)
-                    } else {
-                        Err(failed("No eligible account has available quota."))
-                    };
+                    return unavailable("No eligible account has available quota.");
                 };
                 let mut selected = from_ref(&choice);
                 selected["spawnRotation"] = json!("already_selected");
@@ -1456,7 +1459,7 @@ fn select_launch_inner(registry: &AccountRegistry, item: &Value, probe: bool) ->
                 return Ok(from_ref(choice));
             }
             if key == "image" {
-                return Err(failed(crate::agent::image_generation::CHOOSE));
+                return unavailable(crate::agent::image_generation::CHOOSE);
             }
             if !matches!(lookup, "coordinator" | "pinnedWorker" | "routedWorker") {
                 continue;
@@ -1683,6 +1686,36 @@ mod tests {
                 assert_eq!(pool.tab_status(entry, "/bot")["modelId"], "gemini-4-neon");
             });
         }
+    }
+
+    #[test]
+    fn paired_worker_backend_distinguishes_an_empty_registry_from_a_read_error() {
+        let profile = tempfile::tempdir().unwrap();
+        let empty = crate::accounts::registry_for_dir(&profile.path().join("empty"));
+        std::fs::create_dir(profile.path().join("accounts.json")).unwrap();
+        let unreadable = crate::accounts::registry_for_dir(profile.path());
+        for role in ["review", "worker", "image"] {
+            let params = json!({"workerRoute":{"role":role,"slot":0}});
+            assert_eq!(paired_worker_backend(&empty, &params).unwrap(), Value::Null);
+            let error = paired_worker_backend(&unreadable, &params).unwrap_err();
+            assert_eq!(error.code, "backend_lookup_failed");
+        }
+    }
+
+    #[test]
+    fn paired_worker_backend_without_image_candidates_is_null_but_launch_requires_a_choice() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let params = json!({"workerRoute":{"role":"image","slot":0}});
+        let launch = worker_launch(&params["workerRoute"]);
+        assert_eq!(
+            select_launch(&registry, &launch).unwrap_err().message,
+            crate::agent::image_generation::CHOOSE
+        );
+        assert_eq!(
+            paired_worker_backend(&registry, &params).unwrap(),
+            Value::Null
+        );
     }
 
     #[test]
