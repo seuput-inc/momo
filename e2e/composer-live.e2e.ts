@@ -79,8 +79,8 @@ async function softwareMarked(page: Page): Promise<boolean> {
 /** The app's looping cues, one of each, in a fixed-width probe box. */
 const LOOPS = ["animate-spin", "omp-pulse-dot", "omp-work-pulse", "omp-indeterminate-progress"];
 
-/** For each probe cue: whether its animation loops forever, and whether it has played out. */
-async function probeLoops(page: Page): Promise<{ cls: string; infinite: boolean; finished: boolean }[]> {
+/** Mount the probe box and report exactly which cues have an endless animation. */
+async function probeLoops(page: Page): Promise<string[]> {
 	return page.evaluate(classes => {
 		let box = document.querySelector<HTMLElement>("[data-loop-probe]");
 		if (!box) {
@@ -95,14 +95,9 @@ async function probeLoops(page: Page): Promise<{ cls: string; infinite: boolean;
 			}
 			document.body.append(box);
 		}
-		return [...box.children].map(cue => {
-			const [animation] = cue.getAnimations();
-			return {
-				cls: cue.className,
-				infinite: animation?.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY,
-				finished: animation === undefined || animation.playState === "finished",
-			};
-		});
+		return [...box.children]
+			.filter(cue => cue.getAnimations()[0]?.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY)
+			.map(cue => cue.className);
 	}, LOOPS);
 }
 
@@ -313,7 +308,7 @@ test("reduced motion gets a still rim and no particle, and a hidden window pause
 		// Hardware and software compositing alike get the moving field once the media allows motion.
 		await expect.poll(async () => (await loops()).length > 0).toBe(true);
 		// Every looping cue keeps looping (no still rule leaks from the reduced-motion block).
-		expect((await probeLoops(page)).filter(loop => !loop.infinite).map(loop => loop.cls)).toEqual([]);
+		expect(await probeLoops(page)).toEqual(LOOPS);
 		await page.evaluate(() => {
 			Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
 			document.dispatchEvent(new Event("visibilitychange"));
@@ -335,36 +330,66 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 		expect(status.startsWith("enabled")).toBe(false);
 		await expect(page.locator("html")).toHaveAttribute("data-gpu", "software");
 		await send(page, "fixture stream");
+		await expect(page.getByText(/Stream chunk \d+\./).last()).toBeVisible();
 		const live = page.locator(".omp-composer-box > .omp-composer-particles");
 		await expect(live).toHaveAttribute("data-working", "turn");
 		// Every looping cue loops there too (the owner, 4 Nov 2026: the Windows PC's software fallback drew still cues
 		// that read as the app having stopped), each held by lib/cue-clock.ts: running, playback rate 0, moved by the
 		// clock every CUE_STEP_MS.
-		expect((await probeLoops(page)).filter(loop => !loop.infinite).map(loop => loop.cls)).toEqual([]);
-		const held = () =>
-			page.evaluate(() =>
-				document
-					.getAnimations()
-					.filter(animation => animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY)
-					.map(animation => ({
-						state: animation.playState,
-						rate: animation.playbackRate,
-						time: Number(animation.currentTime),
-					})),
-			);
-		// A loop that just started joins the clock at its animationstart, a task later.
-		await expect
-			.poll(async () => {
-				const loops = (await held()).filter(loop => loop.state === "running");
-				return loops.length > 0 && loops.every(loop => loop.rate === 0);
-			})
-			.toBe(true);
-		const first = (await held()).filter(loop => loop.state === "running");
-		await page.waitForTimeout(350);
-		const later = (await held()).filter(loop => loop.state === "running");
-		// Moved on, in steps: at most a few frames in 350 ms.
-		const steps = later.map((loop, index) => loop.time - (first[index]?.time ?? loop.time));
-		expect(steps.every(step => step > 0 && step < 600)).toBe(true);
+		expect(await probeLoops(page)).toEqual(LOOPS);
+		// Keep the Animation objects in the page. Only preparation may retry while animationstart
+		// hands the loops to the clock. A later change of membership must never erase a bad step.
+		const read = await page.evaluateHandle(
+			classes => () => {
+				const running = new Set(
+					document
+						.getAnimations()
+						.filter(
+							loop =>
+								loop.playState === "running" &&
+								loop.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY,
+						),
+				);
+				const probes = classes.map(cls => {
+					const loop = document.querySelector(`[data-loop-probe] > .${cls}`)?.getAnimations()[0];
+					if (!loop || !running.has(loop)) throw new Error(`Missing or stopped infinite probe: ${cls}`);
+					return loop;
+				});
+				return { running, probes };
+			},
+			LOOPS,
+		);
+		try {
+			await expect
+				.poll(() => read.evaluate(snapshot => [...snapshot().running].every(loop => loop.playbackRate === 0)))
+				.toBe(true);
+			const failures = await read.evaluate(async snapshot => {
+				const first = snapshot();
+				const times = new Map([...first.running].map(loop => [loop, Number(loop.currentTime)]));
+				const problems: string[] = [];
+				const name = (loop: Animation) => (loop instanceof CSSAnimation ? loop.animationName : loop.id);
+				for (const loop of first.running) {
+					if (loop.playbackRate !== 0) problems.push(`${name(loop)} initial rate ${loop.playbackRate}`);
+				}
+				await new Promise(resolve => setTimeout(resolve, 350));
+				const later = snapshot();
+				// A title can appear or leave during the sample. Check every loop present at both ends.
+				for (const [loop, start] of times) {
+					if (!later.running.has(loop)) continue;
+					const step = Number(loop.currentTime) - start;
+					if (loop.playbackRate !== 0 || !(step > 0 && step < 600)) {
+						problems.push(`${name(loop)} rate ${loop.playbackRate}, step ${step}ms`);
+					}
+				}
+				first.probes.forEach((loop, i) => {
+					if (later.probes[i] !== loop) problems.push(`Replaced probe: ${name(loop)}`);
+				});
+				return problems;
+			});
+			expect(failures).toEqual([]);
+		} finally {
+			await read.dispose();
+		}
 		// The held cue costs little next to the running turn's own work: compare it with the cue absent
 		// (10 s of sampling; with the other performance measurements, MOMO_PERFORMANCE=1).
 		if (process.env.MOMO_PERFORMANCE === "1") {
