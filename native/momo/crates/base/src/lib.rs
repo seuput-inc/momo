@@ -35,6 +35,7 @@ pub mod server;
 pub mod sessions;
 pub mod setup;
 pub mod snowflake;
+pub mod stderr_event;
 mod surrogates;
 pub mod sys;
 pub mod tailscale;
