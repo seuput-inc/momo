@@ -41,6 +41,86 @@ struct OpeningItem<'a> {
     replaced: Option<Option<ItemWork>>,
 }
 
+fn uncertain_delivery(error: &Fail) -> bool {
+    error.unanswered()
+        || error.has_code("rpc_delivery_unknown")
+        || error.has_code("remote_offline")
+        || error.has_code("remote_timeout")
+}
+
+/// A peer error may carry arbitrary text. Only expose the known failure category to a bot.
+fn item_peer_failure(error: &Fail) -> Option<Fail> {
+    [
+        (
+            "unsupported",
+            "The paired host does not support managed workers. Update Momo on that computer.",
+        ),
+        (
+            "remote_blocked",
+            "The paired host denied permission to start this worker.",
+        ),
+        (
+            "remote_unknown_device",
+            "The worker's paired device changed or is no longer paired.",
+        ),
+        ("remote_offline", "The paired worker host is offline."),
+        (
+            "remote_timeout",
+            "The paired worker host did not answer in time.",
+        ),
+        ("session_deleted", "The managed worker session was deleted."),
+    ]
+    .into_iter()
+    .find(|(code, _)| error.has_code(code))
+    .map(|(code, message)| Fail::Other {
+        message: message.into(),
+        code: Some(code.into()),
+    })
+}
+
+impl OpeningItem<'_> {
+    /// The host is the only authority on whether an accepted launch can be
+    /// dropped. Silence or a lost connection leaves the same effect reserved.
+    async fn rollback(
+        &self,
+        device: &str,
+        tree: Option<&super::super::types::TabWorktree>,
+    ) -> R<Option<WorktreeRemoval>> {
+        let tab = format!("item-{}", self.effect.effect_key);
+        let discard = tree.map_or(Value::Bool(true), |tree| json!(tree.reference()));
+        let answer = self
+            .control
+            .host
+            .peer::<Value>(
+                device,
+                "host.item.worktree",
+                json!({"itemTab":tab,"discard":discard}),
+                Some(300_000),
+            )
+            .await?;
+        let removal = if answer == true {
+            WorktreeRemoval::Removed
+        } else if let Ok(removal) = serde_json::from_value(answer) {
+            removal
+        } else {
+            return Ok(None);
+        };
+        let mut store = self.control.items();
+        if let Some(mut work) = store.get(self.id).and_then(|i| i.work.clone())
+            && work.generation == self.effect.generation
+            && work.effect_key == self.effect.effect_key
+            && work.device.as_deref() == Some(device)
+            && !work.released
+        {
+            work.revoked = true;
+            work.released = true;
+            store.commit_work(self.id, work).map_err(Fail::Tool)?;
+            self.control.artifacts.relock().observe(self.id, None)?;
+        }
+        Ok(Some(removal))
+    }
+}
+
 impl Drop for OpeningItem<'_> {
     fn drop(&mut self) {
         if let Some(flight) = self.control.mem().item_opens.remove(self.id) {
@@ -54,6 +134,8 @@ impl Drop for OpeningItem<'_> {
 pub struct OpenResult {
     /// "" when the session did not open.
     pub tab_id: String,
+    /// A paired worker can report before the host answers its first command.
+    item_linked: bool,
     pub error: Option<String>,
     /// No confirmation of the host effect. A plan must not retry this open.
     pub uncertain: bool,
@@ -154,6 +236,13 @@ impl AgentControl {
         // A paired open is one dispatch: its effect key, generation and host fence every result it sends back. The
         // same open accepted again (a retry after a dropped link) is the same dispatch.
         if let Some(device) = work.device.as_deref() {
+            if tab_id.strip_prefix("item-") != Some(work.effect_key.as_str())
+                || state
+                    .device(device)
+                    .is_none_or(|host| host.state != DeviceState::Online)
+            {
+                return fail("The worker device or the reserved tab changed.");
+            }
             self.artifacts.relock().begin(
                 &work.effect_key,
                 &effect.item,
@@ -593,7 +682,7 @@ impl AgentControl {
         item: Option<&str>,
         result: &mut OpenResult,
     ) -> R<()> {
-        let Some(item) = item.filter(|_| !result.tab_id.is_empty()) else {
+        let Some(item) = item.filter(|_| !result.tab_id.is_empty() && !result.item_linked) else {
             return Ok(());
         };
         if !self.link_opened(caller, item, &result.tab_id)? {
@@ -777,9 +866,14 @@ impl AgentControl {
                 .spawn_backend(&caller.tab_id, runs_on.as_deref(), worker_route.as_ref())
                 .await
                 // Never echo peer errors, malformed replies or account identifiers into the tool result.
-                .map_err(|_| Fail::Other {
-                    message: format!("Worker runtime lookup failed on {target}. Check the connection and Momo version."),
-                    code: Some("backend_lookup_failed".into()),
+                .map_err(|error| {
+                    if runs_on.is_some() && let Some(failure) = item_peer_failure(&error) {
+                        return failure;
+                    }
+                    Fail::Other {
+                        message: format!("Worker runtime lookup failed on {target}. Check the connection and Momo version."),
+                        code: Some("backend_lookup_failed".into()),
+                    }
                 })?
                 .ok_or_else(|| Fail::Other {
                     message: format!("The worker runtime could not be confirmed because {target} has no eligible account. Check the role pool and available quota."),
@@ -803,6 +897,7 @@ impl AgentControl {
             .item
             .as_deref()
             .zip(device.as_ref().and_then(Option::as_deref));
+        let paired_device = paired_worker.map(|(_, host)| host.to_owned());
         let paired_item = paired_worker.is_some();
         if let Some((id, host)) = paired_worker {
             let Some(bot) = owner
@@ -818,8 +913,19 @@ impl AgentControl {
             if !on_board {
                 return fail("No open item with that address on this board.");
             }
-            if !self.host.item_host_ready(host).await {
-                return fail("This worker host has not confirmed item fencing support.");
+            match self.host.item_host_ready(host).await {
+                Ok(true) => {}
+                denied => {
+                    return Err(denied
+                        .err()
+                        .as_ref()
+                        .and_then(item_peer_failure)
+                        .unwrap_or_else(|| {
+                            Fail::Tool(
+                                "This worker host has not confirmed item fencing support.".into(),
+                            )
+                        }));
+                }
             }
         }
         let mut assignment = if let Some(id) = &owner {
@@ -833,6 +939,7 @@ impl AgentControl {
             None
         };
         ptc::check_write(self)?;
+        let mut retry_rollback = false;
         let opening_item = if let Some(id) = &args.item {
             let Some((bot, sender)) = owner.as_deref().zip(caller.session_path.as_deref()) else {
                 return fail("item works only from a bot's chat.");
@@ -925,9 +1032,20 @@ impl AgentControl {
                             "This item open request was already used with different input.",
                         );
                     }
+                    // The previous abort may have lost its reply. Only the
+                    // identical request may finish it, never rerun it.
+                    retry_rollback = paired_item
+                        && work.session.is_none()
+                        && work.accepted_tab.as_ref().is_some_and(|tab| {
+                            tab.strip_prefix("item-") == Some(work.effect_key.as_str())
+                                && !state
+                                    .tabs
+                                    .iter()
+                                    .any(|t| t.tab_id == *tab || t.former_ids.contains(tab))
+                        });
                     if retry.is_some()
                         && work.device.as_ref() == device.as_ref().and_then(Option::as_ref)
-                        && work.accepted_tab.is_none()
+                        && (work.accepted_tab.is_none() || retry_rollback)
                         && !self.mem().item_opens.contains_key(id)
                     {
                         Some((
@@ -1055,6 +1173,17 @@ impl AgentControl {
         // checked again under the lock once it returns.
         drop(assignment);
         ptc::check_write(self)?;
+        if retry_rollback
+            && let (Some(open), Some(device)) = (&opening_item, paired_device.as_deref())
+        {
+            return fail(
+                if matches!(open.rollback(device, None).await, Ok(Some(_))) {
+                    "The earlier failed launch was rolled back. Use a new request to start this item."
+                } else {
+                    "The worker host did not confirm rollback. The assignment remains reserved."
+                },
+            );
+        }
         let spawned = self
             .host
             .spawn(
@@ -1098,25 +1227,51 @@ impl AgentControl {
                     Wanted::Reopen,
                 ));
             }
-            // Main's selection moved off the checked backend before it made anything (`agent-control/host.ts`
-            // `#spawn`): this open's fresh reservation goes too, so nothing of it is left.
-            Err(Fail::Other {
-                message,
-                code: Some(code),
-            }) if code == BACKEND_CHANGED => {
-                if let Some(open) = &opening_item
-                    && let Some(previous) = open.replaced.clone()
-                {
-                    self.items()
-                        .undo_work(open.id, &open.effect.effect_key, previous)
-                        .map_err(Fail::Tool)?;
+            Err(error) => {
+                if let Some(open) = &opening_item {
+                    let accepted = paired_item
+                        && !error.has_code("already_open")
+                        && self
+                            .items()
+                            .get(open.id)
+                            .and_then(|i| i.work.as_ref())
+                            .is_some_and(|w| {
+                                w.effect_key == open.effect.effect_key
+                                    && w.accepted_tab.is_some()
+                                    && w.session.is_none()
+                            });
+                    if let Some(device) = paired_device.as_deref()
+                        && (accepted || error.has_code("item_registration_failed"))
+                    {
+                        if !matches!(open.rollback(device, None).await, Ok(Some(_))) {
+                            return fail(
+                                "The worker host did not confirm rollback. The assignment remains reserved.",
+                            );
+                        }
+                    } else if let Some(previous) = open.replaced.clone()
+                        && (error.has_code(BACKEND_CHANGED)
+                            || paired_item
+                                && [
+                                    "unsupported",
+                                    "remote_blocked",
+                                    "remote_unknown_device",
+                                    "remote_path_unavailable",
+                                    "spawn_folder",
+                                    "tab_closed",
+                                ]
+                                .iter()
+                                .any(|code| error.has_code(code)))
+                    {
+                        self.items()
+                            .undo_work(open.id, &open.effect.effect_key, previous)
+                            .map_err(Fail::Tool)?;
+                    }
                 }
-                return Err(Fail::Other {
-                    message,
-                    code: Some(code),
-                });
+                if paired_item && let Some(failure) = item_peer_failure(&error) {
+                    return Err(failure);
+                }
+                return Err(error);
             }
-            Err(error) => return Err(error),
         };
         let tab_id = spawned.tab_id.clone();
         if let Some(open) = &opening_item
@@ -1145,14 +1300,11 @@ impl AgentControl {
             Some(id) => {
                 let assignment = self.bot_moves.write().await;
                 let owned = if opening_item.is_some() {
-                    if !self.item_assigner(caller, id) {
-                        return fail(if paired_item {
-                            "The assigning bot chat changed during the paired open."
-                        } else {
-                            "The assigning bot chat changed during the open."
-                        });
+                    let assigned = self.item_assigner(caller, id);
+                    if !assigned && !paired_item {
+                        return fail("The assigning bot chat changed during the open.");
                     }
-                    true
+                    assigned
                 } else {
                     self.bot_caller_holds(caller, id)
                 };
@@ -1216,17 +1368,28 @@ impl AgentControl {
             Ok(result) => return Ok(result),
             Err(error) => error,
         };
+        // A missing first delivery receipt is not proof of rejection. Leave
+        // the tab, reservation and outbox together for the reconnect sweep.
+        if paired_item && uncertain_delivery(&error) {
+            return Err(error);
+        }
         // A child that cannot be set up does not linger half-configured, nor does the worktree made for it.
         self.opened_delete(&caller.tab_id, &tab_id);
         self.mem().throwaway.remove(&tab_id);
         self.skills.relock().forget_review(&tab_id);
-        let tab_device = self
+        let target = self
             .host
             .state()
             .tabs(&caller.tab_id)
-            .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == tab_id))
-            .and_then(|tab| tab.device);
-        let Some(made) = worktree else {
+            .and_then(|tabs| tabs.into_iter().find(|tab| tab.tab_id == tab_id));
+        if paired_item
+            && target
+                .as_ref()
+                .is_some_and(|tab| tab.device != paired_device || !tab.still_new_worker())
+        {
+            return fail("The worker's tab or device changed during startup. Its files were kept.");
+        }
+        if worktree.is_none() && !paired_item {
             // Closed in the background: the caller is not kept waiting for a tab that is going. The close starts
             // here, before the open answers (its ask of the window or main's release is sent first, as the
             // TypeScript's call ran to its first await), and goes on by itself.
@@ -1255,7 +1418,7 @@ impl AgentControl {
                 }
             }
             return Err(error);
-        };
+        }
         let message = error.message();
         // Its worktree goes only once the tab is gone and its omp has exited (it works there until then): a tab
         // still open (the window kept it, or it is slow to close) works there, so the worktree stays and is named.
@@ -1272,6 +1435,23 @@ impl AgentControl {
             )
             .await
             .unwrap_or(TabClose::Kept);
+        if let (Some(open), Some(device)) = (&opening_item, paired_device.as_deref()) {
+            if closed == TabClose::Closed
+                && matches!(
+                    open.rollback(device, worktree.as_ref()).await,
+                    Ok(Some(WorktreeRemoval::Removed))
+                )
+            {
+                return Err(error);
+            }
+            return fail(format!(
+                "{message} The worker host did not confirm full cleanup. Its reservation and files may remain."
+            ));
+        }
+        let Some(made) = worktree else {
+            return Err(error);
+        };
+        let tab_device = target.and_then(|tab| tab.device);
         if closed != TabClose::Closed {
             return Err(Fail::other(format!(
                 "{message} (its tab is still open, so its worktree {} and branch {} were kept)",
@@ -1342,7 +1522,7 @@ impl AgentControl {
             }
             if args.item.is_some() {
                 worker["managed"] = true.into();
-                if tab_id.starts_with("item-") {
+                if crate::remote::devices::tab::is_item_tab(tab_id) {
                     worker["itemTab"] = tab_id.into();
                 }
             }
@@ -1396,7 +1576,10 @@ impl AgentControl {
             && tab.session_path.as_deref().is_none_or(str::is_empty)
             && (tab.setup_pending || matches!(bot_spawn, Some((_, true))) || args.item.is_some())
         {
-            if let Some((what, worker)) = setup.first()
+            // A paired host asks this owner for its lease on the worker
+            // marker. Bind the address here before sending that marker.
+            if !(tab.device.is_some() && args.item.is_some())
+                && let Some((what, worker)) = setup.first()
                 && worker["type"] == "agent_control_worker"
             {
                 send.setup(what, worker).await?;
@@ -1579,6 +1762,7 @@ impl AgentControl {
             _ => None,
         };
         let mut setup_pending = false;
+        let mut item_linked = false;
         let steps = async {
             ptc::check_write(self)?;
             if let Some((outbox, entry)) = &kept {
@@ -1590,19 +1774,31 @@ impl AgentControl {
             for (what, command) in setup.iter().skip(usize::from(marked)) {
                 send.setup(what, command).await?;
             }
-            self.host
-                .before_first_prompt(&OpenedChild {
-                    tab_id: tab_id.to_owned(),
-                    caller_tab_id: caller.tab_id.clone(),
-                    worktree: worktree.as_ref().map(|worktree| ChildWorktree {
-                        path: worktree.path.clone(),
-                        branch: worktree.branch.clone(),
-                    }),
-                    tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
-                })
-                .await?;
+            if !crate::remote::devices::tab::is_item_tab(tab_id) {
+                self.host
+                    .before_first_prompt(&OpenedChild {
+                        tab_id: tab_id.to_owned(),
+                        caller_tab_id: caller.tab_id.clone(),
+                        worktree: worktree.as_ref().map(|worktree| ChildWorktree {
+                            path: worktree.path.clone(),
+                            branch: worktree.branch.clone(),
+                        }),
+                        tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
+                    })
+                    .await?;
+            }
             ptc::check_write(self)?;
             self.still_open(follows)?;
+            // The owner's activity feed must already know the worker when its
+            // first report arrives, even if the command response never arrives.
+            if let Some(item) = args.item.as_deref()
+                && crate::remote::devices::tab::is_item_tab(tab_id)
+            {
+                if !self.link_opened(caller, item, tab_id)? {
+                    return fail("The item closed before the first message.");
+                }
+                item_linked = true;
+            }
             // Before its first message: a quick lookup may end before this call returns.
             if args.throwaway == Some(true) {
                 self.mem().throwaway.insert(tab_id.to_owned());
@@ -1660,6 +1856,16 @@ impl AgentControl {
             .unwrap_or_else(|| format!("tab:{tab_id}"));
             self.still_open(follows)?;
             let answer = send.send(command.clone()).await?;
+            // A submitted turn can lose just its reply. Preserve this code
+            // before response_data turns an unsuccessful RPC into text.
+            if command.get("itemFirst").is_some() && answer.unanswered() {
+                return Err(Fail::Other {
+                    message:
+                        "The host did not confirm the first message. It may already be running."
+                            .into(),
+                    code: Some("rpc_delivery_unknown".into()),
+                });
+            }
             if dispatch.is_none() {
                 response_data(&answer, "Setting the goal")?;
                 notes.push("goal set".to_owned());
@@ -1687,7 +1893,9 @@ impl AgentControl {
             }
             None => steps.await,
         };
-        if let (Err(_), Some((outbox, entry))) = (&done, &kept) {
+        if let (Err(error), Some((outbox, entry))) = (&done, &kept)
+            && !(crate::remote::devices::tab::is_item_tab(tab_id) && uncertain_delivery(error))
+        {
             // The open fails and its child goes: nothing is owed to it.
             outbox.settle(&entry.session_path, entry.device.as_deref(), &entry.mark);
         }
@@ -1697,6 +1905,7 @@ impl AgentControl {
         }
         Ok(OpenResult {
             tab_id: tab_id.to_owned(),
+            item_linked,
             error: None,
             uncertain: false,
             notes,

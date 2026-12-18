@@ -5,6 +5,7 @@ use super::{
     service, stored,
 };
 use crate::pool::{self, PageTarget, desktop_autopilot, windows::Acquire};
+use crate::remote::devices::{host_call, tab::is_item_tab};
 use crate::server::{Call, Fault, Scope};
 use crate::sidecar::LocalCommand;
 use serde_json::{Value, json};
@@ -37,7 +38,7 @@ fn unsupported(method: &str) -> Fault {
     )
 }
 
-pub(in crate::pool) fn invoke(method: &str, args: Value) -> desktop::Response {
+pub(crate) fn invoke(method: &str, args: Value) -> desktop::Response {
     let method = method.to_string();
     Box::pin(async move {
         on_pool(Some(DESKTOP), move |ctx| {
@@ -76,6 +77,20 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
     let caller = args["callerTabId"].as_str().unwrap_or_default();
     match method {
         "state" => {}
+        "checkPeerItem" => {
+            return Ok(json!(
+                crate::hub::desktop::check_peer_item(
+                    args["peer"].as_str().unwrap_or_default(),
+                    args["tab"].as_str().unwrap_or_default(),
+                    args["pid"]
+                        .as_u64()
+                        .and_then(|pid| u32::try_from(pid).ok())
+                        .unwrap_or_default(),
+                    &args["check"]
+                )
+                .await
+            ));
+        }
         "wakeDone" => crate::hub::desktop::wake_done(args),
         "reach" => return reach(ctx, args["sessionPath"].as_str().ok_or_else(gone)?).await,
         "bots.restartSelf" => {
@@ -248,7 +263,45 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                 } else {
                     30_000
                 });
-            return command(ctx, tab, args["command"].clone(), Duration::from_millis(ms)).await;
+            let request = &args["command"];
+            // AppControl checked the tier and schema. Raw settings (including the
+            // schema) must never become available to a general command callback.
+            if method == "appPorts.rpc"
+                && matches!(
+                    request["type"].as_str(),
+                    Some("get_settings_schema" | "get_settings" | "set_setting")
+                )
+            {
+                if ctx.with(|p| {
+                    p.entry(tab)
+                        .is_some_and(|e| e.device.is_some() && !e.hosted_view)
+                }) {
+                    return pool::desktop_paired::ask(ctx, tab, "rpc", args).await;
+                }
+                if request["type"] == "get_settings_schema" {
+                    let lane = ctx
+                        .with(|pool| {
+                            pool.entry(tab)
+                                .filter(|e| e.device.is_none() && !e.hosted_view)?
+                                .local_lane
+                                .clone()
+                        })
+                        .ok_or_else(gone)?;
+                    let read = LocalCommand::from_page(request)
+                        .ok_or_else(|| Fault::invalid_params("Invalid settings schema read"))?;
+                    return lane
+                        .command(read, Duration::from_millis(ms))
+                        .await?
+                        .ok_or_else(gone);
+                }
+                return pool::desktop_gui::page(
+                    ctx,
+                    tab,
+                    &json!({"command":request,"timeoutMs":ms,"win":window(ctx,tab)?}),
+                )
+                .await;
+            }
+            return command(ctx, tab, request.clone(), Duration::from_millis(ms)).await;
         }
         "confirm" => {
             if runtime::is_outside(caller) {
@@ -538,9 +591,16 @@ fn worker_backend(ctx: &Ctx, caller: &str, route: &Value) -> R<crate::agent::Bac
 async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     let win = window(ctx, caller)?;
     // Only the destination can resolve a worker's account and orchestration role.
-    let backend = if request["device"].is_string() {
+    let device = request["device"].as_str();
+    let effect = request.get("itemOpen");
+    let paired = device.zip(effect);
+    let backend = if device.is_some() {
         backend(ctx, caller)?;
-        None
+        paired
+            .map(|_| {
+                serde_json::from_value(request["backend"].clone()).map_err(Fault::invalid_params)
+            })
+            .transpose()?
     } else {
         let selected = worker_backend(ctx, caller, &request["workerRoute"])?;
         if !request["backend"].is_null() && request["backend"] != json!(selected) {
@@ -563,12 +623,11 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     let opener =
         (!runtime::is_outside(caller) && request["join"] != true && request.get("tag").is_none())
             .then(|| caller.to_owned());
-    if request["device"].is_string() || request["sessionPath"].is_string() {
+    if request["sessionPath"].is_string() || device.is_some() && effect.is_none() {
         if request["itemOpen"].is_object() || request["worktree"].is_object() {
-            return Err(unsupported("a paired managed launch"));
+            return Err(unsupported("a worktree without a new managed worker"));
         }
         let path = request["sessionPath"].as_str();
-        let device = request["device"].as_str();
         // A paired bot's Home can be absent from the general catalog. Use the
         // same account-bound resume path as opening it from the Bots page.
         let resume_handle = if device.is_some() && request["join"] == true {
@@ -629,28 +688,85 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         }
         return Ok(reply);
     }
-    let tab = ctx.with(|p| p.mint_tab_id());
-    if let Some(effect) = request.get("itemOpen") {
-        desktop::accept_item(caller, effect.clone(), &tab)?;
+    let mut cwd = match (folder, paired) {
+        (Some(folder), _) => folder,
+        (None, Some((host, _))) => host_call::request(host, "workspace.default", json!({}), None)
+            .await?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Fault::new("remote_path_unavailable", "No workspace on the host"))?
+            .to_owned(),
+        _ => return Err(gone()),
+    };
+    let tab = if let Some((host, effect)) = paired {
+        if runtime::is_outside(caller) || opener.is_none() {
+            return Err(Fault::new(
+                "remote_blocked",
+                "Only a local board chat can assign this item.",
+            ));
+        }
+        let key = effect["effectKey"].as_str().ok_or_else(gone)?;
+        let tab = format!("item-{key}");
+        let params =
+            json!({"effect":effect,"backend":backend,"workerRoute":request["workerRoute"]});
+        let accepted = host_call::page_request(host, "host.item.accept", params, None).await?;
+        if accepted["backendChanged"] == true {
+            return Ok(json!({"backendChanged":"The worker host's backend changed."}));
+        }
+        if accepted != true {
+            return Err(Fault::new(
+                "remote_blocked",
+                "The worker host refused the item reservation.",
+            ));
+        }
+        tab
+    } else {
+        ctx.with(|p| p.mint_tab_id())
+    };
+    if let Some(effect) = effect
+        && let Err(error) = desktop::accept_item(caller, effect.clone(), &tab)
+    {
+        if paired.is_some() && error.code != "already_open" {
+            return Err(Fault::new(
+                "item_registration_failed",
+                "The paired assignment changed before the worker could start.",
+            ));
+        }
+        return Err(error);
     }
-    let mut cwd = folder.ok_or_else(gone)?;
     let mut reply = json!({"tabId":tab});
     if let Some(tree) = request.get("worktree") {
-        let (prefix, name) = split_branch(tree["branch"].as_str(), &tab);
-        let made = desktop_autopilot::create_agent(
-            &json!({"name":name,"baseCwd":cwd,"branchPrefix":prefix,"baseRef":tree["base"]}),
-        )
-        .await?;
-        cwd = made["path"].as_str().ok_or_else(gone)?.into();
+        let slug = paired
+            .and_then(|(_, effect)| effect["effectKey"].as_str()?.get(..8))
+            .unwrap_or(&tab);
+        let (prefix, name) = split_branch(tree["branch"].as_str(), slug);
+        let mut input =
+            json!({"name":name,"baseCwd":cwd,"branchPrefix":prefix,"baseRef":tree["base"]});
+        let made = if let Some((host, _)) = paired {
+            input["itemTab"] = json!(tab);
+            host_call::page_request(
+                host,
+                "host.item.worktree",
+                input,
+                service::work::command_timeout("worktree_create"),
+            )
+            .await?
+        } else {
+            desktop_autopilot::create_agent(&input).await?
+        };
+        let binding: crate::git::branches::WorktreeRef =
+            serde_json::from_value(made.clone()).map_err(Fault::invalid_params)?;
+        cwd = binding.path;
         reply["worktree"] =
-            json!({"name":name,"path":cwd,"branch":made["branch"],"baseCwd":made["baseCwd"]});
-        if made["setupPending"] == true {
+            json!({"name":name,"path":cwd,"branch":binding.branch,"baseCwd":binding.base_cwd});
+        if paired.is_none() && made["setupPending"] == true {
             reply["worktree"]["setupPending"] = true.into();
         }
     }
     let acquire = Acquire {
         win,
-        tab,
+        tab: tab.clone(),
+        device: device.map(str::to_owned),
         cwd,
         kind: "agent".into(),
         fresh: true,
@@ -660,14 +776,24 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         role,
         backend,
         backend_preflight: true,
-        worker_route: request.get("workerRoute").cloned(),
+        worker_route: request.get("workerRoute").filter(|r| !r.is_null()).cloned(),
         task: request["task"].as_str().map(str::to_owned),
         ..Default::default()
     };
     match ctx.acquire(acquire, None).await {
         Ok((true, _)) => Ok(reply),
         result => {
-            if reply["worktree"].is_object() {
+            // The owner service asks the execution host to roll back its own receipt.
+            // Never interpret that host's checkout path as a folder on this computer.
+            if paired.is_some() {
+                if ctx.with(|pool| {
+                    pool.entry(&tab).is_some_and(|entry| {
+                        entry.device.as_deref() == device && entry.agent_opened
+                    })
+                }) {
+                    ctx.release(&tab).await?;
+                }
+            } else if reply["worktree"].is_object() {
                 let _ = discard(ctx, &reply["worktree"]).await;
             }
             Err(result.err().unwrap_or_else(|| {
@@ -694,7 +820,7 @@ fn split_branch(branch: Option<&str>, id: &str) -> (String, String) {
     }
 }
 
-async fn discard(ctx: &Ctx, worktree: &Value) -> R<Value> {
+pub(in crate::pool) async fn discard(ctx: &Ctx, worktree: &Value) -> R<Value> {
     use crate::git::{branches, project, run::Git};
     let tree: branches::WorktreeRef =
         serde_json::from_value(worktree.clone()).map_err(Fault::invalid_params)?;
@@ -741,23 +867,25 @@ pub(in crate::pool) async fn command(
         p.entry(tab)
             .is_some_and(|e| e.device.is_some() && !e.hosted_view)
     }) {
-        if !matches!(
-            kind.as_str(),
-            "get_state"
-                | "get_last_assistant_text"
-                | "get_transcript_page"
-                | "get_session_stats"
-                | "agent_control_sent"
-                | "prompt"
-                | "agent_control_aside"
-                | "agent_control_worker"
-                | "agent_control_attachment"
-                | "get_available_models"
-                | "get_model_roles"
-                | "set_model"
-                | "set_goal"
-                | "abort"
-        ) {
+        if !(kind == "agent_control_item_mail" && is_item_tab(tab)
+            || matches!(
+                kind.as_str(),
+                "get_state"
+                    | "get_last_assistant_text"
+                    | "get_transcript_page"
+                    | "get_session_stats"
+                    | "agent_control_sent"
+                    | "prompt"
+                    | "agent_control_aside"
+                    | "agent_control_worker"
+                    | "agent_control_attachment"
+                    | "get_available_models"
+                    | "get_model_roles"
+                    | "set_model"
+                    | "set_goal"
+                    | "abort"
+            ))
+        {
             return Err(unsupported(&kind));
         }
         if kind == "agent_control_worker"
@@ -1428,4 +1556,33 @@ async fn hosted_chat_worker_closes_in_core(ctx: &Ctx) {
     ctx.with(|p| p.entry_mut(tab).unwrap().device_views.clear());
     assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), true);
     assert!(ctx.with(|p| p.entry(tab).is_none()));
+}
+
+#[tokio::test]
+async fn app_settings_use_the_gui_schema_and_general_paired_commands_still_refuse_it() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    let lane = "control-app-private-schema";
+    let mut seen = crate::sidecar::register_test_command_lane(lane);
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    let read = json!({"tabId":"held","command":{"type":"get_settings_schema"}});
+    dispatch(&ctx, "appPorts.rpc", &read).await.unwrap();
+    assert_eq!(
+        seen.try_recv().unwrap(),
+        json!({"gui":true,"command":read["command"]})
+    );
+    ctx.name_lane("held", None);
+    ctx.with(|p| p.entry_mut("held").unwrap().device = Some("isolated".into()));
+    for command in [
+        json!({"type":"get_settings_schema"}),
+        json!({"type":"get_settings","paths":["search.apiKey"]}),
+        json!({"type":"set_setting","path":"tools.approvalMode","value":"yolo"}),
+        json!({"type":"agent_control_item_mail"}),
+    ] {
+        let request = json!({"tabId":"held","command":command});
+        assert_eq!(
+            dispatch(&ctx, "command", &request).await.unwrap_err().code,
+            "unsupported"
+        );
+    }
 }

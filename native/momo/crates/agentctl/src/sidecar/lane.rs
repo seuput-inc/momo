@@ -582,6 +582,12 @@ pub enum Msg {
         reply: oneshot::Sender<Result<(), Fault>>,
     },
     LocalSpawn(oneshot::Sender<Option<u64>>),
+    ItemProcess {
+        peer: String,
+        tab: String,
+        session: String,
+        reply: oneshot::Sender<Option<(u32, u64)>>,
+    },
     CurrentBot(Option<u64>, BotReply),
     LocalCommand {
         spawn: Option<u64>,
@@ -1658,6 +1664,13 @@ impl Lane {
         };
         if !is_omp {
             lane.suggest_restore();
+            if let (Some(file), Some(peer), Some(tab)) = (
+                &lane.items_file,
+                &lane.item_worker_peer,
+                &lane.item_worker_tab,
+            ) {
+                lane.agent.paired_item = Some((file.clone(), peer.clone(), tab.clone()));
+            }
         }
         // R14: An OMP lane's handoff lives in its authority (`handoff.rs`); an agent backend's adapter takes its own.
         if is_omp {
@@ -2692,6 +2705,46 @@ impl Lane {
             Msg::LocalSpawn(reply) => {
                 let _ = reply.send(self.local_command_spawn());
             }
+            Msg::ItemProcess {
+                peer,
+                tab,
+                session,
+                reply,
+            } => {
+                let live = (|| {
+                    if self.item_worker_peer.as_ref() != Some(&peer)
+                        || self.item_worker_tab.as_ref() != Some(&tab)
+                        || self.held_session().as_ref() != Some(&session)
+                    {
+                        return None;
+                    }
+                    let (_, spawn, _, omp) = self.turn_target().ok()?;
+                    let pid = if omp {
+                        let run = self.running.as_ref()?;
+                        if self.local_command_spawn() != Some(spawn)
+                            || run.item_bridge_proof.is_none()
+                        {
+                            return None;
+                        }
+                        run.proc.pid?
+                    } else {
+                        // Direct APIs and per-turn CLIs may have no persistent PID.
+                        // A Codex server swap, however, invalidates the old lease.
+                        self.agent.active.as_ref()?;
+                        if !self.agent.paired_session_visible() {
+                            return None;
+                        }
+                        match self.agent.backend {
+                            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex) => {
+                                self.agent.pid()?
+                            }
+                            _ => self.agent.pid().unwrap_or_default(),
+                        }
+                    };
+                    Some((pid, spawn))
+                })();
+                let _ = reply.send(live);
+            }
             Msg::CurrentBot(spawn_id, reply) => self.command(Command::BotQuery { spawn_id, reply }),
             Msg::LocalCommand {
                 spawn,
@@ -3566,6 +3619,13 @@ impl Lane {
 
     fn start_agent_backend(&mut self) {
         self.stop_agent();
+        if self.item_worker_peer.is_some() && self.assignment().is_none() {
+            self.set_status(
+                "error",
+                Detail::message("The managed worker receipt is unavailable."),
+            );
+            return;
+        }
         self.generation += 1;
         self.set_status("starting", Detail::default());
         self.agent.spawn_start(
@@ -4915,6 +4975,18 @@ impl Lane {
         }
     }
 
+    fn assignment(&self) -> Option<(String, u64)> {
+        let file = self.items_file.as_deref()?;
+        let tab = self.item_worker_tab.as_deref();
+        let session = self.session_path.as_deref();
+        match self.item_worker_peer.as_deref() {
+            Some(peer) => {
+                crate::agentctl::service::paired_item::assignment(file.as_ref(), peer, tab, session)
+            }
+            None => crate::agentctl::service::launch_assignment(file.as_ref(), tab, session),
+        }
+    }
+
     fn on_launched(
         &mut self,
         ask: u64,
@@ -4956,21 +5028,15 @@ impl Lane {
                 );
                 start.env.remove("MOMO_ITEM_WORK");
                 let mut proof = None;
-                let assignment = self.items_file.as_deref().and_then(|file| {
-                    let tab = self.item_worker_tab.as_deref();
-                    let session = self.session_path.as_deref();
-                    match self.item_worker_peer.as_deref() {
-                        Some(peer) => crate::agentctl::service::paired_item::assignment(
-                            file.as_ref(),
-                            peer,
-                            tab,
-                            session,
-                        ),
-                        None => {
-                            crate::agentctl::service::launch_assignment(file.as_ref(), tab, session)
-                        }
-                    }
-                });
+                let assignment = self.assignment();
+                if self.item_worker_peer.is_some() && assignment.is_none() {
+                    self.release_slot = None;
+                    self.set_status(
+                        "error",
+                        Detail::message("The managed worker receipt is unavailable."),
+                    );
+                    return;
+                }
                 if let Some((item, generation)) = assignment {
                     let mut random = [0u8; 32];
                     if crate::sys::random(&mut random).is_ok() {
@@ -4981,6 +5047,13 @@ impl Lane {
                             json!({"item":item,"generation":generation,"core":core}).to_string(),
                         );
                         proof = Some(secret);
+                    } else if self.item_worker_peer.is_some() {
+                        self.release_slot = None;
+                        self.set_status(
+                            "error",
+                            Detail::message("Could not authenticate the managed worker."),
+                        );
+                        return;
                     } else {
                         start.env.insert("MOMO_ITEM_WORK".into(), "invalid".into());
                     }

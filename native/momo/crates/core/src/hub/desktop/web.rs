@@ -409,14 +409,17 @@ pub(super) fn peer_request(
                     .await
                     .map_err(Into::into);
             }
-            "host.item.backend" => {
-                return crate::pool::paired_worker_backend(
-                    &crate::accounts::shared_registry(),
-                    &params,
-                )
-                .map_err(Into::into);
+            "host.item.open" | "host.item.start" | "host.item.restart" | "host.item.command" => {
+                require_item_peer(&peer, wire.link)?;
+                return crate::pool::peer::request(events, id, peer, method, params, wire).await;
             }
-            "host.item.artifact" | "host.artifacts.read" => {
+            name if name.starts_with("host.item.") => {
+                return svc
+                    .managed(&peer, wire.link, name, params)
+                    .await
+                    .map_err(Into::into);
+            }
+            "host.artifacts.read" => {
                 return svc
                     .artifact(&method, &peer, params, wire.link)
                     .await
@@ -457,6 +460,18 @@ pub(super) fn peer_request(
                     "tabs.kept" | "terminal.request" | "host.signIn.callback"
                 ) =>
             {
+                if method == "tab.open"
+                    && ["sessionPath", "sessionRef"].into_iter().any(|key| {
+                        params[key].as_str().is_some_and(|session| {
+                            svc.control()
+                                .is_some_and(|ctl| ctl.paired_worker_session(session))
+                        })
+                    })
+                {
+                    return Err(
+                        Fault::new("remote_blocked", "Use the managed worker protocol.").into(),
+                    );
+                }
                 return crate::pool::peer::request(events, id, peer, method, params, wire).await;
             }
             "fs.listDirs" => {

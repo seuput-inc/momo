@@ -1177,6 +1177,36 @@ impl Client {
         self.request_on(None, method, params, timeout_ms)
     }
 
+    /// The challenge came from this exact connection. Never retry a
+    /// verdict on a newly paired host or a replacement connection.
+    pub fn item_owner_on(&self, devices: &Devices, link: u64) -> bool {
+        if !devices
+            .inner()
+            .clients
+            .get(&self.device_id)
+            .is_some_and(|c| c.id == self.id)
+        {
+            return false;
+        }
+        let Some(record) = devices.hosts.relock().get(&self.device_id) else {
+            return false;
+        };
+        let key = text(&record, "staticPub");
+        let inner = self.inner();
+        inner.state == LinkState::Online
+            && inner.link == Some(link)
+            && !key.is_empty()
+            && text(&inner.host, "staticPub") == key
+    }
+
+    pub async fn item_verdict(self: &Arc<Self>, devices: &Devices, link: u64, verdict: Value) {
+        if self.item_owner_on(devices, link) {
+            let _ = self
+                .request_on(Some(link), "host.item.verdict", verdict, Some(1250))
+                .await;
+        }
+    }
+
     pub(super) fn current_link(&self) -> Option<u64> {
         self.requests().link.as_ref().map(|(id, _)| *id)
     }
@@ -1285,6 +1315,10 @@ impl Client {
                         && let Some((kind, data)) = notices::notice(&head.event, &frame["data"])
                     {
                         match kind {
+                            "itemCheck" => self.events.send(
+                                "remote.client.notice",
+                                &json!({"client":self.id,"link":link,"kind":kind,"data":data}),
+                            ),
                             "previewRelay" => super::preview::relay_event(link, &data),
                             "portTunnel" => super::preview::port_event(link, &data),
                             _ => self.tell_notice(kind, data),

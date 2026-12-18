@@ -15,9 +15,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod callbacks;
 mod stored;
+
+pub(crate) async fn discard_item_tree(tree: Value) -> R<Value> {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move { callbacks::discard(&ctx.ok_or_else(no_desktop)?, &tree).await })
+    })
+    .await?
+}
 pub(super) use callbacks::command;
 #[cfg(test)]
-pub(super) use callbacks::invoke as test_invoke;
+pub(crate) use callbacks::invoke as test_invoke;
 #[cfg(test)]
 pub(crate) use callbacks::test_hosted_caller;
 

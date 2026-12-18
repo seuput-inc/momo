@@ -20,6 +20,8 @@ mod memory;
 mod schedules;
 pub(crate) use memory::memory_launch;
 pub(crate) use schedules::{routine_activity, wake_done};
+mod managed;
+pub(crate) use managed::{check_peer_item, item_receipt, require_item_peer};
 mod peer_services;
 mod web;
 pub(crate) use web::{WEB_LAYOUT, save_web_layout};
@@ -52,6 +54,7 @@ struct Services {
     scope: Scope,
     devices: OnceLock<u64>,
     bots: bots::State,
+    challenges: managed::Challenges,
     sessions: sessions::State,
     memory: memory::State,
     web: web::Host,
@@ -214,6 +217,7 @@ impl Services {
             scope: Scope::detached(),
             devices: OnceLock::new(),
             bots: Default::default(),
+            challenges: Default::default(),
             sessions: Default::default(),
             memory: Default::default(),
             web: Default::default(),
@@ -342,6 +346,9 @@ impl Services {
                 }
                 "remote.devices.peerLimitsSet" => self.bots.homes_changed.notify_waiters(),
                 "routines.itemsLegacyDemand" => self.legacy_demand(data["active"] == true),
+                "remote.client.notice" if data["kind"] == "itemCheck" => {
+                    self.item_notice(&mut pending, &data)
+                }
                 "remote.client.notice" => self.bot_notice(&mut pending, &data),
                 "remote.devices.peerRevoked"
                     if self.devices.get().is_some_and(|id| data["devices"] == *id) =>
@@ -352,6 +359,7 @@ impl Services {
                 }
                 "remote.peer.closed" => {
                     if let Some(link) = data["link"].as_u64() {
+                        self.challenges.disconnected(link);
                         crate::pool::peer::disconnected(link, data["revoked"] == true);
                     }
                 }
@@ -656,6 +664,41 @@ mod peer_tests {
             let start = wire.request("tab.start", json!({"rtab":rtab})).await;
             assert_eq!(start["error"]["code"], "unknown_tab");
         }
+    }
+
+    #[tokio::test]
+    async fn managed_peer_only_accepts_a_fenced_generation() {
+        // Instance zero lives for the lifetime of the hub. Give this paired
+        // desktop its own process, profile and home, including on failure.
+        const CHILD: &str = "MOMO_TEST_MANAGED_PEER";
+        let home = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "hub::desktop::peer_tests::managed_peer_only_accepts_a_fenced_generation",
+                ])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", home.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let profile = home.path();
+        let (events, frames, rx) = Events::capture();
+        let mut wire = Loopback::open(profile, events.clone(), web::peer_request).await;
+        let _fixture = sessions::Fixture::new(profile, events.clone(), frames, rx, wire.id);
+        let denied = wire.request("host.item.fence", json!({})).await;
+        assert_eq!(denied["error"]["code"], "remote_blocked", "{denied}");
+        managed::tests::check(&mut wire, profile, events).await;
     }
 
     #[tokio::test]

@@ -122,16 +122,13 @@ impl Host {
         decode("sessions.botHome", answer)
     }
 
-    pub(crate) async fn item_host_ready(&self, device: &str) -> bool {
+    pub(crate) async fn item_host_ready(&self, device: &str) -> R<bool> {
         if !self.native_services() {
-            return self
-                .ask("itemHostReady", json!({"device":device}))
-                .await
-                .unwrap_or(false);
+            return self.ask("itemHostReady", json!({"device":device})).await;
         }
         self.peer::<Value>(device, "host.item.fence", json!({}), None)
             .await
-            .is_ok_and(|value| value == 1)
+            .map(|value| value == 1)
     }
 
     /// Keep the local visibility check on the session index. A remote transcript is always

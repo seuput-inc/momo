@@ -16,6 +16,26 @@ use crate::web::deps::{PairingDetails, PairingOutcome};
 use crate::web::devices::Blocks;
 use momo_base::relock::Relock;
 
+#[derive(PartialEq)]
+pub(super) struct ItemPin {
+    key: String,
+    node: String,
+    login: String,
+    paired_at: u64,
+}
+
+impl ItemPin {
+    pub(super) fn read(row: &Map<String, Value>) -> Option<Self> {
+        let field = |key| text(row, key).filter(|s| !s.is_empty());
+        Some(Self {
+            key: field("staticPub")?,
+            node: field("nodeId")?,
+            login: field("login")?,
+            paired_at: row.get("pairedAt")?.as_u64()?,
+        })
+    }
+}
+
 /// The visitor's facts for the record and the approval question, or the refusal code.
 pub async fn gate(devices: u64, ip: &str) -> Result<(Value, String), String> {
     let Some(devices) = instance(devices) else {
@@ -35,7 +55,7 @@ pub async fn bind(
     let Some(devices) = instance(devices) else {
         return Err("protocol".into());
     };
-    let bound = match devices.bind(init, visitor).await {
+    let mut bound = match devices.bind(init, visitor).await {
         Ok(bound) => bound,
         Err(code) => {
             devices.refused(link, &code, visitor.get("ip").and_then(Value::as_str));
@@ -44,6 +64,9 @@ pub async fn bind(
     };
     let static_pub = text(&bound, "staticPub").unwrap_or_default();
     if let Some(arriving) = devices.inner().host.arriving.get_mut(&link) {
+        // A known node can have changed logins. Keep the actual visitor on
+        // the connection so a stored login cannot grant the new visitor a lease.
+        bound.insert("login".into(), visitor["login"].clone());
         arriving.1 = Some(bound);
     }
     Ok((static_pub, devices.name()))
@@ -116,16 +139,71 @@ impl Devices {
         }))
     }
 
+    fn native_policy(&self, node_id: &Value, login: &str) -> Option<(Vec<String>, bool)> {
+        web::owner_host(&self.user_data, &self.events)?;
+        let (users, _) = crate::tailscale::mobile_policy(&self.user_data, &self.events)?;
+        let blocked = web::store::stores(&self.user_data)
+            .blocks
+            .check(node_id.as_str(), Some(login));
+        Some((users, blocked.is_some()))
+    }
+
+    /// Recheck the handshake identity and the current sharing policy at
+    /// each managed operation. A new hello supersedes the previous link.
+    pub fn allows_item_peer(&self, peer: &str, link: u64) -> bool {
+        let Some(record) = self.peers.relock().get(peer) else {
+            return false;
+        };
+        let Some(pin) = ItemPin::read(&record) else {
+            return false;
+        };
+        {
+            let inner = self.inner();
+            if inner.disposed
+                || !inner.host_enabled
+                || !inner.host.running
+                || !inner
+                    .host
+                    .links
+                    .iter()
+                    .rev()
+                    .find(|l| l.device == peer)
+                    .is_some_and(|l| l.id == link && l.item_pin.as_ref() == Some(&pin))
+            {
+                return false;
+            }
+        }
+        let allowed =
+            |(users, blocked): (Vec<String>, bool)| !blocked && allowed_login(&users, &pin.login);
+        #[cfg(feature = "test-support")]
+        if let Some(policy) = self.item_policy.relock().clone() {
+            return allowed(policy);
+        }
+        self.native_access
+            && self
+                .native_policy(&record["nodeId"], &pin.login)
+                .is_some_and(allowed)
+    }
+
+    pub fn send_item_check(&self, peer: &str, link: u64, data: &Value) -> bool {
+        let event = super::notices::ITEM_CHECK_EVENT;
+        let Some((_, checked)) = super::notices::notice(event, data) else {
+            return false;
+        };
+        self.allows_item_peer(peer, link)
+            && super::super::send_on_link(
+                link,
+                json!({"t":"evt","event":event,"data":checked})
+                    .to_string()
+                    .into_bytes(),
+            )
+    }
+
     /// The same live policy and block book for the handshake and every device-order exchange.
     /// A missing service is a refusal. Only a rig with an injected gate asks main.
     pub(super) async fn policy(&self, node_id: &Value, login: &str) -> Option<(Vec<String>, bool)> {
         if self.native_access {
-            web::owner_host(&self.user_data, &self.events)?;
-            let (users, _) = crate::tailscale::mobile_policy(&self.user_data, &self.events)?;
-            let blocked = web::store::stores(&self.user_data)
-                .blocks
-                .check(node_id.as_str(), Some(login));
-            return Some((users, blocked.is_some()));
+            return self.native_policy(node_id, login);
         }
         let policy = super::super::ask(
             &self.events,

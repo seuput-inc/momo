@@ -707,6 +707,21 @@ impl LocalLane {
         result.await.ok().flatten()
     }
 
+    /// The process behind this authenticated managed view, never a caller's
+    /// claimed PID. A restart changes the generation even if the PID repeats.
+    pub async fn item_process(&self, peer: &str, tab: &str, session: &str) -> Option<(u32, u64)> {
+        let (reply, result) = oneshot::channel();
+        self.inbox
+            .send(Msg::ItemProcess {
+                peer: peer.into(),
+                tab: tab.into(),
+                session: session.into(),
+                reply,
+            })
+            .ok()?;
+        result.await.ok().flatten()
+    }
+
     /// Revalidate the bot grant held by this exact lane, including a revoked or switched chat.
     pub async fn current_bot(&self) -> Option<String> {
         self.bot_query(None).await
@@ -1070,6 +1085,37 @@ pub fn register_test_command_lane_shared(
         while let Some(msg) = rx.recv().await {
             let state = shared.relock().clone();
             match msg {
+                Msg::ItemProcess {
+                    peer,
+                    tab,
+                    session,
+                    reply,
+                } => {
+                    let matches = state.as_ref().is_some_and(|s| {
+                        s["itemWorkerPeer"] == peer
+                            && s["itemWorkerTab"] == tab
+                            && s["sessionFile"] == session
+                    });
+                    let _ = reply.send(matches.then_some((std::process::id(), 1)));
+                }
+                Msg::Bridge {
+                    method,
+                    params,
+                    reply,
+                    ..
+                } if method == "agent_control.worker"
+                    && state
+                        .as_ref()
+                        .is_some_and(|s| s["itemWorkerPeer"].is_string()) =>
+                {
+                    let mut worker: Value = serde_json::from_str(params.unwrap().get()).unwrap();
+                    worker["type"] = "agent_control_worker".into();
+                    seen.send(worker).unwrap();
+                    let _ = reply.send(Ok(Some(
+                        serde_json::value::to_raw_value(&serde_json::json!({"itemFence":1}))
+                            .unwrap(),
+                    )));
+                }
                 Msg::TurnTarget(reply) => {
                     let omp = state
                         .as_ref()
@@ -1115,13 +1161,23 @@ pub fn register_test_command_lane_shared(
                     let _=reply.send(Ok(Some(serde_json::json!({"type":"response","command":"get_state","success":true,"data":state}))));
                 }
                 Msg::LocalCommand { command, reply, .. }
-                    if command.0["type"] == "get_transcript_page" =>
+                    if matches!(
+                        command.0["type"].as_str(),
+                        Some("get_transcript_page" | "get_settings_schema")
+                    ) =>
                 {
-                    let gui = matches!(command.1, Some(lane::PageGui::Transcript));
+                    let gui = matches!(
+                        (&command.1, command.0["type"].as_str()),
+                        (Some(lane::PageGui::Transcript), Some("get_transcript_page"))
+                            | (
+                                Some(lane::PageGui::Bridge(GuiBridgeCommand::GetSettingsSchema)),
+                                Some("get_settings_schema")
+                            )
+                    );
                     seen.send(serde_json::json!({"gui":gui,"command":command.0}))
                         .unwrap();
                     let _ = reply.send(Ok(Some(serde_json::json!({
-                        "type":"response","command":"get_transcript_page","success":true,"data":state
+                        "type":"response","command":command.0["type"],"success":true,"data":state
                     }))));
                 }
                 Msg::SubmitTurn {

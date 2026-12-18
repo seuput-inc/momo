@@ -1873,3 +1873,316 @@ async fn paired_review_backend_preflight() {
         control.host.port().close();
     }
 }
+
+#[tokio::test]
+async fn paired_item_releases_a_failed_spawn_before_retry_and_fences_reports() {
+    paired_item_launch(false, false).await;
+}
+
+#[tokio::test]
+async fn paired_item_retries_an_unconfirmed_rollback_only_for_the_same_open() {
+    paired_item_launch(true, false).await;
+}
+
+#[tokio::test]
+async fn paired_item_keeps_the_first_delivery_when_the_host_does_not_answer() {
+    paired_item_launch(false, true).await;
+}
+
+async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
+    use crate::agentctl::service::{host::Services, paired_item::Check, types::ItemOpen};
+    let root = Scratch::new();
+    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"},{"id":"d2","name":"Spare","state":"online"}]);
+    let receiver = Receiver::default();
+    let service = receiver.clone();
+    let worker_world = world.clone();
+    let lost = std::sync::atomic::AtomicBool::new(lose_rollback);
+    let prompt_links = Arc::new(Mutex::new(Vec::new()));
+    let observed = prompt_links.clone();
+    let (control, asked) = rig_files(
+        world.clone(),
+        Caps {
+            services: Services::PeerOverride,
+            ..Default::default()
+        },
+        &Files {
+            send_outbox: Some(super::super::super::JournalFile::default()),
+            ..bot_files(&root)
+        },
+        bots_main(Mails::default(), move |method, args| match method {
+            "peerRequestOverride" if args["method"] == "host.item.backend" => {
+                Some(json!({"kind":"omp"}))
+            }
+            "peerRequestOverride" if args["method"] == "host.item.fence" => Some(json!(1)),
+            "peerRequestOverride" if args["method"] == "host.item.worktree" => {
+                assert_eq!(args["device"], "d1");
+                assert_eq!(args["params"]["discard"], true);
+                let ctl = service.lock().unwrap().clone().unwrap();
+                let held = ctl
+                    .items()
+                    .visible(ctl.now())
+                    .find_map(|item| item.work.as_ref().and_then(|w| w.accepted_tab.clone()))
+                    .unwrap();
+                assert_eq!(args["params"]["itemTab"], held);
+                if lost.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    return Some(Value::Null);
+                }
+                Some(json!(true))
+            }
+            "spawn" => {
+                let ctl = service.lock().unwrap().clone().unwrap();
+                let effect: ItemOpen =
+                    serde_json::from_value(args["request"]["itemOpen"].clone()).unwrap();
+                assert_eq!(args["request"]["device"], "d1");
+                assert_eq!(args["request"]["backend"]["kind"], "omp");
+                let id = format!("item-{}", effect.effect_key);
+                assert!(ctl.accept_item_open("bot1", &effect, &id).unwrap());
+                if effect.generation == 1 {
+                    // A failed spawn answered without a tab.
+                    return Some(Value::Null);
+                }
+                let mut after = worker_world.clone();
+                after["tabs"][3] =
+                    tab(&id, json!({"device":"d1","openedBySession":"/s/bot.jsonl"}));
+                after["windowOf"][&id] = json!("w");
+                after["parents"][&id] = json!({"callerTabId":"bot1"});
+                crate::ports::apply_state(ctl.host.port(), 1, &after.to_string()).unwrap();
+                Some(json!({"tabId":id,"worktree":worktree("paired")}))
+            }
+            "command"
+                if args["command"]["type"] == "get_state"
+                    && args["tabId"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("item-")) =>
+            {
+                let ctl = service.lock().unwrap().clone().unwrap();
+                let id = args["tabId"].as_str().unwrap();
+                let mut after = worker_world.clone();
+                after["tabs"][3] = tab(
+                    id,
+                    json!({"device":"d1","sessionPath":"/s/peer.jsonl","openedBySession":"/s/bot.jsonl"}),
+                );
+                after["windowOf"][id] = json!("w");
+                after["parents"][id] = json!({"callerTabId":"bot1"});
+                crate::ports::apply_state(ctl.host.port(), 2, &after.to_string()).unwrap();
+                Some(json!({"success":true,"data":{"sessionFile":"/s/peer.jsonl"}}))
+            }
+            "command" if args["command"]["type"] == "agent_control_worker" => {
+                let ctl = service.lock().unwrap().clone().unwrap();
+                let authorized = ctl.items().visible(ctl.now()).any(|item| {
+                    item.work
+                        .as_ref()
+                        .is_some_and(|w| w.session.as_deref() == Some("/s/peer.jsonl"))
+                });
+                if !authorized {
+                    return Some(
+                        json!({"success":false,"error":"No owner grant for an unbound session."}),
+                    );
+                }
+                assert_eq!(args["command"]["itemTab"], args["tabId"]);
+                Some(json!({"success":true,"data":{"itemFence":1}}))
+            }
+            "command" if args["command"]["type"] == "prompt" => {
+                assert_eq!(args["command"]["itemFirst"], args["tabId"]);
+                let ctl = service.lock().unwrap().clone().unwrap();
+                *observed.relock() = ctl
+                    .items()
+                    .visible(ctl.now())
+                    .flat_map(|item| item.links.iter())
+                    .filter(|link| link.kind == "session")
+                    .map(|link| link.target.clone())
+                    .collect();
+                if lose_delivery {
+                    return Some(
+                        json!({"success":false,"code":"rpc_delivery_unknown","error":"private-detail"}),
+                    );
+                }
+                Some(json!({"success":true}))
+            }
+            _ => None,
+        }),
+    );
+    *receiver.lock().unwrap() = Some(control.clone());
+    control.create_bot("Ada", None, None).unwrap();
+    control.observe_bots();
+    let item = add(&control, "Paired", None).await;
+    let mut attempts = vec![("failed", true)];
+    if lose_rollback {
+        attempts.extend([("different", false), ("failed", true)]);
+    }
+    attempts.extend([("retry", lose_delivery), ("duplicate", false)]);
+    for (index, (key, fails)) in attempts.into_iter().enumerate() {
+        let (mut args, mut call) = open(&item, key);
+        call.as_mut().unwrap().resent = key == "failed" && index > 0;
+        args["device"] = json!("Desk");
+        args["folder"] = json!("/repo");
+        args["worktree"] = json!(true);
+        let result = control.run("bot1", "momo_session_open", args, call).await;
+        assert_eq!(result.is_error, fails, "{}", result.text);
+        if key == "retry" && lose_delivery {
+            assert!(!result.text.contains("private-detail"));
+            let pending = control.send_outbox.as_ref().unwrap().pending();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].session_path, "/s/peer.jsonl");
+        } else if fails || key == "different" {
+            let held = control.items().get(&item).unwrap().work.clone().unwrap();
+            assert_eq!(held.released, !lose_rollback || index == 2, "{key}");
+            assert_eq!(count(&asked, "spawn", None), 1);
+        }
+    }
+    assert_eq!(count(&asked, "spawn", None), 2);
+    let rollbacks = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, args)| m == "peerRequestOverride" && args["method"] == "host.item.worktree")
+        .count();
+    assert_eq!(rollbacks, if lose_rollback { 2 } else { 1 });
+    assert_eq!(count(&asked, "command", Some("prompt")), 1);
+    let linked = control
+        .items()
+        .get(&item)
+        .unwrap()
+        .events
+        .iter()
+        .filter(|event| event.kind == "linked")
+        .count();
+    assert_eq!(linked, 1);
+    let work = control.items().get(&item).unwrap().work.clone().unwrap();
+    assert_eq!(work.generation, 2);
+    let id = work.accepted_tab.unwrap();
+    let links = prompt_links.relock().clone();
+    assert!(
+        links
+            .iter()
+            .any(|target| target == &id || target == "/s/peer.jsonl"),
+        "{links:?}"
+    );
+    let mut check = Check {
+        item: item.clone(),
+        generation: 2,
+        session: "/s/peer.jsonl".to_owned(),
+        mail: None,
+    };
+    assert!(control.owner_grants("d1", &id, &check));
+    assert!(!control.owner_grants("d2", &id, &check));
+    assert!(!control.owner_grants("d1", "other", &check));
+    check.generation = 1;
+    assert!(!control.owner_grants("d1", &id, &check));
+    let report = control
+        .run(
+            &id,
+            "momo_report",
+            json!({"kind":"done","text":"Verified."}),
+            None,
+        )
+        .await;
+    assert!(!report.is_error, "{}", report.text);
+    assert!(
+        control
+            .items()
+            .get(&item)
+            .unwrap()
+            .events
+            .iter()
+            .any(|e| e.kind == "worker")
+    );
+    check.generation = 2;
+    world["tabs"][3] = tab(&id, json!({"device":"d2","sessionPath":"/s/peer.jsonl"}));
+    crate::ports::apply_state(control.host.port(), 3, &world.to_string()).unwrap();
+    assert!(!control.owner_grants("d2", &id, &check));
+    assert!(!control.owner_grants("d1", &id, &check));
+    receiver.lock().unwrap().take();
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn paired_item_fence_distinguishes_unsupported_denied_and_lost_links_before_spawn() {
+    for (error, expected) in [
+        ("unsupported", "update"),
+        ("remote_blocked", "permission"),
+        ("remote_offline", "offline"),
+    ] {
+        let root = Scratch::new();
+        let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+        world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"}]);
+        let main = bots_main(Mails::default(), |_, _| None);
+        let (control, asked) = rig_files(
+            world,
+            Caps {
+                services: super::super::super::host::Services::PeerOverride,
+                ..Default::default()
+            },
+            &bot_files(&root),
+            move |method, args| match method {
+                "peerRequestOverride" if args["method"] == "host.item.backend" => {
+                    Ok(json!({"kind":"omp"}))
+                }
+                "peerRequestOverride" if args["method"] == "host.item.fence" => {
+                    Err(format!("[{error}] private-detail"))
+                }
+                _ => main(method, args),
+            },
+        );
+        control.create_bot("Ada", None, None).unwrap();
+        control.observe_bots();
+        let item = add(&control, "Paired", None).await;
+        let (mut args, call) = open(&item, "paired");
+        args["device"] = json!("Desk");
+        let reply = control.run("bot1", "momo_session_open", args, call).await;
+        assert!(
+            reply.is_error && reply.text.to_lowercase().contains(expected),
+            "{}",
+            reply.text
+        );
+        assert!(!reply.text.contains("private-detail"));
+        assert_eq!(count(&asked, "spawn", None), 0);
+        assert!(control.items().get(&item).unwrap().work.is_none());
+        control.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn paired_settings_use_only_authorized_app_rpc_and_never_return_a_secret() {
+    let mut state = family();
+    state["devices"] = json!([{"id":"d1","name":"Desk","state":"online"}]);
+    state["tabs"][1]["device"] = json!("d1");
+    let (control, asked) = rig(
+        state,
+        Caps {
+            app_ports: true,
+            ..Default::default()
+        },
+        main_of(|method, args| {
+            if method != "appPorts.rpc" {
+                return None;
+            }
+            assert_eq!(args["tabId"], "alpha001");
+            let data = match args["command"]["type"].as_str().unwrap() {
+                "get_settings_schema" => {
+                    json!({"entries":[{"path":"compaction.reserveTokens","type":"number","value":2222},{"path":"search.apiKey","type":"string","value":"private-detail","secret":true}]})
+                }
+                "get_settings" => json!({"values":{"compaction.reserveTokens":2222}}),
+                _ => return None,
+            };
+            Some(json!({"success":true,"data":data}))
+        }),
+    );
+    for (path, fails) in [("compaction.reserveTokens", false), ("search.apiKey", true)] {
+        let (text, error) = run(
+            &control,
+            "momo_app",
+            json!({"action":"omp_settings.get","args":{"device":"Desk","paths":[path]}}),
+        )
+        .await;
+        assert_eq!(error, fails, "{text}");
+        assert!(!text.contains("private-detail"));
+        if !fails {
+            assert!(text.contains("2222"), "{text}");
+        }
+    }
+    assert_eq!(count(&asked, "appPorts.rpc", Some("get_settings")), 1);
+    assert_eq!(count(&asked, "command", Some("get_settings_schema")), 0);
+    control.host.port().close();
+}

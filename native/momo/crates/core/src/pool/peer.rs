@@ -1,6 +1,10 @@
 //! Computer-to-computer views. A device gets an opaque reference to a local
 //! pool entry, never a window selector, lane id or another device's rtab.
 //! The pool owns process lifetime, file exclusivity, questions and run state.
+pub(super) mod item;
+#[cfg(test)]
+pub(crate) use item::test_item_lane;
+pub(crate) use item::{abort_item, item_link};
 mod preview;
 mod reports;
 use super::{
@@ -910,9 +914,6 @@ async fn serve(
         .as_str()
         .filter(|s| (1..=128).contains(&s.encode_utf16().count()))
         .ok_or_else(invalid)?;
-    if rtab.starts_with("item-") {
-        return Err(blocked().into());
-    }
     let caller = crate::ipc::IpcContext {
         user_data: Some(profile),
         caller: crate::ipc::Caller {
@@ -925,11 +926,32 @@ async fn serve(
         },
     };
     let key = (peer, rtab.to_owned());
+    if method == "host.item.command" {
+        item::wait_setup(&ctx, &key, wire.link, &params["command"]).await?;
+    }
     let gate = gate(&key);
     let guard = gate.lock().await;
     if !remote::has_link(wire.link) {
         return Err(missing().into());
     }
+    let method = if rtab.starts_with("item-") || method.starts_with("host.item.") {
+        let target = item::Target {
+            ctx: &ctx,
+            key: &key,
+            wire: &wire,
+            caller: &caller,
+        };
+        match target.route(&host, &method, &params).await? {
+            item::Route::Forward(name) => name.to_owned(),
+            item::Route::Answer(result) => return Ok(result),
+            item::Route::Send(command) => {
+                drop(guard);
+                return command.send(&ctx).await.map_err(Into::into);
+            }
+        }
+    } else {
+        method
+    };
     if method == "tab.open" {
         let result = open(&ctx, &host, &key, wire.link, &params, &caller).await;
         if !remote::has_link(wire.link) {

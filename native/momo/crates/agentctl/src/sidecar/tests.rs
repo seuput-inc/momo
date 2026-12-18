@@ -960,8 +960,74 @@ async fn finish(mut rig: Rig) {
 
 const NO_QUEUE: &str = "{\"startsAtOnce\":0}";
 
+#[tokio::test]
+async fn paired_item_with_no_receipt_never_starts_an_unfenced_process() {
+    let mut rig = Rig::new("paired-no-receipt", "ok").await;
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["itemsFile"] = json!(rig.dir.join("items.json"));
+    params["itemWorkerPeer"] = json!("owner");
+    params["itemWorkerTab"] = json!(format!("item-{}", "a".repeat(32)));
+    let _opened = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    let state = rig
+        .until("refusal", |e| {
+            e.name == "sidecar.status"
+                && matches!(
+                    e.data["payload"]["status"].as_str(),
+                    Some("ready" | "error")
+                )
+        })
+        .await;
+    let launched = log(&rig);
+    finish(rig).await;
+    assert_eq!(state.data["payload"]["status"], "error");
+    assert!(launched.is_empty(), "{launched}");
+}
+
 fn no_queue() -> Value {
     serde_json::from_str(NO_QUEUE).unwrap()
+}
+
+#[tokio::test]
+async fn paired_item_live_process_is_pinned_to_the_peer_tab_and_saved_session() {
+    let mut rig = Rig::new("paired-worker", "ok").await;
+    let session = rig.dir.join("worker.jsonl").to_string_lossy().into_owned();
+    rig.behaviour.lock().unwrap().session_file = Some(session.clone());
+    let key = "b".repeat(32);
+    let tab = format!("item-{key}");
+    let receipt = json!([{
+        "peer":"owner", "tab":tab, "item":"job", "generation":1, "effectKey":key,
+        "worktree":null, "opened":true, "session":session, "first":null, "confirmed":false
+    }]);
+    std::fs::write(rig.dir.join("paired-item-opens.json"), receipt.to_string()).unwrap();
+    let seq = rig.seq();
+    let mut params = rig.open_params(seq, no_queue());
+    params["itemsFile"] = json!(rig.dir.join("items.json"));
+    params["itemWorkerPeer"] = json!("owner");
+    params["itemWorkerTab"] = json!(tab);
+    let _opened = rig.post("sidecar.open", params);
+    rig.tab_call("sidecar.start", json!({})).await.unwrap();
+    rig.status("ready").await;
+    rig.tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
+    let lane = super::local_lane(&rig.tab).unwrap();
+    let live = lane.item_process("owner", &tab, &session).await;
+    let expected = rig
+        .event("sidecar.spawned")
+        .map(|e| (e.data["pid"].as_u64().unwrap() as u32, rig.spawn_id()));
+    assert!(lane.item_process("other", &tab, &session).await.is_none());
+    assert!(
+        lane.item_process("owner", "other", &session)
+            .await
+            .is_none()
+    );
+    assert!(lane.item_process("owner", &tab, "other").await.is_none());
+    finish(rig).await;
+    assert!(expected.is_some());
+    assert_eq!(live, expected);
+    assert!(lane.item_process("owner", &tab, &session).await.is_none());
 }
 
 // ---- tests --------------------------------------------------------------------------------------------------------
