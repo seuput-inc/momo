@@ -36,6 +36,29 @@ pub(super) fn body(root: &Path, mail: &mut SessionMail) -> Result<(), AgentError
     Ok(())
 }
 
+/// A sender may reserialize the same JSON objects in a different key order.
+/// Only the verified report can prove that retry equivalent when the digest
+/// differs. Compare compact image references, never a partial display.
+pub(super) fn matches_body(
+    root: &Path,
+    saved: &SessionMail,
+    digest: &str,
+    candidate: &SessionMail,
+) -> Result<bool, AgentError> {
+    let bytes = serde_json::to_vec(&(&candidate.details, &candidate.content))?;
+    if digest == crate::sha256_hex(&bytes) {
+        return Ok(true);
+    }
+    // Reordering keys does not change the size of the serialized report.
+    let limit = bytes.len().min(blobs::MAX_SCAN_ROW) as u64;
+    drop(bytes);
+    let mut original = saved.clone();
+    body_limited(root, &mut original, limit);
+    Ok(!original.content.is_object()
+        && original.details == candidate.details
+        && original.content == candidate.content)
+}
+
 pub(super) fn body_limited(root: &Path, mail: &mut SessionMail, max_bytes: u64) {
     if let Some(digest) = mail.content.get("reportSha256").and_then(Value::as_str) {
         // Leave a damaged report as a receipt. Its id, original digest, wake

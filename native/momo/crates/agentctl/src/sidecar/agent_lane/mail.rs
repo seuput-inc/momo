@@ -60,14 +60,10 @@ fn mail_images(images: Vec<Value>, backend: BackendId) -> Result<Vec<TurnAttachm
     Ok(parsed)
 }
 
-/// Preserve the key on its own line for journal acceptance. A changed body needs an
-/// explicit end so restore can remove the entire prefix without eating the following prompt.
-fn prefix(key: &str, body: &str, references: &str, shortened: bool) -> String {
-    if !shortened && references.is_empty() {
-        format!("[{key}]\n{body}\n\n")
-    } else {
-        format!("[{key}]\n{body}{references}\n[/{key}]\n\n")
-    }
+/// Keep the acceptance key on its own line. Earlier readers cannot expand an
+/// external receipt, so every prefix must delimit the following user request.
+fn prefix(key: &str, body: &str, references: &str) -> String {
+    format!("[{key}]\n{body}{references}\n[/{key}]\n\n")
 }
 
 // Roll both back together if a report cannot fit its receipt in the text budget.
@@ -162,7 +158,7 @@ impl AgentBackend {
         let (body, blocks) = parts(&note.content)?;
         let pictures = mail_images(blocks, self.backend)?;
         let (images, refs) = self.limit_pictures(pictures, budget)?;
-        let mut text = prefix(&note.key, &body, &refs, false);
+        let mut text = prefix(&note.key, &body, &refs);
         // Reserve every decision in full before spending anything on optional text.
         // A quiet report still needs its receipt and every file path, even when shortened.
         let mut minimum = if important {
@@ -173,11 +169,11 @@ impl AgentBackend {
                 .filter(|s| s.starts_with("Attached: "))
                 .collect::<Vec<_>>()
                 .join("\n");
-            prefix(&note.key, &paths, &refs, true)
+            prefix(&note.key, &paths, &refs)
         };
         if minimum.len() > MAIL_BYTES {
             let summary = self.oversized_report(&format!("{body}{refs}"))?;
-            text = prefix(&note.key, &summary, "", true);
+            text = prefix(&note.key, &summary, "");
             minimum.clone_from(&text);
         }
         Ok(BatchNote {
@@ -1019,6 +1015,18 @@ mod tests {
         assert!(input.prompt.contains("Attached: /up/file.png"));
         assert!(input.prompt.contains("all done"));
         assert!(!input.prompt.contains("stale"));
+        // A reader from before external reports cannot obtain the body from
+        // this receipt. It can remove both prefixes solely by their end markers.
+        let mut legacy = input.prompt.as_str();
+        for id in [1, 2] {
+            legacy = legacy
+                .strip_prefix(&format!("[momo-mail:{id}]\n"))
+                .unwrap()
+                .split_once(&format!("\n[/momo-mail:{id}]\n\n"))
+                .expect("a receipt alone must delimit even a short, unabridged note")
+                .1;
+        }
+        assert_eq!(legacy, "실제 요청");
         store
             .append_entry(
                 &id,

@@ -292,10 +292,9 @@ impl JournalStore {
         {
             let mut candidate = incoming.clone();
             images::compact_mail(self.root(), &mut candidate)?;
-            let bytes = serde_json::to_vec(&(&candidate.details, &candidate.content))?;
             if saved.wake == incoming.wake
                 && saved.details["id"] == incoming.details["id"]
-                && digest == crate::sha256_hex(&bytes)
+                && reports::matches_body(self.root(), saved, digest, &candidate)?
             {
                 let mut result = saved.clone();
                 result.details.clone_from(&incoming.details);
@@ -429,6 +428,63 @@ mod tests {
         assert_eq!(history.messages.len(), 2);
         assert_eq!(history.last_seq, 3);
         assert!(history.mail[&held.key].accepted);
+    }
+
+    #[test]
+    fn retries_compare_json_objects_independently_of_the_senders_key_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        store
+            .create_new(&JournalHeader::new("home", backend))
+            .unwrap();
+        let mut original = note("same", "AQ==");
+        original.wake = true;
+        original.accepted = true;
+        store.append_mail("home", &original).unwrap();
+        let mut retry = original.clone();
+        retry.details = json!({"text":"private body","id":"same"});
+        retry.content = json!([
+            {"text":"private body","type":"text"},
+            {"data":"AQ==","mimeType":"image/png","type":"image"}
+        ]);
+        assert_eq!(retry, original);
+        assert_ne!(
+            serde_json::to_vec(&retry).unwrap(),
+            serde_json::to_vec(&original).unwrap()
+        );
+        retry.accepted = false;
+        // The on-disk report is the evidence, even if an image was lost.
+        fs::remove_file(dir.path().join("images").join(crate::sha256_hex(b"AQ=="))).unwrap();
+        assert_eq!(
+            store.delivery_receipt("home", &retry).unwrap(),
+            Some(original.clone())
+        );
+        let mut changed = retry.clone();
+        changed.content[1]["data"] = json!("Ag==");
+        assert!(store.delivery_receipt("home", &changed).is_err());
+        changed = retry.clone();
+        changed.wake = false;
+        assert!(store.delivery_receipt("home", &changed).is_err());
+        let path = fs::read_dir(dir.path().join("reports"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let moved = dir.path().join("moved");
+        fs::rename(&path, &moved).unwrap();
+        assert!(store.delivery_receipt("home", &retry).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(moved, &path).unwrap();
+            assert!(store.delivery_receipt("home", &retry).is_err());
+        }
+        // An exact digest still proves the delivery independently of the file.
+        assert_eq!(
+            store.delivery_receipt("home", &original).unwrap(),
+            Some(original)
+        );
     }
 
     #[test]
