@@ -119,7 +119,7 @@ pub fn run(call: &Invocation<'_>, cancel: &AtomicBool) -> Outcome {
         command,
         program,
         #[cfg(windows)]
-        true,
+        crate::sys::ProcessTree::outliving,
     ) {
         Ok(held) => held,
         Err(message) => return Outcome::NotStarted(message),

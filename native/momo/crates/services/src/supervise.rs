@@ -11,8 +11,8 @@
 //! every process it starts joins; a stop ends the job at once and waits until it is empty. The job also ends with this
 //! process, however it ends: main's libuv puts this process in its own kill-on-close job, so a crash of the app ends
 //! this process before it reads its stdin's end, and the job's last handle closing then ends the tree. An isolated
-//! command's job (`isolated`) does not end with this process: its descendant (ai-memory's service host) is meant to
-//! outlive it, and only a stop ends that tree.
+//! memory setup permits the service host to explicitly leave the nested job and its parent's core job.
+//! A stop still ends the installer and every descendant that has not detached.
 //!
 //! The command comes from `MOMO_SETUP_SPEC` (`{file, args, shell, inputFile?, log?, isolated?}` JSON), never from
 //! argv. `inputFile` becomes the command's stdin (else it gets none). `log` is the output file of an isolated command
@@ -308,17 +308,23 @@ fn start(spec: &Spec) -> Result<Held, String> {
         command,
         &program,
         #[cfg(windows)]
-        spec.isolated,
+        if spec.isolated {
+            crate::sys::ProcessTree::memory_setup
+        } else {
+            crate::sys::ProcessTree::of
+        },
     )
 }
 
 /// Starts `command` as the leader of its own tree (POSIX: session and process group; Windows: suspended until it is in
-/// a job of its own). `isolated` (Windows): closing the job leaves what still runs; only `ProcessTree::end` ends it.
+/// a job of its own). The Windows caller supplies the job policy for its specific command.
 /// Also used by the ephemeral VM recipes (`vms/run.rs`), whose cancel ends the whole tree.
 pub fn spawn_held(
     mut command: Command,
     program: &str,
-    #[cfg(windows)] isolated: bool,
+    #[cfg(windows)] hold: fn(
+        std::os::windows::io::RawHandle,
+    ) -> io::Result<crate::sys::ProcessTree>,
 ) -> Result<Held, String> {
     #[cfg(unix)]
     crate::sys::new_session(&mut command);
@@ -342,12 +348,8 @@ pub fn spawn_held(
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
-        // Suspended until it is in the job, so nothing it starts escapes the tree.
-        let tree = if isolated {
-            crate::sys::ProcessTree::outliving(child.as_raw_handle())
-        } else {
-            crate::sys::ProcessTree::of(child.as_raw_handle())
-        };
+        // Install the requested job before the process can start children.
+        let tree = hold(child.as_raw_handle());
         let held = tree.and_then(|tree| {
             crate::sys::resume_process(child.id())?;
             Ok(tree)

@@ -181,7 +181,7 @@ impl Hook {
             command,
             program,
             #[cfg(windows)]
-            false,
+            crate::sys::ProcessTree::of,
         )?;
         Ok(Captured {
             held,

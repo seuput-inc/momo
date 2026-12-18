@@ -619,11 +619,18 @@ function Assert-AiMemoryService {
 	if ((Test-Path -LiteralPath (Join-Path $omp 'mcp.json')) -and ((Get-Content -Raw -LiteralPath (Join-Path $omp 'mcp.json')) -match 'ai-memory')) { Fail "ai-memory's MCP entry was written to $omp" }
 	if (@(Get-ChildItem -LiteralPath (Join-Path $HOME '.agents\skills') -Filter 'ai-memory-*' -ErrorAction SilentlyContinue).Count -ne 0) { Fail 'the shared ~\.agents\skills holds ai-memory skills Momo should have taken back' }
 	Ok 'nothing was written to ~\.omp or the shared skills folder'
-	Stop-App
 	$hostState = Get-Content -Raw -LiteralPath (Join-Path $data 'service-host.json') | ConvertFrom-Json
-	foreach ($processId in @($hostState.supervisor_pid, $hostState.server_pid)) {
-		if (-not $processId -or (Get-Process -Id $processId -ErrorAction SilentlyContinue).Path -ne $staged) {
-			Fail 'the supervised memory service did not outlive Momo'
+	foreach ($phase in 'running', 'stopped') {
+		if ($phase -eq 'stopped') { Stop-App }
+		foreach ($role in 'supervisor_pid', 'server_pid') {
+			$processId = $hostState.$role
+			if (-not $processId) { Fail "memory host did not record $role" }
+			$owned = Get-Process -Id $processId -ErrorAction SilentlyContinue
+			if (-not $owned) { Fail "memory $role exited while Momo was $phase" }
+			if ($owned.Path -ne $staged) { Fail "memory $role image differs while Momo is $phase" }
+		}
+		if ((Invoke-WebRequest -Uri 'http://127.0.0.1:49374/healthz' -UseBasicParsing -TimeoutSec 2).StatusCode -ne 200) {
+			Fail "memory health failed while Momo is $phase"
 		}
 	}
 	Ok 'the server keeps running without Momo (its own logon service)'

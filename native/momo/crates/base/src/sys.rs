@@ -1236,6 +1236,7 @@ enum JobKind {
     Core,
     Supervised,
     Isolated,
+    MemorySetup,
     Session,
     ProviderSession,
 }
@@ -1284,13 +1285,15 @@ impl JobKind {
         const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
         const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0800;
         match self {
-            // Only the core lets an explicitly detached browser break away.
+            // Breakaway must be permitted by each nested job between the
+            // detached service host and the core's kill-on-close job.
             Self::Core => (
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK,
                 0,
             ),
             Self::Supervised => (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0),
             Self::Isolated => (0, 0),
+            Self::MemorySetup => (JOB_OBJECT_LIMIT_BREAKAWAY_OK, 0),
             // omp can outlive its handle. A provider CLI always ends with its owner.
             Self::Session => (
                 Self::JOB_OBJECT_LIMIT_PRIORITY_CLASS,
@@ -1452,6 +1455,12 @@ mod job {
         /// Isolated installers and VM recipes may leave a service running after the handle closes.
         pub fn outliving(process: std::os::windows::io::RawHandle) -> io::Result<ProcessTree> {
             Self::holding(new_job(JobKind::Isolated)?, process)
+        }
+
+        /// Only the isolated memory installer starts an explicitly detached
+        /// logon service. The installer itself still belongs to the core.
+        pub fn memory_setup(process: std::os::windows::io::RawHandle) -> io::Result<ProcessTree> {
+            Self::holding(new_job(JobKind::MemorySetup)?, process)
         }
 
         /// Attach the suspended agent before it can start any descendants at normal priority.
@@ -4123,6 +4132,7 @@ mod priority_tests {
         assert_eq!(JobKind::Core.limits(), (0x2800, 0));
         assert_eq!(JobKind::Supervised.limits(), (0x2000, 0));
         assert_eq!(JobKind::Isolated.limits(), (0, 0));
+        assert_eq!(JobKind::MemorySetup.limits(), (0x0800, 0));
         assert_eq!(JobKind::Session.limits(), (0x0020, 0x4000));
     }
 

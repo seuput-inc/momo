@@ -89,7 +89,7 @@ impl Benchmark {
             cmd,
             &self.bin,
             #[cfg(windows)]
-            false,
+            crate::sys::ProcessTree::of,
         )?;
         let capture = Arc::new(Mutex::new(Output::default()));
         drain(
