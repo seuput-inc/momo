@@ -21,7 +21,7 @@ import {
 	sessionRuntimeStore,
 	useRuntimeTabId,
 } from "../../stores/session-runtime-context";
-import { ensureTabRuntime } from "../../stores/tab-runtime";
+import { beginModelRequest, ensureTabRuntime } from "../../stores/tab-runtime";
 import { isTabClosed, useTabsStore } from "../../stores/tabs";
 import { toastError } from "../../stores/toast";
 import { applyModelSelection, pickerLevels, queueTurnSelection, selectionMatches } from "../../stores/turn-selection";
@@ -139,6 +139,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 			subProvider: option.model.subProvider ?? null,
 		};
 		const apply = async (signal: AbortSignal): Promise<boolean | "busy"> => {
+			const request = beginModelRequest(effectiveTabId);
 			let res: { ok: true; closed?: boolean } | { ok: false; error?: string | null };
 			if (device) {
 				const reply = await rpc.command({
@@ -146,6 +147,14 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 					provider: option.model.subProvider ?? option.model.provider,
 					...selection,
 				});
+				if (
+					!reply.success &&
+					!isSessionReplaced(reply) &&
+					(reply.code === "remote_timeout" ||
+						reply.code === "rpc_delivery_unknown" ||
+						reply.code === "remote_offline")
+				)
+					throw reply;
 				res = reply.success
 					? { ok: true }
 					: isSessionReplaced(reply)
@@ -159,7 +168,21 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 			} else {
 				res = await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
 			}
-			if (signal.aborted) return false;
+			if (signal.aborted) {
+				// A late acknowledgement never replays the turn or saves a default.
+				// Reconcile only from this runtime, never from the expired pick.
+				if (!res.ok) request.settle(false);
+				else if (request.current()) {
+					await refreshModelState(effectiveTabId, request.current);
+					const live = sessionRuntimeStore<ModelStore>(effectiveTabId, "model")?.getState();
+					if (request.current() && selectionMatches(live, selection)) {
+						recordTabSelection(effectiveTabId, selection);
+						request.settle(true);
+					}
+				}
+				return false;
+			}
+			request.settle(res.ok);
 			if (!res.ok) {
 				if (res.error === "busy") return "busy";
 				toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });

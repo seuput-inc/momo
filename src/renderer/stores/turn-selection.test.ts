@@ -278,7 +278,7 @@ describe("turn selection", () => {
 		expect(apply).not.toHaveBeenCalled();
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state"]);
 	});
-	it("ignores a transient end inside a retry batch and never sends effort to a rejected destination", async () => {
+	it("ignores a transient end inside a retry batch and keeps the draft when the queued destination refuses", async () => {
 		const { session, runtime, rpc } = runningTab();
 		const apply = vi.fn(async () => false);
 		queueTurnSelection(id, { target: { model, nativeBackend: true, apply } });
@@ -288,8 +288,11 @@ describe("turn selection", () => {
 		await runtime.command({ type: "get_state" });
 		expect(apply).not.toHaveBeenCalled();
 		session.setState({ isStreaming: false });
-		await runtime.command({ type: "prompt", message: "next" });
+		const refusal = await runtime.command({ type: "prompt", message: "next" }).catch(error => error);
+		expect(ipcErrorCode(refusal)).toBe("sidecar_not_ready");
 		expect(apply).toHaveBeenCalledOnce();
+		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state"]);
+		await runtime.command({ type: "prompt", message: "retry" });
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state", "prompt"]);
 	});
 });

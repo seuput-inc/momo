@@ -115,18 +115,25 @@ function selectionDeadline(tabId: string | null) {
 	};
 }
 
+function refuseUnsentTurn(): never {
+	throw codedError("sidecar_not_ready", "Model selection was not confirmed");
+}
+
 /** Idle picks have no nextTurn overlay. They still own any send made before the
  * reply, even if the person dismissed the picker and returned to the composer. */
 export function applyModelSelection(tabId: string | null, apply: TurnModel["apply"]) {
 	const deadline = selectionDeadline(tabId);
 	const result = deadline.wait(apply(deadline.signal)).finally(deadline.dispose);
-	if (tabId)
+	if (tabId) {
+		// A transport timeout belongs to the pick. The prompt never left the
+		// page, so sendWithReceipt must not try to recover it as a lost send.
 		holdTurnCommands(
 			tabId,
 			result.then(confirmed => {
-				if (confirmed !== true) throw codedError("sidecar_not_ready", "Model selection was not confirmed");
-			}),
+				if (confirmed !== true) refuseUnsentTurn();
+			}, refuseUnsentTurn),
 		);
+	}
 	return result;
 }
 
@@ -172,6 +179,7 @@ export function queueTurnSelection(
 	let waitForStatus: PromiseWithResolvers<void> | undefined;
 	const flush = async () => {
 		applying = true;
+		let refused = false;
 		const deadline = selectionDeadline(tabId);
 		try {
 			// Reduce the whole batch first. An immediate retry can follow agent_end.
@@ -215,7 +223,11 @@ export function queueTurnSelection(
 				const latest = model.getState().nextTurn;
 				if (!latest) return;
 				if (latest.target !== pick.target) continue;
-				if (!result || !latest.effort || pick.target?.levels?.length === 0 || (tabId && isTabClosed(tabId))) break;
+				if (!result) {
+					refused = true;
+					break;
+				}
+				if (!latest.effort || pick.target?.levels?.length === 0 || (tabId && isTabClosed(tabId))) break;
 				const destination = sessionRuntime(tabId);
 				// Only a verified model handoff may carry the effort into a replacement runtime.
 				const selection = pick.target?.selection;
@@ -237,12 +249,13 @@ export function queueTurnSelection(
 			toastError({ title: translate("modelPicker.failed"), error });
 			// A pending send belongs to this selection. Restore its draft on
 			// timeout instead of silently sending it to an unconfirmed account.
-			if (tabId && deadline.signal.aborted) throw error;
+			refused = true;
 		} finally {
 			deadline.dispose();
 			waitForStatus = undefined;
 			applying = false;
 		}
+		if (tabId && refused) refuseUnsentTurn();
 	};
 	const whenIdle = () => {
 		if (applying) return;

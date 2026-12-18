@@ -1,4 +1,5 @@
 import type { StoreApi } from "zustand/vanilla";
+import { codedError } from "../../shared/ipc-error-codes";
 import { restartCutsOf } from "../../shared/restart-cuts";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { createAutopilotStore } from "./autopilot";
@@ -32,6 +33,27 @@ export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 		if (switching.get(tabId) === until) switching.delete(tabId);
 	};
 	void until.then(release, release);
+}
+
+// Losing the page's wait does not cancel a selection already in the host's
+// per-tab queue. No further turn may use that runtime's old label until the
+// host answers, or a newer pick commits. A rejected retry proves nothing
+// about the earlier request.
+const modelRequests = new WeakMap<SessionRuntime, object>();
+export function beginModelRequest(tabId: string) {
+	const runtime = sessionRuntime(tabId);
+	const token = {};
+	const previous = runtime && modelRequests.get(runtime);
+	if (runtime) modelRequests.set(runtime, token);
+	const current = () => runtime !== null && sessionRuntime(tabId) === runtime && modelRequests.get(runtime) === token;
+	return {
+		current,
+		settle(committed: boolean) {
+			if (!runtime || !current()) return;
+			if (!committed && previous) modelRequests.set(runtime, previous);
+			else modelRequests.delete(runtime);
+		},
+	};
 }
 
 const SESSION_CHANGING_COMMANDS = new Set<RpcCommand["type"]>([
@@ -99,6 +121,8 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 			: tabReady(tabId);
 		const dispatch = async (): Promise<RpcResponse> => {
 			if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
+			if (submitsTurn && modelRequests.has(runtime))
+				throw codedError("sidecar_not_ready", "Model change unconfirmed. Select the model again before sending.");
 			if (
 				(rpcCommand.type === "get_model_roles" || rpcCommand.type === "agent_control_review") &&
 				!supportsSessionRead(tabId, rpcCommand.type)
