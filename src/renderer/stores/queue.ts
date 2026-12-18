@@ -41,6 +41,8 @@ interface PendingPrompt {
 	lane?: QueueLane;
 	settledAt?: number;
 	acknowledged?: boolean;
+	uploading?: () => boolean;
+	displayId?: string;
 }
 
 /** An edited message sent again: its new chip, whenever a snapshot first lists it, is where the edit landed. */
@@ -65,7 +67,11 @@ export interface QueueStore {
 	/** Apply an authoritative queue_update frame. */
 	setFromFrame: (snapshot: RpcGetQueueResult) => void;
 	/** Claim a new row once, in dispatch order within its lane. Cancel on refusal. */
-	expectPrompt: (echo: AgentMessage, lane: QueueLane) => (outcome: PromptSettlement) => void;
+	expectPrompt: (
+		echo: AgentMessage,
+		lane: QueueLane,
+		uploading?: () => boolean,
+	) => (outcome: PromptSettlement) => void;
 	/** A process restart replaced the queue while the original send was still outstanding. */
 	recoverReceipts: (snapshot: RpcGetQueueResult) => void;
 	/**
@@ -80,6 +86,11 @@ export interface QueueStore {
 	 */
 	expectEdited: (text: string, lane: QueueLane) => () => void;
 	noteMoved: (moved: QueueMoved) => void;
+}
+
+function withPictures(item: RpcQueuedMessage, images: ImageContent[] | undefined): RpcQueuedMessage {
+	const text = item.text === IMAGE_ONLY_CHIP ? queueChipLabel(item.text, images?.length ?? 0) : item.text;
+	return text === item.text && !images ? item : { ...item, text, ...(images ? { images } : {}) };
 }
 
 export const createQueueStore = (command: TabCommand = activeTabCommand) => {
@@ -112,18 +123,23 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 		const imageId = item.images?.[0]?.clientMessageId;
 		if (replay && !imageId) return;
 		observed.add(item.id);
-		const index = pending.findIndex(entry => {
-			if (replay && entry.images[0]?.clientMessageId !== imageId) return false;
-			if (entry.lane && entry.lane !== lane) return false;
-			// Stock's text-only chip can display pictures after the RPC has
-			// accepted them. Its caption alone cannot acknowledge an upload.
-			if (!entry.echo) return entry.text === (item.text || IMAGE_ONLY_CHIP);
-			return matchesQueuedPrompt(entry.echo, item, entry.acknowledged ? "display" : "receipt");
-		});
-		if (index < 0) return;
-		const [entry] = pending.splice(index, 1);
-		if (entry.echo && !entry.acknowledged) confirmPromptDelivery(entry.echo);
-		return entry;
+		for (const [index, entry] of pending.entries()) {
+			if (replay && entry.images[0]?.clientMessageId !== imageId) continue;
+			if (entry.lane && entry.lane !== lane) continue;
+			if (!entry.echo) {
+				if (entry.text !== (item.text || IMAGE_ONLY_CHIP)) continue;
+			} else if (!item.images && entry.images.length && !entry.acknowledged) {
+				// Stock can name the chip before answering the RPC. Reserve just
+				// its display position, never a receipt, and only after dispatch.
+				if (entry.settledAt !== undefined || entry.displayId || entry.uploading?.()) continue;
+				if (!matchesQueuedPrompt(entry.echo, item, "display")) continue;
+				entry.displayId = item.id;
+				return;
+			} else if (!matchesQueuedPrompt(entry.echo, item, entry.acknowledged ? "display" : "receipt")) continue;
+			pending.splice(index, 1);
+			if (entry.echo && !entry.acknowledged) confirmPromptDelivery(entry.echo);
+			return entry;
+		}
 	}
 	/** Pictures by chip id, and the text each chip had in the last snapshot (an edit changes it and drops them). */
 	const imagesById = new Map<string, ImageContent[]>();
@@ -146,8 +162,7 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 						images ??= expected.images;
 						imagesById.set(item.id, images);
 					}
-					const text = item.text === IMAGE_ONLY_CHIP ? queueChipLabel(item.text, images?.length ?? 0) : item.text;
-					return text === item.text && !images ? item : { ...item, text, ...(images ? { images } : {}) };
+					return withPictures(item, images);
 				}),
 			);
 			textById = nextText;
@@ -200,23 +215,36 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 			recoverReceipts: snapshot => {
 				for (const lane of LANES) for (const item of snapshot[lane]) claim(lane, item);
 			},
-			expectPrompt: (echo, lane) => {
+			expectPrompt: (echo, lane, uploading) => {
 				const entry: PendingPrompt = {
 					text: userText(echo) || IMAGE_ONLY_CHIP,
 					images: pictures(echo),
 					echo,
 					lane,
+					uploading,
 				};
 				const cancel = register(entry);
 				const stop = onPromptDelivery(echo, cancel, "queue");
 				return outcome => {
-					if (outcome !== "refused") {
+					entry.uploading = undefined;
+					const id = entry.displayId;
+					if (outcome === "waiting" || (outcome === "accepted" && !id)) {
 						entry.settledAt = Date.now();
 						entry.acknowledged = outcome === "accepted";
-					} else {
-						stop();
-						cancel();
+						return;
 					}
+					// Retire the reservation even if the chip drained or was edited.
+					// A subsequent chip with the same caption must never inherit it.
+					stop();
+					if (!pending.includes(entry)) return;
+					cancel();
+					if (outcome !== "accepted" || !id) return;
+					const rows = get()[lane];
+					const row = rows.find(item => item.id === id);
+					if (!row || row.images || textById.get(id) !== entry.text) return;
+					imagesById.set(id, entry.images);
+					const updated = withPictures({ ...row, text: entry.text }, entry.images);
+					set({ [lane]: rows.map(item => (item === row ? updated : item)) });
 				};
 			},
 			expectImages: (text, images) => register({ text, images, settledAt: Date.now() }),

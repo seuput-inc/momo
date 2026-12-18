@@ -298,7 +298,16 @@ export function installOutboxDelivery(): () => void {
 				const before = previous.items.find(old => old.id === item.id);
 				return before === undefined || before.state === "failed";
 			});
-			if (due) deliverOutbox();
+			// The active pass advances past its own successful sends. A failed
+			// head can disappear later, after that pass stopped and disarmed retries.
+			const unblocked = previous.items.some(
+				item =>
+					item.state === "failed" &&
+					!next.items.some(held => held.id === item.id) &&
+					outboxFor(previous.items, item.session)[0]?.id === item.id &&
+					outboxFor(next.items, item.session)[0]?.state === "held",
+			);
+			if (due || unblocked) deliverOutbox();
 		}),
 		useTabsStore.subscribe((next, previous) => {
 			if (next.tabs !== previous.tabs && useOutboxStore.getState().items.length > 0) deliverOutbox();

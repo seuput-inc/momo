@@ -7,8 +7,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcResponse } from "../../shared/rpc-types";
 import { loadLocale, setLanguageOverride } from "../lib/i18n";
+import { sendWithReceipt } from "../lib/prompt-delivery";
 import { routeCommands } from "../test-support/route-commands";
-import { useQueueStore } from "./queue";
+import { createMessagesStore } from "./messages";
+import { createQueueStore, useQueueStore } from "./queue";
 
 const getQueue = vi.fn();
 (globalThis as Record<string, unknown>).window = { omp: { rpc: routeCommands({ getQueue }) } };
@@ -80,6 +82,32 @@ describe("pictures sent into a run", () => {
 	const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
 
 	afterEach(() => setLanguageOverride(null));
+
+	it.each(["before", "after", "refused", "drained"])(
+		"keeps a picture on its first follow-up only (second chip or first reply: %s)",
+		async when => {
+			const queue = createQueueStore();
+			const pictures = [{ ...image, clientMessageId: "photo" }];
+			const pending = createMessagesStore().getState().noteOwnSend("same", pictures);
+			const reply = Promise.withResolvers<RpcResponse>();
+			const sending = sendWithReceipt({ queue, pending, lane: "followUp", request: () => reply.promise });
+			const first = queued("first", "same");
+			const both = { steering: [], followUp: [first, queued("second", "same")] };
+			queue.getState().setFromFrame({ steering: [], followUp: [first] });
+			if (when === "before") queue.getState().setFromFrame(both);
+			if (when === "drained") queue.getState().setFromFrame({ steering: [], followUp: [] });
+			const response: RpcResponse =
+				when === "refused"
+					? { type: "response", command: "follow_up", success: false, error: "refused" }
+					: { type: "response", command: "follow_up", success: true };
+			reply.resolve(response);
+			expect(await sending).toEqual(response);
+			const visible = when !== "refused" && when !== "drained";
+			expect(queue.getState().followUp[0]?.images).toEqual(visible ? pictures : undefined);
+			queue.getState().setFromFrame(both);
+			expect(queue.getState().followUp.map(row => row.images?.length ?? 0)).toEqual(visible ? [1, 0] : [0, 0]);
+		},
+	);
 
 	it("shows a steer's pictures on the chip that carries its text, by id, until the chip leaves", () => {
 		const store = useQueueStore.getState();

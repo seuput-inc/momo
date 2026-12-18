@@ -46,7 +46,6 @@ export async function sendWithReceipt({
 	)
 		return accepted;
 	const received = Promise.withResolvers<RpcResponse>();
-	const settleQueue = queue.getState().expectPrompt(pending, lane);
 	let settlement: PromptSettlement = "refused";
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const deadline = Promise.withResolvers<never>();
@@ -59,13 +58,17 @@ export async function sendWithReceipt({
 	// The ready gate may precede the web upload. While photos are posting
 	// there is no RPC to time out. Give the socket its full budget at dispatch.
 	let uploading = false;
+	const settleQueue = queue.getState().expectPrompt(pending, lane, () => uploading);
 	const stopUploads = trackPromptUpload(
 		pending,
 		() => {
 			uploading = true;
 			clearTimeout(timer);
 		},
-		startDeadline,
+		() => {
+			uploading = false;
+			startDeadline();
+		},
 	);
 	const accept = (reply = accepted) => {
 		received.resolve(reply);
