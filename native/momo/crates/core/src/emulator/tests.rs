@@ -22,7 +22,7 @@ fn scratch(name: &str) -> PathBuf {
 /// A tool on a test's PATH: `body` as a shell script.
 #[cfg(unix)]
 fn script(dir: &Path, name: &str, body: &str) {
-    momo_base::run::test_support::write_script(
+    momo_base::test_script::write_script(
         dir,
         name,
         &format!("#!/bin/sh\nD='{}'\n{body}", dir.display()),

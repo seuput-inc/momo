@@ -40,6 +40,8 @@ mod surrogates;
 pub mod sys;
 pub mod tailscale;
 pub mod termhistory;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod test_script;
 pub mod trackers;
 #[cfg(windows)]
 pub mod user_app;

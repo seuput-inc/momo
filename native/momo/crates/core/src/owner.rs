@@ -729,7 +729,7 @@ mod tests {
     #[cfg(unix)]
     fn waiting_core() -> (tempfile::TempDir, std::path::PathBuf) {
         let temp = tempfile::tempdir().unwrap();
-        momo_base::run::test_support::write_script(
+        momo_base::test_script::write_script(
             temp.path(),
             "core",
             "#!/bin/sh\necho ready\nread line\n",

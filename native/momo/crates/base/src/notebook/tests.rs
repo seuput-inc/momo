@@ -108,7 +108,7 @@ fn ready_and_missing_set_the_state_and_outputs_wait_for_the_view() {
 }
 
 #[cfg(unix)]
-use crate::run::test_support::write_script;
+use crate::test_script::write_script;
 
 /// A stand-in for Python: it ignores the bridge it is handed and speaks the bridge's protocol. The core runs it with
 /// `PATH` set to its own folder alone (the kernel gets main's PATH), so it uses the shell's builtins only.
