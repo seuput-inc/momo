@@ -11,6 +11,7 @@ import {
 	checkCompilerInputs,
 	checkNative,
 	fingerprintEnv,
+	nativeBuildArgs,
 	parseWorktreeList,
 	REPO_ROOT,
 	readBuildRecord,
@@ -27,6 +28,13 @@ afterEach(() => {
 
 it("resolves the staging directory under the checkout cache", () => {
 	expect(stagedDir()).toBe(path.join(REPO_ROOT, ".cache", "momo-bin", `${process.platform}-${process.arch}`));
+});
+
+it("optimizes only momo-base on Windows and preserves the release profile on the other runners", () => {
+	const release = ["build", "--locked", "--release", "--workspace"];
+	expect(nativeBuildArgs("win32")).toEqual([...release, "--config", "profile.release.package.momo-base.opt-level=1"]);
+	expect(nativeBuildArgs("darwin")).toEqual(release);
+	expect(nativeBuildArgs("linux")).toEqual(release);
 });
 
 it("reuses the native release build for integration-test and shell changes, not for inputs to either binary", () => {
