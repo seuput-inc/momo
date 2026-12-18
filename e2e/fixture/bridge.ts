@@ -20,6 +20,7 @@ export function removeBridgeAddress(address: string): void {
 export async function bridgeRequest<T>(
 	address: string,
 	method:
+		| "agent_control.bot"
 		| "agent_control.item_notice"
 		| "browser.relay_start"
 		| "browser.relay_stop"
