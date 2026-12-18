@@ -1,10 +1,12 @@
 //! The `momo-core` binary: serves the core's methods over stdio until its stdin closes, then exits 0. Only frames go
-//! to stdout; diagnostics go to stderr as plain lines. The processes it starts end with it: on Windows through the job
-//! object it joins first; on POSIX its owner kills its process group once it is gone. Its stdio is its owner's
-//! (`owner.rs`) when `MOMO_STDIO_OWNER` is set; main then speaks over its own connection (`clients.rs`). Run by ssh
-//! as its askpass helper instead (`ssh/askpass.rs`), it asks the core that started that ssh and prints the answer. Run
-//! with `--supervise` (`supervise.rs`), it holds one command for main and ends its tree when main's pipe closes; with
-//! `--own`, it is the owner of the cores its parent asks for over its stdio (`owner.rs`, where no shell is).
+//! to stdout; diagnostics go to stderr as plain lines, a panic or a slow hub job as one structured line each
+//! (`momo_base::stderr_event`), which the shell logs (`tauri-shell/src/core_stderr.rs`). The processes it starts end
+//! with it: on Windows through the job object it joins first; on POSIX its owner kills its process group once it is
+//! gone. Its stdio is its owner's (`owner.rs`) when `MOMO_STDIO_OWNER` is set; main then speaks over its own
+//! connection (`clients.rs`). Run by ssh as its askpass helper instead (`ssh/askpass.rs`), it asks the core that
+//! started that ssh and prints the answer. Run with `--supervise` (`supervise.rs`), it holds one command for main and
+//! ends its tree when main's pipe closes; with `--own`, it is the owner of the cores its parent asks for over its
+//! stdio (`owner.rs`, where no shell is).
 
 use std::process::ExitCode;
 
@@ -63,6 +65,11 @@ fn main() -> ExitCode {
     if mcp_hub && args.next().is_some() {
         eprintln!("--mcp-hub takes no arguments");
         return ExitCode::FAILURE;
+    }
+    // A panic on any of the core's threads is one structured stderr line (thread, location, message, backtrace) that
+    // its owner logs as `core.panic` (`stderr_event.rs`). The MCP hub's stderr is omp's, which reads plain text.
+    if !mcp_hub {
+        momo_base::stderr_event::install_panic_hook();
     }
     let mut builder = if mcp_hub {
         tokio::runtime::Builder::new_current_thread()

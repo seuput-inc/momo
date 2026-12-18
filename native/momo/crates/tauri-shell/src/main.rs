@@ -19,6 +19,7 @@ mod conn;
 mod core_ipc;
 mod core_pages;
 mod core_shell;
+mod core_stderr;
 mod cores;
 mod diagnostic_bundle_name;
 #[cfg(any(windows, test))]
@@ -1558,7 +1559,7 @@ fn end_on_signal(why: &'static str) {
     log::log("signal.forced", json!({"why":why,"previewGroups":groups}));
     cores::end_all();
     log::log("exit", json!({"code":1}));
-    log::flush_on_exit();
+    log::ended(1);
     std::process::exit(1);
 }
 async fn profile_ipc(
@@ -1941,7 +1942,8 @@ fn main() {
             1
         }
     };
-    log::flush_on_exit();
+    // Every launch's last line, also one that failed or handed its arguments to the running shell.
+    log::ended(code);
     std::process::exit(code);
 }
 fn run() -> Result<i32, Box<dyn std::error::Error>> {
@@ -2260,15 +2262,7 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
         _ => {}
     });
     runtime().stop_instance.store(true, Ordering::SeqCst);
-    drop(conn::connect(&instance_name)?);
-    if let Some(thread) = runtime()
-        .instance_thread
-        .lock()
-        .expect("instance thread")
-        .take()
-    {
-        thread.join().map_err(|_| "instance listener panicked")?;
-    }
+    stop_instance_listener(&instance_name);
     if let Some(args) = runtime().relaunch.lock().expect("relaunch").take() {
         match std::process::Command::new(exe)
             .args(&args)
@@ -2282,8 +2276,32 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
             }
         }
     }
-    log::log("shell.ended", json!({"code":code}));
     Ok(code)
+}
+
+/// Wakes the second-launch listener so it stops and gives the name up (a relaunch binds it next). The app has already
+/// ended here, so a failure is logged and never turns the run into a failed one: a connect that fails (the listener
+/// already stopped, or Windows found no free pipe instance) made the whole quit end as `shell.failed` with code 1, and
+/// a listener nothing woke is not waited for.
+fn stop_instance_listener(instance_name: &str) {
+    let woken = conn::connect(instance_name).map(drop);
+    if let Err(error) = &woken {
+        log::log("instance.stopFailed", json!({"error":error.to_string()}));
+    }
+    let thread = runtime()
+        .instance_thread
+        .lock()
+        .expect("instance thread")
+        .take();
+    if let Some(thread) = thread
+        && (woken.is_ok() || thread.is_finished())
+        && thread.join().is_err()
+    {
+        log::log(
+            "instance.stopFailed",
+            json!({"error":"the listener panicked"}),
+        );
+    }
 }
 
 fn defer_app_load(mut call: host::Call) -> Option<host::Call> {

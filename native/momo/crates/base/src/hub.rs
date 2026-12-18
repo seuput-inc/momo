@@ -21,7 +21,11 @@
 //!
 //! **Busy.** While one job has held the hub thread for a beat (250 ms) or more, every connection's writer sends
 //! `{"busy": {ms, request}}` each beat, outside that ordered list (`busy_line`): main keeps waiting on a core that
-//! says so, up to its limit, and names the job (its request, or 0: the core's own) when it gives up.
+//! says so, up to its limit, and names the job (its request, or 0: the core's own) when it gives up. Such a job is
+//! written down once it ended (`hub.slow {kind, method, ms, jobMs, request}`, a structured stderr line the shell logs as
+//! `core.hub.slow`, `stderr_event.rs`): main's request by its instance's kind and method, the core's own as `core`
+//! (`job`, or `tasks` for woken tasks alone). At most `SLOW_LINES` a minute; the rest are counted into the next line's
+//! `suppressed`.
 //!
 //! **Connection.** Main names a private socket (Unix) or pipe (Windows) and a token in the core's environment
 //! (`MOMO_HUB`, `MOMO_HUB_TOKEN`); the core listens there from its start (`listen_from_env`). The first line of a
@@ -223,16 +227,125 @@ fn run(mut queue: mpsc::UnboundedReceiver<Job>) {
                 },
                 () = ready.notify.notified() => None,
             };
+            let began = Instant::now();
             BUSY_SINCE.store(since_epoch_ms() + 1, Ordering::Relaxed);
+            let posted = job.is_some();
             if let Some(job) = job {
                 job();
             }
+            let job_ms = millis(began.elapsed());
             drain();
             flush();
+            let ms = millis(began.elapsed());
+            let request = BUSY_REQUEST.load(Ordering::Relaxed);
+            if let Some(fields) = slow_line(posted, ms, job_ms, since_epoch_ms(), request) {
+                crate::stderr_event::write("hub.slow", fields);
+            }
             BUSY_REQUEST.store(0, Ordering::Relaxed);
             BUSY_SINCE.store(0, Ordering::Relaxed);
         }
     });
+}
+
+fn millis(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The slow-job line of the job that just ended (`ms` with its microtasks and what went out, `job_ms` its own part,
+/// main's `request` or 0), or None for a job under a beat or past this window's lines. Takes the job's label, so the
+/// next job starts without one.
+fn slow_line(posted: bool, ms: u64, job_ms: u64, now_ms: u64, request: u64) -> Option<Value> {
+    let label = LABEL
+        .with(RefCell::take)
+        .unwrap_or_else(|| Label::own(posted));
+    if ms < millis(BEAT) {
+        return None;
+    }
+    SLOW.with(|slow| slow.borrow_mut().note(now_ms, &label, ms, job_ms, request))
+}
+
+/// What the hub thread's current job runs, for its slow-job line: main's request by its instance's kind and method, or
+/// the core's own (`core`).
+#[derive(Clone, Debug, PartialEq)]
+struct Label {
+    kind: &'static str,
+    method: String,
+}
+
+impl Label {
+    fn new(kind: &'static str, method: impl Into<String>) -> Label {
+        Label {
+            kind,
+            method: method.into(),
+        }
+    }
+
+    /// A job of the core's own: one posted to the hub (a connection's bookkeeping, a rule's), or a wake of its tasks.
+    fn own(posted: bool) -> Label {
+        Label::new("core", if posted { "job" } else { "tasks" })
+    }
+}
+
+thread_local! {
+    /// The current job's label, set by `handle`; none for a job of the core's own.
+    static LABEL: RefCell<Option<Label>> = const { RefCell::new(None) };
+    static SLOW: RefCell<SlowLog> = const {
+        RefCell::new(SlowLog {
+            window: None,
+            written: 0,
+            suppressed: 0,
+        })
+    };
+}
+
+/// How many slow-job lines a window may write; past it they are counted into the next line's `suppressed`.
+const SLOW_LINES: u32 = 20;
+const SLOW_WINDOW_MS: u64 = 60_000;
+
+/// The slow-job lines' limit: `SLOW_LINES` per `SLOW_WINDOW_MS`, so a hub that stalls on every job cannot flood the log.
+#[derive(Debug, Default)]
+struct SlowLog {
+    window: Option<u64>,
+    written: u32,
+    suppressed: u64,
+}
+
+impl SlowLog {
+    /// The fields of the line for a job `label` that held the hub thread `ms` (its own part `job_ms`) and ended at
+    /// `now_ms`, or None while this window's lines are spent.
+    fn note(
+        &mut self,
+        now_ms: u64,
+        label: &Label,
+        ms: u64,
+        job_ms: u64,
+        request: u64,
+    ) -> Option<Value> {
+        if self
+            .window
+            .is_none_or(|start| now_ms.saturating_sub(start) >= SLOW_WINDOW_MS)
+        {
+            self.window = Some(now_ms);
+            self.written = 0;
+        }
+        if self.written >= SLOW_LINES {
+            self.suppressed += 1;
+            return None;
+        }
+        self.written += 1;
+        let mut fields = serde_json::json!({
+            "kind": label.kind,
+            "method": label.method,
+            "ms": ms,
+            "jobMs": job_ms,
+            "request": request,
+        });
+        let suppressed = std::mem::take(&mut self.suppressed);
+        if suppressed > 0 {
+            fields["suppressed"] = suppressed.into();
+        }
+        Some(fields)
+    }
 }
 
 /// Polls every ready task until none is: the microtasks of the job that just ran.
@@ -653,21 +766,42 @@ fn prepare(bytes: &[u8]) -> serde_json::Result<(u64, Result<Command, Fault>)> {
 /// Runs one request on the hub thread. Its answer is queued now (`Now`) or by its continuation (`Later`).
 fn handle(conn: ConnId, id: u64, command: Result<Command, Fault>) {
     BUSY_REQUEST.store(id, Ordering::Relaxed);
+    let label = |kind: &'static str, method: String| {
+        LABEL.with(|slot| *slot.borrow_mut() = Some(Label::new(kind, method)));
+    };
+    let kind_of_instance =
+        |id: u64| with_hub(|hub| hub.instances.get(&id).map(|instance| instance.kind));
     let outcome = match command {
-        Err(fault) => Outcome::Now(Err(fault)),
-        Ok(Command::Open(params)) => Outcome::Now(open(conn, params)),
+        Err(fault) => {
+            label("hub", "invalid".into());
+            Outcome::Now(Err(fault))
+        }
+        Ok(Command::Open(params)) => {
+            label(
+                kind_of(&params.kind).map_or("hub", |kind| kind.name),
+                "open".into(),
+            );
+            Outcome::Now(open(conn, params))
+        }
         Ok(Command::Call(call)) => {
-            let kind = with_hub(|hub| hub.instances.get(&call.to).map(|instance| instance.kind));
-            match kind {
+            let kind = kind_of_instance(call.to);
+            let outcome = match kind {
                 Some(kind) => (kind.call)(call.to, &call.method, &call.params),
                 None => Outcome::fault("no_instance", format!("No instance {}", call.to)),
-            }
+            };
+            label(kind.map_or("hub", |kind| kind.name), call.method);
+            outcome
         }
         Ok(Command::Close(close)) => {
+            label(
+                kind_of_instance(close.id).map_or("hub", |kind| kind.name),
+                "close".into(),
+            );
             close_instance(close.id);
             Outcome::done()
         }
         Ok(Command::Answer(params)) => {
+            label("hub", "answer".into());
             let waiting = with_hub(|hub| hub.asks.remove(&params.ask));
             // An answer to an ask nobody waits for any more (its instance closed) is dropped.
             if let Some((_, waiting)) = waiting {
@@ -683,7 +817,10 @@ fn handle(conn: ConnId, id: u64, command: Result<Command, Fault>) {
             Outcome::done()
         }
         // A barrier: answered once every job before it ran, so main has handled all they told it when it returns.
-        Ok(Command::Sync) => Outcome::done(),
+        Ok(Command::Sync) => {
+            label("hub", "sync".into());
+            Outcome::done()
+        }
     };
     match outcome {
         Outcome::Now(result) => answer(conn, id, result),
@@ -827,6 +964,101 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn probe_open(_: u64, _: &RawValue, _: Out) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    fn probe_call(_: u64, _: &str, _: &RawValue) -> Outcome {
+        Outcome::done()
+    }
+
+    fn probe_close(_: u64) {}
+
+    static PROBE: Kind = Kind {
+        name: "probe-kind",
+        open: probe_open,
+        call: probe_call,
+        close: probe_close,
+    };
+
+    fn taken_label() -> Option<Label> {
+        LABEL.with(RefCell::take)
+    }
+
+    #[test]
+    fn each_request_names_its_job_by_its_instance_s_kind_and_method() {
+        // The test thread is its own hub thread: its instances and labels are its own.
+        let opts = serde_json::value::to_raw_value(&Value::Null).unwrap();
+        open_instance(&PROBE, 900_001, &opts, 0, None).unwrap();
+        let call = |to: u64, method: &str| {
+            let raw =
+                serde_json::value::to_raw_value(&json!({"to": to, "method": method, "params": {}}))
+                    .unwrap();
+            params::<CallParams>(&raw).map(Command::Call)
+        };
+        handle(0, 5, call(900_001, "acquire"));
+        assert_eq!(taken_label(), Some(Label::new("probe-kind", "acquire")));
+        handle(0, 6, call(900_002, "acquire"));
+        assert_eq!(taken_label(), Some(Label::new("hub", "acquire")));
+        handle(0, 7, Ok(Command::Sync));
+        assert_eq!(taken_label(), Some(Label::new("hub", "sync")));
+        handle(0, 8, Err(Fault::new("no_method", "x")));
+        assert_eq!(taken_label(), Some(Label::new("hub", "invalid")));
+        handle(0, 9, Ok(Command::Close(CloseParams { id: 900_001 })));
+        assert_eq!(taken_label(), Some(Label::new("probe-kind", "close")));
+        assert!(with_hub(|hub| !hub.instances.contains_key(&900_001)));
+    }
+
+    #[test]
+    fn a_job_past_a_beat_is_written_with_its_label_and_a_quick_one_is_not() {
+        LABEL.with(|label| *label.borrow_mut() = Some(Label::new("pool", "acquire")));
+        assert_eq!(slow_line(true, 249, 249, 1_000, 4), None);
+        // The quick job's label went with it: the next is the core's own.
+        assert_eq!(
+            slow_line(false, 900, 0, 1_000, 0),
+            Some(json!({"kind": "core", "method": "tasks", "ms": 900, "jobMs": 0, "request": 0}))
+        );
+        assert_eq!(slow_line(true, 300, 10, 1_000, 0).unwrap()["method"], "job");
+        LABEL.with(|label| *label.borrow_mut() = Some(Label::new("pool", "acquire")));
+        assert_eq!(
+            slow_line(true, 250, 240, 1_000, 12),
+            Some(
+                json!({"kind": "pool", "method": "acquire", "ms": 250, "jobMs": 240, "request": 12})
+            )
+        );
+    }
+
+    #[test]
+    fn slow_job_lines_are_limited_per_window_and_count_what_they_skip() {
+        let mut slow = SlowLog::default();
+        let label = Label::new("pool", "acquire");
+        for at in 0..u64::from(SLOW_LINES) {
+            let line = slow.note(1_000 + at, &label, 300, 280, 9).unwrap();
+            assert_eq!(
+                (line["ms"].clone(), line.get("suppressed")),
+                (json!(300), None)
+            );
+        }
+        assert_eq!(slow.note(2_000, &label, 400, 1, 9), None);
+        assert_eq!(
+            slow.note(1_000 + SLOW_WINDOW_MS - 1, &label, 400, 1, 9),
+            None
+        );
+        assert_eq!(
+            slow.note(1_000 + SLOW_WINDOW_MS, &label, 500, 2, 10),
+            Some(
+                json!({"kind": "pool", "method": "acquire", "ms": 500, "jobMs": 2, "request": 10, "suppressed": 2})
+            )
+        );
+        assert_eq!(
+            slow.note(1_001 + SLOW_WINDOW_MS, &label, 260, 2, 11)
+                .unwrap()
+                .get("suppressed"),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn preparing_oversized_answers_keeps_the_request_id_and_parameter_errors() {

@@ -288,12 +288,12 @@ impl Owner {
             }
             let sink = Arc::clone(&owner.sink);
             thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                read_stderr(stderr, |line| {
                     sink(
                         "core.stderr",
                         json!({"generation": generation, "line": line}),
                     );
-                }
+                });
             });
             let watcher = Arc::clone(&owner);
             thread::spawn(move || watcher.watch(generation, core));
@@ -476,6 +476,42 @@ fn kill_tree(core: &Core) {
     let exited = core.exited.relock();
     if !*exited {
         terminate(core);
+    }
+}
+
+/// The longest stderr line handed on, in bytes; the rest of a longer one is dropped up to its line break.
+const MAX_STDERR_LINE: usize = 64 * 1024;
+
+/// A core's stderr, one line at a time (its line break, and a `\r` before it, taken off), until it ends. A line that is
+/// not UTF-8 is read lossily: stopping there, as `lines()` did, left every later line unread and the pipe undrained, so
+/// the core blocked on its next diagnostic once the pipe was full. One past `MAX_STDERR_LINE` bytes is cut there.
+fn read_stderr(stderr: impl std::io::Read, mut line: impl FnMut(String)) {
+    use std::io::Read as _;
+    let mut reader = BufReader::new(stderr);
+    let mut bytes = Vec::new();
+    let mut skipping = false;
+    loop {
+        bytes.clear();
+        let limit = MAX_STDERR_LINE as u64 + 1;
+        match (&mut reader).take(limit).read_until(b'\n', &mut bytes) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let ended = bytes.last() == Some(&b'\n');
+        if skipping {
+            skipping = !ended;
+            continue;
+        }
+        if ended {
+            bytes.pop();
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+        } else if bytes.len() > MAX_STDERR_LINE {
+            skipping = true;
+            bytes.truncate(MAX_STDERR_LINE);
+        }
+        line(String::from_utf8_lossy(&bytes).into_owned());
     }
 }
 
@@ -851,6 +887,20 @@ mod tests {
                 (7, 0, "ended".to_owned(), 0, Vec::new())
             ]
         );
+    }
+
+    #[test]
+    fn stderr_is_read_to_its_end_through_bytes_that_are_not_utf8_and_overlong_lines() {
+        let mut input = b"first\r\nnot \xff utf-8\n".to_vec();
+        input.extend(std::iter::repeat_n(b'x', MAX_STDERR_LINE + 10));
+        input.extend(b"\nlast without a break");
+        let mut lines = Vec::new();
+        read_stderr(std::io::Cursor::new(input), |line| lines.push(line));
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], "first");
+        assert_eq!(lines[1], "not \u{fffd} utf-8");
+        assert_eq!(lines[2], "x".repeat(MAX_STDERR_LINE));
+        assert_eq!(lines[3], "last without a break");
     }
 
     #[test]
