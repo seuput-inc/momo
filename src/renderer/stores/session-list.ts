@@ -14,7 +14,8 @@
  * - The loading state shows ONLY on the initial load.
  * - SessionIndex watcher events fire per session-file append (constantly
  *   while agents stream), so event-driven reads are DEBOUNCED (trailing
- *   350ms) and update silently — NO animation on background churn.
+ *   350ms) and update silently — NO animation on background churn. Changes
+ *   that never rest are read every 2 s instead (`REFRESH_MAX_WAIT_MS`).
  * - One read in flight per feed; a refresh asked for meanwhile runs once
  *   after it, so the last change is never missed.
  * - Rows whose path, modified time, size, title and kind are unchanged keep
@@ -60,6 +61,11 @@ interface ManagedSessionListFeed extends SessionListFeed {
 }
 
 const REFRESH_DEBOUNCE_MS = 350;
+/**
+ * Changes that keep coming put their read off no longer than this: a paired host at work announces one about every
+ * 300 ms, so waiting for quiet alone kept an old (or empty) list on screen for as long as it worked.
+ */
+const REFRESH_MAX_WAIT_MS = 2_000;
 
 const INITIAL_STATE: SessionListState = { sessions: [], isLoading: true, live: false, error: null };
 /** The index is the newest rows only: the sidebar groups and pages what it shows, and the live read brings the rest. */
@@ -136,6 +142,10 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 	let inFlight = false;
 	let queued = false;
 	let debounceTimer: number | undefined;
+	/** Runs from the first change still waiting for its read, and is not put off by the ones after it. */
+	let maxWaitTimer: number | undefined;
+	/** The longest wait ran out while a read was under way: the next one is due, after a rest of its own. */
+	let overdue = false;
 	let retryTimer: number | undefined;
 	/** Failed reads in a row while held: each retry waits longer (`READ_RETRY_MS`, doubled, at most `READ_RETRY_MAX_MS`). */
 	let failures = 0;
@@ -202,6 +212,28 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 	const read = (): Promise<SessionInfo[] | VersionedSessionList> =>
 		scope === "global" ? window.omp.sessions.listShared(device) : window.omp.sessions.list(scope, device);
 
+	const dropPendingRead = (): void => {
+		window.clearTimeout(debounceTimer);
+		window.clearTimeout(maxWaitTimer);
+		maxWaitTimer = undefined;
+		overdue = false;
+	};
+
+	/** Read once the changes rest, or at the latest after {@link REFRESH_MAX_WAIT_MS} of them. */
+	const refreshSoon = (): void => {
+		window.clearTimeout(debounceTimer);
+		debounceTimer = window.setTimeout(() => {
+			dropPendingRead();
+			refresh();
+		}, REFRESH_DEBOUNCE_MS);
+		maxWaitTimer ??= window.setTimeout(() => {
+			dropPendingRead();
+			// Queued behind a slow read it would start the moment that one ends, and reads would never pause.
+			if (inFlight) overdue = true;
+			else refresh();
+		}, REFRESH_MAX_WAIT_MS);
+	};
+
 	const refresh = (showSpinner = false): void => {
 		if (showSpinner && !loaded && !store.getState().isLoading && store.getState().sessions.length === 0)
 			store.setState({ isLoading: true });
@@ -259,9 +291,14 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 				activeWaiters = [];
 				inFlight = false;
 				announced = null;
-				if (!queued) return;
-				queued = false;
-				refresh();
+				if (queued) {
+					queued = false;
+					overdue = false;
+					refresh();
+				} else if (overdue) {
+					dropPendingRead();
+					refreshSoon();
+				}
 			});
 	};
 
@@ -294,8 +331,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 					return;
 				}
 				if (delta && copy?.version === delta.version) return;
-				window.clearTimeout(debounceTimer);
-				debounceTimer = window.setTimeout(() => refresh(), REFRESH_DEBOUNCE_MS);
+				refreshSoon();
 			});
 			refresh(true);
 			heldRefreshes.add(refreshHeld);
@@ -303,7 +339,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 		return () => {
 			holders--;
 			if (holders > 0) return;
-			window.clearTimeout(debounceTimer);
+			dropPendingRead();
 			window.clearTimeout(retryTimer);
 			failures = 0;
 			unsubscribe?.();
@@ -332,7 +368,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			queued = false;
 			copy = null;
 			announced = null;
-			window.clearTimeout(debounceTimer);
+			dropPendingRead();
 			window.clearTimeout(retryTimer);
 			failures = 0;
 			store.setState({ sessions: store.getState().sessions.filter(session => session.path !== path) });

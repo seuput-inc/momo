@@ -414,38 +414,74 @@ fn scan(key: &str) -> std::sync::Arc<Scan> {
     cell
 }
 
+/// Every ask of one generation shares one read. An ask that waited for a read that failed reads in its place.
 async fn read(key: &str, run: impl Future<Output = Result<Value, Fault>>) -> Result<Value, Fault> {
-    let mut before = publication(key, None).await?;
-    if before["fresh"] == true {
-        return Ok(before["copy"].take());
-    }
-    let cell = scan(&format!("{key}:{}:{}", before["id"], before["generation"]));
-    let copy = cell
-        .get_or_try_init(|| async {
-            let mut data = run.await?;
-            if !before.is_null() {
-                let mut after = publication(
-                    key,
-                    Some(
-                        json!({"id":before["id"],"generation":before["generation"],"catalog":data}),
-                    ),
-                )
-                .await?;
-                if !after["copy"].is_null() {
-                    return Ok(after["copy"].take());
+    let mut run = std::pin::pin!(run);
+    let place = |at: &Value| format!("{key}:{}:{}", at["id"], at["generation"]);
+    loop {
+        let mut before = publication(key, None).await?;
+        if before["fresh"] == true {
+            return Ok(before["copy"].take());
+        }
+        let cell = scan(&place(&before));
+        let shared = cell
+            .get_or_try_init(|| async {
+                if key.starts_with("peer:") {
+                    // The failed read ended the mark that keeps a change from refusing this one's answer, and the
+                    // generation may have moved on. Asking again marks it; a newer generation has its own shared read.
+                    let now = publication(key, None).await?;
+                    if now["fresh"] == true || place(&now) != place(&before) {
+                        return Err(None);
+                    }
                 }
-            }
-            if let Some(fields) = data.as_object_mut() {
-                fields.remove("hostVersion");
-            }
-            // An unattended desktop can read before any mirror has attached.
-            // Never use another feed's epoch for these rows.
-            let digest = crate::sha256_hex(&serde_json::to_vec(&data).map_err(Fault::internal)?);
-            data["version"] = json!(format!("{}.1", &digest[..16]));
-            Ok::<Value, Fault>(data)
-        })
-        .await?;
-    Ok(copy.clone())
+                let mut data = match run.as_mut().await {
+                    Ok(data) => data,
+                    Err(error) => {
+                        // The host's next change must not wait for an answer that never comes.
+                        if key.starts_with("peer:") {
+                            let failed = json!({"id":before["id"],"generation":before["generation"],"failed":true});
+                            let _ = publication(key, Some(failed)).await;
+                        }
+                        return Err(Some(error));
+                    }
+                };
+                if !before.is_null() {
+                    let mut after = publication(
+                        key,
+                        Some(
+                            json!({"id":before["id"],"generation":before["generation"],"catalog":data}),
+                        ),
+                    )
+                    .await?;
+                    if !after["copy"].is_null() {
+                        return Ok(after["copy"].take());
+                    }
+                }
+                if let Some(fields) = data.as_object_mut() {
+                    fields.remove("hostVersion");
+                }
+                // An unattended desktop can read before any mirror has attached.
+                // Never use another feed's epoch for these rows.
+                let digest = crate::sha256_hex(&serde_json::to_vec(&data).map_err(Fault::internal)?);
+                data["version"] = json!(format!("{}.1", &digest[..16]));
+                Ok::<Value, Option<Fault>>(data)
+            })
+            .await;
+        match shared {
+            Ok(copy) => return Ok(copy.clone()),
+            Err(Some(error)) => return Err(error),
+            Err(None) => {}
+        }
+    }
+}
+
+/// [`read`] with a scripted host, for `momo-core`'s tests: the list state it asks is that crate's.
+#[cfg(feature = "test-support")]
+pub async fn read_shared(
+    key: &str,
+    run: impl Future<Output = Result<Value, Fault>>,
+) -> Result<Value, Fault> {
+    read(key, run).await
 }
 
 pub(super) async fn stock_rows(ctx: &IpcContext, index: &Binding) -> Result<Value, Fault> {

@@ -61,6 +61,8 @@ struct List {
     page: Option<String>,
     epoch: String,
     state: Checkpoint,
+    /// The generation at which a paired host's list is being read.
+    reading: Option<i64>,
     copy: Catalog,
     // V8's Date.parse of the host's modified strings. A legacy host may use a non-ISO spelling.
     dates: HashMap<String, i64>,
@@ -84,6 +86,7 @@ fn open(id: u64, raw: &RawValue, out: Out) -> Result<(), Fault> {
         page: args.page,
         epoch: args.epoch,
         state: args.checkpoint.unwrap_or_default(),
+        reading: None,
         copy,
         dates,
     };
@@ -106,6 +109,7 @@ pub(super) fn attach(key: String, events: Events) {
                 epoch: crate::web::uploads::uuid(),
                 out: Target::Desktop(events),
                 state: Checkpoint::default(),
+                reading: None,
                 copy: Catalog::default(),
                 dates: HashMap::new(),
             },
@@ -155,12 +159,14 @@ pub(super) fn remote_change(device: &str, data: Value) {
         }
         row_dates(&d.set)
     });
-    // A gap invalidates the generation even if its read has not returned yet.
+    // A gap invalidates the copy. The read under way still answers it: refusing that answer would leave the
+    // device without a list for as long as the host keeps changing. `finish_read` asks once more if it came late.
     desktop(&format!("peer:{device}"), |list| {
+        let reading = list.reading == Some(list.state.generation);
         list.host_changed(Change {
             delta,
             dates,
-            reading: false,
+            reading,
         })
     });
 }
@@ -195,8 +201,12 @@ pub(super) fn publication(key: &str, write: Option<Value>) -> Result<Value, Faul
                 Ok(Value::Null)
             };
         };
+        let host = key.starts_with("peer:");
         if let Some(write) = write {
-            list.accept(id, key.starts_with("peer:"), write)?;
+            list.accept(id, host, write)?;
+        } else if host && list.state.fresh != list.state.generation {
+            // The asker reads the host next (`read` in sessions/ipc/listing.rs).
+            list.reading = Some(list.state.generation);
         }
         Ok(list.snapshot(id))
     })
@@ -207,6 +217,13 @@ impl List {
         let generation = write["generation"].as_i64().ok_or_else(changed)?;
         if write["id"] != id || (host && generation != self.state.generation) {
             return Err(changed());
+        }
+        self.reading = None;
+        if write["failed"] == true {
+            if self.finish_read(generation) {
+                self.stale(true);
+            }
+            return Ok(());
         }
         // A scan of this generation can also finish in the local watcher.
         if generation <= self.state.fresh {
@@ -548,6 +565,7 @@ mod tests {
             page: Some("owner".into()),
             epoch: "desktop".into(),
             state: Checkpoint::default(),
+            reading: None,
             copy: Catalog::default(),
             dates: HashMap::new(),
         };
@@ -626,6 +644,124 @@ mod tests {
         assert_eq!(back["copy"]["sessions"], json!([]));
         remote_change("sync-host", Value::Null);
         assert_eq!(snapshot()["fresh"], false);
+        detach(key);
+    }
+
+    /// A host at work announces changes faster than its list crosses the link. Refusing each read a change overtook
+    /// left the device with no list at all (85 refused reads in one shell log, over ten in a row).
+    #[test]
+    fn a_busy_hosts_changes_never_refuse_the_read_they_overtake() {
+        let (events, _frames, mut rx) = Events::capture();
+        let key = "peer:busy-host";
+        attach(key.into(), events);
+        let snapshot = || publication(key, None).unwrap();
+        let answer = |at: &Value, version: &str, title: &str| {
+            let rows = json!([{"path":"a","modified":"2026-12-09","title":title}]);
+            publication(
+                key,
+                Some(json!({"id":at["id"],"generation":at["generation"],
+                "catalog":{"hostVersion":version,"sessions":rows}})),
+            )
+        };
+        let change = |base: u32, title: &str| {
+            remote_change(
+                "busy-host",
+                json!({"base":format!("host.{base}"),"version":format!("host.{}", base + 1),
+                "set":[{"path":"a","modified":"2026-12-09","title":title}],"remove":[]}),
+            );
+        };
+        let mut told = move || std::iter::from_fn(|| rx.try_recv().ok()).count();
+
+        let first = snapshot();
+        change(1, "two");
+        change(2, "three");
+        let shown = answer(&first, "host.1", "one").unwrap();
+        assert_eq!(shown["copy"]["sessions"][0]["title"], "one");
+        assert_eq!(shown["fresh"], false, "the host announced a later version");
+        assert_eq!(told(), 1, "its windows read once more");
+
+        // The change that made the answer's version can arrive before the answer. Nothing is left to read.
+        let second = snapshot();
+        change(3, "four");
+        let caught_up = answer(&second, "host.4", "four").unwrap();
+        assert_eq!(caught_up["fresh"], true);
+        change(4, "five");
+        assert_eq!(snapshot()["fresh"], true);
+        assert_eq!(snapshot()["copy"]["sessions"][0]["title"], "five");
+
+        // A bare event names no version, so the read it overtook is followed by one more.
+        invalidate(key, false);
+        let third = snapshot();
+        remote_change("busy-host", Value::Null);
+        assert_eq!(answer(&third, "host.6", "six").unwrap()["fresh"], false);
+        let fourth = snapshot();
+        assert_eq!(answer(&fourth, "host.6", "six").unwrap()["fresh"], true);
+
+        // A read that failed answers nothing. The next gap must tell the windows at once.
+        invalidate(key, false);
+        let failed = snapshot();
+        told();
+        publication(
+            key,
+            Some(json!({"id":failed["id"],"generation":failed["generation"],"failed":true})),
+        )
+        .unwrap();
+        change(8, "nine");
+        assert_eq!(told(), 1);
+
+        // A delete or rename through the link still refuses the read it overtook.
+        let before = snapshot();
+        invalidate(key, true);
+        assert_eq!(
+            answer(&before, "host.9", "deleted").unwrap_err().code,
+            "connection_changed"
+        );
+        detach(key);
+    }
+
+    /// The other side of the rule above: the host blocked this device or the link was replaced (`link_event`), so what
+    /// the old link still delivers is never listed, and nothing it left behind touches the next link's read.
+    #[test]
+    fn an_answer_from_a_link_that_is_gone_is_refused_even_after_a_change() {
+        let (events, _frames, _rx) = Events::capture();
+        let key = "peer:lost-host";
+        let write = |at: &Value, field: &str, value: Value| {
+            let mut write = json!({"id":at["id"],"generation":at["generation"]});
+            write[field] = value;
+            publication(key, Some(write))
+        };
+        let rows = |title: &str| {
+            json!({"hostVersion":"host.1",
+            "sessions":[{"path":"a","modified":"2026-12-09","title":title}]})
+        };
+        let code = |answer: Result<Value, Fault>| answer.unwrap_err().code;
+
+        attach(key.into(), events.clone());
+        let blocked = publication(key, None).unwrap();
+        remote_change("lost-host", Value::Null);
+        detach(key);
+        assert_eq!(
+            code(write(&blocked, "catalog", rows("old"))),
+            "connection_changed"
+        );
+        assert!(publication(key, None).unwrap().is_null());
+
+        attach(key.into(), events);
+        let next = publication(key, None).unwrap();
+        assert!(next["copy"].is_null(), "no row of the old link is kept");
+        for (field, value) in [("catalog", rows("old")), ("failed", json!(true))] {
+            assert_eq!(code(write(&blocked, field, value)), "connection_changed");
+        }
+        // The old link's late failure did not end the new link's read: a change is still only recorded.
+        remote_change("lost-host", Value::Null);
+        let shown = write(&next, "catalog", rows("new")).unwrap();
+        assert_eq!(shown["copy"]["sessions"][0]["title"], "new");
+        assert_eq!(shown["fresh"], false, "the change is read once more");
+        let again = publication(key, None).unwrap();
+        assert_eq!(
+            write(&again, "catalog", rows("new")).unwrap()["fresh"],
+            true
+        );
         detach(key);
     }
 

@@ -546,4 +546,127 @@ mod tests {
         let notice = wire.event(notices::SESSIONS_DELETED_EVENT).await;
         assert_eq!(notice["paths"], removed["result"]["paths"]);
     }
+
+    async fn on_hub<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        hub::post(move || {
+            let _ = tx.send(run());
+        });
+        rx.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_host_list_read_that_failed_does_not_hold_back_the_next_change() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let key = "peer:absent-host";
+        let (events, _frames, mut rx) = Events::capture();
+        on_hub(move || session_list::attach(key.into(), events)).await;
+        let ctx = IpcContext {
+            caller: Caller {
+                key: "test".into(),
+                window: None,
+                conn_id: None,
+                device_id: None,
+                schedule_reservation_id: None,
+                native_window: Some(false),
+            },
+            user_data: None,
+        };
+        let query = json!({"scope":"global","versioned":true,"device":"absent-host"});
+        assert!(ipc::ipc_sessions_list(ctx, vec![query]).await.is_err());
+        let after = on_hub(move || {
+            session_list::remote_change("absent-host", Value::Null);
+            let after = session_list::publication(key, None).unwrap();
+            session_list::detach(key);
+            after
+        })
+        .await;
+        assert_eq!(after["generation"], 1);
+        assert!(rx.try_recv().is_ok(), "the windows are told to read again");
+    }
+
+    /// Two windows ask while one read is under way and that read fails: one of them reads the host again, for both, at
+    /// the generation the list has by then, so a change that overtakes this read is recorded and its answer is shown.
+    #[tokio::test]
+    async fn an_ask_that_waited_for_a_failed_read_reads_again_at_the_newest_generation() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let key = "peer:retry-host";
+        let change = || on_hub(|| session_list::remote_change("retry-host", Value::Null));
+        // `overtaken`: the failed read had a change recorded, so its failure itself moves the generation on.
+        // `replaced`: the link is replaced while the second read is under way.
+        for (overtaken, replaced) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (events, _frames, _rx) = Events::capture();
+            let link = events.clone();
+            on_hub(move || session_list::attach(key.into(), link)).await;
+            let (began, first_began) = tokio::sync::oneshot::channel();
+            let (fail, failing) = tokio::sync::oneshot::channel::<()>();
+            let first = tokio::spawn(ipc::read_shared(key, async move {
+                let _ = began.send(());
+                let _ = failing.await;
+                Err(Fault::new("remote_timeout", "No answer"))
+            }));
+            first_began.await.unwrap();
+
+            let reads = Arc::new(AtomicUsize::new(0));
+            let (began, mut again) = tokio::sync::mpsc::unbounded_channel();
+            let (answer, answered) = tokio::sync::watch::channel(false);
+            let waiting: Vec<_> = (0..2)
+                .map(|_| {
+                    let (reads, began, mut answered) =
+                        (reads.clone(), began.clone(), answered.clone());
+                    tokio::spawn(ipc::read_shared(key, async move {
+                        reads.fetch_add(1, Ordering::SeqCst);
+                        let _ = began.send(());
+                        let _ = answered.wait_for(|answered| *answered).await;
+                        Ok(json!({"hostVersion":"host.5",
+                            "sessions":[{"path":"a","modified":"2026-12-09","title":"five"}]}))
+                    }))
+                })
+                .collect();
+            // Both asked the list for its generation before the read they wait for fails.
+            tokio::task::yield_now().await;
+            on_hub(|| ()).await;
+            if overtaken {
+                change().await;
+            }
+            fail.send(()).unwrap();
+            assert_eq!(first.await.unwrap().unwrap_err().code, "remote_timeout");
+
+            again.recv().await.unwrap();
+            change().await;
+            if replaced {
+                on_hub(move || session_list::attach(key.into(), events)).await;
+            }
+            answer.send(true).unwrap();
+            let mut results = Vec::new();
+            for ask in waiting {
+                results.push(ask.await.unwrap());
+            }
+            let case = format!("overtaken {overtaken}, replaced {replaced}");
+            if replaced {
+                // The old link's answer is listed nowhere. The other ask may read the new link's list.
+                let refused = results.iter().flat_map(|r| r.as_ref().err());
+                assert_eq!(
+                    refused.map(|f| f.code.to_string()).collect::<Vec<_>>(),
+                    ["connection_changed"],
+                    "{case}"
+                );
+            } else {
+                for result in results {
+                    assert_eq!(result.unwrap()["sessions"][0]["title"], "five", "{case}");
+                }
+                assert_eq!(reads.load(Ordering::SeqCst), 1, "one read for both: {case}");
+                let after = on_hub(move || session_list::publication(key, None).unwrap()).await;
+                assert_eq!(after["copy"]["sessions"][0]["title"], "five", "{case}");
+                assert_eq!(
+                    after["fresh"], false,
+                    "the change is read once more: {case}"
+                );
+            }
+            on_hub(move || session_list::detach(key)).await;
+        }
+    }
 }
