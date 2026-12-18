@@ -115,7 +115,11 @@ runs:
       env:
         NATIVE_DIGEST: ${{ steps.native-inputs.outputs.digest }}
       run: |
-        bun scripts/build-native.ts
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          pwsh -NoProfile -File scripts/measure-native-build.ps1
+        else
+          bun scripts/build-native.ts
+        fi
         jq -e --arg digest "$NATIVE_DIGEST" '.sourceSha256 == $digest' .cache/momo-bin/*/momo.build.json
 
     - if: inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true'
