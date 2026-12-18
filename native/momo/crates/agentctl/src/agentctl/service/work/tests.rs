@@ -2023,6 +2023,37 @@ async fn a_paused_bot_holds_its_mail_and_a_resume_hands_each_held_report_over_on
     assert!(control.host.outbox().unwrap().pending().is_empty());
 }
 
+/// Reopen an actual outbox against the synthetic receiving lane in agent_lane/mail.rs.
+pub(crate) fn mail_sender(
+    file: &Path,
+    deleted: bool,
+    receive: impl Fn(&Value) -> Result<Value, String> + Send + 'static,
+) -> AgentControl {
+    let files = Files {
+        mail_outbox: Some(super::super::JournalFile {
+            file: Some(file.to_owned()),
+        }),
+        ..Default::default()
+    };
+    let mut world = bot_world("/ada");
+    let (control, _) = rig_files(
+        world.clone(),
+        Caps::default(),
+        &files,
+        move |method, args| {
+            assert_eq!(method, "mail");
+            receive(args)
+        },
+    );
+    if deleted {
+        let worker = control.fated(&control.host.state().tabs[3], None);
+        control.fates().deleted(worker, "throwaway", None);
+        world["tabs"].as_array_mut().unwrap().remove(3);
+        crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    }
+    control
+}
+
 #[tokio::test]
 async fn delayed_done_keeps_the_result_but_drops_obsolete_board_and_deleted_session_advice() {
     let root = Scratch::new();

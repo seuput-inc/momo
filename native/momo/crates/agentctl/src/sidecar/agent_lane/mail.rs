@@ -867,6 +867,241 @@ mod tests {
         assert_eq!(held, ["note", "taken"]);
     }
 
+    // Deliver through receive_mail, including the journal's compact receipt comparison.
+    // Hold the lane busy so the test controls when the queued input is accepted.
+    fn replay_receiver(
+        dir: &std::path::Path,
+        lose_answer: bool,
+        queues: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> impl Fn(&Value) -> Result<Value, String> + Send + 'static {
+        let lane = lane(dir);
+        lane.turn_state.relock().active_turn_in_flight = true;
+        let lane = std::sync::Mutex::new(Box::new(lane));
+        move |args| {
+            let mut lane = lane.lock().unwrap();
+            let mut request = args.clone();
+            request["type"] = json!("agent_control_mail");
+            request["triggerTurn"] = args["delivery"]["triggerTurn"].clone();
+            let before = lane.judge.queue.len();
+            let DispatchOutcome::Immediate(response) = lane
+                .receive_mail(
+                    &request,
+                    "bot1",
+                    "/ada",
+                    1,
+                    1,
+                    1,
+                    mpsc::unbounded_channel().0,
+                )
+                .map_err(|err| err.message)?
+            else {
+                panic!("expected immediate reply")
+            };
+            if lane.judge.queue.len() > before {
+                queues.lock().unwrap().push(
+                    lane.judge.queue[before].request["message"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                );
+            }
+            if lose_answer {
+                return Err("lost response".into());
+            }
+            Ok(response["data"].clone())
+        }
+    }
+
+    fn accept_done(dir: &std::path::Path) {
+        use crate::agent::journal::TurnCheckpoint;
+        let receiver = lane(dir);
+        let (store, journal) = receiver.mail_store().unwrap();
+        let key = format!("momo-mail:{}", crate::hex(&Sha256::digest(b"done-1")));
+        store
+            .append_entry(
+                &journal,
+                &JournalEntry::Checkpoint {
+                    seq: 1,
+                    timestamp_ms: 2,
+                    message_count: 0,
+                    total_usage: crate::agent::TokenUsage::default(),
+                    turn: Some(TurnCheckpoint::InputAccepted {
+                        message_index: 0,
+                        turn_id: Some(key),
+                        turn_gen: Some(1),
+                    }),
+                },
+            )
+            .unwrap();
+        assert_eq!(receiver.journaled_mail().unwrap(), ["done-1"]);
+    }
+
+    #[tokio::test]
+    async fn done_replay_after_a_lost_answer_uses_the_receivers_exact_report() {
+        use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
+        use crate::agentctl::service::work::mail_sender;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sender = mail_sender(
+            &file,
+            false,
+            replay_receiver(dir.path(), true, queues.clone()),
+        );
+        let mut mail = Mail::new(
+            "done-1",
+            "work1",
+            "Work",
+            "bot1",
+            MailKind::Done,
+            "Original result",
+            sender.now(),
+        );
+        mail.instruction = Some("momo_session_read #806 still working".into());
+        let delivery = delivery_for(mail.kind);
+        let error = sender
+            .host
+            .mail("bot1", &mail_text(&mail), &mail_details(&mail), delivery)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("lost response"));
+        accept_done(dir.path());
+        sender.host.port().close();
+        drop(sender);
+
+        let sender = mail_sender(
+            &file,
+            true,
+            replay_receiver(dir.path(), false, queues.clone()),
+        );
+        sender.redeliver_mail_now().await;
+        assert!(
+            sender.host.outbox().unwrap().pending().is_empty(),
+            "accepted report remained stuck after restart"
+        );
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        // The same id with a different report must fail both directly and on replay.
+        mail.text = "Different result".into();
+        let error = sender
+            .host
+            .mail("bot1", &mail_text(&mail), &mail_details(&mail), delivery)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("already names another report"));
+        sender.redeliver_mail_now().await;
+        assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_replay_keeps_a_queued_wake_until_input_acceptance() {
+        use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
+        use crate::agentctl::service::work::mail_sender;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let receive = replay_receiver(dir.path(), false, queues.clone());
+        let sender = mail_sender(&file, false, move |args| {
+            assert!(
+                args["content"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("Initial guidance")
+            );
+            receive(args)
+        });
+        let mut mail = Mail::new(
+            "done-1",
+            "work1",
+            "Work",
+            "bot1",
+            MailKind::Done,
+            "Result",
+            sender.now(),
+        );
+        mail.instruction = Some("Initial guidance".into());
+        sender
+            .host
+            .mail(
+                "bot1",
+                &mail_text(&mail),
+                &mail_details(&mail),
+                delivery_for(mail.kind),
+            )
+            .await
+            .unwrap();
+        sender.mailbox.seed("work1", 2);
+        sender.redeliver_mail_now().await;
+        assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
+        accept_done(dir.path());
+        sender.redeliver_mail_now().await;
+        assert!(sender.host.outbox().unwrap().pending().is_empty());
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_replay_of_legacy_outbox_refreshes_only_before_receipt() {
+        use crate::agentctl::journal::{system_clock, write_text};
+        use crate::agentctl::service::work::mail_sender;
+        for deleted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("outbox.json");
+            let queues = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let text = "Work finished its turn and is idle now. Its earlier report on this dispatch stands; nothing new was reported.";
+            let legacy = json!([{
+                "id":"done-1", "sessionPath":"/s/bot.jsonl","from":"/s/work.jsonl",
+                "details":{"kind":"done","id":"done-1","from":"work1","text":text},
+                "content":format!("<momo-mail from=\"work1\" kind=\"done\">\n{text}\n</momo-mail>\nIt was still working when it reported, so a momo_merge or collect then was early. Ready: #807"),
+                "delivery":{"triggerTurn":true,"deliverAs":"followUp"}, "at":system_clock()()
+            }]);
+            write_text(&file, &legacy.to_string(), Some(0o600)).unwrap();
+            if deleted {
+                // A failed handoff before receipt must not pin stale guidance.
+                let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let count = attempts.clone();
+                let sender = mail_sender(&file, false, move |_| {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Err("receiver offline".into())
+                });
+                sender.redeliver_mail_now().await;
+                assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
+                sender.host.port().close();
+            }
+            let sender = mail_sender(
+                &file,
+                deleted,
+                replay_receiver(dir.path(), true, queues.clone()),
+            );
+            sender.redeliver_mail_now().await;
+            assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
+            {
+                let messages = queues.lock().unwrap();
+                assert_eq!(messages.len(), 1);
+                let first = &messages[0];
+                assert!(!first.contains("is idle now") && !first.contains("#807"));
+                assert_eq!(first.contains("momo_session_read"), !deleted);
+                assert_eq!(first.contains("worker session was deleted"), deleted);
+            }
+            accept_done(dir.path());
+            sender.host.port().close();
+            drop(sender);
+            let sender = mail_sender(
+                &file,
+                true,
+                replay_receiver(dir.path(), false, queues.clone()),
+            );
+            sender.redeliver_mail_now().await;
+            assert!(
+                sender.host.outbox().unwrap().pending().is_empty(),
+                "first delayed delivery was not acknowledged"
+            );
+            assert_eq!(queues.lock().unwrap().len(), 1);
+            sender.host.port().close();
+        }
+    }
+
     #[test]
     fn mail_batch_keeps_newest_decisions_inline_and_every_other_picture_readable() {
         let dir = tempfile::tempdir().unwrap();

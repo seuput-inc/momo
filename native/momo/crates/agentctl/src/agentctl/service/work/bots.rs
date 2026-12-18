@@ -180,6 +180,10 @@ impl RedeliverDeps for OutboxTabs<'_> {
         if self.control.host.start_for_mail(tab_id, mail.delivery) {
             return None;
         }
+        let host = &self.control.host;
+        let mut mail = mail.clone();
+        let images = host.prepare_redelivery(tab_id, &mut mail).await?;
+        let original = (mail.content.as_str(), &mail.details);
         // The report body escapes mail tags. Refresh Momo's instructions
         // separately from the author's text, including on older outbox entries.
         if mail.details["kind"] == "done"
@@ -211,19 +215,56 @@ impl RedeliverDeps for OutboxTabs<'_> {
             } else {
                 "This is a delayed report. Use this result and confirm current status before taking further action.".to_owned()
             };
-            let mut updated = mail.clone();
+            let outbox = host.outbox()?;
+            let instructions = outbox.done_instructions(&mail, guidance)?;
+            let mut details = mail.details.clone();
             let dated = super::auto::delayed_settlement(previous, body);
             let body = dated.as_deref().unwrap_or(body);
             if let Some(text) = mail.details["text"]
                 .as_str()
                 .and_then(|text| super::auto::delayed_settlement(previous, text))
             {
-                updated.details["text"] = json!(text);
+                details["text"] = json!(text);
             }
-            updated.content = format!("{body}\n</momo-mail>\n{guidance}");
-            return self.control.host.redeliver_mail(tab_id, &updated).await;
+            // Only a payload conflict proves the receiver already has this id.
+            // Try earlier handoffs verbatim, including the original from legacy
+            // outboxes. A timeout or other refusal leaves the report queued.
+            for instruction in instructions {
+                let content = format!("{body}\n</momo-mail>\n{instruction}");
+                match host
+                    .send_mail_with(tab_id, &content, &details, mail.delivery, &images)
+                    .await
+                {
+                    Err(error)
+                        if error
+                            .message()
+                            .ends_with("This report id already names another report") =>
+                    {
+                        if self
+                            .tab_of(&mail.session_path, mail.device.as_deref())
+                            .as_deref()
+                            != Some(tab_id)
+                            || self.held(&mail.session_path, mail.device.as_deref())
+                        {
+                            return None;
+                        }
+                    }
+                    Ok(Some(answer)) => {
+                        outbox.confirm_done(&mail.id, original, (&content, &details));
+                        return Some(answer);
+                    }
+                    _ => return None,
+                }
+            }
         }
-        self.control.host.redeliver_mail(tab_id, mail).await
+        let answer = host
+            .send_mail_with(tab_id, &mail.content, &mail.details, mail.delivery, &images)
+            .await
+            .ok()??;
+        if mail.details["kind"] == "done" {
+            host.outbox()?.confirm_done(&mail.id, original, original);
+        }
+        Some(answer)
     }
 }
 

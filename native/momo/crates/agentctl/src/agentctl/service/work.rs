@@ -44,6 +44,8 @@ mod schedule;
 pub(super) mod skills;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::mail_sender;
 mod watch;
 mod worker_opener;
 

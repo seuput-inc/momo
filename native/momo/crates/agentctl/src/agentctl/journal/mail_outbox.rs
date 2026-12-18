@@ -153,11 +153,23 @@ pub fn parse_entry(value: &Value) -> Option<OutboxMail> {
     })
 }
 
+/// Before a done replay the receiver may already have the original, or any
+/// handoff whose reply was lost. Keep only the generated instructions, never
+/// a second copy of the report or its attachments. Once the receiver answers,
+/// the exact payload it took is the only one to resend.
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct DoneReplay {
+    #[serde(default)]
+    confirmed: bool,
+    #[serde(default)]
+    instructions: Vec<String>,
+}
+
 struct State {
     file: Option<PathBuf>,
     now: Clock,
     /// Oldest first.
-    entries: Vec<OutboxMail>,
+    entries: Vec<(OutboxMail, DoneReplay)>,
 }
 
 impl State {
@@ -165,7 +177,7 @@ impl State {
         let oldest = (self.now)() - MAIL_OUTBOX_TTL_MS;
         let before = self.entries.len();
         self.entries
-            .retain(|entry| entry.at >= oldest && !entry.never_replayed());
+            .retain(|(entry, _)| entry.at >= oldest && !entry.never_replayed());
         let mut changed = self.entries.len() != before;
         while self.entries.len() > MAIL_OUTBOX_MAX {
             self.entries.remove(0);
@@ -176,12 +188,25 @@ impl State {
         }
     }
 
-    fn save(&self) {
-        let Some(file) = &self.file else { return };
-        let text = stringify(self.entries.iter().map(OutboxMail::to_json).collect());
+    fn save(&self) -> bool {
+        let Some(file) = &self.file else { return true };
+        let text = stringify(
+            self.entries
+                .iter()
+                .map(|(mail, replay)| {
+                    let mut value = mail.to_json();
+                    if replay.confirmed || !replay.instructions.is_empty() {
+                        value["doneReplay"] = serde_json::json!(replay);
+                    }
+                    value
+                })
+                .collect(),
+        );
         if let Err(error) = write_text(file, &text, Some(0o600)) {
             eprintln!("[mail-outbox] not saved: {error}");
+            return false;
         }
+        true
     }
 }
 
@@ -203,15 +228,23 @@ impl MailOutbox {
         if let Some(file) = state.file.clone() {
             for item in read_array(&file) {
                 if let Some(entry) = parse_entry(&item) {
-                    match state.entries.iter_mut().find(|held| held.id == entry.id) {
-                        Some(held) => *held = entry,
-                        None => state.entries.push(entry),
+                    let replay = item
+                        .get("doneReplay")
+                        .and_then(|v| serde_json::from_value(v.clone()).ok())
+                        .unwrap_or_default();
+                    match state
+                        .entries
+                        .iter_mut()
+                        .find(|(held, _)| held.id == entry.id)
+                    {
+                        Some(held) => *held = (entry, replay),
+                        None => state.entries.push((entry, replay)),
                     }
                 }
             }
             // What an older build kept that is never sent again leaves the file at once.
             let before = state.entries.len();
-            state.entries.retain(|entry| !entry.never_replayed());
+            state.entries.retain(|(entry, _)| !entry.never_replayed());
             if state.entries.len() != before {
                 state.save();
             }
@@ -232,10 +265,56 @@ impl MailOutbox {
             return;
         }
         let mut state = self.state();
-        state.entries.retain(|held| held.id != entry.id);
-        state.entries.push(entry);
+        state.entries.retain(|(held, _)| held.id != entry.id);
+        state.entries.push((entry, DoneReplay::default()));
         state.trim();
         state.save();
+    }
+
+    /// Newest first. An empty list means the receiver already took the saved bytes.
+    /// Save before handing off, so a crash before the reply cannot lose this version.
+    pub fn done_instructions(&self, mail: &OutboxMail, guidance: String) -> Option<Vec<String>> {
+        let mut state = self.state();
+        let index = state.entries.iter().position(|(held, _)| held == mail)?;
+        let replay = &mut state.entries[index].1;
+        if replay.confirmed {
+            return Some(Vec::new());
+        }
+        let mut attempts = vec![guidance.clone()];
+        attempts.extend(
+            replay
+                .instructions
+                .iter()
+                .rev()
+                .filter(|text| **text != guidance)
+                .cloned(),
+        );
+        if !replay.instructions.contains(&guidance) {
+            replay.instructions.push(guidance);
+            if !state.save() {
+                state.entries[index].1.instructions.pop();
+                return None;
+            }
+        }
+        Some(attempts)
+    }
+
+    /// Even a queued wake identifies the exact report to retry. A replacement
+    /// under the same id cannot inherit another report's acknowledgement.
+    pub fn confirm_done(&self, id: &str, original: (&str, &Value), accepted: (&str, &Value)) {
+        let mut state = self.state();
+        let Some((held, replay)) = state.entries.iter_mut().find(|(mail, _)| {
+            mail.id == id && mail.content == original.0 && mail.details == *original.1
+        }) else {
+            return;
+        };
+        if !replay.confirmed {
+            accepted.0.clone_into(&mut held.content);
+            held.details.clone_from(accepted.1);
+            replay.confirmed = true;
+            replay.instructions.clear();
+            state.save();
+        }
     }
 
     /// A worker report accepted before its opener switched models still belongs
@@ -243,7 +322,7 @@ impl MailOutbox {
     pub fn promote_local_session(&self, old: &str, new: &str) {
         let mut state = self.state();
         let mut changed = false;
-        for entry in &mut state.entries {
+        for (entry, _) in &mut state.entries {
             if entry.device.is_none() && entry.session_path == old {
                 new.clone_into(&mut entry.session_path);
                 changed = true;
@@ -261,7 +340,7 @@ impl MailOutbox {
     /// The files of a report landed again (their uploads were deleted): its text and files as they stand now.
     pub fn relanded(&self, id: &str, content: &str, details: &Value, attachments: &AttachedSet) {
         let mut state = self.state();
-        let Some(kept) = state.entries.iter_mut().find(|held| held.id == id) else {
+        let Some((kept, _)) = state.entries.iter_mut().find(|(held, _)| held.id == id) else {
             return;
         };
         kept.content = content.to_owned();
@@ -283,7 +362,7 @@ impl MailOutbox {
     pub fn settle(&self, id: &str) {
         let mut state = self.state();
         let before = state.entries.len();
-        state.entries.retain(|held| held.id != id);
+        state.entries.retain(|(held, _)| held.id != id);
         if state.entries.len() != before {
             state.save();
         }
@@ -298,7 +377,7 @@ impl MailOutbox {
         }
         let mut state = self.state();
         let before = state.entries.len();
-        state.entries.retain(|held| {
+        state.entries.retain(|(held, _)| {
             held.device.is_some() || held.session_path != session_path || !ids.contains(&held.id)
         });
         if state.entries.len() != before {
@@ -310,7 +389,7 @@ impl MailOutbox {
     pub fn pending(&self) -> Vec<OutboxMail> {
         let mut state = self.state();
         state.trim();
-        state.entries.clone()
+        state.entries.iter().map(|(mail, _)| mail.clone()).collect()
     }
 }
 

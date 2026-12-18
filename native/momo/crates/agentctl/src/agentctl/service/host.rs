@@ -954,11 +954,12 @@ impl Host {
             .send_mail_with(tab_id, content, details, delivery, &images)
             .await?;
         let held = answer.as_ref().is_some_and(|answer| answer.duplicate);
-        if let (Some((outbox, id, _, _)), Some(answer)) = (kept, answer)
-            && answer.duplicate
-            && answer.journaled
-        {
-            outbox.settle(&id);
+        if let (Some((outbox, id, _, _)), Some(answer)) = (kept, answer) {
+            if answer.duplicate && answer.journaled {
+                outbox.settle(&id);
+            } else if details["kind"] == "done" {
+                outbox.confirm_done(&id, (content, details), (content, details));
+            }
         }
         Ok(held)
     }
