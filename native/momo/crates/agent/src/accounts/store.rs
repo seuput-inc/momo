@@ -24,6 +24,7 @@ use crate::agent::journal::now_unix_ms;
 use crate::agent::service::redact_secrets;
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
 use crate::disk::tree::{quarantine, read_backup, read_optional, write_durable_bytes, write_json};
+use crate::server::Fault;
 
 use super::cleanup::{self, ProfileUsers};
 use super::models::{clean_catalog, curated_models_for, placeholder};
@@ -3674,11 +3675,27 @@ impl AccountRegistry {
     }
 
     /// Reads the persisted [`OrchestrationConfig`] and its monotonic revision.
-    /// Fails closed on corrupt `orchestration.json` (never silently treating it as empty).
     pub fn orchestration_get(&self) -> Result<OrchestrationGetResponse, String> {
+        self.orchestration_get_checked()
+            .map_err(|fault| fault.message)
+    }
+
+    /// Role resolution needs both documents. Keep the failing store's code through IPC.
+    pub(super) fn orchestration_get_checked(&self) -> Result<OrchestrationGetResponse, Fault> {
         let mut guard = self.state.relock();
-        self.ensure_accounts_loaded(&mut guard)?;
-        self.ensure_orchestration_loaded(&mut guard)?;
+        self.ensure_accounts_loaded(&mut guard).map_err(|err| {
+            Fault::new(
+                "corrupt_accounts_store",
+                format!("Cannot load {ACCOUNTS_FILE_NAME} for orchestration: {err}"),
+            )
+        })?;
+        self.ensure_orchestration_loaded(&mut guard)
+            .map_err(|err| {
+                Fault::new(
+                    "corrupt_orchestration_store",
+                    format!("Cannot load {ORCHESTRATION_FILE_NAME}: {err}"),
+                )
+            })?;
         Ok(OrchestrationGetResponse {
             config: orchestration_snapshot(&guard),
             revision: guard.orchestration_doc.revision,

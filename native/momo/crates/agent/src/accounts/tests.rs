@@ -2256,6 +2256,10 @@ async fn unreadable_backups_fail_closed_without_overwriting() {
     assert!(list_err.contains("accounts.json.bak"));
     let ipc_list_err = ipc_accounts_list(ctx(), vec![]).await.unwrap_err();
     assert_eq!(ipc_list_err.code, "corrupt_accounts_store");
+    let accounts_dependency = ipc_orchestration_get(ctx(), vec![]).await.unwrap_err();
+    assert_eq!(accounts_dependency.code, "corrupt_accounts_store");
+    assert!(accounts_dependency.message.contains("accounts.json.bak"));
+    assert!(!accounts_dependency.message.contains("orchestration.json"));
 
     let add_api_res = reg.add_api(AddApiRequest {
         backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
@@ -2330,6 +2334,8 @@ async fn unreadable_backups_fail_closed_without_overwriting() {
     assert!(orch_err.contains("orchestration.json.bak"));
     let ipc_orch_err = ipc_orchestration_get(ctx(), vec![]).await.unwrap_err();
     assert_eq!(ipc_orch_err.code, "corrupt_orchestration_store");
+    assert!(ipc_orch_err.message.contains("orchestration.json.bak"));
+    assert!(!ipc_orch_err.message.contains("accounts.json"));
 
     let upd_orch = reg3.orchestration_update(OrchestrationConfig::default());
     assert!(!upd_orch.ok);
