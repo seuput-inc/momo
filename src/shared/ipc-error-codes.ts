@@ -72,6 +72,7 @@ export const IPC_ERROR_CODES = [
 	"no_messages",
 	"sidecar_not_connected",
 	"sidecar_not_ready",
+	"model_selection_unconfirmed",
 	"needs_account",
 	"no_workspace",
 	"path_escapes_workspace",

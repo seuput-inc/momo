@@ -41,6 +41,13 @@ export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 // about the earlier request.
 type ModelRequest = { reconcile?: () => Promise<void> };
 const modelRequests = new WeakMap<SessionRuntime, ModelRequest[]>();
+
+/** Background delivery must leave the item editable until the tab can accept a turn. */
+export function modelSelectionPending(tabId: string): boolean {
+	const runtime = sessionRuntime(tabId);
+	return switching.has(tabId) || (runtime !== null && modelRequests.has(runtime));
+}
+
 export function beginModelRequest(tabId: string) {
 	const runtime = sessionRuntime(tabId);
 	const token: ModelRequest = {};
@@ -121,7 +128,11 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 		// An old dialog/continuation must not send a mutation to this tab's new owner.
 		if (sessionRuntime(tabId) !== runtime) return Promise.resolve(replacedSessionResponse(rpcCommand));
 		const submitsTurn =
-			rpcCommand.type === "prompt" || rpcCommand.type === "steer" || rpcCommand.type === "follow_up";
+			rpcCommand.type === "prompt" ||
+			rpcCommand.type === "steer" ||
+			rpcCommand.type === "follow_up" ||
+			rpcCommand.type === "abort_and_prompt" ||
+			rpcCommand.type === "retry";
 		// Hydration reasserts progress; keep events while an inline surface owns a lease.
 		if (
 			rpcCommand.type === "set_subagent_subscription" &&
@@ -141,7 +152,7 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 		const dispatch = async (): Promise<RpcResponse> => {
 			if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
 			if (submitsTurn && modelRequests.has(runtime))
-				throw codedError("sidecar_not_ready", "Model change unconfirmed. Select the model again before sending.");
+				throw codedError("model_selection_unconfirmed", "Model selection was not confirmed");
 			if (
 				(rpcCommand.type === "get_model_roles" || rpcCommand.type === "agent_control_review") &&
 				!supportsSessionRead(tabId, rpcCommand.type)

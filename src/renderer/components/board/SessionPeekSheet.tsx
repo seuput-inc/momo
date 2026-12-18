@@ -15,6 +15,7 @@ import { useT } from "../../lib/i18n";
 import type { TitleParts } from "../../lib/session-title";
 import type { MessagesStore } from "../../stores/messages";
 import { sessionRuntimeStore } from "../../stores/session-runtime-context";
+import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { toast, toastError } from "../../stores/toast";
 import { Button, Input, PanelErrorBoundary, Sheet } from "../common";
 import { SubagentTranscript } from "../panels/SubagentTranscript";
@@ -43,19 +44,21 @@ export function SessionPeekSheet({
 		const message = draft.trim();
 		if (!tab || !message || sending) return;
 		setSending(true);
+		const runtime = ensureTabRuntime(tab.id);
+		const messages = sessionRuntimeStore<MessagesStore>(tab.id, "messages");
+		const pending = messages?.getState().noteOwnSend(message);
 		try {
-			// The computer's echo of this message is this window's own, not "from another device".
-			sessionRuntimeStore<MessagesStore>(tab.id, "messages")?.getState().noteOwnSend(message);
-			const response = await window.omp.rpc.commandForTab(tab.id, {
+			const response = await runtime.command({
 				type: "prompt",
 				message,
 				streamingBehavior: "steer",
 			});
-			if (!response.success) throw new Error(response.error ?? t("board.peek.sendFailed"));
-			setDraft("");
+			if (!response.success) throw response;
+			setDraft(current => (current === draft ? "" : current));
 			toast({ variant: "success", message: t("board.peek.sent") });
 			transcript.reload();
 		} catch (error) {
+			if (pending) messages?.getState().forgetOwnSend(pending);
 			toastError({ title: t("board.peek.sendFailed"), error });
 		} finally {
 			setSending(false);

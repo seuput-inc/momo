@@ -8,7 +8,7 @@ import { useRemoteStore } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
 import { sessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
 import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
-import { holdTurnCommands } from "./tab-runtime";
+import { holdTurnCommands, modelSelectionPending } from "./tab-runtime";
 import { isTabClosed, useTabsStore } from "./tabs";
 import { toastError } from "./toast";
 
@@ -86,11 +86,11 @@ function selectionDeadline(tabId: string | null) {
 		expired?.reject(error);
 	};
 	if (tabId) {
-		inFlight.get(tabId)?.(codedError("sidecar_not_ready", "A newer selection replaced this pick"));
+		inFlight.get(tabId)?.(codedError("model_selection_unconfirmed", "A newer selection replaced this pick"));
 		inFlight.set(tabId, cancel);
 	}
 	const timer = setTimeout(
-		() => cancel(codedError("sidecar_not_ready", "The session did not confirm the turn selection")),
+		() => cancel(codedError("model_selection_unconfirmed", "The session did not confirm the turn selection")),
 		READY_WAIT_CAP_MS,
 	);
 	const device = useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.device;
@@ -116,7 +116,7 @@ function selectionDeadline(tabId: string | null) {
 }
 
 function refuseUnsentTurn(): never {
-	throw codedError("sidecar_not_ready", "Model selection was not confirmed");
+	throw codedError("model_selection_unconfirmed", "Model selection was not confirmed");
 }
 
 /** Idle picks have no nextTurn overlay. They still own any send made before the
@@ -163,7 +163,7 @@ export function queueTurnSelection(
 	if ("target" in change) {
 		// Returning to the live choice cancels a queued pick only before dispatch.
 		// Once the host can commit it, explicitly switch back before releasing Enter.
-		next.target = change.original && !(tabId && inFlight.has(tabId)) ? undefined : change.target;
+		next.target = change.original && !(tabId && modelSelectionPending(tabId)) ? undefined : change.target;
 	} else next.effort = change.effort;
 	if (!next.target && next.effort === (before.thinkingConfigured ?? before.thinkingLevel)) next.effort = undefined;
 	if (!next.target && !next.effort) {

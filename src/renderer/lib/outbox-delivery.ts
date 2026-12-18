@@ -20,7 +20,8 @@ import { type MessagesStore, onPromptDelivery } from "../stores/messages";
 import { type OutboxItem, type OutboxSend, outboxFor, outboxSession, useOutboxStore } from "../stores/outbox";
 import type { QueueStore } from "../stores/queue";
 import { useRemoteStore } from "../stores/remote";
-import { sessionRuntimeStore } from "../stores/session-runtime-context";
+import { isSessionReplaced, sessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
+import { ensureTabRuntime, modelSelectionPending } from "../stores/tab-runtime";
 import { type SessionTab, useTabsStore } from "../stores/tabs";
 import { toast } from "../stores/toast";
 import { webRuntime } from "../web/runtime";
@@ -113,6 +114,7 @@ const LATER_CODES: Record<string, true> = {
 	rpc_delivery_unknown: true,
 	sidecar_not_connected: true,
 	sidecar_not_ready: true,
+	model_selection_unconfirmed: true,
 	unknown_tab: true,
 	no_window: true,
 };
@@ -122,12 +124,13 @@ type Outcome = "delivered" | "later" | { failed: string };
 async function deliverMessage(item: OutboxItem, tab: SessionTab): Promise<Outcome> {
 	if (item.send.kind !== "message") return "delivered";
 	const { text } = item.send;
+	const runtime = ensureTabRuntime(tab.id);
 	const images = promptImages(item.send.images, item.id);
 	const messages = sessionRuntimeStore<MessagesStore>(tab.id, "messages");
 	const queue = sessionRuntimeStore<QueueStore>(tab.id, "queue");
 	const pending = messages?.getState().noteOwnSend(text, images, item.id);
 	const record = () => {
-		const rpc = createTabRpc(command => window.omp.rpc.commandForTab(tab.id, command));
+		const rpc = createTabRpc((sessionRuntime(tab.id) ?? runtime).command);
 		useInputHistoryStore.getState().record(text, tab.cwd, rpc, tab.device);
 	};
 	// A receipt between attempts or after a failed retry still completes the
@@ -143,7 +146,7 @@ async function deliverMessage(item: OutboxItem, tab: SessionTab): Promise<Outcom
 		return "later";
 	};
 	const request = () =>
-		window.omp.rpc.commandForTab(tab.id, {
+		runtime.command({
 			type: "prompt",
 			message: text,
 			images,
@@ -157,8 +160,10 @@ async function deliverMessage(item: OutboxItem, tab: SessionTab): Promise<Outcom
 				? await sendWithReceipt({ request, queue, pending, lane: "steering", onLateSuccess: finishLate })
 				: await request();
 	} catch (error) {
-		if (!linkUp(tab) || ipcErrorCode(error) === "remote_timeout") return later();
+		const code = ipcErrorCode(error);
+		if (!linkUp(tab) || code === "remote_timeout") return later();
 		if (pending) messages?.getState().forgetOwnSend(pending);
+		if (code && LATER_CODES[code]) return "later";
 		return { failed: error instanceof Error ? error.message : String(error) };
 	}
 	if (response.success) {
@@ -167,7 +172,7 @@ async function deliverMessage(item: OutboxItem, tab: SessionTab): Promise<Outcom
 	}
 	if (response.code === "rpc_delivery_unknown" || response.code === "remote_timeout" || !linkUp(tab)) return later();
 	if (pending) messages?.getState().forgetOwnSend(pending);
-	if (response.code && LATER_CODES[response.code]) return "later";
+	if (isSessionReplaced(response) || (response.code && LATER_CODES[response.code])) return "later";
 	return { failed: response.error ?? translate("input.sendFailed") };
 }
 
@@ -266,6 +271,12 @@ async function pass(): Promise<void> {
 			if (item.state === "failed") break;
 			const tab = readyTab(session);
 			if (!tab) break;
+			// Don't tie up other sessions or start a receipt while this tab waits
+			// for a model. The normal retry pass checks the live tab again.
+			if (item.send.kind === "message" && modelSelectionPending(tab.id)) {
+				waiting = true;
+				break;
+			}
 			patch(item.id, { state: "sending" });
 			const outcome =
 				item.send.kind === "message" ? await deliverMessage(item, tab) : await deliverAnswer(item, tab);

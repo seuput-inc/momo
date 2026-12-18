@@ -88,6 +88,79 @@ afterEach(() => {
 });
 
 describe("outbox delivery", () => {
+	it("holds a reconnecting outbox until the tab's model selection is confirmed", async () => {
+		vi.useFakeTimers();
+		const { holdMessage, installOutboxDelivery, useOutboxStore, useTabsStore, tab } = await page();
+		const { beginModelRequest, ensureTabRuntime } = await import("../stores/tab-runtime");
+		const { applyModelSelection } = await import("../stores/turn-selection");
+		const { useRemoteStore } = await import("../stores/remote");
+		const paired = { ...tab, device: "studio" };
+		const host = (state: "online" | "offline") =>
+			useRemoteStore.setState({
+				state: { hosts: [{ deviceId: paired.device, state }] } as ReturnType<
+					typeof useRemoteStore.getState
+				>["state"],
+			});
+		useTabsStore.setState({ tabs: [paired] });
+		ensureTabRuntime(tab.id);
+		setLink("open");
+		host("online");
+		stop = installOutboxDelivery();
+		let live = "neon";
+		const deliveries: string[] = [];
+		commandForTab.mockImplementation(async (_, cmd) => {
+			if (cmd.type === "prompt") deliveries.push(live);
+			return ok;
+		});
+		const lost = applyModelSelection(tab.id, () => {
+			beginModelRequest(tab.id);
+			return new Promise(() => {});
+		});
+		host("offline");
+		await expect(lost).rejects.toThrow("remote_offline");
+		holdMessage(paired, { text: "keep", images: [] });
+		const id = useOutboxStore.getState().items[0].id;
+		host("online");
+		await vi.advanceTimersByTimeAsync(4000);
+		expect(sentPrompts()).toEqual([]);
+		expect(useOutboxStore.getState().items).toMatchObject([{ id, state: "held" }]);
+		const receipt = Promise.withResolvers<void>();
+		const confirmed = applyModelSelection(tab.id, async () => {
+			const request = beginModelRequest(tab.id);
+			await receipt.promise;
+			live = "codex";
+			request.settle(true);
+			return true;
+		});
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(sentPrompts()).toEqual([]);
+		expect(useOutboxStore.getState().items).toMatchObject([{ id, state: "held" }]);
+		receipt.resolve();
+		await confirmed;
+		await vi.advanceTimersByTimeAsync(4000);
+		expect(sentPrompts()).toEqual([{ message: "keep", deliveryId: id }]);
+		expect(deliveries).toEqual(["codex"]);
+		expect(useOutboxStore.getState().items).toEqual([]);
+	});
+
+	it.each(["sidecar_not_ready", "model_selection_unconfirmed"] as const)(
+		"keeps thrown %s in the outbox for retry",
+		async code => {
+			vi.useFakeTimers();
+			const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
+			holdMessage(tab, { text: "retry", images: [] });
+			const id = useOutboxStore.getState().items[0].id;
+			commandForTab.mockRejectedValueOnce(new Error(`[${code}] wait`));
+			setLink("open");
+			stop = installOutboxDelivery();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(useOutboxStore.getState().items).toMatchObject([{ id, state: "held" }]);
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(sentPrompts().map(item => item.deliveryId)).toEqual([id, id]);
+			expect(useOutboxStore.getState().items).toEqual([]);
+		},
+	);
+
 	it("holds messages while the link is down and sends each once, in order, with its own id, when it is back", async () => {
 		const { holdMessage, sendsHeld, installOutboxDelivery, useOutboxStore, tab } = await page();
 		stop = installOutboxDelivery();

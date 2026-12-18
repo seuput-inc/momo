@@ -2126,6 +2126,7 @@ export const ko: Record<string, string> = {
 	"ipcError.session_kind_mismatch": "에이전트 세션과 채팅 세션은 서로 전환할 수 없어요. 새 탭에서 열어 주세요.",
 	"ipcError.sidecar_not_connected": "세션에 연결되지 않았어요. 시작될 때까지 기다린 뒤 다시 시도해 보세요.",
 	"ipcError.sidecar_not_ready": "세션을 시작하는 중이에요. 잠시 후 다시 시도해 보세요.",
+	"ipcError.model_selection_unconfirmed": "모델을 다시 선택해 주세요.",
 	"ipcError.needs_account": "연결된 계정이 없어요. 설정 › 계정에서 계정을 추가해 주세요.",
 	"ipcError.no_workspace": "먼저 프로젝트 폴더를 열어 주세요.",
 	"ipcError.path_escapes_workspace": "프로젝트 폴더 밖의 경로예요.",

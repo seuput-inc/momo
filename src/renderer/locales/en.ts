@@ -2135,6 +2135,7 @@ export const en: Record<string, string> = {
 	"ipcError.session_kind_mismatch": "Agent and chat sessions can't switch into each other. Open it in a new tab.",
 	"ipcError.sidecar_not_connected": "The session isn't connected. Wait for it to start, then try again.",
 	"ipcError.sidecar_not_ready": "The session is still starting. Try again in a moment.",
+	"ipcError.model_selection_unconfirmed": "Select the model again.",
 	"ipcError.needs_account": "No account connected. Add an account in Settings › Accounts to start chatting.",
 	"ipcError.no_workspace": "Open a project folder first.",
 	"ipcError.path_escapes_workspace": "That path is outside the project folder.",

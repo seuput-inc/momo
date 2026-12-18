@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type { RpcCommand } from "../../shared/rpc-types";
+import { errorMessage } from "../lib/error-detail";
+import { loadLocale, setLanguageOverride } from "../lib/i18n";
 import type { ModelStore } from "./model";
 import type { SessionStore } from "./session";
 import { deleteSessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
 import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
-import { createTabRuntime, replaceTabRuntime } from "./tab-runtime";
+import { beginModelRequest, createTabRuntime, replaceTabRuntime } from "./tab-runtime";
 import { applyModelSelection, queueTurnSelection } from "./turn-selection";
 
 const id = "turn-selection";
@@ -31,6 +33,50 @@ afterEach(() => {
 });
 
 describe("turn selection", () => {
+	it.each([
+		["ko", "모델을 다시 선택해 주세요."],
+		["en", "Select the model again."],
+	] as const)("explains an unconfirmed model selection in %s", async (lang, message) => {
+		const { runtime, rpc } = runningTab();
+		beginModelRequest(id);
+		await loadLocale(lang);
+		setLanguageOverride(lang);
+		try {
+			const error = await runtime.command({ type: "prompt", message: "keep" }).catch(error => error);
+			expect(errorMessage(error)).toBe(message);
+			expect(ipcErrorCode(error)).toBe("model_selection_unconfirmed");
+			expect(rpc).not.toHaveBeenCalled();
+		} finally {
+			setLanguageOverride(null);
+		}
+	});
+
+	it.each([{ type: "abort_and_prompt", message: "again" }, { type: "retry" }] as const)(
+		"blocks $type during an unconfirmed model selection",
+		async command => {
+			const { runtime, rpc } = runningTab();
+			beginModelRequest(id);
+			await expect(runtime.command(command)).rejects.toThrow("model_selection_unconfirmed");
+			expect(rpc).not.toHaveBeenCalled();
+		},
+	);
+
+	it("reconfirms the displayed model after an unconfirmed model selection during a turn", async () => {
+		const { runtime, session, rpc } = runningTab();
+		beginModelRequest(id);
+		const apply = vi.fn(async () => {
+			beginModelRequest(id).settle(true);
+			return true;
+		});
+		queueTurnSelection(id, { original: true, target: { model, nativeBackend: true, apply } });
+		expect(apply).not.toHaveBeenCalled();
+		session.setState({ isStreaming: false });
+		await Promise.resolve();
+		expect(apply).toHaveBeenCalledOnce();
+		await runtime.command({ type: "prompt", message: "send" });
+		expect(rpc).toHaveBeenCalledOnce();
+	});
+
 	it("retires a former picker's pending switch when the tab is revisited and another pick wins", async () => {
 		const { session, runtime, rpc } = runningTab();
 		session.setState({ isStreaming: false });
@@ -49,7 +95,7 @@ describe("turn selection", () => {
 		pending.resolve(true);
 		await old;
 		expect(publish.mock.calls).toEqual([["new"]]);
-		expect(ipcErrorCode(await held)).toBe("sidecar_not_ready");
+		expect(ipcErrorCode(await held)).toBe("model_selection_unconfirmed");
 		await runtime.command({ type: "prompt", message: "next" });
 		expect(rpc.mock.calls.map(([, command]) => command)).toEqual([{ type: "prompt", message: "next" }]);
 	});
@@ -79,7 +125,7 @@ describe("turn selection", () => {
 			await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
 			expect(apply).toHaveBeenCalledOnce();
 			expect(state.getState().nextTurn).toBeNull();
-			expect(ipcErrorCode(await held)).toBe("sidecar_not_ready");
+			expect(ipcErrorCode(await held)).toBe("model_selection_unconfirmed");
 			expect(rpc).not.toHaveBeenCalled();
 		} finally {
 			state.setState({ nextTurn: null });
@@ -102,7 +148,7 @@ describe("turn selection", () => {
 			const refused = runtime.command({ type: "prompt", message: "abandoned" }).catch(error => error);
 			await vi.advanceTimersByTimeAsync(100);
 			expect(state.getState().nextTurn).toBeNull();
-			expect(ipcErrorCode(await refused)).toBe("sidecar_not_ready");
+			expect(ipcErrorCode(await refused)).toBe("model_selection_unconfirmed");
 			queueTurnSelection(id, { target: { model, nativeBackend: true, apply: latest } }, true);
 			const retry = runtime.command({ type: "prompt", message: "retry" });
 			stalled.resolve(true);
@@ -289,7 +335,7 @@ describe("turn selection", () => {
 		expect(apply).not.toHaveBeenCalled();
 		session.setState({ isStreaming: false });
 		const refusal = await runtime.command({ type: "prompt", message: "next" }).catch(error => error);
-		expect(ipcErrorCode(refusal)).toBe("sidecar_not_ready");
+		expect(ipcErrorCode(refusal)).toBe("model_selection_unconfirmed");
 		expect(apply).toHaveBeenCalledOnce();
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state"]);
 		await runtime.command({ type: "prompt", message: "retry" });
