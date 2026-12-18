@@ -130,19 +130,16 @@ async function deliverMessage(item: OutboxItem, tab: SessionTab): Promise<Outcom
 		const rpc = createTabRpc(command => window.omp.rpc.commandForTab(tab.id, command));
 		useInputHistoryStore.getState().record(text, tab.cwd, rpc, tab.device);
 	};
-	// A delivery can land between the lost reply and the next try, including while
-	// reconnecting. The next try reuses this pending row and takes over the listener.
+	// A receipt between attempts or after a failed retry still completes the
+	// original item. A delivery already recorded by another path is a no-op.
+	const finishLate = () => {
+		const outbox = useOutboxStore.getState();
+		if (!outbox.items.some(held => held.id === item.id)) return;
+		outbox.drop(item.id);
+		record();
+	};
 	const later = (): Outcome => {
-		if (pending) {
-			onPromptDelivery(pending, () =>
-				queueMicrotask(() => {
-					const outbox = useOutboxStore.getState();
-					if (!outbox.items.some(held => held.id === item.id)) return;
-					outbox.drop(item.id);
-					record();
-				}),
-			);
-		}
+		if (pending) onPromptDelivery(pending, () => queueMicrotask(finishLate));
 		return "later";
 	};
 	const request = () =>
@@ -156,7 +153,9 @@ async function deliverMessage(item: OutboxItem, tab: SessionTab): Promise<Outcom
 	let response: RpcResponse;
 	try {
 		response =
-			pending && queue ? await sendWithReceipt({ request, queue, pending, lane: "steering" }) : await request();
+			pending && queue
+				? await sendWithReceipt({ request, queue, pending, lane: "steering", onLateSuccess: finishLate })
+				: await request();
 	} catch (error) {
 		if (!linkUp(tab) || ipcErrorCode(error) === "remote_timeout") return later();
 		if (pending) messages?.getState().forgetOwnSend(pending);

@@ -19,6 +19,7 @@ import { confirmPromptDelivery, onPromptDelivery, useMessagesStore, userText } f
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
 
 export type QueueLane = "steering" | "followUp";
+export type PromptSettlement = "accepted" | "waiting" | "refused";
 const LANES = ["steering", "followUp"] as const;
 
 /** Where an edited or lane-switched message landed: stock re-queues it, so it is the last of its lane now. */
@@ -39,6 +40,7 @@ interface PendingPrompt {
 	echo?: AgentMessage;
 	lane?: QueueLane;
 	settledAt?: number;
+	acknowledged?: boolean;
 }
 
 /** An edited message sent again: its new chip, whenever a snapshot first lists it, is where the edit landed. */
@@ -63,7 +65,7 @@ export interface QueueStore {
 	/** Apply an authoritative queue_update frame. */
 	setFromFrame: (snapshot: RpcGetQueueResult) => void;
 	/** Claim a new row once, in dispatch order within its lane. Cancel on refusal. */
-	expectPrompt: (echo: AgentMessage, lane: QueueLane) => (keep: boolean) => void;
+	expectPrompt: (echo: AgentMessage, lane: QueueLane) => (outcome: PromptSettlement) => void;
 	/** A process restart replaced the queue while the original send was still outstanding. */
 	recoverReceipts: (snapshot: RpcGetQueueResult) => void;
 	/**
@@ -103,16 +105,24 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 		};
 	}
 	function claim(lane: QueueLane, item: RpcQueuedMessage): PendingPrompt | undefined {
-		if (!pending.length || observed.has(item.id)) return;
+		if (!pending.length) return;
+		// A later snapshot may add the image id to a previously anonymous row.
+		// Replays are eligible only for that exact delivery.
+		const replay = observed.has(item.id);
+		const imageId = item.images?.[0]?.clientMessageId;
+		if (replay && !imageId) return;
 		observed.add(item.id);
-		const index = pending.findIndex(
-			entry =>
-				(!entry.lane || entry.lane === lane) &&
-				(entry.echo ? matchesQueuedPrompt(entry.echo, item) : entry.text === (item.text || IMAGE_ONLY_CHIP)),
-		);
+		const index = pending.findIndex(entry => {
+			if (replay && entry.images[0]?.clientMessageId !== imageId) return false;
+			if (entry.lane && entry.lane !== lane) return false;
+			// Stock's text-only chip can display pictures after the RPC has
+			// accepted them. Its caption alone cannot acknowledge an upload.
+			if (!entry.echo) return entry.text === (item.text || IMAGE_ONLY_CHIP);
+			return matchesQueuedPrompt(entry.echo, item, entry.acknowledged ? "display" : "receipt");
+		});
 		if (index < 0) return;
 		const [entry] = pending.splice(index, 1);
-		if (entry.echo) confirmPromptDelivery(entry.echo);
+		if (entry.echo && !entry.acknowledged) confirmPromptDelivery(entry.echo);
 		return entry;
 	}
 	/** Pictures by chip id, and the text each chip had in the last snapshot (an edit changes it and drops them). */
@@ -199,9 +209,11 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 				};
 				const cancel = register(entry);
 				const stop = onPromptDelivery(echo, cancel, "queue");
-				return keep => {
-					if (keep) entry.settledAt = Date.now();
-					else {
+				return outcome => {
+					if (outcome !== "refused") {
+						entry.settledAt = Date.now();
+						entry.acknowledged = outcome === "accepted";
+					} else {
 						stop();
 						cancel();
 					}
@@ -229,8 +241,12 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 const defaultQueueStore = createQueueStore();
 export const useQueueStore = createScopedStoreHook("queue", defaultQueueStore);
 
-/** Native queues carry attachments. Stock may report just the chip text until delivery. */
-export function matchesQueuedPrompt(echo: AgentMessage, item: RpcQueuedMessage): boolean {
+/** A stock text-only chip can be hidden beside its chat echo. It cannot prove picture delivery. */
+export function matchesQueuedPrompt(
+	echo: AgentMessage,
+	item: RpcQueuedMessage,
+	purpose: "receipt" | "display" = "receipt",
+): boolean {
 	const text = userText(echo);
 	if (
 		item.text !== text &&
@@ -238,7 +254,12 @@ export function matchesQueuedPrompt(echo: AgentMessage, item: RpcQueuedMessage):
 		item.text !== queueChipLabel(text, item.images?.length)
 	)
 		return false;
-	return !item.images || samePromptPictures(echo, { role: "user", content: item.images });
+	if (!item.images) return purpose === "display" || pictures(echo).length === 0;
+	if (purpose === "receipt") {
+		const id = pictures(echo)[0]?.clientMessageId;
+		if (id && item.images[0]?.clientMessageId !== id) return false;
+	}
+	return samePromptPictures(echo, { role: "user", content: item.images });
 }
 
 /** Stock includes even injected steers in its snapshots until recorded. Don't show a second
@@ -252,7 +273,7 @@ export function useQueuedMessages(): { steering: RpcQueuedMessage[]; followUp: R
 	// Match one new row per echo. An older identical row may have been promoted explicitly.
 	for (const echo of live) {
 		if (!echo.optimistic) continue;
-		const index = visible.findLastIndex(item => matchesQueuedPrompt(echo, item));
+		const index = visible.findLastIndex(item => matchesQueuedPrompt(echo, item, "display"));
 		if (index !== -1) visible.splice(index, 1);
 	}
 	return { steering: visible, followUp };
