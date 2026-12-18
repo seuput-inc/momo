@@ -168,19 +168,38 @@ pub(super) fn facts(entry: &Entry, peer: &RemoteTab) -> Value {
         "botChatId":entry.bot_chat_id,"controlPort":super::desktop_control::PORT})
 }
 
+/// Window teardown can reach a remote tab before the pool shuts down. In
+/// either order the same approved quit must leave the host's live queue
+/// intact. A lost desktop connection is not an instruction to stop work.
+pub(super) fn keep_on_host(quitting: bool, pool_ending: bool) -> bool {
+    if quitting {
+        super::desktop_resume::enabled().unwrap_or_else(|error| {
+            eprintln!(
+                "momo-core: cannot read resume preference, keeping host work: {}",
+                error.message
+            );
+            true
+        })
+    } else {
+        pool_ending
+    }
+}
+
 pub(super) async fn ask(ctx: &Ctx, tab: &str, action: &str, item: &Value) -> R<Value> {
-    let peer = ctx.with(|p| p.entry_any(tab)?.remote_tab());
     if action == "dispose" {
-        ctx.with(|p| {
+        let disposal = ctx.with(|p| {
             if let Some(desktop) = p.desktop.as_mut() {
                 desktop.paired.pending.remove(tab);
             }
+            let handle = (*p.entry_any(tab)?.remote_handle.as_ref()?.borrow())?;
+            Some((handle, p.quitting))
         });
-        if let Some(peer) = peer {
-            peer.dispose();
+        if let Some((handle, quitting)) = disposal {
+            devices::tabs::dispose_handle(handle, keep_on_host(quitting, false));
         }
         return Ok(Value::Null);
     }
+    let peer = ctx.with(|p| p.entry_any(tab)?.remote_tab());
     let Some(peer) = peer else {
         if action == "start"
             && ctx
@@ -260,6 +279,21 @@ pub(super) async fn answer(peer: Arc<RemoteTab>, frame: Value) -> R<()> {
 mod tests {
     use super::*;
     use crate::pool::desktop_resume::test_desktop as desktop;
+
+    #[tokio::test]
+    async fn either_quit_order_preserves_the_remote_queue_but_a_tab_close_always_closes() {
+        let (profile, _ctx) = desktop();
+        assert!(!keep_on_host(false, false));
+        assert!(keep_on_host(false, true));
+        assert!(keep_on_host(true, false));
+        assert!(keep_on_host(true, true));
+        let prefs = profile.path().join("prefs.json");
+        crate::prefs::set(&prefs.to_string_lossy(), "resumeInterrupted", json!(false)).unwrap();
+        assert!(!keep_on_host(true, false));
+        assert!(!keep_on_host(true, true));
+        assert!(!keep_on_host(false, false));
+        assert!(keep_on_host(false, true));
+    }
 
     #[tokio::test]
     async fn paired_callback_is_scoped_to_the_active_login_and_single_use() {

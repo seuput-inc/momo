@@ -257,12 +257,14 @@ export function runRpcUi(): void {
 			}
 		}
 	};
+	// As in agent-control.ts, the instance belongs to this process for its whole lifetime.
+	const ompInstance = `${process.pid}-${Math.round(performance.timeOrigin)}`;
 	/** Which process loaded or wrote which journal, with how many entries: a spec names a second writer with it. */
 	const journalTrace = (op: "load" | "exit", file: string) => {
 		if (fixtureEnv.MOMO_TEST_RECORD)
 			fs.appendFileSync(
 				fixtureEnv.MOMO_TEST_RECORD,
-				`${JSON.stringify({ type: "fixture.journal", op, file: nodePath.basename(file), entries: entries.length, at: Date.now(), recordedBy: sessionId })}\n`,
+				`${JSON.stringify({ type: "fixture.journal", op, ompInstance, file: nodePath.basename(file), entries: entries.length, at: Date.now(), recordedBy: sessionId })}\n`,
 			);
 	};
 	const persistSession = (force = false) => {
@@ -1968,7 +1970,7 @@ export function runRpcUi(): void {
 		// gui-bridge agent-control.ts: which markers of main's messages the journal holds, and this process. As stock,
 		// a follow-up queued while a turn runs lives only in this process (`lanes`): a quit loses it.
 		"agent_control.sent": params => ({
-			instance: `${process.pid}-${Math.round(performance.timeOrigin)}`,
+			instance: ompInstance,
 			journaled: journaledMarks(entries, Array.isArray(params.marks) ? params.marks.map(String) : []),
 		}),
 		// gui-bridge agent-control.ts `agent_control.aside` → stock's aside: another session's message read at the next
@@ -3052,7 +3054,11 @@ export function runRpcUi(): void {
 		const request: { id?: unknown; method?: unknown; params?: Params } = JSON.parse(line);
 		const method = String(request.method);
 		const params = request.params ?? {};
-		record({ type: method, ...params });
+		record({
+			type: method,
+			...params,
+			...(method === "agent_control.aside" || method === "agent_control.sent" ? { ompInstance } : {}),
+		});
 		const reply = (result: unknown) => socket.write(`${JSON.stringify({ id: request.id, ok: true, result })}\n`);
 		const fail = (error: string) => socket.write(`${JSON.stringify({ id: request.id, ok: false, error })}\n`);
 		const handler = Object.hasOwn(bridgeMethods, method) ? bridgeMethods[method] : undefined;

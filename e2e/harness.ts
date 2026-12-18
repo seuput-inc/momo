@@ -58,6 +58,7 @@ export async function fixtureOmp(dir: string): Promise<string> {
 				"./session/session-manager": "./session-manager.ts",
 				"./session/session-storage": "./session-store.ts",
 				"./session/session-loader": "./session-store.ts",
+				"./session/session-title-slot": "./session-store.ts",
 				"./session/transcript/transcript-entry": "./session-store.ts",
 				"./config/models-config-schema": "./models-config.ts",
 				"./utils/image-input": "./image-convert.ts",

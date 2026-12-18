@@ -618,7 +618,10 @@ fn close(id: u64) {
                 if id == DESKTOP
                     && let Some(handle) = entry.remote_handle.as_ref().and_then(|s| *s.borrow())
                 {
-                    crate::remote::devices::tabs::dispose_handle(handle, true);
+                    crate::remote::devices::tabs::dispose_handle(
+                        handle,
+                        desktop_paired::keep_on_host(pool.quitting, true),
+                    );
                 }
                 entry.remote_handle = None;
                 entry.starting = None;

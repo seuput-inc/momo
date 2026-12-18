@@ -72,7 +72,7 @@ pub(super) async fn peer_step(ctx: &Ctx, method: &str, tab: &str) -> R<Value> {
     call(RESUME, method, json!({"env":env(ctx,tab).await?,"tab":tab})).await
 }
 
-fn enabled() -> R<bool> {
+pub(super) fn enabled() -> R<bool> {
     let prefs = OWNER.with_borrow(|o| o.profile.join("prefs.json"));
     Ok(crate::prefs::get(&prefs.to_string_lossy(), "resumeInterrupted")? != Some(json!(false)))
 }

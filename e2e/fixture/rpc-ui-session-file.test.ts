@@ -4,15 +4,17 @@
  * `--session <file>` then left the original file unanswered and a second session with the same prompt, so the
  * sidebar listed the one conversation twice (the README resume scene).
  */
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSettingsStore } from "../../src/renderer/stores/settings";
 import type { RpcCommand, RpcResponse } from "../../src/shared/rpc-types";
+import { fixtureOmp } from "../harness";
 import { bridgeRequest, newBridgeAddress, removeBridgeAddress } from "./bridge";
 
 const FIXTURE = path.resolve("e2e/sidecar-fixture.ts");
@@ -132,6 +134,28 @@ async function roles(file: string): Promise<Array<string | undefined>> {
 }
 
 describe("fake omp session file", () => {
+	it("lets the stock helper probe the ownership of a journal with the fixture's title slot", async () => {
+		const { agent, cwd, stored } = await profile();
+		const bin = await fixtureOmp(agent);
+		await answer(await start(agent, cwd, ["--session", stored]));
+		const root = path.join(path.dirname(bin), "node_modules", "@oh-my-pi", "pi-coding-agent");
+		const { stdout } = await promisify(execFile)(
+			"bun",
+			[
+				"-e",
+				`import { methods } from "./resources/gui-bridge/stock-helper/sessions.ts";
+				import { loadOmpModule } from "./resources/gui-bridge/omp-package.ts";
+				const params = ${JSON.stringify({ sessionsRoot: path.join(agent, "sessions"), sessionPath: stored })};
+				const owned = await methods["sessions.owned"](params);
+				const { parseTitleSlotFromContent: parse } = await loadOmpModule("pi-coding-agent/session/session-title-slot");
+				const text = await Bun.file(params.sessionPath).text();
+				console.log(JSON.stringify([owned, parse(text)?.type, parse(text.slice(text.indexOf("\\n") + 1))]));`,
+			],
+			{ env: { ...process.env, OMP_PACKAGE_ROOT: root } },
+		);
+		expect(JSON.parse(stdout)).toEqual([false, "title", null]);
+	});
+
 	it("returns the active conversation for an account switch, including a fresh sign-in tab", async () => {
 		const { agent, cwd, stored } = await profile();
 		const fake = await start(agent, cwd, []);

@@ -108,12 +108,18 @@ async function untilJournaled(profile: RemoteProfile, sessionPath: string, expec
 
 /** How many times B's omps were handed the message that carries `dispatch` (the aside each hand-over starts with). */
 async function handed(profile: RemoteProfile, dispatch: string): Promise<number> {
-	return (await readRecords(profile.record)).filter(
-		frame =>
-			frame.type === "agent_control.aside" &&
-			typeof frame.message === "string" &&
-			frame.message.includes(dispatchMark(dispatch)),
-	).length;
+	return (await receivers(profile, dispatch)).length;
+}
+
+async function receivers(profile: RemoteProfile, dispatch: string) {
+	return (await readRecords(profile.record))
+		.filter(
+			frame =>
+				frame.type === "agent_control.aside" &&
+				typeof frame.message === "string" &&
+				frame.message.includes(dispatchMark(dispatch)),
+		)
+		.map(frame => frame.ompInstance);
 }
 
 /** The done reports in the opener's journal, in order. */
@@ -157,7 +163,7 @@ interface Paired {
 async function queuedOnHost(relaunch: "host" | "device", resume = true): Promise<Paired> {
 	const memory = path.join(parent, "memory.json");
 	await fs.writeFile(memory, JSON.stringify({ totalGb: 16, availableGb: 12, pressure: "normal" }));
-	const env = { MOMO_TEST_AGENT_SWEEP_MS: "500", MOMO_TEST_MEMORY: memory };
+	const env = { MOMO_TEST_MEMORY: memory };
 	const hostProfile = await makeRemoteProfile(parent, "b", {
 		language: "en",
 		theme: "light",
@@ -244,6 +250,9 @@ for (const resume of [true, false])
 	test(`the device relaunches (${resume ? "work continues" : "Quit anyway"}): the follow-ups run on the host once, in order, and the done report reaches the relaunched opener`, async () => {
 		test.setTimeout(300_000);
 		const { hostProfile, clientProfile, kid: oldId, childPath } = await queuedOnHost("device", resume);
+		const [original] = await receivers(hostProfile, "d2");
+		expect(original).toEqual(expect.any(String));
+		expect(await receivers(hostProfile, "d3")).toEqual([original]);
 
 		await quit((client as RemoteInstance).app);
 		client = null;
@@ -269,6 +278,9 @@ for (const resume of [true, false])
 			await a.waitForTimeout(3_000);
 			expect([await handed(hostProfile, "d2"), await handed(hostProfile, "d3")]).toEqual([1, 1]);
 			expect(await journaled(childPath)).toEqual(["d1"]);
+			// A new process can report ready too. Only the running original has the asides.
+			const running = await a.evaluate(id => window.omp.rpc.commandForTab(id, { type: "get_state" }), kid);
+			expect(running).toMatchObject({ success: true, data: { isStreaming: true } });
 			// The child's turn ends; its omp runs the messages it kept.
 			await a.evaluate(id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:finish" }), kid);
 		}
@@ -279,6 +291,9 @@ for (const resume of [true, false])
 
 		await a.waitForTimeout(3_000);
 		expect([await handed(hostProfile, "d2"), await handed(hostProfile, "d3")]).toEqual([times, times]);
+		const processes = await receivers(hostProfile, "d2");
+		expect(await receivers(hostProfile, "d3")).toEqual(processes);
+		expect(new Set(processes).size).toBe(times);
 		expect(await journaled(childPath)).toEqual(["d1", "d2", "d3"]);
 		const done = await doneMail(a, opener);
 		expect(done).toMatchObject([{ dispatch: "d3", text: expect.stringContaining("Result: problem — tests failed") }]);

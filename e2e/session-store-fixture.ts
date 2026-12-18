@@ -6,6 +6,18 @@ import { join } from "node:path";
 /** Stock session-listing reads a session's first prompt from this prefix only. */
 const LIST_PREFIX_BYTES = 4096;
 
+/** sessions.owned skips rpc-ui.ts's leading title slot. A header-only journal starts with the session itself. */
+export function parseTitleSlotFromContent(content: string): unknown {
+	const end = content.indexOf("\n");
+	if (end < 0) return undefined;
+	try {
+		const slot = JSON.parse(content.slice(0, end));
+		return slot?.type === "title" && slot.v === 1 && typeof slot.pad === "string" ? slot : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** pi-tui `textContent`: text blocks joined by `separator`. */
 export function textContent(content: unknown, separator = ""): string {
 	if (typeof content === "string") return content;
