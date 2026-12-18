@@ -22,7 +22,8 @@ const NETWORK: u64 = 7;
 struct Owner {
     profile: PathBuf,
     link: bool,
-    launched: bool,
+    /// Set once the launch has its windows and their saved tabs back.
+    launched: tokio::sync::watch::Sender<bool>,
     /// The launch markers of paired devices' turns, which name the device's own tab (`rtab`) for `open_tab`.
     peers: Vec<Value>,
     /// Each tab's turn at the last `sync`: `true` while one runs, else the number of the last one that ended.
@@ -138,8 +139,14 @@ async fn env(ctx: &Ctx, tab: &str) -> R<Value> {
     )
 }
 
+/// Waits until the launch has its windows and their saved tabs back; false when this desktop ends before.
+pub(super) async fn restored() -> bool {
+    let mut launched = OWNER.with_borrow(|o| o.launched.subscribe());
+    launched.wait_for(|launched| *launched).await.is_ok()
+}
+
 pub(super) async fn launch() -> R<()> {
-    if OWNER.with_borrow_mut(|o| std::mem::replace(&mut o.launched, true)) {
+    if OWNER.with_borrow(|o| o.launched.send_replace(true)) {
         return Ok(());
     }
     // Feed the initial link as an edge so an offline start arms recovery
@@ -152,6 +159,7 @@ pub(super) async fn launch() -> R<()> {
 
 pub(super) async fn sync(ctx: &Ctx) -> R<()> {
     if !frozen(ctx) {
+        peer::forget_reopened(ctx);
         let env = env(ctx, "").await?;
         if let Some(started) = missed_start(&env) {
             call(RESUME, "sync", json!({"env":started})).await?;
