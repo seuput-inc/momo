@@ -1,6 +1,7 @@
 //! Computer-to-computer views. A device gets an opaque reference to a local
 //! pool entry, never a window selector, lane id or another device's rtab.
 //! The pool owns process lifetime, file exclusivity, questions and run state.
+pub(super) mod away;
 pub(super) mod item;
 #[cfg(test)]
 pub(crate) use item::test_item_lane;
@@ -109,6 +110,7 @@ impl View {
 impl Drop for View {
     fn drop(&mut self) {
         self.detach();
+        away::ended(self.id);
         preview::forget(self.id);
         crate::terminal::local().release(|owner| owner == format!("peer:{}", self.id));
     }
@@ -459,6 +461,7 @@ fn observe(ctx: &Ctx, tab: &str) {
 }
 
 pub(super) fn spawned(tab: &str) {
+    away::cancel(tab, None);
     let omp = crate::web::uploads::uuid();
     TABS.with_borrow_mut(|book| {
         for v in book.views.values_mut().filter(|v| v.tab == tab) {
@@ -471,6 +474,12 @@ pub(super) fn spawned(tab: &str) {
 }
 
 pub(super) fn status(ctx: &Ctx, tab: &str, payload: &Value) {
+    if matches!(
+        payload["status"].as_str(),
+        Some("asleep" | "error" | "exited")
+    ) {
+        away::cancel(tab, None);
+    }
     send_status(ctx, tab, payload, None);
 }
 
@@ -1219,8 +1228,11 @@ async fn serve(
         }
         "tab.sideChannel" => {
             let frame = &params["frame"];
-            if frame["type"] == "workerReportResult" {
-                return reports::answer(&key, frame).map_err(Into::into);
+            if owner && frame["type"] == "host_tool_result" && frame["id"].is_string() {
+                return away::answer(&key, frame).map_err(Into::into);
+            }
+            if owner && frame["type"] == "workerReportResult" {
+                return reports::answer(&key, frame).await.map_err(Into::into);
             }
             if frame["type"] != "extension_ui_response" || !frame["id"].is_string() {
                 return Err(blocked().into());

@@ -349,6 +349,8 @@ fn feeds_of(
             let mut add = |event: &'static str, payload: Value| feeds.push((event, payload, false));
             match name.as_str() {
                 "workerReport" => add("workerReport", arg.clone()),
+                "hostToolCall" => add("hostToolCall", arg.clone()),
+                "hostReplyDelivered" => add("hostReplyDelivered", arg.clone()),
                 "hostRun" => add("hostRun", arg.clone()),
                 "worktreeWait" => add("worktreeWait", arg.clone()),
                 "sessionDeleted" => add("sessionDeleted", arg.clone()),
@@ -1210,6 +1212,19 @@ pub fn register(registry: &mut Registry) {
     });
     registry.add_push("remote.tab.dispose", dispose);
     registry.add_push("remote.tab.listed", listed);
+}
+
+#[test]
+fn hosted_control_calls_reach_the_owning_pool() {
+    let arg = json!({"id":"call","toolName":"momo_sessions","arguments":{}});
+    let (feeds, ..) = feeds_of(
+        Out::Event {
+            name: "hostToolCall".into(),
+            arg: arg.clone(),
+        },
+        &HashMap::new(),
+    );
+    assert_eq!(feeds, vec![("hostToolCall", arg, false)]);
 }
 
 #[cfg(test)]

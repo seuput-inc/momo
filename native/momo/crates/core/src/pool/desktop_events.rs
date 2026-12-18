@@ -76,6 +76,15 @@ pub(super) fn frame(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &Valu
     }
     match frame["type"].as_str() {
         Some("host_tool_call") => super::desktop_control::host_call(ctx, tab, lane, data, frame),
+        Some("host_tool_cancel")
+            if frame["id"].is_string()
+                && ctx.with(|p| {
+                    p.entry(tab)
+                        .is_some_and(|e| e.page.lane.as_deref() == Some(lane))
+                }) =>
+        {
+            super::peer::away::cancel(tab, Some(&frame["id"]))
+        }
         Some(
             "extension_ui_request" | "prompt_result" | "session_settled" | "session_info_update",
         ) => {

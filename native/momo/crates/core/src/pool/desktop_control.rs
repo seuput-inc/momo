@@ -394,18 +394,19 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
                     None => callbacks::gui(&tab, name, args).await,
                 };
             }
-            Ok(ctl
-                .run(
-                    &tab,
-                    name,
-                    args,
-                    Some(service::CallId {
-                        id: id.into(),
-                        resent: false,
-                        local_session,
-                    }),
-                )
-                .await)
+            super::peer::away::run(
+                &ctx,
+                &ctl,
+                &tab,
+                name,
+                args,
+                service::CallId {
+                    id: id.into(),
+                    resent: false,
+                    local_session,
+                },
+            )
+            .await
         }
         .await
         .unwrap_or_else(|e| ToolOutcome {
