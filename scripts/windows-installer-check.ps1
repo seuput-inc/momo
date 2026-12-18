@@ -573,17 +573,30 @@ function Assert-MemoryHost($Binary) {
 # entry for THAT copy and starts the server, Momo's extension root is generated, and omp's own agent dir and the
 # shared skills folder get nothing. Not headless: that is what turns the app's automatic memory on.
 function Assert-AiMemoryService {
+	if ((Get-ItemProperty -Path $aiMemoryRun -Name 'ai-memory' -ErrorAction SilentlyContinue).'ai-memory') {
+		Fail 'a memory service is already registered on this runner'
+	}
 	$temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
-	$data = Join-Path $temp 'momo-ai-memory-data'
+	$data = Join-Path $temp ("momo-ai-memory-" + [guid]::NewGuid())
 	$tools = Join-Path $env:LOCALAPPDATA 'momo\tools\ai-memory'
 	$root = Join-Path $env:APPDATA 'momo\ai-memory\omp-ext'
-	$env:AI_MEMORY_DATA_DIR = $data
-	Start-Process -FilePath $exe | Out-Null
-	Remove-Item Env:AI_MEMORY_DATA_DIR
 	$pinned = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\native\memory\momo.json') | ConvertFrom-Json).version
 	$binary = Join-Path $installDir 'resources\ai-memory-bin\ai-memory.exe'
 	$expected = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
 	$staged = Join-Path $tools "$pinned-$($expected.Substring(0, 8))\ai-memory.exe"
+	$script:memoryTest = @{
+		Data = $data
+		Binary = $staged
+		Digest = $expected
+		Entry = '"{0}" --data-dir "{1}" --config "{1}\config.toml" service-host' -f $staged,$data
+	}
+	$before = $env:AI_MEMORY_DATA_DIR
+	try {
+		$env:AI_MEMORY_DATA_DIR = $data
+		Start-Process -FilePath $exe | Out-Null
+	} finally {
+		$env:AI_MEMORY_DATA_DIR = $before
+	}
 	try {
 		Wait-Until { Test-Path -LiteralPath $staged } 240 "the bundled ai-memory.exe to be staged as $staged"
 	} catch {
@@ -595,8 +608,8 @@ function Assert-AiMemoryService {
 		Fail 'the staged memory executable differs from the installed binary'
 	}
 	Ok "staged: $staged"
-	Wait-Until { $v = (Get-ItemProperty -Path $aiMemoryRun -Name 'ai-memory' -ErrorAction SilentlyContinue).'ai-memory'; $v -and $v -like "*$staged*" } 240 "the ai-memory logon entry to run the staged copy"
-	Ok "logon entry: $((Get-ItemProperty -Path $aiMemoryRun -Name 'ai-memory').'ai-memory')"
+	Wait-Until { (Get-ItemProperty -Path $aiMemoryRun -Name 'ai-memory' -ErrorAction SilentlyContinue).'ai-memory' -eq $script:memoryTest.Entry } 240 "the ai-memory logon entry to run the staged copy"
+	Ok "the logon entry runs the staged binary on this test profile"
 	Wait-Until { try { (Invoke-WebRequest -Uri 'http://127.0.0.1:49374/healthz' -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { $false } } 240 'the ai-memory server to answer'
 	Ok 'the ai-memory server answers /healthz'
 	Wait-Until { (Test-Path -LiteralPath (Join-Path $root 'index.ts')) -and (Test-Path -LiteralPath (Join-Path $root '.mcp.json')) -and (Test-Path -LiteralPath (Join-Path $root 'skills')) } 240 "Momo's extension root"
@@ -607,16 +620,29 @@ function Assert-AiMemoryService {
 	if (@(Get-ChildItem -LiteralPath (Join-Path $HOME '.agents\skills') -Filter 'ai-memory-*' -ErrorAction SilentlyContinue).Count -ne 0) { Fail 'the shared ~\.agents\skills holds ai-memory skills Momo should have taken back' }
 	Ok 'nothing was written to ~\.omp or the shared skills folder'
 	Stop-App
-	Get-Process ai-memory -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$tools*" } | ForEach-Object { Write-Host "     still running: $($_.Id) $($_.Path)" }
-	if (-not (Get-Process ai-memory -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$tools*" })) { Fail 'the ai-memory server stopped with the app: it is ai-memory''s own service and must outlive Momo' }
+	$hostState = Get-Content -Raw -LiteralPath (Join-Path $data 'service-host.json') | ConvertFrom-Json
+	foreach ($processId in @($hostState.supervisor_pid, $hostState.server_pid)) {
+		if (-not $processId -or (Get-Process -Id $processId -ErrorAction SilentlyContinue).Path -ne $staged) {
+			Fail 'the supervised memory service did not outlive Momo'
+		}
+	}
 	Ok 'the server keeps running without Momo (its own logon service)'
-	$script:aiMemoryTools = $tools
 }
 
-# Leave the runner as found: the logon entry, the server and the staged copy.
+# Only the service and logon value created for this run may be removed.
 function Remove-AiMemoryService {
-	Remove-ItemProperty -Path $aiMemoryRun -Name 'ai-memory' -ErrorAction SilentlyContinue
-	Get-Process ai-memory -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$script:aiMemoryTools*" } | Stop-Process -Force
+	$test = $script:memoryTest
+	if (-not $test) { return }
+	Stop-App
+	if (Test-Path -LiteralPath (Join-Path $test.Data 'service-host.json')) {
+		if ((Get-FileHash -LiteralPath $test.Binary -Algorithm SHA256).Hash -ne $test.Digest) { Fail 'staged binary changed' }
+		& $test.Binary --data-dir $test.Data service-host --stop
+		if ($LASTEXITCODE -ne 0) { Fail 'could not stop the test memory service' }
+	}
+	if ((Get-ItemProperty -Path $aiMemoryRun -Name 'ai-memory' -ErrorAction SilentlyContinue).'ai-memory' -eq $test.Entry) {
+		Remove-ItemProperty -Path $aiMemoryRun -Name 'ai-memory'
+	}
+	if (Test-Path -LiteralPath $test.Data) { Remove-Item -LiteralPath $test.Data -Recurse -Force }
 }
 
 function Uninstall-PerUser($Entry) {
@@ -646,6 +672,25 @@ function Assert-StartRollback($Before) {
 	$hash = (Get-FileHash -LiteralPath $exe).Hash
 	try {
 		Set-Content -LiteralPath $canary -NoNewline -Value $token
+		$backup = "$installDir.move-backup"
+		New-Item -ItemType Directory -Path $backup | Out-Null
+		$partial = Join-Path $backup 'partial.txt'
+		try {
+			Set-Content -LiteralPath $partial -NoNewline -Value $token
+			$attempt = Start-Process -FilePath $Setup -ArgumentList @('/S', '--updated') -PassThru
+			if (!$attempt.WaitForExit(120000)) {
+				$attempt.Kill($true)
+				Fail 'partial backup check did not finish'
+			}
+			if ($attempt.ExitCode -ne 2 -or (Get-Content -Raw -LiteralPath $canary) -ne $token -or
+				(Get-FileHash -LiteralPath $exe).Hash -ne $hash -or (Get-Content -Raw -LiteralPath $partial) -ne $token) {
+				Fail 'an incomplete earlier backup was allowed to replace the working app'
+			}
+			Ok 'a partial backup left the installed app intact'
+		} finally {
+			Remove-Item -LiteralPath $partial -ErrorAction SilentlyContinue
+			if (Test-Path -LiteralPath $backup) { [IO.Directory]::Delete($backup, $false) }
+		}
 		New-Item -ItemType Directory -Path (Join-Path $profileDir 'app-started.json') | Out-Null
 		$env:MOMO_TEST_USER_DATA_DIR = $profileDir
 		$attempt = Start-Process -FilePath $Setup -ArgumentList @('/S', '--updated', '--force-run') -PassThru
@@ -680,8 +725,8 @@ switch ($Mode) {
 		$entry = Assert-PerUserInstall
 		Assert-MemoryHost (Join-Path $installDir 'resources\ai-memory-bin\ai-memory.exe')
 		Assert-Launches $entry.DisplayVersion
-		Assert-AiMemoryService
 		try {
+			Assert-AiMemoryService
 			Assert-StartRollback $entry
 			# The staged ai-memory.exe is running from the tools dir, not the install folder: the uninstaller must not care.
 			Uninstall-PerUser $entry

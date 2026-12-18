@@ -77,6 +77,7 @@ Var pid
 
 !ifndef BUILD_UNINSTALLER
   Var /GLOBAL ompBackup
+  Var /GLOBAL ompCopy
   Var /GLOBAL ompBackupMode
   Var /GLOBAL ompOldName
   Var /GLOBAL ompOldVersion
@@ -96,12 +97,59 @@ Var pid
   Var /GLOBAL ompRetry
 !endif
 
+; An interrupted copy by an older setup may already occupy the backup name.
+; Never replace a working installation with such a folder. The executable,
+; uninstaller and renderer are common to the previous and current layouts.
+!macro ompCheckBackup FOLDER
+  ${ifNot} ${FileExists} "${FOLDER}\${APP_EXECUTABLE_FILENAME}"
+  ${orIfNot} ${FileExists} "${FOLDER}\${UNINSTALL_FILENAME}"
+  ${orIfNot} ${FileExists} "${FOLDER}\resources\app\out\renderer\index.html"
+    !insertmacro ompLog "backup-incomplete: keeping the installed app"
+    SetErrorLevel 2
+    Quit
+  ${endIf}
+  ${if} ${FileExists} "${FOLDER}\resources\app\out\preload\tauri.js"
+  ${andIfNot} ${FileExists} "${FOLDER}\resources\momo-bin\momo-core.exe"
+    !insertmacro ompLog "backup-incomplete: missing core"
+    SetErrorLevel 2
+    Quit
+  ${endIf}
+!macroend
+
+; Only a completed rename publishes a rollback source. Retire it by rename
+; too, so interruption during recursive deletion cannot publish half a copy.
+!macro ompScratchFolder
+  GetFullPathName $R8 "$INSTDIR\.."
+  ClearErrors
+  GetTempFileName $ompCopy "$R8"
+  ${ifNot} ${Errors}
+    Delete "$ompCopy"
+  ${endIf}
+  ${if} ${Errors}
+    !insertmacro ompLog "backup-failed: no scratch path beside the installation"
+    SetErrorLevel 2
+    Quit
+  ${endIf}
+!macroend
+
+!macro ompRetireBackup
+  !insertmacro ompScratchFolder
+  ClearErrors
+  Rename "$ompBackup" "$ompCopy"
+  ${if} ${Errors}
+    !insertmacro ompLog "backup-retained: could not retire the previous installation"
+  ${else}
+    RMDir /r "$ompCopy"
+  ${endIf}
+!macroend
+
 !macro ompKeepOldFolder
   !ifndef BUILD_UNINSTALLER
     StrCpy $ompBackup "$INSTDIR.move-backup"
     StrCpy $ompBackupMode ""
     ; A move cut off earlier left its backup beside a partial folder: the old app comes back first.
     ${if} ${FileExists} "$ompBackup\*.*"
+      !insertmacro ompCheckBackup "$ompBackup"
       DetailPrint "Putting back the old app an earlier setup set aside"
       SetOutPath "$TEMP"
       RMDir /r "$INSTDIR"
@@ -144,11 +192,16 @@ Var pid
       ${else}
         ; A handle keeps the folder from moving: copy it. The old uninstaller then runs and clears the folder as it did.
         !insertmacro ompLog "keep-old-folder: rename failed after retries; falling back to copy"
-        RMDir /r "$ompBackup"
+        !insertmacro ompScratchFolder
         ClearErrors
-        CopyFiles /SILENT "$INSTDIR\*.*" "$ompBackup"
+        CopyFiles /SILENT "$INSTDIR\*.*" "$ompCopy"
+        ${ifNot} ${Errors}
+          !insertmacro ompCheckBackup "$ompCopy"
+          ClearErrors
+          Rename "$ompCopy" "$ompBackup"
+        ${endIf}
         ${if} ${Errors}
-          RMDir /r "$ompBackup"
+          RMDir /r "$ompCopy"
           !insertmacro ompLog "backup-failed: keeping the installed app"
           SetErrorLevel 2
           Quit
@@ -280,7 +333,7 @@ Var pid
         SetErrorLevel 2
         Quit
       ${endIf}
-      RMDir /r "$ompBackup"
+      !insertmacro ompRetireBackup
     ${endIf}
     ${if} $ompBackupMode != ""
       WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" DisplayName "$ompOldName"
@@ -417,7 +470,7 @@ Var pid
         ${endIf}
       ${Next}
       ${if} $ompSeen == "1"
-        RMDir /r "$ompBackup"
+        !insertmacro ompRetireBackup
         Delete "$ompFailed"
       ${else}
         !insertmacro ompRecordFailure
@@ -428,7 +481,7 @@ Var pid
       ${endIf}
       !insertmacro ompSkipTemplateStart
     ${elseIf} $ompBackupMode != ""
-      RMDir /r "$ompBackup"
+      !insertmacro ompRetireBackup
     ${endIf}
   !endif
 !macroend

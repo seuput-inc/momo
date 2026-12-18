@@ -130,6 +130,17 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toContain(`WriteRegStr SHELL_CONTEXT "$${"{"}UNINSTALL_REGISTRY_KEY}" DisplayVersion`);
 	});
 
+	it("only publishes a finished backup and checks it before removing an installation", () => {
+		const keep = shipping.split("!macro ompKeepOldFolder")[1].split("!macroend")[0];
+		expect(keep).not.toContain('CopyFiles /SILENT "$INSTDIR\\*.*" "$ompBackup"');
+		expect(keep).toMatch(
+			/CopyFiles \/SILENT "\$INSTDIR\\\*\.\*" "\$ompCopy"[\s\S]*?Rename "\$ompCopy" "\$ompBackup"/,
+		);
+		const restore = keep.split('RMDir /r "$INSTDIR"')[0];
+		expect(restore).toContain('!insertmacro ompCheckBackup "$ompBackup"');
+		expect(keep).toContain('!insertmacro ompCheckBackup "$ompCopy"');
+	});
+
 	it("retains the rollback copy until restoration succeeds", () => {
 		for (const failure of [
 			"earlier backup retained",
@@ -139,8 +150,10 @@ describe("resources/installer.nsh and the test seams", () => {
 			expect(shipping).toContain(failure);
 		}
 		expect(shipping).toMatch(
-			/CopyFiles \/SILENT "\$ompBackup.*" "\$INSTDIR"\n\s+\$\{if\} \$\{Errors\}[\s\S]*?SetErrorLevel 2\n\s+Quit\n\s+\$\{endIf\}\n\s+RMDir \/r "\$ompBackup"/,
+			/CopyFiles \/SILENT "\$ompBackup.*" "\$INSTDIR"\n\s+\$\{if\} \$\{Errors\}[\s\S]*?SetErrorLevel 2\n\s+Quit\n\s+\$\{endIf\}\n\s+!insertmacro ompRetireBackup/,
 		);
+		expect(shipping).not.toContain('RMDir /r "$ompBackup"');
+		expect(shipping).toMatch(/Rename "\$ompBackup" "\$ompCopy"[\s\S]*?RMDir \/r "\$ompCopy"/);
 	});
 
 	it("shows no dialog to an update: every MessageBox is behind `IfNot Silent` and `AndIfNot isUpdated`", () => {
@@ -180,7 +193,7 @@ describe("resources/installer.nsh and the test seams", () => {
 			/!macro ompSkipRepeatedFailure[\s\S]*\$\{if\} \$\{isUpdated\}[\s\S]*start-failed-before: skipped[\s\S]*SetErrorLevel 2\n\s+Quit/,
 		);
 		// A proof of start removes the record; a failure writes it before the old app is restored.
-		expect(shipping).toMatch(/RMDir \/r "\$ompBackup"\n\s+Delete "\$ompFailed"/);
+		expect(shipping).toMatch(/!insertmacro ompRetireBackup\n\s+Delete "\$ompFailed"/);
 		expect(shipping).toMatch(/!insertmacro ompRecordFailure\n\s+!insertmacro ompLog "start-failed:/);
 	});
 
@@ -208,7 +221,7 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toContain(`$\\"version$\\":$\\"\${VERSION}$\\"`);
 		// The proof removes the backup; the lack of it kills the new app's processes, restores and exits 2, no dialog.
 		expect(shipping).toMatch(
-			/\$\{if\} \$ompSeen == "1"\n\s+RMDir \/r "\$ompBackup"\n\s+Delete "\$ompFailed"\n\s+\$\{else\}\n\s+!insertmacro ompRecordFailure\n\s+!insertmacro ompLog "start-failed:[^\n]*\n\s+!insertmacro KILL_PROCESS "\$\{APP_EXECUTABLE_FILENAME\}" 1\n\s+Sleep 3000\n\s+!insertmacro ompRestoreOldFolder "start-failed"/,
+			/\$\{if\} \$ompSeen == "1"\n\s+!insertmacro ompRetireBackup\n\s+Delete "\$ompFailed"\n\s+\$\{else\}\n\s+!insertmacro ompRecordFailure\n\s+!insertmacro ompLog "start-failed:[^\n]*\n\s+!insertmacro KILL_PROCESS "\$\{APP_EXECUTABLE_FILENAME\}" 1\n\s+Sleep 3000\n\s+!insertmacro ompRestoreOldFolder "start-failed"/,
 		);
 		// Neither check removes the backup before the proof, and `start-failed` shows no dialog.
 		expect(shipping).toMatch(/!if "\$\{REASON\}" == "incomplete"\n\s+\$\{IfNot\} \$\{Silent\}/);
