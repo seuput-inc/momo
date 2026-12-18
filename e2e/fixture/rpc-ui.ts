@@ -1377,10 +1377,17 @@ export function runRpcUi(): void {
 				{ ...model, id: "gpt-6.1-sol", name: "GPT-6.1 SOL", provider: "openai-codex", contextWindow: 400000 },
 			]
 		: [];
+	// Keep the first model available for a return pick even after a live set_model.
+	const startFile = fixtureEnv.MOMO_TEST_START_FILE;
+	const original = { ...model };
+	if (flags["--model"] === "fixture/handoff-fixture")
+		Object.assign(model, { id: "handoff-fixture", name: "Handoff fixture" });
 	const catalogModels = (keys = firstRunKeys()) => {
 		const claude = (modelsData || firstRunSignIn) && anthropicSignedIn ? claudeModels : [];
 		// While a fallback stands in, the person's own model is still one the picker lists.
-		const own = standIn ? [{ ...model, ...standIn }, model] : [model];
+		const own = standIn
+			? [{ ...model, ...standIn }, model]
+			: [startFile && model.provider !== original.provider ? original : model];
 		for (const entry of keys) own.push(...entry.models);
 		if (!openRouterModels || !apiKeyProviders.has("openrouter")) return [...own, ...claude, ...fallbackModels];
 		return [...own, ...claude, ...routerModels, ...(claude.length > 0 ? [discoveredClaude] : [])];
@@ -1757,10 +1764,13 @@ export function runRpcUi(): void {
 	 * stopped (SIGTERM, or its stdin ending) keep running, as one slow to wind down does, and exit as usual once the file
 	 * no longer says so; a stop that waits too long is SIGKILLed by main, as a real one is. `{"holdResume": true}` keeps
 	 * the turn `composer.restore_interrupted` continues from starting (the tab's "continuing" row stays up) until the
-	 * file no longer says so, so a spec sees the row however late its window mounts.
+	 * file no longer says so, so a spec sees the row however late its window mounts. Model-switch tests hold
+	 * reads or set_model replies separately. Decide each fault at arrival so a release cannot change its result.
 	 */
-	const startFile = fixtureEnv.MOMO_TEST_START_FILE;
-	const startHeld = (hold: "holdGetState" | "holdExit" | "holdResume" = "holdGetState"): boolean => {
+	type Hold = "holdGetState" | "holdExit" | "holdResume" | "holdMessages" | "holdModel";
+	const startHeld = (
+		hold: Hold | "refuseModel" | "refuseMessages" | "throwMessages" | "loseMessages" = "holdGetState",
+	): boolean => {
 		try {
 			return startFile ? JSON.parse(fs.readFileSync(startFile, "utf8"))[hold] === true : false;
 		} catch {
@@ -1768,7 +1778,7 @@ export function runRpcUi(): void {
 		}
 	};
 	/** Runs `run` now, or once the start file no longer holds `hold`. */
-	const whenReleased = (hold: "holdExit" | "holdResume", run: () => void) => {
+	const whenReleased = (hold: Hold, run: () => void) => {
 		if (!startHeld(hold)) {
 			run();
 			return;
@@ -6354,7 +6364,7 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 	};
 
 	const handleCommand = (command: { type?: unknown; id?: unknown; [key: string]: unknown }) => {
-		record(command);
+		record(startFile ? { ...command, receivedModel: model.id, receivedAt: Date.now() } : command);
 		const type = String(command.type);
 		const text = (key: string) => (typeof command[key] === "string" ? command[key] : "");
 		const ok = (data: unknown = {}) =>
@@ -6399,6 +6409,10 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				ok({ model, thinkingLevel: "medium", isScoped: false });
 				break;
 			case "set_model": {
+				if (startHeld("refuseModel")) {
+					fail("Fixture refused the model");
+					break;
+				}
 				const ended = standIn;
 				standIn = null;
 				if (ended) Object.assign(model, ended);
@@ -6406,15 +6420,27 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					model,
 					catalogModels().find(entry => entry.id === text("modelId")) ?? { id: text("modelId") },
 				);
-				ok(model);
+				whenReleased("holdModel", () => ok(model));
 				// Stock announces the switch away from a stand-in; every view of the tab reads its state again.
 				if (ended) write({ type: "model_changed" });
 				break;
 			}
 			// Switching to the sign-in account snapshots the current tab, even when it is brand new.
-			case "get_messages":
-				ok({ messages: messagesOf(activeBranch()) });
+			case "get_messages": {
+				if (startHeld("loseMessages")) break;
+				const refuse = startHeld("refuseMessages");
+				const exception = startHeld("throwMessages");
+				whenReleased("holdMessages", () => {
+					try {
+						if (exception) throw new Error("Fixture conversation exception");
+						if (refuse) fail("Fixture refused the conversation");
+						else ok({ messages: messagesOf(activeBranch()) });
+					} catch (error) {
+						fail(String(error), "internal_error");
+					}
+				});
 				break;
+			}
 			case "get_entries": {
 				const leafId = activeLeafId;
 				if (command.since === undefined) {
