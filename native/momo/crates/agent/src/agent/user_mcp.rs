@@ -943,6 +943,43 @@ impl ToolListState {
             false
         }
     }
+
+    fn stdio_notice(&mut self, line: &[u8]) {
+        if line.ends_with(b"\n")
+            && let Ok(message) = serde_json::from_slice(line)
+        {
+            self.notification(&message);
+        } else {
+            self.invalidate();
+        }
+    }
+
+    // Tokio may not have dispatched readiness yet, even after a server has
+    // written a revocation. A duplicate of its Unix pipe shares O_NONBLOCK.
+    // Check the kernel queue without waiting for a new line or reactor tick.
+    #[cfg(unix)]
+    fn drain_pipe(&mut self, pipe: &ChildStdout, remaining: u64, bytes: &mut Vec<u8>) {
+        use std::io::Read;
+        use std::os::fd::AsFd;
+
+        let Ok(fd) = pipe.as_fd().try_clone_to_owned() else {
+            self.invalidate();
+            return;
+        };
+        let read = fs::File::from(fd).take(remaining).read_to_end(bytes);
+        // Only WouldBlock proves we exhausted the queue. EOF, an I/O failure
+        // or reaching the response limit cannot certify the old tool list.
+        if !read.is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock) {
+            self.invalidate();
+            return;
+        }
+        for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+            self.stdio_notice(line);
+            if self.changed {
+                break;
+            }
+        }
+    }
 }
 
 struct Events {
@@ -1250,17 +1287,21 @@ impl McpClient {
                     tokio::select! {
                         biased;
                         read = reader.read_until(b'\n', &mut bytes) => {
-                            if read.is_err() || !bytes.ends_with(b"\n") {
+                            if read.is_err() {
                                 listing.invalidate();
                                 break;
                             }
-                            match serde_json::from_slice(&bytes) {
-                                Ok(message) => { listing.notification(&message); }
-                                Err(_) => listing.invalidate(),
-                            }
+                            listing.stdio_notice(&bytes);
                         }
                         () = std::future::ready(()) => {
-                            if !bytes.is_empty() || !reader.get_ref().buffer().is_empty() {
+                            if !reader.get_ref().buffer().is_empty() {
+                                listing.invalidate();
+                                break;
+                            }
+                            #[cfg(unix)]
+                            listing.drain_pipe(reader.get_ref().get_ref(), reader.limit(), &mut bytes);
+                            #[cfg(not(unix))]
+                            if !bytes.is_empty() {
                                 listing.invalidate();
                             }
                             break;
@@ -2156,6 +2197,23 @@ pub(crate) mod tests {
         assert_eq!(reply["id"], 4);
         server.await.unwrap();
         assert!(changed.changed);
+    }
+
+    #[test]
+    fn a_revocation_or_partial_notice_invalidates_the_last_tool_list() {
+        let mut listing = ToolListState::default();
+        listing.stdio_notice(b"{\"method\":\"notifications/message\"}\n");
+        assert!(!listing.changed);
+        for line in [
+            &b"{\"method\":\"notifications/tools/list_changed\"}\n"[..],
+            b"{\"method\":\"notifications/tools/",
+            b"broken\n",
+            b"",
+        ] {
+            let mut listing = ToolListState::default();
+            listing.stdio_notice(line);
+            assert!(listing.changed);
+        }
     }
 
     #[cfg(unix)]
