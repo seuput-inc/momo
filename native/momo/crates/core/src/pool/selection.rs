@@ -1447,8 +1447,52 @@ fn journal_owner(registry: &AccountRegistry, handle: &ResumeHandle) -> Option<St
         .then_some(id)
 }
 
+pub(super) fn worker_launch(route: &Value) -> Value {
+    let role = route["role"].as_str().unwrap_or("worker");
+    json!({"fresh":true,"restoredAccount":{"role":role,"workerRoute":route}})
+}
+
+/// The authenticated peer supplies only a role hint. No caller tab, account, saved
+/// session or rotation commit can come from the wire. Return only the backend.
+pub(crate) fn paired_worker_backend(registry: &AccountRegistry, params: &Value) -> R<Value> {
+    let invalid = || Fault::invalid_params("Invalid worker route");
+    let route = params.get("workerRoute").ok_or_else(invalid)?;
+    if !route.is_null() {
+        let pool = worker_pool(route).ok_or_else(invalid)?;
+        if !route["role"].is_string()
+            || route["slot"]
+                .as_u64()
+                .is_none_or(|slot| slot > u32::MAX as u64)
+            || (!route["nature"].is_null() && pool.nature.is_none())
+        {
+            return Err(invalid());
+        }
+    }
+    let failed = || fault("backend_lookup_failed", "Worker runtime lookup failed");
+    // A peer's fresh tab has no local opener or role. Only a supplied route
+    // overrides the host's coordinator selection.
+    let item = if route.is_null() {
+        json!({"fresh":true})
+    } else {
+        worker_launch(route)
+    };
+    let (accounts, config) = registry.launch_snapshot().map_err(|_| failed())?;
+    let selected = select_from_accounts(registry, &item, &accounts, &config, None, true)
+        .map_err(|_| failed())?;
+    let Some(id) = selected["accountId"].as_str() else {
+        return Ok(Value::Null);
+    };
+    let account = accounts
+        .iter()
+        .find(|account| account.id == id)
+        .ok_or_else(failed)?;
+    Ok(json!(
+        (account.enabled && account.status == crate::accounts::AccountStatus::Ready)
+            .then_some(account.backend)
+    ))
+}
+
 fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
-    use crate::accounts::{AccountModelRef, AccountStatus};
     let saved = &item["restoredAccount"];
     let handle = serde_json::from_value::<ResumeHandle>(item["resumeHandle"].clone()).ok();
     let recorded = saved["accountId"].as_str();
@@ -1480,6 +1524,19 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
     }
     let accounts = registry.list().map_err(failed)?.accounts;
     let config = registry.orchestration_get().map_err(failed)?.config;
+    select_from_accounts(registry, item, &accounts, &config, handle.as_ref(), false)
+}
+
+fn select_from_accounts(
+    registry: &AccountRegistry,
+    item: &Value,
+    accounts: &[crate::accounts::RegisteredAccount],
+    config: &crate::accounts::OrchestrationConfig,
+    handle: Option<&ResumeHandle>,
+    probe: bool,
+) -> R<Value> {
+    use crate::accounts::{AccountModelRef, AccountStatus};
+    let saved = &item["restoredAccount"];
     let backend = serde_json::from_value::<BackendId>(item["backend"].clone()).ok();
     let route = &saved["workerRoute"];
     let routed = route.is_object() && item["fresh"] == true && handle.is_none();
@@ -1509,6 +1566,13 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
                 .filter(eligible)
                 .any(|a| a.id == r.account_id && a.status == AccountStatus::Ready)
     };
+    let unavailable = |message: &str| {
+        if probe {
+            Ok(Value::Null)
+        } else {
+            Err(failed(message))
+        }
+    };
     let from_ref = |r: &AccountModelRef| json!({"accountId":r.account_id,"model":concrete_model(&r.model_id),"subProvider":r.sub_provider,"speed":r.speed,"effort":r.effort});
     for lookup in options.order() {
         let same = lookup == "sameBackend";
@@ -1520,7 +1584,7 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
                 _ => "worker",
             };
             let defaults = if key == "image" && config.role_models(key).next().is_none() {
-                crate::agent::image_generation::subscription_defaults(registry, &accounts)
+                crate::agent::image_generation::launch_subscriptions(config, accounts)
             } else {
                 Vec::new()
             };
@@ -1531,15 +1595,15 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
                 if let Some(ctx) = super::ctx_of(super::DESKTOP) {
                     ctx.with(|pool| pool.worker_load(&mut worker));
                 }
-                let choice = worker
-                    .launch(
-                        &crate::usage::book_for_dir(registry.user_data()),
-                        &accounts,
-                        &models,
-                        config.rotation_strategy,
-                        item["tab"].is_string(),
-                    )
-                    .ok_or_else(|| failed("No eligible account has available quota."))?;
+                let Some(choice) = worker.launch(
+                    &crate::usage::book_for_dir(registry.user_data()),
+                    accounts,
+                    &models,
+                    config.rotation_strategy,
+                    !probe && item["tab"].is_string(),
+                ) else {
+                    return unavailable("No eligible account has available quota.");
+                };
                 let mut selected = from_ref(&choice);
                 selected["spawnRotation"] = json!("already_selected");
                 return Ok(selected);
@@ -1548,7 +1612,7 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
                 return Ok(from_ref(choice));
             }
             if key == "image" {
-                return Err(failed(crate::agent::image_generation::CHOOSE));
+                return unavailable(crate::agent::image_generation::CHOOSE);
             }
             if !matches!(lookup, "coordinator" | "pinnedWorker" | "routedWorker") {
                 continue;
@@ -1663,6 +1727,13 @@ mod tests {
         assert_eq!(select_launch(&registry, &item).unwrap()["model"], "sonnet");
     }
 
+    fn codex_account(id: &str) -> Value {
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        json!({"id":id,"kind":"provider_cli","backend":backend,"label":"Codex CLI","enabled":true,
+            "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":format!("codex/{id}"),"env_var":"CODEX_HOME"},
+            "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1})
+    }
+
     /// #609: a worker reopened from its relaunch marker (no layout row names its account) with a handle saved before
     /// turns carried their owner started on the first Codex account, whose home has no such thread ("no rollout found
     /// for thread id"), and the cut-off turn never went on.
@@ -1671,14 +1742,9 @@ mod tests {
         let profile = tempfile::tempdir().unwrap();
         let registry = crate::accounts::registry_for_dir(profile.path());
         let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
-        let account = |id: &str| {
-            json!({"id":id,"kind":"provider_cli","backend":backend,"label":"Codex CLI","enabled":true,
-                "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":format!("codex/{id}"),"env_var":"CODEX_HOME"},
-                "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1})
-        };
         std::fs::write(
             registry.accounts_file(),
-            json!({"version":2,"revision":0,"accounts":[account("codex_a"), account("codex_b")]})
+            json!({"version":2,"revision":0,"accounts":[codex_account("codex_a"), codex_account("codex_b")]})
                 .to_string(),
         )
         .unwrap();
@@ -1775,6 +1841,159 @@ mod tests {
                 assert_eq!(pool.tab_status(entry, "/bot")["modelId"], "gemini-4-neon");
             });
         }
+    }
+
+    #[test]
+    fn paired_worker_backend_does_not_repair_corrupt_documents() {
+        for file in ["accounts.json", "orchestration.json"] {
+            let profile = tempfile::tempdir().unwrap();
+            let registry = crate::accounts::registry_for_dir(profile.path());
+            let path = profile.path().join(file);
+            std::fs::write(&path, "{").unwrap();
+            let params = json!({"workerRoute":{"role":"review","slot":0}});
+            let result = paired_worker_backend(&registry, &params);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{", "{file}");
+            assert_eq!(std::fs::read_dir(profile.path()).unwrap().count(), 1);
+            assert_eq!(result.unwrap_err().code, "backend_lookup_failed");
+        }
+    }
+
+    #[test]
+    fn paired_worker_backend_does_not_refresh_a_loaded_codex_catalog() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let home = profile.path().join("accounts/codex/test");
+        std::fs::create_dir_all(&home).unwrap();
+        let mut account = codex_account("test");
+        account["modelsSource"] = json!("fallback");
+        std::fs::write(
+            registry.accounts_file(),
+            json!({"version":2,"revision":1,"accounts":[account]}).to_string(),
+        )
+        .unwrap();
+        let cache = |tier: &str| {
+            std::fs::write(home.join("models_cache.json"), json!({"models":[{
+                "slug":"model","display_name":"Model","visibility":"list","service_tiers":[{"id":tier}]
+            }]}).to_string()).unwrap()
+        };
+        cache("priority");
+        let params = json!({"workerRoute":{"role":"image","slot":0}});
+        assert_eq!(
+            paired_worker_backend(&registry, &params).unwrap(),
+            account["backend"]
+        );
+        assert!(
+            !registry
+                .accounts_file()
+                .with_added_extension("bak")
+                .exists()
+        );
+        let before = registry.list().unwrap().accounts.remove(0);
+        cache("ultrafast");
+        assert_eq!(
+            paired_worker_backend(&registry, &params).unwrap(),
+            json!(before.backend)
+        );
+        assert_eq!(
+            registry.get_account("test").unwrap().cached_models,
+            before.cached_models
+        );
+    }
+
+    #[test]
+    fn paired_worker_backend_does_not_prune_usage() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let [first, ..] = super::super::turn::worker_pool_accounts(&registry);
+        let book = crate::usage::book_for_dir(profile.path());
+        let now = crate::clock::now_ms();
+        book.record_assignment("other", now);
+        book.cool_down("other", "google", now + 60_000);
+        let assignments = book.assignments_snapshot();
+        let cooldowns = book.active_cooldowns(now);
+        let params = json!({"workerRoute":{"role":"review","slot":0}});
+        assert_eq!(
+            paired_worker_backend(&registry, &params).unwrap(),
+            json!(first.backend)
+        );
+        assert_eq!(book.assignments_snapshot(), assignments);
+        assert_eq!(book.active_cooldowns(now), cooldowns);
+    }
+
+    #[test]
+    fn paired_worker_backend_without_a_route_matches_a_fresh_host_launch() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let [worker, _, coordinator] = super::super::turn::worker_pool_accounts(&registry);
+        let config = json!({
+            "worker":{"accountId":worker.id,"modelId":worker.cached_models[0].id},
+            "defaultCoordinator":{"accountId":coordinator.id,"modelId":coordinator.cached_models[0].id}
+        });
+        assert!(
+            registry
+                .orchestration_update(serde_json::from_value(config).unwrap())
+                .ok
+        );
+        let launch = select_launch(&registry, &json!({"fresh":true})).unwrap();
+        assert_eq!(launch["accountId"], coordinator.id);
+        assert_eq!(
+            paired_worker_backend(&registry, &json!({"workerRoute":null})).unwrap(),
+            json!(coordinator.backend)
+        );
+    }
+
+    #[test]
+    fn paired_worker_backend_distinguishes_an_empty_registry_from_a_read_error() {
+        let profile = tempfile::tempdir().unwrap();
+        let empty = crate::accounts::registry_for_dir(&profile.path().join("empty"));
+        std::fs::create_dir(profile.path().join("accounts.json")).unwrap();
+        let unreadable = crate::accounts::registry_for_dir(profile.path());
+        for role in ["review", "worker", "image"] {
+            let params = json!({"workerRoute":{"role":role,"slot":0}});
+            assert_eq!(paired_worker_backend(&empty, &params).unwrap(), Value::Null);
+            let error = paired_worker_backend(&unreadable, &params).unwrap_err();
+            assert_eq!(error.code, "backend_lookup_failed");
+        }
+    }
+
+    #[test]
+    fn paired_worker_backend_without_image_candidates_is_null_but_launch_requires_a_choice() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let params = json!({"workerRoute":{"role":"image","slot":0}});
+        let launch = worker_launch(&params["workerRoute"]);
+        assert_eq!(
+            select_launch(&registry, &launch).unwrap_err().message,
+            crate::agent::image_generation::CHOOSE
+        );
+        assert_eq!(
+            paired_worker_backend(&registry, &params).unwrap(),
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn paired_worker_backend_uses_host_role_and_returns_only_the_runtime() {
+        let profile = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let params =
+            json!({"workerRoute":{"role":"review","slot":0},"tab":"ignored","accountId":"ignored"});
+        let probe = || paired_worker_backend(&registry, &params).unwrap();
+        assert_eq!(probe(), Value::Null);
+        let [first, sibling, other] = super::super::turn::worker_pool_accounts(&registry);
+        let book = crate::usage::book_for_dir(profile.path());
+        let until = crate::clock::now_ms() + 60_000;
+        assert_eq!(probe(), json!(first.backend));
+        assert!(book.assignments_snapshot().is_empty());
+        book.cool_down(&first.id, "google", until);
+        book.cool_down(&sibling.id, "google", until);
+        assert_eq!(probe(), json!(other.backend));
+        book.cool_down(&other.id, "openai", until);
+        assert_eq!(probe(), Value::Null);
+        assert!(
+            paired_worker_backend(&registry, &json!({"workerRoute":{"role":"bogus","slot":0}}))
+                .is_err()
+        );
     }
 
     #[test]

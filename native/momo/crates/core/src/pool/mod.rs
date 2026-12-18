@@ -62,7 +62,7 @@ mod routes;
 pub mod rules;
 mod run;
 mod selection;
-pub(crate) use selection::{set_selection, switch_backend};
+pub(crate) use selection::{paired_worker_backend, set_selection, switch_backend};
 mod settle_watch;
 mod split;
 mod state;

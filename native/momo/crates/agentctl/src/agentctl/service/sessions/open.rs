@@ -767,25 +767,24 @@ impl AgentControl {
         });
         let mut pinned = None;
         if !required.is_empty() && session_path.is_none() {
-            let backend = match self
+            let target = if runs_on.is_some() {
+                "the paired computer"
+            } else {
+                "this computer"
+            };
+            let backend = self
                 .host
                 .spawn_backend(&caller.tab_id, runs_on.as_deref(), worker_route.as_ref())
                 .await
-            {
-                Ok(Some(backend)) => backend,
-                Ok(None) | Err(_) => {
-                    return Err(Fail::Other {
-                        message: format!(
-                            "The worker runtime could not be confirmed{}. Check that the target computer has an enabled account.",
-                            runs_on
-                                .as_deref()
-                                .map(|device| format!(" on the paired computer {device}"))
-                                .unwrap_or_default()
-                        ),
-                        code: Some("backend_unavailable".to_owned()),
-                    });
-                }
-            };
+                // Never echo peer errors, malformed replies or account identifiers into the tool result.
+                .map_err(|_| Fail::Other {
+                    message: format!("Worker runtime lookup failed on {target}. Check the connection and Momo version."),
+                    code: Some("backend_lookup_failed".into()),
+                })?
+                .ok_or_else(|| Fail::Other {
+                    message: format!("The worker runtime could not be confirmed because {target} has no eligible account. Check the role pool and available quota."),
+                    code: Some("backend_unavailable".into()),
+                })?;
             if let Err(gap) = crate::agent::registry::preflight(
                 backend,
                 &required,

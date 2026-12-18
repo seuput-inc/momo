@@ -1818,3 +1818,58 @@ async fn held_successor_outside_planned_survives_a_busy_chat_when_the_slot_frees
     assert_eq!(mails.len(), 1);
     assert!(mails[0]["content"].as_str().unwrap().contains("#2"));
 }
+
+#[tokio::test]
+async fn paired_review_backend_preflight() {
+    for (answer, expected) in [
+        (Ok(json!({"kind":"omp"})), "item fencing"),
+        (Ok(Value::Null), "no eligible account"),
+        (Ok(json!({"kind":"private-detail"})), "lookup failed"),
+        (Err("private-detail".to_owned()), "lookup failed"),
+    ] {
+        let root = Scratch::new();
+        let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+        world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"}]);
+        let main = bots_main(Mails::default(), |_, _| None);
+        let (control, asked) = rig_files(
+            world,
+            Caps {
+                services: super::super::super::host::Services::PeerOverride,
+                ..Caps::default()
+            },
+            &bot_files(&root),
+            move |method, args| match method {
+                "peerRequestOverride" if args["method"] == "host.item.backend" => answer.clone(),
+                _ => main(method, args),
+            },
+        );
+        control.create_bot("Ada", None, None).unwrap();
+        control.observe_bots();
+        let item = add(&control, "Review", None).await;
+        let (mut args, call) = open(&item, "paired");
+        args["device"] = json!("Desk");
+        args["model"] = json!("review");
+        let out = control.run("bot1", "momo_session_open", args, call).await;
+        assert!(out.is_error && out.text.contains(expected), "{}", out.text);
+        assert!(!out.text.contains("private-detail"));
+        assert_eq!(count(&asked, "spawn", None), 0);
+        assert_eq!(count(&asked, "command", Some("prompt")), 0);
+        assert!(control.items().get(&item).unwrap().work.is_none());
+        let requests = asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == "peerRequestOverride")
+            .map(|(_, a)| a.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            requests[0],
+            json!({"device":"d1","method":"host.item.backend","params":{"workerRoute":{"role":"review","slot":0}}})
+        );
+        assert_eq!(
+            requests.len(),
+            if expected == "item fencing" { 2 } else { 1 }
+        );
+        control.host.port().close();
+    }
+}

@@ -403,6 +403,12 @@ pub(super) fn peer_request(
             name if name.starts_with("host.git.") => {
                 return super::peer_services::git(name, params).await;
             }
+            "host.item.backend" => {
+                return crate::pool::paired_worker_backend(
+                    &crate::accounts::shared_registry(),
+                    &params,
+                );
+            }
             "host.item.artifact" | "host.artifacts.read" => {
                 return svc.artifact(&method, &peer, params, wire.link).await;
             }

@@ -1167,8 +1167,8 @@ impl Host {
 
     /// The backend a fresh child of `caller_tab_id` would run on (main's worker selection, as its tab spawn resolves
     /// it), asked before anything is made for the child: on this computer (`device` None) or on that paired host
-    /// (`itemHostBackend`, the host's own answer). `Ok(None)` when it cannot be known (no account is enabled, an older
-    /// host); an error when main could not be asked. Either refuses a child that needs something of its backend.
+    /// (`host.item.backend` on desktop, `itemHostBackend` on the standalone port). An empty selection is distinct
+    /// from a failed query, including an older host that does not support the request.
     pub async fn spawn_backend(
         &self,
         caller_tab_id: &str,
@@ -1180,6 +1180,15 @@ impl Host {
                 self.ask::<Option<crate::agent::BackendId>>(
                     "spawnBackend",
                     json!({ "callerTabId": caller_tab_id, "workerRoute": worker_route }),
+                )
+                .await
+            }
+            Some(device) if self.native_services() => {
+                self.peer(
+                    device,
+                    "host.item.backend",
+                    json!({"workerRoute":worker_route}),
+                    None,
                 )
                 .await
             }

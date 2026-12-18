@@ -526,9 +526,7 @@ fn backend(ctx: &Ctx, caller: &str) -> R<crate::agent::BackendId> {
 
 fn worker_backend(ctx: &Ctx, caller: &str, route: &Value) -> R<crate::agent::BackendId> {
     let current = backend(ctx, caller)?;
-    let role = route["role"].as_str().unwrap_or("worker");
-    let selected = pool::selection::launch_account(&json!({"fresh":true,
-        "restoredAccount":{"role":role,"workerRoute":route}}))?;
+    let selected = pool::selection::launch_account(&pool::selection::worker_launch(route))?;
     let Some(id) = selected["accountId"].as_str() else {
         return Ok(current);
     };
