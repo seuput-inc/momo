@@ -193,7 +193,7 @@ fn routes(
         if !pool.is_empty() {
             return runnable(registry, accounts, pool);
         }
-        return Ok(subscription_routes(registry, accounts, Some(id)));
+        return Ok(subscription_routes(accounts, Some(id), None));
     }
     Ok(subscription_defaults(registry, accounts))
 }
@@ -258,19 +258,31 @@ pub fn subscription_defaults(
     registry: &AccountRegistry,
     accounts: &[RegisteredAccount],
 ) -> Vec<AccountModelRef> {
-    subscription_routes(registry, accounts, None)
+    let coordinator = registry
+        .orchestration_get()
+        .ok()
+        .and_then(|o| o.config.default_coordinator);
+    subscription_routes(accounts, None, coordinator.as_ref())
+}
+
+/// Use the same account and role snapshot throughout a launch probe.
+pub fn launch_subscriptions(
+    config: &crate::accounts::OrchestrationConfig,
+    accounts: &[RegisteredAccount],
+) -> Vec<AccountModelRef> {
+    subscription_routes(accounts, None, config.default_coordinator.as_ref())
 }
 
 /// A profile can have several subscription providers, even for one model id.
 fn subscription_routes(
-    registry: &AccountRegistry,
     accounts: &[RegisteredAccount],
     selector: Option<&str>,
+    coordinator: Option<&AccountModelRef>,
 ) -> Vec<AccountModelRef> {
     let mut routes = Vec::new();
     for account in accounts {
         if selector.is_none() && matches!(account.backend, CODEX | AGY) {
-            if let Some((id, _)) = registry.default_model_for(&account.id) {
+            if let Some((id, _)) = account.default_model(coordinator) {
                 routes.push(account_model(account, &id));
             }
             continue;

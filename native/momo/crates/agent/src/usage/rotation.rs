@@ -965,10 +965,15 @@ impl WorkerPool {
     ) -> Option<AccountModelRef> {
         let _guard = book.rotation.relock();
         let now = crate::clock::now_ms();
-        let usage =
-            book.account_overview(accounts, Default::default(), now, Some(&Request::default()));
+        let request = Request::default();
+        let entries = if commit {
+            book.account_overview(accounts, Default::default(), now, Some(&request))
+                .entries
+        } else {
+            book.probe_entries(accounts, now, &request)
+        };
         let snapshot = Ranking {
-            entries: &usage.entries,
+            entries: &entries,
             accounts,
             assignments: &book.assignments_snapshot(),
             cooldowns: &book.active_cooldowns(now),

@@ -413,6 +413,27 @@ struct RegistryState {
     orchestration_loaded: bool,
 }
 
+impl RegisteredAccount {
+    pub(crate) fn default_model(
+        &self,
+        coordinator: Option<&AccountModelRef>,
+    ) -> Option<(String, Option<String>)> {
+        use crate::agent::concrete_model;
+        if let Some(role) = coordinator
+            && role.account_id == self.id
+            && let Some(id) = concrete_model(&role.model_id)
+        {
+            return Some((id.to_owned(), role.sub_provider.clone()));
+        }
+        self.cached_models.iter().find_map(|row| {
+            Some((
+                concrete_model(&row.id)?.to_owned(),
+                row.sub_provider.clone(),
+            ))
+        })
+    }
+}
+
 impl AccountRegistry {
     /// A legacy Claude selection names the row the CLI advertised as its default, which need
     /// not be first. Other providers and the stock @default selector have no such binding.
@@ -427,20 +448,12 @@ impl AccountRegistry {
 
     /// A fallback never crosses account boundaries, or needs a provider refresh.
     pub fn default_model_for(&self, account_id: &str) -> Option<(String, Option<String>)> {
-        use crate::agent::concrete_model;
-        if let Some(role) = self
+        let coordinator = self
             .orchestration_get()
             .ok()
-            .and_then(|o| o.config.default_coordinator)
-            && role.account_id == account_id
-            && let Some(id) = concrete_model(&role.model_id)
-        {
-            return Some((id.to_owned(), role.sub_provider));
-        }
+            .and_then(|o| o.config.default_coordinator);
         self.get_account(account_id)?
-            .cached_models
-            .into_iter()
-            .find_map(|row| Some((concrete_model(&row.id)?.to_owned(), row.sub_provider)))
+            .default_model(coordinator.as_ref())
     }
 
     pub fn new(user_data: impl Into<PathBuf>) -> Self {
@@ -493,6 +506,35 @@ impl AccountRegistry {
 
     pub fn vault(&self) -> &SecretVault {
         &self.vault
+    }
+
+    /// Read both inputs under one lock. A peer probe never initializes, repairs
+    /// or refreshes the host's stores, and a corrupt file is a lookup failure.
+    pub fn launch_snapshot(&self) -> Result<(Vec<RegisteredAccount>, OrchestrationConfig), String> {
+        let state = self.state.relock();
+        let mut cold;
+        let accounts = if state.accounts_loaded {
+            &state.accounts_doc.accounts
+        } else {
+            cold = read_accounts_doc(&self.accounts_file(), Load::Strict)?
+                .doc
+                .accounts;
+            for account in &mut cold {
+                self.fill_fallback_catalog(account);
+            }
+            &cold
+        };
+        let config = if state.orchestration_loaded {
+            state.orchestration_doc.config.clone()
+        } else {
+            read_document::<OrchestrationDocument>(&self.orchestration_file(), Load::Strict)?
+                .0
+                .config
+        };
+        Ok((
+            accounts.iter().map(StoredAccount::to_wire).collect(),
+            resolved_config(config, accounts),
+        ))
     }
 
     /// Read-only load of stored accounts from `<userData>/accounts.json` without creating files
@@ -1431,6 +1473,17 @@ impl AccountRegistry {
         (!models.is_empty()).then_some(models)
     }
 
+    fn fill_fallback_catalog(&self, acct: &mut StoredAccount) {
+        if acct.catalog.models_source == super::types::ModelsSource::Live {
+            return;
+        }
+        if let Some(models) = self.codex_models(acct) {
+            acct.cached_models = models;
+        } else if acct.backend == BackendId::Omp && acct.cached_models.is_empty() {
+            acct.cached_models = curated_models_for(BackendId::Omp);
+        }
+    }
+
     fn ensure_accounts_loaded(&self, guard: &mut RegistryState) -> Result<(), String> {
         if guard.accounts_loaded {
             // Retry pending disk sanitization if an earlier write failed transiently.
@@ -1509,14 +1562,7 @@ impl AccountRegistry {
                 }
             }
             backfilled |= clean_catalog(acct.backend, &mut acct.cached_models);
-            if acct.catalog.models_source == super::types::ModelsSource::Live {
-                continue;
-            }
-            if let Some(models) = self.codex_models(acct) {
-                acct.cached_models = models;
-            } else if acct.backend == BackendId::Omp && acct.cached_models.is_empty() {
-                acct.cached_models = curated_models_for(BackendId::Omp);
-            }
+            self.fill_fallback_catalog(acct);
         }
         // Item 14/18: If legacy `customBaseUrl` userinfo/query/fragment tokens were stripped on load,
         // immediately rewrite the sanitized `accounts.json` atomically so tokens never linger on disk.
@@ -4873,11 +4919,20 @@ fn clamp_model_ref_effort(model_ref: &mut AccountModelRef, accounts: &[StoredAcc
 
 /// Resolve against the current host catalog without rewriting the document or advancing its revision.
 fn orchestration_snapshot(state: &RegistryState) -> OrchestrationConfig {
-    let mut config = state.orchestration_doc.config.clone();
-    prune_missing_accounts(&mut config, &state.accounts_doc.accounts);
-    resolve_legacy_models(&mut config, &state.accounts_doc.accounts);
+    resolved_config(
+        state.orchestration_doc.config.clone(),
+        &state.accounts_doc.accounts,
+    )
+}
+
+fn resolved_config(
+    mut config: OrchestrationConfig,
+    accounts: &[StoredAccount],
+) -> OrchestrationConfig {
+    prune_missing_accounts(&mut config, accounts);
+    resolve_legacy_models(&mut config, accounts);
     for model_ref in orchestration_refs_mut(&mut config) {
-        clamp_model_ref_effort(model_ref, &state.accounts_doc.accounts);
+        clamp_model_ref_effort(model_ref, accounts);
     }
     config
 }

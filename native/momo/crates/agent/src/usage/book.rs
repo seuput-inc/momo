@@ -536,6 +536,43 @@ impl UsageBook {
             doc.samples
                 .retain(|sample| registered.contains_key(account_of(&sample.key)));
         }
+        doc.cooldowns.retain(|id, scopes| {
+            scopes.retain(|_, end| *end > now_ms);
+            registered.contains_key(id.as_str()) && !scopes.is_empty()
+        });
+        doc.assignments
+            .retain(|id, _| registered.contains_key(id.as_str()));
+        let overview = Self::overview_for(doc, accounts, sort, now_ms, request);
+        if removed {
+            self.changed(guard, false);
+        }
+        overview
+    }
+
+    /// A probe reads the same entries as a launch without pruning the live book.
+    pub(super) fn probe_entries(
+        &self,
+        accounts: &[RegisteredAccount],
+        now_ms: u64,
+        request: &super::rotation::Request,
+    ) -> Vec<UsageEntry> {
+        Self::overview_for(
+            &self.lock().doc,
+            accounts,
+            Default::default(),
+            now_ms,
+            Some(request),
+        )
+        .entries
+    }
+
+    fn overview_for(
+        doc: &BookDoc,
+        accounts: &[RegisteredAccount],
+        sort: UsageSort,
+        now_ms: u64,
+        request: Option<&super::rotation::Request>,
+    ) -> UsageOverview {
         let mut entries = Vec::new();
         let enabled: Vec<&RegisteredAccount> =
             accounts.iter().filter(|account| account.enabled).collect();
@@ -614,18 +651,13 @@ impl UsageBook {
                 ));
             }
         }
-        doc.cooldowns.retain(|id, scopes| {
-            scopes.retain(|_, end| *end > now_ms);
-            registered.contains_key(id.as_str()) && !scopes.is_empty()
-        });
-        doc.assignments
-            .retain(|id, _| registered.contains_key(id.as_str()));
         for entry in &mut entries {
             entry.cooldown_until_ms = doc
                 .cooldowns
                 .get(&entry.account_id)
                 .and_then(|p| p.get(&entry.provider))
-                .copied();
+                .copied()
+                .filter(|end| *end > now_ms);
         }
         if request.is_none() {
             let next: Vec<_> = entries
@@ -646,9 +678,6 @@ impl UsageBook {
                 entry.next_account_id = next;
             }
             sort_entries(&mut entries, sort);
-        }
-        if removed {
-            self.changed(guard, false);
         }
         UsageOverview {
             entries,
