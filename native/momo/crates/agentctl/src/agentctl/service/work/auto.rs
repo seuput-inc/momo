@@ -14,7 +14,7 @@ use super::super::fail::{Fail, R};
 use super::super::host::Deadline;
 use super::super::js::{cut, trim};
 use super::super::pace::pace_line;
-use super::super::sessions::{CloseHow, TabClose};
+use super::super::sessions::{CloseHow, TabClose, native_history_ref};
 use super::super::text::{TranscriptEnding, label, transcript_ending, transcript_page, waits};
 use super::super::types::{
     AgentMessage, ClosedChild, ControlTab, ReportArgs, SessionStateInfo, StoredSession, TabStatus,
@@ -180,15 +180,8 @@ pub(in crate::agentctl::service) fn stored_session_ref(
     if path.is_empty() {
         return None;
     }
-    if path.starts_with("momo-journal:") {
-        return Some(path.to_owned());
-    }
-    if let Some(handle) = effective_native_handle(tab, path)
-        && let Some(id) = handle.journal_id()
-    {
-        return Some(crate::sessions::journal_ref(handle.backend, &id));
-    }
-    Some(path.to_owned())
+    native_history_ref(path, effective_native_handle(tab, path).as_ref())
+        .or_else(|| Some(path.to_owned()))
 }
 
 // The pool uses the backend conversation id while the catalog uses a journal ref.

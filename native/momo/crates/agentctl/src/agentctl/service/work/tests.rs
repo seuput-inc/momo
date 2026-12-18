@@ -248,6 +248,134 @@ async fn worker_session_references_are_unambiguous_and_device_scoped() {
 }
 
 #[tokio::test]
+async fn worker_session_references_read_native_history_after_sleep_and_close() {
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    let native = "01a26b2f-74af-7808-8af4-398bf6e00000";
+    let journal = crate::sessions::journal_ref(
+        backend,
+        &crate::agent::journal::cli_journal_id(backend, native),
+    );
+    let mut state = family();
+    state["tabs"][1] = tab(
+        "alpha001",
+        json!({
+            "sessionPath":native, "backend":backend, "status":"asleep",
+            "agentWorker":true, "formerIds":["before-relaunch"]
+        }),
+    );
+    state["tabs"][2] = tab(
+        "peer-asleep",
+        json!({
+            "sessionPath":native, "backend":backend, "status":"asleep", "device":"desk",
+            "agentWorker":true
+        }),
+    );
+    let (control, asked) = rig(state, Caps::default(), move |method, args| match method {
+        "stored" => Ok(json!([{"id":journal, "path":journal}])),
+        "storedMessages" if args["session"]["path"] == journal => {
+            let reply = match args["session"]["device"].as_str() {
+                Some("peer") => "peer reply",
+                Some("desk") => "desk reply",
+                _ => "local reply",
+            };
+            Ok(json!([{"role":"assistant","content":reply,"stopReason":"stop"}]))
+        }
+        "storedMessages" => Err("No visible session for this caller.".into()),
+        _ => main_of(|_, _| None)(method, args),
+    });
+    let mut peer = control.host.state().tabs[1].clone();
+    peer.device = Some("peer".into());
+    peer.tab_id = "closed-peer".into();
+    peer.former_ids.clear();
+    control.remember_closed(&peer, None, "test");
+    for (id, reply) in [
+        ("before-relaunch", "local reply"),
+        ("closed-peer", "peer reply"),
+    ] {
+        for tool in ["momo_session_read", "momo_session_result"] {
+            let (text, error) = run(&control, tool, json!({"session":id})).await;
+            assert!(!error && text.contains(reply), "{tool} {id}: {text}");
+        }
+    }
+    let (text, error) = run(
+        &control,
+        "momo_session_read",
+        json!({"session":"peer-asleep","after":"0"}),
+    )
+    .await;
+    assert!(!error && text.contains("desk reply"), "{text}");
+    control
+        .fates()
+        .deleted(control.fated(&peer, None), "throwaway", None);
+    let (text, error) = run(
+        &control,
+        "momo_session_read",
+        json!({"session":"closed-peer"}),
+    )
+    .await;
+    assert!(error && text.contains("deleted"), "{text}");
+    let calls = asked.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(method, _)| method == "storedMessages")
+            .count(),
+        5
+    );
+    assert!(!calls.iter().any(|(method, _)| method == "spawn"));
+}
+
+#[tokio::test]
+async fn worker_session_references_list_only_visible_closed_journals_on_their_device() {
+    let root = Scratch::new();
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    let native = "closed-codex-worker";
+    let journal = crate::sessions::journal_ref(
+        backend,
+        &crate::agent::journal::cli_journal_id(backend, native),
+    );
+    let (control, asked, bot) = ada(&root, Mails::default(), move |method, args| {
+        (method == "stored").then(|| {
+            json!([{
+                "id":journal, "path":journal,
+                "hidden":args["forAgents"] == true && args["device"] == "peer"
+            }])
+        })
+    })
+    .await;
+    for device in [None, Some("peer")] {
+        let mut worker = control.host.state().tabs[3].clone();
+        worker.device = device.map(str::to_owned);
+        worker.tab_id = device.unwrap_or("local").into();
+        worker.backend = Some(backend);
+        worker.session_path = Some(native.into());
+        control.remember_closed(&worker, None, "test");
+        let seen = super::bots::worker_seen(&worker, None, "", None);
+        control
+            .bots()
+            .change(&bot, |record| record.workers.push(seen));
+    }
+    let listing = control
+        .run("bot1", "momo_bot", json!({"action":"workers"}), None)
+        .await;
+    assert!(!listing.is_error, "{}", listing.text);
+    let rows: Vec<Value> = serde_json::from_str(&listing.text).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["session"], native);
+    assert_eq!(rows[0]["state"], "closed");
+    assert!(rows[0]["device"].is_null());
+    let (text, error) = run(&control, "momo_session_read", json!({"session":"peer"})).await;
+    assert!(error && text.contains("hid"), "{text}");
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| method == "storedMessages")
+    );
+}
+
+#[tokio::test]
 async fn worker_session_references_reach_a_closed_native_journal_in_the_catalog() {
     let (control, _) = rig(family(), Caps::default(), main_of(|_, _| None));
     let native_id = "01a26b2f-74af-7808-8af4-398bf6e00000";

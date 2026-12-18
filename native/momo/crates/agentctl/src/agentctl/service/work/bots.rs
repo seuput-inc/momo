@@ -15,6 +15,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::{Deadline, Host};
 use super::super::resolve::{OpenOptions, journal_refs};
+use super::super::sessions::native_history_ref;
 use super::super::types::{BotArgs, ControlDevice, ControlTab, SendArgs, StoredSession, TabStatus};
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -33,6 +34,7 @@ use crate::agentctl::journal::items::{Holders, ItemRecord, Items, STATUSES, pars
 use crate::agentctl::journal::mail_outbox::{
     MailAnswer, OutboxMail, RedeliverDeps, redeliver_mail,
 };
+use crate::agentctl::journal::session_fates::FateState;
 use crate::agentctl::journal::write_text;
 use crate::agentctl::rules::mail::{
     Mail, MailDelivery, MailKind, delivery_for, mail_details, mail_text,
@@ -1254,12 +1256,14 @@ impl AgentControl {
                         let paths = match visible_paths.entry(worker.device.as_deref()) {
                             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                             std::collections::hash_map::Entry::Vacant(entry) => {
-                                let stored =
-                                    self.host.stored(worker.device.as_deref(), None).await?;
+                                let stored = self
+                                    .host
+                                    .stored_rows(worker.device.as_deref(), None, true)
+                                    .await?;
                                 entry.insert(
                                     stored
                                         .into_iter()
-                                        .filter(|row| !row.hidden)
+                                        .filter(|row| !row.hidden && row.bot_chat_id.is_none())
                                         .map(|row| row.path)
                                         .collect::<HashSet<_>>(),
                                 )
@@ -1268,7 +1272,19 @@ impl AgentControl {
                         let path = tab
                             .and_then(|tab| tab.session_path.as_deref())
                             .unwrap_or(&worker.session);
-                        if !paths.contains(path) {
+                        // A closed worker retains its provider id. A similarly
+                        // named journal on another computer cannot vouch for it.
+                        let reference = if let Some(tab) = tab {
+                            super::auto::stored_session_ref(tab, path)
+                        } else if let Some(fate) = self.fates().of(path, worker.device.as_deref()) {
+                            if fate.session.hidden || fate.state == FateState::Deleted {
+                                continue;
+                            }
+                            native_history_ref(path, fate.session.native_handle.as_ref())
+                        } else {
+                            None
+                        };
+                        if !paths.contains(reference.as_deref().unwrap_or(path)) {
                             continue;
                         }
                     }
