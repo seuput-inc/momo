@@ -9,8 +9,9 @@ user). ci.yml runs each mode on its own windows-latest runner
                 (renderer page over CDP); the installed app, started the way a user
                 starts it, stages the bundled ai-memory.exe into
                 %LOCALAPPDATA%\momo\tools, sets its logon entry and server
-                up and writes nothing to ~\.omp (Assert-AiMemoryService); the
-                uninstaller removes all of it while that server runs.
+                up and writes nothing to ~\.omp (Assert-AiMemoryService).
+                A failed startup proof restores the installed folder and its
+                uninstall entry before uninstalling while that server runs.
   -Mode ui      What a double-click runs (no arguments): it must finish on its
                 own with no page or question (a one-click window with a
                 progress bar, no Next/Install/Browse button), install the same
@@ -579,6 +580,42 @@ function Invoke-SilentSetup([string] $File, [string[]] $Arguments) {
 	Ok "$([IO.Path]::GetFileName($File)) $Arguments exited 0"
 }
 
+# Exercise the packaged setup's real rollback path. The marker path is a
+# directory in a temporary profile so no shell can prove a successful start.
+function Assert-StartRollback($Before) {
+	$profileDir = [IO.Directory]::CreateTempSubdirectory('momo-rollback-').FullName
+	$oldProfile = $env:MOMO_TEST_USER_DATA_DIR
+	$canary = Join-Path $installDir 'rollback-canary.txt'
+	$token = [guid]::NewGuid().ToString()
+	$hash = (Get-FileHash -LiteralPath $exe).Hash
+	try {
+		Set-Content -LiteralPath $canary -NoNewline -Value $token
+		New-Item -ItemType Directory -Path (Join-Path $profileDir 'app-started.json') | Out-Null
+		$env:MOMO_TEST_USER_DATA_DIR = $profileDir
+		$attempt = Start-Process -FilePath $Setup -ArgumentList @('/S', '--updated', '--force-run') -PassThru
+		if (!$attempt.WaitForExit(300000)) {
+			$attempt.Kill($true)
+			Fail 'the failed start did not roll back in five minutes'
+		}
+		if ($attempt.ExitCode -ne 2) { Fail "rollback setup exit code $($attempt.ExitCode)" }
+		if (-not (Select-String -LiteralPath (Join-Path $env:TEMP 'momo-setup.log') -SimpleMatch 'start-failed: putting the old app back' -Quiet)) {
+			Fail 'the setup did not report a failed-start rollback'
+		}
+		Wait-Until { @(Get-Process Momo -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -gt 0 } 60 'the restored app to start'
+		$after = Assert-PerUserInstall
+		if ((Get-Content -Raw -LiteralPath $canary) -ne $token -or (Get-FileHash -LiteralPath $exe).Hash -ne $hash -or
+			$after.QuietUninstallString -ne $Before.QuietUninstallString -or $after.DisplayVersion -ne $Before.DisplayVersion) {
+			Fail 'the original install folder or its uninstall entry was not restored'
+		}
+		Ok 'a missing startup marker restored the old app, its files and uninstall entry'
+	} finally {
+		$env:MOMO_TEST_USER_DATA_DIR = $oldProfile
+		Stop-App
+		Remove-Item -LiteralPath $canary -ErrorAction SilentlyContinue
+		Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction SilentlyContinue
+	}
+}
+
 if ((Get-UninstallEntries HKCU).Count + (Get-UninstallEntries HKLM).Count -ne 0) { Fail 'Momo is already installed' }
 
 switch ($Mode) {
@@ -588,6 +625,7 @@ switch ($Mode) {
 		Assert-Launches $entry.DisplayVersion
 		Assert-AiMemoryService
 		try {
+			Assert-StartRollback $entry
 			# The staged ai-memory.exe is running from the tools dir, not the install folder: the uninstaller must not care.
 			Uninstall-PerUser $entry
 		} finally {
