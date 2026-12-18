@@ -217,8 +217,8 @@ fn wait_with_admission(
     let status = loop {
         let event = if let Some(at) = deadline {
             let mut remaining = at.saturating_duration_since(Instant::now());
-            if !stopping && admission.is_some() {
-                remaining = remaining.min(Duration::from_millis(250));
+            if !stopping && let Some(queue) = admission.as_ref() {
+                remaining = remaining.min(queue.poll_after());
             }
             match received.recv_timeout(remaining) {
                 Ok(event) => event,
@@ -232,7 +232,7 @@ fn wait_with_admission(
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if let Some(queue) = admission.as_mut() {
                         let now = Instant::now();
-                        let adjusted = at + queue.sample(now);
+                        let adjusted = queue.deadline(now, at);
                         deadline = Some(adjusted);
                         if now < adjusted {
                             continue;
@@ -249,6 +249,10 @@ fn wait_with_admission(
         };
         match event {
             Event::Stop if !stopping => {
+                // Capture cancellation before killing the CLI releases its lock.
+                if !timed_out && let Some(queue) = admission.as_mut() {
+                    queue.refresh();
+                }
                 stopping = true;
                 hold.take();
                 #[cfg(unix)]
@@ -270,8 +274,14 @@ fn wait_with_admission(
                 }
             }
             Event::Exited(status) => {
-                if !stopping && deadline.is_some_and(|at| Instant::now() >= at) {
-                    timed_out = true;
+                // A fast install can finish between the grant and the next poll.
+                // After a forced stop retain the phase that triggered it.
+                if !stopping && let Some(at) = deadline {
+                    let now = Instant::now();
+                    timed_out = now
+                        >= admission
+                            .as_mut()
+                            .map_or(at, |queue| queue.deadline(now, at));
                 }
                 break status.ok();
             }

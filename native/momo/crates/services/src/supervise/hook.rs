@@ -54,9 +54,16 @@ impl Admission {
         })
     }
 
-    pub(super) fn sample(&mut self, now: Instant) -> Duration {
-        let elapsed = now.duration_since(self.last);
-        self.last = now;
+    pub(super) fn poll_after(&self) -> Duration {
+        let poll = Duration::from_millis(250);
+        if self.waiting {
+            poll.min(self.remaining)
+        } else {
+            poll
+        }
+    }
+
+    pub(super) fn refresh(&mut self) {
         self.waiting = match self.file.try_lock() {
             Ok(()) => {
                 let _ = self.file.unlock();
@@ -65,12 +72,25 @@ impl Admission {
             Err(fs::TryLockError::WouldBlock) => true,
             Err(_) => false,
         };
-        if !self.waiting {
-            return Duration::ZERO;
+    }
+
+    pub(super) fn deadline(&mut self, now: Instant, at: Instant) -> Instant {
+        let elapsed = now.duration_since(self.last);
+        self.last = now;
+        let was_waiting = self.waiting;
+        self.refresh();
+        if !self.waiting && !was_waiting {
+            return at;
         }
+        // Include the last interval up to release so polling never eats into
+        // the install budget. A still-locked queue expires on its own clock.
         let credit = elapsed.min(self.remaining);
         self.remaining -= credit;
-        credit
+        if self.waiting && self.remaining.is_zero() {
+            now
+        } else {
+            at + credit
+        }
     }
 }
 
@@ -369,23 +389,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn admission_timeout_never_spends_the_install_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Admission::new(&dir.path().join("setup.log")).unwrap();
+        let cli = File::open(&queue.path).unwrap();
+        cli.lock_shared().unwrap();
+        let limit = queue.last + Duration::from_secs(1800);
+        let run = Duration::from_secs(120);
+        let before = limit - Duration::from_millis(50);
+        let at = queue.deadline(before, queue.last + run);
+        assert_eq!(at, before + run);
+        assert_eq!(queue.poll_after(), Duration::from_millis(50));
+        assert_eq!(queue.deadline(limit, at), limit);
+        assert!(queue.waiting);
+    }
+
+    #[test]
+    fn immediate_failure_after_admission_is_an_install_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = Admission::new(&dir.path().join("setup.log")).unwrap();
+        let cli = File::open(&queue.path).unwrap();
+        cli.lock_shared().unwrap();
+        let now = Instant::now();
+        let at = queue.deadline(now, now + Duration::from_secs(120));
+        assert!(queue.waiting);
+        drop(cli);
+        let (command, program) = super::super::shell_command("exit 7", &[]);
+        let held = spawn_held(
+            command,
+            &program,
+            #[cfg(windows)]
+            crate::sys::ProcessTree::of,
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        let end = wait_with_admission(held, tx, rx, Some(at), 0, Some(&mut queue));
+        assert_eq!(end.supervisor_code(), 7);
+        assert!(!queue.waiting);
+    }
+
+    #[test]
     fn worker_admission_is_bounded_and_releases_on_cli_exit() {
         let dir = tempfile::tempdir().unwrap();
         let mut admission = Admission::new(&dir.path().join("setup.log")).unwrap();
         let path = admission.path.clone();
         let start = admission.last;
         let at = |seconds| start + Duration::from_secs(seconds);
-        assert_eq!(admission.sample(at(1)), Duration::ZERO);
+        assert_eq!(admission.deadline(at(1), at(121)), at(121));
         let cli = File::open(&path).unwrap();
         cli.lock_shared().unwrap();
-        assert_eq!(admission.sample(at(751)), Duration::from_secs(750));
+        let deadline = admission.deadline(at(751), at(121));
+        assert_eq!(deadline, at(871));
         drop(cli);
-        assert_eq!(admission.sample(at(752)), Duration::ZERO);
-        let cli = File::open(&path).unwrap();
-        cli.lock_shared().unwrap();
-        assert_eq!(admission.sample(at(2000)), Duration::from_secs(1050));
-        assert_eq!(admission.sample(at(2001)), Duration::ZERO);
-        drop(cli);
+        let granted = at(751) + Duration::from_millis(200);
+        let deadline = admission.deadline(granted, deadline);
+        assert_eq!(deadline, granted + Duration::from_secs(120));
+        assert_eq!(admission.deadline(at(752), deadline), deadline);
         drop(admission);
         assert!(!path.exists());
     }
