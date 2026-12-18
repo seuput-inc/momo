@@ -5436,29 +5436,69 @@ async fn settle_wait(main: &mut Main, ms: u64) {
     }
 }
 
+/// Serves the core's questions until the settle diagnostic wrote a line (30 s at most): its timer fires on the core's
+/// clock, as late as the runner lets it.
+async fn first_settle_lines(main: &mut Main) -> Vec<Value> {
+    let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let lines = settle_lines(main);
+        if !lines.is_empty() {
+            return lines;
+        }
+        assert!(std::time::Instant::now() < bound, "no settle line came");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        main.call("size", json!({})).await;
+    }
+}
+
+/// The settle delays a test tries, shortest first. What a test checks before the delay must happen before it on the
+/// core's clock, and the test can only bound that from outside: a stretch its calls began started after `began`, and
+/// what they did to it was done when they answered. When they took the delay or longer (102 ms of a 100 ms delay on a
+/// loaded Windows runner), the run proves nothing, and the test tries a fresh pool with the next delay.
+const SETTLE_DELAYS: [u64; 4] = [100, 400, 1_600, 6_400];
+
+/// A pool whose settle diagnostic waits `delay` ms; the tabs main started are forgotten, as for a test of its own.
+async fn settle_pool(delay: u64) -> Main {
+    STARTED.with(|started| started.borrow_mut().clear());
+    Main::start(json!({"layoutVersion": 1, "maxFormerTabIds": 8,
+                       "stopSessionWaitMs": 60_000, "settleDiagnosticMs": delay}))
+    .await
+}
+
+/// Whether calls started at `began` answered within `delay` ms, so a stretch they began cannot have reached it.
+fn before_the_delay(began: std::time::Instant, delay: u64) -> bool {
+    began.elapsed() < std::time::Duration::from_millis(delay)
+}
+
 #[tokio::test]
 async fn a_tab_settling_past_the_delay_logs_stock_s_state_the_run_and_its_last_settle_frame_once() {
-    let mut main = Main::start(json!({"layoutVersion": 1, "maxFormerTabIds": 8,
-                                      "stopSessionWaitMs": 60_000, "settleDiagnosticMs": 50}))
-    .await;
-    main.answer = Box::new(|q, item| {
-        if q == "rpc" {
-            return json!({"success": true, "data": {"isSettled": true, "isStreaming": false,
-                                                    "hasPendingAsyncWork": false, "messageCount": 4,
-                                                    "queuedMessages": {"steering": [], "followUp": ["x"]}}});
+    let (mut main, delay) = 'in_time: {
+        for delay in SETTLE_DELAYS {
+            let mut main = settle_pool(delay).await;
+            main.answer = Box::new(|q, item| {
+                if q == "rpc" {
+                    return json!({"success": true, "data": {"isSettled": true, "isStreaming": false,
+                                                            "hasPendingAsyncWork": false, "messageCount": 4,
+                                                            "queuedMessages": {"steering": [], "followUp": ["x"]}}});
+                }
+                default_answer(q, item)
+            });
+            main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
+            let began = std::time::Instant::now();
+            settling(&mut main, "a").await;
+            if before_the_delay(began, delay) {
+                break 'in_time (main, delay);
+            }
         }
-        default_answer(q, item)
-    });
-    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
-    settling(&mut main, "a").await;
+        panic!("the runner never fed a settling stretch within {SETTLE_DELAYS:?} ms");
+    };
     assert!(settle_lines(&main).is_empty());
-    settle_wait(&mut main, 200).await;
-    let lines = settle_lines(&main);
+    let lines = first_settle_lines(&mut main).await;
     assert_eq!(lines.len(), 1, "{lines:?}");
     let details = &lines[0]["details"];
     assert_eq!(lines[0]["message"], "still settling");
     assert_eq!(details["tabId"], "a");
-    assert!(details["settlingMs"].as_u64().unwrap() >= 50);
+    assert!(details["settlingMs"].as_u64().unwrap() >= delay);
     assert_eq!(details["lastSettleFrame"]["frame"], "prompt_result");
     assert_eq!(details["lastSettleFrame"]["settled"], false);
     assert_eq!(details["lastSettleFrame"]["at"], 1_000);
@@ -5469,34 +5509,41 @@ async fn a_tab_settling_past_the_delay_logs_stock_s_state_the_run_and_its_last_s
     );
     assert_eq!(details["run"]["running"], true);
     // Once per stretch: still settling later writes nothing more.
-    settle_wait(&mut main, 200).await;
+    settle_wait(&mut main, delay * 2).await;
     assert_eq!(settle_lines(&main).len(), 1);
 }
 
 #[tokio::test]
 async fn a_tab_that_settles_in_time_or_goes_away_writes_nothing_and_a_new_stretch_is_watched_afresh()
  {
-    let mut main = Main::start(json!({"layoutVersion": 1, "maxFormerTabIds": 8,
-                                      "stopSessionWaitMs": 60_000, "settleDiagnosticMs": 100}))
-    .await;
-    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
-    main.acquire("b", 1, Some("/s/b.jsonl"), false).await;
-    settling(&mut main, "a").await;
-    settling(&mut main, "b").await;
-    main.call(
-        "feed",
-        json!({"tab": "a", "event": "settle", "payload": {"settled": true, "frame": "session_settled"}}),
-    )
-    .await;
-    assert_eq!(main.call("releaseTab", json!({"tab": "b"})).await, true);
-    settle_wait(&mut main, 300).await;
+    let (mut main, delay) = 'in_time: {
+        for delay in SETTLE_DELAYS {
+            let mut main = settle_pool(delay).await;
+            main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
+            main.acquire("b", 1, Some("/s/b.jsonl"), false).await;
+            let began = std::time::Instant::now();
+            settling(&mut main, "a").await;
+            settling(&mut main, "b").await;
+            main.call(
+                "feed",
+                json!({"tab": "a", "event": "settle", "payload": {"settled": true, "frame": "session_settled"}}),
+            )
+            .await;
+            assert_eq!(main.call("releaseTab", json!({"tab": "b"})).await, true);
+            if before_the_delay(began, delay) {
+                break 'in_time (main, delay);
+            }
+        }
+        panic!("the runner never ended two settling stretches within {SETTLE_DELAYS:?} ms");
+    };
+    settle_wait(&mut main, delay + 200).await;
     assert!(settle_lines(&main).is_empty(), "{:?}", settle_lines(&main));
-    // a settles into background work again: that stretch is watched on its own.
+    // a settles into background work again: that stretch is watched on its own, for the whole delay.
     settling(&mut main, "a").await;
-    settle_wait(&mut main, 300).await;
-    let lines = settle_lines(&main);
+    let lines = first_settle_lines(&mut main).await;
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["details"]["tabId"], "a");
+    assert!(lines[0]["details"]["settlingMs"].as_u64().unwrap() >= delay);
     assert!(
         main.asked
             .iter()

@@ -1283,6 +1283,31 @@ pub mod tests {
             .map_or(0, |flight| lock(&flight.holders).len())
     }
 
+    /// A script's wait for the test to write `release` in `at`. A test that failed before its release leaves no script
+    /// looping for good: the wait also ends once `at` is gone (removed as the test unwound), and after twelve thousand
+    /// looks (two minutes at the least, past every bound of these tests) whatever its folder became.
+    #[cfg(unix)]
+    fn until_released(at: &str) -> String {
+        format!(
+            "n=0; while [ ! -e '{at}/release' ] && [ -d '{at}' ] && [ $n -lt 12000 ]; do sleep 0.01; n=$((n+1)); done"
+        )
+    }
+
+    /// The most `start` lines of `log` open (no `end` yet) at once: how many scripts ran at the same time.
+    #[cfg(unix)]
+    fn most_at_once(log: &[String]) -> usize {
+        let (mut running, mut most) = (0usize, 0);
+        for line in log {
+            match line.as_str() {
+                "start" => running += 1,
+                "end" => running = running.checked_sub(1).expect("an end before its start"),
+                other => panic!("{other:?} in {log:?}"),
+            }
+            most = most.max(running);
+        }
+        most
+    }
+
     /// Reads past their lane's bound wait for a slot instead of each starting a git, shared or not; a change runs in a
     /// lane of its own meanwhile, so a burst of reads never holds a commit behind it.
     #[cfg(unix)]
@@ -1290,13 +1315,17 @@ pub mod tests {
     async fn a_burst_of_reads_runs_within_its_lane_and_never_holds_a_change_behind_it() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().to_str().unwrap().to_owned();
-        // Each read takes the lowest free slot folder, so the highest one ever taken counts the most that ran at once.
+        let log = dir.path().join("log");
+        let wait = until_released(&at);
+        // Each read appends `start` as it runs and `end` before it exits, both while it holds its slot (from before its
+        // git starts until it exited), so the most `start`s open at once is the most gits that ran at once. Slot folders
+        // taken with `mkdir` were no lock on Ubuntu 26.04, whose `mkdir` (uutils coreutils 0.10) takes a folder another
+        // script made meanwhile for its own: two reads shared a slot, and the second `rmdir` exited 1.
         let script = format!(
             "[ \"$1\" = commit ] && exit 0\n\
-             i=0; while ! mkdir '{at}/slot'$i 2>/dev/null; do i=$((i+1)); done\n\
-             echo $i >> '{at}/taken'\n\
-             while [ ! -e '{at}/release' ]; do sleep 0.01; done\n\
-             rmdir '{at}/slot'$i"
+             echo start >> '{at}/log'\n\
+             {wait}\n\
+             echo end >> '{at}/log'"
         );
         let traffic = traffic(3, 1, PATH_KEPT_FOR);
         let reads: Vec<_> = (0..12)
@@ -1305,14 +1334,12 @@ pub mod tests {
                 let cwd = at.clone();
                 // Shared reads (each its own) and reads nobody shares alike.
                 let command = if n % 2 == 0 { "rev-list" } else { "ls-files" };
-                tokio::spawn(async move {
-                    git.raw(&cwd, &[command, &format!("--max-count={n}")])
-                        .await
-                        .map(|output| output.code)
-                })
+                tokio::spawn(
+                    async move { git.raw(&cwd, &[command, &format!("--max-count={n}")]).await },
+                )
             })
             .collect();
-        until(|| (0..3).all(|slot| dir.path().join(format!("slot{slot}")).exists())).await;
+        until(|| lines(&log).len() >= 3).await;
         assert_eq!(traffic.lane(Kind::Read).free(), 0);
 
         let change = Git::in_traffic(scripted(&script), Scope::detached(), traffic);
@@ -1324,18 +1351,16 @@ pub mod tests {
         .expect("the change waited behind the reads")
         .unwrap();
         assert_eq!(committed.code, 0);
-        assert_eq!(lines(&dir.path().join("taken")).len(), 3);
+        assert_eq!(lines(&log), ["start"; 3]);
 
         std::fs::write(dir.path().join("release"), "").unwrap();
         for read in reads {
-            assert_eq!(read.await.unwrap().unwrap(), 0);
+            let output = read.await.unwrap().unwrap();
+            assert_eq!(output.code, 0, "{}", output.stderr);
         }
-        let taken = lines(&dir.path().join("taken"));
-        assert_eq!(taken.len(), 12);
-        assert!(
-            taken.iter().all(|slot| slot.parse::<usize>().unwrap() < 3),
-            "{taken:?}"
-        );
+        let log = lines(&log);
+        assert_eq!(log.len(), 24, "{log:?}");
+        assert_eq!(most_at_once(&log), 3, "{log:?}");
         assert_eq!(traffic.lane(Kind::Read).free(), 3);
         assert_eq!(traffic.lane(Kind::Change).free(), 1);
     }
@@ -1348,9 +1373,10 @@ pub mod tests {
     async fn the_same_read_asked_before_its_git_starts_runs_one_git_for_every_request() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().to_str().unwrap().to_owned();
+        let wait = until_released(&at);
         let script = format!(
             "if [ \"$1\" = rev-list ]; then\n\
-               touch '{at}/blocking'; while [ ! -e '{at}/release' ]; do sleep 0.01; done; exit 0\n\
+               touch '{at}/blocking'; {wait}; exit 0\n\
              fi\n\
              echo run >> '{at}/runs'\n\
              echo \"status of $$\""
@@ -1418,9 +1444,10 @@ pub mod tests {
     async fn a_shared_read_every_request_left_starts_no_git() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().to_str().unwrap().to_owned();
+        let wait = until_released(&at);
         let script = format!(
             "if [ \"$1\" = rev-list ]; then\n\
-               touch '{at}/blocking'; while [ ! -e '{at}/release' ]; do sleep 0.01; done; exit 0\n\
+               touch '{at}/blocking'; {wait}; exit 0\n\
              fi\n\
              echo run >> '{at}/runs'"
         );
@@ -1535,9 +1562,10 @@ pub mod tests {
     async fn a_read_asked_after_the_same_read_s_git_started_runs_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let at = dir.path().to_str().unwrap().to_owned();
+        let wait = until_released(&at);
         let script = format!(
             "echo run >> '{at}/runs'\n\
-             while [ ! -e '{at}/release' ]; do sleep 0.01; done\n\
+             {wait}\n\
              echo $$"
         );
         let traffic = traffic(2, 1, PATH_KEPT_FOR);
