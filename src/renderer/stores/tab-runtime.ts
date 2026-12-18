@@ -20,7 +20,7 @@ import {
 import { createSettingsStore } from "./settings";
 import { createSubagentGraphStore } from "./subagent-graph";
 import { createSubagentsStore, type SubagentsStore } from "./subagents";
-import { tabReady } from "./tab-ready-gate";
+import { deferTurn, tabReady } from "./tab-ready-gate";
 import { createTodoStore } from "./todo";
 import { createToolsStore } from "./tools";
 
@@ -64,18 +64,11 @@ export function bindRestartCuts(messages: StoreApi<MessagesStore>, subagents: St
 
 export function createTabRuntime(tabId: string): SessionRuntime {
 	let generation = 0;
-	const command = async (rpcCommand: RpcCommand, timeoutMs?: number): Promise<RpcResponse> => {
+	const command = (rpcCommand: RpcCommand, timeoutMs?: number): Promise<RpcResponse> => {
 		// An old dialog/continuation must not send a mutation to this tab's new owner.
-		if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
+		if (sessionRuntime(tabId) !== runtime) return Promise.resolve(replacedSessionResponse(rpcCommand));
 		const submitsTurn =
 			rpcCommand.type === "prompt" || rpcCommand.type === "steer" || rpcCommand.type === "follow_up";
-		if (submitsTurn) {
-			const handoff = switching.get(tabId);
-			if (handoff) {
-				await handoff;
-				if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
-			}
-		}
 		// Hydration reasserts progress; keep events while an inline surface owns a lease.
 		if (
 			rpcCommand.type === "set_subagent_subscription" &&
@@ -88,27 +81,30 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 		if (changesSession) generation++;
 		const requestGeneration = generation;
 		const origin = sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId;
-		// A tab whose omp is still starting holds the command back (tab-ready-gate.ts); one that is not goes out now.
-		const starting = tabReady(tabId);
-		if (starting) {
-			await starting;
+		const handoff = submitsTurn && switching.get(tabId);
+		const ready = handoff
+			? handoff.then(() => (sessionRuntime(tabId) === runtime ? (tabReady(tabId) ?? undefined) : undefined))
+			: tabReady(tabId);
+		const dispatch = async (): Promise<RpcResponse> => {
 			if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
-		}
-		const response = await window.omp.rpc.commandForTab(tabId, rpcCommand, timeoutMs);
-		// Session metadata can retire a runtime before the host's receipt arrives. A turn
-		// acknowledgement still belongs to its sender. Only stale reads must be discarded.
-		if (changesSession || submitsTurn) return response;
-		if (
-			requestGeneration !== generation ||
-			sessionRuntime(tabId) !== runtime ||
-			(origin && sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId !== origin)
-		) {
-			return {
-				...replacedSessionResponse(rpcCommand),
-				code: response.success ? "rpc_delivery_unknown" : response.code,
-			};
-		}
-		return response;
+			const response = await window.omp.rpc.commandForTab(tabId, rpcCommand, timeoutMs);
+			// Session metadata can retire a runtime before the host's receipt arrives. A turn
+			// acknowledgement still belongs to its sender. Only stale reads must be discarded.
+			if (changesSession || submitsTurn) return response;
+			if (
+				requestGeneration !== generation ||
+				sessionRuntime(tabId) !== runtime ||
+				(origin && sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId !== origin)
+			) {
+				return {
+					...replacedSessionResponse(rpcCommand),
+					code: response.success ? "rpc_delivery_unknown" : response.code,
+				};
+			}
+			return response;
+		};
+		if (!ready) return dispatch();
+		return submitsTurn ? deferTurn(ready, dispatch) : ready.then(dispatch);
 	};
 
 	const runtime: SessionRuntime = { tabId, command, stores: new Map() };

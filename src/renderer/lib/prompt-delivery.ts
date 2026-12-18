@@ -3,7 +3,7 @@ import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import type { AgentMessage, RpcResponse, RpcResponseSuccess } from "../../shared/rpc-types";
 import { confirmPromptDelivery, onPromptDelivery, optimisticUserWasCommitted } from "../stores/messages";
 import { matchesQueuedPrompt, type PromptSettlement, type QueueLane, type QueueStore } from "../stores/queue";
-import { READY_WAIT_CAP_MS } from "../stores/tab-ready-gate";
+import { READY_WAIT_CAP_MS, turnGate } from "../stores/tab-ready-gate";
 import { trackPromptUpload } from "./prompt-images";
 
 // A socket can keep answering pings after losing just one reply. Allow for the host's
@@ -83,7 +83,8 @@ export async function sendWithReceipt({
 		try {
 			// Losing the first race to the deadline does not cancel the host call.
 			// Keep a successful answer eligible throughout the recovery read.
-			const rpc = request().then(reply => {
+			const response = request();
+			const rpc = response.then(reply => {
 				if (reply.success && settlement !== "accepted") {
 					const receive = id ? outboxReceipts.get(id) : accept;
 					if (receive) receive(reply);
@@ -91,7 +92,11 @@ export async function sendWithReceipt({
 				}
 				return reply;
 			});
-			if (!uploading) startDeadline(starting ? READY_WAIT_CAP_MS : 0);
+			// A backend handoff can hold even a tab that looked ready at Enter.
+			// A rejected gate is reported through the RPC promise itself.
+			const gate = turnGate(response);
+			if (gate) await gate.catch(() => {});
+			if (!uploading) startDeadline(!gate && starting ? READY_WAIT_CAP_MS : 0);
 			const reply = await Promise.race([received.promise, rpc, deadline.promise]);
 			if (reply.success || (reply.code !== "rpc_delivery_unknown" && reply.code !== "remote_timeout")) {
 				if (reply.success) settlement = "accepted";
