@@ -14,7 +14,7 @@ use super::super::fail::{Fail, R};
 use super::super::host::Deadline;
 use super::super::js::{cut, trim};
 use super::super::pace::pace_line;
-use super::super::sessions::{CloseHow, TabClose};
+use super::super::sessions::{CloseHow, TabClose, native_history_ref};
 use super::super::text::{TranscriptEnding, label, transcript_ending, transcript_page, waits};
 use super::super::types::{
     AgentMessage, ClosedChild, ControlTab, ReportArgs, SessionStateInfo, StoredSession, TabStatus,
@@ -180,15 +180,8 @@ pub(in crate::agentctl::service) fn stored_session_ref(
     if path.is_empty() {
         return None;
     }
-    if path.starts_with("momo-journal:") {
-        return Some(path.to_owned());
-    }
-    if let Some(handle) = effective_native_handle(tab, path)
-        && let Some(id) = handle.journal_id()
-    {
-        return Some(crate::sessions::journal_ref(handle.backend, &id));
-    }
-    Some(path.to_owned())
+    native_history_ref(path, effective_native_handle(tab, path).as_ref())
+        .or_else(|| Some(path.to_owned()))
 }
 
 // The pool uses the backend conversation id while the catalog uses a journal ref.
@@ -202,7 +195,70 @@ pub(super) fn same_worker_session(tab: &ControlTab, saved: &str) -> bool {
             && stored_session_ref(tab, path) == stored_session_ref(tab, saved))
 }
 
+// The opening sentence identifies the notice in outbox entries from older
+// versions too. Never copy the previous board snapshot from the suffix.
+const SILENT: (&str, &str) = (
+    "This child session ended its turn without calling momo_report.",
+    "If already collected or deleted, use this report and skip session lookup. Otherwise inspect its work with momo_session_read or send follow-up instructions with momo_session_send.",
+);
+const SETTLED: (&str, &str) = (
+    "It was still working when it reported, so a momo_merge or collect then was early.",
+    "If already collected or deleted, use the earlier report and skip session lookup. Otherwise confirm it is still idle before you merge (momo_merge), or judge it (momo_compare, momo_session_read) and reply.",
+);
+
+const SETTLED_BODY: &str = " finished its turn and is idle now. Its earlier report on this dispatch stands; nothing new was reported.";
+
+/// Only Momo's settlement notice describes the worker's state in the body.
+/// A report quoting the same words, including a silent worker's answer, is verbatim.
+pub(super) fn delayed_settlement(previous: &str, body: &str) -> Option<String> {
+    if !previous.trim_start().starts_with(SETTLED.0) {
+        return None;
+    }
+    let label = body.strip_suffix(SETTLED_BODY)?;
+    Some(format!(
+        "{label} finished the turn covered by the earlier report. Nothing new was reported."
+    ))
+}
+
 impl AgentControl {
+    fn auto_guidance(&self, worker: &ControlTab, (notice, action): (&str, &str)) -> String {
+        let mut guidance = format!("{notice} {action}");
+        if let Some(reminder) = self.working_item_done_reminder(worker) {
+            guidance.push(' ');
+            guidance.push_str(&reminder);
+        }
+        guidance
+    }
+
+    pub(super) fn refreshed_done_guidance(
+        &self,
+        worker: &ControlTab,
+        opener: Option<&ControlTab>,
+        dispatch: Option<&str>,
+        previous: &str,
+    ) -> String {
+        let notice = [SILENT, SETTLED]
+            .into_iter()
+            .find(|(notice, _)| previous.trim_start().starts_with(notice));
+        // A replacement dispatch can already be complete or still queued, with
+        // the worker looking idle in both cases. Do not act on its old report.
+        if self.mailbox.current(&worker.tab_id).as_deref() != dispatch
+            || self.mailbox.awaiting_receipt(&worker.tab_id)
+            || (notice.is_some()
+                && (worker.status != TabStatus::Ready
+                    || worker.busy
+                    || worker.setup_pending
+                    || worker.recovering()
+                    || waits(worker)))
+        {
+            return "This report concerns an earlier turn. Check the current assignment and status before acting.".into();
+        }
+        match notice {
+            Some(kind) => self.auto_guidance(worker, kind),
+            None => self.done_guidance(worker, opener),
+        }
+    }
+
     /// `#tabRow`: a tab's saved session as a stored row, read on the computer the tab runs on.
     pub fn tab_row(&self, tab: &ControlTab, path: &str) -> StoredSession {
         StoredSession {
@@ -741,7 +797,7 @@ impl AgentControl {
             && state.last.dispatch == dispatch
             && matches!(state.last.kind, MailKind::Done | MailKind::Review)
         {
-            // post_during records state before delivery. Retry a failed delivery with its original id, kind and
+            // The outbox accepted the report. Retry a failed delivery with its original id, kind and
             // attachments: an item's worker too, whose report stood unseen, its opener never woken and its worker slot
             // held for good (#626).
             if !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id) {
@@ -862,11 +918,7 @@ impl AgentControl {
             mail
         };
         mail.dispatch = dispatch;
-        let base_instruction = "This child session ended its turn without calling momo_report. Inspect its work with momo_session_read or send follow-up instructions with momo_session_send.";
-        mail.instruction = Some(match self.working_item_done_reminder(tab) {
-            Some(reminder) => format!("{base_instruction} {reminder}"),
-            None => base_instruction.to_owned(),
-        });
+        mail.instruction = Some(self.auto_guidance(tab, SILENT));
         self.host
             .mail(
                 &caller.tab_id,
@@ -937,10 +989,7 @@ impl AgentControl {
                 .collect::<String>()[..24]
                 .to_owned()
         };
-        let text = format!(
-            "{} finished its turn and is idle now. Its earlier report on this dispatch stands; nothing new was reported.",
-            label(tab)
-        );
+        let text = format!("{}{SETTLED_BODY}", label(tab));
         let mut mail = {
             let bots = self.bots();
             let (title, bot) = super::super::messages::sender(&bots, tab);
@@ -957,11 +1006,7 @@ impl AgentControl {
             mail
         };
         mail.dispatch = owed.dispatch.clone();
-        let base_instruction = "It was still working when it reported, so a momo_merge or collect then was early. Merge it now (momo_merge), or judge it (momo_compare, momo_session_read) and reply.";
-        mail.instruction = Some(match self.working_item_done_reminder(tab) {
-            Some(reminder) => format!("{base_instruction} {reminder}"),
-            None => base_instruction.to_owned(),
-        });
+        mail.instruction = Some(self.auto_guidance(tab, SETTLED));
         // Taken before the send: a second pass while it is on its way finds nothing owed.
         self.mem().settle_owed.remove(&tab.tab_id);
         self.host

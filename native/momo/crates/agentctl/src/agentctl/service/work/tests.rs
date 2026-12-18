@@ -34,7 +34,7 @@ use super::super::tuning::Tuning;
 use super::super::{AgentControl, Files};
 use super::command_timeout;
 use super::review::{cost_split_of, saved_edits};
-use crate::agentctl::journal::system_clock;
+use crate::agentctl::journal::{Clock, system_clock};
 
 #[tokio::test]
 async fn simultaneous_bot_creates_claim_one_name_and_folder() {
@@ -72,6 +72,16 @@ fn rig_files(
     files: &Files,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
+    rig_files_at(state, caps, files, system_clock(), reply)
+}
+
+fn rig_files_at(
+    state: Value,
+    caps: Caps,
+    files: &Files,
+    clock: Clock,
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
+) -> (AgentControl, Asked) {
     let (port, lines) = port_for(state);
     let asked = play_main(port.clone(), lines, reply);
     let tuning = Tuning {
@@ -81,7 +91,7 @@ fn rig_files(
         turn_start_wait_ms: 50,
         ..Tuning::default()
     };
-    let control = AgentControl::new(port, caps, files, tuning, system_clock()).unwrap();
+    let control = AgentControl::new(port, caps, files, tuning, clock).unwrap();
     (control, asked)
 }
 
@@ -245,6 +255,218 @@ async fn worker_session_references_are_unambiguous_and_device_scoped() {
         .await
         .unwrap();
     assert!(matches!(found.target, Some(super::Target::Tab(tab)) if tab.tab_id == "alpha001"));
+}
+
+#[tokio::test]
+async fn asleep_worker_result_distinguishes_owner_refusal_from_empty_history() {
+    check_asleep_result(false).await;
+}
+
+#[tokio::test]
+async fn asleep_worker_result_rechecks_cached_reply_with_owner() {
+    check_asleep_result(true).await;
+}
+
+async fn check_asleep_result(cached: bool) {
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    for case in ["empty", "hidden", "missing", "offline", "denied"] {
+        let mut state = family();
+        state["tabs"][1] = tab(
+            "alpha001",
+            json!({
+                "sessionPath":"native-worker", "backend":backend, "status":"asleep",
+                "agentWorker":true, "device":"desk"
+            }),
+        );
+        if cached {
+            state["tabs"][1]["lastRun"] =
+                json!({"id":1,"stopReason":"stop","reply":"cached reply"});
+        }
+        let journal = crate::sessions::journal_ref(
+            backend,
+            &crate::agent::journal::cli_journal_id(backend, "native-worker"),
+        );
+        let (control, asked) = rig(state, Caps::default(), move |method, args| match method {
+            "stored" if case == "offline" => Err("Owner unavailable".into()),
+            "stored" if case == "missing" => Ok(json!([])),
+            "stored" => Ok(json!([{"id":journal, "path":journal, "hidden":case == "hidden"}])),
+            "storedMessages" if case == "denied" => {
+                Err("No visible session for this caller.".into())
+            }
+            "storedMessages" => Ok(json!([])),
+            _ => main_of(|_, _| None)(method, args),
+        });
+        for tool in ["momo_session_read", "momo_session_result"] {
+            let (text, error) = run(&control, tool, json!({"session":"alpha001"})).await;
+            assert_eq!(error, case != "empty", "{case} {tool}: {text}");
+            assert_eq!(
+                text.contains("cached reply"),
+                cached && case == "empty" && tool == "momo_session_result"
+            );
+            if case == "denied" {
+                assert!(
+                    text.contains("No visible session for this caller."),
+                    "{text}"
+                );
+            }
+        }
+        assert_eq!(
+            control.mem().collected.contains("alpha001"),
+            case == "empty"
+        );
+        for (method, args) in asked.lock().unwrap().iter() {
+            if method == "stored" {
+                assert_eq!(args["device"], "desk");
+                assert_eq!(args["forAgents"], true);
+            } else if method == "storedMessages" {
+                assert!(matches!(case, "empty" | "denied"));
+                assert_eq!(args["session"]["device"], "desk");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn worker_session_references_read_native_history_after_sleep_and_close() {
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    let native = "01a26b2f-74af-7808-8af4-398bf6e00000";
+    let journal = crate::sessions::journal_ref(
+        backend,
+        &crate::agent::journal::cli_journal_id(backend, native),
+    );
+    let mut state = family();
+    state["tabs"][1] = tab(
+        "alpha001",
+        json!({
+            "sessionPath":native, "backend":backend, "status":"asleep",
+            "agentWorker":true, "formerIds":["before-relaunch"]
+        }),
+    );
+    state["tabs"][2] = tab(
+        "peer-asleep",
+        json!({
+            "sessionPath":native, "backend":backend, "status":"asleep", "device":"desk",
+            "agentWorker":true
+        }),
+    );
+    let (control, asked) = rig(state, Caps::default(), move |method, args| match method {
+        "stored" => Ok(json!([{"id":journal, "path":journal}])),
+        "storedMessages" if args["session"]["path"] == journal => {
+            let reply = match args["session"]["device"].as_str() {
+                Some("peer") => "peer reply",
+                Some("desk") => "desk reply",
+                _ => "local reply",
+            };
+            Ok(json!([{"role":"assistant","content":reply,"stopReason":"stop"}]))
+        }
+        "storedMessages" => Err("No visible session for this caller.".into()),
+        _ => main_of(|_, _| None)(method, args),
+    });
+    let mut peer = control.host.state().tabs[1].clone();
+    peer.device = Some("peer".into());
+    peer.tab_id = "closed-peer".into();
+    peer.former_ids.clear();
+    control.remember_closed(&peer, None, "test");
+    for (id, reply) in [
+        ("before-relaunch", "local reply"),
+        ("closed-peer", "peer reply"),
+    ] {
+        for tool in ["momo_session_read", "momo_session_result"] {
+            let (text, error) = run(&control, tool, json!({"session":id})).await;
+            assert!(!error && text.contains(reply), "{tool} {id}: {text}");
+        }
+    }
+    let (text, error) = run(
+        &control,
+        "momo_session_read",
+        json!({"session":"peer-asleep","after":"0"}),
+    )
+    .await;
+    assert!(!error && text.contains("desk reply"), "{text}");
+    control
+        .fates()
+        .deleted(control.fated(&peer, None), "throwaway", None);
+    let (text, error) = run(
+        &control,
+        "momo_session_read",
+        json!({"session":"closed-peer"}),
+    )
+    .await;
+    assert!(error && text.contains("deleted"), "{text}");
+    let calls = asked.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(method, _)| method == "storedMessages")
+            .count(),
+        5
+    );
+    assert!(!calls.iter().any(|(method, _)| method == "spawn"));
+}
+
+#[tokio::test]
+async fn worker_session_references_list_only_visible_closed_journals_on_their_device() {
+    let root = Scratch::new();
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    let native = "closed-codex-worker";
+    let journal = crate::sessions::journal_ref(
+        backend,
+        &crate::agent::journal::cli_journal_id(backend, native),
+    );
+    let hidden = Arc::new(Mutex::new(false));
+    let hide = hidden.clone();
+    let (control, asked, bot) = ada(&root, Mails::default(), move |method, args| match method {
+        "stored" => Some(json!([{
+            "id":journal, "path":journal,
+            "hidden":args["forAgents"] == true && (args["device"] == "peer" || *hide.lock().unwrap())
+        }])),
+        "storedMessages" => Some(json!([{"role":"assistant","content":"visible reply","stopReason":"stop"}])),
+        _ => None,
+    })
+    .await;
+    for device in [None, Some("peer")] {
+        let mut worker = control.host.state().tabs[3].clone();
+        worker.device = device.map(str::to_owned);
+        worker.tab_id = device.unwrap_or("local").into();
+        worker.backend = Some(backend);
+        worker.session_path = Some(native.into());
+        control.remember_closed(&worker, None, "test");
+        let seen = super::bots::worker_seen(&worker, None, "", None);
+        control
+            .bots()
+            .change(&bot, |record| record.workers.push(seen));
+    }
+    let listing = control
+        .run("bot1", "momo_bot", json!({"action":"workers"}), None)
+        .await;
+    assert!(!listing.is_error, "{}", listing.text);
+    let rows: Vec<Value> = serde_json::from_str(&listing.text).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["session"], native);
+    assert_eq!(rows[0]["state"], "closed");
+    assert!(rows[0]["device"].is_null());
+    let (text, error) = run(&control, "momo_session_read", json!({"session":"peer"})).await;
+    assert!(error && text.contains("hid"), "{text}");
+    let reads = || {
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, _)| method == "storedMessages")
+            .count()
+    };
+    assert_eq!(reads(), 0);
+    for hidden_now in [false, true] {
+        *hidden.lock().unwrap() = hidden_now;
+        for id in [rows[0]["session"].as_str().unwrap(), "local"] {
+            for tool in ["momo_session_read", "momo_session_result"] {
+                let answer = control.run("bot1", tool, json!({"session":id}), None).await;
+                assert_eq!(answer.is_error, hidden_now, "{id} {tool}: {}", answer.text);
+                assert_eq!(answer.text.contains("visible reply"), !hidden_now);
+            }
+        }
+        assert_eq!(reads(), 4);
+    }
 }
 
 #[tokio::test]
@@ -1809,6 +2031,339 @@ async fn a_paused_bot_holds_its_mail_and_a_resume_hands_each_held_report_over_on
     assert_eq!(delivered(&mails, "m1"), 1);
     assert_eq!(delivered(&mails, "m2"), 1);
     assert!(control.host.outbox().unwrap().pending().is_empty());
+}
+
+/// Reopen an actual outbox against the synthetic receiving lane in agent_lane/mail.rs.
+pub(crate) fn mail_sender(
+    file: &Path,
+    deleted: bool,
+    receive: impl Fn(&Value) -> Result<Value, String> + Send + 'static,
+) -> AgentControl {
+    mail_sender_with_upload(
+        file,
+        deleted,
+        false,
+        None,
+        system_clock(),
+        || "/up/result.txt".into(),
+        receive,
+    )
+}
+
+pub(crate) fn mail_sender_with_upload(
+    file: &Path,
+    deleted: bool,
+    restored: bool,
+    uncommitted: Option<Arc<std::sync::atomic::AtomicU32>>,
+    clock: Clock,
+    upload: impl Fn() -> String + Send + 'static,
+    receive: impl Fn(&Value) -> Result<Value, String> + Send + 'static,
+) -> AgentControl {
+    let files = Files {
+        mail_outbox: Some(super::super::JournalFile {
+            file: Some(file.to_owned()),
+        }),
+        ..Default::default()
+    };
+    let mut world = bot_world("/ada");
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    world["tabs"][3]["autoClosable"] = json!(true);
+    world["tabs"][3]["looked"] = json!(true);
+    world["tabs"][3]["lastRun"] = json!({"id":1, "stopReason":"stop", "reply":"Result: ok"});
+    if restored {
+        world["tabs"][3]["tabId"] = json!("work9");
+        world["tabs"][3]["formerIds"] = json!(["work1"]);
+        world["parents"] = json!({"work9":{"callerTabId":"bot1"}});
+        world["windowOf"].as_object_mut().unwrap().remove("work1");
+        world["windowOf"]["work9"] = json!("w");
+    }
+    if uncommitted.is_some() {
+        world["tabs"][3]["worktree"] = worktree("omp/agent/a");
+    }
+    let main = main_of(|_, _| None);
+    let (control, _) = rig_files_at(
+        world.clone(),
+        Caps::default(),
+        &files,
+        clock,
+        move |method, args| match method {
+            "mail" => receive(args),
+            "branchFacts" => Ok(facts(
+                &branch_of(args),
+                uncommitted
+                    .as_ref()
+                    .map_or(0, |dirty| dirty.load(Ordering::Relaxed)),
+            )),
+            "command" if args["command"]["type"] == "agent_control_attachment" => {
+                let path = &args["command"]["path"];
+                if path == "/w/image.png" {
+                    return Ok(
+                        json!({"success":true, "data":{"name":"image.png", "mimeType":"image/png",
+                        "dataBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}}),
+                    );
+                }
+                let name = if path == "/w/renamed.txt" {
+                    "renamed.txt"
+                } else {
+                    "result.txt"
+                };
+                let bytes = if path == "/w/edited.txt" {
+                    "ZWRpdGVk"
+                } else {
+                    "c2FtcGxl"
+                };
+                Ok(
+                    json!({"success":true, "data":{"name":name, "mimeType":"text/plain", "dataBase64":bytes}}),
+                )
+            }
+            "land" => Ok(json!({"ok":true, "path":upload()})),
+            _ => main(method, args),
+        },
+    );
+    control
+        .host
+        .attachments
+        .put_now(&Arc::new(b"sample".to_vec()))
+        .unwrap();
+    if deleted {
+        let worker = control.fated(&control.host.state().tabs[3], None);
+        control.fates().deleted(worker, "throwaway", None);
+        world["tabs"].as_array_mut().unwrap().remove(3);
+        crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    }
+    control
+}
+
+async fn repeat_after_note(tab: &str, linked: bool, remote: bool, changed: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let deliveries = Arc::new(AtomicU64::new(0));
+    let count = deliveries.clone();
+    let sender = mail_sender(&dir.path().join("outbox.json"), false, move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(json!({"duplicate":false,"journaled":false}))
+    });
+    let mut done = json!({"kind":"done","id":"id1","text":"Result: ok"});
+    for args in [
+        done.clone(),
+        json!({"kind":"note","id":"id2","text":"note"}),
+    ] {
+        let posted = sender.run("work1", "momo_report", args, None).await;
+        assert!(!posted.is_error, "{}", posted.text);
+    }
+    if tab != "work1" || remote {
+        let mut world = bot_world("/ada");
+        world["tabs"][3]["tabId"] = json!(tab);
+        world["parents"] = json!({(tab):{"callerTabId":"bot1"}});
+        world["windowOf"][tab] = json!("w");
+        if linked {
+            world["tabs"][3]["formerIds"] = json!(["work1"]);
+        }
+        if remote {
+            world["tabs"][3]["device"] = json!("other-host");
+        }
+        crate::ports::apply_state(sender.host.port(), 1, &world.to_string()).unwrap();
+    }
+    if changed {
+        done["text"] = json!("Changed");
+    }
+    let retry = sender.run(tab, "momo_report", done, None).await;
+    if changed || remote || !linked {
+        assert!(
+            retry.is_error && retry.text.contains("already names another report"),
+            "{}",
+            retry.text
+        );
+        assert!(!sender.mailbox.dispatch_finished(tab, "bot1"));
+        assert_eq!(
+            sender.mailbox.state("work1", "bot1").unwrap().last.text,
+            "note"
+        );
+    } else {
+        assert!(
+            !retry.is_error && retry.text.contains("already delivered"),
+            "{}",
+            retry.text
+        );
+        assert!(sender.mailbox.dispatch_finished(tab, "bot1"));
+    }
+    assert_eq!(deliveries.load(Ordering::Relaxed), 2);
+    sender.host.port().close();
+}
+
+#[tokio::test]
+async fn done_history_changed_body_after_note() {
+    repeat_after_note("work1", false, false, true).await;
+}
+
+#[tokio::test]
+async fn done_history_unlinked_tab_after_note() {
+    repeat_after_note("work9", false, false, false).await;
+}
+
+#[tokio::test]
+async fn done_history_other_device_after_note() {
+    repeat_after_note("work9", true, true, false).await;
+}
+
+#[tokio::test]
+async fn done_history_linked_tab_finishes_after_note() {
+    repeat_after_note("work9", true, false, false).await;
+}
+
+#[tokio::test]
+async fn delayed_done_keeps_the_result_but_drops_obsolete_board_and_deleted_session_advice() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |_, _| None).await;
+    let (_, error) = run(&control, "momo_bot", json!({"action":"pause","bot":"Ada"})).await;
+    assert!(!error);
+    for (id, from, advice) in [
+        (
+            "deleted",
+            "send1",
+            "This child session ended its turn without calling momo_report.",
+        ),
+        (
+            "silent",
+            "work1",
+            "This child session ended its turn without calling momo_report.",
+        ),
+        (
+            "settled",
+            "work1",
+            "It was still working when it reported, so a momo_merge or collect then was early.",
+        ),
+        (
+            "ordinary",
+            "work1",
+            "Judge it against the acceptance you gave.",
+        ),
+    ] {
+        let details = json!({"id":id,"from":from,"kind":"done","text":"Result: ok"});
+        let content = format!(
+            "<momo-mail from=\"{from}\" kind=\"done\">\nResult: ok\n</momo-mail>\n{advice} momo_session_read #806 아직 working\nReady: #807"
+        );
+        control
+            .host
+            .mail(
+                "bot1",
+                &content,
+                &details,
+                crate::agentctl::rules::mail::delivery_for(
+                    crate::agentctl::rules::mail::MailKind::Done,
+                ),
+            )
+            .await
+            .unwrap();
+    }
+    let state = control.host.state();
+    let gone = control.fated(&state.tabs[2], None);
+    control.fates().deleted(gone, "throwaway", None);
+    let mut world = bot_world(&state.tabs[1].cwd);
+    world["tabs"].as_array_mut().unwrap().remove(2);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let (_, error) = run(&control, "momo_bot", json!({"action":"resume","bot":"Ada"})).await;
+    assert!(!error);
+    let mails = mails_to(&asked, "bot1");
+    assert_eq!(mails.len(), 4);
+    for mail in mails {
+        let text = mail["content"].as_str().unwrap();
+        assert!(text.contains("Result: ok"));
+        assert!(!text.contains("#806") && !text.contains("#807"), "{text}");
+        if mail["details"]["from"] == "send1" {
+            assert!(
+                text.contains("deleted") && !text.contains("momo_session_read"),
+                "{text}"
+            );
+        } else {
+            assert!(text.contains("momo_session_read"), "{text}");
+            match mail["details"]["id"].as_str().unwrap() {
+                "silent" => assert!(
+                    text.contains("without calling momo_report")
+                        && text.contains("momo_session_send"),
+                    "{text}"
+                ),
+                "settled" => assert!(
+                    text.contains("still working when it reported") && text.contains("still idle"),
+                    "{text}"
+                ),
+                _ => assert!(text.contains("Judge the report"), "{text}"),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn delayed_done_does_not_announce_an_obsolete_idle_turn() {
+    use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |_, _| None).await;
+    let (_, error) = run(&control, "momo_bot", json!({"action":"pause","bot":"Ada"})).await;
+    assert!(!error);
+    let old = "Work finished its turn and is idle now. Its earlier report on this dispatch stands; nothing new was reported.";
+    for (id, from, dispatch) in [
+        ("superseded", "work1", "d1"),
+        ("current", "work1", "d2"),
+        ("deleted", "send1", "d1"),
+        ("busy", "main0001", "d1"),
+        ("ordinary", "work1", "d1"),
+    ] {
+        let mut mail = Mail::new(id, from, "Work", "bot1", MailKind::Done, old, control.now());
+        mail.dispatch = Some(dispatch.into());
+        mail.instruction = Some(if id == "ordinary" {
+            "Judge it against the acceptance you gave.".into()
+        } else {
+            "It was still working when it reported, so a momo_merge or collect then was early. Ready: #807".into()
+        });
+        control
+            .host
+            .mail(
+                "bot1",
+                &mail_text(&mail),
+                &mail_details(&mail),
+                delivery_for(MailKind::Done),
+            )
+            .await
+            .unwrap();
+    }
+    control.mailbox.seed("work1", 2);
+    control.mailbox.seed("main0001", 1);
+    let state = control.host.state();
+    control
+        .fates()
+        .deleted(control.fated(&state.tabs[2], None), "throwaway", None);
+    let mut world = bot_world(&state.tabs[1].cwd);
+    world["tabs"][0]["busy"] = json!(true);
+    world["tabs"].as_array_mut().unwrap().remove(2);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let (_, error) = run(&control, "momo_bot", json!({"action":"resume","bot":"Ada"})).await;
+    assert!(!error);
+    let mails = mails_to(&asked, "bot1");
+    assert_eq!(mails.len(), 5);
+    for mail in mails {
+        let id = mail["details"]["id"].as_str().unwrap();
+        let text = mail["content"].as_str().unwrap();
+        let body = mail["details"]["text"].as_str().unwrap();
+        assert!(
+            text.contains(body) && !text.contains("#807"),
+            "{id}: {text}"
+        );
+        if id == "ordinary" {
+            assert_eq!(body, old);
+        } else if id == "current" {
+            assert!(
+                text.contains("still idle") && text.contains("momo_merge"),
+                "{text}"
+            );
+        } else {
+            assert!(
+                !text.contains("is idle now")
+                    && !text.contains("momo_merge")
+                    && !text.contains("still idle"),
+                "{id}: {text}"
+            );
+            assert!(!text.contains("momo_session_read"), "{id}: {text}");
+        }
+    }
 }
 
 #[tokio::test]

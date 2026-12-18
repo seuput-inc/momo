@@ -663,8 +663,7 @@ async fn mail_batch_a_report_lands_overflow_before_delivery_and_replay() {
         kept[0]["attachments"]["files"].as_array().unwrap().len(),
         12
     );
-    let saved = crate::agentctl::journal::mail_outbox::parse_entry(&kept[0]).unwrap();
-    control.host.redeliver_mail("a", &saved).await;
+    control.redeliver_mail_now().await;
     assert_eq!(
         asked_with(&asked, "mail")[1]["content"],
         mails[0]["content"]

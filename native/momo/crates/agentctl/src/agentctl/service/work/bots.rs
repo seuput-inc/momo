@@ -15,6 +15,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::{Deadline, Host};
 use super::super::resolve::{OpenOptions, journal_refs};
+use super::super::sessions::native_history_ref;
 use super::super::types::{BotArgs, ControlDevice, ControlTab, SendArgs, StoredSession, TabStatus};
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
@@ -33,9 +34,10 @@ use crate::agentctl::journal::items::{Holders, ItemRecord, Items, STATUSES, pars
 use crate::agentctl::journal::mail_outbox::{
     MailAnswer, OutboxMail, RedeliverDeps, redeliver_mail,
 };
+use crate::agentctl::journal::session_fates::FateState;
 use crate::agentctl::journal::write_text;
 use crate::agentctl::rules::mail::{
-    Mail, MailDelivery, MailKind, delivery_for, mail_details, mail_text,
+    Mail, MailDelivery, MailKind, REPORT_CONFLICT, delivery_for, mail_details, mail_text,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -147,7 +149,7 @@ pub fn new_id(prefix: &str) -> String {
 
 /// The outbox pass over the receivers' live tabs on this computer and its paired devices; a paused bot's chat is held.
 struct OutboxTabs<'a> {
-    host: &'a Host,
+    control: &'a AgentControl,
 }
 
 /// The tab may switch sessions even after reach returns. The receiver checks
@@ -160,7 +162,7 @@ fn session_mail_details(mail: &Mail, session: &str) -> Value {
 
 impl RedeliverDeps for OutboxTabs<'_> {
     fn tab_of(&self, session_path: &str, device: Option<&str>) -> Option<String> {
-        let state = self.host.state();
+        let state = self.control.host.state();
         state
             .tabs
             .iter()
@@ -171,14 +173,163 @@ impl RedeliverDeps for OutboxTabs<'_> {
     }
 
     fn held(&self, session_path: &str, device: Option<&str>) -> bool {
-        self.host.holds(session_path, device)
+        self.control.host.holds(session_path, device)
     }
 
     async fn send(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
-        if self.host.start_for_mail(tab_id, mail.delivery) {
+        if self.control.host.start_for_mail(tab_id, mail.delivery) {
             return None;
         }
-        self.host.redeliver_mail(tab_id, mail).await
+        let host = &self.control.host;
+        let mut mail = mail.clone();
+        let images = host.prepare_redelivery(tab_id, &mut mail).await?;
+        // The report body escapes mail tags. Refresh Momo's instructions
+        // separately from the author's text, including on older outbox entries.
+        if mail.details["kind"] == "done"
+            && let Some(from) = mail.details["from"].as_str()
+            && let Some((_, previous)) = mail.content.split_once("\n</momo-mail>")
+        {
+            let state = self.control.host.state();
+            let worker = state.tabs.iter().find(|tab| {
+                (tab.tab_id == from || tab.former_ids.iter().any(|id| id == from))
+                    && tab.device == mail.from_device
+                    && tab.session_path.as_deref().unwrap_or(&tab.tab_id)
+                        == mail.from.as_deref().unwrap_or(from)
+            });
+            let guidance = if let Some(worker) = worker {
+                let opener = state.tabs.iter().find(|tab| tab.tab_id == tab_id);
+                self.control.refreshed_done_guidance(
+                    worker,
+                    opener,
+                    mail.details["dispatch"].as_str(),
+                    previous,
+                )
+            } else if self
+                .control
+                .fate_of(&state, from)
+                .is_some_and(|fate| fate.state == FateState::Deleted)
+            {
+                "The worker session was deleted. Use this report and skip session lookup."
+                    .to_owned()
+            } else {
+                DELAYED_REPORT.to_owned()
+            };
+            let (source, report) = host.outbox()?.done_source(&mail)?;
+            let answer = host
+                .send_done_versions(tab_id, &mail, &images, Some(guidance))
+                .await
+                .ok()??;
+            // The sweep may even settle the outbox before auto_done runs.
+            if self.control.mailbox.received_done(
+                tab_id,
+                worker.map_or(from, |tab| tab.tab_id.as_str()),
+                &mail,
+                source.as_deref(),
+                report.as_deref(),
+            ) {
+                self.control.arrive(tab_id);
+            }
+            return Some(answer);
+        }
+        host.send_mail_with(tab_id, &mail.content, &mail.details, mail.delivery, &images)
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
+const DELAYED_REPORT: &str = "This is a delayed report. Use this result and confirm current status before taking further action.";
+
+impl Host {
+    /// A repeated post and the periodic sweep must retry the same delivery.
+    pub(in crate::agentctl::service) async fn send_done_versions(
+        &self,
+        tab_id: &str,
+        mail: &OutboxMail,
+        images: &[Value],
+        guidance: Option<String>,
+    ) -> R<Option<MailAnswer>> {
+        let mut current = mail;
+        let mut prior;
+        loop {
+            match self
+                .send_done_upload(tab_id, current, images, guidance.clone())
+                .await
+            {
+                Err(error) if self.retry_conflict(tab_id, current, &error) => {
+                    let Some(previous) = self
+                        .outbox()
+                        .and_then(|outbox| outbox.previous_upload(current))
+                    else {
+                        return Err(error);
+                    };
+                    prior = previous;
+                    current = &prior;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn retry_conflict(&self, tab_id: &str, mail: &OutboxMail, error: &Fail) -> bool {
+        error.message().ends_with(REPORT_CONFLICT)
+            && self.state().tabs.iter().any(|tab| {
+                tab.tab_id == tab_id
+                    && tab.session_path.as_ref() == Some(&mail.session_path)
+                    && tab.device == mail.device
+            })
+            && !self.holds(&mail.session_path, mail.device.as_deref())
+    }
+
+    async fn send_done_upload(
+        &self,
+        tab_id: &str,
+        mail: &OutboxMail,
+        images: &[Value],
+        guidance: Option<String>,
+    ) -> R<Option<MailAnswer>> {
+        let outbox = self
+            .outbox()
+            .ok_or_else(|| Fail::other("Missing report outbox"))?;
+        let original = (mail.content.as_str(), &mail.details);
+        if let Some((body, previous)) = mail.content.split_once("\n</momo-mail>") {
+            let instructions = outbox
+                .done_instructions(mail, guidance.unwrap_or_else(|| DELAYED_REPORT.to_owned()))
+                .ok_or_else(|| Fail::other("Could not keep the report for delivery"))?;
+            let mut details = mail.details.clone();
+            let dated = super::auto::delayed_settlement(previous, body);
+            let body = dated.as_deref().unwrap_or(body);
+            if let Some(text) = mail.details["text"]
+                .as_str()
+                .and_then(|text| super::auto::delayed_settlement(previous, text))
+            {
+                details["text"] = json!(text);
+            }
+            // Only a payload conflict proves the receiver already has this id.
+            // Try earlier handoffs verbatim, including the original from legacy
+            // outboxes. A timeout or other refusal leaves the report queued.
+            for instruction in instructions {
+                let content = format!("{body}\n</momo-mail>\n{instruction}");
+                match self
+                    .send_mail_with(tab_id, &content, &details, mail.delivery, images)
+                    .await
+                {
+                    Err(error) if self.retry_conflict(tab_id, mail, &error) => {}
+                    Ok(Some(answer)) => {
+                        outbox.confirm_done(&mail.id, original, (&content, &details));
+                        return Ok(Some(answer));
+                    }
+                    other => return other,
+                }
+            }
+        }
+        let answer = self
+            .send_mail_with(tab_id, &mail.content, &mail.details, mail.delivery, images)
+            .await?;
+        if answer.is_some() {
+            outbox.confirm_done(&mail.id, original, original);
+        }
+        Ok(answer)
     }
 }
 
@@ -656,7 +807,7 @@ impl AgentControl {
             mem.redelivering = true;
         }
         loop {
-            redeliver_mail(&outbox, &OutboxTabs { host: &self.host }).await;
+            redeliver_mail(&outbox, &OutboxTabs { control: self }).await;
             let mut mem = self.mem();
             if !mem.redeliver_again {
                 mem.redelivering = false;
@@ -712,7 +863,7 @@ impl AgentControl {
             let mut senders: Vec<String> = Vec::new();
             for &chat in &chats {
                 for mail in outbox.kept_for(chat) {
-                    outbox.settle(&mail.id);
+                    outbox.discard(&mail.id);
                     // A sender is a session file on this computer (a paired device's or a tab-only one is not told).
                     if let Some(from) = mail
                         .from
@@ -885,7 +1036,7 @@ impl AgentControl {
             let tab = if std::mem::take(&mut wake) {
                 self.host.reach(session).await?
             } else {
-                OutboxTabs { host: &self.host }.tab_of(session, None)
+                OutboxTabs { control: self }.tab_of(session, None)
             };
             let Some(tab) = tab else { break };
             if self.host.holds(session, None) {
@@ -1254,12 +1405,14 @@ impl AgentControl {
                         let paths = match visible_paths.entry(worker.device.as_deref()) {
                             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                             std::collections::hash_map::Entry::Vacant(entry) => {
-                                let stored =
-                                    self.host.stored(worker.device.as_deref(), None).await?;
+                                let stored = self
+                                    .host
+                                    .stored_rows(worker.device.as_deref(), None, true)
+                                    .await?;
                                 entry.insert(
                                     stored
                                         .into_iter()
-                                        .filter(|row| !row.hidden)
+                                        .filter(|row| !row.hidden && row.bot_chat_id.is_none())
                                         .map(|row| row.path)
                                         .collect::<HashSet<_>>(),
                                 )
@@ -1268,7 +1421,19 @@ impl AgentControl {
                         let path = tab
                             .and_then(|tab| tab.session_path.as_deref())
                             .unwrap_or(&worker.session);
-                        if !paths.contains(path) {
+                        // A closed worker retains its provider id. A similarly
+                        // named journal on another computer cannot vouch for it.
+                        let reference = if let Some(tab) = tab {
+                            super::auto::stored_session_ref(tab, path)
+                        } else if let Some(fate) = self.fates().of(path, worker.device.as_deref()) {
+                            if fate.session.hidden || fate.state == FateState::Deleted {
+                                continue;
+                            }
+                            native_history_ref(path, fate.session.native_handle.as_ref())
+                        } else {
+                            None
+                        };
+                        if !paths.contains(reference.as_deref().unwrap_or(path)) {
                             continue;
                         }
                     }

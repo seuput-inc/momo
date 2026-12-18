@@ -37,6 +37,7 @@ fn mail_of(value: &Value) -> Mail {
         to: s(&value["to"]),
         kind: MailKind::parse(value["kind"].as_str().unwrap()).unwrap(),
         text: s(&value["text"]),
+        report_key: None,
         files: strings(&value["files"]),
         checks: value["checks"].as_array().map(|checks| {
             checks
@@ -151,7 +152,7 @@ async fn the_mailbox_replays_the_typescripts_scenarios() {
                         "dispatch": mail.dispatch, "merged": mail.merged, "ok": !fail,
                     }));
                     if fail {
-                        Err("down".to_owned())
+                        Err("down".to_owned().into())
                     } else {
                         Ok(false)
                     }
@@ -260,6 +261,31 @@ fn mailbox_with(log: Arc<Mutex<Vec<String>>>) -> Mailbox {
             Ok(false)
         })
     }))
+}
+
+#[tokio::test]
+async fn done_history_late_acceptance_does_not_replace_a_newer_report() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = release.clone();
+    let mailbox = Mailbox::new(Arc::new(move |mail| {
+        let gate = gate.clone();
+        Box::pin(async move {
+            if mail.kind == MailKind::Done {
+                gate.notified().await;
+            }
+            Ok(false)
+        })
+    }));
+    let done = Mail::new("first", "kid", "K", "boss", MailKind::Done, "result", 0.0);
+    let newer = Mail::new("second", "kid", "K", "boss", MailKind::Note, "note", 1.0);
+    let (sent, ()) = tokio::join!(biased; mailbox.post(done), async {
+        assert!(mailbox.state("kid", "boss").is_none());
+        assert_eq!(mailbox.post(newer).await, Ok(Posted::Delivered));
+        release.notify_one();
+    });
+    assert_eq!(sent, Ok(Posted::Delivered));
+    assert_eq!(mailbox.state("kid", "boss").unwrap().last.id, "second");
+    assert!(!mailbox.dispatch_finished("kid", "boss"));
 }
 
 #[tokio::test]

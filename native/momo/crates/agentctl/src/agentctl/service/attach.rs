@@ -24,9 +24,9 @@ use super::text::saved_id_of_path;
 use super::types::{Attachment, ControlTab, RpcResponse};
 use crate::agentctl::journal::attachments::{
     ATTACHMENT_MAX_BYTES, AttachedSet, AttachmentRef, Inline, LandedCache, LandedFile, Problem,
-    Resolved, dedupe_by_sha, image_block, move_paths, move_paths_deep, plan, sha256_hex, shas_sig,
+    Resolved, dedupe_by_sha, image_block, move_paths, plan, sha256_hex, shas_sig,
 };
-use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
+use crate::agentctl::journal::mail_outbox::OutboxMail;
 use crate::agentctl::journal::send_outbox::OutboxSend;
 use crate::agentctl::rules::mail::{
     Mail, MailDelivery, MailKind, delivery_for, mail_details, mail_text,
@@ -241,9 +241,13 @@ impl Host {
 
     /// A report an omp lost, delivered again to the omp that holds the session now: its files land again once their
     /// uploads may be gone. Never delivered without what it promised: a `Problem` keeps it queued and tells the sender.
-    pub async fn redeliver_mail(&self, tab_id: &str, mail: &OutboxMail) -> Option<MailAnswer> {
-        match self.redeliver_mail_inner(tab_id, mail).await {
-            Ok(answer) => answer,
+    pub(super) async fn prepare_redelivery(
+        &self,
+        tab_id: &str,
+        mail: &mut OutboxMail,
+    ) -> Option<Vec<Value>> {
+        match self.redelivery_images(tab_id, mail).await {
+            Ok(images) => Some(images),
             Err(problem) => {
                 if let Some(from) = &mail.from {
                     let kind = mail
@@ -267,28 +271,26 @@ impl Host {
         }
     }
 
-    async fn redeliver_mail_inner(
+    async fn redelivery_images(
         &self,
         tab_id: &str,
-        mail: &OutboxMail,
-    ) -> Result<Option<MailAnswer>, Problem> {
+        mail: &mut OutboxMail,
+    ) -> Result<Vec<Value>, Problem> {
         if mail.attachments_corrupt {
             return Err(Problem(
                 "the record of what it carried is damaged, so which attachments it had is lost"
                     .into(),
             ));
         }
-        let (mut content, mut details, mut attached) = (
-            mail.content.clone(),
-            mail.details.clone(),
-            mail.attachments.clone(),
-        );
         if let Some(set) = mail
             .attachments
             .as_ref()
             .filter(|set| !set.files.is_empty())
+            && !self
+                .outbox()
+                .is_some_and(|outbox| outbox.confirmed_done(mail))
         {
-            let (files, moved, changed) = self.rehome(tab_id, &set.files).await?;
+            let (files, _, changed) = self.rehome(tab_id, &set.files).await?;
             if changed {
                 let now = (self.clock)();
                 for file in &files {
@@ -299,20 +301,17 @@ impl Host {
                     images: set.images.clone(),
                     files,
                 };
-                content = move_paths(&content, &moved);
-                details = move_paths_deep(&details, &moved);
-                if let Some(outbox) = self.outbox() {
-                    outbox.relanded(&mail.id, &content, &details, &renewed);
+                if !mail.refresh_uploads(&renewed) {
+                    return Err(Problem(
+                        "the stored report does not match its attachment list".into(),
+                    ));
                 }
-                attached = Some(renewed);
+                if let Some(outbox) = self.outbox() {
+                    outbox.relanded(&mail.id, &mail.content, &mail.details, &renewed);
+                }
             }
         }
-        let images = self.stored_images_p(attached.as_ref()).await?;
-        Ok(self
-            .send_mail_with(tab_id, &content, &details, mail.delivery, &images)
-            .await
-            .ok()
-            .flatten())
+        self.stored_images_p(mail.attachments.as_ref()).await
     }
 
     /// The answer's one step on the target's computer (`agent_control_answer`): its attachments' note, then the answer.

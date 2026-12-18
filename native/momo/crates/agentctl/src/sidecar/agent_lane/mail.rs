@@ -876,6 +876,790 @@ mod tests {
         assert_eq!(held, ["note", "taken"]);
     }
 
+    // Deliver through receive_mail, including the journal's compact receipt comparison.
+    // Hold the lane busy so the test controls when the queued input is accepted.
+    fn replay_receiver(
+        dir: &std::path::Path,
+        lose_answer: bool,
+        queues: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> impl Fn(&Value) -> Result<Value, String> + Send + 'static {
+        let lane = lane(dir);
+        lane.turn_state.relock().active_turn_in_flight = true;
+        let lane = std::sync::Mutex::new(Box::new(lane));
+        move |args| {
+            let mut lane = lane.lock().unwrap();
+            let mut request = args.clone();
+            request["type"] = json!("agent_control_mail");
+            request["triggerTurn"] = args["delivery"]["triggerTurn"].clone();
+            let before = lane.judge.queue.len();
+            let DispatchOutcome::Immediate(response) = lane
+                .receive_mail(
+                    &request,
+                    "bot1",
+                    "/ada",
+                    1,
+                    1,
+                    1,
+                    mpsc::unbounded_channel().0,
+                )
+                .map_err(|err| err.message)?
+            else {
+                panic!("expected immediate reply")
+            };
+            if lane.judge.queue.len() > before {
+                queues.lock().unwrap().push(
+                    lane.judge.queue[before].request["message"]
+                        .as_str()
+                        .unwrap()
+                        .into(),
+                );
+            }
+            if lose_answer {
+                return Err("lost response".into());
+            }
+            Ok(response["data"].clone())
+        }
+    }
+
+    fn accept_done(dir: &std::path::Path) {
+        accept_report(dir, "done-1");
+    }
+
+    fn accept_report(dir: &std::path::Path, id: &str) {
+        use crate::agent::journal::TurnCheckpoint;
+        let receiver = lane(dir);
+        let (store, journal) = receiver.mail_store().unwrap();
+        let key = format!("momo-mail:{}", crate::hex(&Sha256::digest(id.as_bytes())));
+        store
+            .append_entry(
+                &journal,
+                &JournalEntry::Checkpoint {
+                    seq: 1,
+                    timestamp_ms: 2,
+                    message_count: 0,
+                    total_usage: crate::agent::TokenUsage::default(),
+                    turn: Some(TurnCheckpoint::InputAccepted {
+                        message_index: 0,
+                        turn_id: Some(key),
+                        turn_gen: Some(1),
+                    }),
+                },
+            )
+            .unwrap();
+        assert_eq!(receiver.journaled_mail().unwrap(), [id]);
+    }
+
+    #[derive(Clone, Copy)]
+    enum Rereport {
+        Upload,
+        NewTab { attached: bool },
+        Commit,
+        AfterConflict,
+        MixedOrder,
+    }
+
+    // Run the tool twice, including the sender's current tab, git state and upload paths.
+    async fn rereport(restart: bool, settled: bool, change: Rereport) {
+        use crate::agentctl::journal::attachments::UPLOAD_TTL_MS;
+        use crate::agentctl::service::work::mail_sender_with_upload;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let attached = matches!(
+            change,
+            Rereport::Upload | Rereport::NewTab { attached: true }
+        );
+        let new_tab = matches!(change, Rereport::NewTab { .. } | Rereport::AfterConflict);
+        let dirty = matches!(change, Rereport::Commit).then(|| Arc::new(AtomicU32::new(2)));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(Mutex::new(Vec::new()));
+        let uploads = Arc::new(Mutex::new(Vec::new()));
+        let now = Arc::new(Mutex::new(1_800_000_000_000.0));
+        let receiver = Arc::new(Mutex::new(replay_receiver(
+            dir.path(),
+            false,
+            queues.clone(),
+        )));
+        let open = |restored| {
+            let clock = now.clone();
+            let paths = uploads.clone();
+            let receive = receiver.clone();
+            mail_sender_with_upload(
+                &file,
+                false,
+                restored,
+                dirty.clone(),
+                Arc::new(move || *clock.lock().unwrap()),
+                move || {
+                    let path = format!("/up/{}/result.txt", momo_remote::web::uploads::uuid());
+                    paths.lock().unwrap().push(path.clone());
+                    path
+                },
+                move |args| receive.lock().unwrap()(args),
+            )
+        };
+        let mut args = json!({"kind":"done", "id":"same-report", "text":"Result: ok"});
+        if attached {
+            args["attachments"] = json!([{"path":"/w/result.txt"}]);
+        } else if matches!(change, Rereport::MixedOrder) {
+            args["attachments"] =
+                json!([{"path":"/w/result.txt"},{"path":"/w/image.png"},{"path":"/w/edited.txt"}]);
+        }
+        let mut sender = open(false);
+        let first = sender.run("work1", "momo_report", args.clone(), None).await;
+        assert!(!first.is_error, "{}", first.text);
+        let id = sender.host.outbox().unwrap().pending()[0].id.clone();
+        if let Some(dirty) = &dirty {
+            assert!(first.text.contains("commit what belongs"), "{}", first.text);
+            assert!(queues.lock().unwrap()[0].contains("2 uncommitted file(s)"));
+            dirty.store(0, Ordering::Relaxed);
+        }
+        if settled {
+            accept_report(dir.path(), &id);
+            sender.redeliver_mail_now().await;
+            assert!(sender.host.outbox().unwrap().pending().is_empty());
+        }
+        if restart {
+            sender.host.port().close();
+            drop(sender);
+            sender = open(new_tab);
+        } else if attached {
+            *now.lock().unwrap() += UPLOAD_TTL_MS + 1.0;
+        }
+        let tab = if new_tab { "work9" } else { "work1" };
+        if matches!(change, Rereport::AfterConflict | Rereport::MixedOrder) {
+            let mut wrong = args.clone();
+            if matches!(change, Rereport::MixedOrder) {
+                wrong["attachments"].as_array_mut().unwrap().swap(0, 1);
+            } else {
+                wrong["text"] = json!("rejected input");
+            }
+            let rejected = sender.run(tab, "momo_report", wrong, None).await;
+            assert!(
+                rejected.is_error && rejected.text.contains("already names another report"),
+                "{}",
+                rejected.text
+            );
+            let after = sender.mailbox.state(tab, "bot1");
+            let retry = sender.run(tab, "momo_report", args.clone(), None).await;
+            assert!(
+                !retry.is_error && retry.text.contains("already delivered"),
+                "{}",
+                retry.text
+            );
+            if restart {
+                assert!(after.is_none(), "a rejected call changed the mailbox");
+            }
+        }
+        let second = sender.run(tab, "momo_report", args.clone(), None).await;
+        if attached {
+            let paths = uploads.lock().unwrap();
+            assert_eq!(paths.len(), 2);
+            assert_ne!(paths[0], paths[1]);
+            assert!(queues.lock().unwrap()[0].contains(&paths[0]));
+        }
+        assert!(
+            !second.is_error && second.text.contains("already delivered"),
+            "{}",
+            second.text
+        );
+        assert!(sender.mailbox.dispatch_finished(tab, "bot1"));
+        // A fresh mailbox must also reject changed inputs against the stored
+        // report. Even a Git-looking line in the author's own text counts.
+        for (field, replacement) in [
+            (
+                "text",
+                json!(
+                    "Result: ok\n\nGit (omp/agent/a): 2 commit(s) not in main yet; 2 uncommitted file(s)."
+                ),
+            ),
+            ("files", json!(["src/a.ts"])),
+            ("checks", json!([{"command":"test","passed":true}])),
+            ("attachments", json!([{"path":"/w/edited.txt"}])),
+            ("attachments", json!([{"path":"/w/renamed.txt"}])),
+        ] {
+            let mut changed = args.clone();
+            changed[field] = replacement;
+            let fresh = restart.then(|| open(new_tab));
+            let worker = fresh.as_ref().unwrap_or(&sender);
+            let rejected = worker.run(tab, "momo_report", changed, None).await;
+            assert!(
+                rejected.is_error && rejected.text.contains("already names another report"),
+                "{field}: {}",
+                rejected.text
+            );
+            if let Some(fresh) = fresh {
+                assert!(!fresh.mailbox.dispatch_finished(tab, "bot1"));
+                fresh.host.port().close();
+            }
+        }
+        if !settled {
+            accept_report(dir.path(), &id);
+            sender.redeliver_mail_now().await;
+        }
+        sender.auto_close("bot1").await.unwrap();
+        assert!(sender.host.outbox().unwrap().pending().is_empty());
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_history_original_after_restart_conflict() {
+        rereport(true, true, Rereport::AfterConflict).await;
+    }
+
+    #[tokio::test]
+    async fn done_history_mixed_attachment_order() {
+        rereport(false, false, Rereport::MixedOrder).await;
+    }
+
+    #[tokio::test]
+    async fn done_history_mixed_attachment_order_after_restart() {
+        rereport(true, true, Rereport::MixedOrder).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_after_restart_before_acceptance() {
+        rereport(true, false, Rereport::Upload).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_after_restart_after_acceptance() {
+        rereport(true, true, Rereport::Upload).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_after_upload_expires() {
+        rereport(false, true, Rereport::Upload).await;
+    }
+
+    #[derive(Clone, Copy)]
+    enum FirstHandoff {
+        Offline,
+        Confirmed,
+        LostReply,
+    }
+
+    async fn retry_expired_upload(first: FirstHandoff, sweep_first: bool) {
+        use crate::agentctl::journal::attachments::UPLOAD_TTL_MS;
+        use crate::agentctl::service::work::mail_sender_with_upload;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(Mutex::new(Vec::new()));
+        let receiver = Arc::new(Mutex::new(replay_receiver(
+            dir.path(),
+            false,
+            queues.clone(),
+        )));
+        let now = Arc::new(Mutex::new(1_800_000_000_000.0));
+        let uploads = Arc::new(AtomicUsize::new(0));
+        let initial = Arc::new(AtomicBool::new(true));
+        let open = || {
+            let clock = now.clone();
+            let paths = uploads.clone();
+            let receive = receiver.clone();
+            let initial = initial.clone();
+            mail_sender_with_upload(
+                &file,
+                false,
+                false,
+                None,
+                Arc::new(move || *clock.lock().unwrap()),
+                move || format!("/up/{}/result.txt", paths.fetch_add(1, Ordering::Relaxed)),
+                move |args| {
+                    if initial.swap(false, Ordering::Relaxed) {
+                        match first {
+                            FirstHandoff::Offline => return Err("offline".into()),
+                            FirstHandoff::LostReply => {
+                                receive.lock().unwrap()(args)?;
+                                return Err("lost reply".into());
+                            }
+                            FirstHandoff::Confirmed => {}
+                        }
+                    }
+                    receive.lock().unwrap()(args)
+                },
+            )
+        };
+        let args = json!({"kind":"done","id":"expired","text":"Original /up/0/result.txt\n완료\nResult: ok",
+            "attachments":[{"path":"/w/result.txt"}]});
+        let mut sender = open();
+        let sent = sender.run("work1", "momo_report", args.clone(), None).await;
+        let offline = matches!(first, FirstHandoff::Offline);
+        assert_eq!(sent.is_error, !matches!(first, FirstHandoff::Confirmed));
+        assert_eq!(queues.lock().unwrap().len(), usize::from(!offline));
+        let pending = sender.host.outbox().unwrap().pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].details["attachments"][0]["path"],
+            "/up/0/result.txt"
+        );
+        *now.lock().unwrap() += UPLOAD_TTL_MS + 1.0;
+        if sweep_first {
+            sender.redeliver_mail_now().await;
+            assert_eq!(uploads.load(Ordering::Relaxed), 2);
+            assert_eq!(queues.lock().unwrap().len(), 1);
+            assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
+            if !offline {
+                assert_eq!(sender.host.outbox().unwrap().pending(), pending);
+            }
+        }
+        if !offline {
+            // Force the retry through the persisted outbox, not the live seen map.
+            sender.host.port().close();
+            sender = open();
+        }
+        let retry = sender.run("work1", "momo_report", args.clone(), None).await;
+        assert!(!retry.is_error, "{}", retry.text);
+        let expected = if offline {
+            "/up/1/result.txt"
+        } else {
+            "/up/0/result.txt"
+        };
+        if offline && !sweep_first {
+            assert!(retry.text.contains(expected), "{}", retry.text);
+        } else {
+            assert!(retry.text.contains("already delivered"), "{}", retry.text);
+        }
+        let expected_body = pending[0]
+            .content
+            .split_once("\n</momo-mail>")
+            .unwrap()
+            .0
+            .replace(
+                "Attached: /up/0/result.txt",
+                &format!("Attached: {expected}"),
+            );
+        assert!(queues.lock().unwrap()[0].contains(&expected_body));
+        assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
+        sender.host.port().close();
+        let sender = open();
+        let pinned = sender.host.outbox().unwrap().pending().pop().unwrap();
+        assert_eq!(pinned.details["attachments"][0]["path"], expected);
+        assert_eq!(pinned.attachments.as_ref().unwrap().files[0].path, expected);
+        assert_eq!(
+            pinned.content.split_once("\n</momo-mail>").unwrap().0,
+            expected_body
+        );
+        assert_eq!(pinned.details["text"], args["text"]);
+        let again = sender.run("work1", "momo_report", args, None).await;
+        assert!(
+            !again.is_error && again.text.contains("already delivered"),
+            "{}",
+            again.text
+        );
+        assert_eq!(sender.host.outbox().unwrap().pending(), [pinned]);
+        accept_report(dir.path(), &pending[0].id);
+        sender.redeliver_mail_now().await;
+        assert!(sender.host.outbox().unwrap().pending().is_empty());
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_uses_new_path_before_receipt() {
+        retry_expired_upload(FirstHandoff::Offline, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_preserves_confirmed_path() {
+        retry_expired_upload(FirstHandoff::Confirmed, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_recovers_a_lost_reply() {
+        retry_expired_upload(FirstHandoff::LostReply, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_sweep_preserves_quoted_path_before_receipt() {
+        retry_expired_upload(FirstHandoff::Offline, true).await;
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_sweep_recovers_original_after_lost_reply() {
+        retry_expired_upload(FirstHandoff::LostReply, true).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_new_tab_before_acceptance() {
+        rereport(true, false, Rereport::NewTab { attached: false }).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_new_tab_after_acceptance() {
+        rereport(true, true, Rereport::NewTab { attached: false }).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_new_tab_with_upload_before_acceptance() {
+        rereport(true, false, Rereport::NewTab { attached: true }).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_new_tab_with_upload_after_acceptance() {
+        rereport(true, true, Rereport::NewTab { attached: true }).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_commit_same_launch() {
+        rereport(false, true, Rereport::Commit).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_commit_and_restart() {
+        rereport(true, true, Rereport::Commit).await;
+    }
+
+    #[tokio::test]
+    async fn done_replay_after_a_lost_answer_uses_the_receivers_exact_report() {
+        use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
+        use crate::agentctl::service::work::mail_sender;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sender = mail_sender(
+            &file,
+            false,
+            replay_receiver(dir.path(), true, queues.clone()),
+        );
+        let mut mail = Mail::new(
+            "done-1",
+            "work1",
+            "Work",
+            "bot1",
+            MailKind::Done,
+            "Original result",
+            sender.now(),
+        );
+        mail.instruction = Some("momo_session_read #806 still working".into());
+        let delivery = delivery_for(mail.kind);
+        let error = sender
+            .host
+            .mail("bot1", &mail_text(&mail), &mail_details(&mail), delivery)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("lost response"));
+        accept_done(dir.path());
+        sender.host.port().close();
+        drop(sender);
+
+        let sender = mail_sender(
+            &file,
+            true,
+            replay_receiver(dir.path(), false, queues.clone()),
+        );
+        sender.redeliver_mail_now().await;
+        assert!(
+            sender.host.outbox().unwrap().pending().is_empty(),
+            "accepted report remained stuck after restart"
+        );
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        // The same id with a different report must fail both directly and on replay.
+        mail.text = "Different result".into();
+        let error = sender
+            .host
+            .mail("bot1", &mail_text(&mail), &mail_details(&mail), delivery)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("already names another report"));
+        sender.redeliver_mail_now().await;
+        assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        sender.host.port().close();
+    }
+
+    async fn auto_done_retry(restart: bool, deleted: bool, lost: bool, settle_first: bool) {
+        retry_report(restart, deleted, lost, settle_first, None).await;
+    }
+
+    async fn retry_report(
+        restart: bool,
+        deleted: bool,
+        lost: bool,
+        settle_first: bool,
+        path: Option<&str>,
+    ) {
+        use crate::agentctl::journal::attachments::{
+            AttachedSet, AttachmentRef, LandedFile, UPLOAD_TTL_MS, sha256_hex,
+        };
+        use crate::agentctl::rules::mail::{Mail, MailKind};
+        use crate::agentctl::service::work::mail_sender;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let receive = replay_receiver(dir.path(), lost, queues.clone());
+        let first = AtomicBool::new(true);
+        let mut sender = mail_sender(&file, false, move |args| {
+            if first.swap(false, Ordering::Relaxed) {
+                return Err("worker report offline".into());
+            }
+            receive(args)
+        });
+        let mut mail = Mail::new(
+            "done-1",
+            "work1",
+            "Work",
+            "bot1",
+            MailKind::Done,
+            "Result: ok",
+            sender.now(),
+        );
+        mail.instruction = Some("Original board guidance".into());
+        if let Some(path) = path {
+            mail.attachments = Some(AttachedSet {
+                files: vec![LandedFile {
+                    file: AttachmentRef {
+                        sha256: sha256_hex(b"sample"),
+                        name: "result.txt".into(),
+                        mime_type: "text/plain".into(),
+                        size: 6,
+                    },
+                    path: path.into(),
+                    landed_at: sender.now() - UPLOAD_TTL_MS - 1.0,
+                }],
+                ..Default::default()
+            });
+        }
+        assert!(
+            sender
+                .mailbox
+                .post_during(mail.clone(), Some(1.0))
+                .await
+                .is_err()
+        );
+        assert!(!sender.mailbox.dispatch_finished("work1", "bot1"));
+        sender.redeliver_mail_now().await;
+        assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
+        assert!(!queues.lock().unwrap()[0].contains("Original board guidance"));
+        if path.is_some() {
+            let pending = sender.host.outbox().unwrap().pending();
+            let landed = &pending[0].attachments.as_ref().unwrap().files[0];
+            assert_eq!(landed.path, "/up/result.txt");
+            assert!(landed.landed_at >= mail.at);
+            assert!(queues.lock().unwrap()[0].contains("/up/result.txt"));
+        }
+        let finished_on_receipt = sender.mailbox.dispatch_finished("work1", "bot1");
+        accept_done(dir.path());
+        if settle_first {
+            sender.redeliver_mail_now().await;
+            assert!(sender.host.outbox().unwrap().pending().is_empty());
+        }
+        // A restart loses the live mailbox. Repost its original report just as
+        // auto_done does with state.last, even if the sender tab has since gone.
+        let retry = if restart {
+            sender.host.port().close();
+            sender = mail_sender(
+                &file,
+                deleted,
+                replay_receiver(dir.path(), false, queues.clone()),
+            );
+            sender
+                .mailbox
+                .post_during(mail.clone(), Some(1.0))
+                .await
+                .map(|_| ())
+        } else {
+            sender
+                .auto_close("bot1")
+                .await
+                .map_err(|error| error.message())
+        };
+        sender.redeliver_mail_now().await;
+        sender.redeliver_mail_now().await;
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        assert_eq!(
+            (
+                sender.host.outbox().unwrap().pending().len(),
+                sender.mailbox.dispatch_finished("work1", "bot1")
+            ),
+            (0, true),
+            "retry result: {retry:?}"
+        );
+        retry.unwrap();
+        if path.is_some() {
+            assert!(finished_on_receipt);
+            let mut changed = mail.clone();
+            changed.attachments.as_mut().unwrap().files[0].file.sha256 = sha256_hex(b"edited");
+            assert!(
+                sender
+                    .mailbox
+                    .post(changed)
+                    .await
+                    .unwrap_err()
+                    .contains("already names another report")
+            );
+        }
+        mail.text = "Another report under the same id".into();
+        assert!(
+            sender
+                .mailbox
+                .post(mail)
+                .await
+                .unwrap_err()
+                .contains("already names another report")
+        );
+        assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_settle_restart_and_deletion() {
+        auto_done_retry(true, true, false, true).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_upload_renews_the_same_path() {
+        retry_report(false, false, false, true, Some("/up/result.txt")).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_upload_changes_the_path() {
+        retry_report(false, false, false, true, Some("/old/result.txt")).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_upload_and_restart() {
+        retry_report(true, true, false, false, Some("/old/result.txt")).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_auto_close_finishes_the_original_dispatch() {
+        auto_done_retry(false, false, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_outbox_settles_before_auto_close() {
+        auto_done_retry(false, false, false, true).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_restart_keeps_the_confirmed_version() {
+        auto_done_retry(true, false, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_restart_and_deletion_keeps_the_confirmed_version() {
+        auto_done_retry(true, true, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_a_lost_reply_keeps_the_attempt_history() {
+        auto_done_retry(true, true, true, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_replay_keeps_a_queued_wake_until_input_acceptance() {
+        use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
+        use crate::agentctl::service::work::mail_sender;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let receive = replay_receiver(dir.path(), false, queues.clone());
+        let sender = mail_sender(&file, false, move |args| {
+            assert!(
+                args["content"]
+                    .as_str()
+                    .unwrap()
+                    .ends_with("Initial guidance")
+            );
+            receive(args)
+        });
+        let mut mail = Mail::new(
+            "done-1",
+            "work1",
+            "Work",
+            "bot1",
+            MailKind::Done,
+            "Result",
+            sender.now(),
+        );
+        mail.instruction = Some("Initial guidance".into());
+        sender
+            .host
+            .mail(
+                "bot1",
+                &mail_text(&mail),
+                &mail_details(&mail),
+                delivery_for(mail.kind),
+            )
+            .await
+            .unwrap();
+        sender.mailbox.seed("work1", 2);
+        sender.redeliver_mail_now().await;
+        assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
+        accept_done(dir.path());
+        sender.redeliver_mail_now().await;
+        assert!(sender.host.outbox().unwrap().pending().is_empty());
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_replay_of_legacy_outbox_refreshes_only_before_receipt() {
+        use crate::agentctl::journal::{system_clock, write_text};
+        use crate::agentctl::service::work::mail_sender;
+        for deleted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("outbox.json");
+            let queues = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let text = "Work finished its turn and is idle now. Its earlier report on this dispatch stands; nothing new was reported.";
+            let legacy = json!([{
+                "id":"done-1", "sessionPath":"/s/bot.jsonl","from":"/s/work.jsonl",
+                "details":{"kind":"done","id":"done-1","from":"work1","text":text},
+                "content":format!("<momo-mail from=\"work1\" kind=\"done\">\n{text}\n</momo-mail>\nIt was still working when it reported, so a momo_merge or collect then was early. Ready: #807"),
+                "delivery":{"triggerTurn":true,"deliverAs":"followUp"}, "at":system_clock()()
+            }]);
+            write_text(&file, &legacy.to_string(), Some(0o600)).unwrap();
+            if deleted {
+                // A failed handoff before receipt must not pin stale guidance.
+                let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let count = attempts.clone();
+                let sender = mail_sender(&file, false, move |_| {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Err("receiver offline".into())
+                });
+                sender.redeliver_mail_now().await;
+                assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
+                sender.host.port().close();
+            }
+            let sender = mail_sender(
+                &file,
+                deleted,
+                replay_receiver(dir.path(), true, queues.clone()),
+            );
+            sender.redeliver_mail_now().await;
+            assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
+            {
+                let messages = queues.lock().unwrap();
+                assert_eq!(messages.len(), 1);
+                let first = &messages[0];
+                assert!(!first.contains("is idle now") && !first.contains("#807"));
+                assert_eq!(first.contains("momo_session_read"), !deleted);
+                assert_eq!(first.contains("worker session was deleted"), deleted);
+            }
+            accept_done(dir.path());
+            sender.host.port().close();
+            drop(sender);
+            let sender = mail_sender(
+                &file,
+                true,
+                replay_receiver(dir.path(), false, queues.clone()),
+            );
+            sender.redeliver_mail_now().await;
+            assert!(
+                sender.host.outbox().unwrap().pending().is_empty(),
+                "first delayed delivery was not acknowledged"
+            );
+            assert_eq!(queues.lock().unwrap().len(), 1);
+            sender.host.port().close();
+        }
+    }
+
     #[test]
     fn mail_batch_keeps_newest_decisions_inline_and_every_other_picture_readable() {
         let dir = tempfile::tempdir().unwrap();

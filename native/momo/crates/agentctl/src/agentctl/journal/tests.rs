@@ -611,6 +611,143 @@ fn a_report_survives_a_relaunch_until_it_is_settled() {
 }
 
 #[test]
+fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
+    use super::attachments::{AttachedSet, AttachmentRef, LandedFile};
+    use super::mail_outbox::Registration;
+    let dir = Dir::new();
+    let file = dir.file("mail-outbox.json");
+    let open = || MailOutbox::with_clock(Some(file.clone()), fixed(2_000.0));
+    let mut original = mail("settled");
+    original.content = "Work is idle now".into();
+    original.details["text"] = json!(original.content);
+    let files = AttachedSet {
+        files: vec![LandedFile {
+            file: AttachmentRef {
+                sha256: "a".repeat(64),
+                name: "result".into(),
+                mime_type: "text/plain".into(),
+                size: 1,
+            },
+            path: "/up/result".into(),
+            landed_at: 1_000.0,
+        }],
+        ..Default::default()
+    };
+    original.attachments = Some(files.clone());
+    let outbox = open();
+    outbox.keep(original.clone());
+    outbox.done_instructions(&original, "first".into()).unwrap();
+    let mut renewed = files.clone();
+    renewed.files[0].landed_at += 500.0;
+    outbox.relanded(&original.id, &original.content, &original.details, &renewed);
+    outbox.keep(original.clone());
+    let outbox = open();
+    let mut updated = original.clone();
+    updated.attachments = Some(renewed.clone());
+    assert_eq!(
+        outbox.done_instructions(&updated, "next".into()).unwrap(),
+        ["next", "first"]
+    );
+
+    let mut accepted = original.clone();
+    accepted.content = "Work finished the earlier turn".into();
+    accepted.details["text"] = json!(accepted.content);
+    outbox.confirm_done(
+        &original.id,
+        (&original.content, &original.details),
+        (&accepted.content, &accepted.details),
+    );
+    renewed.files[0].landed_at += 500.0;
+    renewed.files[0].path = "/new/result".into();
+    outbox.relanded(&accepted.id, &accepted.content, &accepted.details, &renewed);
+    accepted.attachments = Some(renewed);
+    let outbox = open();
+    assert!(matches!(
+        outbox.register(original.clone()),
+        Registration::Retry(_)
+    ));
+    let mut changed = original.clone();
+    changed.details["text"] = json!("Different report");
+    assert!(matches!(outbox.register(changed), Registration::Conflict));
+    let check_conflicts = |outbox: &MailOutbox| {
+        let changes: [fn(&mut AttachmentRef); 4] = [
+            |file| file.sha256 = "b".repeat(64),
+            |file| file.name = "another".into(),
+            |file| file.mime_type = "text/html".into(),
+            |file| file.size += 1,
+        ];
+        for change in changes {
+            let mut replaced = original.clone();
+            change(&mut replaced.attachments.as_mut().unwrap().files[0].file);
+            assert!(matches!(outbox.register(replaced), Registration::Conflict));
+        }
+    };
+    check_conflicts(&outbox);
+    assert!(
+        outbox
+            .done_instructions(&accepted, "later".into())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(outbox.pending(), [accepted.clone()]);
+    outbox.settle(&original.id);
+    let settled = open();
+    check_conflicts(&settled);
+    let mut other = original.clone();
+    other.device = Some("other".into());
+    assert!(matches!(settled.register(other), Registration::Conflict));
+    assert!(matches!(
+        settled.register(original.clone()),
+        Registration::Settled
+    ));
+    assert!(matches!(settled.register(accepted), Registration::Settled));
+    assert!(settled.pending().is_empty());
+    assert!(settled.attachment_shas().is_empty());
+    let expired = MailOutbox::with_clock(Some(file.clone()), fixed(MAIL_OUTBOX_TTL_MS + 2_000.0));
+    original.at += MAIL_OUTBOX_TTL_MS;
+    assert!(matches!(expired.register(original), Registration::New));
+}
+
+#[test]
+fn done_repost_requires_the_same_sender_and_a_known_previous_tab() {
+    use super::mail_outbox::Registration;
+    let outbox = MailOutbox::with_clock(None, fixed(2_000.0));
+    let mut first = mail("report");
+    first.from = Some("/s/worker.jsonl".into());
+    first.from_device = Some("host-a".into());
+    first.details["from"] = json!("old");
+    let register = |entry: OutboxMail, former: &[String]| {
+        outbox.register_report(entry, Some("same input"), former)
+    };
+    assert!(matches!(register(first.clone(), &[]), Registration::New));
+    let sent = (&*first.content, &first.details);
+    outbox.confirm_done(&first.id, sent, sent);
+    let mut restored = first.clone();
+    restored.details["from"] = json!("new");
+    let former = ["old".to_owned()];
+    for settled in [false, true] {
+        if settled {
+            outbox.settle(&first.id);
+        }
+        assert!(matches!(
+            register(restored.clone(), &[]),
+            Registration::Conflict
+        ));
+        let mut other = restored.clone();
+        other.from = Some("/s/other.jsonl".into());
+        assert!(matches!(register(other, &former), Registration::Conflict));
+        let mut other = restored.clone();
+        other.from_device = Some("host-b".into());
+        assert!(matches!(register(other, &former), Registration::Conflict));
+        let result = register(restored.clone(), &former);
+        assert!(matches!(
+            (settled, result),
+            (false, Registration::Retry(_)) | (true, Registration::Settled)
+        ));
+    }
+}
+
+#[test]
 fn a_repeated_id_is_kept_once() {
     let outbox = MailOutbox::with_clock(None, fixed(2_000.0));
     outbox.keep(mail("a"));

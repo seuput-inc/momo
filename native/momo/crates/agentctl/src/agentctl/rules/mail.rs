@@ -32,6 +32,7 @@ pub use crate::agent::stock_tail::MAIL_CUSTOM_TYPE;
 pub const MAIL_COALESCE_MS: u64 = 2_000;
 /// A coalesced progress report whose delivery failed is tried this many more times.
 pub const MAIL_PROGRESS_RETRIES: u32 = 3;
+pub(crate) const REPORT_CONFLICT: &str = "This report id already names another report";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +87,9 @@ pub struct Mail {
     pub to: String,
     pub kind: MailKind,
     pub text: String,
+    /// Sender-only fingerprint of an explicit done call, before Momo adds git and pace.
+    #[serde(skip)]
+    pub(crate) report_key: Option<String>,
     pub files: Option<Vec<String>>,
     pub checks: Option<Vec<MailCheck>>,
     /// The dispatch the sender worked on (the opener's message it answers).
@@ -121,6 +125,7 @@ impl Mail {
             to: to.to_owned(),
             kind,
             text: text.to_owned(),
+            report_key: None,
             files: None,
             checks: None,
             dispatch: None,
@@ -169,7 +174,7 @@ pub fn delivery_for(kind: MailKind) -> MailDelivery {
 }
 
 /// A report's own text never opens or closes its wrapper (a forged sender, or words read as outside the report).
-fn in_mail(value: &str) -> String {
+pub(crate) fn in_mail(value: &str) -> String {
     value
         .replace("<momo-mail", "<\u{200b}momo-mail")
         .replace("</momo-mail", "</\u{200b}momo-mail")
@@ -293,7 +298,21 @@ pub fn mail_details(mail: &Mail) -> Value {
 
 /// A delivery into the receiver's session: resolves when it was taken (true when the receiver already held that id,
 /// as its journal says after a relaunch emptied this mailbox's memory), or says why not.
-pub type DeliverFuture = Pin<Box<dyn Future<Output = Result<bool, String>> + Send>>;
+pub type DeliverFuture = Pin<Box<dyn Future<Output = Result<bool, DeliveryFailure>> + Send>>;
+
+/// An accepted outbox entry still needs its retry state when the receiver is offline.
+#[derive(Debug)]
+pub struct DeliveryFailure<E = String> {
+    pub error: E,
+    pub kept: bool,
+}
+
+impl<E> From<E> for DeliveryFailure<E> {
+    fn from(error: E) -> Self {
+        Self { error, kept: false }
+    }
+}
+
 /// Deliver one mail into its receiver's session.
 pub type Deliver = Arc<dyn Fn(Mail) -> DeliverFuture + Send + Sync>;
 
@@ -338,6 +357,42 @@ struct Dispatch {
     received: u64,
 }
 
+/// A later note replaces the displayed report, but cannot free its id. Keep
+/// the original tab and a fingerprint, never another copy of the attachments.
+struct DoneStamp {
+    tab: String,
+    key: String,
+    dispatch: Option<String>,
+}
+
+impl DoneStamp {
+    fn of(mail: &Mail) -> Self {
+        Self {
+            tab: mail.from.clone(),
+            key: mail.report_key.clone().unwrap_or_else(|| {
+                crate::sha256_hex(
+                    &serde_json::to_vec(&(
+                        &mail.to,
+                        &mail.text,
+                        &mail.files,
+                        &mail.checks,
+                        mail.attachments.as_ref().map(AttachedSet::identity),
+                    ))
+                    .expect("JSON report"),
+                )
+            }),
+            dispatch: mail.dispatch.clone(),
+        }
+    }
+
+    fn matches(&self, mail: &Mail, former_ids: &[String]) -> bool {
+        mail.kind == Done
+            && (self.tab == mail.from || former_ids.contains(&self.tab))
+            && self.dispatch == mail.dispatch
+            && self.key == Self::of(mail).key
+    }
+}
+
 #[derive(Default)]
 struct Tables {
     /// Workers successfully opened without a first message in this launch.
@@ -347,7 +402,9 @@ struct Tables {
     dispatch: HashMap<String, Dispatch>,
     /// Keyed `from>to`: a question to a sibling waits on the sibling, never on the opener's board.
     state: HashMap<String, MailState>,
-    seen: HashSet<String>,
+    seen: HashMap<String, Option<DoneStamp>>,
+    /// A late completion must not replace a newer report or revive a forgotten tab.
+    posting: HashMap<u64, String>,
     pending: HashMap<String, Waiting>,
     generations: u64,
 }
@@ -388,7 +445,7 @@ fn arm(inner: Arc<Inner>, key: String, generation: u64, attempt: u32) {
         let mut tables = inner.tables();
         match delivered {
             Ok(_) => {
-                tables.seen.insert(next.id);
+                tables.seen.entry(next.id).or_insert(None);
             }
             Err(_) => {
                 // One failed delivery is retried a few times, unless newer progress replaced it meanwhile.
@@ -476,7 +533,7 @@ impl Mailbox {
                     .dispatch
                     .get(child)
                     .map(|cursor| format!("d{}", cursor.issued))
-            && tables.seen.contains(&state.last.id)
+            && tables.seen.contains_key(&state.last.id)
     }
 
     pub fn next(&self, child: &str, owed: i64) -> Result<i64, String> {
@@ -555,18 +612,30 @@ impl Mailbox {
     }
 
     pub async fn post_during(&self, mail: Mail, busy_since: Option<f64>) -> Result<Posted, String> {
+        self.post_report(mail, busy_since, &[]).await
+    }
+
+    pub(crate) async fn post_report(
+        &self,
+        mail: Mail,
+        busy_since: Option<f64>,
+        former_ids: &[String],
+    ) -> Result<Posted, String> {
         let inner = &self.inner;
         let key = format!("{}>{}", mail.from, mail.to);
-        let stamped;
+        let mut stamped = mail;
+        let generation;
         {
             let mut tables = inner.tables();
-            if tables.seen.contains(&mail.id) {
+            if let Some(None) = tables.seen.get(&stamped.id) {
+                if stamped.kind == Done {
+                    return Err(REPORT_CONFLICT.into());
+                }
                 return Ok(Posted::Duplicate);
             }
-            let cursor = tables.dispatch.get(&mail.from).copied();
-            let mut with_dispatch = mail.clone();
+            let cursor = tables.dispatch.get(&stamped.from).copied();
             if let Some(Dispatch { issued, received }) = cursor {
-                if let Some(sent) = mail.dispatch.as_deref().filter(|d| !d.is_empty()) {
+                if let Some(sent) = stamped.dispatch.as_deref().filter(|d| !d.is_empty()) {
                     let Some(n) = sent.strip_prefix('d').and_then(|n| n.parse::<u64>().ok()) else {
                         return Ok(Posted::Stale);
                     };
@@ -575,38 +644,49 @@ impl Mailbox {
                     }
                 } else {
                     // Even before the first journal read, a sole d1 is unambiguous.
-                    with_dispatch.dispatch =
+                    stamped.dispatch =
                         (received > 0 || issued == 1).then(|| format!("d{}", received.max(1)));
                 }
             }
-            stamped = with_dispatch;
-            // A late question about the previous dispatch must not undo an answer
-            // already queued for the next one.
-            let superseded =
-                cursor.is_some_and(|d| stamped.dispatch != Some(format!("d{}", d.issued)));
-            tables.state.insert(
-                key.clone(),
-                MailState {
-                    last: stamped.clone(),
-                    busy_since,
-                    waiting: !superseded && matches!(mail.kind, Question | Blocked),
-                },
-            );
-            if mail.kind == Progress {
-                let merged = tables
-                    .pending
-                    .get(&key)
-                    .map_or(0, |pending| pending.mail.merged.unwrap_or(0) + 1);
-                let mut next = stamped;
-                if merged != 0 {
-                    next.merged = Some(merged);
+            if let Some(Some(original)) = tables.seen.get(&stamped.id) {
+                if !original.matches(&stamped, former_ids) {
+                    return Err(REPORT_CONFLICT.into());
                 }
-                tables.generations += 1;
-                let generation = tables.generations;
+                if original.tab != stamped.from {
+                    tables.state.entry(key).or_insert(MailState {
+                        last: stamped,
+                        busy_since,
+                        waiting: false,
+                    });
+                }
+                return Ok(Posted::Duplicate);
+            }
+            if let Some(previous) = tables.state.get(&key).map(|state| &state.last)
+                && previous.kind == Done
+                && previous.id == stamped.id
+                && !DoneStamp::of(previous).matches(&stamped, former_ids)
+            {
+                return Err(REPORT_CONFLICT.into());
+            }
+            tables.generations += 1;
+            generation = tables.generations;
+            if stamped.kind == Progress {
+                tables.posting.retain(|_, pair| pair != &key);
+                tables.state.insert(
+                    key.clone(),
+                    MailState {
+                        last: stamped.clone(),
+                        busy_since,
+                        waiting: false,
+                    },
+                );
+                if let Some(previous) = tables.pending.get(&key) {
+                    stamped.merged = Some(previous.mail.merged.unwrap_or(0) + 1);
+                }
                 tables.pending.insert(
                     key.clone(),
                     Waiting {
-                        mail: next,
+                        mail: stamped,
                         generation,
                     },
                 );
@@ -614,16 +694,98 @@ impl Mailbox {
                 arm(inner.clone(), key, generation, 0);
                 return Ok(Posted::Queued);
             }
-            // Anything else supersedes the progress still waiting from the same sender.
-            tables.pending.remove(&key);
+            // Reserve the order, without exposing an unvalidated report as last.
+            tables.posting.insert(generation, key.clone());
         }
-        let held = (inner.deliver)(stamped).await?;
-        inner.tables().seen.insert(mail.id);
-        Ok(if held {
-            Posted::Duplicate
-        } else {
-            Posted::Delivered
-        })
+        let result = (inner.deliver)(stamped.clone()).await;
+        let mut tables = inner.tables();
+        let current = tables.posting.remove(&generation).is_some();
+        let outcome = match result {
+            Err(failure) if !failure.kept => return Err(failure.error),
+            Err(failure) => Err(failure.error),
+            Ok(held) => {
+                tables
+                    .seen
+                    .entry(stamped.id.clone())
+                    .or_insert_with(|| (stamped.kind == Done).then(|| DoneStamp::of(&stamped)));
+                Ok(if held {
+                    Posted::Duplicate
+                } else {
+                    Posted::Delivered
+                })
+            }
+        };
+        if current {
+            tables
+                .posting
+                .retain(|g, pair| *g > generation || pair != &key);
+            tables.pending.remove(&key);
+            // A question for the previous dispatch cannot reopen a wait after
+            // its answer has already been queued.
+            let waiting = matches!(stamped.kind, Question | Blocked)
+                && tables
+                    .dispatch
+                    .get(&stamped.from)
+                    .is_none_or(|d| stamped.dispatch == Some(format!("d{}", d.issued)));
+            tables.state.insert(
+                key,
+                MailState {
+                    last: stamped,
+                    busy_since,
+                    waiting,
+                },
+            );
+        }
+        outcome
+    }
+
+    /// A failed post left its dispatch in state. A later outbox delivery can
+    /// finish only that exact report, never a newer dispatch or an id collision.
+    pub(crate) fn received_done(
+        &self,
+        receiver: &str,
+        sender: &str,
+        held: &crate::agentctl::journal::mail_outbox::OutboxMail,
+        source: Option<&str>,
+        report: Option<&str>,
+    ) -> bool {
+        let Some(from) = held.details["from"].as_str() else {
+            return false;
+        };
+        let mut tables = self.inner.tables();
+        if tables.seen.contains_key(&held.id) {
+            return false;
+        }
+        let Some(state) = tables.state.get(&format!("{sender}>{receiver}")) else {
+            return false;
+        };
+        let last = &state.last;
+        if last.kind != Done
+            || last.id != held.id
+            || held.delivery != delivery_for(Done)
+            || !report.map_or_else(
+                || {
+                    held.matches_done(
+                        source,
+                        &mail_text(last),
+                        &mail_details(last),
+                        last.attachments.as_ref(),
+                    )
+                },
+                |expected| {
+                    last.dispatch.as_deref() == held.details["dispatch"].as_str()
+                        && last
+                            .report_key
+                            .as_ref()
+                            .is_some_and(|key| held.scoped_report(from, key) == expected)
+                },
+            )
+        {
+            return false;
+        }
+        let stamp = DoneStamp::of(last);
+        tables.seen.insert(held.id.clone(), Some(stamp));
+        true
     }
 
     /// A closed session leaves nothing behind.
@@ -636,5 +798,6 @@ impl Mailbox {
         let names = |key: &String| key.starts_with(&from) || key.ends_with(&to);
         tables.state.retain(|key, _| !names(key));
         tables.pending.retain(|key, _| !names(key));
+        tables.posting.retain(|_, key| !names(key));
     }
 }

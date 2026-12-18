@@ -45,7 +45,23 @@ use super::types::{
     Target, running_agent_count,
 };
 use super::util::join;
+use crate::agent::ResumeHandle;
 use crate::control::SessionState;
+
+/// The pool and closed tabs keep the provider id. Only its own handle can name
+/// the corresponding catalog entry, even when another backend has the same id.
+pub(super) fn native_history_ref(path: &str, handle: Option<&ResumeHandle>) -> Option<String> {
+    // A provider id resolved through the catalog already names the journal.
+    // Those rows have no resume handle and still need the owner's agent list.
+    if path.starts_with("momo-journal:") {
+        return Some(path.to_owned());
+    }
+    let handle = handle.filter(|h| h.native_id == path)?;
+    Some(crate::sessions::journal_ref(
+        handle.backend,
+        &handle.journal_id()?,
+    ))
+}
 
 /// `RESULT_WAIT_DEFAULT_SECONDS`, `RESULT_MAX_CHARS`, `RESULT_TABLE_ANSWER_CHARS`, `READ_DEFAULT_MESSAGES`
 /// (`tools.ts`).
@@ -686,21 +702,35 @@ impl AgentControl {
             ""
         };
         let mut last = session.last.clone().filter(|last| !last.is_empty());
-        // No omp here to ask: once settled, its saved file says what it answered.
-        if last.is_none()
-            && settled
-            && (host_work.is_some() || !tab.status.is_up())
-            && let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty())
-        {
-            let messages = self
-                .host
-                .stored_messages(&self.tab_row(tab, path))
-                .await
-                .unwrap_or_default();
-            last = transcript_ending(&messages)
-                .last
-                .filter(|last| !last.is_empty());
-            if last.is_some() {
+        // A cached lastRun reply predates the owner's current visibility decision.
+        // Require the same successful read before returning it or marking it collected.
+        let path = tab.session_path.as_deref().filter(|path| !path.is_empty());
+        let needs_confirmation = tab.device.is_some()
+            || tab.native_handle.is_some()
+            || tab
+                .backend
+                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+            || path.is_some_and(|path| path.starts_with("momo-journal:"));
+        let read_history = match last {
+            Some(_) => needs_confirmation,
+            None => settled && (needs_confirmation || path.is_some()),
+        };
+        if !tab.status.is_up() && read_history {
+            let Some(path) = path else {
+                return fail("The owner could not confirm visibility without a saved session.");
+            };
+            let row = self.tab_row(tab, path);
+            if last.is_some()
+                && tab.device.is_some()
+                && native_history_ref(path, row.native_handle.as_ref()).is_none()
+            {
+                self.host_shows(tab).await?;
+            }
+            let (messages, _, _) = self.stored_read(&row).await?;
+            if last.is_none() {
+                last = transcript_ending(&messages)
+                    .last
+                    .filter(|last| !last.is_empty());
                 session.last.clone_from(&last);
             }
         }
@@ -751,8 +781,10 @@ impl AgentControl {
                 return fail("The user hid a session you asked about from other agents.");
             }
             reads.push(join::boxed(async move {
+                let source = self.native_history_row(row).await?;
+                let history = source.as_ref().unwrap_or(row);
                 let (messages, pace) = tokio::join!(
-                    self.over_link(row.device.as_deref(), || self.host.stored_messages(row)),
+                    self.over_link(row.device.as_deref(), || self.host.stored_messages(history)),
                     self.pace_of(&row.path, row.device.as_deref())
                 );
                 let messages = messages?;
@@ -975,9 +1007,19 @@ impl AgentControl {
                     args.after.as_deref().unwrap_or("end"),
                 ));
             }
-            // A paired host's tab reads as shown here whatever its user chose there: a forward read takes the
-            // host's word for it first (fail closed).
-            self.host_shows(target).await?;
+            // A sleeping native tab is checked against its host's agent list in
+            // native_history_row, using the journal reference the host lists.
+            let saved_native = !target.status.is_up()
+                && target.session_path.as_deref().is_some_and(|path| {
+                    native_history_ref(
+                        path,
+                        super::work::effective_native_handle(target, path).as_ref(),
+                    )
+                    .is_some()
+                });
+            if !saved_native {
+                self.host_shows(target).await?;
+            }
         }
         if !target.status.is_up() {
             // A tab with no omp (deferred after a relaunch, asleep): its saved file on the computer it runs on
@@ -1138,6 +1180,31 @@ impl AgentControl {
         Ok(response)
     }
 
+    /// Resolve a retained native id for reading only. Ask the owner for the
+    /// agent list so a hidden provider id also hides its journal alias.
+    async fn native_history_row(&self, row: &StoredSession) -> R<Option<StoredSession>> {
+        let Some(path) = native_history_ref(&row.path, row.native_handle.as_ref()) else {
+            return Ok(None);
+        };
+        let device = row.device.as_deref();
+        let rows = self
+            .over_link(device, || self.host.stored_rows(device, None, true))
+            .await?;
+        let Some(mut current) = rows
+            .into_iter()
+            .find(|r| r.path == path && r.bot_chat_id.is_none())
+        else {
+            return fail("This session is not among those agents may see now.");
+        };
+        if current.hidden {
+            return fail("The user hid this session from other agents.");
+        }
+        if row.tab_id.is_some() {
+            current.tab_id.clone_from(&row.tab_id);
+        }
+        Ok(Some(current))
+    }
+
     /// A saved session's messages, the row as the list says it is now, and where it is open. Refuses a hidden one.
     pub(in crate::agentctl::service) async fn stored_read(
         &self,
@@ -1146,10 +1213,12 @@ impl AgentControl {
         if row.hidden {
             return fail("The user hid this session from other agents.");
         }
+        let source = self.native_history_row(row).await?;
+        let row = source.as_ref().unwrap_or(row);
         let (messages, now) = tokio::join!(
             self.over_link(row.device.as_deref(), || self.host.stored_messages(row)),
             async {
-                if row.tab_id.is_some() {
+                if source.is_some() || row.tab_id.is_some() {
                     row.clone()
                 } else {
                     self.current_row(row).await

@@ -73,6 +73,14 @@ pub enum Attached {
 }
 
 impl AttachedSet {
+    /// A report keeps the same ordered pictures and files across uploads.
+    pub(crate) fn identity(&self) -> (&[AttachmentRef], Vec<&AttachmentRef>) {
+        (
+            &self.images,
+            self.files.iter().map(|landed| &landed.file).collect(),
+        )
+    }
+
     pub fn count(&self) -> usize {
         self.images.len() + self.files.len()
     }
