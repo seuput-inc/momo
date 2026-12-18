@@ -627,7 +627,9 @@ struct BranchSnapshot {
 
 impl BranchSnapshot {
     async fn read(git: &Git, cwd: &str) -> Result<Self, Fault> {
-        let base = read_base(git, cwd).await?;
+        // The review pass already joins readers with matching parent stamps.
+        // A path-only flight may have started before the parent changed.
+        let base = read_base_now(git, cwd).await?;
         let mut args = vec![
             "for-each-ref",
             "--format=%(objectname)",
@@ -652,17 +654,32 @@ impl BranchSnapshot {
 
 type ReviewRead = Arc<tokio::sync::OnceCell<Result<BranchSnapshot, Fault>>>;
 
-/// One snapshot per parent for the whole review, including later groups of children.
+/// The parent part of the same filesystem stamp that guards a cached review.
+/// Unstamped reads (e.g. a running worker) can share only with each other.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ReviewParent {
+    pub head: String,
+    pub files: Vec<Option<(u64, std::time::SystemTime)>>,
+}
+
+type ReviewKey = (String, Option<ReviewParent>);
+
+/// Share a snapshot across groups only while the parent's stamp stays the same.
 /// Never used by a merge, a close, a removal or even the next review.
 #[derive(Default)]
-pub struct ReviewPass(Mutex<HashMap<String, ReviewRead>>);
+pub struct ReviewPass(Mutex<HashMap<ReviewKey, ReviewRead>>);
 
 impl ReviewPass {
-    pub async fn read(&self, git: &Git, tree: &WorktreeRef) -> Result<ReviewFacts, Fault> {
+    pub async fn read(
+        &self,
+        git: &Git,
+        tree: &WorktreeRef,
+        parent: Option<&ReviewParent>,
+    ) -> Result<ReviewFacts, Fault> {
         let cell = self
             .0
             .relock()
-            .entry(tree.base_cwd.clone())
+            .entry((tree.base_cwd.clone(), parent.cloned()))
             .or_default()
             .clone();
         let (base, status) = tokio::join!(
@@ -2009,8 +2026,12 @@ pub mod tests {
         );
         let git = Git::new(runner, crate::server::Scope::detached());
         let pass = ReviewPass::default();
+        let stamp = ReviewParent {
+            head: "ref: refs/heads/main".into(),
+            files: vec![],
+        };
         for tree in &trees {
-            let result = pass.read(&git, tree).await.unwrap();
+            let result = pass.read(&git, tree, Some(&stamp)).await.unwrap();
             assert!(result.merged && result.uncommitted == 0 && result.files == 0);
         }
         let trace = std::fs::read_to_string(trace).unwrap();
@@ -2033,7 +2054,7 @@ pub mod tests {
         let tree = &trees[0];
         let path = std::path::Path::new(&tree.path);
         let compare = || async {
-            let board = ReviewPass::default().read(&git, tree).await.unwrap();
+            let board = ReviewPass::default().read(&git, tree, None).await.unwrap();
             assert_eq!(board, ReviewFacts::from(facts(&git, tree).await.unwrap()));
         };
         commit(path, "unmerged");

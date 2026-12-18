@@ -22,7 +22,7 @@ use super::super::text::{ask_title, current_step, is_agent_card, transcript_page
 use super::super::types::{ClosedChild, ControlTab, CostSplit, StoredSession, TabStatus};
 use super::super::util::{Flight, join};
 use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
-use crate::git::branches::{ReviewFacts, ReviewPass, WorktreeRef};
+use crate::git::branches::{ReviewFacts, ReviewParent, ReviewPass, WorktreeRef};
 use crate::relock::Relock;
 
 /// How many of an opener's children are read at once: each read runs several gits, and an opener's whole family was
@@ -43,9 +43,15 @@ struct ChildKey {
     run: Option<u64>,
 }
 
+#[derive(PartialEq, Eq)]
+struct CheckoutStamp {
+    own: Vec<FileStamp>,
+    parent: ReviewParent,
+}
+
 pub(super) struct Stamp {
     key: ChildKey,
-    files: Vec<FileStamp>,
+    files: CheckoutStamp,
 }
 
 impl Stamp {
@@ -71,7 +77,7 @@ impl Stamp {
 /// Per ended turn, keep only a clean review or a reason to leave the checkout alone.
 /// No cached answer can approve retirement.
 pub(super) struct Children<T> {
-    known: HashMap<ChildKey, (Vec<FileStamp>, Instant, T)>,
+    known: HashMap<ChildKey, (CheckoutStamp, Instant, T)>,
     order: VecDeque<ChildKey>,
 }
 
@@ -131,7 +137,7 @@ fn git_dir(checkout: &Path) -> Option<PathBuf> {
 /// read from the file system without git: the worktree's top folder (a file made or removed there), its git folder's
 /// `HEAD`, `index` and `HEAD` log, the branch's ref and log, `packed-refs`, `FETCH_HEAD`, the remote ref folders, and the parent checkout's `HEAD`, `index` and `HEAD` log. None when either
 /// is no git checkout this computer can read.
-fn checkout_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
+fn checkout_stamp(worktree: &WorktreeRef) -> Option<CheckoutStamp> {
     let tree = Path::new(&worktree.path);
     let own = git_dir(tree)?;
     let parent = git_dir(Path::new(&worktree.base_cwd))?;
@@ -139,7 +145,8 @@ fn checkout_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
         .map_or_else(|_| own.clone(), |shared| own.join(shared.trim()));
     let branch = common.join("refs").join("heads").join(&worktree.branch);
     let remotes = common.join("refs").join("remotes");
-    let mut paths = vec![
+    // A sibling's ref and index must not split a shared parent read.
+    let own = [
         tree.to_owned(),
         own.join("HEAD"),
         own.join("index"),
@@ -149,6 +156,10 @@ fn checkout_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
             .join("refs")
             .join("heads")
             .join(&worktree.branch),
+        branch,
+    ];
+    let head = std::fs::read_to_string(parent.join("HEAD")).ok()?;
+    let mut paths = vec![
         common.join("config"),
         common.join("packed-refs"),
         common.join("FETCH_HEAD"),
@@ -157,12 +168,7 @@ fn checkout_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
         parent.join("logs").join("HEAD"),
         remotes.clone(),
     ];
-    // Shared ref directories change whenever *any* worker commits. Only this branch
-    // and its base can change this child's verdict.
-    paths.push(branch);
-    if let Ok(head) = std::fs::read_to_string(parent.join("HEAD"))
-        && let Some(name) = head.trim().strip_prefix("ref: refs/heads/")
-    {
+    if let Some(name) = head.trim().strip_prefix("ref: refs/heads/") {
         paths.push(common.join("refs/heads").join(name));
     }
     let mut each_remote: Vec<PathBuf> = std::fs::read_dir(&remotes)
@@ -170,7 +176,13 @@ fn checkout_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
         .unwrap_or_default();
     each_remote.sort();
     paths.extend(each_remote);
-    Some(paths.iter().map(|path| file_stamp(path)).collect())
+    Some(CheckoutStamp {
+        own: own.iter().map(|path| file_stamp(path)).collect(),
+        parent: ReviewParent {
+            head,
+            files: paths.iter().map(|path| file_stamp(path)).collect(),
+        },
+    })
 }
 
 /// A JavaScript number as JSON: a whole one is written without a fraction.
@@ -375,7 +387,12 @@ impl AgentControl {
             None => {
                 let read = self
                     .host
-                    .review_facts(pass, &reference, tab.device.as_deref())
+                    .review_facts(
+                        pass,
+                        stamp.as_ref().map(|s| &s.files.parent),
+                        &reference,
+                        tab.device.as_deref(),
+                    )
                     .await;
                 if let Ok(facts) = &read
                     && facts.uncommitted == 0
@@ -1016,6 +1033,69 @@ mod tests {
             system_clock(),
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_parent_switch_mid_review_cannot_hide_a_child_under_the_new_head() {
+        use super::super::super::host::Services;
+        use super::{ReviewPass, SessionState};
+
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        crate::git::repo_at(&main);
+        commit(&main, "only-on-first-base");
+        let mut kids = Vec::new();
+        for name in ["early", "late"] {
+            let tree = dir.path().join(name);
+            sh(
+                &main,
+                &["worktree", "add", "-qb", name, tree.to_str().unwrap()],
+            );
+            let worktree = json!({"name":name,"branch":name,"baseCwd":main,"path":tree});
+            kids.push(child(name, &worktree, 1, false));
+        }
+        let (port, _lines) = port_for(family(kids));
+        let control = AgentControl::new(
+            port,
+            Caps {
+                services: Services::Desktop,
+                ..Caps::default()
+            },
+            &Files::default(),
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        let state = control.host.state();
+        let pass = ReviewPass::default();
+        let session = SessionState::default();
+        assert!(
+            control
+                .review_item(&state.tabs[1], &session, &pass)
+                .await
+                .is_none()
+        );
+
+        // The later group sees a parent that no longer contains the workers' tip.
+        sh(&main, &["checkout", "-qb", "before", "HEAD~1"]);
+        let late = control.review_item(&state.tabs[2], &session, &pass).await;
+        let next = control
+            .review_item(&state.tabs[2], &session, &ReviewPass::default())
+            .await;
+        for row in [next, late] {
+            let row = row.expect("a verdict from the first base hid the unmerged worker");
+            assert_eq!(row["baseBranch"], "before");
+            assert_eq!(row["commitsAhead"], 1);
+        }
+
+        // Moving the same branch also changes the base, even with an identical HEAD file.
+        sh(&main, &["merge", "-q", "--ff-only", "late"]);
+        assert!(
+            control
+                .review_item(&state.tabs[2], &session, &pass)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
