@@ -567,34 +567,44 @@ fn journaled_mail(messages: &[Value]) -> Vec<String> {
         .collect()
 }
 
-/// What a running lane says its session took (`Change::left_mail`): an omp session's `momo.mail` rows, another
-/// runtime's journaled reports (`get_journaled_mail`). None when it cannot say.
-async fn lane_mail(lane: &LocalLane, adapter: bool) -> Option<Vec<String>> {
-    let command = if adapter {
-        LocalCommand::internal(json!({"type":"get_journaled_mail"}))
-    } else {
-        LocalCommand::from_page(&json!({"type":"get_messages"}))?
+/// A missing collection is not evidence of an empty conversation. Keep the
+/// lane's refusal (None) distinct for mirrors that route the read to WSL.
+async fn lane_messages(lane: &LocalLane) -> R<Option<Vec<Value>>> {
+    let command =
+        LocalCommand::from_page(&json!({"type":"get_messages"})).ok_or_else(|| failed(UNREAD))?;
+    let Some(mut answer) = lane.command(command, READ_WAIT).await? else {
+        return Ok(None);
     };
+    if answer["success"] != true {
+        return Err(failed(answer["error"].as_str().unwrap_or(UNREAD)));
+    }
+    let data = answer.get_mut("data").ok_or_else(|| failed(UNREAD))?;
+    for key in ["messages", "entries"] {
+        if let Some(Value::Array(rows)) = data.get_mut(key) {
+            return Ok(Some(std::mem::take(rows)));
+        }
+    }
+    Err(failed(UNREAD))
+}
+
+/// Only a journaled report counts. An adapter may show a report it hasn't taken yet.
+async fn lane_mail(lane: &LocalLane, adapter: bool) -> Option<Vec<String>> {
+    if !adapter {
+        return Some(journaled_mail(&lane_messages(lane).await.ok()??));
+    }
+    let command = LocalCommand::internal(json!({"type":"get_journaled_mail"}));
     let answer = lane.command(command, READ_WAIT).await.ok()??;
     if answer["success"] != true {
         return None;
     }
-    let data = &answer["data"];
-    if adapter {
-        let ids = data["ids"].as_array()?;
-        Some(
-            ids.iter()
-                .filter_map(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-                .collect(),
-        )
-    } else {
-        let rows = data["messages"]
-            .as_array()
-            .or_else(|| data["entries"].as_array())?;
-        Some(journaled_mail(rows))
-    }
+    let ids = answer["data"]["ids"].as_array()?;
+    Some(
+        ids.iter()
+            .filter_map(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 /// The report ids a session saved as taken, when its lane cannot say (`Change::left_mail`) or runs no more
@@ -749,86 +759,65 @@ impl<'a> Change<'a> {
             .ok_or_else(|| failed(UNREAD))
     }
 
-    /// The conversation the switch hands over, and, when the session it leaves has no running lane, the report ids its
-    /// saved journal answers for (`None`: its lane is asked at the commit, `left_mail`).
-    async fn snapshot(&self) -> R<Option<(Vec<HistoryMessage>, Option<Vec<String>>)>> {
-        let (status, waiting, saved) = self.current(|entry| {
-            (
-                entry.status.clone(),
-                waiting(entry),
-                entry.resume_handle.is_some()
-                    || entry.session_file.is_some()
-                    || entry.session_id.is_some()
-                    || entry.prompted > 0,
-            )
-        })?;
-        if waiting {
-            // An invalidated mirror may still hold an in-flight snapshot from
-            // before the account disappeared. Let it finish before replacing it.
-            if !self.desktop {
-                return Ok(None);
-            }
-            let (file, handle) = (self.file.clone(), self.handle.clone());
-            let tab = self.tab.to_owned();
-            return tokio::task::spawn_blocking(move || {
-                let rows = if let Some(handle) =
-                    handle.as_ref().filter(|h| h.backend != BackendId::Omp)
-                {
+    /// A disk read never holds the reservation indefinitely. The worker can
+    /// only return data to this request, even if it finishes after the timeout.
+    async fn read_saved<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(Option<&str>, Option<&ResumeHandle>) -> Result<T, String> + Send + 'static,
+    ) -> R<T> {
+        let (file, handle) = (self.file.clone(), self.handle.clone());
+        let task = tokio::task::spawn_blocking(move || read(file.as_deref(), handle.as_ref()));
+        let result = tokio::time::timeout(READ_WAIT, task)
+            .await
+            .map_err(|_| failed(UNREAD))?
+            .map_err(Fault::internal)?;
+        self.current(|entry| {
+            entry.page.lane == self.lane
+                && entry.session_file == self.file
+                && entry.resume_handle == self.handle
+        })?
+        .then_some(())
+        .ok_or_else(missing)?;
+        result.map_err(|error| {
+            eprintln!(
+                "momo-core: {}: the switch could not read the reports its session took: {error}",
+                self.tab
+            );
+            failed(MAIL_UNREAD)
+        })
+    }
+
+    /// A running lane may have an unwritten handoff. Never replace it with an
+    /// empty tail (also what the saved readers return on a missing or bad file).
+    async fn saved_snapshot(
+        &self,
+        running: bool,
+    ) -> R<Option<(Vec<HistoryMessage>, Option<Vec<String>>)>> {
+        let quota_retry = self.current(|entry| entry.quota_retry.is_some())?;
+        let (history, held) = self
+            .read_saved(move |file, handle| {
+                let rows = if let Some(handle) = handle.filter(|h| h.backend != BackendId::Omp) {
                     crate::agent::ipc::shared_service()
                         .registry()
                         .persisted_messages(handle)
-                } else if let Some(file) = file.as_deref().filter(|path| path.ends_with(".jsonl")) {
+                } else if let Some(file) = file.filter(|path| path.ends_with(".jsonl")) {
                     crate::agent::ipc::saved_session_messages(file)
                 } else {
                     Vec::new()
                 };
-                saved_mail(file.as_deref(), handle.as_ref(), false)
-                    .map(|held| Some((history(&rows), Some(held))))
+                let history = Self::handoff(&rows, quota_retry);
+                saved_mail(file, handle, running).map(|held| (history, held))
             })
-            .await
-            .map_err(Fault::internal)?
-            .map_err(|error| {
-                eprintln!("momo-core: {tab}: the switch could not read the reports its session took: {error}");
-                failed(MAIL_UNREAD)
-            });
+            .await?;
+        if running && history.is_empty() {
+            return Err(failed(UNREAD));
         }
-        if matches!(status.as_str(), "error" | "exited") {
-            return if saved {
-                Err(failed(UNREAD))
-            } else if self.desktop {
-                Ok(Some((Vec::new(), Some(Vec::new()))))
-            } else {
-                // A failed mirror can still hold a handoff that has never reached disk.
-                Ok(None)
-            };
-        }
-        if status == "asleep" {
-            self.ctx.ensure_started(self.tab).await?;
-        }
-        self.settle().await?;
-        let lane = self
-            .current(|entry| entry.local_lane.clone())?
-            .ok_or_else(|| failed(UNREAD))?;
-        let command = LocalCommand::from_page(&json!({"type":"get_messages"}))
-            .ok_or_else(|| failed(UNREAD))?;
-        let Some(response) = lane.command(command, READ_WAIT).await? else {
-            // A WSL guest routes get_messages over its guest RPC connection.
-            return if self.desktop {
-                Err(failed(UNREAD))
-            } else {
-                Ok(None)
-            };
-        };
-        if response["success"] != true {
-            return Err(failed(response["error"].as_str().unwrap_or(UNREAD)));
-        }
-        let data = &response["data"];
-        let messages = data["messages"]
-            .as_array()
-            .or_else(|| data["entries"].as_array());
-        let rows = messages.map(Vec::as_slice).unwrap_or_default();
+        Ok(Some((history, Some(held))))
+    }
+
+    fn handoff(rows: &[Value], quota_retry: bool) -> Vec<HistoryMessage> {
         let mut snapshot = history(rows);
-        if self.current(|e| e.quota_retry.is_some())? {
+        if quota_retry {
             // A new login cannot resume the previous account's private thread.
             // Preserve evidence of completed work without copying tool payloads.
             let tools = rows
@@ -848,13 +837,80 @@ impl<'a> Change<'a> {
                 });
             }
         }
-        Ok(Some((snapshot, None)))
+        snapshot
+    }
+
+    /// A saved snapshot includes the journal's report ids. A live snapshot
+    /// leaves the final read to left_mail unless it was refreshed after delivery.
+    async fn snapshot(&self) -> R<Option<(Vec<HistoryMessage>, Option<Vec<String>>)>> {
+        let (status, waiting, saved) = self.current(|entry| {
+            (
+                entry.status.clone(),
+                waiting(entry),
+                entry.resume_handle.is_some()
+                    || entry.session_file.is_some()
+                    || entry.session_id.is_some()
+                    || entry.prompted > 0,
+            )
+        })?;
+        if waiting {
+            // An invalidated mirror may still hold an in-flight snapshot from
+            // before the account disappeared. Let it finish before replacing it.
+            if !self.desktop {
+                return Ok(None);
+            }
+            return self.saved_snapshot(false).await;
+        }
+        if matches!(status.as_str(), "error" | "exited") {
+            return if saved {
+                Err(failed(UNREAD))
+            } else if self.desktop {
+                Ok(Some((Vec::new(), Some(Vec::new()))))
+            } else {
+                // A failed mirror can still hold a handoff that has never reached disk.
+                Ok(None)
+            };
+        }
+        if status == "asleep" {
+            self.ctx.ensure_started(self.tab).await?;
+        }
+        self.settle().await?;
+        let (lane, in_flight) =
+            self.current(|entry| (entry.local_lane.clone(), entry.mail.under_way()))?;
+        let lane = lane.ok_or_else(|| failed(UNREAD))?;
+        let mut read = lane_messages(&lane).await;
+        // New reports wait behind the reservation. One already admitted may
+        // have arrived after the read: carry its text as well as its receipt.
+        if in_flight && matches!(read, Ok(Some(_))) {
+            drop(read);
+            self.ctx.mail_quiet(self.tab).await?;
+            self.current(|_| ())?;
+            read = lane_messages(&lane).await;
+        }
+        let rows = match read {
+            Ok(Some(rows)) => rows,
+            // A WSL guest routes get_messages over its guest RPC connection.
+            Ok(None) if !self.desktop => return Ok(None),
+            Ok(None) => return Err(failed(UNREAD)),
+            // The same unresponsive lane cannot be relied on for a second
+            // full transcript. Read both the saved tail and the whole journal
+            // after mail_quiet, while no more reports can reach this session.
+            Err(error) if error.code == "timeout" => {
+                self.ctx.mail_quiet(self.tab).await?;
+                return self.saved_snapshot(true).await;
+            }
+            Err(error) => return Err(error),
+        };
+        let quota_retry = self.current(|entry| entry.quota_retry.is_some())?;
+        let held = (in_flight && self.previous_backend.unwrap_or(BackendId::Omp) == BackendId::Omp)
+            .then(|| journaled_mail(&rows));
+        Ok(Some((Self::handoff(&rows, quota_retry), held)))
     }
 
     /// The report ids the session this switch leaves answers for, which the chat's new session must never run again:
-    /// as saved (`snapshot`) when it has no running lane, else read from its lane once every report under way to it
-    /// arrived (`Ctx::mail_quiet`; a report sent meanwhile waits for the switch, `Ctx::mail_admit`), so one it took
-    /// during the switch counts too. Only what its journal answers for counts: an omp session's `momo.mail` entries,
+    /// already collected in `snapshot` from storage or a read after `mail_quiet`, else read now from the lane once
+    /// every report under way to it arrived (a report sent meanwhile waits for the switch, `Ctx::mail_admit`).
+    /// Only what its journal answers for counts: an omp session's `momo.mail` entries,
     /// another runtime's journaled reports (`get_journaled_mail`), never one it only showed. A lane that cannot say is
     /// answered by what its session saved (`saved_mail`); with nothing to read, the switch fails (`MAIL_UNREAD`) and the
     /// chat stays on the lane whose journal answers the outbox.
@@ -867,24 +923,24 @@ impl<'a> Change<'a> {
             .previous_backend
             .is_some_and(|backend| backend != BackendId::Omp);
         let lane = self.current(|entry| entry.local_lane.clone())?;
-        if let Some(lane) = &lane
-            && let Some(held) = lane_mail(lane, adapter).await
+        if let Some(source) = &lane
+            && let Some(held) = lane_mail(source, adapter).await
         {
+            self.current(|entry| {
+                entry
+                    .local_lane
+                    .as_ref()
+                    .is_some_and(|current| current.same_lane(source))
+            })?
+            .then_some(())
+            .ok_or_else(missing)?;
             return Ok(held);
         }
         // Its lane is gone or could not say: the session's saved journal or file answers, and with nothing to read
         // the chat stays where it is rather than let a report that session holds run again on the new one.
-        let (file, handle, running) = (self.file.clone(), self.handle.clone(), lane.is_some());
-        tokio::task::spawn_blocking(move || saved_mail(file.as_deref(), handle.as_ref(), running))
+        let running = lane.is_some();
+        self.read_saved(move |file, handle| saved_mail(file, handle, running))
             .await
-            .map_err(Fault::internal)?
-            .map_err(|error| {
-                eprintln!(
-                    "momo-core: {}: the switch could not read the reports its session took: {error}",
-                    self.tab
-                );
-                failed(MAIL_UNREAD)
-            })
     }
 
     /// Same-account model picks stay on the live lane, whose set_model waits
@@ -2281,6 +2337,18 @@ mod tests {
         assert!(check(&pool, 5, "held", None).is_ok());
     }
 
+    fn test_account(registry: &AccountRegistry) -> crate::accounts::RegisteredAccount {
+        registry
+            .add_api(crate::accounts::AddApiRequest {
+                backend: BackendId::DirectApi(DirectApiProvider::Anthropic),
+                label: "Test".into(),
+                api_key: "sk-ant-test-selection-123456".into(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn a_failed_initial_launch_rolls_back_while_reserved_then_a_ready_one_commits() {
         let owner = crate::hub::Local {
@@ -2311,23 +2379,19 @@ mod tests {
         };
         let profile = tempfile::tempdir().unwrap();
         let registry = crate::accounts::registry_for_dir(profile.path());
-        let backend = BackendId::DirectApi(DirectApiProvider::Anthropic);
-        let account = registry
-            .add_api(crate::accounts::AddApiRequest {
-                backend,
-                label: "Test".into(),
-                api_key: "sk-ant-test-selection-123456".into(),
-                custom_base_url: None,
-            })
-            .account
-            .unwrap();
+        let account = test_account(&registry);
         crate::hub::open_local(&super::super::KIND, 42, &json!({}), owner).unwrap();
         let ctx = super::super::ctx_of(42).unwrap();
         let mut entry = Entry::new(1, "held".into(), 5, "agent".into(), "waiting".into());
         entry.cwd = Some("/work".into());
         ctx.with(|pool| pool.entries.push(entry));
         for (model, ok) in [("failed", false), ("next", true)] {
-            let choice = Choice::new(backend, account.id.clone(), Some(model.into()), None);
+            let choice = Choice::new(
+                account.backend,
+                account.id.clone(),
+                Some(model.into()),
+                None,
+            );
             let change = Change::reserve(&ctx, 5, "held", choice, None).unwrap();
             assert_eq!(change.apply(&registry).await.is_ok(), ok);
             drop(change);
@@ -2380,6 +2444,159 @@ mod tests {
         let mut held = held.expect("read from the saved session");
         held.sort();
         assert_eq!(held, ["early-1", "late-1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_switch_carries_a_report_that_arrives_after_the_first_read_exactly_once() {
+        use super::super::turn::MailAdmit;
+        let (_profile, ctx) = super::super::desktop_resume::test_desktop();
+        let lane = "switch-with-report";
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(Some(json!({"messages":[
+            {"role":"user","content":"question"}
+        ]}))));
+        let _sent = sidecar::register_test_command_lane_shared(lane, shared.clone());
+        ctx.name_lane("held", Some(lane.into()));
+        let late = json!({"role":"custom","customType":MAIL_CUSTOM_TYPE,
+            "content":"late report","details":{"id":"late"}});
+        let MailAdmit::Pass(pass) = ctx.mail_admit("held", &late).await.unwrap() else {
+            panic!("the report has not arrived yet");
+        };
+        let target = Choice::new(BackendId::Omp, "next".into(), None, None);
+        let change = Change::reserve(&ctx, 6, "held", target, None).unwrap();
+        let arrival = async {
+            // The paused clock only advances after the lane answered.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            let mut state = shared.lock().unwrap();
+            let state = state.as_mut().unwrap();
+            assert_eq!(state["reads"], 1);
+            state["messages"].as_array_mut().unwrap().push(late.clone());
+            pass.delivered(&late);
+        };
+        let (result, ()) = tokio::join!(biased; change.snapshot(), arrival);
+        let (history, saved) = result.unwrap().unwrap();
+        let held = change.left_mail(saved).await.unwrap();
+        sidecar::unregister_test_lane(lane);
+        assert_eq!(held, ["late"]);
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1].content, "late report");
+    }
+
+    #[test]
+    fn a_timed_out_switch_retries_from_saved_history_and_waits_for_in_flight_mail() {
+        use super::super::turn::MailAdmit;
+        use tokio::runtime::Builder;
+
+        // Hold the old runtime's inbox until after the new selection. The pool
+        // still runs its real RPC timeout, on a paused clock.
+        let old = Builder::new_current_thread().build().unwrap();
+        let pool = Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let lane = "late-switch-read";
+        let state = std::sync::Arc::new(std::sync::Mutex::new(Some(json!({"messages":[
+            {"role":"user","content":"stale"}
+        ]}))));
+        let mut sent = {
+            let _old = old.enter();
+            sidecar::register_test_command_lane_shared(lane, state.clone())
+        };
+        let owner = crate::hub::Local {
+            ask: |id, q, item| {
+                if q == "switchBackend" {
+                    assert_eq!(
+                        item["initialHistory"],
+                        json!([
+                            {"role":"user","content":"question"},
+                            {"role":"assistant","content":"answer"},
+                            {"role":"user","content":"late report"}
+                        ])
+                    );
+                    super::super::ctx_of(id)
+                        .unwrap()
+                        .name_lane("held", Some("replacement".into()));
+                    return Box::pin(async { Ok(json!({"switched":true,"lane":"replacement"})) });
+                }
+                Box::pin(async { Ok(Value::Null) })
+            },
+            push: |_, _| {},
+        };
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("old.jsonl");
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let account = test_account(&registry);
+        let ctx = pool.block_on(async {
+            crate::hub::open_local(&super::super::KIND, 872, &json!({}), owner).unwrap();
+            let ctx = super::super::ctx_of(872).unwrap();
+            let mut entry = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
+            entry.session_file = Some(file.to_string_lossy().into_owned());
+            entry.model_id = Some("old".into());
+            entry.backend = Some(BackendId::Omp);
+            entry.account_id = Some("first".into());
+            ctx.with(|p| p.entries.push(entry));
+            ctx.name_lane("held", Some(lane.into()));
+            ctx.note_draft("held", 6, "set_next_prompt_draft", false);
+            let pick = || {
+                let choice = Choice::new(account.backend, account.id.clone(), Some("new".into()), None);
+                Change::reserve(&ctx, 6, "held", choice, None).unwrap()
+            };
+            // With no readable conversation the original lane and draft survive.
+            assert!(pick().apply(&registry).await.is_err());
+            std::fs::write(&file, b"truncated").unwrap();
+            assert_eq!(pick().apply(&registry).await.unwrap_err().message, UNREAD);
+            assert!(ctx.has_draft("held"));
+            ctx.with(|p| {
+                let entry = &p.entries[0];
+                assert_eq!(entry.page.lane.as_deref(), Some(lane));
+                assert_eq!(entry.model_id.as_deref(), Some("old"));
+                assert!(!entry.switching_backend);
+            });
+            let report = |id: &str| json!({"type":"custom_message","customType":MAIL_CUSTOM_TYPE,
+                "content":"late report","details":{"id":id}});
+            let late = report("late");
+            let MailAdmit::Pass(pass) = ctx.mail_admit("held", &late).await.unwrap() else {
+                panic!("the report has not arrived yet");
+            };
+            let rows = [
+                json!({"type":"session","id":"old"}),
+                report("early"),
+                json!({"type":"message","message":{"role":"toolResult","content":"x".repeat(1 << 20)}}),
+                json!({"type":"message","message":{"role":"user","content":"question"}}),
+                json!({"type":"message","message":{"role":"assistant","content":"answer"}}),
+            ];
+            let lines = rows.iter().map(|row| format!("{row}\n")).collect::<String>();
+            std::fs::write(&file, lines).unwrap();
+            let arrival = async {
+                use std::io::Write;
+                tokio::time::sleep(READ_WAIT + Duration::from_secs(1)).await;
+                let mut log = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+                writeln!(log, "{late}").unwrap();
+                pass.delivered(&late);
+            };
+            let change = pick();
+            let (result, ()) = tokio::join!(change.apply(&registry), arrival);
+            result.unwrap();
+            drop(change);
+            for id in ["early", "late"] {
+                assert!(matches!(ctx.mail_admit("held", &report(id)).await.unwrap(), MailAdmit::Held(_)));
+            }
+            assert!(matches!(ctx.mail_admit("held", &report("unsent")).await.unwrap(), MailAdmit::Pass(_)));
+            ctx
+        });
+        // TurnTarget is ordered behind all the abandoned reads in the inbox.
+        let source = sidecar::local_lane(lane).unwrap();
+        old.block_on(source.turn_target()).unwrap();
+        sidecar::unregister_test_lane(lane);
+        assert!(sent.try_recv().is_err());
+        assert_eq!(state.lock().unwrap().as_ref().unwrap()["reads"], 3);
+        assert!(ctx.has_draft("held"));
+        ctx.with(|p| {
+            let entry = &p.entries[0];
+            assert_eq!(entry.page.lane.as_deref(), Some("replacement"));
+            assert_eq!(entry.model_id.as_deref(), Some("new"));
+            assert!(!entry.switching_backend);
+        });
     }
 
     #[tokio::test]
