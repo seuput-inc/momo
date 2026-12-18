@@ -719,6 +719,52 @@ mod tests {
         detach(key);
     }
 
+    /// The other side of the rule above: the host blocked this device or the link was replaced (`link_event`), so what
+    /// the old link still delivers is never listed, and nothing it left behind touches the next link's read.
+    #[test]
+    fn an_answer_from_a_link_that_is_gone_is_refused_even_after_a_change() {
+        let (events, _frames, _rx) = Events::capture();
+        let key = "peer:lost-host";
+        let write = |at: &Value, field: &str, value: Value| {
+            let mut write = json!({"id":at["id"],"generation":at["generation"]});
+            write[field] = value;
+            publication(key, Some(write))
+        };
+        let rows = |title: &str| {
+            json!({"hostVersion":"host.1",
+            "sessions":[{"path":"a","modified":"2026-12-09","title":title}]})
+        };
+        let code = |answer: Result<Value, Fault>| answer.unwrap_err().code;
+
+        attach(key.into(), events.clone());
+        let blocked = publication(key, None).unwrap();
+        remote_change("lost-host", Value::Null);
+        detach(key);
+        assert_eq!(
+            code(write(&blocked, "catalog", rows("old"))),
+            "connection_changed"
+        );
+        assert!(publication(key, None).unwrap().is_null());
+
+        attach(key.into(), events);
+        let next = publication(key, None).unwrap();
+        assert!(next["copy"].is_null(), "no row of the old link is kept");
+        for (field, value) in [("catalog", rows("old")), ("failed", json!(true))] {
+            assert_eq!(code(write(&blocked, field, value)), "connection_changed");
+        }
+        // The old link's late failure did not end the new link's read: a change is still only recorded.
+        remote_change("lost-host", Value::Null);
+        let shown = write(&next, "catalog", rows("new")).unwrap();
+        assert_eq!(shown["copy"]["sessions"][0]["title"], "new");
+        assert_eq!(shown["fresh"], false, "the change is read once more");
+        let again = publication(key, None).unwrap();
+        assert_eq!(
+            write(&again, "catalog", rows("new")).unwrap()["fresh"],
+            true
+        );
+        detach(key);
+    }
+
     #[test]
     fn host_rows_use_the_pages_date_values_and_utf16_path_order() {
         let mut rows = vec![
