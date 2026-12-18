@@ -814,6 +814,10 @@ async fn compact_mutations_never_reroute_missing_offline_or_colliding_targets() 
     world["devices"] = json!([
         {"id":"peer","name":"Peer","state":"online"},
         {"id":"bad","name":"Bad","state":"online"},
+        {"id":"failed","name":"Failed","state":"online"},
+        {"id":"snapshot","name":"Snapshot","state":"online"},
+        {"id":"revision","name":"Revision","state":"online"},
+        {"id":"changed","name":"Changed","state":"online"},
         {"id":"lost","name":"Lost","state":"offline"}
     ]);
     let (host, asked) = rig(world, Caps::default(), |method, args| {
@@ -822,10 +826,13 @@ async fn compact_mutations_never_reroute_missing_offline_or_colliding_targets() 
             args["request"],
             json!({"action":"item","id":"collision","comment":"remote"})
         );
-        Ok(if args["device"] == "peer" {
-            json!({})
-        } else {
-            json!({"state":{"items":[]}})
+        Ok(match args["device"].as_str().unwrap() {
+            "peer" => json!({}),
+            "failed" => json!({"ok":false,"error":"failed"}),
+            "snapshot" => json!({"bots":[],"items":[],"rooms":[]}),
+            "revision" => json!({"revision":3}),
+            "changed" => json!({"refused":"question_changed"}),
+            _ => json!({"state":{"items":[]}}),
         })
     });
     own_rows(&host, &root, "local");
@@ -834,8 +841,17 @@ async fn compact_mutations_never_reroute_missing_offline_or_colliding_targets() 
         host.items_change(json!("peer"), r.clone()).await.unwrap(),
         json!({})
     );
+    assert_eq!(
+        host.items_change(json!("changed"), r.clone())
+            .await
+            .unwrap(),
+        json!({"refused":"question_changed"})
+    );
     for device in [
         json!("bad"),
+        json!("failed"),
+        json!("snapshot"),
+        json!("revision"),
         json!("lost"),
         json!("unknown"),
         json!(" peer"),
@@ -855,7 +871,7 @@ async fn compact_mutations_never_reroute_missing_offline_or_colliding_targets() 
         assert!(host.items_change_from(&request).await.is_err(), "{request}");
     }
     assert_eq!(host.items().get("collision").unwrap().version, 1);
-    assert_eq!(asked.lock().unwrap().len(), 2);
+    assert_eq!(asked.lock().unwrap().len(), 6);
 }
 
 #[tokio::test]

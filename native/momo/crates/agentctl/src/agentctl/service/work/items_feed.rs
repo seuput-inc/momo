@@ -969,12 +969,15 @@ impl AgentControl {
                 )
                 .await?
         };
-        // A legacy state snapshot cannot confirm a write, even when the expected receipt is empty.
-        if result.get("state").is_some()
+        // A single change succeeds with exactly {}. Stripping fields first
+        // would turn a failure or a legacy snapshot into that confirmation.
+        let batch = request["action"] == "itemBatch";
+        if (!batch && keys(&result, &["refused"]).is_err())
+            || result.get("state").is_some()
             || result
                 .get("refused")
                 .is_some_and(|v| v != "question_changed")
-            || (request["action"] == "itemBatch") != result.get("itemBatchResult").is_some()
+            || batch != result.get("itemBatchResult").is_some()
         {
             return fail("The paired computer did not confirm the item change.");
         }

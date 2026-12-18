@@ -73,6 +73,15 @@ describe("protocol 2 across host versions", () => {
 		expect(ItemsV2RequestSchema.safeParse({ ...page, before: next }).success).toBe(false);
 	});
 
+	it("only accepts an empty confirmation or a known refusal for an individual change", () => {
+		expect(ItemChangeResultSchema.parse({})).toEqual({});
+		const refusal = { refused: "question_changed" };
+		expect(ItemChangeResultSchema.parse(refusal)).toEqual(refusal);
+		for (const reply of [{ ok: false, error: "failed" }, { bots: [], items: [], rooms: [] }, { revision: 3 }]) {
+			expect(ItemChangeResultSchema.safeParse(reply).success).toBe(false);
+		}
+	});
+
 	it("discards extra batch receipt fields while checking the committed versions", () => {
 		const batch = (version: unknown) => ({
 			revision: 3,

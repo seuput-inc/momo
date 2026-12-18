@@ -40,19 +40,20 @@ export const ItemChangeRequestSchema = z.union([
 		})
 		.check(z.refine(r => (r.id === undefined) !== (r.ids === undefined))),
 ]);
-// Requests reject unknown keys. Replies from another host version project only the fields we understand.
-export const ItemChangeResultSchema = z.object({
-	// A legacy state snapshot cannot confirm a compact write.
-	state: z.optional(z.never()),
-	refused: z.optional(z.literal("question_changed")),
-	itemBatchResult: z.optional(
-		z.object({
+// An individual write succeeds with exactly {}. Only a recognizable batch receipt can carry extensions.
+const refused = z.optional(z.literal("question_changed"));
+export const ItemChangeResultSchema = z.union([
+	z.strictObject({ refused }),
+	z.object({
+		state: z.optional(z.never()),
+		refused,
+		itemBatchResult: z.object({
 			ids: texts,
 			changed: z.array(z.object({ id: key, version: nat })),
 			refused: z.nullable(text),
 		}),
-	),
-});
+	}),
+]);
 export const ITEMS_LINKED_MAX = 128;
 const sessionKey = boundedKey(32768);
 const protocol = z.literal(2);
