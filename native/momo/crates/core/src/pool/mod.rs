@@ -743,6 +743,7 @@ pub(crate) fn sessions_changed() {
 }
 
 pub(super) struct Desktop {
+    lane_runtime: tokio::runtime::Handle,
     slot: desktop_slot::Host,
     removing: std::collections::HashSet<std::path::PathBuf>,
     events: crate::server::Events,
@@ -754,6 +755,41 @@ pub(super) struct Desktop {
     saving: bool,
     next: HashMap<String, u64>,
     paired: desktop_paired::Paired,
+}
+
+#[test]
+fn a_desktop_lane_answers_turn_admission_while_the_hub_is_busy() {
+    use tokio::runtime::Builder;
+
+    let server = Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let hub = Builder::new_current_thread().build().unwrap();
+    let _server = server.enter();
+    let (profile, ctx) = desktop_resume::test_desktop();
+    ctx.with(|pool| {
+        pool.windows.entry(6).or_default();
+        pool.desktop.as_mut().unwrap().inputs = json!({"prefs":profile.path().join("prefs.json")});
+    });
+    let tab = "desktop-turn-admission";
+    {
+        let _hub = hub.enter();
+        ctx.desktop_lane(&json!({"tab":tab,"win":6,"cwd":profile.path(),"fresh":true}))
+            .unwrap();
+    }
+    // Only drive the server. An asleep lane must still answer TurnTarget without
+    // waiting for the hub to finish another tab's work or starting a child.
+    let lane = crate::sidecar::local_lane(tab).unwrap();
+    server.block_on(async {
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), lane.turn_target())
+            .await
+            .expect("the desktop lane was stranded on the hub");
+        assert_eq!(result.err().unwrap().code, "sidecar_not_connected");
+        lane.dispose(tab, 2, 0);
+        tokio::task::yield_now().await;
+    });
 }
 
 pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<R<Value>> {
@@ -944,9 +980,10 @@ impl Ctx {
                     .paired_lane(tab, item)
             });
         }
-        let (events, prefs, profile, bridge) = self.with(|pool| {
+        let (runtime, events, prefs, profile, bridge) = self.with(|pool| {
             let desktop = pool.desktop.as_ref().ok_or_else(no_desktop)?;
             Ok::<_, Fault>((
+                desktop.lane_runtime.clone(),
                 desktop.events.clone(),
                 desktop.inputs["prefs"].clone(),
                 desktop.profile.clone(),
@@ -1021,7 +1058,12 @@ impl Ctx {
             events,
         };
         let launch = crate::sidecar::PoolLaunch::from_call(&call, bot)?;
-        let (_, exited) = desktop_launch::open(launch, call.events, bridge, tag.clone())?;
+        // As in open_local_lane, bind the inbox synchronously on the hub, but
+        // run the lane's journal, child I/O and adapter tasks on the server.
+        let (_, exited) = {
+            let _server = runtime.enter();
+            desktop_launch::open(launch, call.events, bridge, tag.clone())?
+        };
         self.with(|pool| {
             if let Some(entry) = pool.entry_mut(tab) {
                 entry.process_tag = Some(tag);
@@ -1113,6 +1155,7 @@ pub(crate) async fn start_desktop(
     recovering: bool,
     tools: Value,
 ) -> R<Value> {
+    let lane_runtime = tokio::runtime::Handle::current();
     on_pool(None, move |existing| {
         Box::pin(async move {
             if existing.is_some() {
@@ -1121,13 +1164,23 @@ pub(crate) async fn start_desktop(
                     "The desktop already has a pool",
                 ));
             }
-            open_desktop_pool(events, profile, argv, windows, recovering, tools).await
+            open_desktop_pool(
+                lane_runtime,
+                events,
+                profile,
+                argv,
+                windows,
+                recovering,
+                tools,
+            )
+            .await
         })
     })
     .await?
 }
 
 async fn open_desktop_pool(
+    lane_runtime: tokio::runtime::Handle,
     events: crate::server::Events,
     profile: std::path::PathBuf,
     argv: Vec<String>,
@@ -1176,6 +1229,7 @@ async fn open_desktop_pool(
     ctx.with(|pool| {
         pool.window_tabs_hook = true;
         pool.desktop = Some(Desktop {
+            lane_runtime,
             slot: desktop_slot::Host::new(),
             removing: Default::default(),
             events: events.clone(),

@@ -1278,6 +1278,7 @@ pub(crate) async fn test_owner(
                 entry.local_lane = crate::sidecar::local_lane("paired-holder");
                 p.windows.entry(7).or_default();
                 p.desktop = Some(super::Desktop {
+                    lane_runtime: tokio::runtime::Handle::current(),
                     slot: super::desktop_slot::Host::new(),
                     events,
                     inputs: json!({"prefs":profile.join("prefs.json")}),

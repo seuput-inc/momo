@@ -625,6 +625,7 @@ pub(super) fn test_desktop() -> (tempfile::TempDir, Ctx) {
     let (frames, _) = tokio::sync::mpsc::unbounded_channel();
     ctx.with(|p| {
         p.desktop = Some(Desktop {
+            lane_runtime: tokio::runtime::Handle::current(),
             slot: desktop_slot::Host::new(),
             events: crate::server::Events::new(&frames),
             inputs: Value::Null,
