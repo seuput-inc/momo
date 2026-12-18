@@ -63,6 +63,8 @@ pub struct Watch {
     state: Mutex<State>,
     /// `None` tells every change at once (tests).
     quiet: Option<Duration>,
+    #[cfg(test)]
+    schedule: Option<fn(&'static Watch, Duration)>,
 }
 
 impl Watch {
@@ -76,6 +78,8 @@ impl Watch {
                 paired: None,
             }),
             quiet,
+            #[cfg(test)]
+            schedule: None,
         }
     }
 
@@ -119,6 +123,10 @@ impl Watch {
             return;
         }
         drop(state);
+        #[cfg(test)]
+        if let Some(schedule) = self.schedule {
+            return schedule(self, quiet);
+        }
         std::thread::spawn(move || {
             std::thread::sleep(quiet);
             self.flush();
@@ -275,22 +283,43 @@ mod tests {
         assert_eq!(heard(&mut frames), vec![vec!["schedules.json".to_owned()]]);
     }
 
-    #[test]
-    fn a_writer_replaced_within_the_quiet_time_reads_as_no_change() {
-        let watch = leak(Some(Duration::from_millis(50)));
+    #[tokio::test(start_paused = true)]
+    async fn a_writer_replaced_within_the_quiet_time_reads_as_no_change() {
+        // Arm the timer at the change, not when a busy runner dispatches a new thread.
+        let watch = Box::leak(Box::new(Watch {
+            schedule: Some(|watch, quiet| {
+                let deadline = tokio::time::sleep(quiet);
+                tokio::spawn(async move {
+                    deadline.await;
+                    watch.flush();
+                });
+            }),
+            ..Watch::new(Some(QUIET))
+        }));
+        async fn advance(millis: u64) {
+            tokio::time::advance(Duration::from_millis(millis)).await;
+            tokio::task::yield_now().await;
+        }
         let (events, _keep, mut frames) = Events::capture();
         watch.attach(events);
         heard(&mut frames);
 
         let old = watch.hold(Path::new("/data/state.json"));
-        std::thread::sleep(Duration::from_millis(200));
+        advance(99).await;
+        assert!(heard(&mut frames).is_empty());
+        advance(1).await;
         assert_eq!(heard(&mut frames), vec![vec!["state.json".to_owned()]]);
         drop(old);
+        advance(99).await;
+        assert!(heard(&mut frames).is_empty());
         let newer = watch.hold(Path::new("/data/state.json"));
-        std::thread::sleep(Duration::from_millis(200));
+        advance(1).await;
+        assert!(!watch.lock().scheduled);
         assert!(heard(&mut frames).is_empty());
         drop(newer);
-        std::thread::sleep(Duration::from_millis(200));
+        advance(99).await;
+        assert!(heard(&mut frames).is_empty());
+        advance(1).await;
         assert_eq!(heard(&mut frames), vec![Vec::<String>::new()]);
     }
 }
