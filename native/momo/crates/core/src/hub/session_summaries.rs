@@ -39,8 +39,13 @@ pub(super) fn current(fallback: Option<Value>) -> Value {
     let Some(Value::Array(rows)) = fallback else {
         return Value::Null;
     };
-    let sources = rows
-        .into_iter()
+    let sessions = Checkpoint::default().sessions(desktop_sources(rows));
+    let digest = crate::sha256_hex(json!(sessions).to_string().as_bytes());
+    json!({"version":format!("{}.1",&digest[..16]),"sessions":sessions})
+}
+
+fn desktop_sources(rows: Vec<Value>) -> Vec<Source> {
+    rows.into_iter()
         .filter_map(|row| {
             let Value::Object(facts) = row else {
                 return None;
@@ -50,10 +55,28 @@ pub(super) fn current(fallback: Option<Value>) -> Value {
                 facts: Some(facts),
             })
         })
-        .collect();
-    let sessions = Checkpoint::default().sessions(sources);
-    let digest = crate::sha256_hex(json!(sessions).to_string().as_bytes());
-    json!({"version":format!("{}.1",&digest[..16]),"sessions":sessions})
+        .collect()
+}
+
+/// Desktop facts already belong to the core. Move them into the builder without
+/// an IPC serialization round trip on the hub's one thread.
+pub(super) fn publish_desktop(id: u64, facts: Value) -> Result<(), Fault> {
+    let Value::Array(rows) = facts else {
+        return Err(Fault::internal("Expected session summary facts"));
+    };
+    STATES.with_borrow_mut(|states| {
+        let builder = states
+            .get_mut(&id)
+            .ok_or_else(|| Fault::new("no_instance", "No session summaries"))?;
+        builder.publish(
+            Publish {
+                events: Vec::new(),
+                sources: desktop_sources(rows),
+            },
+            true,
+        );
+        Ok(())
+    })
 }
 
 struct Builder {
@@ -380,7 +403,7 @@ impl Checkpoint {
 }
 
 impl Builder {
-    fn publish(&mut self, input: Publish) {
+    fn publish(&mut self, input: Publish, desktop: bool) {
         self.armed = false;
         let changed_rosters = !input.events.is_empty();
         for event in input.events {
@@ -389,7 +412,7 @@ impl Builder {
         let sessions = self.state.sessions(input.sources);
         let before = self.state.copy.as_ref();
         let changes = before
-            .map(|copy| super::session_rows::diff(&copy.sessions, &sessions, "sessionPath"))
+            .map(|copy| super::session_rows::diff(&copy.sessions, &sessions, "sessionPath", false))
             .filter(|change| !change.is_empty());
         let mut delta = None;
         if before.is_none() || changes.is_some() {
@@ -405,8 +428,14 @@ impl Builder {
         } else if !changed_rosters {
             return;
         }
-        self.out
-            .push(&json!({"k": "published", "checkpoint": self.state, "delta": delta}));
+        // Only the mirror saves checkpoints. The desktop consumes the full copy
+        // once, then receives only the changed rows from the same builder.
+        let mut notice = json!({"k": "published"});
+        if !desktop || delta.is_none() {
+            notice["checkpoint"] = json!(self.state);
+        }
+        notice["delta"] = delta.unwrap_or_default();
+        self.out.push(&notice);
     }
 }
 
@@ -453,7 +482,7 @@ fn call(id: u64, method: &str, args: &RawValue) -> Outcome {
                 Outcome::done()
             }
             "publish" => Outcome::Now(params(args).map(|input| {
-                builder.publish(input);
+                builder.publish(input, false);
                 Value::Null
             })),
             _ => Outcome::fault("no_method", method),
@@ -464,6 +493,32 @@ fn call(id: u64, method: &str, args: &RawValue) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_publishes_one_initial_copy_then_only_deltas() {
+        thread_local! {
+            static PUSHES: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+        }
+        let owner = crate::hub::Local {
+            ask: |_, _, _| unreachable!(),
+            push: |_, data| PUSHES.with_borrow_mut(|pushes| pushes.push(data)),
+        };
+        crate::hub::open_local(&KIND, 8, &json!({"epoch":"test","debounce":300}), owner).unwrap();
+        let rows = |status: &str| json!([{"sessionPath":"a","status":"ready"},{"sessionPath":"b","status":status}]);
+        publish_desktop(8, rows("ready")).unwrap();
+        publish_desktop(8, rows("ready")).unwrap();
+        publish_desktop(8, rows("running")).unwrap();
+        let copy = current(None);
+        PUSHES.with_borrow(|pushes| {
+            assert_eq!(pushes.len(), 2);
+            assert_eq!(pushes[0]["checkpoint"]["copy"]["version"], "test.1");
+            assert!(pushes[1].get("checkpoint").is_none());
+            assert_eq!(pushes[1]["delta"]["base"], "test.1");
+            assert_eq!(pushes[1]["delta"]["version"], copy["version"]);
+            assert_eq!(pushes[1]["delta"]["set"], json!([copy["sessions"][1]]));
+        });
+        (KIND.close)(8);
+    }
 
     #[test]
     fn unmirrored_desktop_uses_the_same_path_ranking_as_the_roster() {

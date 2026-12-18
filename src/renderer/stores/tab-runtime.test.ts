@@ -1,7 +1,10 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentMessage, RpcCommand, RpcResponse } from "../../shared/rpc-types";
+import { sendWithReceipt } from "../lib/prompt-delivery";
+import { createTabRpc } from "../lib/tab-rpc";
 import { type ComposerStore, useComposerStore } from "./composer";
 import { type MessagesStore, useMessagesStore } from "./messages";
+import type { QueueStore } from "./queue";
 import type { SessionStore } from "./session";
 import {
 	deleteSessionRuntime,
@@ -9,7 +12,8 @@ import {
 	setFocusedSessionRuntime,
 	withSessionRuntime,
 } from "./session-runtime-context";
-import { createTabRuntime, replaceTabRuntime } from "./tab-runtime";
+import { installTabReadyGate } from "./tab-ready-gate";
+import { createTabRuntime, holdTurnCommands, replaceTabRuntime } from "./tab-runtime";
 import type { ToolsStore } from "./tools";
 
 beforeAll(() => {
@@ -182,6 +186,49 @@ it("preserves a committed session change acknowledgement when its metadata arriv
 	expect(await runtime.command({ type: "new_session" })).toMatchObject({ success: true, data: { cancelled: false } });
 	expect(sessionRuntimeStore<SessionStore>("tab-a", "session")?.getState().sessionId).toBe("committed-session");
 });
+
+it.each(["prompt", "steer", "follow_up"] as const)(
+	"starts the %s receipt clock only when the runtime releases the turn",
+	async type => {
+		vi.useFakeTimers();
+		const runtime = createTabRuntime("tab-a");
+		const rpc = createTabRpc(runtime.command);
+		const pending = sessionRuntimeStore<MessagesStore>("tab-a", "messages")!.getState().noteOwnSend("once", []);
+		const queue = sessionRuntimeStore<QueueStore>("tab-a", "queue")!;
+		const handoff = Promise.withResolvers<void>();
+		const ready = Promise.withResolvers<void>();
+		const reply = Promise.withResolvers<RpcResponse>();
+		const sent = vi.spyOn(window.omp.rpc, "commandForTab").mockClear().mockReturnValueOnce(reply.promise);
+		const settled = vi.fn();
+		holdTurnCommands("tab-a", handoff.promise);
+		installTabReadyGate(() => ready.promise);
+		try {
+			const sending = sendWithReceipt({
+				queue,
+				pending,
+				lane: type === "follow_up" ? "followUp" : "steering",
+				request: () => (type === "follow_up" ? rpc.followUp("once") : rpc[type]("once")),
+			});
+			void sending.then(settled, settled);
+			await vi.advanceTimersByTimeAsync(31_000);
+			handoff.resolve();
+			await vi.advanceTimersByTimeAsync(31_000);
+			expect(sent).not.toHaveBeenCalled();
+			expect(settled).not.toHaveBeenCalled();
+			ready.resolve();
+			await vi.advanceTimersByTimeAsync(29_999);
+			expect(sent).toHaveBeenCalledTimes(1);
+			expect(settled).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			await expect(sending).rejects.toThrow("Prompt receipt timed out");
+		} finally {
+			handoff.resolve();
+			ready.resolve();
+			installTabReadyGate(() => null);
+			vi.useRealTimers();
+		}
+	},
+);
 
 it.each(["prompt", "steer", "follow_up"] as const)(
 	"keeps an accepted %s receipt when a recovered session changes id",

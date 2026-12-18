@@ -1675,7 +1675,9 @@ impl Lane {
                 })
                 .await
             {
-                lane.agent.transcript.hydrate_history(&lane.tab, messages);
+                lane.agent
+                    .transcript
+                    .hydrate_stock_history(&lane.tab, messages);
                 lane.agent.handoff_history = lane.agent.transcript.extract_history_messages();
             }
             while let Some(message) = messages.recv().await {

@@ -144,6 +144,21 @@ impl AgentBackend {
         important: bool,
         budget: &mut PictureBudget,
     ) -> Result<BatchNote, Fault> {
+        let mut expanded;
+        let note = if note
+            .content
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(AgentTranscriptBridge::saved_picture))
+        {
+            expanded = note.clone();
+            self.mail_store()?
+                .0
+                .expand_mail(&mut expanded)
+                .map_err(fault)?;
+            &expanded
+        } else {
+            note
+        };
         let (body, blocks) = parts(&note.content)?;
         let pictures = mail_images(blocks, self.backend)?;
         let (images, refs) = self.limit_pictures(pictures, budget)?;
@@ -273,7 +288,7 @@ impl AgentBackend {
         restoring_session: bool,
     ) -> Result<(), Fault> {
         let (store, journal) = self.mail_store()?;
-        let saved = store.catalog_history(&journal).map_err(fault)?;
+        let saved = store.catalog_mail(&journal).map_err(fault)?;
         if self.session_tokens == 0 && !saved.usage_records.is_empty() {
             for usage in &saved.usage_records {
                 self.record_usage_stats(usage);
@@ -290,7 +305,7 @@ impl AgentBackend {
                 last["usage"] = msg_usage;
             }
         }
-        if restoring_session && let Some(reading) = saved.context_reading() {
+        if restoring_session && let Some(reading) = saved.context_reading {
             self.context_usage.reading = reading;
         }
         self.mail_notes.clear();
@@ -302,10 +317,34 @@ impl AgentBackend {
         // the end, and exposing any waking mail marker that followed it in the same turn input.
         let mut anchors: HashMap<String, String> = HashMap::new();
         let mut empty_users: HashSet<usize> = HashSet::new();
+        // Index marker locations once. Most of the saved rows are tool calls or
+        // replies, and should never be visited again for each individual report.
+        let mut locations: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (idx, msg) in self.transcript.history.iter().enumerate() {
+            if msg["role"] == "user"
+                && let Some(text) = msg
+                    .pointer("/content/0/text")
+                    .or_else(|| msg.get("content"))
+                    .and_then(Value::as_str)
+            {
+                for (start, _) in text.match_indices("[momo-mail:") {
+                    if let Some((key, _)) = text[start + 1..].split_once("]\n")
+                        && let Some(mail) = saved.mail.get(key)
+                        && !mail.wakes_turn()
+                    {
+                        locations.entry(&mail.key).or_default().push(idx);
+                    }
+                }
+            }
+        }
         for mail in reports.iter().filter(|m| !m.wakes_turn()) {
+            let Some(matches) = locations.get(mail.key.as_str()) else {
+                continue;
+            };
             let marker = format!("[{}]\n", mail.key);
             let body = parts(&mail.content).ok().map(|(text, _)| text);
-            for (idx, msg) in self.transcript.history.iter_mut().enumerate() {
+            for &idx in matches {
+                let msg = &mut self.transcript.history[idx];
                 if msg["role"] != "user" {
                     continue;
                 }
@@ -373,22 +412,20 @@ impl AgentBackend {
         }
 
         // Pass 2: replace waking mail user turns in-place now that leading passive notes are gone.
-        for mail in reports.iter().filter(|m| m.wakes_turn()) {
-            let marker = format!("[{}]\n", mail.key);
-            for msg in &mut self.transcript.history {
-                if msg["role"] != "user" {
-                    continue;
-                }
-                let Some(text) = msg
+        for msg in &mut self.transcript.history {
+            if msg["role"] == "user"
+                && let Some(text) = msg
                     .pointer("/content/0/text")
                     .or_else(|| msg.get("content"))
                     .and_then(Value::as_str)
-                else {
-                    continue;
-                };
-                if text.trim_start().starts_with(&marker) {
-                    *msg = mail.message();
-                }
+                && let Some((key, _)) = text
+                    .trim_start()
+                    .strip_prefix('[')
+                    .and_then(|rest| rest.split_once("]\n"))
+                && let Some(mail) = saved.mail.get(key)
+                && mail.wakes_turn()
+            {
+                *msg = mail.message();
             }
         }
 
@@ -401,8 +438,19 @@ impl AgentBackend {
         }
 
         // Pass 3: place any remaining visible mails in chronological order at their turn boundary.
+        let present: HashSet<_> = self
+            .transcript
+            .history
+            .iter()
+            .filter_map(|row| {
+                saved
+                    .mail
+                    .get(row["entryId"].as_str()?)
+                    .map(|mail| mail.key.as_str())
+            })
+            .collect();
         for mail in &reports {
-            if !mail.is_silent() {
+            if !mail.is_silent() && !present.contains(mail.key.as_str()) {
                 let anchor = anchors.get(&mail.key).map(String::as_str);
                 let position = saved.mail_positions.get(&mail.key).copied();
                 self.insert_mail_in_order(mail, anchor, position);
@@ -420,14 +468,6 @@ impl AgentBackend {
         anchor_entry_id: Option<&str>,
         journal_position: Option<usize>,
     ) {
-        if self
-            .transcript
-            .history
-            .iter()
-            .any(|m| m["entryId"] == mail.key)
-        {
-            return;
-        }
         let message = mail.message();
         let insert_at = if let Some(anchor) = anchor_entry_id
             && let Some(pos) = self
@@ -524,13 +564,10 @@ impl AgentBackend {
         if !store.exists(&journal).map_err(fault)? {
             return Ok(Vec::new());
         }
-        let saved = store.catalog_history(&journal).map_err(fault)?;
-        Ok(crate::agent::journal::journaled_mail_ids(
-            saved.mail.values(),
-        ))
+        store.held_mail(&journal).map_err(fault)
     }
 
-    fn show_mail(&mut self, mail: &SessionMail, emit: bool) {
+    fn show_mail(&mut self, mail: &SessionMail, stored: &SessionMail) {
         if mail.is_silent() {
             return;
         }
@@ -543,13 +580,11 @@ impl AgentBackend {
             return;
         }
         let message = mail.message();
-        self.transcript.show_between_turns(message.clone());
-        if emit {
-            self.outbox
-                .push(json!({"type":"message_start","message":message}));
-            self.outbox
-                .push(json!({"type":"message_end","message":message}));
-        }
+        self.transcript.show_between_turns(stored.message());
+        self.outbox
+            .push(json!({"type":"message_start","message":message}));
+        self.outbox
+            .push(json!({"type":"message_end","message":message}));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -633,6 +668,15 @@ impl AgentBackend {
         if text.is_empty() && images.is_empty() {
             return Err(fault("Empty report"));
         }
+        if images.iter().any(|block| {
+            ["data", "dataBase64", "data_base64"].iter().any(|key| {
+                block[*key]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("momo-image:"))
+            })
+        }) {
+            return Err(fault("Expected inline report images"));
+        }
         let pictures = mail_images(images, self.backend)?;
         let (store, journal) = self.mail_store()?;
         if !store.exists(&journal).map_err(fault)? {
@@ -644,9 +688,9 @@ impl AgentBackend {
             }
             store.create_if_absent(&header).map_err(fault)?;
         }
-        let saved = store.catalog_history(&journal).map_err(fault)?;
         let key = format!("momo-mail:{}", crate::hex(&Sha256::digest(id.as_bytes())));
-        let prior = saved.mail.get(&key);
+        let previous = store.prior_mail(&journal, &key).map_err(fault)?;
+        let prior = previous.as_ref();
         let mail = SessionMail {
             key: key.clone(),
             details: details.clone(),
@@ -656,19 +700,17 @@ impl AgentBackend {
             timestamp: now_ms,
             accepted: false,
         };
-        let mail = match prior {
-            Some(prior) => prior,
-            None => {
-                store
-                    .append_entry(&journal, &mail.entry().map_err(fault)?)
-                    .map_err(fault)?;
-                &mail
-            }
+        let stored = if prior.is_none() {
+            Some(store.append_mail(&journal, &mail).map_err(fault)?)
+        } else {
+            None
         };
+        let mail = prior.unwrap_or(&mail);
         if mail.details != *details || mail.content != request["content"] || mail.wake != wake {
             return Err(fault("This report id already names another report"));
         }
-        self.show_mail(mail, true);
+        let stored = stored.as_ref().unwrap_or(mail);
+        self.show_mail(mail, stored);
         let journaled = mail.journaled();
         let mut duplicate = prior.is_some();
         if !wake
@@ -676,7 +718,7 @@ impl AgentBackend {
             && !mail.is_close_receipt()
             && !self.mail_notes.iter().any(|m| m.key == key)
         {
-            self.mail_notes.push(mail.clone());
+            self.mail_notes.push(stored.clone());
         }
         if !journaled {
             let running = self.turn_state.relock();
@@ -883,6 +925,10 @@ mod tests {
             .unwrap();
         }
         assert_eq!(lane.judge.queue.len(), 1);
+        assert!(AgentTranscriptBridge::saved_picture(
+            &lane.transcript.history[0]["content"][1]
+        ));
+        assert_eq!(lane.outbox[0]["message"]["content"], request["content"]);
         let wake = &lane.judge.queue[0].request;
         assert_eq!(wake["images"].as_array().unwrap().len(), 6);
         assert_eq!(

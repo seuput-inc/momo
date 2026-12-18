@@ -20,3 +20,17 @@ export function installTabReadyGate(next: Gate): void {
 export function tabReady(tabId: string): Promise<void> | null {
 	return gate(tabId);
 }
+
+// The RPC client returns the transport's promise unchanged. Associate the actual
+// wait with that attempt so concurrent sends cannot start one another's clocks.
+const heldTurns = new WeakMap<Promise<unknown>, Promise<void>>();
+
+export function deferTurn<T>(ready: Promise<void>, dispatch: () => Promise<T>): Promise<T> {
+	const reply = ready.then(dispatch);
+	heldTurns.set(reply, ready);
+	return reply;
+}
+
+export function turnGate(reply: Promise<unknown>): Promise<void> | undefined {
+	return heldTurns.get(reply);
+}
