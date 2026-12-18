@@ -621,6 +621,20 @@ mod tests {
     }
 
     #[test]
+    fn durable_publication_handles_a_joined_relative_path_with_slashes() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("계정 폴더");
+        let path = profile.join("antigravity-cli/antigravity-oauth-token");
+        let target = profile
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token");
+        for bytes in [b"first", b"again"] {
+            write_durable_bytes(&path, bytes, Some(0o600), 0o700).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), bytes.as_slice());
+        }
+    }
+
+    #[test]
     fn a_failed_file_sync_cannot_publish_the_staged_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("profile");

@@ -136,11 +136,21 @@ pub fn final_file_path(file: &std::fs::File) -> std::io::Result<std::path::PathB
 }
 
 // Main supplies resolved paths; pass long drive and UNC paths in the same namespace as Node.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn wide_path(path: &str) -> std::io::Result<Vec<u16>> {
     if path.contains('\0') {
         return Err(std::io::Error::from_raw_os_error(123));
     }
+    // Path::join can retain a slash inside a relative component. Win32
+    // stops translating it once we add the long-path prefix. Leave an
+    // explicit device or verbatim name in the caller's namespace.
+    let normalized;
+    let path = if path.contains('/') && !path.starts_with(r"\\?\") && !path.starts_with(r"\\.\") {
+        normalized = path.replace('/', r"\");
+        normalized.as_str()
+    } else {
+        path
+    };
     let (prefix, tail) = if path.starts_with(r"\\?\") || path.starts_with(r"\\.\") {
         ("", path)
     } else if let Some(unc) = path.strip_prefix(r"\\") {
@@ -153,6 +163,32 @@ fn wide_path(path: &str) -> std::io::Result<Vec<u16>> {
         .chain(tail.encode_utf16())
         .chain([0])
         .collect())
+}
+
+#[test]
+fn windows_file_paths_convert_separators_before_entering_the_verbatim_namespace() {
+    for (input, expected) in [
+        (r"C:\사용자\계정/도구/🔑", r"\\?\C:\사용자\계정\도구\🔑"),
+        (r"C:\plain\file", r"\\?\C:\plain\file"),
+        (
+            r"\\server\share\folder/file",
+            r"\\?\UNC\server\share\folder\file",
+        ),
+        (
+            r"//server/share/folder/file",
+            r"\\?\UNC\server\share\folder\file",
+        ),
+        (r"\\?\C:\long\file", r"\\?\C:\long\file"),
+        (r"\\?\UNC\server\share\file", r"\\?\UNC\server\share\file"),
+        (r"\\.\pipe\test", r"\\.\pipe\test"),
+    ] {
+        let units = wide_path(input).unwrap();
+        assert_eq!(
+            units,
+            expected.encode_utf16().chain([0]).collect::<Vec<_>>()
+        );
+    }
+    assert!(wide_path("C:\\bad\0name").is_err());
 }
 
 /// `fs.copyFile` on Windows uses CopyFileW, including its alternate data streams and exclusive-create behavior.

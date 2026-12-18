@@ -787,6 +787,18 @@ type "%~dp0usage.json"
         .await
         .account
         .expect("imported");
+    assert_eq!(
+        account.status,
+        crate::accounts::AccountStatus::Ready,
+        "the imported token must pass the isolated ACP sign-in probe before usage discovery"
+    );
+    assert!(
+        registry
+            .resolve_antigravity_secret(&account.id)
+            .unwrap()
+            .is_some(),
+        "the authenticated import must persist the sign-in before selecting a usage target"
+    );
     let mut target = targets(&registry, &[], false)
         .into_iter()
         .find(|t| t.account_id == account.id)
