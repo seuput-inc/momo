@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use super::routes::note_run_message;
 use super::run::RunState;
 use super::state::{
-    Ctx, Entry, Kinds, LevelKey, Opening, Pool, R, Routed, StartWait, fault, highest_subagent_level,
+    Ctx, Kinds, LevelKey, Opening, Pool, R, Routed, StartWait, fault, highest_subagent_level,
 };
 
 impl Ctx {
@@ -1088,13 +1088,14 @@ impl Ctx {
     /// One tab per session on a paired host: the host refused the tab because a tab there holds its session
     /// (`holder`, null from a host that names none).
     async fn shown_elsewhere(&self, tab: &str, holder: &Value) -> R<()> {
-        let Some((seq, device, win, file)) = self.with(|pool| {
+        let Some((seq, device, win, file, kind)) = self.with(|pool| {
             let entry = pool.entry(tab)?;
             Some((
                 entry.seq,
                 entry.device.clone()?,
                 entry.win_id,
                 entry.session_file.clone(),
+                entry.kind.clone(),
             ))
         }) else {
             return Ok(());
@@ -1108,32 +1109,34 @@ impl Ctx {
         let holder_tab = holder
             .and_then(|holder| holder.get("rtab"))
             .and_then(Value::as_str);
-        let owner = if ours {
+        if !self.with(|pool| pool.live(seq)) {
+            return Ok(());
+        }
+        self.release(tab).await?;
+        self.notify_window_tabs_changed(win).await?;
+        // The requesting window or the original holder may have closed during disposal.
+        if !self.with(|pool| pool.windows.contains_key(&win)) {
+            return Ok(());
+        }
+        let mut owner = if ours {
             self.with(|pool| {
-                let others: Vec<&Entry> = pool
+                let mut others = pool
                     .entries
                     .iter()
-                    .filter(|other| other.seq != seq && other.device.as_ref() == Some(&device))
-                    .collect();
+                    .filter(|other| other.tab_id != tab && other.device.as_ref() == Some(&device));
                 let by_holder = holder_tab.and_then(|rtab| {
-                    others
-                        .iter()
-                        .find(|other| {
-                            other.tab_id == rtab
-                                || other
-                                    .former
-                                    .as_ref()
-                                    .is_some_and(|(_, ids)| ids.iter().any(|id| id == rtab))
-                        })
-                        .copied()
+                    others.clone().find(|other| {
+                        other.tab_id == rtab
+                            || other
+                                .former
+                                .as_ref()
+                                .is_some_and(|(_, ids)| ids.iter().any(|id| id == rtab))
+                    })
                 });
                 by_holder
                     .or_else(|| {
                         file.as_ref().and_then(|file| {
-                            others
-                                .iter()
-                                .find(|other| other.session_file.as_ref() == Some(file))
-                                .copied()
+                            others.find(|other| other.session_file.as_ref() == Some(file))
                         })
                     })
                     .map(|owner| (owner.tab_id.clone(), owner.win_id))
@@ -1141,22 +1144,32 @@ impl Ctx {
         } else {
             None
         };
-        self.release(tab).await?;
-        self.notify_window_tabs_changed(win).await?;
         let closed = [tab.to_string()];
         if let Some((owner_tab, owner_win)) = &owner
             && *owner_win != win
         {
-            self.send_tab_list(win, Some(&closed), None).await?;
-            self.send_tab_list(*owner_win, None, Some(json!({"tabId": owner_tab})))
-                .await?;
-            return Ok(());
+            // A paired page must join the existing tab here. Focusing the
+            // owner's other window would leave the phone on its old session.
+            if super::windows::shares_window_tab(win, *owner_win, false) {
+                if !self.attach_viewer(win, owner_tab).await? {
+                    owner = None;
+                }
+            } else {
+                self.send_tab_list(win, Some(&closed), None).await?;
+                self.send_tab_list(*owner_win, None, Some(json!({"tabId": owner_tab})))
+                    .await?;
+                return Ok(());
+            }
         }
         let shown = match &owner {
             Some((owner_tab, _)) => json!({"tabId": owner_tab}),
             None => {
                 let mut shown = Map::new();
                 shown.insert("host".into(), Value::from(device.clone()));
+                if let Some(path) = file {
+                    shown.insert("sessionPath".into(), Value::from(path));
+                    shown.insert("kind".into(), Value::from(kind));
+                }
                 if let Some(name) = holder
                     .filter(|_| !ours)
                     .and_then(|holder| holder.get("name"))

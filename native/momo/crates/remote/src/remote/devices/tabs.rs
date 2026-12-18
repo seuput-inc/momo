@@ -238,6 +238,7 @@ struct TabSink {
     handle: u64,
     pool: u64,
     tab: String,
+    log: Events,
     out: Option<Events>,
     /// Event name → the `IPC_EVENTS` key a shown tab forwards it on (`FORWARDED_TAB_EVENTS`).
     forward: HashMap<String, String>,
@@ -248,8 +249,7 @@ impl Sink for TabSink {
     fn emit(&self, out: Out) {
         match out {
             Out::Log { step, details } => {
-                let Some(out) = &self.out else { return };
-                out.send(
+                self.log.send(
                     "remote.tab.log",
                     &json!({"tab": self.handle, "step": step, "details": details}),
                 );
@@ -884,12 +884,17 @@ impl super::Devices {
                     .and_then(|s| s.parse().ok()),
             }),
         };
-        Ok(attach(params, client, known, Owner::Desktop(self.id)))
+        Ok(attach(
+            params,
+            client,
+            known,
+            Owner::Desktop(self.id, self.events.clone()),
+        ))
     }
 }
 
 enum Owner {
-    Desktop(u64),
+    Desktop(u64, Events),
     Mirror(Events),
 }
 
@@ -899,9 +904,10 @@ fn attach(
     known_codes: Arc<HashSet<String>>,
     owner: Owner,
 ) -> u64 {
-    let (book, out) = match owner {
-        Owner::Desktop(book) => (Some(book), None),
-        Owner::Mirror(out) => (None, Some(out)),
+    // Both owners consume diagnostics. Only a mirror needs a copy of the tab stream.
+    let (book, out, log) = match owner {
+        Owner::Desktop(book, log) => (Some(book), None, log),
+        Owner::Mirror(out) => (None, Some(out.clone()), out),
     };
     // Opened again under an id the host was still to be told to close: that tab is live.
     closes_of(client.id).cancel(&params.rtab);
@@ -964,6 +970,7 @@ fn attach(
         handle,
         pool: params.pool,
         tab: params.tab,
+        log,
         out,
         forward: params.forward,
         me: Mutex::new(Weak::new()),

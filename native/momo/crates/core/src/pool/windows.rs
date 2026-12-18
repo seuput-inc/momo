@@ -332,12 +332,7 @@ impl Ctx {
         let Some((tab, owner_win)) = owner else {
             return Ok(None);
         };
-        let shared = owner_win != win
-            && (home
-                || win < 0
-                || owner_win < 0
-                || std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1"));
-        if shared {
+        if shares_window_tab(win, owner_win, home) {
             if !self.admit_window(win).await? {
                 return Ok(None);
             }
@@ -348,6 +343,75 @@ impl Ctx {
         Ok(Some(
             json!({"tabId": null, "ownerTabId": tab, "ownerWinId": owner_win, "refusal": "owned"}),
         ))
+    }
+}
+
+pub(super) fn shares_window_tab(win: i64, owner_win: i64, home: bool) -> bool {
+    owner_win != win
+        && (home
+            || win < 0
+            || owner_win < 0
+            || std::env::var("MOMO_TEST_VIEWER_WINDOWS").as_deref() == Ok("1"))
+}
+
+/// A refusal leaves the caller with no new tab. Only Held may be resolved by joining another tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AcquireRefusal {
+    Deleted,
+    Mutating,
+    Held,
+    Removing,
+    Unavailable,
+    Launch,
+    Closed,
+    Registration,
+}
+
+impl AcquireRefusal {
+    pub(super) fn for_file(
+        path: &str,
+        device: Option<&str>,
+        backend: Option<crate::agent::BackendId>,
+    ) -> Option<Self> {
+        if crate::sessions::deleted::has_of(path, device, backend) {
+            Some(Self::Deleted)
+        } else if crate::sessions::deleted::mutating(path, device) {
+            Some(Self::Mutating)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn fault(self) -> Fault {
+        let (code, message) = match self {
+            Self::Deleted => ("session_deleted", "Session was deleted"),
+            Self::Mutating => (
+                "session_mutating",
+                "This session is being changed. Try again shortly.",
+            ),
+            Self::Held => (
+                "session_starting",
+                "The host is still opening or closing this session.",
+            ),
+            Self::Removing => ("worktree_removing", "The host is removing this worktree."),
+            Self::Unavailable => (
+                "tab_unavailable",
+                "The requested tab is unavailable on the host.",
+            ),
+            Self::Launch => (
+                "session_start_failed",
+                "The host could not prepare the session to start.",
+            ),
+            Self::Closed => (
+                "tab_closed",
+                "The host closed the tab while opening this session.",
+            ),
+            Self::Registration => (
+                "session_registration_failed",
+                "The host could not register the session tab.",
+            ),
+        };
+        Fault::new(code, message)
     }
 }
 
@@ -589,24 +653,28 @@ impl Ctx {
         hosted: bool,
         backend: Option<crate::agent::BackendId>,
         query: Value,
-    ) -> R<Option<AcquireSlot>> {
+    ) -> R<Result<AcquireSlot, AcquireRefusal>> {
         // A session the user deleted never comes back as a tab, whoever asks (a layout, a marker, a reopen; a hosted
         // view names the host's own file). Main answers the rest: a handle still held, a worktree being removed. A
         // backend's native session id is blocked only by that backend's tombstone: another backend's session that
         // shares the id still opens.
-        let deleted = query["sessionPath"].as_str().is_some_and(|path| {
-            let device = if hosted { None } else { device };
-            crate::sessions::deleted::has_of(path, device, backend)
-                || crate::sessions::deleted::mutating(path, device)
-        });
+        let file = query["sessionPath"].as_str().map(str::to_owned);
+        let check_file = || {
+            file.as_deref().and_then(|path| {
+                AcquireRefusal::for_file(path, if hosted { None } else { device }, backend)
+            })
+        };
+        let mut refusal = check_file();
         // Admission checks main's held handle and may reenter the pool. Only the recovery seed present when the
         // check began can resume this acquire.
         let expected = self.with(|pool| pool.entry_any(tab).map(|entry| entry.seq));
         let cwd = query["cwd"].as_str().map(str::to_owned);
-        let mut blocked = deleted || self.ask("blocked", query).await?.as_bool() == Some(true);
+        if refusal.is_none() && self.ask("blocked", query).await?.as_bool() == Some(true) {
+            refusal = Some(AcquireRefusal::Held);
+        }
         // Check after the asynchronous admission request, just before the
         // entry is reserved. A removal may have started during that request.
-        if !blocked
+        if refusal.is_none()
             && device.is_none()
             && !hosted
             && let Some(cwd) = cwd
@@ -615,11 +683,13 @@ impl Ctx {
             let path = momo_base::fs::disk::real(&cwd)
                 .await
                 .unwrap_or_else(|| cwd.into());
-            blocked = self.with(|p| {
+            if self.with(|p| {
                 p.desktop
                     .as_ref()
                     .is_some_and(|d| d.removing.iter().any(|root| path.starts_with(root)))
-            });
+            }) {
+                refusal = Some(AcquireRefusal::Removing);
+            }
         }
         let slot = self.with(|pool| {
             let Some(at) = pool.index(tab) else {
@@ -639,13 +709,23 @@ impl Ctx {
             entry.recovering_acquire = false;
             Some(AcquireSlot::Seeded(at))
         });
-        if blocked {
+        // Realpath and the admission callback may have yielded while a local window took the file.
+        if refusal.is_none()
+            && !hosted
+            && matches!(slot, Some(AcquireSlot::New))
+            && file
+                .as_deref()
+                .is_some_and(|path| self.with(|pool| pool.find_owner(device, path).is_some()))
+        {
+            refusal = Some(AcquireRefusal::Held);
+        }
+        if let Some(reason) = check_file().or(refusal) {
             if matches!(slot, Some(AcquireSlot::Seeded(_))) {
                 self.release(tab).await?;
             }
-            return Ok(None);
+            return Ok(Err(reason));
         }
-        Ok(slot)
+        Ok(slot.ok_or(AcquireRefusal::Unavailable))
     }
 
     fn new_acquire_entry(&self, tab: String, win: i64, kind: String, status: String) -> usize {
@@ -667,11 +747,17 @@ impl Ctx {
     }
 
     /// Creates a tab on its owning window and returns whether it was acquired and whether its id is still in use.
-    pub(super) async fn acquire(
+    pub(super) async fn acquire(&self, args: Acquire, restored: Option<&Value>) -> R<(bool, bool)> {
+        let tab = args.tab.clone();
+        let acquired = self.try_acquire(args, restored).await?.is_ok();
+        Ok((acquired, self.with(|pool| pool.has(&tab))))
+    }
+
+    pub(super) async fn try_acquire(
         &self,
         mut args: Acquire,
         restored: Option<&Value>,
-    ) -> R<(bool, bool)> {
+    ) -> R<Result<(), AcquireRefusal>> {
         if let Some(saved) = restored {
             args.worktree = saved.get("worktree").filter(|v| v.is_object()).cloned();
             args.former_ids = saved["formerIds"].as_array().map(|ids| {
@@ -686,7 +772,7 @@ impl Ctx {
                 .filter(|v| !v.is_null())
                 .and_then(|v| serde_json::from_value::<crate::agent::BackendId>(v.clone()).ok())
         });
-        let Some(slot) = self
+        let slot = self
             .acquire_slot(
                 &args.tab,
                 args.win,
@@ -697,9 +783,10 @@ impl Ctx {
                     "tab": args.tab, "sessionPath": args.session_path, "device": args.device, "cwd": args.cwd,
                 }),
             )
-            .await?
-        else {
-            return Ok((false, self.with(|pool| pool.has(&args.tab))));
+            .await?;
+        let slot = match slot {
+            Ok(slot) => slot,
+            Err(reason) => return Ok(Err(reason)),
         };
         let tab = args.tab;
         let effective_account_id = args.account_id.clone().or_else(|| {
@@ -894,7 +981,7 @@ impl Ctx {
                         if args.agent_opened && self.with(|pool| pool.desktop.is_some()) {
                             return Err(error);
                         }
-                        return Ok((false, self.with(|pool| pool.has(&tab))));
+                        return Ok(Err(AcquireRefusal::Launch));
                     }
                 };
                 let status = spawned["status"].as_str().unwrap_or("asleep").to_string();
@@ -910,7 +997,7 @@ impl Ctx {
                     )),
                 };
                 let Some(at) = at else {
-                    return Ok((false, self.with(|pool| pool.has(&tab))));
+                    return Ok(Err(AcquireRefusal::Closed));
                 };
                 self.with(|pool| {
                     let entry = &mut pool.entries[at];
@@ -1014,12 +1101,11 @@ impl Ctx {
         if bound || args.agent_opened {
             self.push_opener(&tab);
         }
-        if args.session_path.as_deref().is_some_and(|path| {
-            crate::sessions::deleted::mutating(path, args.device.as_deref())
-                || crate::sessions::deleted::has_of(path, args.device.as_deref(), effective_backend)
+        if let Some(reason) = args.session_path.as_deref().and_then(|path| {
+            AcquireRefusal::for_file(path, args.device.as_deref(), effective_backend)
         }) {
             self.cancel_local_acquire(&tab, seq).await?;
-            return Ok((false, self.with(|pool| pool.has(&tab))));
+            return Ok(Err(reason));
         }
         if local && args.agent_opened && self.out.id() == super::DESKTOP {
             self.begin_worker_setup(&tab, &args.cwd);
@@ -1038,7 +1124,11 @@ impl Ctx {
         if local && outcome.is_err() {
             self.cancel_local_acquire(&tab, seq).await?;
         }
-        Ok(self.with(|pool| (outcome.is_ok() && pool.live(seq), pool.has(&tab))))
+        Ok(match outcome {
+            Err(_) => Err(AcquireRefusal::Registration),
+            Ok(()) if !self.with(|pool| pool.live(seq)) => Err(AcquireRefusal::Closed),
+            Ok(()) => Ok(()),
+        })
     }
 
     /// `acquireHostedView`: false when the session was deleted.
@@ -1051,7 +1141,7 @@ impl Ctx {
         reading: Option<Value>,
         session_path: String,
     ) -> R<bool> {
-        let Some(slot) = self
+        let Ok(slot) = self
             .acquire_slot(
                 &tab,
                 win,

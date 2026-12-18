@@ -426,6 +426,22 @@ async fn a_local_acquire_cannot_take_back_a_closed_reservation() {
 }
 
 #[tokio::test]
+async fn an_owner_registering_during_admission_prevents_a_second_launch() {
+    let mut main = Main::start(opts()).await;
+    let (request, held) = main.hold_acquire("late", "blocked").await;
+    let file = "/s/original";
+    assert_eq!(
+        main.acquire("winner", 2, Some(file), true).await["ok"],
+        true
+    );
+    main.reply_ask(&held, json!(false)).await;
+    let frame = main.reply_to(request, |_| false).await.unwrap();
+    assert_eq!(frame["result"]["ok"], false);
+    assert_eq!(main.asks("spawn"), 1);
+    assert_eq!(main.owner(file, None).await["tabId"], "winner");
+}
+
+#[tokio::test]
 async fn a_replayed_acquire_can_only_claim_the_seed_it_checked() {
     let mut main = Main::start(opts()).await;
     let seed = |file: &str| {

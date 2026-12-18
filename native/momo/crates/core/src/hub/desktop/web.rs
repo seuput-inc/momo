@@ -385,7 +385,7 @@ pub(super) fn peer_request(
     method: String,
     params: Value,
     wire: crate::remote::devices::routes::WireRequest,
-) -> crate::server::Closing<'static, R<Value>> {
+) -> crate::server::Closing<'static, crate::remote::devices::routes::PeerReply> {
     Box::pin(async move {
         let svc = active()
             .filter(|svc| svc.events.same_output(&events))
@@ -395,29 +395,42 @@ pub(super) fn peer_request(
                 return Ok(json!({"url":crate::tailscale::mobile_state()?["url"]}));
             }
             name if name.starts_with("host.bots.") => {
-                return bots::request(events, peer, method, params, wire).await;
+                return bots::request(events, peer, method, params, wire)
+                    .await
+                    .map_err(Into::into);
             }
             name if name.starts_with("sessions.") => {
-                return sessions::request(events, peer, method, params).await;
+                return sessions::request(events, peer, method, params)
+                    .await
+                    .map_err(Into::into);
             }
             name if name.starts_with("host.git.") => {
-                return super::peer_services::git(name, params).await;
+                return super::peer_services::git(name, params)
+                    .await
+                    .map_err(Into::into);
             }
             "host.item.backend" => {
                 return crate::pool::paired_worker_backend(
                     &crate::accounts::shared_registry(),
                     &params,
-                );
+                )
+                .map_err(Into::into);
             }
             "host.item.artifact" | "host.artifacts.read" => {
-                return svc.artifact(&method, &peer, params, wire.link).await;
+                return svc
+                    .artifact(&method, &peer, params, wire.link)
+                    .await
+                    .map_err(Into::into);
             }
             "host.modelSetup.run"
             | "host.modelSetup.status"
             | "host.modelSetup.abort"
             | "host.bench.abort"
             | "host.bench.run" => {
-                return svc.paired_run(&method, peer, params, wire).await;
+                return svc
+                    .paired_run(&method, peer, params, wire)
+                    .await
+                    .map_err(Into::into);
             }
             "host.projects.command" => {
                 return crate::routines::sidebar_projects::ipc_command(
@@ -425,14 +438,14 @@ pub(super) fn peer_request(
                     vec![params["request"].clone()],
                 )
                 .await?
-                .ok_or_else(Fault::cancelled);
+                .ok_or_else(|| Fault::cancelled().into());
             }
             "host.accounts" => {
                 return Ok(
                     svc.call("ipc.call", account_call(&peer, &params)?).await?["value"].take(),
                 );
             }
-            "terminal.shells" => return crate::stock::terminal_shells().await,
+            "terminal.shells" => return crate::stock::terminal_shells().await.map_err(Into::into),
             name if name.starts_with("tab.")
                 || name.starts_with("host.previewRelay.")
                 || name.starts_with("host.portTunnel.")
@@ -453,7 +466,8 @@ pub(super) fn peer_request(
                     svc.opts["cwd"].as_str().unwrap_or_default(),
                     svc.opts["locale"].as_str().unwrap_or_default(),
                 )
-                .await;
+                .await
+                .map_err(Into::into);
             }
             "workspace.default" => (
                 "fs.defaultWorkspace",
@@ -491,7 +505,7 @@ pub(super) fn peer_request(
                     "host.memory.push" => "memsync.servePush",
                     "host.memory.conclusions.pull" => "memsync.serveConclusionPull",
                     "host.memory.conclusions.push" => "memsync.serveConclusionPush",
-                    _ => return Err(Fault::invalid_params("Unknown peer operation")),
+                    _ => return Err(Fault::invalid_params("Unknown peer operation").into()),
                 };
                 let server = crate::aimemory::service::ready_server(&events)
                     .map(|s| json!({"url":s.url,"dataDir":s.data_dir}));
@@ -501,7 +515,7 @@ pub(super) fn peer_request(
                 )
             }
         };
-        dispatch(rpc, args, events).await
+        dispatch(rpc, args, events).await.map_err(Into::into)
     })
 }
 

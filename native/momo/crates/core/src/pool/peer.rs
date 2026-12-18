@@ -3,8 +3,17 @@
 //! The pool owns process lifetime, file exclusivity, questions and run state.
 mod preview;
 mod reports;
-use super::{Ctx, DESKTOP, R, no_desktop, on_pool, windows::Acquire};
-use crate::remote::{self, devices::routes::WireRequest};
+use super::{
+    Ctx, DESKTOP, R, no_desktop, on_pool,
+    windows::{Acquire, AcquireRefusal},
+};
+use crate::remote::{
+    self,
+    devices::{
+        routes::{PeerReply, WireRequest},
+        tab::LinkError,
+    },
+};
 use crate::server::{Events, Fault, Scope};
 pub(super) use reports::{receive_report, report};
 use serde_json::{Value, json};
@@ -396,13 +405,145 @@ fn session_path<'a>(p: &'a Value, host: &str) -> R<Option<&'a str>> {
 }
 
 fn check_deleted(path: Option<&str>) -> R<()> {
-    if path.is_some_and(|file| {
-        crate::sessions::deleted::has_of(file, None, None)
-            || crate::sessions::deleted::mutating(file, None)
-    }) {
-        return Err(Fault::new("session_deleted", "Session was deleted"));
+    if let Some(reason) = path.and_then(|path| AcquireRefusal::for_file(path, None, None)) {
+        return Err(reason.fault());
     }
     Ok(())
+}
+
+/// Return an existing local tab to view, or None after acquiring our own deferred lane.
+async fn acquire_or_join(
+    ctx: &Ctx,
+    id: u64,
+    path: Option<&str>,
+    link: u64,
+    params: &Value,
+    caller: &crate::ipc::IpcContext,
+) -> R<Option<String>> {
+    let mut file = path.map(str::to_string);
+    let mut kind = params["kind"].as_str().unwrap_or("agent").to_string();
+    let mut cwd = params["cwd"].as_str().unwrap_or_default().to_string();
+
+    if let Some(reference) = path
+        && (reference.starts_with("momo-live:") || reference.starts_with("momo-journal:"))
+    {
+        let row = crate::sessions::ipc::catalog_row(caller.clone(), reference).await?;
+        if let Some(live) = row["ownerTabId"]
+            .as_str()
+            .filter(|_| row["liveRef"].is_string())
+        {
+            if !remote::has_link(link) {
+                return Err(missing());
+            }
+            check_deleted(path)?;
+            return Ok(Some(live.to_string()));
+        }
+        file = Some(row["path"].as_str().ok_or_else(missing)?.to_string());
+    }
+    use crate::ipc::tabs::opening;
+    let mut backend = params
+        .get("backend")
+        .map(|b| serde_json::from_value(b.clone()).map_err(|_| invalid()))
+        .transpose()?;
+    let mut resume_handle = opening::resume(params, file.as_deref(), backend)?;
+    // Only a handle recovered here may select a local account for a peer.
+    let mut account_id = None;
+    if resume_handle.is_none()
+        && let Some(path) = file.as_deref()
+        && let Some(handle) = opening::owner_resume(caller, path, backend).await?
+    {
+        file = Some(handle.native_id.clone());
+        backend = Some(handle.backend);
+        account_id = handle.account_id().map(str::to_owned);
+        resume_handle = Some(handle);
+    }
+    if let Some(handle) = &resume_handle {
+        if let Some(folder) = &handle.cwd {
+            cwd = folder.to_string_lossy().into_owned();
+        }
+    } else if let Some(file) = file.as_deref() {
+        let info = crate::sessions::ipc::stored_folder(caller, file).await?;
+        if info["missing"] == true && info["kind"] != "chat" {
+            return Err(Fault::new(
+                "session_folder_missing",
+                "The folder this session belongs in no longer exists",
+            ));
+        }
+        if let Some(folder) = info["folder"].as_str().filter(|_| info["kind"] != "chat") {
+            cwd = folder.to_owned();
+        }
+        if let Some(k) = info["kind"].as_str() {
+            kind = k.to_owned();
+        }
+    }
+    if cwd.is_empty() {
+        let workspace = crate::hub::desktop::call_desktop(
+            "fs.defaultWorkspace",
+            json!({"home":momo_base::paths::momo_home(),"create":true}),
+        )
+        .await?;
+        cwd = workspace.as_str().ok_or_else(invalid)?.to_string();
+    }
+    let cwd = directory(&cwd).await?;
+    // A deletion or link close can win while stock reads the session header.
+    if !remote::has_link(link) {
+        return Err(missing());
+    }
+    check_deleted(path)?;
+    ctx.with(|p| {
+        p.windows.entry(HOST).or_default();
+    });
+    let fresh = params["fresh"] == true && file.is_none();
+    let title = remote::devices::tab::saved_title(
+        params.get("sessionTitle"),
+        params.get("sessionTitleSource"),
+    );
+    let restored = title
+        .as_ref()
+        .map(|(text, source)| json!({"title":text,"titleSource":source}));
+    let args = Acquire {
+        win: HOST,
+        tab: format!("hosted-{id}"),
+        cwd,
+        kind,
+        fresh,
+        title: title.map(|(text, _)| text),
+        session_path: file,
+        defer_start: true,
+        backend,
+        account_id,
+        resume_handle,
+        worker_route: params.get("workerRoute").filter(|_| fresh).cloned(),
+        ..Default::default()
+    };
+    acquire_target(ctx, args, restored.as_ref(), path, link).await
+}
+
+// The file may differ from the catalog reference used for the gate.
+// A window may have registered it during the header or directory lookup.
+async fn acquire_target(
+    ctx: &Ctx,
+    args: Acquire,
+    restored: Option<&Value>,
+    path: Option<&str>,
+    link: u64,
+) -> R<Option<String>> {
+    let resolved = args.session_path.clone();
+    match ctx.try_acquire(args, restored).await? {
+        Ok(()) => Ok(None),
+        Err(AcquireRefusal::Held) => {
+            if !remote::has_link(link) {
+                return Err(missing());
+            }
+            check_deleted(path)?;
+            resolved
+                .as_deref()
+                .and_then(|file| ctx.view_target(file).as_str().map(str::to_owned))
+                .map(Some)
+                .ok_or_else(|| AcquireRefusal::Held.fault())
+        }
+        Err(reason) => Err(reason.fault()),
+    }
 }
 
 async fn open(
@@ -412,9 +553,9 @@ async fn open(
     link: u64,
     params: &Value,
     caller: &crate::ipc::IpcContext,
-) -> R<Value> {
+) -> PeerReply {
     if params.get("ownerDeviceId").is_some_and(|v| v != host) {
-        return Err(blocked());
+        return Err(blocked().into());
     }
     if params
         .get("kind")
@@ -424,7 +565,7 @@ async fn open(
             .get("cwd")
             .is_some_and(|v| v.as_str().is_none_or(|s| s.contains('\0')))
     {
-        return Err(invalid());
+        return Err(invalid().into());
     }
     if let Some(route) = params.get("workerRoute")
         && (route["slot"]
@@ -439,7 +580,7 @@ async fn open(
                     .any(|(key, _)| role.as_str() == Some(*key))
             }))
     {
-        return Err(invalid());
+        return Err(invalid().into());
     }
     let path = session_path(params, host)?;
     let gate = path.map(|file| ctx.open_gate(None, file));
@@ -449,14 +590,21 @@ async fn open(
         None
     };
     check_deleted(path)?;
+    if !remote::has_link(link) {
+        return Err(missing().into());
+    }
+    if TABS.with_borrow_mut(|b| b.ended.remove(key)) {
+        return Err(LinkError::new(
+            "view_ended",
+            "The host window closed this session",
+        ));
+    }
+    let id = remote::next_id();
     let mut target = path.and_then(|s| ctx.view_target(s).as_str().map(str::to_owned));
-    let existing = TABS.with_borrow_mut(|b| -> R<_> {
-        if b.ended.remove(key) {
-            return Err(Fault::new(
-                "view_ended",
-                "The host window closed this session",
-            ));
-        }
+    if target.is_none() && !TABS.with_borrow(|b| b.views.contains_key(key)) {
+        target = acquire_or_join(ctx, id, path, link, params, caller).await?;
+    }
+    let existing = TABS.with_borrow_mut(|b| -> Result<_, LinkError> {
         if !b.views.contains_key(key)
             && let Some(tab) = &target
             && let Some(old) = b
@@ -466,10 +614,12 @@ async fn open(
                 .map(|(k, _)| k.clone())
         {
             if b.views[&old].link.is_some() {
-                return Err(Fault::new(
+                let mut refusal = LinkError::new(
                     "session_open_in_tab",
                     "Session is already open on this device",
-                ));
+                );
+                refusal.holder = Some(json!({"device":old.0, "rtab":old.1, "name":""}));
+                return Err(refusal);
             }
             if let Some(mut view) = b.views.remove(&old) {
                 preview::forget(view.id);
@@ -481,7 +631,7 @@ async fn open(
             return Ok(None);
         };
         if v.link.is_some_and(|old| old > link) {
-            return Err(missing());
+            return Err(missing().into());
         }
         if v.link != Some(link) {
             v.detach();
@@ -493,120 +643,13 @@ async fn open(
     let (tab, id, owner) = if let Some(existing) = existing {
         existing
     } else {
-        let id = remote::next_id();
-        let owner = target.is_none();
-        if owner {
-            let tab = format!("hosted-{id}");
-            let mut file = path.map(str::to_string);
-            let mut kind = params["kind"].as_str().unwrap_or("agent").to_string();
-            let mut cwd = params["cwd"].as_str().unwrap_or_default().to_string();
-
-            if let Some(reference) = path
-                && (reference.starts_with("momo-live:") || reference.starts_with("momo-journal:"))
-            {
-                let row = crate::sessions::ipc::catalog_row(caller.clone(), reference).await?;
-                if let Some(live) = row["ownerTabId"]
-                    .as_str()
-                    .filter(|_| row["liveRef"].is_string())
-                {
-                    target = Some(live.to_string());
-                } else {
-                    file = Some(row["path"].as_str().ok_or_else(missing)?.to_string());
-                }
-            }
-            if target.is_none() {
-                use crate::ipc::tabs::opening;
-                let mut backend = params
-                    .get("backend")
-                    .map(|b| serde_json::from_value(b.clone()).map_err(|_| invalid()))
-                    .transpose()?;
-                let mut resume_handle = opening::resume(params, file.as_deref(), backend)?;
-                // Only a handle recovered here may select a local account for a peer.
-                let mut account_id = None;
-                if resume_handle.is_none()
-                    && let Some(path) = file.as_deref()
-                    && let Some(handle) = opening::owner_resume(caller, path, backend).await?
-                {
-                    file = Some(handle.native_id.clone());
-                    backend = Some(handle.backend);
-                    account_id = handle.account_id().map(str::to_owned);
-                    resume_handle = Some(handle);
-                }
-                if let Some(handle) = &resume_handle {
-                    if let Some(folder) = &handle.cwd {
-                        cwd = folder.to_string_lossy().into_owned();
-                    }
-                } else if let Some(file) = file.as_deref() {
-                    let info = crate::sessions::ipc::stored_folder(caller, file).await?;
-                    if info["missing"] == true && info["kind"] != "chat" {
-                        return Err(Fault::new(
-                            "session_folder_missing",
-                            "The folder this session belongs in no longer exists",
-                        ));
-                    }
-                    if let Some(folder) = info["folder"].as_str().filter(|_| info["kind"] != "chat")
-                    {
-                        cwd = folder.to_owned();
-                    }
-                    if let Some(k) = info["kind"].as_str() {
-                        kind = k.to_owned();
-                    }
-                }
-                if cwd.is_empty() {
-                    let workspace = crate::hub::desktop::call_desktop(
-                        "fs.defaultWorkspace",
-                        json!({"home":momo_base::paths::momo_home(),"create":true}),
-                    )
-                    .await?;
-                    cwd = workspace.as_str().ok_or_else(invalid)?.to_string();
-                }
-                let cwd = directory(&cwd).await?;
-                // A deletion or link close can win while stock reads the session header.
-                if !remote::has_link(link) {
-                    return Err(missing());
-                }
-                check_deleted(path)?;
-                ctx.with(|p| {
-                    p.windows.entry(HOST).or_default();
-                });
-                let fresh = params["fresh"] == true && file.is_none();
-                let title = remote::devices::tab::saved_title(
-                    params.get("sessionTitle"),
-                    params.get("sessionTitleSource"),
-                );
-                let restored = title
-                    .as_ref()
-                    .map(|(text, source)| json!({"title":text,"titleSource":source}));
-                let args = Acquire {
-                    win: HOST,
-                    tab: tab.clone(),
-                    cwd,
-                    kind,
-                    fresh,
-                    title: title.map(|(text, _)| text),
-                    session_path: file,
-                    defer_start: true,
-                    backend,
-                    account_id,
-                    resume_handle,
-                    worker_route: params.get("workerRoute").filter(|_| fresh).cloned(),
-                    ..Default::default()
-                };
-                if !ctx.acquire(args, restored.as_ref()).await?.0 {
-                    return Err(Fault::new(
-                        "session_open_in_tab",
-                        "Could not acquire the session on this host",
-                    ));
-                }
-            }
-        }
         let owner = target.is_none();
         let tab = target.unwrap_or_else(|| format!("hosted-{id}"));
         if !ctx.with(|p| {
             p.entry(&tab)
                 .is_some_and(|e| e.device.is_none() && !e.hosted_view)
         }) {
-            return Err(missing());
+            return Err(missing().into());
         }
         TABS.with_borrow_mut(|b| {
             b.views.insert(
@@ -827,7 +870,7 @@ pub(crate) async fn request(
     method: String,
     params: Value,
     wire: WireRequest,
-) -> R<Value> {
+) -> PeerReply {
     on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move {
             serve(
@@ -853,12 +896,12 @@ async fn serve(
     method: String,
     params: Value,
     wire: WireRequest,
-) -> R<Value> {
+) -> PeerReply {
     let profile = ctx
         .with(|p| p.desktop.as_ref().map(|d| d.profile.clone()))
         .ok_or_else(no_desktop)?;
     if !remote::has_link(wire.link) || !crate::hub::desktop::owns_peer(&events, &profile) {
-        return Err(missing());
+        return Err(missing().into());
     }
     if method == "tabs.kept" {
         return Ok(kept(&ctx, &peer));
@@ -868,7 +911,7 @@ async fn serve(
         .filter(|s| (1..=128).contains(&s.encode_utf16().count()))
         .ok_or_else(invalid)?;
     if rtab.starts_with("item-") {
-        return Err(blocked());
+        return Err(blocked().into());
     }
     let caller = crate::ipc::IpcContext {
         user_data: Some(profile),
@@ -885,7 +928,7 @@ async fn serve(
     let gate = gate(&key);
     let guard = gate.lock().await;
     if !remote::has_link(wire.link) {
-        return Err(missing());
+        return Err(missing().into());
     }
     if method == "tab.open" {
         let result = open(&ctx, &host, &key, wire.link, &params, &caller).await;
@@ -946,11 +989,15 @@ async fn serve(
             || name.starts_with("host.files.") =>
         {
             drop(guard);
-            return crate::ipc::fs::serve_peer(name, cwd, params, wire.link, &caller, events).await;
+            return crate::ipc::fs::serve_peer(name, cwd, params, wire.link, &caller, events)
+                .await
+                .map_err(Into::into);
         }
         name if name.starts_with("host.previewRelay.") || name.starts_with("host.portTunnel.") => {
             drop(guard);
-            return preview::request(&ctx, &tab, id, wire.link, name, &params).await;
+            return preview::request(&ctx, &tab, id, wire.link, name, &params)
+                .await
+                .map_err(Into::into);
         }
         "tab.start" => {
             ctx.ensure_started(&tab).await?;
@@ -993,7 +1040,7 @@ async fn serve(
                 .get("sessionPath")
                 .is_some_and(|v| v.as_str() != session.as_deref())
             {
-                return Err(blocked());
+                return Err(blocked().into());
             }
             let folder = match params.get("cwd") {
                 Some(v) => Some(directory(v.as_str().ok_or_else(invalid)?).await?),
@@ -1019,10 +1066,10 @@ async fn serve(
         "tab.sideChannel" => {
             let frame = &params["frame"];
             if frame["type"] == "workerReportResult" {
-                return reports::answer(&key, frame);
+                return reports::answer(&key, frame).map_err(Into::into);
             }
             if frame["type"] != "extension_ui_response" || !frame["id"].is_string() {
-                return Err(blocked());
+                return Err(blocked().into());
             }
             drop(guard);
             ctx.answer_from_device(&tab, frame, id).await?;
@@ -1030,7 +1077,7 @@ async fn serve(
         "tab.command" => {
             let cmd = &params["command"];
             if !cmd["type"].as_str().is_some_and(|s| !s.is_empty()) {
-                return Err(invalid());
+                return Err(invalid().into());
             }
             // Control tools use the authenticated rtab just like a page turn.
             // Never let the wire select an internal command, managed item or lane.
@@ -1041,7 +1088,7 @@ async fn serve(
                 let worker = cmd["type"] == "agent_control_worker";
                 if worker && !TABS.with_borrow(|book| book.views.get(&key).is_some_and(|v| v.fresh))
                 {
-                    return Err(blocked());
+                    return Err(blocked().into());
                 }
                 let allowed = if worker {
                     ["type", "from", "worktree"]
@@ -1052,14 +1099,14 @@ async fn serve(
                     .as_object()
                     .is_none_or(|fields| fields.keys().any(|k| !allowed.contains(&k.as_str())))
                 {
-                    return Err(blocked());
+                    return Err(blocked().into());
                 }
                 let text = if worker { "from" } else { "message" };
                 if cmd[text].as_str().is_none_or(|s| s.trim().is_empty())
                     || cmd.get("worktree").is_some_and(|v| v != false)
                     || cmd.get("images").is_some_and(|v| !v.is_array())
                 {
-                    return Err(invalid());
+                    return Err(invalid().into());
                 }
                 if crate::hub::desktop::uses_model(cmd) {
                     crate::hub::desktop::bots::reserve(
@@ -1091,7 +1138,7 @@ async fn serve(
             }
             if cmd["type"] == "agent_control_attachment" {
                 if !reports::requested_attachment(&key, cmd) {
-                    return Err(blocked());
+                    return Err(blocked().into());
                 }
                 drop(guard);
                 return super::desktop_control::command(
@@ -1100,7 +1147,8 @@ async fn serve(
                     cmd.clone(),
                     crate::sidecar::COMMAND_TIMEOUT,
                 )
-                .await;
+                .await
+                .map_err(Into::into);
             }
             // The delivery receipt lives in the host's lane, never in the viewer.
             // Accept only the read for the tab resolved on this authenticated link.
@@ -1121,7 +1169,8 @@ async fn serve(
                     json!({"type":"agent_control_sent","marks":marks}),
                     std::time::Duration::from_secs(30),
                 )
-                .await;
+                .await
+                .map_err(Into::into);
             }
             let request = json!({"tabId":tab,"command":cmd,"timeoutMs":params["timeoutMs"]});
             if cmd["type"] == "login_cancel"
@@ -1134,7 +1183,7 @@ async fn serve(
                     })
                 })
             {
-                return Err(blocked());
+                return Err(blocked().into());
             }
             let provider = if cmd["type"] == "login" {
                 let provider = cmd["providerId"]
@@ -1184,10 +1233,12 @@ async fn serve(
             if let Some(provider) = provider {
                 sign_in(&ctx, &tab, false, provider);
             }
-            return result;
+            return result.map_err(Into::into);
         }
         "tab.cancelWait" | "tab.continueCut" | "tab.dismissCut" => {
-            return super::desktop_resume::peer_step(&ctx, &method[4..], &tab).await;
+            return super::desktop_resume::peer_step(&ctx, &method[4..], &tab)
+                .await
+                .map_err(Into::into);
         }
         "tab.syncImageGeneration" => {
             drop(guard);
@@ -1201,7 +1252,9 @@ async fn serve(
         }
         "host.signIn.callback" => {
             drop(guard);
-            return super::desktop_paired::sign_in_callback(&ctx, &tab, &params).await;
+            return super::desktop_paired::sign_in_callback(&ctx, &tab, &params)
+                .await
+                .map_err(Into::into);
         }
         "terminal.request" => {
             let op = &params["operation"];
@@ -1209,7 +1262,7 @@ async fn serve(
                 || op.get("ssh").is_some()
                 || op.get("program").is_some()
             {
-                return Err(invalid());
+                return Err(invalid().into());
             }
             let terminals = crate::terminal::local();
             let owner = format!("peer:{id}");
@@ -1229,9 +1282,10 @@ async fn serve(
                     binding,
                     momo_base::clock::now_ms() as i64,
                 )
-                .await;
+                .await
+                .map_err(Into::into);
         }
-        _ => return Err(blocked()),
+        _ => return Err(blocked().into()),
     }
     Ok(Value::Null)
 }
@@ -1369,6 +1423,71 @@ pub(crate) async fn test_close() {
 mod tests {
     use super::*;
     use crate::remote::devices::routes::Loopback;
+
+    #[tokio::test]
+    async fn late_window_owner_is_joined_and_other_acquire_failures_never_point_to_a_tab() {
+        let home = tempfile::tempdir().unwrap();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        let instance = remote::next_id();
+        crate::hub::open_local(
+            &super::super::KIND,
+            instance,
+            &json!({}),
+            crate::hub::Local {
+                ask: |id, q, item| {
+                    let result = match (q, item["tab"].as_str()) {
+                        ("blocked", Some("raced")) => {
+                            // The previous owner lookup saw nothing. A window registers the
+                            // resolved file before the earlier negative admission reply arrives.
+                            super::super::ctx_of(id)
+                                .unwrap()
+                                .seed(&[json!({"tab":"local","win":1,"sessionFile":"thread"})]);
+                            Ok(json!(false))
+                        }
+                        ("spawn", Some("launch")) | ("acquired", Some("register")) => {
+                            Err(Fault::internal("private host failure"))
+                        }
+                        ("spawn", Some("raced")) => panic!("a second lane was started"),
+                        _ => Ok(Value::Null),
+                    };
+                    Box::pin(async move { result })
+                },
+                push: |_, _| {},
+            },
+        )
+        .unwrap();
+        let ctx = super::super::ctx_of(instance).unwrap();
+        let attempt = |tab: &str, file: &str| {
+            acquire_target(
+                &ctx,
+                Acquire {
+                    tab: tab.into(),
+                    win: HOST,
+                    session_path: Some(file.into()),
+                    defer_start: true,
+                    ..Default::default()
+                },
+                None,
+                Some("catalog-ref"),
+                wire.link,
+            )
+        };
+        assert_eq!(
+            attempt("raced", "thread").await.unwrap().as_deref(),
+            Some("local")
+        );
+        for (tab, code) in [
+            ("launch", "session_start_failed"),
+            ("register", "session_registration_failed"),
+        ] {
+            let error = attempt(tab, "other").await.unwrap_err();
+            assert_eq!(error.code, code);
+            assert!(!error.message.contains("private"));
+            assert!(ctx.with(|p| !p.has(tab) && p.find_owner(None, "other").is_none()));
+        }
+        super::super::close(instance);
+    }
 
     #[tokio::test]
     async fn fanout_targets_only_the_live_views_of_the_emitting_tab() {
