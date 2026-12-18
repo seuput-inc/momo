@@ -340,7 +340,7 @@ impl AdapterRegistry {
         if !store.exists(&journal_id)? {
             return Ok(Vec::new());
         }
-        let saved = store.catalog_history(&journal_id)?;
+        let saved = store.catalog_mail(&journal_id)?;
         Ok(super::journal::journaled_mail_ids(saved.mail.values()))
     }
 

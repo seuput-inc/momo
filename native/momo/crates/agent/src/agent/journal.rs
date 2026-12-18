@@ -428,6 +428,14 @@ impl ContextReading {
     }
 }
 
+/// The facts the sidecar needs when restoring or accepting mail in an open conversation.
+pub struct JournalMail {
+    pub mail: BTreeMap<String, SessionMail>,
+    pub mail_positions: HashMap<String, usize>,
+    pub usage_records: Vec<TokenUsage>,
+    pub context_reading: Option<ContextReading>,
+}
+
 /// Reconstructed in-memory state after replaying a Direct API session journal from disk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JournalSnapshot {
@@ -456,14 +464,20 @@ pub struct JournalSnapshot {
     pub last_turn_outcome: Option<TurnCheckpointOutcome>,
 }
 
+fn reply_model(message: &ConversationMessage) -> Option<&str> {
+    if message.role != ConversationRole::Assistant {
+        return None;
+    }
+    concrete_model(message.reply.as_ref()?.model.as_deref()?)
+}
+
 impl JournalSnapshot {
     /// The header names the model at creation. A later reply records a change made in the same chat.
     pub fn last_model(&self) -> Option<&str> {
         self.messages
             .iter()
             .rev()
-            .filter(|msg| msg.role == ConversationRole::Assistant)
-            .find_map(|msg| concrete_model(msg.reply.as_ref()?.model.as_deref()?))
+            .find_map(reply_model)
             .or_else(|| self.model.as_deref().and_then(concrete_model))
     }
 
@@ -1288,7 +1302,7 @@ impl JournalStore {
         });
         files.append(&path, &entries[0], encode_batch(&entries)?, true)?;
         for entry in entries {
-            apply_entry(snapshot, entry);
+            apply_entry(snapshot, entry, &mut Replay::History);
         }
         Ok(added)
     }
@@ -1579,7 +1593,7 @@ impl JournalStore {
         if !handle.compatible_with_account(account) {
             return None;
         }
-        let snapshot = self.catalog_history(&handle.journal_id()?).ok()?;
+        let snapshot = self.catalog_state(&handle.journal_id()?).ok()?;
         if snapshot.backend != Some(handle.backend)
             || snapshot
                 .metadata
@@ -1609,9 +1623,33 @@ impl JournalStore {
     }
 
     pub fn catalog_history(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
+        self.catalog_read(id, Replay::History)
+    }
+
+    fn catalog_read(&self, id: &str, replay: Replay) -> Result<JournalSnapshot, AgentError> {
         let _files = JournalFiles::enter(&self.path_for(id)?)?;
         let (_, file) = self.verified_catalog_file(id)?;
-        Ok(replay_journal(id, file)?.0)
+        Ok(read_journal(id, file, replay)?.0)
+    }
+
+    fn catalog_state(&self, id: &str) -> Result<JournalSnapshot, AgentError> {
+        self.catalog_read(
+            id,
+            Replay::State {
+                messages: 0,
+                last_reply: None,
+            },
+        )
+    }
+
+    pub fn catalog_mail(&self, id: &str) -> Result<JournalMail, AgentError> {
+        let state = self.catalog_state(id)?;
+        Ok(JournalMail {
+            context_reading: state.context_reading(),
+            mail: state.mail,
+            mail_positions: state.mail_positions,
+            usage_records: state.usage_records,
+        })
     }
 
     /// Persist a displayed title on its own journal under the same lock as appends.
@@ -1989,6 +2027,25 @@ fn replay_journal(
     journal_id: &str,
     file: impl Read,
 ) -> Result<(JournalSnapshot, Option<u64>), AgentError> {
+    read_journal(journal_id, file, Replay::History)
+}
+
+// Mail and model lookups often run with the full transcript already in memory.
+// Validate every line and follow the same checkpoint and mail rules, but release
+// each message (including pictures and tool output) before reading the next.
+enum Replay {
+    History,
+    State {
+        messages: usize,
+        last_reply: Option<String>,
+    },
+}
+
+fn read_journal(
+    journal_id: &str,
+    file: impl Read,
+    mut replay: Replay,
+) -> Result<(JournalSnapshot, Option<u64>), AgentError> {
     let mut input = BufReader::with_capacity(64 * 1024, file);
     let mut snapshot = JournalSnapshot::empty(journal_id);
     let mut line = Vec::new();
@@ -2020,7 +2077,7 @@ fn replay_journal(
                         ),
                     });
                 }
-                apply_entry(&mut snapshot, entry);
+                apply_entry(&mut snapshot, entry, &mut replay);
                 valid_end += len as u64;
             }
             Err(reason) => {
@@ -2028,6 +2085,13 @@ fn replay_journal(
                 snapshot.discarded_lines += 1;
             }
         }
+    }
+    if let Replay::State {
+        last_reply: Some(model),
+        ..
+    } = replay
+    {
+        snapshot.model = Some(model);
     }
     snapshot.recovered_corrupt_tail = first_bad.is_some();
     let repair = (snapshot.recovered_corrupt_tail || !terminated).then_some(valid_end);
@@ -2061,7 +2125,7 @@ fn trim_ascii_bytes(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
-fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
+fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry, replay: &mut Replay) {
     match entry {
         JournalEntry::Header(header) => {
             snapshot.backend = Some(header.backend);
@@ -2081,7 +2145,8 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
             snapshot.last_seq = snapshot.last_seq.max(seq);
             // Older agy journals can already contain the prompt echo. Clean the
             // in-memory replay for both a resumed tab and an offline transcript.
-            if snapshot.backend == Some(BackendId::ProviderCli(ProviderCliKind::Antigravity))
+            if matches!(replay, Replay::History)
+                && snapshot.backend == Some(BackendId::ProviderCli(ProviderCliKind::Antigravity))
                 && message.role == ConversationRole::Assistant
                 && !message.is_error
             {
@@ -2097,8 +2162,21 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
                     }
                 }
             }
-            snapshot.messages.push(message);
-            snapshot.message_timestamps.push(timestamp_ms);
+            match replay {
+                Replay::History => {
+                    snapshot.messages.push(message);
+                    snapshot.message_timestamps.push(timestamp_ms);
+                }
+                Replay::State {
+                    messages,
+                    last_reply,
+                } => {
+                    *messages += 1;
+                    if let Some(model) = reply_model(&message) {
+                        *last_reply = Some(model.to_owned());
+                    }
+                }
+            }
         }
         JournalEntry::Usage { seq, usage, .. } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
@@ -2131,7 +2209,10 @@ fn apply_entry(snapshot: &mut JournalSnapshot, entry: JournalEntry) {
                 snapshot
                     .mail_positions
                     .entry(key.clone())
-                    .or_insert(snapshot.messages.len());
+                    .or_insert(match replay {
+                        Replay::History => snapshot.messages.len(),
+                        Replay::State { messages, .. } => *messages,
+                    });
                 snapshot.mail.insert(key, mail);
             } else {
                 snapshot.metadata.insert(key, value);
@@ -2627,7 +2708,7 @@ impl CliTranscriptJournal {
                 if let (Some(store), Some(old)) = (&self.store, &self.journal_id)
                     && store.exists(old)?
                 {
-                    mail = store.catalog_history(old)?.mail;
+                    mail = store.catalog_mail(old)?.mail;
                 }
                 self.retired_native_ids.extend(self.native_id.take());
             }
@@ -3406,6 +3487,50 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_bot_restores_model_and_mail_without_retaining_another_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path());
+        let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+        let id = cli_journal_id(backend, "home");
+        let mut header = JournalHeader::new(&id, backend);
+        header.model = Some("original".into());
+        store.create_new(&header).unwrap();
+        user_message(&store, &id, &"x".repeat(1_000_000));
+        let mut answer = ConversationMessage::assistant("done");
+        answer.reply = Some(Box::new(ReplyMeta {
+            model: Some("selected".into()),
+            ..Default::default()
+        }));
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Message {
+                    seq: 2,
+                    timestamp_ms: 2,
+                    message: answer,
+                },
+            )
+            .unwrap();
+        let mail = SessionMail {
+            key: "momo-mail:note".into(),
+            details: json!({"id":"note"}),
+            content: json!("report"),
+            wake: false,
+            folded: false,
+            timestamp: 3,
+            accepted: false,
+        };
+        store.append_entry(&id, &mail.entry().unwrap()).unwrap();
+        user_message(&store, &id, "[momo-mail:note]\nreport");
+        let state = store.catalog_state(&id).unwrap();
+        assert_eq!(state.last_model(), Some("selected"));
+        assert_eq!(state.mail_positions[&mail.key], 2);
+        assert!(state.mail[&mail.key].accepted);
+        assert!(state.messages.is_empty() && state.message_timestamps.is_empty());
+        assert_eq!(store.catalog_history(&id).unwrap().messages.len(), 3);
     }
 
     /// What `catalog_headers` must answer: every listed journal read on its own, as before any cache.

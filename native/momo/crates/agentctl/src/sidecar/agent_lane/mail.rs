@@ -273,7 +273,7 @@ impl AgentBackend {
         restoring_session: bool,
     ) -> Result<(), Fault> {
         let (store, journal) = self.mail_store()?;
-        let saved = store.catalog_history(&journal).map_err(fault)?;
+        let saved = store.catalog_mail(&journal).map_err(fault)?;
         if self.session_tokens == 0 && !saved.usage_records.is_empty() {
             for usage in &saved.usage_records {
                 self.record_usage_stats(usage);
@@ -290,7 +290,7 @@ impl AgentBackend {
                 last["usage"] = msg_usage;
             }
         }
-        if restoring_session && let Some(reading) = saved.context_reading() {
+        if restoring_session && let Some(reading) = saved.context_reading {
             self.context_usage.reading = reading;
         }
         self.mail_notes.clear();
@@ -524,7 +524,7 @@ impl AgentBackend {
         if !store.exists(&journal).map_err(fault)? {
             return Ok(Vec::new());
         }
-        let saved = store.catalog_history(&journal).map_err(fault)?;
+        let saved = store.catalog_mail(&journal).map_err(fault)?;
         Ok(crate::agent::journal::journaled_mail_ids(
             saved.mail.values(),
         ))
@@ -644,7 +644,7 @@ impl AgentBackend {
             }
             store.create_if_absent(&header).map_err(fault)?;
         }
-        let saved = store.catalog_history(&journal).map_err(fault)?;
+        let saved = store.catalog_mail(&journal).map_err(fault)?;
         let key = format!("momo-mail:{}", crate::hex(&Sha256::digest(id.as_bytes())));
         let prior = saved.mail.get(&key);
         let mail = SessionMail {
