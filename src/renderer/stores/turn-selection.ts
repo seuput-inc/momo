@@ -1,3 +1,4 @@
+import { codedError } from "../../shared/ipc-error-codes";
 import type { AccountModelRef } from "../../shared/orchestration";
 import type { ModelInfo, RpcThinkingLevelState, ThinkingLevel } from "../../shared/rpc-types";
 import { translate } from "../lib/i18n";
@@ -5,6 +6,7 @@ import { createTabRpc, type TabRpc } from "../lib/tab-rpc";
 import { type ModelStore, useModelStore } from "./model";
 import { type SessionStore, useSessionStore } from "./session";
 import { sessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
+import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
 import { holdTurnCommands } from "./tab-runtime";
 import { isTabClosed, useTabsStore } from "./tabs";
 import { toastError } from "./toast";
@@ -30,12 +32,18 @@ export const pickerNative = (s: ModelStore) => s.nextTurn?.target?.nativeBackend
 export const pickerEffort = (s: ModelStore) => s.nextTurn?.effort ?? s.thinkingConfigured ?? s.thinkingLevel;
 
 /** Always use the receipt: the destination model may clamp the requested level. */
-export async function applyEffort(tabId: string | null, rpc: TabRpc, level: Effort): Promise<void> {
+export async function applyEffort(
+	tabId: string | null,
+	rpc: TabRpc,
+	level: Effort,
+	signal?: AbortSignal,
+): Promise<void> {
 	const model = sessionRuntimeStore<ModelStore>(tabId, "model");
 	const fallbackId = useTabsStore.getState().activeTabId;
 	const sessionId = useSessionStore.getState().sessionId;
 	try {
 		const res = await rpc.setThinkingLevel(level);
+		if (signal?.aborted) return;
 		if (!res.success) throw res;
 		const state = res.data as RpcThinkingLevelState | undefined;
 		if (
@@ -50,7 +58,7 @@ export async function applyEffort(tabId: string | null, rpc: TabRpc, level: Effo
 			thinkingAutoResolved: undefined,
 		});
 	} catch (error) {
-		toastError({ title: translate("input.thinking.failed"), error });
+		if (!signal?.aborted) toastError({ title: translate("input.thinking.failed"), error });
 	}
 }
 
@@ -106,6 +114,14 @@ export function queueTurnSelection(
 	let applying = false;
 	const flush = async () => {
 		applying = true;
+		// Bound the batch even without a waiting send. A lost selection reply
+		// must not keep this tab's future picks and prompts behind it forever.
+		const deadline = Promise.withResolvers<never>();
+		const controller = new AbortController();
+		const timer = setTimeout(() => {
+			controller.abort();
+			deadline.reject(codedError("sidecar_not_ready", "The session did not confirm the turn selection"));
+		}, READY_WAIT_CAP_MS);
 		try {
 			// Reduce the whole batch first. An immediate retry can follow agent_end.
 			await Promise.resolve();
@@ -119,10 +135,13 @@ export function queueTurnSelection(
 				if (pick.target && pick.target !== applied) {
 					// Treat a lost reply like a refused pick. A different account
 					// selected in the meantime still has to run before the prompt.
-					result = await pick.target.apply().catch(error => {
-						toastError({ title: translate("modelPicker.failed"), error });
-						return false;
-					});
+					result = await Promise.race([
+						pick.target.apply().catch(error => {
+							if (!controller.signal.aborted) toastError({ title: translate("modelPicker.failed"), error });
+							return false;
+						}),
+						deadline.promise,
+					]);
 				}
 				if (result === "busy") {
 					// The host may still be settling after agent_end. Don't miss a ready
@@ -143,11 +162,8 @@ export function queueTurnSelection(
 					current() ||
 					(destination && destination !== runtime && selection && selectionMatches(live, selection))
 				) {
-					await applyEffort(
-						tabId,
-						destination ? createTabRpc(destination.command) : window.omp.rpc,
-						latest.effort,
-					);
+					const rpc = destination ? createTabRpc(destination.command) : window.omp.rpc;
+					await Promise.race([applyEffort(tabId, rpc, latest.effort, controller.signal), deadline.promise]);
 					// A picker can still replace the model or effort during its RPC.
 					if (model.getState().nextTurn !== latest) continue;
 				}
@@ -157,7 +173,11 @@ export function queueTurnSelection(
 		} catch (error) {
 			model.setState({ nextTurn: null });
 			toastError({ title: translate("modelPicker.failed"), error });
+			// A pending send belongs to this selection. Restore its draft on
+			// timeout instead of silently sending it to an unconfirmed account.
+			if (tabId && controller.signal.aborted) throw error;
 		} finally {
+			clearTimeout(timer);
 			applying = false;
 		}
 	};

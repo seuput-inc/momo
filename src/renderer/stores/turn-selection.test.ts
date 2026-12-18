@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type { RpcCommand } from "../../shared/rpc-types";
 import type { ModelStore } from "./model";
 import type { SessionStore } from "./session";
 import { deleteSessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
+import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
 import { createTabRuntime, replaceTabRuntime } from "./tab-runtime";
 import { queueTurnSelection } from "./turn-selection";
 
@@ -29,6 +31,75 @@ afterEach(() => {
 });
 
 describe("turn selection", () => {
+	it("expires the selection itself, refuses its waiting turn and ignores its late reply", async () => {
+		vi.useFakeTimers();
+		const { session, runtime, rpc } = runningTab();
+		const stalled = Promise.withResolvers<boolean>();
+		const next = Promise.withResolvers<boolean>();
+		const latest = vi.fn(() => next.promise);
+		const state = sessionRuntimeStore<ModelStore>(id, "model")!;
+		try {
+			queueTurnSelection(id, { target: { model, nativeBackend: true, apply: () => stalled.promise } });
+			queueTurnSelection(id, { effort: "high" });
+			session.setState({ isStreaming: false });
+			await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS - 100);
+			const refused = runtime.command({ type: "prompt", message: "abandoned" }).catch(error => error);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(state.getState().nextTurn).toBeNull();
+			expect(ipcErrorCode(await refused)).toBe("sidecar_not_ready");
+			queueTurnSelection(id, { target: { model, nativeBackend: true, apply: latest } }, true);
+			const retry = runtime.command({ type: "prompt", message: "retry" });
+			stalled.resolve(true);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(latest).toHaveBeenCalledOnce();
+			expect(state.getState().nextTurn?.target?.apply).toBe(latest);
+			expect(rpc).not.toHaveBeenCalled();
+			next.resolve(true);
+			await retry;
+			expect(rpc.mock.calls.map(([, command]) => command)).toEqual([{ type: "prompt", message: "retry" }]);
+		} finally {
+			stalled.resolve(false);
+			next.resolve(false);
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not reset the batch timeout between model and effort or apply the late effort", async () => {
+		vi.useFakeTimers();
+		const { session, runtime, rpc } = runningTab();
+		const picked = Promise.withResolvers<boolean>();
+		const effort = Promise.withResolvers<void>();
+		const state = sessionRuntimeStore<ModelStore>(id, "model")!;
+		rpc.mockImplementationOnce(async () => {
+			await effort.promise;
+			return {
+				type: "response",
+				command: "set_thinking_level",
+				success: true,
+				data: { thinkingLevel: "high", thinkingConfigured: "high" },
+			};
+		});
+		try {
+			queueTurnSelection(id, { target: { model, nativeBackend: true, apply: () => picked.promise } });
+			queueTurnSelection(id, { effort: "high" });
+			session.setState({ isStreaming: false });
+			await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS - 100);
+			picked.resolve(true);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(state.getState().nextTurn).toBeNull();
+			state.setState({ thinkingConfigured: "low" });
+			await runtime.command({ type: "prompt", message: "another" });
+			effort.resolve();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(state.getState().thinkingConfigured).toBe("low");
+			expect(rpc.mock.calls.map(([, command]) => command.type)).toEqual(["set_thinking_level", "prompt"]);
+		} finally {
+			picked.resolve(false);
+			effort.resolve();
+			vi.useRealTimers();
+		}
+	});
+
 	it("delivers an instruction during the current turn while a model change is pending", async () => {
 		const { runtime, session, rpc } = runningTab();
 		const apply = vi.fn(async () => true);

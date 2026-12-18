@@ -5,6 +5,7 @@
  * installs the gate and tab-runtime.ts reads it, and those two import each other through the stores.
  */
 
+import { codedError } from "../../shared/ipc-error-codes";
 import type { SessionTab } from "./tabs";
 
 let lookup: (tabId: string) => SessionTab | undefined = () => undefined;
@@ -39,8 +40,16 @@ export function tabReady(tabId: string): Promise<void> | null {
 const heldTurns = new WeakMap<Promise<unknown>, Promise<void>>();
 
 export function deferTurn<T>(ready: Promise<void>, dispatch: () => Promise<T>): Promise<T> {
-	const reply = ready.then(dispatch);
-	heldTurns.set(reply, ready);
+	// One bound for the entire selection flush and startup, independent of the
+	// receipt clock. A late selection must never dispatch an abandoned prompt.
+	const limit = Promise.withResolvers<void>();
+	const timer = setTimeout(
+		() => limit.reject(codedError("sidecar_not_ready", "The session did not become ready for the turn")),
+		READY_WAIT_CAP_MS,
+	);
+	const gate = Promise.race([ready, limit.promise]).finally(() => clearTimeout(timer));
+	const reply = gate.then(dispatch);
+	heldTurns.set(reply, gate);
 	return reply;
 }
 

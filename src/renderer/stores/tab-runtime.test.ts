@@ -13,7 +13,7 @@ import {
 	setFocusedSessionRuntime,
 	withSessionRuntime,
 } from "./session-runtime-context";
-import { installTabReadyGate } from "./tab-ready-gate";
+import { installTabReadyGate, READY_WAIT_CAP_MS } from "./tab-ready-gate";
 import { createTabRuntime, holdTurnCommands, replaceTabRuntime } from "./tab-runtime";
 import type { ToolsStore } from "./tools";
 
@@ -200,6 +200,25 @@ it("preserves a committed session change acknowledgement when its metadata arriv
 
 	expect(await runtime.command({ type: "new_session" })).toMatchObject({ success: true, data: { cancelled: false } });
 	expect(sessionRuntimeStore<SessionStore>("tab-a", "session")?.getState().sessionId).toBe("committed-session");
+});
+
+it("bounds the whole model handoff and never dispatches a timed-out turn", async () => {
+	vi.useFakeTimers();
+	const runtime = createTabRuntime("tab-a");
+	const handoff = Promise.withResolvers<void>();
+	const sent = vi.spyOn(window.omp.rpc, "commandForTab").mockClear();
+	holdTurnCommands("tab-a", handoff.promise);
+	try {
+		const failed = expect(createTabRpc(runtime.command).prompt("once")).rejects.toThrow("sidecar_not_ready");
+		await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
+		await failed;
+		handoff.resolve();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(sent).not.toHaveBeenCalled();
+	} finally {
+		handoff.resolve();
+		vi.useRealTimers();
+	}
 });
 
 it.each(["prompt", "steer", "follow_up"] as const)(
