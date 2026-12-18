@@ -519,6 +519,15 @@ fn never_follows_staging_or_image_symlinks_outside_the_profile() {
     assert_eq!(fs::read(keep).unwrap(), b"old");
 }
 
+// Run 50395377122 exhausted all four attach attempts while these tests shared a Mac.
+// Keep each real image's create, attach and detach together.
+#[cfg(target_os = "macos")]
+fn lock_hdiutil() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn stages_a_real_signed_bundle_from_a_read_only_dmg() {
@@ -559,6 +568,7 @@ fn stages_a_real_signed_bundle_from_a_read_only_dmg() {
     let updates = dir.path().join("updates");
     fs::create_dir(&updates).unwrap();
     let dmg = updates.join("momo-0.18.0-arm64.dmg");
+    let _guard = lock_hdiutil();
     let create = Command::new(HDIUTIL)
         .args(["create", "-format", "UDZO", "-srcfolder"])
         .arg(source)
@@ -706,6 +716,7 @@ fn real_local_image(dir: &Path, link: bool) -> PathBuf {
 #[test]
 fn inspects_a_real_local_build_image_and_leaves_nothing_mounted_or_staged() {
     let dir = tempdir().unwrap();
+    let _guard = lock_hdiutil();
     let dmg = real_local_image(dir.path(), false);
     let mount_root = tempdir().unwrap().keep();
     let reply = inspect(dir.path(), &mount_root, &dmg);
@@ -731,6 +742,7 @@ fn inspects_a_real_local_build_image_and_leaves_nothing_mounted_or_staged() {
 #[test]
 fn refuses_a_local_build_whose_executable_is_a_link() {
     let dir = tempdir().unwrap();
+    let _guard = lock_hdiutil();
     let dmg = real_local_image(dir.path(), true);
     let mount_root = tempdir().unwrap().keep();
     let reply = inspect(dir.path(), &mount_root, &dmg);
