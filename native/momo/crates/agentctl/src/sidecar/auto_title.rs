@@ -1618,7 +1618,7 @@ mod lane_tests {
     }
 
     /// Every model waits [`ASK_TIMEOUT`] at most and the whole request [`JOB_BUDGET`]: the last model gets what is left.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_whole_request_keeps_to_its_budget() {
         let profile = tempfile::tempdir().unwrap();
         let cli = TitleCli::new(Reply::Hang);
@@ -1629,18 +1629,26 @@ mod lane_tests {
         job.targets.push(second);
         job.timeout = Duration::from_millis(300);
         job.budget = Duration::from_millis(450);
-        let began = std::time::Instant::now();
-        let title = job.run().await;
-        let took = began.elapsed();
+        let running = job.run();
+        tokio::pin!(running);
+        for (step, expected) in [(0, 1), (299, 1), (1, 2), (149, 2)] {
+            tokio::time::advance(Duration::from_millis(step)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                std::future::poll_fn(|cx| std::task::Poll::Ready(
+                    running.as_mut().poll(cx).is_pending()
+                ))
+                .await
+            );
+            assert_eq!(cli.starts.lock().unwrap().len(), expected);
+        }
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        let result =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(running.as_mut().poll(cx))).await;
         assert_eq!(
-            title.as_deref(),
-            Some("Add dark mode"),
-            "the first message names it"
-        );
-        assert_eq!(cli.starts.lock().unwrap().len(), 2);
-        assert!(
-            took >= Duration::from_millis(450) && took < Duration::from_secs(3),
-            "{took:?}"
+            result,
+            std::task::Poll::Ready(Some("Add dark mode".to_owned()))
         );
     }
 

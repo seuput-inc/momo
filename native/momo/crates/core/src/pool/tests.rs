@@ -1919,49 +1919,112 @@ async fn the_control_snapshot_reads_every_window_s_tabs_and_their_facts_in_one_c
     assert_eq!(windows[0]["tabs"][1]["control"]["hasDraft"], true);
 }
 
-#[tokio::test]
+// These timers must run on the test thread. serve_conn sends calls to the process-wide
+// hub thread, whose real clock cannot be advanced by this runtime.
+thread_local! {
+    static TIMER_EVENTS: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+async fn timer_pool() -> super::state::Ctx {
+    let id = NEXT_INSTANCE.fetch_add(1, Ordering::SeqCst);
+    let owner = crate::hub::Local {
+        ask: |_, q, item| {
+            let answer = if q == "rpc" {
+                TIMER_EVENTS
+                    .with_borrow_mut(|events| events.push(json!({"k":"rpc","tab":item["tab"]})));
+                json!({"success": true, "data": {"isSettled": true, "isStreaming": false,
+                    "hasPendingAsyncWork": false, "messageCount": 4,
+                    "queuedMessages": {"steering": [], "followUp": ["x"]}}})
+            } else {
+                default_answer(q, &item)
+            };
+            Box::pin(async move { Ok(answer) })
+        },
+        push: |_, item| TIMER_EVENTS.with_borrow_mut(|events| events.push(item)),
+    };
+    crate::hub::open_local(
+        &super::KIND,
+        id,
+        &json!({"layoutVersion":1,"maxFormerTabIds":8,
+        "stopSessionWaitMs":50,"settleDiagnosticMs":100}),
+        owner,
+    )
+    .unwrap();
+    let ctx = super::ctx_of(id).unwrap();
+    ctx.with(|pool| pool.now = 1_000);
+    for tab in ["a", "b"] {
+        let args = super::windows::Acquire {
+            cwd: "/work".into(),
+            win: 1,
+            tab: tab.into(),
+            session_path: Some(format!("/s/{tab}.jsonl")),
+            kind: "agent".into(),
+            ..Default::default()
+        };
+        assert!(ctx.acquire(args, None).await.unwrap().0);
+        ctx.feed(
+            tab,
+            "status",
+            &json!({"status":"ready","failure":null}),
+            false,
+        )
+        .await
+        .unwrap();
+        ctx.feed(tab, "events", &json!([{"type":"agent_start"}]), false)
+            .await
+            .unwrap();
+    }
+    ctx
+}
+
+fn timer_events(kind: &str) -> Vec<Value> {
+    TIMER_EVENTS.with_borrow(|events| {
+        events
+            .iter()
+            .filter(|item| item["k"] == kind)
+            .cloned()
+            .collect()
+    })
+}
+
+async fn advance_pool(ms: u64) {
+    crate::hub::run_here();
+    tokio::time::advance(std::time::Duration::from_millis(ms)).await;
+    tokio::task::yield_now().await;
+    crate::hub::run_here();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_stop_whose_run_never_ends_fails_session_running_on_the_core_s_clock_and_one_that_ends_settles_once()
  {
-    let mut main =
-        Main::start(json!({"layoutVersion": 1, "maxFormerTabIds": 8, "stopSessionWaitMs": 50}))
-            .await;
-    main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
-    main.acquire("b", 1, Some("/s/b.jsonl"), false).await;
-    for tab in ["a", "b"] {
-        main.call(
-            "feed",
-            json!({"tab": tab, "event": "status", "payload": {"status": "ready", "failure": null}}),
-        )
-        .await;
-        main.call(
-            "feed",
-            json!({"tab": tab, "event": "events", "payload": [{"type": "agent_start"}]}),
-        )
-        .await;
-    }
-    main.call("stopSession", json!({"token": 1, "path": "/s/a.jsonl"}))
-        .await;
-    main.call("stopSession", json!({"token": 2, "path": "/s/b.jsonl"}))
-        .await;
-    // b's run ends before the wait does: settled once, ok.
-    main.call(
-        "feed",
-        json!({"tab": "b", "event": "events", "payload": [{"type": "agent_end", "messages": []}]}),
+    let ctx = timer_pool().await;
+    ctx.stop_session(1, Some("/s/a.jsonl"), None, None)
+        .await
+        .unwrap();
+    ctx.stop_session(2, Some("/s/b.jsonl"), None, None)
+        .await
+        .unwrap();
+    advance_pool(49).await;
+    assert!(timer_events("settle").is_empty());
+    ctx.feed(
+        "b",
+        "events",
+        &json!([{"type":"agent_end","messages":[]}]),
+        false,
     )
-    .await;
-    // Nothing from main fires the wait: the core's own timer does.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    main.call("size", json!({})).await;
-    let settles: Vec<&Value> = main
-        .items
-        .iter()
-        .filter(|item| item["k"] == "settle")
-        .collect();
+    .await
+    .unwrap();
+    assert_eq!(timer_events("settle").len(), 1);
+    advance_pool(1).await;
+    let settles = timer_events("settle");
     assert_eq!(settles.len(), 2, "{settles:?}");
-    let of = |token: u64| settles.iter().find(|item| item["token"] == token).unwrap();
-    assert_eq!(of(1)["code"], "session_running");
-    assert_eq!(of(2)["ok"], true);
-    assert!(!main.items.iter().any(|item| item["k"] == "stopTimer"));
+    assert_eq!(settles[0]["token"], 2);
+    assert_eq!(settles[0]["ok"], true);
+    assert_eq!(settles[1]["token"], 1);
+    assert_eq!(settles[1]["code"], "session_running");
+    assert!(timer_events("stopTimer").is_empty());
+    advance_pool(50).await;
+    assert_eq!(timer_events("settle"), settles);
 }
 
 /// A pool call on main's clock `now`.
@@ -5396,109 +5459,46 @@ async fn an_automatic_close_can_close_a_restored_sleeping_tab_but_never_reuses_i
     assert!(!main.release_turn("t2", &before).await);
 }
 
-/// A tab reading settling: its turn ended (`agent_end`) after a `prompt_result` that named background work.
-async fn settling(main: &mut Main, tab: &str) {
-    main.call(
-        "feed",
-        json!({"tab": tab, "event": "status", "payload": {"status": "ready", "failure": null}}),
+async fn settling(ctx: &super::state::Ctx, tab: &str) {
+    ctx.feed(
+        tab,
+        "settle",
+        &json!({"settled":false,"frame":"prompt_result"}),
+        false,
     )
-    .await;
-    main.call(
-        "feed",
-        json!({"tab": tab, "event": "events", "payload": [{"type": "agent_start"}]}),
+    .await
+    .unwrap();
+    ctx.feed(
+        tab,
+        "events",
+        &json!([{"type":"agent_end","messages":[]}]),
+        false,
     )
-    .await;
-    main.call(
-        "feed",
-        json!({"tab": tab, "event": "settle", "payload": {"settled": false, "frame": "prompt_result"}}),
-    )
-    .await;
-    main.call(
-        "feed",
-        json!({"tab": tab, "event": "events", "payload": [{"type": "agent_end", "messages": []}]}),
-    )
-    .await;
+    .await
+    .unwrap();
 }
 
-fn settle_lines(main: &Main) -> Vec<Value> {
-    main.items
-        .iter()
-        .filter(|item| item["k"] == "log" && item["source"] == "settle-watch")
-        .cloned()
+fn settle_lines() -> Vec<Value> {
+    timer_events("log")
+        .into_iter()
+        .filter(|item| item["source"] == "settle-watch")
         .collect()
 }
 
-/// Lets the core's own timers fire and serves the questions they ask.
-async fn settle_wait(main: &mut Main, ms: u64) {
-    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
-    for _ in 0..10 {
-        main.call("size", json!({})).await;
-    }
-}
-
-/// Serves the core's questions until the settle diagnostic wrote a line (30 s at most): its timer fires on the core's
-/// clock, as late as the runner lets it.
-async fn first_settle_lines(main: &mut Main) -> Vec<Value> {
-    let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let lines = settle_lines(main);
-        if !lines.is_empty() {
-            return lines;
-        }
-        assert!(std::time::Instant::now() < bound, "no settle line came");
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        main.call("size", json!({})).await;
-    }
-}
-
-/// The settle delays a test tries, shortest first. What a test checks before the delay must happen before it on the
-/// core's clock, and the test can only bound that from outside: a stretch its calls began started after `began`, and
-/// what they did to it was done when they answered. When they took the delay or longer (102 ms of a 100 ms delay on a
-/// loaded Windows runner), the run proves nothing, and the test tries a fresh pool with the next delay.
-const SETTLE_DELAYS: [u64; 4] = [100, 400, 1_600, 6_400];
-
-/// A pool whose settle diagnostic waits `delay` ms; the tabs main started are forgotten, as for a test of its own.
-async fn settle_pool(delay: u64) -> Main {
-    STARTED.with(|started| started.borrow_mut().clear());
-    Main::start(json!({"layoutVersion": 1, "maxFormerTabIds": 8,
-                       "stopSessionWaitMs": 60_000, "settleDiagnosticMs": delay}))
-    .await
-}
-
-/// Whether calls started at `began` answered within `delay` ms, so a stretch they began cannot have reached it.
-fn before_the_delay(began: std::time::Instant, delay: u64) -> bool {
-    began.elapsed() < std::time::Duration::from_millis(delay)
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_tab_settling_past_the_delay_logs_stock_s_state_the_run_and_its_last_settle_frame_once() {
-    let (mut main, delay) = 'in_time: {
-        for delay in SETTLE_DELAYS {
-            let mut main = settle_pool(delay).await;
-            main.answer = Box::new(|q, item| {
-                if q == "rpc" {
-                    return json!({"success": true, "data": {"isSettled": true, "isStreaming": false,
-                                                            "hasPendingAsyncWork": false, "messageCount": 4,
-                                                            "queuedMessages": {"steering": [], "followUp": ["x"]}}});
-                }
-                default_answer(q, item)
-            });
-            main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
-            let began = std::time::Instant::now();
-            settling(&mut main, "a").await;
-            if before_the_delay(began, delay) {
-                break 'in_time (main, delay);
-            }
-        }
-        panic!("the runner never fed a settling stretch within {SETTLE_DELAYS:?} ms");
-    };
-    assert!(settle_lines(&main).is_empty());
-    let lines = first_settle_lines(&mut main).await;
+    let ctx = timer_pool().await;
+    settling(&ctx, "a").await;
+    advance_pool(99).await;
+    assert!(settle_lines().is_empty());
+    assert!(timer_events("rpc").is_empty());
+    advance_pool(1).await;
+    let lines = settle_lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     let details = &lines[0]["details"];
     assert_eq!(lines[0]["message"], "still settling");
     assert_eq!(details["tabId"], "a");
-    assert!(details["settlingMs"].as_u64().unwrap() >= delay);
+    assert_eq!(details["settlingMs"], 100);
     assert_eq!(details["lastSettleFrame"]["frame"], "prompt_result");
     assert_eq!(details["lastSettleFrame"]["settled"], false);
     assert_eq!(details["lastSettleFrame"]["at"], 1_000);
@@ -5508,49 +5508,44 @@ async fn a_tab_settling_past_the_delay_logs_stock_s_state_the_run_and_its_last_s
                "queued": {"steering": 0, "followUp": 1}})
     );
     assert_eq!(details["run"]["running"], true);
-    // Once per stretch: still settling later writes nothing more.
-    settle_wait(&mut main, delay * 2).await;
-    assert_eq!(settle_lines(&main).len(), 1);
+    advance_pool(1_000).await;
+    assert_eq!(settle_lines(), lines);
+    assert_eq!(timer_events("rpc").len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_tab_that_settles_in_time_or_goes_away_writes_nothing_and_a_new_stretch_is_watched_afresh()
  {
-    let (mut main, delay) = 'in_time: {
-        for delay in SETTLE_DELAYS {
-            let mut main = settle_pool(delay).await;
-            main.acquire("a", 1, Some("/s/a.jsonl"), false).await;
-            main.acquire("b", 1, Some("/s/b.jsonl"), false).await;
-            let began = std::time::Instant::now();
-            settling(&mut main, "a").await;
-            settling(&mut main, "b").await;
-            main.call(
-                "feed",
-                json!({"tab": "a", "event": "settle", "payload": {"settled": true, "frame": "session_settled"}}),
-            )
-            .await;
-            assert_eq!(main.call("releaseTab", json!({"tab": "b"})).await, true);
-            if before_the_delay(began, delay) {
-                break 'in_time (main, delay);
-            }
-        }
-        panic!("the runner never ended two settling stretches within {SETTLE_DELAYS:?} ms");
-    };
-    settle_wait(&mut main, delay + 200).await;
-    assert!(settle_lines(&main).is_empty(), "{:?}", settle_lines(&main));
-    // a settles into background work again: that stretch is watched on its own, for the whole delay.
-    settling(&mut main, "a").await;
-    let lines = first_settle_lines(&mut main).await;
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert_eq!(lines[0]["details"]["tabId"], "a");
-    assert!(lines[0]["details"]["settlingMs"].as_u64().unwrap() >= delay);
+    let ctx = timer_pool().await;
+    settling(&ctx, "a").await;
+    settling(&ctx, "b").await;
+    advance_pool(70).await;
+    ctx.feed(
+        "a",
+        "settle",
+        &json!({"settled":true,"frame":"session_settled"}),
+        false,
+    )
+    .await
+    .unwrap();
     assert!(
-        main.asked
-            .iter()
-            .filter(|(q, item)| q == "rpc" && item["tab"] == "b")
-            .count()
-            == 0
+        ctx.release_tab("b", None, None, false, false)
+            .await
+            .unwrap()
     );
+    ctx.feed("a", "events", &json!([{"type":"agent_start"}]), false)
+        .await
+        .unwrap();
+    settling(&ctx, "a").await;
+    advance_pool(99).await;
+    assert!(settle_lines().is_empty());
+    assert!(timer_events("rpc").is_empty());
+    advance_pool(1).await;
+    let lines = settle_lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["details"]["tabId"], "a");
+    assert_eq!(lines[0]["details"]["settlingMs"], 100);
+    assert_eq!(timer_events("rpc"), [json!({"k":"rpc","tab":"a"})]);
 }
 
 /// Main's `spawnWindow` decisions, now the pool's (`spawnPlan`): an untargeted window restores the first saved one (at
