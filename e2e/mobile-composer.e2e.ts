@@ -596,8 +596,16 @@ for (const engine of ENGINES) {
 						await expect(page.locator("[data-delegation-option]").first()).toBeAttached();
 						await page.keyboard.press("Escape");
 						await keyboardUp(page, 190);
+						await expect(page.locator(".omp-next-chips")).toBeVisible();
 						const box = await boxOf(page.locator(".omp-composer-box"));
 						expect(box.y + box.height).toBeLessThanOrEqual(190 + 1);
+						await field(page).fill("a\nb\nc");
+						const send = sendSlot(page).locator('[data-send-state="send"]');
+						await expect(send).toBeEnabled();
+						await expect(page.locator(".omp-next-chips[data-away]")).toHaveJSProperty("offsetHeight", 0);
+						await capture(page, "landscape-multiline", engine, theme, lang);
+						await expect(page.locator(".omp-composer-box")).toBeInViewport({ ratio: 1 });
+						await expect(send).toBeInViewport({ ratio: 1 });
 					} finally {
 						await page.context().close();
 					}
@@ -628,20 +636,20 @@ for (const engine of ENGINES) {
 					const page = await openPhone(engine, { lang, theme, stt: true });
 					try {
 						// The leading pair share a 2 px gap to leave room for the model name (#244).
-						for (const [locator, width, height] of [
-							[plus(page), 36, 44],
-							[runChip(page), 36, 44],
-							[contextRing(page), 44, 44],
-							[sendSlot(page).locator("button"), 44, 44],
-							[modelChip(page), 44, 40],
+						for (const [locator, width] of [
+							[plus(page), 36],
+							[runChip(page), 36],
+							[contextRing(page), 44],
+							[sendSlot(page).locator("button"), 44],
+							[modelChip(page), 44],
 						] as const) {
 							const sizes = await hitSizes(locator);
 							expect(sizes.length).toBeGreaterThan(0);
 							for (const { visual, hit, label } of sizes) {
 								expect(hit.width, `${label} width`).toBeGreaterThanOrEqual(width);
-								expect(hit.height, `${label} height`).toBeGreaterThanOrEqual(height);
+								expect(hit.height, `${label} height`).toBeGreaterThanOrEqual(44);
 								if (width === 36) expect(visual.width, `${label} drawn width`).toBe(34);
-								if (height === 44) expect(visual.height, `${label} drawn height`).toBeGreaterThanOrEqual(43.5);
+								expect(visual.height, `${label} drawn height`).toBeGreaterThanOrEqual(43.5);
 							}
 							// The row scrolls sideways: a control past its edge is scrolled to first, as a finger would.
 							await locator.first().scrollIntoViewIfNeeded();

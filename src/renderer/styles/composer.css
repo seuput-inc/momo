@@ -1146,6 +1146,7 @@ html[data-shell="phone"] .omp-composer-scroll > .omp-composer-send-cluster {
 html[data-shell="phone"] .omp-composer-send-cluster > [data-model-chip] {
 	flex-shrink: 1;
 	min-width: auto;
+	min-height: 44px;
 	display: inline-grid;
 	grid-auto-flow: column;
 	grid-template-columns: auto;

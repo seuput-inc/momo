@@ -1023,6 +1023,10 @@ html[data-shell="phone"] [data-metric-value] {
 	html[data-shell="phone"][data-kb="open"] .omp-next-chips[data-touch] {
 		margin-bottom: 0;
 	}
+	/* A multiline draft needs the hidden suggestions' 38 px to keep Send above the keyboard. */
+	html[data-shell="phone"][data-kb="open"] .omp-next-chips[data-away] {
+		display: none;
+	}
 	html[data-shell="phone"][data-kb="open"] [data-composer-field-row] {
 		--field-top: var(--sc-space-0-5);
 	}
