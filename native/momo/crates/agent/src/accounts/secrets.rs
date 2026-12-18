@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 
-use crate::disk::tree::write_durable_bytes;
+use crate::disk::tree::write_durable_bytes_on_publish;
 
 const VAULT_DIR_NAME: &str = ".vault";
 const KEY_FILE_NAME: &str = "master.key";
@@ -198,6 +198,15 @@ impl SecretVault {
 
     /// Encrypts and atomically persists `secret` under `secret_ref` with `0600` file permissions.
     pub fn store(&self, secret_ref: &str, secret: &str) -> Result<(), String> {
+        self.store_on_publish(secret_ref, secret, || {})
+    }
+
+    pub(super) fn store_on_publish(
+        &self,
+        secret_ref: &str,
+        secret: &str,
+        published: impl FnOnce(),
+    ) -> Result<(), String> {
         self.verify_vault_ancestors()?;
         let path = self.secret_path(secret_ref)?;
         if let Ok(meta) = fs::symlink_metadata(&path)
@@ -219,7 +228,7 @@ impl SecretVault {
         blob.extend_from_slice(SECRET_HEADER);
         blob.extend_from_slice(&nonce_bytes);
         blob.extend_from_slice(&ciphertext);
-        write_durable_bytes(&path, &blob, Some(0o600), 0o700)
+        write_durable_bytes_on_publish(&path, &blob, Some(0o600), 0o700, published)
             .map_err(|fault| format!("failed to persist encrypted secret: {}", fault.message))?;
         Ok(())
     }

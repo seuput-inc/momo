@@ -3429,8 +3429,20 @@ async fn codex_r2_concurrent_antigravity_turns_isolate_auth_and_openrouter_clear
     let path = PathBuf::from(&env["ANTIGRAVITY_GEMINI_DIR"]).join(super::store::AGY_TOKEN);
     assert_eq!(a.auth_path, path);
     assert_eq!(b.auth_path, path);
+    // A -> B is already visible after rename. The second lease must still
+    // be able to replace B with C even if the directory sync for B failed.
+    let rotated = r#"{"token":{"access_token":"rotated-fixture"}}"#;
+    fs::write(&path, rotated).unwrap();
+    #[cfg(unix)]
+    crate::disk::tree::FAIL_NEXT_DIR_SYNC.set(true);
     drop(a);
+    #[cfg(unix)]
+    assert!(!crate::disk::tree::FAIL_NEXT_DIR_SYNC.get());
     assert!(path.is_file());
+    assert_eq!(
+        reg.resolve_antigravity_secret(&agy.id).unwrap().as_deref(),
+        Some(rotated)
+    );
     let refreshed = r#"{"token":{"access_token":"fresh-fixture"}}"#;
     fs::write(&path, refreshed).unwrap();
     drop(b);
@@ -3438,6 +3450,21 @@ async fn codex_r2_concurrent_antigravity_turns_isolate_auth_and_openrouter_clear
     assert_eq!(
         reg.resolve_antigravity_secret(&agy.id).unwrap().as_deref(),
         Some(refreshed)
+    );
+
+    // A newer vault write by another owner still wins over both stale leases.
+    let first = acquire();
+    let second = acquire();
+    let external = r#"{"token":{"access_token":"external-fixture"}}"#;
+    reg.vault().store(&agy.id, external).unwrap();
+    fs::write(&path, rotated).unwrap();
+    drop(first);
+    fs::write(&path, refreshed).unwrap();
+    drop(second);
+    assert!(!path.exists());
+    assert_eq!(
+        reg.resolve_antigravity_secret(&agy.id).unwrap().as_deref(),
+        Some(external)
     );
 
     // Item 9: OpenRouter explicit `subProvider` clear (`Some(None)`) MUST NOT fall back to

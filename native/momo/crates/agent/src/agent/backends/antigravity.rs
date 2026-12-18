@@ -3807,9 +3807,16 @@ impl Drop for EphemeralAntigravityAuth {
             && self
                 .registry
                 .save_agy_refresh(&self.account, original, &text)
-                .is_ok()
+                .is_err()
         {
-            *original = text;
+            // Neither the credential, the account nor its path belongs in stderr.
+            if *original == text {
+                eprintln!(
+                    "Antigravity credential updated, but the vault directory could not be synced"
+                );
+            } else {
+                eprintln!("Antigravity credential refresh could not be saved");
+            }
         }
         *count -= 1;
         if *count > 0 {

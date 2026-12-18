@@ -420,8 +420,18 @@ fn replace_retrying(
     Ok(false)
 }
 
+#[cfg(all(unix, any(test, feature = "test-support")))]
+thread_local! {
+    /// Fail one directory flush on this writer's thread, after publication.
+    pub static FAIL_NEXT_DIR_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[cfg(unix)]
 pub fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    if FAIL_NEXT_DIR_SYNC.replace(false) {
+        return Err(io::Error::other("injected directory sync failure"));
+    }
     let dir = fs::File::open(path)?;
     let result = dir.sync_all();
     // macOS sync_all requests F_FULLFSYNC, which not every volume supports on directories.
@@ -443,7 +453,7 @@ pub fn write_durable(
     file: &Path,
     write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
 ) -> Result<(), Fault> {
-    write_durable_checked(file, Some(0o600), write, |_| Ok(()))
+    write_durable_checked(file, Some(0o600), write, |_| Ok(()), || {})
 }
 
 /// Like `write_atomic_if` for profile state that must survive a power loss.
@@ -454,10 +464,28 @@ pub fn write_durable_bytes(
     mode: Option<u32>,
     dir_mode: u32,
 ) -> Result<(), Fault> {
+    write_durable_bytes_on_publish(file, bytes, mode, dir_mode, || {})
+}
+
+/// Notify the owner at the instant the replacement becomes visible. A later
+/// directory sync failure must still reach the caller, but cannot undo the rename.
+pub fn write_durable_bytes_on_publish(
+    file: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    dir_mode: u32,
+    published: impl FnOnce(),
+) -> Result<(), Fault> {
     if let Some(parent) = file.parent() {
         make_dirs(parent, dir_mode)?;
     }
-    write_durable_checked(file, mode, |writer| writer.write_all(bytes), |_| Ok(()))
+    write_durable_checked(
+        file,
+        mode,
+        |writer| writer.write_all(bytes),
+        |_| Ok(()),
+        published,
+    )
 }
 
 /// A transient access error must never look like an absent primary or backup.
@@ -523,6 +551,7 @@ pub fn write_json<T: serde::de::DeserializeOwned>(
             })?;
             before_replace(document)
         },
+        || {},
     )
 }
 
@@ -531,6 +560,7 @@ fn write_durable_checked(
     mode: Option<u32>,
     write: impl FnOnce(&mut io::BufWriter<fs::File>) -> io::Result<()>,
     check: impl FnOnce(&Path) -> Result<(), Fault>,
+    published: impl FnOnce(),
 ) -> Result<(), Fault> {
     let (mut staged, handle) = atomic_temp(file, mode)?;
     let mut writer = io::BufWriter::with_capacity(256 * 1024, handle);
@@ -555,6 +585,7 @@ fn write_durable_checked(
     #[cfg(not(windows))]
     let replace = Staged::replace;
     replace_retrying(&mut staged, file, &|| true, &RENAME_RETRY_MS, replace)?;
+    published();
     #[cfg(unix)]
     if let Some(dir) = file.parent() {
         sync_dir(dir).map_err(|e| fault(&e, "fsync", dir))?;
@@ -610,6 +641,18 @@ mod tests {
         assert!(error.message.contains("fsync"), "{error:?}");
         assert_eq!(fs::read(&path).unwrap(), b"good");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_directory_sync_reports_the_error_after_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile");
+        write_durable_bytes(&path, b"old", Some(0o600), 0o700).unwrap();
+        FAIL_NEXT_DIR_SYNC.set(true);
+        let error = write_durable_bytes(&path, b"new", Some(0o600), 0o700).unwrap_err();
+        assert!(error.message.contains("fsync"), "{error:?}");
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 
     #[test]

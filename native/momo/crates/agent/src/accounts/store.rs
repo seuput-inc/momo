@@ -1982,7 +1982,12 @@ impl AccountRegistry {
         self.resolve_api_key_for(account_id, expected, None)
     }
 
-    pub fn save_agy_refresh(&self, id: &str, original: &str, text: &str) -> Result<(), String> {
+    pub fn save_agy_refresh(
+        &self,
+        id: &str,
+        original: &mut String,
+        text: &str,
+    ) -> Result<(), String> {
         let state = self.state.relock();
         if state
             .accounts_doc
@@ -1990,10 +1995,13 @@ impl AccountRegistry {
             .iter()
             .any(|a| a.id == id && a.storage_spec.secret_ref() == Some(id))
         {
-            if original == text || self.vault.load(id)?.as_deref() != Some(original) {
+            if original == text || self.vault.load(id)?.as_deref() != Some(original.as_str()) {
                 return Ok(());
             }
-            self.vault.store(id, text)?;
+            // Move the shared comparison value only for our own successful
+            // replacement, even when its parent directory fails to sync.
+            self.vault
+                .store_on_publish(id, text, || text.clone_into(original))?;
         }
         Ok(())
     }
