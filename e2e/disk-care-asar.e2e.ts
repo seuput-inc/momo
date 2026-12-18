@@ -15,11 +15,23 @@ import { exitApp, launchApp, readRecords } from "./harness";
 
 /** Where the planted archives sit, as in a Windows project's checkout. */
 const ARCHIVE = path.join("node_modules", "electron", "dist", "resources", "default_app.asar");
-/** This machine's copy of the same archive: macOS keeps it inside Electron.app (nightly 39510409009 failed ENOENT). */
-const SOURCE =
-	process.platform === "darwin"
-		? path.join("node_modules", "electron", "dist", "Electron.app", "Contents", "Resources", "default_app.asar")
-		: ARCHIVE;
+/**
+ * A real archive of one file, written here: CI installs electron without its binary (`ELECTRON_SKIP_BINARY_DOWNLOAD`),
+ * so there is no `default_app.asar` to copy. An asar is two Chromium pickles (the header's size, the header) and the
+ * files' bytes.
+ */
+function asarArchive(): Buffer {
+	const body = Buffer.from("module.exports = 1;\n");
+	const header = Buffer.from(JSON.stringify({ files: { "main.js": { size: body.length, offset: "0" } } }));
+	const padded = Math.ceil(header.length / 4) * 4;
+	const head = Buffer.alloc(16 + padded);
+	head.writeUInt32LE(4, 0);
+	head.writeUInt32LE(8 + padded, 4);
+	head.writeUInt32LE(4 + padded, 8);
+	head.writeUInt32LE(header.length, 12);
+	header.copy(head, 16);
+	return Buffer.concat([head, body]);
+}
 
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -34,7 +46,7 @@ const exists = (file: string) =>
 async function plantArchive(folder: string, relative: string): Promise<void> {
 	const target = path.join(folder, relative);
 	await fs.mkdir(path.dirname(target), { recursive: true });
-	await fs.copyFile(path.resolve(SOURCE), target);
+	await fs.writeFile(target, asarArchive());
 }
 
 test("disk care removes landed worktrees holding an .asar and leaves other folders' archives deletable", async () => {

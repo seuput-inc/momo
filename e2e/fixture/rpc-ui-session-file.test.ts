@@ -230,4 +230,79 @@ describe("fake omp settings", () => {
 			removeBridgeAddress(address);
 		}
 	});
+
+	it("takes an item's notice for its own chat file only, once, and the list of opened sessions", async () => {
+		const { agent, cwd, stored } = await profile();
+		const address = newBridgeAddress();
+		try {
+			await start(agent, cwd, ["-e", FIXTURE, "--session", stored], address);
+			const notice = (itemSession: string) =>
+				bridgeRequest(address, "agent_control.item_notice", {
+					content: "Item 4 is ready",
+					details: { id: "notice-1", kind: "note", from: "Momo", itemSession },
+				});
+			await expect(notice(path.join(path.dirname(stored), "other.jsonl"))).rejects.toThrow(
+				"The item's chat changed before delivery.",
+			);
+			expect(await roles(stored)).toEqual(["user"]);
+			expect(await notice(stored)).toEqual({});
+			// The core drops a notice from its outbox only on an answer that names the chat it was sent to.
+			expect(await notice(stored)).toEqual({ duplicate: true, journaled: true, itemSession: stored });
+			expect(await roles(stored)).toEqual(["user", "custom"]);
+
+			expect(await bridgeRequest(address, "next_prompt_children", { children: [{ title: "Review" }] })).toEqual({
+				children: 1,
+			});
+			await expect(bridgeRequest(address, "next_prompt_children", {})).rejects.toThrow("next_prompt_children needs");
+		} finally {
+			removeBridgeAddress(address);
+		}
+	});
+
+	// What bot-first-run.e2e.ts needs of the fake omp: the core sends the kickoff as mail bound to the home chat.
+	it("greets on a first-run bot's kickoff once, then shows one piece of work, writes SOUL.md and ends the first run", async () => {
+		const { agent, cwd } = await profile();
+		const soul = path.join(cwd, "SOUL.md");
+		await fs.writeFile(soul, "Keeps the README honest.\n");
+		const address = newBridgeAddress();
+		try {
+			const fake = await start(agent, cwd, ["-e", FIXTURE], address);
+			const ask = async (id: string, command: Record<string, unknown>) => {
+				fake.send({ ...command, id });
+				return (await fake.next(frame => frame.id === id)) as Frame & { data?: Record<string, unknown> };
+			};
+			const home = String((await ask("state", { type: "get_state" })).data?.sessionFile);
+			const kickoff = "kickoff-0123456789abcdef-1";
+			const tell = (firstRun: boolean) =>
+				bridgeRequest(address, "agent_control.bot", {
+					bot: { id: "bot-1", name: "Scout", folder: cwd, home, paused: false, firstRun },
+					kickoff,
+				});
+			const send = () =>
+				bridgeRequest(address, "agent_control.item_notice", {
+					content: "Say hello",
+					details: { id: kickoff, kind: "question", from: "Momo", itemSession: home },
+					triggerTurn: true,
+				});
+			const lastAnswer = async (id: string) => (await ask(id, { type: "get_last_assistant_text" })).data?.text;
+
+			expect(await tell(true)).toMatchObject({ ownerTurns: 0, kickoff: "none" });
+			expect(await send()).toEqual({});
+			expect(await lastAnswer("greeting")).toBe("Hi! What should I start on?");
+			expect(await tell(true)).toMatchObject({ ownerTurns: 0, streaming: false, kickoff: "spoke" });
+			expect(await send()).toEqual({ duplicate: true, journaled: true, itemSession: home });
+			expect(await roles(home)).toEqual(["custom", "assistant"]);
+
+			await ask("task", { type: "prompt", message: "Check the README" });
+			await expect
+				.poll(() => lastAnswer(`task-${Math.random()}`))
+				.toContain('One small piece of "Check the README", done');
+			expect(await fs.readFile(soul, "utf8")).toContain("## How I work");
+			expect(await tell(false)).toMatchObject({ changed: true, ownerTurns: 1 });
+			await ask("next", { type: "prompt", message: "And the CHANGELOG" });
+			await expect.poll(() => lastAnswer(`next-${Math.random()}`)).toBe("Local fixture reply");
+		} finally {
+			removeBridgeAddress(address);
+		}
+	});
 });

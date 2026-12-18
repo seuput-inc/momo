@@ -1986,7 +1986,10 @@ export function runRpcUi(): void {
 		// a running one reads it at its next step (stock's `aside`), whatever its kind. The woken turn's reply names the
 		// report it read.
 		"agent_control.mail": params => {
-			const { peerBotHome, ...details } = (params.details ?? {}) as Record<string, unknown>;
+			const { peerBotHome, itemSession, ...details } = (params.details ?? {}) as Record<string, unknown>;
+			// The bridge's fence: an item's mail belongs to one chat file, and is refused once the tab holds another.
+			if (itemSession !== undefined && (typeof itemSession !== "string" || itemSession !== state().sessionFile))
+				throw new Error("The item's chat changed before delivery.");
 			const bot = latestBot(activeBranch())?.bot;
 			if (peerBotHome !== undefined) {
 				requireBotHome(peerBotHome, botHome());
@@ -1998,9 +2001,9 @@ export function runRpcUi(): void {
 			// shape, so the entries are viewed in that shape.
 			if (
 				typeof details.id === "string" &&
-				hasMailEntry(stockEntries(peerBotHome ? entries : activeBranch()), details.id)
+				hasMailEntry(stockEntries(peerBotHome || itemSession ? entries : activeBranch()), details.id)
 			)
-				return { duplicate: true, journaled: true };
+				return { duplicate: true, journaled: true, ...(itemSession === undefined ? {} : { itemSession }) };
 			const mail = {
 				role: "custom",
 				customType: "momo.mail",
@@ -2878,6 +2881,13 @@ export function runRpcUi(): void {
 			}
 			return { empty: nextPromptDraftEmpty };
 		},
+		// The sessions this one opened that still run (the bridge puts them in the suggestion prompt; the scripted
+		// answers here need none of them).
+		next_prompt_children: params => {
+			if (!Array.isArray(params.children))
+				throw new Error("next_prompt_children needs {children: {title, waiting?}[]}");
+			return { children: params.children.length };
+		},
 		next_prompt_shown: params => {
 			nextPromptShown = params.shown === true;
 			if (nextPromptShown && nextPromptSkipped) {
@@ -3050,6 +3060,8 @@ export function runRpcUi(): void {
 		...checkout.bridgeMethods,
 		...(worktreeLifecycle ? worktreeLifecycleMethods : {}),
 	};
+	// As the bridge: an item's notice is `agent_control.mail` under a name an older bridge refuses.
+	bridgeMethods["agent_control.item_notice"] = bridgeMethods["agent_control.mail"];
 	const serveBridge = (socket: net.Socket, line: string) => {
 		const request: { id?: unknown; method?: unknown; params?: Params } = JSON.parse(line);
 		const method = String(request.method);

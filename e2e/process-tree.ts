@@ -33,25 +33,27 @@ export const describeProcess = (process: WinProcess) =>
 	`${process.pid} (parent ${process.ppid}) ${process.name}: ${process.commandLine ?? process.exe ?? "?"}`;
 
 /**
- * The RPC cores of the app whose shell is `shell`: this host starts them without arguments. The MCP
- * hub and supervisor use the same executable.
+ * The RPC cores among `all` that the shell `shell` started: it starts them without arguments, while the MCP hub and
+ * supervisor run the same executable with some. The unpackaged shell names its core through its resources folder
+ * (`…\resources\..\.cache\momo-bin\…`) and Windows reports the image path resolved, so both are compared normalized.
  */
+export function windowsCorePids(all: readonly WinProcess[], shell: number): number[] {
+	const samePath = (value: string) => path.win32.normalize(value).toLowerCase();
+	return all
+		.filter(
+			entry =>
+				entry.ppid === shell &&
+				entry.name.toLowerCase() === "momo-core.exe" &&
+				entry.exe !== null &&
+				entry.commandLine !== null &&
+				samePath(entry.commandLine.trim().replace(/^"(.*)"$/, "$1")) === samePath(entry.exe),
+		)
+		.map(entry => entry.pid);
+}
+
+/** The RPC cores of the app whose shell is `shell` ({@link windowsCorePids}). */
 export function corePids(shell: number): number[] {
-	if (process.platform === "win32") {
-		const all = windowsProcesses();
-		return all
-			.filter(
-				entry =>
-					entry.ppid === shell &&
-					entry.name.toLowerCase() === "momo-core.exe" &&
-					entry.exe !== null &&
-					entry.commandLine
-						?.trim()
-						.replace(/^"(.*)"$/, "$1")
-						.toLowerCase() === entry.exe.toLowerCase(),
-			)
-			.map(entry => entry.pid);
-	}
+	if (process.platform === "win32") return windowsCorePids(windowsProcesses(), shell);
 	const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" })
 		.split("\n")
 		.flatMap(line => {

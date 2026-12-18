@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
-import { exitApp, launchApp, readRecords, variants } from "./harness";
+import { exitApp, launchApp, readRecords, sessionRow, variants } from "./harness";
 
 // The desktop slot (src/main/desktop-slot.ts): one session at a time drives the computer's desktop, the others
 // wait in order. The fake omp stands in for the bridge's slot module: `fixture desktop acting` is an eval run that
@@ -82,7 +82,7 @@ async function nameTab(tabId: string, title: string): Promise<void> {
 		[tabId, `fixture:title:${title}`] as const,
 	);
 	expect(response).toMatchObject({ success: true });
-	await expect(page.locator(`[data-session-path="tab:${tabId}"]`)).toContainText(title);
+	await expect(await sessionRow(page, tabId)).toContainText(title);
 }
 
 /** Send a prompt straight to one tab's omp, in front or not (a running turn never takes it as a steer). */

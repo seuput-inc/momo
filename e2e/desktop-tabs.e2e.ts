@@ -16,7 +16,15 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import * as native from "./fixture/native-driver";
-import { capture, exitApp, launchApp, pressShortcutUntilVisible, variants, watchExternalOpens } from "./harness";
+import {
+	capture,
+	exitApp,
+	launchApp,
+	pressShortcutUntilVisible,
+	sessionRow,
+	variants,
+	watchExternalOpens,
+} from "./harness";
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -110,7 +118,7 @@ async function fixtureCommand(page: Page, tabId: string, line: string): Promise<
 /** Name a tab (session_info_update) and wait until its sidebar row shows it. */
 async function nameTab(page: Page, tabId: string, title: string): Promise<void> {
 	await fixtureCommand(page, tabId, `fixture:title:${title}`);
-	await expect(page.locator(`[data-session-path="tab:${tabId}"]`)).toContainText(title);
+	await expect(await sessionRow(page, tabId)).toContainText(title);
 }
 
 /** ⌘T: a new tab in front, named once its omp is up. */

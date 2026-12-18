@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { descendantsIn, processKey, processTree, type WinProcess } from "./process-tree";
+import { descendantsIn, processKey, processTree, type WinProcess, windowsCorePids } from "./process-tree";
 
 const proc = (pid: number, ppid: number, created: number): WinProcess => ({
 	pid,
@@ -57,5 +57,27 @@ describe("processTree", () => {
 		expect(candidates).toEqual([1, 2, 3, 4]);
 		const timed = all.filter(row => candidates.includes(row.pid));
 		expect(pids(processTree(timed, 1))).toEqual([1, 2, 3]);
+	});
+});
+
+describe("windowsCorePids", () => {
+	const image = "D:\\a\\momo\\momo\\.cache\\momo-bin\\win32-x64\\momo-core.exe";
+	const unresolved = "D:\\a\\momo\\momo\\resources\\..\\.cache\\momo-bin\\win32-x64\\momo-core.exe";
+	const core = (pid: number, commandLine: string | null, ppid = 100): WinProcess => ({
+		...proc(pid, ppid, 1000 + pid),
+		name: "momo-core.exe",
+		exe: image,
+		commandLine,
+	});
+
+	it("finds the core an unpackaged shell starts through its resources folder, quoted or not", () => {
+		expect(windowsCorePids([core(101, unresolved)], 100)).toEqual([101]);
+		expect(windowsCorePids([core(102, `"${unresolved}" `)], 100)).toEqual([102]);
+		expect(windowsCorePids([core(103, `"${image.toUpperCase()}"`)], 100)).toEqual([103]);
+	});
+
+	it("leaves out the same executable run with arguments, another shell's core and one it may not read", () => {
+		const others = [core(104, `"${unresolved}" mcp-hub`), core(105, unresolved, 200), core(106, null)];
+		expect(windowsCorePids(others, 100)).toEqual([]);
 	});
 });

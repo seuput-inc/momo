@@ -13,7 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
-import { appLaunchOptions, exitApp } from "./harness";
+import { appLaunchOptions, exitApp, sessionRow } from "./harness";
 
 const CANDIDATES = ["Run the tests", "Commit these changes", "Explain what you changed"] as const;
 
@@ -91,7 +91,7 @@ test("a turn that ends behind another tab is suggested for once the tab is shown
 		// The fake holds this turn open until `fixture:finish`, so it can end while another tab is in front.
 		await composer(page).fill("fixture running");
 		await composer(page).press("Enter");
-		await expect(page.locator(`[data-session-path="tab:${first}"]`)).toHaveCount(1, { timeout: 30_000 });
+		await expect(await sessionRow(page, first)).toHaveCount(1, { timeout: 30_000 });
 		const before = (await tabs(page)).map(tab => tab.tabId);
 		await page.keyboard.press("ControlOrMeta+t");
 		await expect.poll(async () => (await tabs(page)).length).toBe(before.length + 1);
@@ -107,7 +107,7 @@ test("a turn that ends behind another tab is suggested for once the tab is shown
 		expect(await suggestions(page, first)).toBe(0);
 
 		// Back to the first tab the way a person goes: its sidebar row.
-		await page.locator(`[data-session-path="tab:${first}"]`).locator("button[data-roving-item]").click();
+		await (await sessionRow(page, first)).locator("button[data-roving-item]").click();
 		await expect.poll(() => activeTab(page)).toBe(first);
 		await expect(composer(page)).toHaveAttribute("placeholder", CANDIDATES[0], { timeout: 10_000 });
 		// Shown again: one request, for the moment it skipped.

@@ -13,14 +13,34 @@ export const dockedPanel = (page: Page): Locator => page.locator("aside[data-doc
 /** The work rail: the composer's first line while the side panel is closed. */
 export const workRail = (page: Page): Locator => page.locator("[data-work-rail-line]").first();
 
-/** Close the side panel when it shows, so the work folds into the composer's rail. */
+/**
+ * The docked side panel, opened when it starts closed: a wide window opens it by itself (#47) and then draws no toggle
+ * in the title bar, so a click on the toggle would wait for one that never comes.
+ */
+export async function openSidePanel(page: Page): Promise<Locator> {
+	const panel = dockedPanel(page);
+	const toggle = page.locator('[data-tour="panel"]');
+	await panel.or(toggle).first().waitFor();
+	if (!(await panel.isVisible())) await toggle.click();
+	await panel.waitFor();
+	return panel;
+}
+
+/**
+ * Close the side panel when it shows, so the work folds into the composer's rail. A window that just got narrower
+ * closes the panel by itself a moment later, and its button may go before the click lands; a panel that stays up with
+ * no button to press still fails.
+ */
 export async function closeSidePanel(page: Page): Promise<void> {
 	const panel = dockedPanel(page);
 	if (!(await panel.isVisible())) return;
 	await page
 		.getByRole("button", { name: /^(Close side panel|사이드 패널 닫기)$/ })
 		.first()
-		.click();
+		.click({ timeout: 10_000 })
+		.catch(async (error: unknown) => {
+			if (await panel.isVisible()) throw error;
+		});
 	await panel.waitFor({ state: "hidden" });
 }
 
