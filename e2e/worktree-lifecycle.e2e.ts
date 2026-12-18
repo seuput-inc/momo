@@ -118,6 +118,13 @@ async function leftOf(folder: string) {
 	return { folder: await exists(folder), listed: worktreeList().includes(folder) };
 }
 
+/** A missing lifecycle binding must fail before any relative file write can land in the runner's checkout. */
+function testWorktreePath(tab: Awaited<ReturnType<typeof openTab>>): string {
+	const folder = tab.worktree?.path;
+	if (!folder || path.dirname(folder) !== worktreeRoot) throw new Error(`Missing test worktree for ${tab.tabId}`);
+	return folder;
+}
+
 test.describe("worktree.onStart = create, worktree.onExit = remove", () => {
 	test.beforeEach(async () => {
 		await launch("create:remove");
@@ -192,7 +199,7 @@ test.describe("worktree.onStart = create, worktree.onExit = remove", () => {
 
 	test("closing a dirty worktree's tab asks; Keep leaves it, Remove deletes it", async () => {
 		const kept = await openTab();
-		const keptPath = kept.worktree?.path ?? "";
+		const keptPath = testWorktreePath(kept);
 		await fs.writeFile(path.join(keptPath, "work.txt"), "unsaved");
 		await page.keyboard.press("ControlOrMeta+w");
 
@@ -206,7 +213,7 @@ test.describe("worktree.onStart = create, worktree.onExit = remove", () => {
 		expect(worktreeList()).toContain(keptPath);
 
 		const removed = await openTab();
-		const removedPath = removed.worktree?.path ?? "";
+		const removedPath = testWorktreePath(removed);
 		await fs.writeFile(path.join(removedPath, "work.txt"), "scratch");
 		await page.keyboard.press("ControlOrMeta+w");
 		await expect(dialog).toBeVisible();

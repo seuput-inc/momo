@@ -43,6 +43,8 @@ import {
 	pressShortcutUntilVisible,
 	quitApp,
 	readRecords,
+	sessionRow,
+	untilAnswered,
 } from "./harness";
 import {
 	connectHost,
@@ -331,22 +333,13 @@ async function flowBLaunch(root: string): Promise<FlowBLaunched> {
 	return { app, page, call: await controlToolCaller(page, path.join(root, "rpc.jsonl")) };
 }
 
-// The merged child auto-closed: main records it under its opener, whose board folds it into its "1 done" row (no tab,
-// no sidebar row; unfolded, a stored "done" row). The deleted one appears nowhere. After a relaunch the opener is a new
-// session, so nothing is listed.
-async function flowBExpectClean(page: Page, merged: boolean): Promise<void> {
+// A landed worker retires with its checkout. Neither deleted session can leave a row, even under Done.
+async function flowBExpectClean(page: Page, journals: string[]): Promise<void> {
+	await expect.poll(() => Promise.all(journals.map(flowBExists))).toEqual([false, false]);
 	await expect(page.locator("[data-sidebar-opened-session]")).toHaveCount(0);
 	await expect(page.locator('[data-board-section="review"]')).toHaveCount(0);
-	const rows = page.locator('[data-board-section="now"] [data-board-opened]');
-	const fold = page.locator('[data-board-section="now"] [data-board-opened-done]');
-	await expect(rows).toHaveCount(0);
-	if (merged) {
-		await expect(fold).toHaveText("1 done");
-		await fold.click();
-		await expect(rows).toHaveCount(1);
-		await expect(rows.first()).toHaveAttribute("data-status", "done");
-		await expect(rows.first()).toContainText("flow b merge me");
-	} else await expect(fold).toHaveCount(0);
+	await expect(page.locator("[data-board-opened]")).toHaveCount(0);
+	await expect(page.locator("[data-board-opened-done]")).toHaveCount(0);
 	// The opener's transcript may say it deleted the session (a mail note); no list or row may.
 	const lists = [
 		...(await page.locator('[data-board-section="now"]').allInnerTexts()),
@@ -354,6 +347,7 @@ async function flowBExpectClean(page: Page, merged: boolean): Promise<void> {
 	];
 	for (const text of lists) {
 		expect(text).not.toContain("flow b drop me");
+		expect(text).not.toContain("flow b merge me");
 		expect(text).not.toMatch(/gui-agent|\(untitled\)/);
 	}
 }
@@ -379,14 +373,15 @@ test("daily flow b: merge one worktree child, delete the other; nothing lingers,
 		expect(main).not.toBe("");
 		let kept: { path: string; branch: string } | undefined;
 		let merged: { path: string; branch: string } | undefined;
+		const journals: string[] = [];
 		let mergedTab = "";
 		let deletedId = "";
 
 		await test.step("the main agent opens two worktree children that finish ok", async () => {
 			const opened = await call("momo_session_open", {
 				sessions: [
-					{ message: "Title: flow b merge me\nfixture:result-ok", worktree: true },
-					{ message: "Title: flow b drop me\nfixture:result-ok", worktree: true },
+					{ message: "Title: flow b merge me\nPrepare the change", worktree: true },
+					{ message: "Title: flow b drop me\nPrepare the change", worktree: true },
 				],
 			});
 			expect(opened.isError, opened.text).toBe(false);
@@ -400,19 +395,30 @@ test("daily flow b: merge one worktree child, delete the other; nothing lingers,
 			merged = { path: one.worktree?.path ?? "", branch: one.worktree?.branch ?? "" };
 			kept = { path: two.worktree?.path ?? "", branch: two.worktree?.branch ?? "" };
 			deletedId = two.tabId;
-			await call("momo_session_result", {
-				sessions: [one.tabId, two.tabId],
-				wait: true,
-				timeout_seconds: 90,
-			});
+			// A success delivered while the branch is still untouched can retire the worktree before the commit.
 			for (const [child, file] of [
-				[merged, "part-merge.txt"],
-				[kept, "part-drop.txt"],
+				[one, "part-merge.txt"],
+				[two, "part-drop.txt"],
 			] as const) {
-				await fs.writeFile(path.join(child.path, file), `work of ${file}\n`);
-				flowBGit(child.path, "add", file);
-				flowBGit(child.path, "commit", "-q", "-m", `add ${file}`);
+				await untilAnswered(page, child.tabId);
+				const folder = child.worktree?.path;
+				const journal = (await tabs()).find(tab => tab.tabId === child.tabId)?.sessionPath;
+				if (!folder || !journal) throw new Error("Missing child checkout or journal");
+				expect(await flowBExists(journal)).toBe(true);
+				journals.push(journal);
+				await fs.writeFile(path.join(folder, file), `work of ${file}\n`);
+				flowBGit(folder, "add", file);
+				flowBGit(folder, "commit", "-q", "-m", `add ${file}`);
+				const sent = await call("momo_session_send", { session: child.tabId, message: "Report fixture:result-ok" });
+				expect(sent.isError, sent.text).toBe(false);
+				await untilAnswered(page, child.tabId, {
+					after: "Report fixture:result-ok",
+					text: "Local fixture reply\nResult: ok",
+				});
 			}
+			expect(new Set(journals).size).toBe(2);
+			const results = await call("momo_session_result", { sessions: ids, wait: true, timeout_seconds: 90 });
+			expect(results.isError, results.text).toBe(false);
 			mergedTab = one.tabId;
 		});
 		if (!merged || !kept) throw new Error("children were not opened");
@@ -451,7 +457,7 @@ test("daily flow b: merge one worktree child, delete the other; nothing lingers,
 			expect(worktrees).toContain(path.normalize(kept?.path ?? ""));
 			expect(flowBStatus(project)).toBe("");
 			await expect.poll(async () => (await tabs()).length).toBe(1);
-			await flowBExpectClean(page, true);
+			await flowBExpectClean(page, journals);
 		});
 
 		await test.step("after a relaunch no ghost row and no revived session", async () => {
@@ -463,11 +469,13 @@ test("daily flow b: merge one worktree child, delete the other; nothing lingers,
 			await expect.poll(async () => (await tabs()).length).toBe(1);
 			await page.waitForTimeout(2_000);
 			expect((await tabs()).length).toBe(1);
-			await flowBExpectClean(page, false);
+			await flowBExpectClean(page, journals);
 			expect(await flowBExists(merged?.path ?? "")).toBe(false);
 			expect(flowBGit(project, "branch", "--list", merged?.branch ?? "")).toBe("");
 			expect(await flowBExists(kept?.path ?? "")).toBe(true);
 			const stored = await call("momo_sessions", { scope: "window" });
+			expect(stored.isError, stored.text).toBe(false);
+			expect(stored.text).not.toContain("flow b merge me");
 			expect(stored.text).not.toContain("flow b drop me");
 		});
 
@@ -798,7 +806,9 @@ test("daily flow d: a tab switch opens its tab on the phone, a steer arrives onc
 		});
 
 		await test.step("the phone shows that tab with its reply", async () => {
-			await phone.evaluate(id => window.omp.tabs.setActive(id), tabA);
+			// Switch in the renderer too, so its pane and transcript follow the selected tab.
+			await phone.getByRole("button", { name: "Open menu" }).click();
+			await (await sessionRow(phone, tabA)).locator("button[data-roving-item]").click();
 			await expect.poll(() => dActiveTab(phone), { timeout: 30_000 }).toBe(tabA);
 			await expect(phone.getByText("Background run finished")).toHaveCount(1, { timeout: 30_000 });
 			await expect(phone.locator("[data-drawer]")).toHaveCount(0);
