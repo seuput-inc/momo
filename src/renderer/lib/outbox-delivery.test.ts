@@ -10,6 +10,7 @@ import type { MessagesStore } from "../stores/messages";
 import type { QueueStore } from "../stores/queue";
 import type { SessionTab } from "../stores/tabs";
 import type { WebRuntime } from "../web/runtime";
+import type { ShimEnv } from "../web/shim";
 import type { WsConnectionState } from "../web/ws-transport";
 
 const stored = new Map<string, string>();
@@ -161,6 +162,34 @@ describe("outbox delivery", () => {
 		if (when === "before") timeOut();
 		await vi.advanceTimersByTimeAsync(5000);
 		expect(sentPrompts()).toHaveLength(1);
+	});
+
+	it("keeps one outbox upload in flight through multiple retry intervals and dispatches once", async () => {
+		vi.useFakeTimers();
+		const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
+		const { ensureTabRuntime } = await import("../stores/tab-runtime");
+		const { createWebOmp } = await import("../web/shim");
+		ensureTabRuntime(tab.id);
+		const upload = Promise.withResolvers<Response>();
+		const fetch = vi.fn(() => upload.promise);
+		const invoke = vi.fn(async () => ok);
+		const { api } = createWebOmp({ fetch, transport: { invoke } } as unknown as ShimEnv);
+		commandForTab.mockImplementation(async (id, command) =>
+			command.type === "prompt" ? api.rpc.commandForTab(id, command) : ok,
+		);
+		holdMessage(tab, { text: "slow", images: [{ type: "image", data: "AQ==", mimeType: "image/png" }] });
+		const id = useOutboxStore.getState().items[0].id;
+		setLink("open");
+		stop = installOutboxDelivery();
+		await vi.advanceTimersByTimeAsync(65_000);
+		expect(fetch).toHaveBeenCalledTimes(1);
+		expect(invoke).not.toHaveBeenCalled();
+		expect(useOutboxStore.getState().items).toMatchObject([{ id, state: "sending" }]);
+		upload.resolve(new Response(JSON.stringify({ path: "/up/slow.png" })));
+		await vi.advanceTimersByTimeAsync(35_000);
+		expect(sentPrompts()).toEqual([{ message: "slow", deliveryId: id }]);
+		expect(invoke).toHaveBeenCalledTimes(1);
+		expect(useOutboxStore.getState().items).toEqual([]);
 	});
 
 	it.each([false, true])(

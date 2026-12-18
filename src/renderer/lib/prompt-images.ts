@@ -22,23 +22,46 @@ export function pictures(message: AgentMessage): ImageContent[] {
 		: [];
 }
 
-// A phone uploads the blocks before it can invoke the RPC. The signal belongs
-// to this attempt only, even when an outbox retry uses the same delivery id.
-const uploads = new Map<string, AbortSignal>();
+// The web shim takes this attempt's hook only when it actually starts a POST.
+// Desktop sends with the same image shape go straight to the RPC.
+interface PromptUpload {
+	signal: AbortSignal;
+	dispatch: () => void;
+}
+const uploads = new Map<string, () => PromptUpload>();
 
-export function trackPromptUpload(pending: AgentMessage): (() => void) | undefined {
+export function trackPromptUpload(
+	pending: AgentMessage,
+	onUpload: () => void,
+	onDispatch: () => void,
+): (() => void) | undefined {
 	const id = pictures(pending)[0]?.clientMessageId;
 	if (!id) return;
-	const controller = new AbortController();
-	uploads.set(id, controller.signal);
+	let active: AbortController | undefined;
+	const begin = () => {
+		uploads.delete(id);
+		onUpload();
+		const controller = new AbortController();
+		active = controller;
+		return {
+			signal: controller.signal,
+			dispatch: () => {
+				// A late receipt from a previous outbox attempt can cancel this retry.
+				controller.signal.throwIfAborted();
+				active = undefined;
+				onDispatch();
+			},
+		};
+	};
+	uploads.set(id, begin);
 	return () => {
-		if (uploads.get(id) === controller.signal) uploads.delete(id);
-		controller.abort();
+		if (uploads.get(id) === begin) uploads.delete(id);
+		active?.abort();
 	};
 }
 
-export function promptUploadSignal(id: string | undefined): AbortSignal | undefined {
-	return id ? uploads.get(id) : undefined;
+export function beginPromptUpload(id: string | undefined): PromptUpload | undefined {
+	return id ? uploads.get(id)?.() : undefined;
 }
 
 /** A web page gets new URLs for the same pictures on each read. A scrubbed snapshot has neither URL nor bytes. */

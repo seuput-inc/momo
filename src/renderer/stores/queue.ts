@@ -15,7 +15,7 @@ import { createStore } from "zustand/vanilla";
 import type { AgentMessage, ImageContent, RpcGetQueueResult, RpcQueuedMessage } from "../../shared/rpc-types";
 import { pictures, samePromptPictures } from "../lib/prompt-images";
 import { IMAGE_ONLY_CHIP, queueChipLabel } from "../lib/queue-chip";
-import { confirmPromptDelivery, useMessagesStore, userText } from "./messages";
+import { confirmPromptDelivery, onPromptDelivery, useMessagesStore, userText } from "./messages";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
 
 export type QueueLane = "steering" | "followUp";
@@ -48,7 +48,7 @@ interface PendingEdit {
 	at: number;
 }
 
-/** Keep a place for a late frame after the RPC answers, even if it started a turn and no chip follows. */
+/** Keep a place for a late frame after the RPC answers until the transcript confirms delivery. */
 const QUEUE_FRAME_GRACE_MS = 10_000;
 /** How long `moved` stays set for the tray to point at the row. */
 const MOVED_MS = 4_000;
@@ -198,9 +198,13 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 					lane,
 				};
 				const cancel = register(entry);
+				const stop = onPromptDelivery(echo, cancel, "queue");
 				return keep => {
 					if (keep) entry.settledAt = Date.now();
-					else cancel();
+					else {
+						stop();
+						cancel();
+					}
 				};
 			},
 			expectImages: (text, images) => register({ text, images, settledAt: Date.now() }),

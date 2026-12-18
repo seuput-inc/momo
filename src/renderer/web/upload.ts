@@ -10,7 +10,6 @@
  */
 import { holdsBlock, replaceBlocks, type WebUploadedImage } from "../../shared/web-protocol";
 import { trackFilePick } from "../lib/file-pick";
-import { promptUploadSignal } from "../lib/prompt-images";
 import { base64ToBytes } from "./download";
 import type { FetchLike } from "./session";
 
@@ -126,9 +125,15 @@ function isInlineImage(value: unknown): value is InlineImage {
 	return block.type === "image" && typeof block.data === "string" && typeof block.mimeType === "string";
 }
 
-/** Whether a call's arguments carry an image block with inline bytes anywhere. */
-export function holdsInlineImage(args: readonly unknown[]): boolean {
-	return holdsBlock(args, isInlineImage);
+/** All pictures in a prompt share the first block's delivery id. */
+export function firstInlineImage(args: readonly unknown[]): InlineImage | undefined {
+	let first: InlineImage | undefined;
+	holdsBlock(args, value => {
+		if (!isInlineImage(value)) return false;
+		first = value;
+		return true;
+	});
+	return first;
 }
 
 /** A file name for an upload of `mimeType` bytes (`image/jpeg` → `image.jpeg`). */
@@ -146,10 +151,7 @@ export async function liftInlineImages(args: readonly unknown[], deps: UploadDep
 		const file = new File([base64ToBytes(data) as Uint8Array<ArrayBuffer>], imageFileName(block.mimeType), {
 			type: block.mimeType,
 		});
-		const signal = promptUploadSignal(block.clientMessageId) ?? deps.signal;
-		const upload = await sendUpload(file, { ...deps, signal });
-		// Even if fetch completed despite cancellation, do not invoke the old turn.
-		signal?.throwIfAborted();
+		const upload = await sendUpload(file, deps);
 		return { ...block, upload };
 	});
 	return lifted as unknown[];

@@ -395,6 +395,46 @@ describe("InputArea queue shorthand submit", () => {
 		expect(prompt).toHaveBeenCalledTimes(1);
 	});
 
+	it.each(["before reply", "after reply", "snapshot"])(
+		"releases a turn starter's queue slot as soon as its echo lands (%s)",
+		async when => {
+			useTimeoutClock();
+			await mount(true);
+			await act(async () => {
+				useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, shared: true })) }));
+			});
+			const first = Promise.withResolvers<RpcResponse>();
+			prompt.mockReturnValueOnce(first.promise).mockReturnValueOnce(new Promise(() => {}));
+			await typeInto(findTextarea(), "same");
+			await pressEnter(findTextarea());
+			await flush();
+			if (when !== "before reply") {
+				first.resolve(ok());
+				await flush();
+			}
+			const message: AgentMessage = { role: "user", content: "same", timestamp: 1, entryId: "first" };
+			await act(async () => {
+				useSessionStore.setState({ isStreaming: true });
+				if (when === "snapshot") useMessagesStore.getState().reconcileFetched([message]);
+				else useMessagesStore.getState().applyEvents([{ type: "message_end", message }]);
+			});
+			expect(useComposerStore.getState().sending).toBe(false);
+			if (when === "before reply") first.resolve(ok());
+			await typeInto(findTextarea(), "same");
+			await pressEnter(findTextarea());
+			await flush();
+			expect(prompt).toHaveBeenCalledTimes(2);
+			expect(useComposerStore.getState().sending).toBe(true);
+			await act(async () =>
+				useQueueStore.getState().setFromFrame({
+					steering: [{ id: "second", text: "same", editable: true, timestamp: 2 }],
+					followUp: [],
+				}),
+			);
+			expect(useComposerStore.getState()).toMatchObject({ sending: false, draft: "" });
+		},
+	);
+
 	it.each(["steering", "followUp"] as const)(
 		"reserves the first %s chip for the first of two identical sends",
 		async lane => {

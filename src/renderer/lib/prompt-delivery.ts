@@ -1,7 +1,7 @@
 import type { StoreApi } from "zustand/vanilla";
 import { codedError, ipcErrorCode } from "../../shared/ipc-error-codes";
 import type { AgentMessage, RpcResponse } from "../../shared/rpc-types";
-import { onPromptDelivery, optimisticUserWasCommitted } from "../stores/messages";
+import { confirmPromptDelivery, onPromptDelivery, optimisticUserWasCommitted } from "../stores/messages";
 import { matchesQueuedPrompt, type QueueLane, type QueueStore } from "../stores/queue";
 import { READY_WAIT_CAP_MS } from "../stores/tab-ready-gate";
 import { trackPromptUpload } from "./prompt-images";
@@ -42,16 +42,27 @@ export async function sendWithReceipt({
 	const accept = () => received.resolve(accepted);
 	const stopMessages = onPromptDelivery(pending, accept);
 	const settleQueue = queue.getState().expectPrompt(pending, lane);
-	const stopUploads = trackPromptUpload(pending);
 	let keepQueueSlot = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	const deadline = Promise.withResolvers<never>();
+	const startDeadline = (extra = 0) => {
+		timer = setTimeout(
+			() => deadline.reject(codedError("remote_timeout", "Prompt receipt timed out")),
+			RECEIPT_MS + extra,
+		);
+	};
+	// The ready gate may precede the web upload. While photos are posting
+	// there is no RPC to time out. Give the socket its full budget at dispatch.
+	let uploading = false;
+	const stopUploads = trackPromptUpload(
+		pending,
+		() => {
+			uploading = true;
+			clearTimeout(timer);
+		},
+		startDeadline,
+	);
 	try {
-		const deadline = new Promise<never>((_, reject) => {
-			timer = setTimeout(
-				() => reject(codedError("remote_timeout", "Prompt receipt timed out")),
-				RECEIPT_MS + (starting ? READY_WAIT_CAP_MS : 0),
-			);
-		});
 		let failure: unknown;
 		let refused: RpcResponse | undefined;
 		try {
@@ -61,7 +72,8 @@ export async function sendWithReceipt({
 				if (reply.success) received.resolve(reply);
 				return reply;
 			});
-			const reply = await Promise.race([received.promise, rpc, deadline]);
+			if (!uploading) startDeadline(starting ? READY_WAIT_CAP_MS : 0);
+			const reply = await Promise.race([received.promise, rpc, deadline.promise]);
 			if (reply.success || (reply.code !== "rpc_delivery_unknown" && reply.code !== "remote_timeout")) {
 				keepQueueSlot = reply.success;
 				return reply;
@@ -84,7 +96,10 @@ export async function sendWithReceipt({
 			const refreshed = recover().then(
 				replacement => {
 					if (replacement?.queue) queue.getState().recoverReceipts(replacement.queue);
-					if (replacement && optimisticUserWasCommitted(pending, replacement.messages)) return accepted;
+					if (replacement && optimisticUserWasCommitted(pending, replacement.messages)) {
+						confirmPromptDelivery(pending);
+						return accepted;
+					}
 				},
 				() => undefined,
 			);

@@ -472,30 +472,104 @@ describe("the web shim", () => {
 			expect(log.errors).toEqual(['web.upload.refused{"name":"b.txt"}']);
 		});
 
-		it("never dispatches an expired prompt after a slow image upload completes", async () => {
-			vi.useFakeTimers();
-			try {
-				const upload = Promise.withResolvers<Response>();
-				const { web, invoked } = setup({}, { fetch: () => upload.promise });
-				const images = [
-					{ type: "image" as const, mimeType: "image/png", data: bytes("png"), clientMessageId: "one" },
-				];
-				const sending = sendWithReceipt({
-					request: () => web.api.rpc.commandForTab("t1", { type: "prompt", message: "slow", images }),
-					pending: promptEcho(createMessagesStore().getState(), "slow", images),
-					queue: createQueueStore(),
-					lane: "steering",
-				});
-				const timedOut = expect(sending).rejects.toThrow("remote_timeout");
-				await vi.advanceTimersByTimeAsync(35_000);
-				await timedOut;
-				upload.resolve(new Response(JSON.stringify({ path: "/up/late.png" })));
-				await vi.advanceTimersByTimeAsync(0);
-				expect(uploadsInFlight()).toBe(0);
-				expect(invoked).toEqual([]);
-			} finally {
-				vi.useRealTimers();
-			}
+		it.each(["success", "lost reply"])(
+			"starts the receipt deadline after the last slow photo upload (%s)",
+			async outcome => {
+				vi.useFakeTimers();
+				try {
+					const upload = Promise.withResolvers<Response>();
+					const reply = Promise.withResolvers<unknown>();
+					const signals: (AbortSignal | null | undefined)[] = [];
+					const { web, invoked } = setup(
+						{ [C.RPC_COMMAND_FOR_TAB]: reply.promise },
+						{
+							fetch: async (_url, init) => {
+								signals.push(init?.signal);
+								return signals.length === 1
+									? new Response(JSON.stringify({ path: "/up/first.png" }))
+									: upload.promise;
+							},
+						},
+					);
+					const images = ["first", "last"].map(name => ({
+						type: "image" as const,
+						mimeType: "image/png",
+						data: bytes(name),
+						clientMessageId: "one",
+					}));
+					const settled = vi.fn();
+					const dispatch = () => web.api.rpc.commandForTab("t1", { type: "prompt", message: "slow", images });
+					// A starting tab reaches the shim only after its ready gate resolves.
+					const starting = outcome === "lost reply";
+					const sending = sendWithReceipt({
+						starting,
+						request: starting ? () => Promise.resolve().then(dispatch) : dispatch,
+						pending: promptEcho(createMessagesStore().getState(), "slow", images),
+						queue: createQueueStore(),
+						lane: "steering",
+					});
+					void sending.then(settled, settled);
+					await vi.advanceTimersByTimeAsync(65_000);
+					expect(invoked).toEqual([]);
+					expect(settled).not.toHaveBeenCalled();
+					expect(signals.map(signal => signal?.aborted)).toEqual([false, false]);
+					upload.resolve(new Response(JSON.stringify({ path: "/up/late.png" })));
+					await vi.advanceTimersByTimeAsync(0);
+					expect(uploadsInFlight()).toBe(0);
+					expect(invoked.map(call => call.channel)).toEqual([C.RPC_COMMAND_FOR_TAB]);
+					await vi.advanceTimersByTimeAsync(29_999);
+					expect(settled).not.toHaveBeenCalled();
+					if (outcome === "success") {
+						reply.resolve({ type: "response", command: "prompt", success: true });
+						await expect(sending).resolves.toMatchObject({ success: true });
+						expect(signals.map(signal => signal?.aborted)).toEqual([false, false]);
+					} else {
+						await vi.advanceTimersByTimeAsync(1);
+						await expect(sending).rejects.toThrow("remote_timeout");
+					}
+					expect(settled).toHaveBeenCalledTimes(1);
+				} finally {
+					vi.useRealTimers();
+				}
+			},
+		);
+
+		it("cancels an upload retry if the first attempt is confirmed before dispatch", async () => {
+			const upload = Promise.withResolvers<Response>();
+			let signal: AbortSignal | null | undefined;
+			const { web, invoked } = setup(
+				{},
+				{
+					fetch: (_url, init) => {
+						signal = init?.signal;
+						return upload.promise;
+					},
+				},
+			);
+			const images = [
+				{ type: "image" as const, mimeType: "image/png", data: bytes("png"), clientMessageId: "held" },
+			];
+			const queue = createQueueStore();
+			const request = vi.fn(() =>
+				web.api.rpc.commandForTab("t1", { type: "prompt", message: "retry", images, deliveryId: "held" }),
+			);
+			const sending = sendWithReceipt({
+				request,
+				pending: createMessagesStore().getState().noteOwnSend("retry", images, "held"),
+				queue,
+				lane: "steering",
+			});
+			queue.getState().setFromFrame({
+				steering: [{ id: "first", text: "retry", timestamp: 1, editable: true, images }],
+				followUp: [],
+			});
+			await expect(sending).resolves.toMatchObject({ success: true });
+			expect(signal?.aborted).toBe(true);
+			// Even a POST that completes despite the abort cannot send a second prompt.
+			upload.resolve(new Response(JSON.stringify({ path: "/up/retry.png" })));
+			await expect(request.mock.results[0].value).rejects.toMatchObject({ name: "AbortError" });
+			expect(uploadsInFlight()).toBe(0);
+			expect(invoked).toEqual([]);
 		});
 
 		it("sends a prompt's pictures by upload and the prompt names the host's copies (a frame holds 1 MB)", async () => {

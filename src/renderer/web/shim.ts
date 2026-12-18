@@ -38,6 +38,7 @@ import {
 	type WebModelsWriteResult,
 } from "../../shared/web-host";
 import { translate } from "../lib/i18n";
+import { beginPromptUpload } from "../lib/prompt-images";
 import type { WebChrome } from "./chrome";
 import { type LocalChannels, parseOmpUrl } from "./deep-link";
 import { base64ToBytes, type SaveOutcome } from "./download";
@@ -52,7 +53,7 @@ import type { FetchLike } from "./session";
 import {
 	acceptFromFilters,
 	createPathForFile,
-	holdsInlineImage,
+	firstInlineImage,
 	holdUpload,
 	liftInlineImages,
 	UploadFailed,
@@ -220,9 +221,9 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		network: "web.upload.imageNetwork",
 	};
 	/** `args` with their inline pictures uploaded first (upload.ts `liftInlineImages`); rejects with the reason. */
-	async function withImagesUploaded(args: unknown[]): Promise<unknown[]> {
+	async function withImagesUploaded(args: unknown[], signal?: AbortSignal): Promise<unknown[]> {
 		try {
-			return await liftInlineImages(args, { fetch: env.fetch, base });
+			return await liftInlineImages(args, { fetch: env.fetch, base, signal });
 		} catch (error) {
 			throw new Error(env.t(imageFailureText[error instanceof UploadFailed ? error.failure : "network"]));
 		}
@@ -460,15 +461,20 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			const override = invokeOverrides[channel];
 			if (override) return override(...args) as Promise<T>;
 			// A photo is larger than a frame may be: it goes by upload, and the call names the host's copy.
-			if (holdsInlineImage(args)) {
-				return withImagesUploaded(args).then(lifted => transport.invoke<T>(channel, ...lifted));
+			const image = firstInlineImage(args);
+			if (image) {
+				const upload = beginPromptUpload(image.clientMessageId);
+				return withImagesUploaded(args, upload?.signal).then(lifted => {
+					upload?.dispatch();
+					return transport.invoke<T>(channel, ...lifted);
+				});
 			}
 			return transport.invoke<T>(channel, ...args);
 		},
 		send: (channel, ...args) => {
 			const override = sendOverrides[channel];
 			if (override) override(...args);
-			else if (holdsInlineImage(args)) {
+			else if (firstInlineImage(args)) {
 				void withImagesUploaded(args).then(
 					lifted => transport.send(channel, ...lifted),
 					(error: Error) => env.toastError(error.message),

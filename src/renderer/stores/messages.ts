@@ -188,15 +188,31 @@ export function promptEcho(state: MessagesStore, text: string, images: ImageCont
 
 // Key the receipt by the exact object the reducer claims. Removing an echo on a
 // rejection, a reset or a tab switch must never be mistaken for a host receipt.
-const deliveries = new WeakMap<AgentMessage, () => void>();
+// An RPC reply ends the receipt wait, but the queue reservation must still
+// hear a later transcript echo. An outbox retry replaces only its own listener.
+const deliveries = {
+	receipt: new WeakMap<AgentMessage, () => void>(),
+	queue: new WeakMap<AgentMessage, () => void>(),
+};
 
-export function onPromptDelivery(pending: AgentMessage, receive: () => void): () => void {
-	deliveries.set(pending, receive);
-	return () => deliveries.delete(pending);
+export function onPromptDelivery(
+	pending: AgentMessage,
+	receive: () => void,
+	kind: keyof typeof deliveries = "receipt",
+): () => void {
+	const listeners = deliveries[kind];
+	listeners.set(pending, receive);
+	return () => {
+		if (listeners.get(pending) === receive) listeners.delete(pending);
+	};
 }
 
 export function confirmPromptDelivery(pending: AgentMessage): void {
-	deliveries.get(pending)?.();
+	for (const listeners of Object.values(deliveries)) {
+		const receive = listeners.get(pending);
+		listeners.delete(pending);
+		receive?.();
+	}
 }
 
 function matchesPrompt(echo: AgentMessage, delivered: AgentMessage): boolean {
