@@ -2612,9 +2612,7 @@ cat >/dev/null
     #[tokio::test]
     async fn hibernate_fails_and_preserves_live_session_when_cli_journal_write_fails() {
         let dir = tempfile::tempdir().unwrap();
-        // Regular file at the journal root forces `create_if_absent` / `append_entry` to fail.
         let blocking_file = dir.path().join("blocked-journal-root");
-        std::fs::write(&blocking_file, b"not a directory").unwrap();
         let bad_store = Arc::new(JournalStore::new(&blocking_file));
 
         let adapter =
@@ -2625,7 +2623,16 @@ cat >/dev/null
         );
         let mut spec = SessionSpec::new("tab-cli-checkpoint-fail", dir.path());
         spec.resume = Some(handle.clone());
+        // A known-bad root must block resume before the adapter registers a
+        // session. Separately exercise a store that fails only after startup.
+        std::fs::write(&blocking_file, b"not a directory").unwrap();
+        assert!(matches!(
+            adapter.start(spec.clone()).await,
+            Err(AgentError::InvalidSpec { .. })
+        ));
+        std::fs::remove_file(&blocking_file).unwrap();
         let mut session = adapter.start(spec).await.unwrap();
+        std::fs::write(&blocking_file, b"not a directory").unwrap();
 
         let err = adapter
             .hibernate(&mut session)
