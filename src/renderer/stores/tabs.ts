@@ -112,7 +112,6 @@ import type { MessagesStore } from "./messages";
 import { useNextPromptStore } from "./next-prompt";
 import { answerHeld } from "./outbox";
 import type { QueueStore } from "./queue";
-import { useRemoteStore } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
 import {
 	deleteSessionRuntime,
@@ -511,6 +510,16 @@ async function readTabList(): Promise<TabListSnapshot | null> {
 	const pushesBefore = statusPushes;
 	const listed = await window.omp.tabs.list().catch(() => null);
 	return listed && { listed, pushesBefore };
+}
+
+/** A viewer may have left before. Only a fresh list confirming shared membership can reopen that tab id. */
+async function readAttachment(tabId: string): Promise<TabListSnapshot | null> {
+	const rejoining = isTabClosed(tabId);
+	const snapshot = await readTabList();
+	const attached = snapshot?.listed.find(info => info.tabId === tabId);
+	if (!attached) return null;
+	if (rejoining && attached.shared) closedTabIds.delete(tabId);
+	return snapshot;
 }
 
 // Keep a second drag behind the first save, including a retry if the pool acquired another tab in between.
@@ -1676,17 +1685,12 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				}
 				const { tabId } = result;
 				if (result.attached) {
-					// A viewer may have left this owner's tab before. Only a fresh
-					// membership can clear the tombstone. Keep the owner's session
-					// identity, never switch it to the caller's catalog reference.
-					const rejoining = isTabClosed(tabId);
-					const snapshot = await readTabList();
-					const attached = snapshot?.listed.find(info => info.tabId === tabId);
-					if (!snapshot || !attached) {
+					// Keep the owner's session identity, never switch it to the caller's catalog reference.
+					const snapshot = await readAttachment(tabId);
+					if (!snapshot) {
 						toast({ variant: "error", message: translate("tabs.newFailed") });
 						return null;
 					}
-					if (rejoining && attached.shared) closedTabIds.delete(tabId);
 					await get().reconcileTabs({ snapshot });
 					if (isTabClosed(tabId) || !get().tabs.some(tab => tab.id === tabId && !tab.ghost)) return null;
 					await get().switchTab(tabId);
@@ -2420,17 +2424,27 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		}
 		if (!shown) return;
 		if ("tabId" in shown) {
-			if (!get().tabs.some(tab => tab.id === shown.tabId)) await get().reconcileTabs();
+			if (!get().tabs.some(tab => tab.id === shown.tabId)) {
+				const snapshot = await readAttachment(shown.tabId);
+				if (!snapshot) return;
+				await get().reconcileTabs({ snapshot });
+			}
 			useUiStore.getState().closeDestination();
 			await get().switchTab(shown.tabId);
 			return;
 		}
-		// The device whose tab holds it, else (an older host names none) the host it runs on.
-		const device =
-			shown.holder ??
-			useRemoteStore.getState().state?.hosts.find(entry => entry.deviceId === shown.host)?.name ??
-			shown.host;
-		toast({ variant: "info", message: translate("tabs.openElsewhere", { device }) });
+		const { host: device, holder, sessionPath, kind } = shown;
+		toast({
+			variant: holder ? "info" : "warning",
+			message: holder ? translate("tabs.openElsewhere", { device: holder }) : translate("sidebar.openFailed"),
+			action: sessionPath
+				? {
+						key: tabSessionKeys({ device, sessionPath })[0],
+						label: translate("common.retry"),
+						run: () => void get().openTab({ device, sessionPath, kind }),
+					}
+				: undefined,
+		});
 	},
 
 	applyAgentView: async ({ tabId, how, auto, closeId, expectedTurn }) => {

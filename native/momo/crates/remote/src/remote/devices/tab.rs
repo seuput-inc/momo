@@ -1571,8 +1571,9 @@ impl RemoteTab {
                             }
                             advance(&mut st, Step::Start);
                             true
-                        } else if restart.is_none() {
-                            // Re-attached: the host re-sent the live status; a restart still applies.
+                        } else if opened.viewing || restart.is_none() {
+                            // A retry can join another window's tab. Keep its replayed status.
+                            // Only the owner may restart it.
                             advance(&mut st, Step::Ready);
                             return Ok(());
                         } else {
@@ -1630,8 +1631,32 @@ impl RemoteTab {
         // start. The tab says it waits and asks again (`tab.start` is idempotent).
         let unanswered = online && error.code == "timeout";
         let step = st.pending.map(|(s, _)| s).unwrap_or(Step::Open).as_str();
+        // Only older hosts use the message as the carrier. Trust a native refusal's own code.
+        let legacy = match error.code.as_str() {
+            "error" | "protocol" => self.ipc_code(&error),
+            _ => None,
+        };
+        let code = legacy.as_deref().unwrap_or(&error.code);
+        // Neither a peer's message nor an unknown wire code is safe to copy into diagnostics.
+        let reason = match code {
+            "timeout"
+            | "too_large"
+            | "protocol"
+            | "invalid_params"
+            | "internal"
+            | "session_mutating"
+            | "tab_closed"
+            | "tab_unavailable"
+            | "session_start_failed"
+            | "session_registration_failed" => code,
+            code if self.known_codes.contains(code) => code,
+            _ => "unknown",
+        };
         let mut details = one("step", Value::String(step.into()));
-        details.insert("error".into(), Value::String(error.message.clone()));
+        details.insert("code".into(), Value::String(reason.into()));
+        if code == "session_open_in_tab" {
+            details.insert("holder".into(), Value::Bool(error.holder.is_some()));
+        }
         self.note(
             &st,
             if unanswered { "unanswered" } else { "failed" },
@@ -1651,7 +1676,7 @@ impl RemoteTab {
             }
             return;
         }
-        match self.ipc_code(&error).as_deref().unwrap_or(&error.code) {
+        match code {
             // The host deleted this session while the tab was away: the pool closes the tab.
             "session_deleted" => {
                 self.settle(&mut st, None);
@@ -1691,14 +1716,11 @@ impl RemoteTab {
         st.pending = Some((Step::Open, clock::now_ms()));
     }
 
-    fn note(&self, st: &State, step: &'static str, details: Map<String, Value>) {
-        let mut out = one("device", Value::String(st.link.device()));
-        out.insert("rtab".into(), Value::String(self.rtab.clone()));
+    fn note(&self, st: &State, step: &'static str, mut details: Map<String, Value>) {
         if let Some((_, at)) = st.pending {
-            out.insert("ms".into(), json!(clock::now_ms().saturating_sub(at)));
+            details.insert("ms".into(), json!(clock::now_ms().saturating_sub(at)));
         }
-        out.extend(details);
-        self.sink.emit(Out::Log { step, details: out });
+        self.sink.emit(Out::Log { step, details });
     }
 
     /// The bring-up ended with `status` (None: abandoned); a running tab logs how long it took.

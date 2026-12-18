@@ -26,12 +26,25 @@ use super::super::link::{Command, Router};
 use super::host_machine;
 use super::schedules::Method as ScheduleMethod;
 use super::section_order::EXCHANGE;
+use super::tab::LinkError;
 use super::{Devices, instance};
 use crate::server::Fault;
 
 /// `NAME_METHODS` (app-protocol.ts): the methods a device names itself and renames this computer with.
 pub(super) const PEER_NAME: &str = "peer.name";
 pub(super) const HOST_RENAME: &str = "host.rename";
+
+pub type PeerReply = Result<Value, LinkError>;
+
+impl From<Fault> for LinkError {
+    fn from(fault: Fault) -> Self {
+        Self {
+            code: fault.code.into_owned(),
+            message: fault.message,
+            holder: None,
+        }
+    }
+}
 
 /// Identity assigned by the authenticated link. Never reconstructed from operation parameters.
 pub struct WireRequest {
@@ -48,7 +61,7 @@ pub type Desktop = fn(
     String,
     Value,
     WireRequest,
-) -> crate::server::Closing<'static, Result<Value, Fault>>;
+) -> crate::server::Closing<'static, PeerReply>;
 
 impl Devices {
     pub fn web_link_changed(&self, url: Value) {
@@ -178,13 +191,7 @@ impl Route {
         }
     }
 
-    async fn serve(
-        self,
-        devices: &Devices,
-        link: u64,
-        params: &Value,
-        key: String,
-    ) -> Result<Value, Fault> {
+    async fn serve(self, devices: &Devices, link: u64, params: &Value, key: String) -> PeerReply {
         match self {
             // With no Node listener an unknown request would otherwise wait
             // for the client's timeout, disabling mixed-version fallbacks.
@@ -196,9 +203,9 @@ impl Route {
                 let peer = host_machine::authorized_peer(devices, link)?;
                 let handler = devices.desktop.get().ok_or_else(|| self.unavailable())?;
                 if params.is_null() {
-                    return Err(Fault::invalid_params("Invalid peer request"));
+                    return Err(Fault::invalid_params("Invalid peer request").into());
                 }
-                handler(
+                return handler(
                     devices.events.clone(),
                     devices.identity.device_id.clone(),
                     peer,
@@ -206,7 +213,7 @@ impl Route {
                     params.clone(),
                     WireRequest { link, key },
                 )
-                .await
+                .await;
             }
             Self::Machine(service) => host_machine::serve(devices, link, service, params).await,
             Self::Exchange => devices.serve_exchange(link, params).await,
@@ -216,6 +223,7 @@ impl Route {
                 .await
                 .map(|()| Value::Null),
         }
+        .map_err(Into::into)
     }
 
     /// The answer while the link's instance is gone.
@@ -287,18 +295,24 @@ fn request(frame: &[u8]) -> Option<(u64, Value)> {
     Some((id, params))
 }
 
-fn reply(id: u64, answer: Result<Value, Fault>) -> Vec<u8> {
-    let error = |code: &str, message: &str| json!({"t": "res", "id": id, "ok": false, "error": {"code": code, "message": message}});
+fn reply(id: u64, answer: PeerReply) -> Vec<u8> {
+    let error = |fault| {
+        let mut frame = super::client::answer_json(&Err(fault));
+        frame["t"] = json!("res");
+        frame["id"] = json!(id);
+        frame["ok"] = json!(false);
+        frame
+    };
     let frame = match answer {
         Ok(result) => json!({"t": "res", "id": id, "ok": true, "result": result}),
-        Err(fault) => error(&fault.code, &fault.message),
+        Err(fault) => error(fault),
     };
     let bytes = serde_json::to_vec(&frame).expect("JSON response");
     if bytes.len() <= MAX_FRAME_BYTES {
         return bytes;
     }
     let message = CodecError::FrameTooLarge(bytes.len()).to_string();
-    serde_json::to_vec(&error("too_large", &message)).expect("JSON error")
+    serde_json::to_vec(&error(LinkError::new("too_large", &message))).expect("JSON error")
 }
 
 /// What host link `link` of instance `devices` reads before main. As in RemoteHost, a cancel
@@ -371,7 +385,7 @@ pub fn host_router(devices: u64, link: u64) -> Router {
             };
             let answer = match instance(devices) {
                 Some(devices) => route.serve(&devices, link, &params, key).await,
-                None => Err(route.unavailable()),
+                None => Err(route.unavailable().into()),
             };
             if pending.relock().remove(&id) != Some(false) {
                 return;

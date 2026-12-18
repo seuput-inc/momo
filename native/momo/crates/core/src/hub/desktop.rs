@@ -333,6 +333,13 @@ impl Services {
                 {
                     log_lines(&data["batch"]);
                 }
+                "remote.tab.log" => {
+                    let (file, context) = runtime_log(&self.profile, &self.opts);
+                    let report = json!({"source":"remote-tab","message":data["step"],"details":data["details"]});
+                    pending.spawn_blocking(move || {
+                        crate::logs::runtime::append(&file, &report, &context);
+                    });
+                }
                 "remote.devices.peerLimitsSet" => self.bots.homes_changed.notify_waiters(),
                 "routines.itemsLegacyDemand" => self.legacy_demand(data["active"] == true),
                 "remote.client.notice" => self.bot_notice(&mut pending, &data),
@@ -618,6 +625,39 @@ mod peer_tests {
         json!({"rtab":"r1","path":workspace})
     }
 
+    async fn check_tab_refusals(wire: &mut Loopback, bot: &Path) {
+        let duplicate = wire
+            .request(
+                "tab.open",
+                json!({"rtab":"r3","sessionPath":"/test/held.jsonl"}),
+            )
+            .await;
+        assert_eq!(duplicate["error"]["code"], "session_open_in_tab");
+        assert_eq!(
+            duplicate["error"]["holder"],
+            json!({"device":wire.peer,"rtab":"r1","name":""})
+        );
+        let removing = bot.join("removing");
+        std::fs::create_dir(&removing).unwrap();
+        peer::test_removing(removing.canonicalize().unwrap()).await;
+        let refused = wire
+            .request("tab.open", json!({"rtab":"r4","cwd":removing,"fresh":true}))
+            .await;
+        assert_eq!(refused["error"]["code"], "worktree_removing");
+        assert!(refused["error"].get("holder").is_none());
+        let deleted = bot.join("deleted.jsonl").to_string_lossy().into_owned();
+        crate::sessions::deleted::add_of(&deleted, None, None);
+        let gone = wire
+            .request("tab.open", json!({"rtab":"r5","sessionPath":deleted}))
+            .await;
+        crate::sessions::deleted::clear(&deleted);
+        assert_eq!(gone["error"]["code"], "session_deleted");
+        for rtab in ["r3", "r4", "r5"] {
+            let start = wire.request("tab.start", json!({"rtab":rtab})).await;
+            assert_eq!(start["error"]["code"], "unknown_tab");
+        }
+    }
+
     #[tokio::test]
     async fn paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab() {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
@@ -725,13 +765,7 @@ mod peer_tests {
             assert_eq!(answer["result"]["id"], "setting");
             assert_eq!(seen.try_recv().unwrap(), command);
         }
-        let duplicate = wire
-            .request(
-                "tab.open",
-                json!({"rtab":"r3","sessionPath":"/test/held.jsonl"}),
-            )
-            .await;
-        assert_eq!(duplicate["error"]["code"], "session_open_in_tab");
+        check_tab_refusals(&mut wire, &bot).await;
         let denied = wire
             .request(
                 "tab.command",

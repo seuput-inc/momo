@@ -426,6 +426,22 @@ async fn a_local_acquire_cannot_take_back_a_closed_reservation() {
 }
 
 #[tokio::test]
+async fn an_owner_registering_during_admission_prevents_a_second_launch() {
+    let mut main = Main::start(opts()).await;
+    let (request, held) = main.hold_acquire("late", "blocked").await;
+    let file = "/s/original";
+    assert_eq!(
+        main.acquire("winner", 2, Some(file), true).await["ok"],
+        true
+    );
+    main.reply_ask(&held, json!(false)).await;
+    let frame = main.reply_to(request, |_| false).await.unwrap();
+    assert_eq!(frame["result"]["ok"], false);
+    assert_eq!(main.asks("spawn"), 1);
+    assert_eq!(main.owner(file, None).await["tabId"], "winner");
+}
+
+#[tokio::test]
 async fn a_replayed_acquire_can_only_claim_the_seed_it_checked() {
     let mut main = Main::start(opts()).await;
     let seed = |file: &str| {
@@ -2713,6 +2729,65 @@ async fn account_admission_checks_the_callers_tab_and_rechecks_a_question_before
             .await,
         Some(false)
     );
+}
+
+#[tokio::test]
+async fn a_phone_follows_its_computers_remote_tab_without_changing_the_desktops_focus() {
+    let mut main = Main::start(opts()).await;
+    main.answer = Box::new(|q, item| match q {
+        "selfDevice" => json!("this-computer"),
+        _ => default_answer(q, item),
+    });
+    main.call(
+        "seed",
+        json!({"tabs":[
+            {"tab":"desktop","win":1,"device":"host","sessionFile":"native-id"},
+            {"tab":"phone","win":-7,"device":"host","sessionFile":"journal-ref"},
+            {"tab":"elsewhere","win":2,"device":"other","sessionFile":"journal-ref"}
+        ]}),
+    )
+    .await;
+    main.feed(
+        "phone",
+        "shownElsewhere",
+        json!({"device":"this-computer","rtab":"desktop","name":""}),
+    )
+    .await;
+    let changes = main.sends("TAB_LIST_CHANGED");
+    let redirects: Vec<_> = changes
+        .iter()
+        .filter(|(_, data)| data["shown"].is_object())
+        .collect();
+    assert_eq!(redirects.len(), 1);
+    let (wins, data) = redirects[0];
+    assert_eq!(wins, &[-7]);
+    assert_eq!(data["closed"], json!(["phone"]));
+    assert_eq!(data["shown"], json!({"tabId":"desktop"}));
+    assert_eq!(data["tabs"][0]["tabId"], "desktop");
+    assert_eq!(data["tabs"][0]["shared"], true);
+    assert_eq!(main.owner("native-id", Some("host")).await["winId"], 1);
+    assert_eq!(main.asks("spawn"), 0);
+}
+
+#[tokio::test]
+async fn an_old_hosts_unnamed_refusal_carries_the_file_for_a_manual_retry() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "seed",
+        json!({"tabs":[
+            {"tab":"phone","win":-7,"kind":"chat","device":"host","sessionFile":"native-id"}
+        ]}),
+    )
+    .await;
+    main.feed("phone", "shownElsewhere", Value::Null).await;
+    let (wins, data) = main.sends("TAB_LIST_CHANGED").pop().unwrap();
+    assert_eq!(wins, [-7]);
+    assert_eq!(data["closed"], json!(["phone"]));
+    assert_eq!(
+        data["shown"],
+        json!({"host":"host","sessionPath":"native-id","kind":"chat"})
+    );
+    assert_eq!(main.asks("spawn"), 0);
 }
 
 #[tokio::test]

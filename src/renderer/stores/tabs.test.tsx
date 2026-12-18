@@ -1661,7 +1661,7 @@ describe("tabs store close", () => {
 		expect(state.activeTabId).toBe("t0");
 	});
 
-	it("says on which device a refused session is open, and an open main closed before listing it adds no tab", async () => {
+	it("names only a confirmed holder and never offers to open a blank tab for a refusal without a path", async () => {
 		seedTabs("t1");
 		useToastStore.setState({ toasts: [] });
 		const left = [tabInfo("t0", "/alpha"), tabInfo("t1", "/beta")];
@@ -1669,15 +1669,36 @@ describe("tabs store close", () => {
 		omp.tabs.list.mockResolvedValue(left);
 
 		await useTabsStore.getState().applyTabList(left, ["t2"], { host: "host-b", holder: "Laptop" });
-		// An older host names no holder: the window names the host.
 		await useTabsStore.getState().applyTabList(left, ["t9"], { host: "host-b" });
 		expect(useToastStore.getState().toasts.map(toast => toast.message)).toEqual([
 			translate("tabs.openElsewhere", { device: "Laptop" }),
-			translate("tabs.openElsewhere", { device: "host-b" }),
+			translate("sidebar.openFailed"),
 		]);
+		expect(useToastStore.getState().toasts[1]?.action).toBeUndefined();
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
 		// `t9` was never listed here: the `openTab` still adding it finds it closed.
 		expect(isTabClosed("t9")).toBe(true);
+	});
+
+	it("retries the refused session on the right host even when the window never listed its tab", async () => {
+		seedTabs();
+		useToastStore.setState({ toasts: [] });
+		const list = [tabInfo("t0", "/alpha"), tabInfo("t1", "/beta"), tabInfo("t2", "/gamma")];
+		const sessionPath = "/host/chat.jsonl";
+		for (const host of ["host-b", "host-c"]) {
+			const shown = { host, sessionPath, kind: "chat" } as const;
+			await useTabsStore.getState().applyTabList(list, [`refused-${host}`], shown);
+		}
+		const notices = useToastStore.getState().toasts;
+		expect(notices).toHaveLength(2);
+		expect(notices[1].action?.label).toBe(translate("common.retry"));
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		omp.tabs.spawn.mockResolvedValue({ tabId: "retry" });
+		notices[1].action?.run();
+		expect(omp.tabs.spawn).toHaveBeenCalledWith(
+			expect.objectContaining({ device: "host-c", sessionPath, kind: "chat" }),
+		);
+		await vi.waitFor(() => expect(useTabsStore.getState().activeTabId).toBe("retry"));
 	});
 
 	// The owner's report (7 Nov 2026): after a paired host refused a session clicked several times, the window toasted
@@ -4095,6 +4116,27 @@ describe("tabs other windows show too (multi-viewer)", () => {
 		expect(tabOf("t1")?.pendingSessionPath).toBeUndefined();
 		expect(isTabClosed("t1")).toBe(false);
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
+		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
+	});
+
+	it("rejoins a remote tab this page left only when a fresh list confirms the redirect", async () => {
+		const home = tabInfo("t0", "/t0");
+		const owner = { ...viewed("desktop", 1, true), device: "host", sessionPath: "/owner.jsonl" };
+		const list = [home, owner];
+		omp.tabs.list.mockResolvedValue(list);
+		await useTabsStore.getState().reconcileTabs();
+		await useTabsStore.getState().closeTab(owner.tabId);
+
+		omp.tabs.list.mockResolvedValue([home]);
+		await useTabsStore.getState().applyTabList(list, ["gone"], { tabId: owner.tabId });
+		expect(isTabClosed(owner.tabId)).toBe(true);
+		expect(tabOf(owner.tabId)).toBeUndefined();
+
+		omp.tabs.list.mockResolvedValue(list);
+		await useTabsStore.getState().applyTabList(list, ["duplicate"], { tabId: owner.tabId });
+		expect(useTabsStore.getState().activeTabId).toBe(owner.tabId);
+		expect(tabOf(owner.tabId)).toMatchObject({ shared: true, sessionPath: owner.sessionPath });
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 		expect(omp.rpc.switchSession).not.toHaveBeenCalled();
 	});
 

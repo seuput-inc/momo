@@ -208,6 +208,22 @@ impl Recorder {
             .collect()
     }
 
+    fn failed_open(&self) -> Value {
+        self.outs()
+            .into_iter()
+            .find_map(|out| match out {
+                Out::Log {
+                    step: "failed",
+                    mut details,
+                } => {
+                    assert!(details.remove("ms").is_some_and(|v| v.is_u64()));
+                    Some(Value::Object(details))
+                }
+                _ => None,
+            })
+            .expect("failed open diagnostic")
+    }
+
     fn clear(&self) {
         self.outs.lock().unwrap().clear();
     }
@@ -971,6 +987,10 @@ async fn hands_the_hosts_refusals_of_a_session_to_the_pool_never_an_error_tab() 
     r.tab.restart(None, Some("/s/held.jsonl".into()));
     settle().await;
     assert_eq!(r.out.events("shownElsewhere"), vec![holder]);
+    assert_eq!(
+        r.out.failed_open(),
+        json!({"step":"open","code":"session_open_in_tab","holder":true})
+    );
     let r = rig();
     r.link.handle(
         "tab.open",
@@ -982,7 +1002,33 @@ async fn hands_the_hosts_refusals_of_a_session_to_the_pool_never_an_error_tab() 
     r.tab.restart(None, Some("/s/held.jsonl".into()));
     settle().await;
     assert_eq!(r.out.events("shownElsewhere"), vec![Value::Null]);
+    assert_eq!(
+        r.out.failed_open(),
+        json!({"step":"open","code":"session_open_in_tab","holder":false})
+    );
     assert!(!r.out.status_names().contains(&"error".to_owned()));
+}
+
+#[tokio::test]
+async fn a_failed_acquisition_keeps_the_tab_and_logs_only_a_known_reason() {
+    for (code, expected) in [
+        ("session_mutating", "session_mutating"),
+        ("session_start_failed", "session_start_failed"),
+        ("session_registration_failed", "session_registration_failed"),
+        ("private_host_data", "unknown"),
+    ] {
+        let r = rig();
+        // A native code wins even if the host quoted an older refusal while reporting this one.
+        let message =
+            "Could not open /private/session for account X after [session_open_in_tab] busy";
+        r.link.handle("tab.open", fail(code, message));
+        r.tab.restart(None, Some("/private/session".into()));
+        settle().await;
+        assert_eq!(r.tab.status(), "error");
+        assert_eq!(r.tab.status_payload()["message"], message);
+        assert!(r.out.events("shownElsewhere").is_empty());
+        assert_eq!(r.out.failed_open(), json!({"step":"open","code":expected}));
+    }
 }
 
 #[tokio::test]
@@ -1853,6 +1899,45 @@ async fn mirrors_the_hosts_scheduled_retry_by_this_computers_clock() {
     assert_eq!(retries[0]["attempt"], 1);
     assert!(retries[0].get("limit").is_none());
     assert_eq!(retries[1], Value::Null);
+}
+
+#[tokio::test]
+async fn retry_after_a_refused_open_joins_a_new_host_view_without_restarting_its_owner() {
+    for viewing in [false, true] {
+        let r = rig();
+        let retry = || r.tab.restart(None, Some("/s/one.jsonl".into()));
+        r.link.handle("tab.open", fail("session_mutating", "Busy"));
+        retry();
+        settle().await;
+        assert_eq!(r.tab.status(), "error");
+
+        r.link.unhandle("tab.open");
+        if viewing {
+            // Another window opened the session before the retry. The host replays
+            // its live status before answering the viewer's open.
+            let tab = Arc::downgrade(&r.tab);
+            r.link.handle(
+                "tab.open",
+                Arc::new(move |_| {
+                    status(&tab.upgrade().unwrap(), "ready", json!({}));
+                    Box::pin(async {
+                        Ok(json!({"cwd":"/p","kind":"agent","attached":true,"viewing":true}))
+                    })
+                }),
+            );
+            r.link
+                .handle("tab.restart", fail("remote_blocked", "Owner only"));
+        }
+        retry();
+        settle().await;
+        assert_eq!(r.tab.shared(), viewing);
+        if viewing {
+            assert_eq!(r.tab.status(), "ready");
+            assert_eq!(r.link.methods(), ["tab.open", "tab.open"]);
+        } else {
+            assert_eq!(r.link.methods(), ["tab.open", "tab.open", "tab.start"]);
+        }
+    }
 }
 
 #[tokio::test]
