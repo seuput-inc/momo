@@ -107,27 +107,8 @@ fn ready_and_missing_set_the_state_and_outputs_wait_for_the_view() {
     assert!(inner.lost);
 }
 
-/// Writes an executable script without opening its inode for writing in this process: another
-/// test forking at the same time cannot inherit a writable descriptor and make Linux `execve`
-/// fail with `ETXTBSY`.
 #[cfg(unix)]
-fn write_script(dir: &Path, name: &str, script: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let pending = dir.join(format!("{name}.tmp"));
-    let status = std::process::Command::new("/bin/sh")
-        .args(["-c", r#"printf '%s' "$1" > "$0""#])
-        .arg(&pending)
-        .arg(script)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let file = std::fs::File::open(&pending).unwrap();
-    file.set_permissions(std::fs::Permissions::from_mode(0o755))
-        .unwrap();
-    file.sync_all().unwrap();
-    drop(file);
-    std::fs::rename(pending, dir.join(name)).unwrap();
-}
+use crate::run::test_support::write_script;
 
 /// A stand-in for Python: it ignores the bridge it is handed and speaks the bridge's protocol. The core runs it with
 /// `PATH` set to its own folder alone (the kernel gets main's PATH), so it uses the shell's builtins only.

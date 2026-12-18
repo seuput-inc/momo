@@ -728,11 +728,13 @@ mod tests {
 
     #[cfg(unix)]
     fn waiting_core() -> (tempfile::TempDir, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
+        momo_base::run::test_support::write_script(
+            temp.path(),
+            "core",
+            "#!/bin/sh\necho ready\nread line\n",
+        );
         let script = temp.path().join("core");
-        std::fs::write(&script, "#!/bin/sh\necho ready\nread line\n").unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
         (temp, script)
     }
 
