@@ -42,7 +42,9 @@ pub(super) fn body_limited(root: &Path, mail: &mut SessionMail, max_bytes: u64) 
         // mode and acceptance still govern retries even when the body is lost.
         if let Ok(json) = images::load_report(root, digest, max_bytes)
             && let Ok((details, content)) = serde_json::from_str::<(Value, Value)>(&json)
-            && details.get("id") == mail.details.get("id")
+            // Packing an older note without an id writes a null id on the
+            // receipt. Compare as in delivery_receipt, still matching real ids exactly.
+            && details["id"] == mail.details["id"]
             && (content.is_string() || content.is_array())
         {
             (mail.details, mail.content) = (details, content);
@@ -67,4 +69,36 @@ pub(super) fn unpack(root: &Path, entry: &mut JournalEntry, full: bool) -> Resul
         *value = serde_json::to_string(&mail)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_reports_without_an_id_restore_only_to_an_unidentified_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = SessionMail {
+            key: "momo-mail:1".into(),
+            details: json!({"kind":"progress"}),
+            content: json!("progress"),
+            wake: false,
+            folded: false,
+            timestamp: 1,
+            accepted: true,
+        };
+        let mut entry = note.entry().unwrap();
+        pack(dir.path(), &mut entry).unwrap();
+        let JournalEntry::Metadata { value, .. } = entry else {
+            panic!("mail must be stored as metadata");
+        };
+        let mut receipt: SessionMail = serde_json::from_str(&value).unwrap();
+        assert!(receipt.content.is_object());
+        let mut foreign = receipt.clone();
+        foreign.details["id"] = json!("another-report");
+        body(dir.path(), &mut foreign).unwrap();
+        assert_eq!(foreign.content, receipt.content);
+        body(dir.path(), &mut receipt).unwrap();
+        assert_eq!(receipt, note);
+    }
 }
