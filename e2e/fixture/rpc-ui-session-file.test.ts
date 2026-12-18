@@ -230,4 +230,32 @@ describe("fake omp settings", () => {
 			removeBridgeAddress(address);
 		}
 	});
+
+	it("takes an item's notice for its own chat file only, once, and the list of opened sessions", async () => {
+		const { agent, cwd, stored } = await profile();
+		const address = newBridgeAddress();
+		try {
+			await start(agent, cwd, ["-e", FIXTURE, "--session", stored], address);
+			const notice = (itemSession: string) =>
+				bridgeRequest(address, "agent_control.item_notice", {
+					content: "Item 4 is ready",
+					details: { id: "notice-1", kind: "note", from: "Momo", itemSession },
+				});
+			await expect(notice(path.join(path.dirname(stored), "other.jsonl"))).rejects.toThrow(
+				"The item's chat changed before delivery.",
+			);
+			expect(await roles(stored)).toEqual(["user"]);
+			expect(await notice(stored)).toEqual({});
+			// The core drops a notice from its outbox only on an answer that names the chat it was sent to.
+			expect(await notice(stored)).toEqual({ duplicate: true, journaled: true, itemSession: stored });
+			expect(await roles(stored)).toEqual(["user", "custom"]);
+
+			expect(await bridgeRequest(address, "next_prompt_children", { children: [{ title: "Review" }] })).toEqual({
+				children: 1,
+			});
+			await expect(bridgeRequest(address, "next_prompt_children", {})).rejects.toThrow("next_prompt_children needs");
+		} finally {
+			removeBridgeAddress(address);
+		}
+	});
 });

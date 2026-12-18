@@ -26,14 +26,21 @@ export async function openSidePanel(page: Page): Promise<Locator> {
 	return panel;
 }
 
-/** Close the side panel when it shows, so the work folds into the composer's rail. */
+/**
+ * Close the side panel when it shows, so the work folds into the composer's rail. A window that just got narrower
+ * closes the panel by itself a moment later, and its button may go before the click lands; a panel that stays up with
+ * no button to press still fails.
+ */
 export async function closeSidePanel(page: Page): Promise<void> {
 	const panel = dockedPanel(page);
 	if (!(await panel.isVisible())) return;
 	await page
 		.getByRole("button", { name: /^(Close side panel|사이드 패널 닫기)$/ })
 		.first()
-		.click();
+		.click({ timeout: 10_000 })
+		.catch(async (error: unknown) => {
+			if (await panel.isVisible()) throw error;
+		});
 	await panel.waitFor({ state: "hidden" });
 }
 

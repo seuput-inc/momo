@@ -19,7 +19,12 @@ export function removeBridgeAddress(address: string): void {
 /** One request per connection. The bridge can push unsolicited events before its reply. */
 export async function bridgeRequest<T>(
 	address: string,
-	method: "browser.relay_start" | "browser.relay_stop" | "settings_get",
+	method:
+		| "agent_control.item_notice"
+		| "browser.relay_start"
+		| "browser.relay_stop"
+		| "next_prompt_children"
+		| "settings_get",
 	params?: unknown,
 ): Promise<T> {
 	const socket = connect(address);
