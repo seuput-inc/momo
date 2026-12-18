@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { expect, type Locator, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import sharp from "sharp";
-import { captureTo, exitApp, launchApp } from "./harness";
+import { captureTo, cssString, exitApp, launchApp, sessionRow, sessionRowKey } from "./harness";
 
 const CAPTURES = process.env.MOMO_ROW_GLOW;
 
@@ -154,8 +154,6 @@ async function threeRunning(page: Page): Promise<string[]> {
 	return ids;
 }
 
-const row = (page: Page, id: string) => page.locator(`[data-session-path="tab:${id}"]`);
-
 test("three running tabs sweep their titles and a split's running pane header title, the idle ones stay plain", async () => {
 	test.setTimeout(120_000);
 	const { app, page, profile } = await launch();
@@ -164,11 +162,11 @@ test("three running tabs sweep their titles and a split's running pane header ti
 		const running = ids.slice(0, 3);
 		const idle = ids[3] ?? "";
 		for (const id of running) {
-			await expect(row(page, id)).toHaveAttribute("data-signal", "running");
-			await expect(row(page, id).locator('.omp-live-text[data-working="turn"]')).toHaveCount(1);
+			await expect(await sessionRow(page, id)).toHaveAttribute("data-signal", "running");
+			await expect((await sessionRow(page, id)).locator('.omp-live-text[data-working="turn"]')).toHaveCount(1);
 		}
-		await expect(row(page, idle)).not.toHaveAttribute("data-signal", "running");
-		await expect(row(page, idle).locator("[data-working]")).toHaveCount(0);
+		await expect(await sessionRow(page, idle)).not.toHaveAttribute("data-signal", "running");
+		await expect((await sessionRow(page, idle)).locator("[data-working]")).toHaveCount(0);
 		await expect(page.locator(".omp-live-edge")).toHaveCount(0);
 		await expect(page.locator(".omp-sidebar-session-row[data-signal='running']")).toHaveCount(3);
 
@@ -178,7 +176,7 @@ test("three running tabs sweep their titles and a split's running pane header ti
 		const moving = await lightAnimations(page, ".omp-session-sidebar");
 		// Only the working rows move, nothing else in the sidebar.
 		expect([...new Set(moving.map(animation => animation.owner))].toSorted()).toEqual(
-			running.map(id => `tab:${id}`).toSorted(),
+			(await Promise.all(running.map(id => sessionRowKey(page, id)))).toSorted(),
 		);
 		const titles = moving.filter(animation => animation.title);
 		expect(titles.map(animation => animation.name).toSorted()).toEqual(
@@ -199,7 +197,7 @@ test("three running tabs sweep their titles and a split's running pane header ti
 		}
 
 		// Split the idle pane with a running tab: the running pane's header title sweeps, the idle one's does not.
-		await row(page, running[0] ?? "").click({ button: "right" });
+		await (await sessionRow(page, running[0] ?? "")).click({ button: "right" });
 		await page.getByRole("menuitem", { name: "Split right" }).click();
 		const header = (id: string) => page.locator(`.omp-session-pane[data-tab-id="${id}"] header`);
 		await expect(header(running[0] ?? "")).toHaveAttribute("data-pane-running", "true");
@@ -218,13 +216,17 @@ test("three running tabs sweep their titles and a split's running pane header ti
 			);
 		await fixture("fixture:subagents");
 		await fixture("fixture:finish");
-		await expect(row(page, behind)).not.toHaveAttribute("data-signal", "running");
+		await expect(await sessionRow(page, behind)).not.toHaveAttribute("data-signal", "running");
 		await expect(header(behind)).not.toHaveAttribute("data-pane-running", "true");
-		await expect(row(page, behind).locator('.omp-live-text[data-working="background"]')).toHaveCount(1);
+		await expect((await sessionRow(page, behind)).locator('.omp-live-text[data-working="background"]')).toHaveCount(
+			1,
+		);
 		await expect(header(behind).locator('.omp-live-text[data-working="background"]')).toHaveCount(1);
 		expect(
 			new Set(
-				(await lightAnimations(page, `[data-session-path="tab:${behind}"]`)).map(animation => animation.duration),
+				(await lightAnimations(page, `[data-session-path=${cssString(await sessionRowKey(page, behind))}]`)).map(
+					animation => animation.duration,
+				),
 			),
 		).toEqual(new Set([3000]));
 		for (const theme of ["light", "dark"] as const) {
@@ -235,7 +237,7 @@ test("three running tabs sweep their titles and a split's running pane header ti
 			await expectTitlesReadable(page, page.locator(WORKING_TITLES));
 		}
 		for (const id of ["sa-explore", "sa-nested"]) await fixture(`fixture:subagents:finish:${id}`);
-		await expect(row(page, behind).locator("[data-working]")).toHaveCount(0);
+		await expect((await sessionRow(page, behind)).locator("[data-working]")).toHaveCount(0);
 		await expect(header(behind).locator("[data-working]")).toHaveCount(0);
 
 		// Stock's own case: a turn spawns a background subagent and ends, and `prompt_result` says the session is not
@@ -249,7 +251,7 @@ test("three running tabs sweep their titles and a split's running pane header ti
 		await expect
 			.poll(async () => (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.tabId === idle))
 			.toMatchObject({ status: "running", settling: true });
-		await expect(row(page, idle).locator('.omp-live-text[data-working="background"]')).toHaveCount(1);
+		await expect((await sessionRow(page, idle)).locator('.omp-live-text[data-working="background"]')).toHaveCount(1);
 		await expect(header(idle).locator('.omp-live-text[data-working="background"]')).toHaveCount(1);
 		await expect(header(idle)).not.toHaveAttribute("data-pane-running", "true");
 		await captureTo(CAPTURES, page, "electron-settling");
@@ -262,7 +264,7 @@ test("three running tabs sweep their titles and a split's running pane header ti
 		await expect
 			.poll(() => lightAnimations(page, `.omp-session-pane[data-tab-id="${running[0]}"] header`))
 			.toEqual([]);
-		await expect(row(page, running[1] ?? "").locator(".omp-live-text")).not.toHaveCSS(
+		await expect((await sessionRow(page, running[1] ?? "")).locator(".omp-live-text")).not.toHaveCSS(
 			"-webkit-text-fill-color",
 			"rgba(0, 0, 0, 0)",
 		);

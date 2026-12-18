@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
-import { capture, captureTo, exitApp, launchApp, recordsOfType } from "./harness";
+import { capture, captureTo, exitApp, launchApp, recordsOfType, sessionRow } from "./harness";
 
 // What a tab does while another one is in front (v0.8.0): its blocking dialogs
 // must still reach the user, and its sidebar row shows the run.
@@ -87,16 +87,16 @@ async function sessionIdOf(tabId: string): Promise<string> {
 /** Name a tab (session_info_update) and wait until its sidebar row shows it. */
 async function nameTab(tabId: string, title: string): Promise<void> {
 	await fixtureCommand(tabId, `fixture:title:${title}`);
-	await expect(sidebarRow(tabId)).toContainText(title);
+	await expect(await sidebarRow(tabId)).toContainText(title);
 }
 
-/** A tab's live sidebar row (its session has no file yet, so it is keyed by the tab). */
+/** A tab's live sidebar row. */
 function sidebarRow(tabId: string) {
-	return page.locator(`[data-session-path="tab:${tabId}"]`);
+	return sessionRow(page, tabId);
 }
 
 async function switchTo(tabId: string): Promise<void> {
-	await sidebarRow(tabId).locator("button[data-roving-item]").click();
+	await (await sidebarRow(tabId)).locator("button[data-roving-item]").click();
 	try {
 		await expect.poll(activeTab).toBe(tabId);
 	} catch (error) {
@@ -134,9 +134,9 @@ test("a background tab's confirm flags its sidebar row, shows on switch, and the
 	await nameTab(front, "Front task");
 
 	await fixtureCommand(background, "fixture:confirm");
-	const row = sidebarRow(background);
+	const row = await sidebarRow(background);
 	await expect(row).toContainText("Needs input");
-	await expect(sidebarRow(front)).not.toContainText("Needs input");
+	await expect(await sidebarRow(front)).not.toContainText("Needs input");
 	// The dialog belongs to the background tab, not the one in front.
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 
@@ -168,7 +168,7 @@ test("a background run finishing marks that tab done in the sidebar", async () =
 
 	await fixtureCommand(background, "fixture:finish");
 	// The row reports the unseen finish.
-	await expect(sidebarRow(background).locator("[data-sidebar-done]")).toHaveCount(1);
+	await expect((await sidebarRow(background)).locator("[data-sidebar-done]")).toHaveCount(1);
 	expect(errors).toEqual([]);
 });
 
@@ -181,7 +181,7 @@ test("a running row's own title sweeps and keeps the whole row, at rest and on h
 	// The run shows as a light sweeping the row's own title (`LiveText`), not as a spinner, a bar or a border light,
 	// and the title keeps the whole row: no padding is reserved for actions at rest or on hover, so the title
 	// grows past the room the old layout kept (3.5rem+).
-	const ownerRow = sidebarRow(owner);
+	const ownerRow = await sidebarRow(owner);
 	const titleBox = ownerRow.locator("button[data-roving-item]").locator("xpath=..");
 	await expect(ownerRow).toHaveAttribute("data-signal", "running");
 	await expect(ownerRow.locator('.omp-live-text[data-working="turn"]')).toHaveText("Fan-out tab");

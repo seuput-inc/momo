@@ -17,6 +17,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { exitApp, launchApp, pressShortcutUntilVisible } from "./harness";
+import { openSidePanel } from "./work-rail";
 
 const OUT = process.env.MOMO_STARTER_CAPTURES ?? "";
 // The release before the newest one in the shipped changelog: an update by exactly one version.
@@ -235,8 +236,7 @@ test("the What's new card clears every composer: wide, narrow, split and with th
 		await page.setViewportSize({ width: 1440, height: 900 });
 
 		// The side panel is a sibling column: the card stays clear of it too.
-		await page.locator('[data-tour="panel"]').click();
-		await expect(page.locator("aside").first()).toBeVisible();
+		await openSidePanel(page);
 		await check("split + side panel 1440x900");
 		console.log(measured.join("\n"));
 	} finally {
@@ -325,7 +325,7 @@ for (const variant of VARIANTS)
 			// The checklist completes the side panel step from real state.
 			const guide = page.locator("[data-starter-guide]");
 			await expect(guide).toBeVisible();
-			await page.locator('[data-tour="panel"]').click();
+			await openSidePanel(page);
 			// Narrow windows open it as a drawer over the page; Escape closes either form.
 			await page.keyboard.press("Escape");
 			const toggle = guide.locator("button[aria-expanded]");

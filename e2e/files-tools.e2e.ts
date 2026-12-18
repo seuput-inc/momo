@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
 import { exitApp, fixtureOmp, variants } from "./harness";
+import { openSidePanel } from "./work-rail";
 
 // Files panel writes and live state on the fake omp: git marks (C39), new file
 // and folder (C34), rename (C35), Move to Trash with confirm (C36; the
@@ -30,7 +31,6 @@ const LABELS = {
 		query: "Text to find in files",
 		matchCase: "Match case",
 		count: "1 match in 1 file",
-		sidePanel: "Side panel",
 		edit: "Edit",
 		editor: "Contents of notes.md",
 		saved: "Saved",
@@ -55,7 +55,6 @@ const LABELS = {
 		query: "파일에서 찾을 텍스트",
 		matchCase: "대소문자 구분",
 		count: "파일 1개에서 1건",
-		sidePanel: "사이드 패널",
 		edit: "편집",
 		editor: "notes.md 내용",
 		saved: "저장됨",
@@ -129,9 +128,7 @@ for (const [language, theme] of variants([
 			await expect
 				.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
 				.toBe("ready");
-			const aside = page.locator("aside[data-docked]");
-			await page.getByRole("button", { name: label.sidePanel, exact: true }).click();
-			await expect(aside).toBeVisible();
+			const aside = await openSidePanel(page);
 			await aside.getByRole("button", { name: label.files, exact: true }).click();
 			const row = (id: string) => aside.locator(`[data-tree-id="${id}"]`);
 

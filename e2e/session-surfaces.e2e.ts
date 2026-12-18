@@ -10,7 +10,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { captureTo, cssString, exitApp, launchApp } from "./harness";
+import { captureTo, cssString, exitApp, launchApp, sessionRowKey } from "./harness";
 
 const CAPTURES = process.env.MOMO_SURFACES;
 
@@ -96,7 +96,7 @@ test("the title bar, the window title, the pane header and the Work tree say wha
 		const run = (tabId: string, body: { type: "prompt"; message: string } | { type: "bash"; command: string }) =>
 			page.evaluate(([id, command]) => window.omp.rpc.commandForTab(id, command), [tabId, body] as const);
 		const statusOf = async (tabId: string) => (await tabs()).find(tab => tab.tabId === tabId)?.status;
-		/** A titled session with one answered turn; its row's key (`tab:<id>` while the fake omp writes no file). */
+		/** A titled session with one answered turn; its row's key. */
 		const seed = async (tabId: string, title: string) => {
 			await expect.poll(() => statusOf(tabId), { timeout: 60_000 }).toBe("ready");
 			await run(tabId, { type: "bash", command: `fixture:title:${title}` });
@@ -104,7 +104,7 @@ test("the title bar, the window title, the pane header and the Work tree say wha
 			await expect
 				.poll(async () => (await tabs()).find(tab => tab.tabId === tabId)?.lastRun?.reply, { timeout: 30_000 })
 				.toBe("Local fixture reply");
-			return (await tabs()).find(tab => tab.tabId === tabId)?.sessionPath || `tab:${tabId}`;
+			return sessionRowKey(page, tabId);
 		};
 
 		const tabA = (await tabs()).find(tab => tab.active)?.tabId ?? "";
@@ -129,7 +129,7 @@ test("the title bar, the window title, the pane header and the Work tree say wha
 		await page.locator(`.omp-session-pane[data-tab-id="${tabA}"] header`).click();
 		await expect.poll(async () => (await tabs()).find(tab => tab.active)?.tabId).toBe(tabA);
 		const hidden = (await page.locator(`.omp-session-pane[data-tab-id="${tabB}"]`).count()) === 0 ? tabB : tabC;
-		const hiddenPath = (await tabs()).find(tab => tab.tabId === hidden)?.sessionPath || `tab:${hidden}`;
+		const hiddenPath = await sessionRowKey(page, hidden);
 
 		await page.keyboard.press("ControlOrMeta+k");
 		await page.keyboard.type("Work tree");

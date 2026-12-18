@@ -564,6 +564,33 @@ export async function openSidebarFamily(page: Page): Promise<void> {
 }
 
 /**
+ * The key of a live tab's sidebar row (`data-session-path`). The owner's catalog names it: the saved file once there is
+ * one, else a random `momo-live:` reference (82f9654d3), never the tab id. Asked by the tab that holds the session, and
+ * waited for: a fresh tab is listed only once something was typed into it (`unstarted`).
+ */
+export async function sessionRowKey(page: Page, tabId: string): Promise<string> {
+	let key: string | undefined;
+	await expect
+		.poll(
+			async () => {
+				key = await page.evaluate(
+					async id => (await window.omp.sessions.listShared()).sessions.find(row => row.ownerTabId === id)?.path,
+					tabId,
+				);
+				return key !== undefined;
+			},
+			{ message: `tab ${tabId} is in the session list`, timeout: 30_000 },
+		)
+		.toBe(true);
+	return key ?? "";
+}
+
+/** A live tab's sidebar row ({@link sessionRowKey}). */
+export async function sessionRow(page: Page, tabId: string): Promise<Locator> {
+	return page.locator(`.omp-session-sidebar [data-session-path=${cssString(await sessionRowKey(page, tabId))}]`);
+}
+
+/**
  * Drag a tab's sidebar row onto pane `targetIndex` of the split workspace at (`x`, `y`) of its box, the person's split
  * gesture, and drop it. A fresh tab has no row until something is typed into it (`unstarted`, Sidebar.tsx), so the
  * tab is named first with a shell line, which lists it the way the person's first prompt does, and its row is found

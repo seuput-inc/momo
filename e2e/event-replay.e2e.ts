@@ -11,7 +11,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
-import { exitApp, launchApp } from "./harness";
+import { exitApp, launchApp, sessionRow } from "./harness";
 
 test("a work run whose frames arrive late and twice ends without phantom or duplicate steps", async () => {
 	test.setTimeout(120_000);
@@ -54,7 +54,7 @@ test("a work run whose frames arrive late and twice ends without phantom or dupl
 		await expect(page.locator(".omp-work-card")).toHaveCount(0);
 		await advance();
 		await advance();
-		await page.locator(`[data-session-path="tab:${tab}"]`).click();
+		await (await sessionRow(page, tab)).click();
 		// Each step taken while frames of the last one are still in flight.
 		for (let index = 0; index < 8; index++) await advance();
 

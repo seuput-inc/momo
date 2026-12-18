@@ -13,6 +13,19 @@ export const dockedPanel = (page: Page): Locator => page.locator("aside[data-doc
 /** The work rail: the composer's first line while the side panel is closed. */
 export const workRail = (page: Page): Locator => page.locator("[data-work-rail-line]").first();
 
+/**
+ * The docked side panel, opened when it starts closed: a wide window opens it by itself (#47) and then draws no toggle
+ * in the title bar, so a click on the toggle would wait for one that never comes.
+ */
+export async function openSidePanel(page: Page): Promise<Locator> {
+	const panel = dockedPanel(page);
+	const toggle = page.locator('[data-tour="panel"]');
+	await panel.or(toggle).first().waitFor();
+	if (!(await panel.isVisible())) await toggle.click();
+	await panel.waitFor();
+	return panel;
+}
+
 /** Close the side panel when it shows, so the work folds into the composer's rail. */
 export async function closeSidePanel(page: Page): Promise<void> {
 	const panel = dockedPanel(page);

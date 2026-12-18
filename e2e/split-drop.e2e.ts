@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { z } from "zod";
-import { animationsDone, exitApp, launchApp } from "./harness";
+import { animationsDone, exitApp, launchApp, sessionRow } from "./harness";
 
 // Drag-to-split on the fake omp with a real mouse drag: dragging an open
 // session's sidebar row over the workspace previews the half the new pane will
@@ -52,7 +52,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 			second,
 		);
 
-		const row = page.locator(`[data-session-path="tab:${first}"]`);
+		const row = await sessionRow(page, first);
 		await expect(row).toContainText("Refactor auth flow");
 		// The row glides to its place as the second session's row arrives: grab it where it rests.
 		await animationsDone(row);
@@ -160,13 +160,13 @@ test("dragging a session previews and splits on the hovered side", async () => {
 		const confirm = unfocusedPane.getByRole("region", { name: "Deploy to staging?", exact: true });
 		await expect(confirm).toContainText("The agent wants to run the staging deploy script.");
 		await expect(unfocusedPane).toHaveAttribute("data-active", "false");
-		await expect(page.locator(`[data-session-path="tab:${unfocused}"]`)).toContainText("Needs input");
+		await expect(await sessionRow(page, unfocused)).toContainText("Needs input");
 		await confirm.getByRole("button", { name: "Approve", exact: true }).click();
 		await expect(confirm).toHaveCount(0);
 		await expect
 			.poll(() => recorded("fixture-confirm"))
 			.toEqual([{ type: "extension_ui_response", id: "fixture-confirm", confirmed: true, recordedBy: owner }]);
-		await expect(page.locator(`[data-session-path="tab:${unfocused}"]`)).not.toContainText("Needs input");
+		await expect(await sessionRow(page, unfocused)).not.toContainText("Needs input");
 		// Background spawns leave the visible tree intact while providing sidebar
 		// rows for the third, fourth and fifth sessions.
 		const addSession = async (title: string) => {
@@ -181,7 +181,7 @@ test("dragging a session previews and splits on the hovered side", async () => {
 			return id;
 		};
 		const dragToPane = async (id: string, paneIndex: number) => {
-			const source = page.locator(`[data-session-path="tab:${id}"]`);
+			const source = await sessionRow(page, id);
 			await expect(source).toBeVisible();
 			await animationsDone(source);
 			const sourceBox = await source.boundingBox();

@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { exitApp, launchApp } from "./harness";
+import { openSidePanel } from "./work-rail";
 
 // A click never leaves a focus ring behind for a modifier pressed alone (lib/focus-modality.ts): Chromium counts a
 // lone Shift as keyboard use, which would ring the transcript, a title bar button, the panel's resize handle or a
@@ -69,7 +70,7 @@ test("a click then a modifier alone leaves no ring on the transcript, title bar,
 	await expectNoRingAfterModifiers(transcript);
 	// The sidebar toggle stays focused while the layout changes.
 	await expectNoRingAfterModifiers(page.getByRole("button", { name: "Toggle sidebar", exact: true }));
-	await page.getByRole("button", { name: "Side panel", exact: true }).click();
+	await openSidePanel(page);
 	// The panel's resize handle (a focusable separator).
 	await expectNoRingAfterModifiers(page.getByRole("separator", { name: "Resize side panel" }));
 	// A Settings section row (ListRow: a ring on the button and on its ::after).
@@ -84,7 +85,7 @@ test("a click then a modifier alone leaves no focus highlight on a resize handle
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	const background = () =>
 		page.evaluate(() => getComputedStyle(document.activeElement ?? document.body).backgroundColor);
-	await page.getByRole("button", { name: "Side panel" }).click();
+	await openSidePanel(page);
 	// The handle's `focus-visible:bg-(--sc-accent)`: a Tailwind utility, not a ring.
 	await page.getByRole("separator", { name: "Resize side panel" }).click();
 	// Off the handle, so its hover wash is not what is read.
@@ -114,7 +115,7 @@ test("Tab and the arrow keys still ring what they reach after a click", async ()
 	expect(reached.outline).not.toBe("none");
 	await page.keyboard.press("Shift+Tab");
 	expect(await ring()).toEqual({ focused: "Toggle sidebar", outline: expect.not.stringMatching(/^none$/) });
-	await page.getByRole("button", { name: "Side panel", exact: true }).click();
+	await openSidePanel(page);
 	// An arrow key on a separator a click focused counts as keyboard use too.
 	await page.getByRole("separator", { name: "Resize side panel" }).click();
 	expect((await ring()).outline).toBe("none");
