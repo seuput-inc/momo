@@ -20,6 +20,8 @@ mod opening;
 pub mod peer;
 use crate::ipc::{Handled, IpcContext};
 use crate::server::{Events, Fault, Registry, Reply, Scope};
+#[cfg(feature = "test-support")]
+pub use listing::read_shared;
 pub use listing::{
     Identity, catalog_row, hosted_lanes, hosted_opening, install_publications, label_lane,
     summary_facts,
