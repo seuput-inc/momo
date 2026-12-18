@@ -1,6 +1,6 @@
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { pairedAccountRequest, REMOTE_ACCOUNTS } from "../../src/shared/account-channels";
 import { createOmpApi } from "../../src/shared/omp-api";
 
@@ -44,10 +44,10 @@ const machine = captures(
 	/\(\s*"([\w.]+)",/g,
 );
 
-it("binds the paired computer requests sent by the native clients exactly once", () => {
-	expect(registered.length).toEqual(table.split(",").filter(entry => entry.trim()).length);
-	const sent = new Set<string>();
-	// Include direct callers in newly added files as well as today's modules.
+// Reading every Rust source file on a cold external volume is fixture setup.
+// Keep the contract assertions independent of the disk's seek time.
+const directCalls = new Set<string>();
+beforeAll(() => {
 	for (const file of globSync("*/src/**/*.rs", { cwd: root })) {
 		if (/(?:^|[/\\_])tests?(?:[/\\._]|$)/.test(file)) continue;
 		const code = source(file);
@@ -56,9 +56,14 @@ it("binds the paired computer requests sent by the native clients exactly once",
 			code,
 			/\b(?:page_request|page_result|request|peer|peer_or)(?:::<\w+>)?\(\s*[^\n,]+,\s*"([\w.]+)"/g,
 		))
-			sent.add(name);
-		for (const name of captures(code, /\brequest_in\(\s*[^,]+,\s*[^,]+,\s*"([\w.]+)"/g)) sent.add(name);
+			directCalls.add(name);
+		for (const name of captures(code, /\brequest_in\(\s*[^,]+,\s*[^,]+,\s*"([\w.]+)"/g)) directCalls.add(name);
 	}
+}, 120_000);
+
+it("binds the paired computer requests sent by the native clients exactly once", () => {
+	expect(registered.length).toEqual(table.split(",").filter(entry => entry.trim()).length);
+	const sent = new Set(directCalls);
 	// remote_models formats the Some(account) branch first, then the global fallback.
 	// Calls with an optional account can send either method. None only sends the global one.
 	const models = source("core/src/models/ipc.rs");
