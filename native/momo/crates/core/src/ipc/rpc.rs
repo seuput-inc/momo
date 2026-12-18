@@ -141,6 +141,18 @@ pub(crate) async fn from_peer(
         )
     };
     let cmd = &mut payload["command"];
+    // Only the paired agent's transcript read carries this precondition. Strip
+    // it here so the normal page and lane checks still see the exact command.
+    let expected = match cmd
+        .as_object_mut()
+        .and_then(|m| m.remove("forAgentsSession"))
+    {
+        Some(Value::String(path)) if cmd["type"] == "get_transcript_page" && !path.is_empty() => {
+            Some(path)
+        }
+        Some(_) => return Err(blocked()),
+        None => None,
+    };
     if !peer_command(cmd)
         || matches!(
             cmd["type"].as_str(),
@@ -153,7 +165,6 @@ pub(crate) async fn from_peer(
             )
         )
         || crate::hub::desktop::host_only(&cmd["type"])
-        || cmd.get("forAgentsSession").is_some()
     {
         return Err(blocked());
     }
@@ -171,6 +182,15 @@ pub(crate) async fn from_peer(
     let original = cmd.get("id").cloned();
     let charge = held.clone().unwrap_or_else(|| format!("tab:{request_id}"));
     let metered = crate::hub::desktop::uses_model(cmd);
+    let agent_page = if let Some(path) = expected {
+        let tab = payload["tabId"].as_str().ok_or_else(blocked)?.to_owned();
+        if !agent_page_visible(&profile, &tab, &path).await {
+            return Err(blocked());
+        }
+        Some((tab, path))
+    } else {
+        None
+    };
     let dir = profile.clone();
     let submit = async move {
         if metered {
@@ -184,6 +204,16 @@ pub(crate) async fn from_peer(
         submit.await?
     }
     .unwrap_or_default();
+    // A page can finish after a session switch or a change to the hidden list.
+    // Never return its contents or vouch for the old session in that case.
+    if let Some((tab, path)) = agent_page
+        && response["success"] == true
+    {
+        if !agent_page_visible(&profile, &tab, &path).await {
+            return Err(blocked());
+        }
+        response["forAgentsVerified"] = Value::String(path);
+    }
     if let Some(obj) = response.as_object_mut() {
         if let Some(id) = original {
             obj.insert("id".into(), id);
@@ -192,6 +222,16 @@ pub(crate) async fn from_peer(
         }
     }
     Ok(response)
+}
+
+/// Peer requests run on the desktop hub. Read the exact file of the authenticated
+/// tab, never resolve a tab from a path supplied by the peer.
+async fn agent_page_visible(profile: &std::path::Path, tab: &str, path: &str) -> bool {
+    crate::tools::run_pool("sessionFileOf", json!({"tab":tab}))
+        .await
+        .is_ok_and(|file| file == path)
+        && crate::sessions::ipc::peer::hidden_paths(&profile.join("prefs.json").to_string_lossy())
+            .is_ok_and(|hidden| !hidden.iter().any(|file| file == path))
 }
 
 fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) -> Handled {
@@ -876,6 +916,112 @@ mod tests {
         ] {
             assert!(!peer_read(&json!({"type":kind})));
         }
+    }
+
+    #[tokio::test]
+    async fn paired_agent_pages_require_the_current_visible_session_on_every_read() {
+        // The hub reserves desktop instance zero for the process lifetime. The
+        // existing peer loopback also opens it, so give this fixture its own hub.
+        const CHILD: &str = "MOMO_TEST_PEER_TRANSCRIPT";
+        let profile = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "ipc::rpc::tests::paired_agent_pages_require_the_current_visible_session_on_every_read"])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", profile.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        crate::server::registry();
+        let prefs = profile.path().join("prefs.json");
+        let (events, _keep, _frames) = crate::server::Events::capture();
+        let mut seen = crate::pool::peer::test_owner(events, profile.path().into()).await;
+        let mut host = ctx(None, None);
+        host.user_data = Some(profile.path().into());
+        host.caller.device_id = Some("paired".into());
+        let send = |command: Value| {
+            // A real peer request enters from the desktop pool's hub thread.
+            let host = host.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            crate::hub::post(move || {
+                crate::hub::spawn(async move {
+                    let payload = json!({"tabId":"paired-holder","command":command});
+                    let _ = tx.send(from_peer(host, 7, payload, "read".into()).await);
+                });
+            });
+            async move { rx.await.unwrap() }
+        };
+        let path = "/test/held.jsonl";
+        let page = json!({"type":"get_transcript_page","id":"p1","fromEnd":true,"limit":8,"imageRefs":true});
+        let mut marked = page.clone();
+        marked["forAgentsSession"] = json!(path);
+        assert!(!peer_command(&marked));
+        let reply = send(marked.clone()).await.unwrap();
+        assert_eq!(reply["success"], true);
+        assert_eq!(reply["id"], "p1");
+        assert_eq!(reply["forAgentsVerified"], path);
+        assert_eq!(seen.try_recv().unwrap(), json!({"gui":true,"command":page}));
+
+        // Fail closed if the host can no longer read its visibility settings.
+        std::fs::create_dir(&prefs).unwrap();
+        assert_eq!(
+            send(marked.clone()).await.unwrap_err().code,
+            "remote_blocked"
+        );
+        std::fs::remove_dir(&prefs).unwrap();
+
+        for (key, value) in [
+            ("forAgentsSession", Value::Null),
+            ("forAgentsSession", json!(true)),
+            ("forAgentsSession", json!("")),
+            ("forAgentsSession", json!("/test/previous.jsonl")),
+            ("type", json!("get_state")),
+            ("type", json!("get_settings_schema")),
+            ("type", json!("read_image_blob")),
+            ("type", json!("agent_control_item_mail")),
+            ("type", json!("agent_control_worker")),
+            ("type", json!("agent_control_aside")),
+            ("itemTab", json!("other")),
+            ("itemFirst", json!(false)),
+            ("id", json!("gui-m-1")),
+            ("forAgentsVerified", json!(path)),
+        ] {
+            let mut invalid = marked.clone();
+            invalid[key] = value;
+            assert_eq!(send(invalid).await.unwrap_err().code, "remote_blocked");
+        }
+        assert!(seen.try_recv().is_err());
+        // The host checks older pages again even after one succeeded.
+        let older = json!({"type":"get_transcript_page","cursor":"older","limit":8,"forAgentsSession":path});
+        let reply = send(older.clone()).await.unwrap();
+        assert_eq!(reply["forAgentsVerified"], path);
+        assert_eq!(
+            seen.try_recv().unwrap()["command"],
+            json!({"type":"get_transcript_page","cursor":"older","limit":8})
+        );
+        crate::prefs::set(
+            prefs.to_str().unwrap(),
+            "sidebar.agentHidden",
+            json!([path]),
+        )
+        .unwrap();
+        assert_eq!(send(older).await.unwrap_err().code, "remote_blocked");
+        assert_eq!(send(marked).await.unwrap_err().code, "remote_blocked");
+        assert!(seen.try_recv().is_err());
+
+        // Hiding a session from agents does not hide it from its paired viewer.
+        let viewer = send(page.clone()).await.unwrap();
+        assert_eq!(viewer["success"], true);
+        assert!(viewer.get("forAgentsVerified").is_none());
+        assert_eq!(seen.try_recv().unwrap()["command"], page);
+        crate::pool::peer::test_close().await;
     }
 
     #[test]
