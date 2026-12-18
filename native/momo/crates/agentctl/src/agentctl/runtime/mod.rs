@@ -68,9 +68,12 @@ pub fn native_bot_home(cwd: &str, handle: Option<&crate::agent::ResumeHandle>) -
     })
 }
 
-/// A CLI replaced its provisional id. Only the host record that still holds that exact
-/// provisional conversation can move, so an older tab cannot undo a Home rotation.
+/// A CLI confirmed an id or the lane committed an account handoff. Only the host
+/// still holding that exact conversation can move its Home.
 pub fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandle) {
+    if handle.is_worker() || old == handle.native_id {
+        return;
+    }
     let runtimes: Vec<_> = RUNTIMES.relock().values().cloned().collect();
     for rt in runtimes {
         let mut bots = rt.control.bots();
@@ -81,23 +84,31 @@ pub fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandl
         let Some(bot) = owners.next() else {
             continue;
         };
-        if owners.next().is_some() {
+        if owners.next().is_some()
+            || bot.moving.is_some()
+            || (bot.home.as_deref() == Some(old)
+                && bot
+                    .home_handle
+                    .as_ref()
+                    .is_some_and(|h| h.backend != handle.backend))
+            || bots
+                .all()
+                .iter()
+                .any(|other| other.id != bot.id && other.has_session(&handle.native_id))
+        {
             continue;
         }
         let id = bot.id.clone();
         let answer = bots.change_peer(&id, |b| {
             if b.home.as_deref() == Some(old) {
-                let mut next = b.home_handle.clone().unwrap_or_else(|| {
-                    crate::agent::ResumeHandle::new(handle.backend, &handle.native_id)
-                });
-                if next.backend != handle.backend {
-                    return;
-                }
-                next.native_id.clone_from(&handle.native_id);
-                next.cwd = Some(cwd.into());
-                if let Some(account) = handle.account_id() {
+                // Only the live handle can name the new account's checkpoint or private metadata.
+                let mut next = handle.clone();
+                if next.account_id().is_none()
+                    && let Some(account) = b.home_handle.as_ref().and_then(|h| h.account_id())
+                {
                     next.set_account_id(account);
                 }
+                next.cwd = Some(cwd.into());
                 b.home = Some(next.native_id.clone());
                 b.home_handle = Some(next);
             }

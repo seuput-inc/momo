@@ -2761,7 +2761,11 @@ pub(crate) mod tests {
         );
 
         let mut frame = json!({"method": "thread/start", "params": {}});
-        crate::agent::backends::codex_cli::inject_momo_mcp_thread_config(&mut frame, &spec);
+        crate::agent::backends::codex_cli::inject_momo_mcp_thread_config(
+            &mut frame,
+            &spec,
+            spec.approval_mode,
+        );
         assert_eq!(
             frame["params"]["config"]["mcp_servers"]["mobbin"],
             json!({"url": MOBBIN, "http_headers": {"Authorization": bearer}})

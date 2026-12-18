@@ -4024,6 +4024,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             } else {
                 Vec::new()
             };
+            let transcript = transcript.with_handoff(&handoff_history)?;
             let initial_mode = spec.approval_mode;
             let initial_allow_session =
                 spec.allow_session_grants && initial_mode != ApprovalMode::ReadOnly;

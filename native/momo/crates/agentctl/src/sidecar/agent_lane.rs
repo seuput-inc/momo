@@ -84,7 +84,6 @@ pub(super) struct CommittedAccountSwitch {
     pub sub_provider: Option<String>,
     pub isolated_env: BTreeMap<String, String>,
     pub direct_api: Option<DirectApiConfig>,
-    pub clear_resume_handle: bool,
 }
 
 /// Result delivered back to the lane once `AgentAdapter::start` or `resume` finishes.
@@ -2176,6 +2175,9 @@ pub(super) struct AgentBackend {
     pub isolated_env: BTreeMap<String, String>,
     pub direct_api: Option<DirectApiConfig>,
     pub resume_handle: Option<ResumeHandle>,
+    /// Local address to move once the replacement account issues its own handle.
+    /// This id is never supplied to the replacement adapter.
+    pub(super) switched_from: Option<String>,
     pub active: Option<ActiveAgent>,
     pub registry: Option<Arc<AdapterRegistry>>,
     pub transcript: AgentTranscriptBridge,
@@ -2466,6 +2468,7 @@ impl AgentBackend {
                 }),
             contract_sent: false,
             resume_handle,
+            switched_from: None,
             active: None,
             registry: None,
             transcript: AgentTranscriptBridge::default(),
@@ -2537,7 +2540,21 @@ impl AgentBackend {
         *self.start_epoch.borrow()
     }
 
+    fn leave_account(&mut self, next: BackendId) {
+        let history = self.transcript.extract_history_messages();
+        if !history.is_empty() {
+            self.handoff_history = history;
+        }
+        let old = self.resume_handle.take();
+        if next != self.backend {
+            self.switched_from = None;
+        } else if let Some(handle) = old.filter(|h| h.backend == next) {
+            self.switched_from = Some(handle.native_id);
+        }
+    }
+
     pub(super) fn commit_switch(&mut self, sw: CommittedAccountSwitch, binding: Option<Binding>) {
+        self.leave_account(sw.backend);
         self.cli_binding = binding;
         self.account_id = Some(sw.account_id);
         self.backend = sw.backend;
@@ -2545,9 +2562,6 @@ impl AgentBackend {
         self.sub_provider = sw.sub_provider;
         self.isolated_env = sw.isolated_env;
         self.direct_api = sw.direct_api;
-        if sw.clear_resume_handle {
-            self.resume_handle = None;
-        }
         self.clamp_model_options();
         self.transcript.reset();
         self.mcp_context = None;
@@ -3587,10 +3601,7 @@ impl AgentBackend {
 
         // R8 P1-6: Capture profile-neutral conversation history BEFORE resetting the profile-private
         // resume handle so the newly started thread on the target account receives prior context!
-        let prior_history = self.transcript.extract_history_messages();
-        if !prior_history.is_empty() {
-            self.handoff_history = prior_history;
-        }
+        self.leave_account(backend);
         self.stop();
         self.account_id = Some(account_id);
         self.backend = backend;
@@ -3608,7 +3619,6 @@ impl AgentBackend {
             }),
             _ => None,
         };
-        self.resume_handle = None;
         self.transcript.reset();
         self.mcp_context = None;
         // The new conversation holds no contract: a backend without an instruction channel gets it with its prompts.
@@ -5029,7 +5039,6 @@ impl AgentBackend {
                         sub_provider: next_sub_provider,
                         isolated_env: resolved.isolated_env,
                         direct_api: target_direct_api,
-                        clear_resume_handle: true,
                     };
                     let reply = reply.take();
                     tokio::spawn(async move {
@@ -7214,6 +7223,7 @@ impl AgentBackend {
         }
         self.judge.cancel();
         self.resume_handle = None;
+        self.switched_from = None;
         self.set_effort(self.thinking_configured.clone());
         self.handoff_history.clear();
         // Nothing of the old conversation goes with the new one: not its history (its first message would name the

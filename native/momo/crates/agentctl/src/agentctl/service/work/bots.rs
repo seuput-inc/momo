@@ -986,6 +986,16 @@ impl AgentControl {
             // cannot be overwritten by a stale pre-lock tab snapshot.
             let state = self.host.state();
             for tab in state.tabs.iter().filter(|tab| tab.device.is_none()) {
+                // A worker can run in its bot's own folder (worktree: false).
+                // Its place is the worker pass below, including across a relaunch.
+                if tab.agent_worker
+                    || tab
+                        .native_handle
+                        .as_ref()
+                        .is_some_and(ResumeHandle::is_worker)
+                {
+                    continue;
+                }
                 if let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty())
                     && state.deleted_at_path(path, None).is_none()
                     && !crate::sessions::deleted::has(path, None)

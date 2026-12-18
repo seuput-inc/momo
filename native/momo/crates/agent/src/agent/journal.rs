@@ -2577,6 +2577,26 @@ impl CliTranscriptJournal {
         self.model.as_deref()
     }
 
+    /// A switched CLI receives the prior turns with its first prompt. Save the same
+    /// conversation locally before publishing the new handle, including a pending id.
+    /// A restored journal already owns its history and must never be seeded twice.
+    pub(super) fn with_handoff(
+        mut self,
+        prior: &[super::types::HistoryMessage],
+    ) -> Result<Self, AgentError> {
+        if !prior.is_empty()
+            && self.history.is_empty()
+            && self.native_id.as_deref().is_some_and(is_pending_native_id)
+        {
+            self.history
+                .extend(prior.iter().filter_map(ConversationMessage::from_handoff));
+            self.message_timestamps
+                .resize(self.history.len(), now_unix_ms());
+            self.flush_to_disk()?;
+        }
+        Ok(self)
+    }
+
     pub fn bind_native_id(&mut self, native_id: &str) -> Result<(), AgentError> {
         self.move_to(native_id, false)
     }
@@ -3922,6 +3942,58 @@ mod tests {
         assert_eq!(snap.messages.len(), 2);
         assert_eq!(snap.messages[0].content, "Original user prompt");
         assert_eq!(snap.messages[1].content, "Original assistant reply");
+    }
+
+    #[test]
+    fn cli_account_handoff_survives_promotion_and_reopen_once() {
+        use crate::agent::types::HistoryMessage;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        for cli in [
+            ProviderCliKind::Codex,
+            ProviderCliKind::ClaudeCode,
+            ProviderCliKind::Antigravity,
+        ] {
+            let backend = BackendId::ProviderCli(cli);
+            let open = |id| {
+                CliTranscriptJournal::new(
+                    backend,
+                    "/repo".into(),
+                    None,
+                    Some(Arc::clone(&store)),
+                    Some(id),
+                )
+                .with_account(Some("second".into()))
+            };
+            let prior = [
+                ("user", "First question"),
+                ("tool", "private"),
+                ("assistant", "First reply"),
+            ]
+            .map(|(role, content)| HistoryMessage {
+                role: role.into(),
+                content: content.into(),
+            });
+            let pending = "momo-pending-switch";
+            let initial = open(pending).with_handoff(&prior).unwrap();
+            assert_eq!(initial.history.len(), 2);
+            assert_eq!(open(pending).history.len(), 2);
+            let mut resumed = open(pending).with_handoff(&prior).unwrap();
+            resumed.bind_native_id("confirmed").unwrap();
+            resumed.record_user("Follow up", &[], None, None).unwrap();
+            resumed
+                .observe_event(&turn_end(TurnFinishReason::Completed), None)
+                .unwrap();
+            let saved = open("confirmed").with_handoff(&prior).unwrap();
+            assert_eq!(
+                saved
+                    .history
+                    .iter()
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>(),
+                ["First question", "First reply", "Follow up"]
+            );
+        }
     }
 
     #[test]

@@ -783,6 +783,17 @@ async fn a_split_pending_home_recovers_its_confirmed_chat_without_absorbing_a_si
     let saved = control.bot_named(ADA).unwrap();
     assert_eq!(saved.sessions, [native, "other"]);
     assert_eq!(saved.workers[0].opened_by_session.as_deref(), Some(native));
+    // Older builds could observe the provisional id once more after Home was confirmed.
+    // Only the alias proved by the Home journal can be collapsed; the other empty chat stays.
+    control.bots().change(ADA, |bot| {
+        bot.sessions.push(old.into());
+        bot.sessions.push("momo-pending-user-created".into());
+    });
+    let restored = Bots::new(Some(dir.path().join("bots.json")));
+    assert_eq!(
+        restored.find(ADA).unwrap().sessions,
+        [native, "other", "momo-pending-user-created"]
+    );
     control.host.port().close();
 }
 
@@ -795,7 +806,8 @@ async fn a_switched_home_keeps_its_new_owner_across_reopen_and_late_events() {
     home_accounts(dir.path(), &[("owner", backend)]);
     let (host, _, _) = rig(
         98414,
-        json!({}),
+        json!({"tabs":[{"tabId":"home","cwd":cwd,"status":"ready",
+            "backend":backend,"sessionPath":"old"}]}),
         Files {
             bots: Some(dir.path().join("bots.json")),
             ..Files::default()
@@ -821,10 +833,24 @@ async fn a_switched_home_keeps_its_new_owner_across_reopen_and_late_events() {
             .switched_home("different", "old", "current", Some(next.clone()))
             .unwrap()
     );
+    // A refused write rolls the alias guard back with Home, so a retry can still move it.
+    let before = host.bot_named(ADA).unwrap();
+    let file = dir.path().join("bots.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(
+        host.switched_home(cwd, "old", "current", Some(next.clone()))
+            .is_err()
+    );
+    assert_eq!(host.bot_named(ADA).unwrap(), before);
+    std::fs::remove_dir(&file).unwrap();
     assert!(
         host.switched_home(cwd, "old", "current", Some(next))
             .unwrap()
     );
+    // feed_desktop commits the new owner before the desktop's next control snapshot.
+    host.observe_bots();
+    assert_eq!(host.bots().find(ADA).unwrap().sessions, ["current"]);
     let late = ResumeHandle::new(backend, "late");
     assert!(!host.switched_home(cwd, "old", "late", Some(late)).unwrap());
     let home = host.open_home_chat(ADA, false).await.unwrap();
@@ -968,6 +994,91 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat
         assert!(bot.has_session(side["path"].as_str().unwrap()));
         assert_eq!(bot.sessions.len(), 2);
     }
+}
+
+#[tokio::test]
+async fn a_late_bot_snapshot_cannot_register_the_promoted_id_as_another_chat() {
+    use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    home_accounts(dir.path(), &[("owner", backend)]);
+    let file = dir.path().join("bots.json");
+    let (host, _, _) = rig(
+        98421,
+        json!({}),
+        Files {
+            bots: Some(file.clone()),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected stock launch".into()),
+    );
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        backend: Some(backend),
+        ..Default::default()
+    });
+    let home = host.open_home_chat(ADA, false).await.unwrap();
+    let side = host.open_home_chat(ADA, true).await.unwrap();
+    let pending = home["path"].as_str().unwrap();
+    host.bots().change(ADA, |bot| {
+        let handle = bot.home_handle.as_mut().unwrap();
+        handle.checkpoint_cursor = Some("first-account-checkpoint".into());
+        handle
+            .metadata
+            .insert("private".into(), "first-account".into());
+    });
+    let old = json!({"tabs":[{"tabId":"home","cwd":cwd,"status":"ready",
+        "sessionPath":pending,"backend":backend,"nativeHandle":home["resumeHandle"]}]});
+    crate::ports::apply_state(host.host.port(), 1, &old.to_string()).unwrap();
+    let mut switched = ResumeHandle::new(backend, "momo-pending-replacement");
+    switched.set_account_id("second");
+    crate::agentctl::runtime::promote_bot_home(cwd, pending, &switched);
+    host.observe_bots();
+    let mut next = ResumeHandle::new(backend, "confirmed");
+    next.set_account_id("second");
+    // The lane promotes first. A pass before its resumeHandle reaches the pool still sees the old id.
+    crate::agentctl::runtime::promote_bot_home(cwd, &switched.native_id, &next);
+    let late = json!({"tabs":[{"tabId":"home","cwd":cwd,"status":"ready",
+        "sessionPath":switched.native_id,"backend":backend,"nativeHandle":switched}]});
+    crate::ports::apply_state(host.host.port(), 2, &late.to_string()).unwrap();
+    host.observe_bots();
+    let restored = Bots::new(Some(file));
+    let bot = restored.find(ADA).unwrap();
+    assert_eq!(bot.home.as_deref(), Some("confirmed"));
+    assert_eq!(json!(bot.sessions), json!(["confirmed", side["path"]]));
+    next.cwd = Some(cwd.into());
+    assert_eq!(bot.home_handle.as_ref(), Some(&next));
+    host.host.port().close();
+}
+
+#[tokio::test]
+async fn a_worker_in_the_bot_folder_never_creates_a_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let (host, _, _) = rig(
+        98422,
+        json!({"tabs":[
+            {"tabId":"home","cwd":cwd,"status":"ready","sessionPath":"home"},
+            {"tabId":"child","cwd":cwd,"status":"ready","agentWorker":true,
+             "sessionPath":"work","openedBySession":"home"}
+        ],"parents":{"child":{"callerTabId":"home"}}}),
+        Files::default(),
+        |_, _| Err("unexpected stock launch".into()),
+    );
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        ..Default::default()
+    });
+    host.observe_bots();
+    let bot = host.bot_named(ADA).unwrap();
+    assert_eq!(bot.sessions, ["home"]);
+    assert_eq!(bot.workers[0].session, "work");
+    host.host.port().close();
 }
 
 #[tokio::test]

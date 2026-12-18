@@ -1913,7 +1913,7 @@ impl Lane {
     }
 
     /// The handle the tab's conversation goes by now. When it moves the chat off the previous one (`moves_conversation`:
-    /// a provider naming a pending id, or agy going on with a full conversation in a new one), the chat's places
+    /// a provider naming a pending id, a committed account switch, or agy continuing in a new conversation), the chat's places
     /// follow it (its bot's home and workers, the work items and outboxes naming it) and the old id comes back too, for
     /// the pool to move the sessions this chat opened (`movedFrom` of `sidecar.resumeHandle`).
     fn adopt_native_handle(
@@ -1921,23 +1921,34 @@ impl Lane {
         mut handle: crate::agent::ResumeHandle,
     ) -> (crate::agent::ResumeHandle, Option<String>) {
         let continued = handle.take_continued();
-        let mut moved_from = None;
-        if let Some(old) = &self.agent.resume_handle
-            && moves_conversation(old, &handle, &continued)
-        {
+        let moved_from = self
+            .agent
+            .switched_from
+            .take()
+            .filter(|old| self.agent.backend == handle.backend && *old != handle.native_id)
+            .or_else(|| {
+                self.agent
+                    .resume_handle
+                    .as_ref()
+                    .filter(|old| moves_conversation(old, &handle, &continued))
+                    .map(|old| old.native_id.clone())
+            });
+        // A turn can be the first place the provider names the new conversation. Stamp
+        // its owning account before the bot registry and the pool save that identity.
+        let handle = self.agent.adopt_handle(handle);
+        if let Some(old) = moved_from.as_deref() {
             if self.item_worker_peer.is_none()
                 && let Some(file) = self.items_file.as_deref()
             {
                 crate::agentctl::service::promote_item_session(
                     file.as_ref(),
-                    &old.native_id,
+                    old,
                     &handle.native_id,
                 );
             }
-            crate::agentctl::runtime::promote_bot_home(&self.cwd, &old.native_id, &handle);
-            moved_from = Some(old.native_id.clone());
+            crate::agentctl::runtime::promote_bot_home(&self.cwd, old, &handle);
         }
-        (self.agent.adopt_handle(handle), moved_from)
+        (handle, moved_from)
     }
 
     /// The tab's session is the conversation `handle` names (a turn's, a hibernation's): the pool saves it.
@@ -7270,6 +7281,45 @@ mod conversation_move_tests {
     use super::codex_r10_lane_tests::bare_lane;
     use super::*;
     use crate::agent::{ProviderCliKind, ResumeHandle, TurnFinishReason};
+
+    #[test]
+    fn a_committed_account_switch_moves_the_same_chat_once_without_resuming_the_old_thread() {
+        use crate::sidecar::agent_lane::CommittedAccountSwitch;
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _tx, _frames) = Events::capture();
+        let mut old = ResumeHandle::new(backend, "old-thread");
+        old.set_account_id("first");
+        let mut lane = bare_lane(
+            "account-switch",
+            inbox,
+            events,
+            AgentBackend::new(backend, None, None, Some(old)),
+        );
+        lane.agent.account_id = Some("first".into());
+        let switch = |account: &str| CommittedAccountSwitch {
+            account_id: account.into(),
+            backend,
+            model: "model".into(),
+            sub_provider: None,
+            isolated_env: Default::default(),
+            direct_api: None,
+        };
+        lane.agent.commit_switch(switch("second"), None);
+        assert!(lane.agent.resume_handle.is_none());
+        let (handle, from) =
+            lane.adopt_native_handle(ResumeHandle::new(backend, "momo-pending-next"));
+        assert_eq!(handle.account_id(), Some("second"));
+        assert_eq!(from.as_deref(), Some("old-thread"));
+        let (_, from) = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"));
+        assert_eq!(from.as_deref(), Some("momo-pending-next"));
+        let (_, from) = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"));
+        assert!(from.is_none());
+        lane.agent.commit_switch(switch("third"), None);
+        lane.agent.begin_new_session().unwrap();
+        let (_, from) = lane.adopt_native_handle(ResumeHandle::new(backend, "explicit-new-chat"));
+        assert!(from.is_none());
+    }
 
     fn agy_handle(native: &str, continued: Option<&str>) -> ResumeHandle {
         let mut handle =

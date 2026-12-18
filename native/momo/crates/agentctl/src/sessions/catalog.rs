@@ -264,6 +264,28 @@ fn pending_alias(header: &JournalHeader) -> Option<(&str, String, String)> {
     (old != header.journal_id).then(|| (pending.as_str(), journal_ref(header.backend, &old), old))
 }
 
+/// Verify the Home's own journal only. A provisional id by itself can also name
+/// a new conversation the person explicitly opened but has not used yet.
+pub(crate) fn previous_pending_id(
+    profile: &Path,
+    folder: &str,
+    home: &ResumeHandle,
+) -> Option<String> {
+    let id = home.journal_id()?;
+    let header = JournalStore::new(profile.join("agent-journals"))
+        .header(&id)
+        .ok()??;
+    if header.version != JOURNAL_FORMAT_VERSION
+        || header.backend != home.backend
+        || header.metadata.get("catalogNativeId") != Some(&home.native_id)
+        || !home.compatible_with_account(header.metadata.get("accountId").map(String::as_str))
+        || !crate::agentctl::runtime::same_bot_cwd(header.cwd.as_deref()?.to_str()?, folder)
+    {
+        return None;
+    }
+    pending_alias(&header).map(|(old, _, _)| old.to_owned())
+}
+
 fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool {
     let previous = pending_alias(header);
     hidden.iter().any(|key| {

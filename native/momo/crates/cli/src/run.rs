@@ -652,6 +652,20 @@ pub struct Refused {
 }
 
 impl Refused {
+    fn connect(error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            Self {
+                reason: "socket_denied",
+                message: format!("Access to the Momo control socket was denied ({error})"),
+            }
+        } else {
+            Self {
+                reason: "app_not_running",
+                message: format!("Momo is not running ({error})"),
+            }
+        }
+    }
+
     fn of(message: String) -> Refused {
         let reason = if message.starts_with("refused:") {
             "socket_denied"
@@ -670,7 +684,7 @@ fn not_running(io: &mut Io, json: bool, refused: &Refused) -> i32 {
         let next = match refused.reason {
             "socket_denied" => vec![next_step(
                 &[],
-                "The control socket or token is not this user's alone: tell the person; never loosen its permissions.",
+                "Check the control socket, credentials and sandbox access. Use the session's Momo MCP tools when available. Never loosen permissions.",
             )],
             _ => vec![next_step(
                 &[],
@@ -1250,16 +1264,7 @@ fn session_hello(
 mod mcp;
 
 fn open(path: &str, hello: Frame) -> Result<Conn, Opened> {
-    let mut conn = Conn::open(path).map_err(|e| {
-        Opened::Refused(Refused {
-            reason: if e.kind() == std::io::ErrorKind::PermissionDenied {
-                "socket_denied"
-            } else {
-                "app_not_running"
-            },
-            message: format!("Momo is not running ({e})"),
-        })
-    })?;
+    let mut conn = Conn::open(path).map_err(|e| Opened::Refused(Refused::connect(e)))?;
     let session = hello.contains_key("sessionLease");
     let response = conn.request(hello);
     if session
@@ -1349,6 +1354,14 @@ fn follow(conn: &mut Conn, body: Frame, command: &RunCommand, io: &mut Io) -> i3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_permission_denial_does_not_report_a_stopped_app() {
+        let refused = Refused::connect(std::io::ErrorKind::PermissionDenied.into());
+        assert_eq!(refused.reason, "socket_denied");
+        assert!(refused.message.contains("control socket"));
+        assert!(!refused.message.contains("not running"));
+    }
 
     #[test]
     fn formats_each_event() {

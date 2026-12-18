@@ -184,6 +184,18 @@ pub struct ReplyMeta {
 }
 
 impl ConversationMessage {
+    /// Only the text of user and assistant turns crosses an account boundary.
+    pub(crate) fn from_handoff(message: &crate::agent::types::HistoryMessage) -> Option<Self> {
+        if message.content.trim().is_empty() {
+            return None;
+        }
+        match message.role.as_str() {
+            "user" => Some(Self::user(message.content.clone())),
+            "assistant" => Some(Self::assistant(message.content.clone())),
+            _ => None,
+        }
+    }
+
     pub fn user(content: impl Into<String>) -> Self {
         Self::user_with_attachments(content, Vec::new())
     }
@@ -2207,18 +2219,11 @@ impl DirectSessionRuntime {
         // R8 P1-6: Seed prior profile-neutral conversation turns when switching accounts/backends
         // into a fresh Direct API session with no persisted journal history yet.
         if initial_history.is_empty() && !spec.initial_history.is_empty() {
-            for msg in &spec.initial_history {
-                if msg.content.trim().is_empty() {
-                    continue;
-                }
-                match msg.role.as_str() {
-                    "user" => initial_history.push(ConversationMessage::user(msg.content.clone())),
-                    "assistant" => {
-                        initial_history.push(ConversationMessage::assistant(msg.content.clone()))
-                    }
-                    _ => {}
-                }
-            }
+            initial_history.extend(
+                spec.initial_history
+                    .iter()
+                    .filter_map(ConversationMessage::from_handoff),
+            );
             // R15: Journaled like the session's own turns, so the session resumed from its journal (a restart,
             // a relaunch) still has the conversation from before the switch.
             if let Some(store) = &journal_store {

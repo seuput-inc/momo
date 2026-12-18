@@ -181,12 +181,12 @@ impl PooledServer for CodexSharedServer {
         };
         // Decline any queued approval requests not yet popped by the lease's delivery task so the
         // shared `codex app-server` never hangs waiting on a closed session.
-        let deny = ApprovalDecision::Deny {
-            reason: Some("Momo could not deliver the decision".to_owned()),
-        };
         for (id, request, params) in orphaned_reqs {
             let _ = self.send_frame(&app_server_approval_response_frame(
-                id, request, &params, &deny,
+                id,
+                request,
+                &params,
+                &ApprovalDecision::Cancelled,
             ));
         }
         if let Some(queue) = queue {
@@ -561,7 +561,7 @@ impl CodexSharedServer {
 
         // 3. Server-to-client request (`method` + `id`).
         if let Some(id) = server_req_id {
-            let req = CodexServerRequest::from_method(method);
+            let req = CodexServerRequest::classify(method, params);
             if req.approval_kind().is_none() {
                 let _ = self.send_frame(&app_server_refusal_frame(id.clone(), req, method));
                 return;
@@ -600,9 +600,7 @@ impl CodexSharedServer {
                     id.clone(),
                     req,
                     params.unwrap_or(&Value::Null),
-                    &ApprovalDecision::Deny {
-                        reason: Some("Momo session is no longer active".to_owned()),
-                    },
+                    &ApprovalDecision::Cancelled,
                 ));
             }
             return;

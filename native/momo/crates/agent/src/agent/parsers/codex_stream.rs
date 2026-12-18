@@ -153,7 +153,7 @@ impl CodexStreamParser {
         params: Option<&Value>,
         events: &mut Vec<AgentEvent>,
     ) {
-        let request = CodexServerRequest::from_method(method);
+        let request = CodexServerRequest::classify(method, params);
         let Some(kind) = request.approval_kind() else {
             // Not an approval: the adapter answers it itself (`CodexServerRequest::refusal`).
             return;
@@ -608,12 +608,16 @@ impl CodexStreamParser {
                     .or_else(|| item.get("exitCode"))
                     .and_then(Value::as_i64);
                 let status = non_empty_str(item, "status");
-                let is_error = exit_code.is_some_and(|code| code != 0)
+                let mcp_error = matches!(ty, "mcp_tool_call" | "mcpToolCall")
+                    .then(|| super::error_fields(item.get("error")).1)
+                    .flatten();
+                let is_error = mcp_error.is_some()
+                    || exit_code.is_some_and(|code| code != 0)
                     || matches!(status, Some("failed" | "error" | "declined"));
                 events.push(AgentEvent::ToolCallFinished {
                     call_id: id,
                     name: Some(name),
-                    output: codex_tool_output(item),
+                    output: codex_tool_output(item).or_else(|| mcp_error.map(str::to_owned)),
                     is_error,
                 });
             }
@@ -645,7 +649,7 @@ pub fn codex_request_key(id: &Value) -> String {
 }
 
 /// Every request `codex app-server` 0.172.0 can send to its client (`ServerRequest` in
-/// `codex app-server generate-ts`). The five approvals wait for the person's answer on Momo's
+/// `codex app-server generate-ts`). Approvals wait for the person's answer on Momo's
 /// approval card; the rest are refused at once (`CodexServerRequest::refusal` in the adapter),
 /// because Momo offers no surface for them and a request left unanswered would hold the turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -664,6 +668,8 @@ pub enum CodexServerRequest {
     UserInput,
     /// `mcpServer/elicitation/request`: an MCP server's form or link.
     McpElicitation,
+    /// Codex's own confirmation for a tool invocation on the same elicitation channel.
+    McpToolApproval,
     /// `item/tool/call`: a client-registered dynamic tool (Momo registers none).
     DynamicToolCall,
     /// `account/chatgptAuthTokens/refresh`: only for clients that manage ChatGPT tokens.
@@ -675,6 +681,30 @@ pub enum CodexServerRequest {
 }
 
 impl CodexServerRequest {
+    /// Both the router and the card parser must recognize the same subset. An MCP
+    /// server's ordinary form, auth link or question cannot be answered by a yes/no card.
+    pub fn classify(method: &str, params: Option<&Value>) -> Self {
+        let request = Self::from_method(method);
+        if request == Self::McpElicitation
+            && let Some(params) = params
+            && params["mode"] == "form"
+            && params["_meta"]["codex_approval_kind"] == "mcp_tool_call"
+            && params["_meta"]["tool_name"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty())
+            && params["serverName"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty())
+            && params["requestedSchema"]["properties"]
+                .as_object()
+                .is_some_and(Map::is_empty)
+        {
+            Self::McpToolApproval
+        } else {
+            request
+        }
+    }
+
     pub fn from_method(method: &str) -> Self {
         match method {
             "item/commandExecution/requestApproval" => Self::CommandApproval,
@@ -698,13 +728,13 @@ impl CodexServerRequest {
                 Some(ApprovalKind::CommandExecution)
             }
             Self::FileChangeApproval | Self::LegacyPatchApproval => Some(ApprovalKind::FileEdit),
-            Self::PermissionsApproval => Some(ApprovalKind::ToolExecution),
+            Self::PermissionsApproval | Self::McpToolApproval => Some(ApprovalKind::ToolExecution),
             _ => None,
         }
     }
 
     /// The card's tool name and body: what would run or change, where, and Codex's reason.
-    pub fn describe(self, params: Option<&Map<String, Value>>) -> (&'static str, String) {
+    pub fn describe(self, params: Option<&Map<String, Value>>) -> (&str, String) {
         let text = |key: &str| params.and_then(|map| non_empty_str(map, key));
         let mut lines: Vec<String> = Vec::new();
         let tool = match self {
@@ -752,6 +782,18 @@ impl CodexServerRequest {
                 }
                 lines.extend(text("cwd").map(|cwd| format!("in {cwd}")));
                 "permissions"
+            }
+            Self::McpToolApproval => {
+                let meta = params.and_then(|map| map.get("_meta"));
+                let name = meta.and_then(|m| m["tool_name"].as_str()).unwrap_or("mcp");
+                lines.push(format!("{} / {name}", text("serverName").unwrap_or("MCP")));
+                if let Some(args) = meta
+                    .and_then(|m| m.get("tool_params"))
+                    .filter(|a| !a.is_null())
+                {
+                    lines.push(args.to_string());
+                }
+                name
             }
             _ => "codex",
         };
@@ -1174,6 +1216,22 @@ mod tests {
         ] {
             let line = json!({"id": 16, "method": method, "params": {}}).to_string();
             assert!(parser.parse_line(&line).unwrap().is_empty(), "{method}");
+        }
+        // Ordinary elicitation data is not a tool approval, even with a matching tool name.
+        for (mode, kind, properties) in [
+            ("url", "mcp_tool_call", json!({})),
+            ("form", "browser_auth", json!({})),
+            (
+                "form",
+                "mcp_tool_call",
+                json!({"account":{"type":"string"}}),
+            ),
+        ] {
+            let request = json!({"id":17,"method":"mcpServer/elicitation/request","params":{
+                "serverName":"other","mode":mode,"requestedSchema":{"type":"object","properties":properties},
+                "_meta":{"codex_approval_kind":kind,"tool_name":"momo_sessions"}
+            }});
+            assert!(parser.parse_line(&request.to_string()).unwrap().is_empty());
         }
     }
 }

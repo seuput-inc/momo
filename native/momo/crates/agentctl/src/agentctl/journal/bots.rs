@@ -49,6 +49,10 @@ pub struct BotRecord {
     pub chat_pins: Vec<ChatPin>,
     /// Session files of its chats on this computer, oldest first.
     pub sessions: Vec<String>,
+    /// The lane can commit a handoff before the pool publishes its next snapshot.
+    /// Old observations from this launch must not register a second chat.
+    #[serde(skip)]
+    pub superseded_sessions: HashSet<String>,
     pub paused: bool,
     #[serde(default, deserialize_with = "crate::agent::journal::read_model")]
     pub model: Option<String>,
@@ -222,6 +226,8 @@ impl BotRecord {
     /// The provider changed the id of this conversation. Keep its position and
     /// children, including workers that are not open on this launch.
     pub(crate) fn continue_session(&mut self, old: &str, current: &str) {
+        self.superseded_sessions.insert(old.to_owned());
+        self.superseded_sessions.remove(current);
         let mut found = false;
         self.sessions.retain_mut(|path| {
             if path != old && path != current {
@@ -459,6 +465,25 @@ impl Bots {
             .into_iter()
             .filter_map(|item| serde_json::from_value::<BotRecord>(item).ok())
             .filter(|bot| !bot.id.is_empty() && !bot.name.is_empty() && !bot.folder.is_empty())
+            .map(|mut bot| {
+                // Older builds could save the provisional id again after Home was promoted.
+                // An independent empty chat also has a provisional id. Only merge a proven alias.
+                if let Some(profile) = file.as_deref().and_then(Path::parent)
+                    && let Some(home) = bot.home_handle.as_ref()
+                    && bot.home.as_ref() == Some(&home.native_id)
+                    && bot
+                        .sessions
+                        .iter()
+                        .any(|id| crate::agent::journal::is_pending_native_id(id))
+                    && let Some(old) =
+                        crate::sessions::previous_pending_id(profile, &bot.folder, home)
+                    && bot.sessions.contains(&old)
+                {
+                    let current = home.native_id.clone();
+                    bot.continue_session(&old, &current);
+                }
+                bot
+            })
             .collect();
         Bots {
             file,
@@ -625,7 +650,7 @@ impl Bots {
         let Some(bot) = self.bots.iter_mut().find(|bot| bot.folder == cwd) else {
             return false;
         };
-        if bot.moving.is_some() {
+        if bot.moving.is_some() || bot.superseded_sessions.contains(session) {
             return false;
         }
         let mut changed = false;
@@ -743,7 +768,7 @@ impl Bots {
             removed |= before != other.workers.len();
         }
         let bot = &mut self.bots[owner];
-        if seen.device.is_none() && seen.cwd == bot.folder {
+        if seen.device.is_none() && seen.cwd == bot.folder && bot.has_session(&seen.session) {
             return removed;
         }
         let at = bot.workers.iter().position(same);

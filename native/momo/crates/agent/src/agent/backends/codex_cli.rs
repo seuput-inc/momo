@@ -529,11 +529,21 @@ pub fn codex_home(env: &std::collections::BTreeMap<String, String>) -> Option<Pa
         .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
 }
 
+/// Codex gates MCP separately from its shell sandbox. Only the lease-backed Momo
+/// transport gets this override. The control service still authorizes every call.
+fn momo_tool_approval(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Ask | ApprovalMode::ReadOnly => "prompt",
+        ApprovalMode::FullAccess | ApprovalMode::AutoApprove => "approve",
+    }
+}
+
 fn add_momo_mcp(args: &mut Vec<String>, spec: &SessionSpec) {
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
         let command = toml_basic_string(cli);
+        let approval = momo_tool_approval(spec.approval_mode);
         let config = format!(
-            r#"mcp_servers.momo={{command={command},args=["mcp"],tool_timeout_sec=3600,startup_timeout_sec=30,env_vars=["MOMO_SESSION_LEASE","MOMO_CONTROL_DIR","MOMO_SOCKET"]}}"#
+            r#"mcp_servers.momo={{command={command},args=["mcp"],default_tools_approval_mode="{approval}",tool_timeout_sec=3600,startup_timeout_sec=30,env_vars=["MOMO_SESSION_LEASE","MOMO_CONTROL_DIR","MOMO_SOCKET"]}}"#
         );
         args.extend(["-c".into(), config]);
     }
@@ -796,7 +806,11 @@ impl AppServerThread<'_> {
 /// line, and a shared app-server's other threads never see them.
 ///
 /// Returns the [`crate::agent::user_mcp::UserMcp::fingerprint`] of the person's servers it put in.
-pub(crate) fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpec) -> String {
+pub(crate) fn inject_momo_mcp_thread_config(
+    frame: &mut Value,
+    spec: &SessionSpec,
+    mode: ApprovalMode,
+) -> String {
     use crate::agent::user_mcp::UserMcpTransport;
     let mut servers = serde_json::Map::new();
     let user_mcp = codex_user_mcp(spec);
@@ -835,6 +849,7 @@ pub(crate) fn inject_momo_mcp_thread_config(frame: &mut Value, spec: &SessionSpe
             json!({
                 "command": cli,
                 "args": ["mcp"],
+                "default_tools_approval_mode": momo_tool_approval(mode),
                 "tool_timeout_sec": 3600,
                 "startup_timeout_sec": 30,
                 "env": Value::Object(env_obj),
@@ -1009,6 +1024,17 @@ pub fn app_server_approval_response_frame(
     decision: &ApprovalDecision,
 ) -> Value {
     let result = match request {
+        CodexServerRequest::McpToolApproval => match decision {
+            ApprovalDecision::AllowOnce | ApprovalDecision::AllowSession => {
+                json!({"action":"accept","content":{},"_meta":null})
+            }
+            ApprovalDecision::Deny { .. } => {
+                json!({"action":"decline","content":null,"_meta":null})
+            }
+            ApprovalDecision::Cancelled => {
+                json!({"action":"cancel","content":null,"_meta":{"codex_approval_cancellation_reason":"interrupted"}})
+            }
+        },
         CodexServerRequest::PermissionsApproval => {
             let (permissions, scope) = match decision {
                 ApprovalDecision::Deny { .. } | ApprovalDecision::Cancelled => (json!({}), "turn"),
@@ -1578,6 +1604,9 @@ struct CodexSessionRuntime {
     /// (`inject_momo_mcp_thread_config`): a loaded thread keeps them, so a different one before a turn (a server
     /// added, signed in to or refreshed since) reopens it on a fresh server (#186).
     thread_user_mcp: StdMutex<Option<String>>,
+    /// Repair a lost local MCP transport at the next turn boundary. A failed
+    /// invocation may have committed a mutation and must never be replayed here.
+    reconnect_momo: AtomicBool,
     /// Instructions the turn in flight carries ahead of its message on a resumed thread: the thread's once that turn
     /// is delivered ([`TurnFinishReason::delivered`]), and carried again by the next turn otherwise.
     inline_instructions: StdMutex<Option<String>>,
@@ -1625,6 +1654,7 @@ impl CodexSessionRuntime {
             thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
             thread_instructions: StdMutex::new(None),
             thread_user_mcp: StdMutex::new(None),
+            reconnect_momo: AtomicBool::new(false),
             inline_instructions: StdMutex::new(None),
             journal: CliJournal::new(resume, transcript),
             active_cancel: TurnCancelSlot::new(),
@@ -1780,6 +1810,26 @@ impl CodexSessionRuntime {
         if let Some(method) = obj.get("method").and_then(Value::as_str) {
             match obj.get("id").filter(|id| id.is_string() || id.is_number()) {
                 Some(id) => self.on_server_request(id, method, obj.get("params")),
+                None if method == "mcpServer/startupStatus/updated"
+                    && value["params"]["name"] == "momo" =>
+                {
+                    match value["params"]["status"].as_str() {
+                        Some("failed") => self.reconnect_momo.store(true, Ordering::SeqCst),
+                        Some("ready") => self.reconnect_momo.store(false, Ordering::SeqCst),
+                        _ => {}
+                    }
+                }
+                None if method == "item/completed" => {
+                    let item = &value["params"]["item"];
+                    if item["type"] == "mcpToolCall"
+                        && item["server"] == "momo"
+                        && item["error"]["message"]
+                            .as_str()
+                            .is_some_and(|error| error.ends_with("Transport closed"))
+                    {
+                        self.reconnect_momo.store(true, Ordering::SeqCst);
+                    }
+                }
                 None if method == "turn/started" => {
                     if let Some(turn) = obj
                         .get("params")
@@ -1822,7 +1872,7 @@ impl CodexSessionRuntime {
     }
 
     fn on_server_request(&self, id: &Value, method: &str, params: Option<&Value>) {
-        let request = CodexServerRequest::from_method(method);
+        let request = CodexServerRequest::classify(method, params);
         if request.approval_kind().is_some() {
             let key = codex_request_key(id);
             self.server_requests.relock().insert(
@@ -1835,12 +1885,7 @@ impl CodexSessionRuntime {
             );
             // A session whose model may use no tool (`SessionSpec::disable_tools`) refuses at once: nobody answers.
             if self.spec.disable_tools {
-                let _ = self.answer_server_request(
-                    &key,
-                    &ApprovalDecision::Deny {
-                        reason: Some("This session runs no tools".to_owned()),
-                    },
-                );
+                let _ = self.answer_server_request(&key, &ApprovalDecision::Cancelled);
             }
         } else {
             let _ =
@@ -1886,11 +1931,8 @@ impl CodexSessionRuntime {
     /// Declines every held approval: the session is going away and nobody can answer it.
     fn decline_server_requests(&self) {
         let keys: Vec<String> = self.server_requests.relock().keys().cloned().collect();
-        let deny = ApprovalDecision::Deny {
-            reason: Some("Momo could not deliver the decision".to_owned()),
-        };
         for key in keys {
-            let _ = self.answer_server_request(&key, &deny);
+            let _ = self.answer_server_request(&key, &ApprovalDecision::Cancelled);
         }
     }
 
@@ -2025,7 +2067,7 @@ impl CodexSessionRuntime {
         {
             set_unelevated_sandbox(frame);
         }
-        let fingerprint = inject_momo_mcp_thread_config(frame, &self.spec);
+        let fingerprint = inject_momo_mcp_thread_config(frame, &self.spec, mode);
         if self.spec.bot_coordinator {
             let limits = super::codex_bot::mcp_limits(lease, &self.spec.cwd).await?;
             for (name, tools) in limits {
@@ -2489,6 +2531,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
         &runtime.spec.session_id,
         lease.pid(),
     ));
+    runtime.reconnect_momo.store(false, Ordering::SeqCst);
     *runtime.app_server_lease.relock() = Some(lease);
 
     let runtime_bg = Arc::clone(runtime);
@@ -2704,6 +2747,7 @@ impl AgentAdapter for CodexCliAdapter {
             let pending = spec
                 .resume
                 .take_if(|h| crate::agent::journal::is_pending_native_id(&h.native_id));
+            let transcript = transcript.with_handoff(&spec.initial_history)?;
             let runtime = Arc::new(CodexSessionRuntime::new(
                 spec,
                 binary,
@@ -2781,7 +2825,9 @@ impl AgentAdapter for CodexCliAdapter {
             // refreshed): a loaded thread keeps the servers it was opened with, so the server is drained and the
             // thread resumed on a fresh one with them (#186).
             let mcp_changed = transport_mode == CodexTransportMode::AppServer
-                && runtime.thread_user_mcp_changed();
+                && (runtime.thread_user_mcp_changed()
+                    || (crate::agent::lease::mcp_cli(&runtime.spec).is_some()
+                        && runtime.reconnect_momo.load(Ordering::SeqCst)));
             if transport_mode == CodexTransportMode::AppServer
                 && (mcp_changed
                     || runtime
@@ -3202,6 +3248,8 @@ impl AgentAdapter for CodexCliAdapter {
                 CodexServerRequest::CommandApproval | CodexServerRequest::FileChangeApproval => {
                     offers(&pending.params, "acceptForSession")
                 }
+                // An elicitation is one concrete call. Never store a broader MCP policy.
+                CodexServerRequest::McpToolApproval => false,
                 _ => true,
             })
     }
@@ -3263,11 +3311,9 @@ impl AgentAdapter for CodexCliAdapter {
                     if prev_transport == CodexTransportMode::AppServer {
                         // Await this session's detached delivery task BEFORE re-attaching so an
                         // exiting task can never cancel/wipe the new lease's requests (#5).
-                        // On downgrade, drain the server so in-memory session approvals are
-                        // revoked cleanly without killing sibling sessions on the old server.
-                        runtime
-                            .detach_app_server_and_wait(downgrade, downgrade)
-                            .await;
+                        // A loaded thread retains MCP policy in both directions. Retire
+                        // it and finish any interrupted turn, including Ask -> Full.
+                        runtime.detach_app_server_and_wait(true, true).await;
                     } else if downgrade {
                         runtime.cancel_exec_turn_and_wait().await;
                     }
@@ -3636,7 +3682,7 @@ mod tests {
         let spec = hosted_spec(dir.path());
 
         let mut frame = json!({"method": "thread/start", "params": {"config": {"mcp_servers": {"mine": {"command": "x"}}}}});
-        inject_momo_mcp_thread_config(&mut frame, &spec);
+        inject_momo_mcp_thread_config(&mut frame, &spec, spec.approval_mode);
         let servers = frame["params"]["config"]["mcp_servers"]
             .as_object()
             .unwrap();
@@ -3709,9 +3755,15 @@ mod tests {
         spec.bot_coordinator = true;
         spec.approval_mode = ApprovalMode::FullAccess;
         let mut frame = json!({"method":"thread/start","params":{}});
-        inject_momo_mcp_thread_config(&mut frame, &spec);
+        inject_momo_mcp_thread_config(&mut frame, &spec, spec.approval_mode);
         let servers = &frame["params"]["config"]["mcp_servers"];
         assert_eq!(servers["momo"]["args"], json!(["mcp"]));
+        assert_eq!(servers["momo"]["default_tools_approval_mode"], "approve");
+        assert!(
+            servers["files"]
+                .get("default_tools_approval_mode")
+                .is_none()
+        );
         assert!(servers["momo"].get("disabled_tools").is_none());
         assert!(
             servers["files"]["disabled_tools"]
@@ -3734,6 +3786,7 @@ mod tests {
             .find(|arg| arg.starts_with("mcp_servers.momo="))
             .unwrap();
         assert!(server.contains("MOMO_SESSION_LEASE") && !server.contains("disabled_tools"));
+        assert!(server.contains(r#"default_tools_approval_mode="approve""#));
     }
 
     #[test]
@@ -4655,6 +4708,7 @@ url = "http://127.0.0.1:9/mcp"
         /// The next steer is refused by the server with this JSON-RPC error.
         steer_error: Option<Value>,
         skip_command: bool,
+        mcp_approval: bool,
     }
 
     /// A stand-in for `codex app-server` 0.172.0: every turn asks to run one command outside
@@ -4775,7 +4829,14 @@ url = "http://127.0.0.1:9/mcp"
                     } else {
                         json!(["accept", "acceptForSession", "decline", "cancel"])
                     };
-                    if !state.lock().unwrap().skip_command {
+                    if state.lock().unwrap().mcp_approval {
+                        out.push(json!({"id":request,"method":"mcpServer/elicitation/request","params":{
+                            "threadId":thread,"turnId":turn,"serverName":"momo","mode":"form",
+                            "message":"Allow the momo MCP server to run tool \"momo_item\"?",
+                            "requestedSchema":{"type":"object","properties":{}},
+                            "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"momo_item","tool_params":{"action":"list"}}
+                        }}));
+                    } else if !state.lock().unwrap().skip_command {
                         out.push(json!({ "id": request, "method": "item/commandExecution/requestApproval", "params": {
                             "threadId": thread, "turnId": turn, "itemId": "cmd", "startedAtMs": 1,
                             "environmentId": null, "command": "touch outside", "cwd": "/repo",
@@ -5195,6 +5256,129 @@ echo '{"type":"turn.completed"}'
             resumed.resume_handle().map(|h| h.native_id.as_str()),
             Some("thr-ask")
         );
+    }
+
+    #[tokio::test]
+    async fn bot_mcp_transport_failure_reopens_on_the_next_turn_without_replaying() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &tx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = crate::agent::user_mcp::tests::hosted_spec(dir.path());
+        spec.bot_coordinator = true;
+        let mut session = adapter.start(spec).await.unwrap();
+        let runtime = lookup_session(&adapter.sessions, &session).unwrap();
+        let mut events = session.take_events().unwrap();
+        for (server, message, reconnect) in [
+            ("momo", "user rejected MCP tool call", false),
+            ("other", "Transport closed", false),
+            ("momo", "tool call failed: Transport closed", true),
+        ] {
+            let line = json!({"method":"item/completed","params":{"threadId":"thr-ask","item":{
+                "type":"mcpToolCall","id":"i","server":server,"tool":"momo_item",
+                "status":"failed","result":null,"error":{"message":message}
+            }}})
+            .to_string();
+            let original = adapter.session_server_id(&session);
+            runtime.observe_app_server_line(&line);
+            let parsed = CodexStreamParser::new().parse_line(&line).unwrap();
+            assert!(parsed.iter().any(|ev| matches!(ev, AgentEvent::ToolCallFinished { output: Some(text), is_error:true, .. } if text == message)));
+            send_text(&adapter, &session, "continue").await;
+            next_event(&mut events, |e| {
+                matches!(e, AgentEvent::TurnFinished { .. })
+            })
+            .await;
+            assert_eq!(adapter.session_server_id(&session) != original, reconnect);
+        }
+        assert_eq!(state.lock().unwrap().turns, 3);
+        let resume = next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
+        assert_eq!(resume["params"]["threadId"], "thr-ask");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bot_mcp_approval_reaches_the_person_and_follows_live_policy_on_resume() {
+        let state = Arc::new(StdMutex::new(FakeCodex {
+            mcp_approval: true,
+            ..Default::default()
+        }));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &tx);
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = crate::agent::user_mcp::tests::hosted_spec(dir.path());
+        spec.bot_coordinator = true;
+        spec.approval_mode = ApprovalMode::Ask;
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        let start = next_seen(&mut seen, |f| f["method"] == "thread/start").await;
+        for (decision, action) in [
+            (ApprovalDecision::AllowOnce, "accept"),
+            (ApprovalDecision::Deny { reason: None }, "decline"),
+            (ApprovalDecision::Cancelled, "cancel"),
+        ] {
+            send_text(&adapter, &session, "list items").await;
+            let event = next_event(&mut events, |e| {
+                matches!(
+                    e,
+                    AgentEvent::ApprovalRequested { .. } | AgentEvent::TurnFinished { .. }
+                )
+            })
+            .await;
+            let AgentEvent::ApprovalRequested {
+                request_id,
+                summary,
+                tool_name,
+                ..
+            } = event
+            else {
+                panic!("MCP call resolved without asking the user: {event:?}");
+            };
+            assert_eq!(tool_name.as_deref(), Some("momo_item"));
+            assert!(summary.contains("momo") && summary.contains("list"));
+            assert!(!adapter.offers_session_approval(session.id(), &request_id));
+            assert_eq!(state.lock().unwrap().held.len(), 1);
+            adapter
+                .respond_approval(&session, &request_id, decision)
+                .await
+                .unwrap();
+            let reply = next_seen(&mut seen, |f| codex_request_key(&f["id"]) == request_id).await;
+            assert_eq!(reply["result"]["action"], action);
+            assert!(reply["result"]["_meta"].get("persist").is_none());
+            next_event(&mut events, |e| {
+                matches!(e, AgentEvent::TurnFinished { .. })
+            })
+            .await;
+        }
+        assert_eq!(
+            start["params"]["config"]["mcp_servers"]["momo"]["default_tools_approval_mode"],
+            "prompt"
+        );
+        // A policy swap while the next card is pending is not a user denial.
+        send_text(&adapter, &session, "another item").await;
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await;
+        let original = adapter.session_server_id(&session);
+        adapter
+            .set_approval_mode(&session, ApprovalMode::FullAccess)
+            .await
+            .unwrap();
+        let cancelled = next_seen(&mut seen, |f| f["id"] == 104 && f.get("result").is_some()).await;
+        assert_eq!(cancelled["result"]["action"], "cancel");
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        let resume = next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
+        assert_ne!(adapter.session_server_id(&session), original);
+        assert_eq!(resume["params"]["sandbox"], "workspace-write");
+        assert_eq!(resume["params"]["approvalPolicy"], "never");
+        assert_eq!(
+            resume["params"]["config"]["mcp_servers"]["momo"]["default_tools_approval_mode"],
+            "approve"
+        );
+        adapter.stop(&mut session).await.unwrap();
     }
 
     #[tokio::test]

@@ -844,6 +844,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 initial_resume.as_ref(),
             );
 
+            let transcript = transcript.with_handoff(&handoff_history)?;
             let initial_mode = spec.approval_mode;
             let runtime = Arc::new(ClaudeSessionRuntime {
                 spec,
