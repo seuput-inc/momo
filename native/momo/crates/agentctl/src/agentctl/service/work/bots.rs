@@ -180,8 +180,8 @@ impl RedeliverDeps for OutboxTabs<'_> {
         if self.control.host.start_for_mail(tab_id, mail.delivery) {
             return None;
         }
-        // The report body escapes mail tags. Replace only Momo's trailing
-        // instructions, including those saved by older versions.
+        // The report body escapes mail tags. Refresh Momo's instructions
+        // separately from the author's text, including on older outbox entries.
         if mail.details["kind"] == "done"
             && let Some(from) = mail.details["from"].as_str()
             && let Some((body, previous)) = mail.content.split_once("\n</momo-mail>")
@@ -195,9 +195,12 @@ impl RedeliverDeps for OutboxTabs<'_> {
             });
             let guidance = if let Some(worker) = worker {
                 let opener = state.tabs.iter().find(|tab| tab.tab_id == tab_id);
-                self.control
-                    .refreshed_auto_guidance(worker, previous)
-                    .unwrap_or_else(|| self.control.done_guidance(worker, opener))
+                self.control.refreshed_done_guidance(
+                    worker,
+                    opener,
+                    mail.details["dispatch"].as_str(),
+                    previous,
+                )
             } else if self
                 .control
                 .fate_of(&state, from)
@@ -209,6 +212,14 @@ impl RedeliverDeps for OutboxTabs<'_> {
                 "This is a delayed report. Use this result and confirm current status before taking further action.".to_owned()
             };
             let mut updated = mail.clone();
+            let dated = super::auto::delayed_settlement(previous, body);
+            let body = dated.as_deref().unwrap_or(body);
+            if let Some(text) = mail.details["text"]
+                .as_str()
+                .and_then(|text| super::auto::delayed_settlement(previous, text))
+            {
+                updated.details["text"] = json!(text);
+            }
             updated.content = format!("{body}\n</momo-mail>\n{guidance}");
             return self.control.host.redeliver_mail(tab_id, &updated).await;
         }

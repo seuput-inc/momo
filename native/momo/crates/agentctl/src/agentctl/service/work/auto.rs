@@ -206,6 +206,20 @@ const SETTLED: (&str, &str) = (
     "If already collected or deleted, use the earlier report and skip session lookup. Otherwise confirm it is still idle before you merge (momo_merge), or judge it (momo_compare, momo_session_read) and reply.",
 );
 
+const SETTLED_BODY: &str = " finished its turn and is idle now. Its earlier report on this dispatch stands; nothing new was reported.";
+
+/// Only Momo's settlement notice describes the worker's state in the body.
+/// A report quoting the same words, including a silent worker's answer, is verbatim.
+pub(super) fn delayed_settlement(previous: &str, body: &str) -> Option<String> {
+    if !previous.trim_start().starts_with(SETTLED.0) {
+        return None;
+    }
+    let label = body.strip_suffix(SETTLED_BODY)?;
+    Some(format!(
+        "{label} finished the turn covered by the earlier report. Nothing new was reported."
+    ))
+}
+
 impl AgentControl {
     fn auto_guidance(&self, worker: &ControlTab, (notice, action): (&str, &str)) -> String {
         let mut guidance = format!("{notice} {action}");
@@ -216,15 +230,33 @@ impl AgentControl {
         guidance
     }
 
-    pub(super) fn refreshed_auto_guidance(
+    pub(super) fn refreshed_done_guidance(
         &self,
         worker: &ControlTab,
+        opener: Option<&ControlTab>,
+        dispatch: Option<&str>,
         previous: &str,
-    ) -> Option<String> {
-        [SILENT, SETTLED]
+    ) -> String {
+        let notice = [SILENT, SETTLED]
             .into_iter()
-            .find(|(notice, _)| previous.trim_start().starts_with(notice))
-            .map(|kind| self.auto_guidance(worker, kind))
+            .find(|(notice, _)| previous.trim_start().starts_with(notice));
+        // A replacement dispatch can already be complete or still queued, with
+        // the worker looking idle in both cases. Do not act on its old report.
+        if self.mailbox.current(&worker.tab_id).as_deref() != dispatch
+            || self.mailbox.awaiting_receipt(&worker.tab_id)
+            || (notice.is_some()
+                && (worker.status != TabStatus::Ready
+                    || worker.busy
+                    || worker.setup_pending
+                    || worker.recovering()
+                    || waits(worker)))
+        {
+            return "This report concerns an earlier turn. Check the current assignment and status before acting.".into();
+        }
+        match notice {
+            Some(kind) => self.auto_guidance(worker, kind),
+            None => self.done_guidance(worker, opener),
+        }
     }
 
     /// `#tabRow`: a tab's saved session as a stored row, read on the computer the tab runs on.
@@ -957,10 +989,7 @@ impl AgentControl {
                 .collect::<String>()[..24]
                 .to_owned()
         };
-        let text = format!(
-            "{} finished its turn and is idle now. Its earlier report on this dispatch stands; nothing new was reported.",
-            label(tab)
-        );
+        let text = format!("{}{SETTLED_BODY}", label(tab));
         let mut mail = {
             let bots = self.bots();
             let (title, bot) = super::super::messages::sender(&bots, tab);

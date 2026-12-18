@@ -51,7 +51,12 @@ use crate::control::SessionState;
 /// The pool and closed tabs keep the provider id. Only its own handle can name
 /// the corresponding catalog entry, even when another backend has the same id.
 pub(super) fn native_history_ref(path: &str, handle: Option<&ResumeHandle>) -> Option<String> {
-    let handle = handle.filter(|h| h.native_id == path && !path.starts_with("momo-journal:"))?;
+    // A provider id resolved through the catalog already names the journal.
+    // Those rows have no resume handle and still need the owner's agent list.
+    if path.starts_with("momo-journal:") {
+        return Some(path.to_owned());
+    }
+    let handle = handle.filter(|h| h.native_id == path)?;
     Some(crate::sessions::journal_ref(
         handle.backend,
         &handle.journal_id()?,
@@ -697,18 +702,35 @@ impl AgentControl {
             ""
         };
         let mut last = session.last.clone().filter(|last| !last.is_empty());
-        // No omp here to ask: once settled, its saved file says what it answered.
-        if last.is_none()
-            && settled
-            && (host_work.is_some() || !tab.status.is_up())
-            && let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty())
-        {
-            // Only a successful read can count as collection in result_until.
-            let (messages, _, _) = self.stored_read(&self.tab_row(tab, path)).await?;
-            last = transcript_ending(&messages)
-                .last
-                .filter(|last| !last.is_empty());
-            if last.is_some() {
+        // A cached lastRun reply predates the owner's current visibility decision.
+        // Require the same successful read before returning it or marking it collected.
+        let path = tab.session_path.as_deref().filter(|path| !path.is_empty());
+        let needs_confirmation = tab.device.is_some()
+            || tab.native_handle.is_some()
+            || tab
+                .backend
+                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+            || path.is_some_and(|path| path.starts_with("momo-journal:"));
+        let read_history = match last {
+            Some(_) => needs_confirmation,
+            None => settled && (needs_confirmation || path.is_some()),
+        };
+        if !tab.status.is_up() && read_history {
+            let Some(path) = path else {
+                return fail("The owner could not confirm visibility without a saved session.");
+            };
+            let row = self.tab_row(tab, path);
+            if last.is_some()
+                && tab.device.is_some()
+                && native_history_ref(path, row.native_handle.as_ref()).is_none()
+            {
+                self.host_shows(tab).await?;
+            }
+            let (messages, _, _) = self.stored_read(&row).await?;
+            if last.is_none() {
+                last = transcript_ending(&messages)
+                    .last
+                    .filter(|last| !last.is_empty());
                 session.last.clone_from(&last);
             }
         }
