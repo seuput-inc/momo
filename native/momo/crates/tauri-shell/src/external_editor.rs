@@ -50,16 +50,8 @@ fn answer(outcome: io::Result<Option<String>>) -> Value {
 fn inherited_path() -> String {
     let windows = cfg!(windows);
     let own = std::env::var("PATH").unwrap_or_default();
-    let tools = if windows {
-        std::env::var_os("LOCALAPPDATA")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::home_dir().map(|home| home.join("AppData").join("Local")))
-            .map(|local| local.join("momo").join("tools"))
-    } else {
-        crate::core_ipc::user_data().map(|dir| dir.join("tools"))
-    };
-    let managed = tools.map_or_else(Vec::new, |tools| managed_bin_dirs(&tools, windows));
+    let managed = crate::cores::managed_tools_dir()
+        .map_or_else(Vec::new, |tools| managed_bin_dirs(&tools, windows));
     append_missing(&own, &managed, windows)
 }
 

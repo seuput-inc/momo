@@ -535,9 +535,19 @@ function Assert-AiMemoryService {
 	Start-Process -FilePath $exe | Out-Null
 	Remove-Item Env:AI_MEMORY_DATA_DIR
 	$pinned = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '..\native\memory\momo.json') | ConvertFrom-Json).version
-	$stagedGlob = Join-Path $tools "$pinned-*\ai-memory.exe"
-	Wait-Until { Test-Path -Path $stagedGlob } 240 "the bundled ai-memory.exe to be staged as $stagedGlob"
-	$staged = (Get-Item -Path $stagedGlob | Select-Object -First 1).FullName
+	$binary = Join-Path $installDir 'resources\ai-memory-bin\ai-memory.exe'
+	$expected = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+	$staged = Join-Path $tools "$pinned-$($expected.Substring(0, 8))\ai-memory.exe"
+	try {
+		Wait-Until { Test-Path -LiteralPath $staged } 240 "the bundled ai-memory.exe to be staged as $staged"
+	} catch {
+		$roaming = Join-Path $env:APPDATA 'momo\tools\ai-memory'
+		Write-Host "Memory staging roots present: local=$(Test-Path -LiteralPath $tools), roaming=$(Test-Path -LiteralPath $roaming)"
+		throw
+	}
+	if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne $expected) {
+		Fail 'the staged memory executable differs from the installed binary'
+	}
 	Ok "staged: $staged"
 	Wait-Until { $v = (Get-ItemProperty -Path $aiMemoryRun -Name 'ai-memory' -ErrorAction SilentlyContinue).'ai-memory'; $v -and $v -like "*$staged*" } 240 "the ai-memory logon entry to run the staged copy"
 	Ok "logon entry: $((Get-ItemProperty -Path $aiMemoryRun -Name 'ai-memory').'ai-memory')"

@@ -361,6 +361,39 @@ pub(crate) struct Desktop {
     pub locale: String,
 }
 
+impl Desktop {
+    /// The ordinary Windows profile roams, but installed tools belong to
+    /// this machine. Explicit profiles keep their binaries to themselves.
+    fn tools_dir(
+        &self,
+        windows: bool,
+        get: impl Fn(&str) -> Option<String>,
+        home: Option<&Path>,
+    ) -> PathBuf {
+        if windows
+            && shell_core::startup::user_data_switch(&self.argv).is_none()
+            && get(shell_core::startup::USER_DATA_ENV).is_none_or(|dir| dir.is_empty())
+            && let Some(local) = get("LOCALAPPDATA")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| home.map(|dir| dir.join("AppData").join("Local")))
+        {
+            return local.join("momo").join("tools");
+        }
+        self.user_data.join("tools")
+    }
+}
+
+pub(crate) fn managed_tools_dir() -> Option<PathBuf> {
+    DESKTOP.get().map(|d| {
+        d.tools_dir(
+            cfg!(windows),
+            |key| std::env::var(key).ok(),
+            std::env::home_dir().as_deref(),
+        )
+    })
+}
+
 static DESKTOP: OnceLock<Desktop> = OnceLock::new();
 static STOPPING: AtomicBool = AtomicBool::new(false);
 static BOUND: AtomicU64 = AtomicU64::new(0);
@@ -448,7 +481,8 @@ fn service_options(
             .expect("tested omp");
     let mut opts = json!({
         "platform":node_platform(),"arch":node_arch(),"appVersion":version,"testedOmp":tested["version"],
-        "toolsDir":d.user_data.join("tools"),"userData":d.user_data,"cwd":d.cwd,"locale":d.locale,
+        "toolsDir":d.tools_dir(cfg!(windows), env, std::env::home_dir().as_deref()),
+        "userData":d.user_data,"cwd":d.cwd,"locale":d.locale,
         "builtinDir":d.bridge.with_file_name("momo-builtin"),"bridgeDir":d.bridge,
         "packaged":packaged,"automatic":!safe && (unattended || installer.is_some()),
         "scheduled":{"omp":scheduled("MOMO_TEST_OMP_UPDATES"),"cli":scheduled("MOMO_TEST_CLI_UPDATES"),
@@ -654,6 +688,52 @@ mod tests {
             bridge: "resources/gui-bridge".into(),
             argv: vec![],
             locale: "en".into(),
+        }
+    }
+
+    #[test]
+    fn managed_tools_use_the_windows_local_root_only_for_the_default_profile() {
+        let mut d = desktop();
+        let local = |key: &str| (key == "LOCALAPPDATA").then(|| "LocalData".to_owned());
+        let home = Path::new("home");
+        let profile = d.user_data.join("tools");
+        let machine = Path::new("LocalData").join("momo").join("tools");
+        assert_eq!(d.tools_dir(true, local, Some(home)), machine);
+        assert_eq!(
+            d.tools_dir(true, |_| None, Some(home)),
+            home.join("AppData")
+                .join("Local")
+                .join("momo")
+                .join("tools")
+        );
+        assert_eq!(d.tools_dir(false, local, Some(home)), profile);
+        assert_eq!(
+            d.tools_dir(
+                true,
+                |key| match key {
+                    shell_core::startup::USER_DATA_ENV => Some("profile".into()),
+                    _ => local(key),
+                },
+                Some(home)
+            ),
+            profile
+        );
+        let opts = service_options(&d, true, false, "1.2.3", local);
+        assert_eq!(
+            opts["toolsDir"],
+            json!(if cfg!(windows) { &machine } else { &profile })
+        );
+        assert_eq!(opts["userData"], json!(&d.user_data));
+        for argv in [
+            vec!["--user-data-dir=profile".into()],
+            vec!["--user-data-dir".into(), "profile".into()],
+        ] {
+            d.argv = argv;
+            assert_eq!(d.tools_dir(true, local, Some(home)), profile);
+            assert_eq!(
+                service_options(&d, true, false, "1.2.3", local)["toolsDir"],
+                json!(&profile)
+            );
         }
     }
 
