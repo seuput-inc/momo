@@ -2,7 +2,7 @@
 //! wakeup for turns ended without `momo_report`), `#autoCloseFacts`, `#autoCloseTab`, with
 //! `#tabRow`, `#transcript` and `#deleteThrowaway`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
@@ -418,19 +418,19 @@ impl AgentControl {
         only: Option<&str>,
     ) -> R<()> {
         let opener_idle = !caller.busy && !caller.resuming && !waits(caller);
+        // opened_by reconciles the whole pool, including bot records for restored workers.
+        // Do it once per pass, not once per tab on the desktop hub.
+        let owned: HashSet<_> = self
+            .opened_by(&self.host.state(), &caller.tab_id, tabs)
+            .into_iter()
+            .collect();
         for tab in tabs {
-            if only.is_some_and(|id| id != tab.tab_id) {
-                continue;
-            }
+            if only.is_some_and(|id| id != tab.tab_id)
+                || !owned.contains(&tab.tab_id)
+                || self.mem().closing.contains(&tab.tab_id)
+                || !self.still_opened_by(caller, tab)
             {
-                let state = self.host.state();
-                if !self
-                    .opened_by(&state, &caller.tab_id, tabs)
-                    .contains(&tab.tab_id)
-                    || self.mem().closing.contains(&tab.tab_id)
-                {
-                    continue;
-                }
+                continue;
             }
             self.watch_child(caller, tab, opener_idle).await;
             // Its cut-off turn waits for the person's Continue (TurnResume's cut-off row): the work is not over, and
@@ -612,13 +612,41 @@ impl AgentControl {
                     let cleanup = cleanup.filter(|_| delete_session).or_else(|| {
                         (remove_worktree && facts.result == Verdict::Ok).then_some(Cleanup::Landed)
                     });
-                    self.auto_close_tab(caller, tab, remove_worktree, cleanup)
-                        .await?;
+                    if self.still_opened_by(caller, tab) {
+                        self.auto_close_tab(caller, tab, remove_worktree, cleanup)
+                            .await?;
+                    }
                 }
                 AutoCloseDecision::Keep(_) => {}
             }
         }
         Ok(())
+    }
+
+    // The pass may have awaited another child while this one was reassigned.
+    // Check just this binding, including the fallback for a bot restored before its opener.
+    fn still_opened_by(&self, caller: &ControlTab, tab: &ControlTab) -> bool {
+        let state = self.host.state();
+        if state.parent_of(&tab.tab_id) == Some(caller.tab_id.as_str()) {
+            return true;
+        }
+        if super::worker_opener::has_live_opener(&state, &tab.tab_id) {
+            return false;
+        }
+        if self
+            .mem()
+            .opened
+            .get(&caller.tab_id)
+            .is_some_and(|ids| ids.contains(&tab.tab_id))
+        {
+            return true;
+        }
+        state
+            .tabs
+            .iter()
+            .find(|now| now.tab_id == tab.tab_id && !now.session_moved)
+            .and_then(|now| self.worker_opener(&state, now))
+            .is_some_and(|owner| owner.tab.as_ref() == Some(&caller.tab_id))
     }
 
     /// Whether `tab`'s run is no longer the one main's state shows now: a turn started or ended, it woke or closed.

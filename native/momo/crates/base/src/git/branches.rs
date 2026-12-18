@@ -595,12 +595,37 @@ async fn changes(
     Ok((files, truncated))
 }
 
-struct ReviewBase {
+/// A status read is still required for each separate index and working directory.
+/// Read its actual HEAD at the same time, even if the branch changed since listing.
+async fn checkout_status(git: &Git, path: &str) -> Result<Option<(String, usize)>, Fault> {
+    let args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--no-ahead-behind",
+        "-z",
+        "--untracked-files=all",
+    ];
+    let status = git.text_with(path, &args, slow()).await?;
+    Ok(status
+        .split('\0')
+        .next()
+        .and_then(|line| line.strip_prefix("# branch.oid "))
+        .filter(|oid| same_commit(oid, oid))
+        .map(|tip| {
+            (
+                tip.to_owned(),
+                parse::status_v2_entries(&status).paths().count(),
+            )
+        }))
+}
+
+struct BranchSnapshot {
     base: Base,
     merged: std::collections::HashSet<String>,
 }
 
-impl ReviewBase {
+impl BranchSnapshot {
     async fn read(git: &Git, cwd: &str) -> Result<Self, Fault> {
         let base = read_base(git, cwd).await?;
         let mut args = vec![
@@ -625,7 +650,7 @@ impl ReviewBase {
     }
 }
 
-type ReviewRead = Arc<tokio::sync::OnceCell<Result<ReviewBase, Fault>>>;
+type ReviewRead = Arc<tokio::sync::OnceCell<Result<BranchSnapshot, Fault>>>;
 
 /// One snapshot per parent for the whole review, including later groups of children.
 /// Never used by a merge, a close, a removal or even the next review.
@@ -640,29 +665,15 @@ impl ReviewPass {
             .entry(tree.base_cwd.clone())
             .or_default()
             .clone();
-        let args = [
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--no-ahead-behind",
-            "-z",
-            "--untracked-files=all",
-        ];
         let (base, status) = tokio::join!(
-            cell.get_or_init(|| ReviewBase::read(git, &tree.base_cwd)),
-            git.text_with(&tree.path, &args, slow()),
+            cell.get_or_init(|| BranchSnapshot::read(git, &tree.base_cwd)),
+            checkout_status(git, &tree.path),
         );
         let snapshot = base.as_ref().map_err(Clone::clone)?;
-        let status = status?;
-        let Some(tip) = status
-            .split('\0')
-            .next()
-            .and_then(|line| line.strip_prefix("# branch.oid "))
-            .filter(|oid| same_commit(oid, oid))
-        else {
+        let Some((oid, uncommitted)) = status? else {
             return facts(git, tree).await.map(Into::into);
         };
-        let uncommitted = parse::status_v2_entries(&status).paths().count();
+        let tip = oid.as_str();
         let (merged, merge_base) = if snapshot.merged.contains(tip) {
             (true, tip.to_owned())
         } else {
@@ -991,52 +1002,142 @@ pub async fn worker_landing(git: &Git, worktree: &WorktreeRef) -> Result<Landing
     Ok(judge_landing(git, worktree, true).await?.0)
 }
 
-/// A linked worktree as the orphan listing sees it: its branch is none on a detached HEAD.
-pub struct Standing {
+/// All readers of an orphan list share these facts. Drop them at the end of the
+/// request so even a removal immediately after the list gets a fresh snapshot.
+pub(super) struct OrphanPass {
+    snapshot: BranchSnapshot,
+    created: HashMap<String, String>,
+    committed: HashMap<String, u64>,
+}
+
+impl OrphanPass {
+    pub(super) async fn read(git: &Git, cwd: &str, names: &[&str]) -> Result<Self, Fault> {
+        let snapshot = BranchSnapshot::read(git, cwd).await?;
+        let mut pass = Self {
+            snapshot,
+            created: HashMap::new(),
+            committed: HashMap::new(),
+        };
+        // Walk only these branches' reflogs, newest to oldest, as created_at does.
+        // --stdin keeps a large family below Windows' command line limit.
+        let mut input = String::new();
+        for name in names {
+            if !name.contains(['\n', '\r']) {
+                input.push_str("refs/heads/");
+                input.push_str(name);
+                input.push('\n');
+            }
+        }
+        if input.is_empty() {
+            return Ok(pass);
+        }
+        let out = git
+            .run(
+                cwd,
+                &[
+                    "log",
+                    "-g",
+                    "--format=%gD %H %ct",
+                    "--no-patch",
+                    "--no-show-signature",
+                    "--stdin",
+                ],
+                Opts {
+                    input: Some(input.as_bytes()),
+                    ..slow()
+                },
+            )
+            .await?;
+        // A partial walk does not prove where any branch started.
+        if out.code == 0 && !out.truncated {
+            for line in out.text().lines() {
+                let Some((selector, rest)) = line.split_once("} ") else {
+                    continue;
+                };
+                let Some((name, _)) = selector
+                    .strip_prefix("refs/heads/")
+                    .and_then(|s| s.split_once("@{"))
+                else {
+                    continue;
+                };
+                let Some((oid, stamp)) = rest.split_once(' ') else {
+                    continue;
+                };
+                if same_commit(oid, oid) {
+                    pass.created.insert(name.to_owned(), oid.to_owned());
+                    pass.committed.insert(oid.to_owned(), parse::seconds(stamp));
+                }
+            }
+        }
+        Ok(pass)
+    }
+
+    pub(super) async fn standing(
+        &self,
+        git: &Git,
+        path: &str,
+        branch: Option<&str>,
+        base_cwd: &str,
+    ) -> Result<Standing, Fault> {
+        let (tip, dirty_files) = match checkout_status(git, path).await? {
+            Some(status) => status,
+            None => {
+                let tip = text(git, path, &["rev-parse", "HEAD"]).await?;
+                let own = dirtiness(git, path).await?;
+                (tip, own.tracked + own.untracked)
+            }
+        };
+        let base = &self.snapshot.base;
+        let (landed, squashed, commits_ahead) = if self.snapshot.merged.contains(&tip) {
+            (true, false, 0)
+        } else {
+            let state = landing(git, base_cwd, base, &tip).await?;
+            let ahead = if state.landed || branch.is_none() {
+                0
+            } else {
+                commits_between(git, base_cwd, &state.diff_base, &tip).await?
+            };
+            (state.landed, state.squashed, ahead)
+        };
+        // Only a clean, landed branch can be classified as untouched.
+        let has_work = if let Some(branch) = branch
+            && landed
+            && dirty_files == 0
+        {
+            match self.created.get(branch) {
+                Some(created) => *created != tip,
+                None => created_at(git, base_cwd, branch)
+                    .await?
+                    .is_some_and(|created| created != tip),
+            }
+        } else {
+            false
+        };
+        let committed = match self.committed.get(&tip) {
+            Some(time) => *time,
+            None => parse::seconds(js_trim(
+                &git.text(path, &["log", "-1", "--format=%ct", &tip]).await?,
+            )),
+        };
+        Ok(Standing {
+            has_work,
+            landed,
+            squashed,
+            commits_ahead,
+            dirty_files,
+            committed,
+        })
+    }
+}
+
+/// A linked worktree as the orphan listing sees it.
+pub(super) struct Standing {
     pub has_work: bool,
     pub landed: bool,
     pub squashed: bool,
     pub commits_ahead: u64,
     pub dirty_files: usize,
-}
-
-/// `landing_facts` and `facts` for the worktree's HEAD in one read, whether or not it has a branch.
-pub async fn standing(
-    git: &Git,
-    path: &str,
-    branch: Option<&str>,
-    base_cwd: &str,
-) -> Result<Standing, Fault> {
-    let (base, tip) = tokio::try_join!(
-        read_base(git, base_cwd),
-        text(git, path, &["rev-parse", "HEAD"])
-    )?;
-    let created = async {
-        match branch {
-            Some(branch) => created_at(git, base_cwd, branch).await,
-            None => Ok(None),
-        }
-    };
-    // Joined to the end, not `try_join!`: a failing sibling must not drop the landing check while its `merge-tree`
-    // still writes into the scratch store it owns.
-    let (state, created, own) = tokio::join!(
-        landing(git, base_cwd, &base, &tip),
-        created,
-        dirtiness(git, path),
-    );
-    let (state, created, own) = (state?, created?, own?);
-    let commits_ahead = if state.landed {
-        0
-    } else {
-        commits_between(git, base_cwd, &state.diff_base, &tip).await?
-    };
-    Ok(Standing {
-        has_work: created.is_some_and(|created| created != tip),
-        landed: state.landed,
-        squashed: state.squashed,
-        commits_ahead,
-        dirty_files: own.tracked + own.untracked,
-    })
+    pub committed: u64,
 }
 
 /// What a safe removal did: worktree and branch gone, or the worktree gone but the branch kept (asked to, or it moved

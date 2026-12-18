@@ -14,13 +14,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize};
 
 use super::branches::{self, Removal, SafeRemoval, WorktreeRef};
-use super::parse;
 use super::read::{blocking, primary_root, resolve};
 use super::run::Git;
-use crate::fs::order::js_trim;
 use crate::server::Fault;
 
-/// How many worktrees are read at once: each read is a handful of git processes.
+/// How many independent checkout status reads may run together.
 const INSPECT_CONCURRENCY: usize = 4;
 
 /// The real paths of the folders Momo's worktrees are in; either may be missing (never made, unreadable).
@@ -152,10 +150,21 @@ pub(super) async fn repositories(git: &Git, roots: Roots) -> Result<Vec<String>,
             );
         }
         folders
+            .into_iter()
+            .map(|folder| {
+                let root = crate::fs::linked_root(Path::new(&folder));
+                (folder, root)
+            })
+            .collect::<Vec<_>>()
     })
     .await?;
     let mut repos = Vec::new();
-    for folder in folders {
+    for (folder, root) in folders {
+        // A .git pointer is only a hint. A previous Git read must have already
+        // confirmed this exact primary, otherwise ask Git about the checkout.
+        if root.as_ref().is_some_and(|root| repos.contains(root)) {
+            continue;
+        }
         if let Some(project) = project(git, &folder).await?
             && !repos.contains(&project.real)
         {
@@ -372,15 +381,14 @@ impl Orphan {
     }
 }
 
-async fn inspect_one(git: &Git, primary: &str, candidate: &Candidate) -> Result<Orphan, Fault> {
+async fn inspect_one(
+    git: &Git,
+    primary: &str,
+    candidate: &Candidate,
+    pass: &branches::OrphanPass,
+) -> Result<Orphan, Fault> {
     let branch = candidate.branch.as_deref();
-    // Joined to the end, not `try_join!`: a failing `log` must not drop the landing check while its `merge-tree`
-    // still writes into the scratch store it owns.
-    let (standing, committed) = tokio::join!(
-        branches::standing(git, &candidate.path, branch, primary),
-        git.text(&candidate.path, &["log", "-1", "--format=%ct", "HEAD"]),
-    );
-    let (standing, committed) = (standing?, committed?);
+    let standing = pass.standing(git, &candidate.path, branch, primary).await?;
     let verdict = classify(&Facts {
         detached: branch.is_none(),
         dirty_files: standing.dirty_files,
@@ -397,13 +405,14 @@ async fn inspect_one(git: &Git, primary: &str, candidate: &Candidate) -> Result<
         squashed: verdict.squashed,
         commits_ahead: verdict.commits_ahead,
         dirty_files: standing.dirty_files,
-        modified_at: parse::seconds(js_trim(&committed)) * 1000,
+        modified_at: standing.committed * 1000,
     })
 }
 
 /// The shared work of `inspect`'s readers: the next candidate to read, what each read gave, whether one was
 /// cancelled.
 struct Pool<'a> {
+    pass: branches::OrphanPass,
     candidates: &'a [Candidate],
     next: AtomicUsize,
     read: Mutex<Vec<Option<Orphan>>>,
@@ -416,7 +425,7 @@ async fn reader(git: &Git, primary: &str, pool: &Pool<'_>) {
         let Some(candidate) = pool.candidates.get(index) else {
             return;
         };
-        match inspect_one(git, primary, candidate).await {
+        match inspect_one(git, primary, candidate, &pool.pass).await {
             Ok(orphan) => {
                 pool.read.relock()[index] = Some(orphan);
             }
@@ -435,7 +444,20 @@ pub async fn inspect(
     primary: &str,
     candidates: &[Candidate],
 ) -> Result<Vec<Orphan>, Fault> {
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let names = candidates
+        .iter()
+        .filter_map(|c| c.branch.as_deref())
+        .collect::<Vec<_>>();
+    let pass = match branches::OrphanPass::read(git, primary, &names).await {
+        Ok(pass) => pass,
+        Err(e) if e.code == "cancelled" => return Err(e),
+        Err(_) => return Ok(Vec::new()),
+    };
     let pool = Pool {
+        pass,
         candidates,
         next: AtomicUsize::new(0),
         read: Mutex::new(candidates.iter().map(|_| None).collect()),
@@ -527,6 +549,78 @@ mod tests {
     }
     use super::*;
     use crate::git::branches::tests::captured;
+
+    #[tokio::test]
+    async fn orphan_scan_shares_repository_reflogs_and_checks_each_checkout_live() {
+        use crate::git::{repo_at, run::test_support, sh};
+        let temp = tempfile::tempdir().unwrap();
+        let main = temp.path().join("base");
+        repo_at(&main);
+        let workspaces = temp.path().join("workspaces");
+        let group = workspaces.join("base");
+        std::fs::create_dir_all(&group).unwrap();
+        for i in 0..24 {
+            let branch = format!("momo/agent/{i}");
+            let path = group.join(i.to_string());
+            sh(
+                &main,
+                &["worktree", "add", "-qb", &branch, path.to_str().unwrap()],
+            );
+        }
+        let landed = group.join("1");
+        sh(&landed, &["commit", "-q", "--allow-empty", "-m", "own"]);
+        sh(&main, &["merge", "-q", "--ff-only", "momo/agent/1"]);
+        let trace = temp.path().join("trace.json");
+        let mut runner = test_support::runner();
+        runner.env.insert(
+            "GIT_TRACE2_EVENT".into(),
+            trace.to_string_lossy().into_owned(),
+        );
+        let git = Git::new(runner, crate::server::Scope::detached());
+        let roots = Roots {
+            workspaces: Some(super::super::worktree::real(workspaces.to_str().unwrap()).unwrap()),
+            legacy: None,
+        };
+        let repos = repositories(&git, roots.clone()).await.unwrap();
+        assert_eq!(repos.len(), 1);
+        let primary = &repos[0];
+        let list = candidates(&git, primary, Some(roots), vec![], None, false)
+            .await
+            .unwrap();
+        let rows = inspect(&git, primary, &list.candidates).await.unwrap();
+        assert_eq!(rows.len(), 24);
+        for row in &rows {
+            assert!(row.modified_at > 0);
+            assert_eq!(
+                row.state,
+                if row.branch.as_deref() == Some("momo/agent/1") {
+                    State::Landed
+                } else {
+                    State::Untouched
+                }
+            );
+        }
+        let trace = std::fs::read_to_string(trace).unwrap();
+        let starts = trace
+            .lines()
+            .filter(|line| line.contains(r#""event":"start""#))
+            .collect::<Vec<_>>();
+        // One primary, one worktree list, four base refs, one merged listing and one reflog walk.
+        assert_eq!(starts.len(), rows.len() + 8, "{starts:?}");
+        assert_eq!(
+            starts
+                .iter()
+                .filter(|line| line.contains(r#""status""#))
+                .count(),
+            rows.len()
+        );
+        std::fs::write(landed.join("untracked"), "new").unwrap();
+        let rows = inspect(&git, primary, &list.candidates).await.unwrap();
+        assert_eq!(
+            rows.iter().filter(|row| row.state == State::Dirty).count(),
+            1
+        );
+    }
 
     /// `worktree-orphans.test.ts`'s cases: a base with three commits of its own, patched.
     #[test]

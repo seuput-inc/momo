@@ -451,17 +451,20 @@ impl AgentControl {
         let Some(mut tabs) = self.host.state().tabs(caller_tab_id) else {
             return Ok(json!({ "items": [], "usage": {} }));
         };
-        self.name_untitled(&mut tabs).await;
-        let own = self.opened_by(&self.host.state(), caller_tab_id, &tabs);
-        let children: Vec<&ControlTab> = tabs
-            .iter()
-            .filter(|tab| own.contains(&tab.tab_id) && !tab.hidden)
+        let own: HashSet<_> = self
+            .opened_by(&self.host.state(), caller_tab_id, &tabs)
+            .into_iter()
             .collect();
+        // An unrelated untitled tab must not start a stored-session listing for this board.
+        tabs.retain(|tab| {
+            tab.tab_id == caller_tab_id || (!tab.hidden && own.contains(&tab.tab_id))
+        });
+        self.name_untitled(&mut tabs).await;
+        let children = tabs.iter().filter(|tab| tab.tab_id != caller_tab_id);
         // The session's own journal too: the family's cost (Work tree head) is it plus all it opened.
         let caller = tabs.iter().find(|tab| tab.tab_id == caller_tab_id);
         let pass = &ReviewPass::default();
         let rows: Vec<_> = children
-            .iter()
             .map(|tab| {
                 join::boxed(async move {
                     let session = self.session_state(tab).await;
