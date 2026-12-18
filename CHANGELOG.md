@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.16] - 2026-12-18
+
+Codex 봇이 Momo 도구로 워커에게 작업을 맡길 수 있도록 승인 처리를 고치고, 계정을 바꿔도 홈 대화가 이어지도록 했습니다.
+
+- **봇 도구와 권한** — 전체 접근에서는 허용된 Momo 도구를 바로 실행합니다. 항상 묻기에서는 승인 요청을 표시하고 답을 기다립니다. 연결이 끊기면 다음 요청에서 다시 연결하며 실패한 작업을 임의로 반복하지 않습니다. 프로젝트 파일 편집은 계속 워커에게 맡깁니다. 외부 서버가 사용을 철회한 도구는 실행하지 않습니다.
+- **홈 채팅** — 계정이나 모델을 바꿀 때 대화가 새 채팅으로 갈라지거나 재시작 후 이전 기록이 끊기던 문제를 고쳤습니다. 직접 만든 빈 채팅과 닫은 탭의 상태를 유지합니다. ‘중단된 작업 계속’이 켜져 있으면 연결된 기기에서 앱을 다시 열어도 다른 컴퓨터의 워커와 전송 대기 메시지가 유지됩니다.
+- **메시지와 사진** — 모델 변경과 세션 준비를 기다리는 시간은 메시지 접수 확인 시간에서 제외합니다. 사진과 작업 보고가 많은 대화를 열 때 메모리 사용을 줄이고, 첨부 하나를 읽지 못해도 나머지 대화를 복원합니다. 공유 첨부는 마지막 대화를 삭제할 때 정리합니다. 사진만 대기 중이면 선택한 언어로 표시합니다. (#798)
+- **작업 목록과 기기 연결** — 여러 워크트리의 Git 조회를 묶고 기준 브랜치가 바뀌면 결과를 갱신합니다. 로컬 통계 조회에 인증을 적용하고, 다른 버전의 기기에서 보낸 오류 응답을 저장 성공으로 표시하지 않도록 했습니다. (#799, #800)
+- **저장과 정리** — 인증 정보 갱신과 설정 복구를 보강하고 작업 목록의 디스크 사용량을 줄였습니다. 정리할 때 사용 중인 브랜치와 실행 중인 다른 프로세스를 보호합니다. (#801, #802)
+- **Windows 업데이트와 진단** — 계정 저장 경로와 메모리 서비스의 시작 및 종료 처리를 고쳤습니다. 업데이트 후 중복 실행을 막고 설치 실패 시 이전 앱을 보호합니다. 지연과 종료 기록을 개선하고 민감한 정보를 가립니다. Windows 빌드의 메모리 사용량과 시간을 측정하고 시간 관련 회귀 검사를 보강했습니다. (#797, #803–#805)
+
+<!-- en -->
+
+Codex bots can delegate work through Momo tools again, and your home conversation follows you when you switch accounts.
+
+- **Tool permissions** — Full access runs authorized Momo tools without extra prompts. Always ask waits for your decision. After a disconnect, Momo reconnects on the next request without replaying the failed action. Workers still handle project edits. Momo checks for revoked tools before running them.
+- **Home chats** — Switching accounts or models no longer splits the home conversation into a new chat or loses its earlier messages on restart. Empty chats you created stay available and closed tabs stay closed. With interrupted work set to continue, restarting the app on a connected device keeps the host worker and its queued messages running.
+- **Messages and pictures** — The delivery timer starts after the model and session are ready. Chats with many pictures and reports use less memory during restore. An unreadable attachment no longer blocks the conversation. Shared files are reclaimed when their last chat is deleted. Picture-only messages in the queue use your interface language. (#798)
+- **Work and connected devices** — Momo shares Git lookups across worktrees and refreshes them when the base changes. Local statistics require authentication. An error from a different app version can no longer look like a successful item change. (#799, #800)
+- **Storage and cleanup** — Improved credential refresh and settings recovery, reduced disk use for work items, and protected active branches and unrelated processes during cleanup. (#801, #802)
+- **Windows updates and diagnostics** — Fixed account storage paths and memory service startup and shutdown. Prevented duplicate launches after updates and protected the previous installation on failure. Improved delay and shutdown logs, masked sensitive details, added Windows build measurements and strengthened timer tests. (#797, #803–#805)
+
 ## [0.18.15] - 2026-12-18
 
 페어링한 기기에서 보낸 메시지의 전달 확인이 늦어질 때 입력창이 막히거나 전송 표시가 멈추고 같은 메시지가 두 번 전송되던 문제를 고쳤습니다.
