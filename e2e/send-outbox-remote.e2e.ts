@@ -116,8 +116,8 @@ async function handed(profile: RemoteProfile, dispatch: string): Promise<number>
 	).length;
 }
 
-/** The done reports the opener's session holds, in order: the dispatch each answers and the tab that sent it. */
-async function doneMail(page: Page, opener: string): Promise<{ dispatch: string; from: string }[]> {
+/** The done reports in the opener's journal, in order. */
+async function doneMail(page: Page, opener: string) {
 	const transcript = await page.evaluate(
 		id => window.omp.rpc.commandForTab(id, { type: "get_transcript_page", fromEnd: true, limit: 100 }),
 		opener,
@@ -127,7 +127,11 @@ async function doneMail(page: Page, opener: string): Promise<{ dispatch: string;
 			?.messages ?? [];
 	return messages
 		.filter(message => message.customType === "momo.mail" && message.details?.kind === "done")
-		.map(message => ({ dispatch: String(message.details?.dispatch), from: String(message.details?.from) }));
+		.map(message => ({
+			dispatch: String(message.details?.dispatch),
+			from: String(message.details?.from),
+			text: String(message.details?.text),
+		}));
 }
 
 /** The done reports the opener's session holds, by dispatch. */
@@ -150,7 +154,7 @@ interface Paired {
  * continues them (`resume`, the default), or its quit asks and "Quit anyway" stops them, the host's tabs included.
  * Both computers read 12 GB free of 16 GB: a start fits beside two reserved ones (2.5 GB each), not beside three.
  */
-async function queuedOnHost(resume = true): Promise<Paired> {
+async function queuedOnHost(relaunch: "host" | "device", resume = true): Promise<Paired> {
 	const memory = path.join(parent, "memory.json");
 	await fs.writeFile(memory, JSON.stringify({ totalGb: 16, availableGb: 12, pressure: "normal" }));
 	const env = { MOMO_TEST_AGENT_SWEEP_MS: "500", MOMO_TEST_MEMORY: memory };
@@ -193,9 +197,12 @@ async function queuedOnHost(resume = true): Promise<Paired> {
 	await expect.poll(async () => (await child())?.sessionPath ?? "").not.toBe("");
 	const childPath = (await child())?.sessionPath ?? "";
 
+	// After A relaunches we need the old id to take a correction. A delivered one-off success
+	// retires its journal (#624). A problem still sends done and can close, but keeps the journal.
+	const followUp = relaunch === "device" ? "Then D fixture:result-problem" : "Then D fixture:result-ok";
 	for (const [dispatch, message] of [
 		["d2", "Also do C"],
-		["d3", "Then D fixture:result-ok"],
+		["d3", followUp],
 	] as const) {
 		const queued = await call("momo_session_send", { session: kid, message });
 		expect(queued.isError, queued.text).toBe(false);
@@ -209,7 +216,7 @@ async function queuedOnHost(resume = true): Promise<Paired> {
 
 test("the host relaunches: the device hands the messages its omp had not read to the new omp once, in order, and hears the done report", async () => {
 	test.setTimeout(300_000);
-	const { hostProfile, opener, kid, childPath, call } = await queuedOnHost();
+	const { hostProfile, opener, kid, childPath, call } = await queuedOnHost("host");
 	const a = (client as RemoteInstance).page;
 
 	await quit((host as RemoteInstance).app);
@@ -236,7 +243,7 @@ test("the host relaunches: the device hands the messages its omp had not read to
 for (const resume of [true, false])
 	test(`the device relaunches (${resume ? "work continues" : "Quit anyway"}): the follow-ups run on the host once, in order, and the done report reaches the relaunched opener`, async () => {
 		test.setTimeout(300_000);
-		const { hostProfile, clientProfile, kid: oldId, childPath } = await queuedOnHost(resume);
+		const { hostProfile, clientProfile, kid: oldId, childPath } = await queuedOnHost("device", resume);
 
 		await quit((client as RemoteInstance).app);
 		client = null;
@@ -273,14 +280,12 @@ for (const resume of [true, false])
 		await a.waitForTimeout(3_000);
 		expect([await handed(hostProfile, "d2"), await handed(hostProfile, "d3")]).toEqual([times, times]);
 		expect(await journaled(childPath)).toEqual(["d1", "d2", "d3"]);
-		expect(await doneReports(a, opener)).toEqual(["d3"]);
+		const done = await doneMail(a, opener);
+		expect(done).toMatchObject([{ dispatch: "d3", text: expect.stringContaining("Result: problem — tests failed") }]);
 
-		// The id A's agent was given before the relaunch still names the child. Without the resume nothing held the child's
-		// turn: B's new omp ran both follow-ups at once, and the child's tab reported done (`Result: ok`) and was gone
-		// from A's tab list, the finished child closing by itself (`auto_close.rs`), often before the test's first look
-		// (nightly 45767457980: every read listed only the opener, whose transcript held the child's done report). Its done
-		// report names the tab it had.
-		if (!resume) kid = (await doneMail(a, opener))[0]?.from ?? "";
+		// Without resume the host can finish both follow-ups and close the tab before A lists it.
+		// Its done report still names that tab. The original id must reach the same saved session.
+		if (!resume) kid = done[0]?.from ?? "";
 		expect(kid).not.toBe("");
 		expect(kid).not.toBe(oldId);
 		const call = await controlToolCaller(a, clientProfile.record, opener);
