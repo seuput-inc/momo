@@ -335,36 +335,46 @@ test("software compositing keeps every cue looping, held to ten frames a second 
 		expect(status.startsWith("enabled")).toBe(false);
 		await expect(page.locator("html")).toHaveAttribute("data-gpu", "software");
 		await send(page, "fixture stream");
+		await expect(page.getByText(/Stream chunk \d+\./).last()).toBeVisible();
 		const live = page.locator(".omp-composer-box > .omp-composer-particles");
 		await expect(live).toHaveAttribute("data-working", "turn");
 		// Every looping cue loops there too (the owner, 4 Nov 2026: the Windows PC's software fallback drew still cues
 		// that read as the app having stopped), each held by lib/cue-clock.ts: running, playback rate 0, moved by the
 		// clock every CUE_STEP_MS.
 		expect((await probeLoops(page)).filter(loop => !loop.infinite).map(loop => loop.cls)).toEqual([]);
+		// A title or particle can join the running loops while the turn starts. Measure the same Animation
+		// objects at both ends, taking a fresh sample only if the set changed or the clock hasn't taken hold.
 		const held = () =>
-			page.evaluate(() =>
-				document
-					.getAnimations()
-					.filter(animation => animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY)
-					.map(animation => ({
-						state: animation.playState,
-						rate: animation.playbackRate,
-						time: Number(animation.currentTime),
-					})),
-			);
-		// A loop that just started joins the clock at its animationstart, a task later.
+			page.evaluate(async () => {
+				const running = () =>
+					document
+						.getAnimations()
+						.filter(
+							animation =>
+								animation.playState === "running" &&
+								animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY,
+						);
+				const loops = running();
+				if (!loops.length || loops.some(loop => loop.playbackRate !== 0)) return [];
+				const first = new Map(loops.map(loop => [loop, Number(loop.currentTime)]));
+				await new Promise(resolve => setTimeout(resolve, 350));
+				const later = running();
+				if (later.length !== first.size || later.some(loop => !first.has(loop))) return [];
+				return later.map(loop => ({
+					name: loop instanceof CSSAnimation ? loop.animationName : loop.id,
+					rate: loop.playbackRate,
+					step: Number(loop.currentTime) - Number(first.get(loop)),
+				}));
+			});
+		let steps: Awaited<ReturnType<typeof held>> = [];
 		await expect
 			.poll(async () => {
-				const loops = (await held()).filter(loop => loop.state === "running");
-				return loops.length > 0 && loops.every(loop => loop.rate === 0);
+				steps = await held();
+				return steps.length;
 			})
-			.toBe(true);
-		const first = (await held()).filter(loop => loop.state === "running");
-		await page.waitForTimeout(350);
-		const later = (await held()).filter(loop => loop.state === "running");
-		// Moved on, in steps: at most a few frames in 350 ms.
-		const steps = later.map((loop, index) => loop.time - (first[index]?.time ?? loop.time));
-		expect(steps.every(step => step > 0 && step < 600)).toBe(true);
+			.toBeGreaterThan(0);
+		// A stalled or jumping loop fails on the first comparable sample.
+		expect(steps.filter(({ rate, step }) => rate !== 0 || !(step > 0 && step < 600))).toEqual([]);
 		// The held cue costs little next to the running turn's own work: compare it with the cue absent
 		// (10 s of sampling; with the other performance measurements, MOMO_PERFORMANCE=1).
 		if (process.env.MOMO_PERFORMANCE === "1") {
