@@ -1488,6 +1488,109 @@ describe("CoordinatorModelPicker", () => {
 		};
 
 		it.each([
+			"success first",
+			"refusal first",
+			"wrong account",
+			"wrong route",
+			"missing owner",
+			"wrong model",
+			"explicit account mismatch",
+			"explicit route mismatch",
+			"wrong backend",
+		])("reconciles a late stock OMP success with the pool owner and the live route (%s)", async scenario => {
+			const tab = "late-omp";
+			const [a, b] = agy.cachedModels;
+			const account: RegisteredAccount = {
+				...agy,
+				id: "stock",
+				kind: "omp",
+				backend: { kind: "omp" },
+				storage: { kind: "omp_profile", isolated: true },
+				cachedModels: [a, b].map(model => ({ ...model, subProvider: model.provider })),
+			};
+			const first = Promise.withResolvers<{ ok: boolean }>();
+			const second = Promise.withResolvers<{ ok: boolean }>();
+			const setSelection = vi.fn(({ modelId }: { modelId: string }) =>
+				modelId === a.id ? first.promise : second.promise,
+			);
+			const sends: string[] = [];
+			Reflect.set(window, "omp", {
+				accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+				orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+				tabs: { setSelection },
+				rpc: {
+					commandForTab: async (_tab: string, cmd: { type: string; message?: string }) => {
+						if (cmd.type === "prompt") sends.push(cmd.message!);
+						// Stock reports neither an account id nor a separate sub-provider.
+						return {
+							success: true,
+							data: {
+								accountId: scenario === "explicit account mismatch" ? "other" : undefined,
+								backend: scenario === "wrong backend" ? agy.backend : undefined,
+								model: {
+									id: scenario === "wrong model" ? b.id : a.id,
+									provider: scenario === "wrong route" ? "another" : a.provider,
+									subProvider: scenario === "explicit route mismatch" ? "another" : undefined,
+								},
+							},
+						};
+					},
+				},
+			});
+			useTabsStore.setState({
+				activeTabId: tab,
+				tabs: [
+					{
+						id: tab,
+						kind: "agent",
+						cwd: "/repo",
+						status: "ready",
+						unreadDone: false,
+						backend: account.backend,
+						accountId:
+							scenario === "missing owner" ? undefined : scenario === "wrong account" ? "other" : account.id,
+					},
+				],
+			});
+			const runtime = ensureTabRuntime(tab);
+			setFocusedSessionRuntime(tab);
+			useModelStore.setState({ model: b });
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount(tab);
+			const pick = (id: string) =>
+				act(async () => document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!.click());
+			vi.useFakeTimers();
+			try {
+				await pick(a.id);
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
+				});
+				await pick(b.id);
+				expect(setSelection).toHaveBeenCalledTimes(2);
+				const success = () => act(async () => first.resolve({ ok: true }));
+				const refusal = () => act(async () => second.resolve({ ok: false }));
+				if (scenario === "success first") {
+					await success();
+					await refusal();
+				} else {
+					await refusal();
+					await success();
+				}
+				expect(sends).toEqual([]);
+				const direct = runtime.command({ type: "prompt", message: "next" });
+				if (scenario === "success first" || scenario === "refusal first") {
+					await expect(direct).resolves.toMatchObject({ success: true });
+					expect(sends).toEqual(["next"]);
+				} else {
+					await expect(direct).rejects.toThrow("model_selection_unconfirmed");
+					expect(sends).toEqual([]);
+				}
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it.each([
 			"lost receipt",
 			"late commit",
 			"late reconciliation",

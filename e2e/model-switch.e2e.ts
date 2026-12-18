@@ -189,6 +189,7 @@ for (const fault of ["slow", "refuseMessages", "throwMessages", "loseMessages"] 
 			await expect(label(page)).toHaveText(other.name, { timeout: 30_000 });
 			await input(page).fill(draft);
 		}
+		await expect(reply).toBeVisible();
 		await direct(page, other);
 		const [prompt] = await turns();
 		expect(prompt.message).toContain(history);
@@ -364,7 +365,8 @@ test("reconnected outbox requests a new pick and delivers once after confirmatio
 		await pick(page, sonnet);
 		await expect(dialog(page)).toBeHidden();
 		await expect(tray).toHaveCount(0, { timeout: 30_000 });
-		await received(page, sonnet);
+		// The remote chip shows the Anthropic mark and omits the family name.
+		await received(page, { ...sonnet, name: "Sonnet 4.5" });
 	} finally {
 		await proxy.close();
 	}

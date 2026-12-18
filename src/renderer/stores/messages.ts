@@ -13,6 +13,8 @@ import { applyTurnMeterEvent, EMPTY_TURN_METER, type TurnMeter } from "../lib/tu
 import { createScopedStoreHook } from "./session-runtime-context";
 
 export interface MessagesStore {
+	/** Loaded rows of the previous account. Display only, outside this session's journal and cursors. */
+	handoff: AgentMessage[];
 	messages: AgentMessage[];
 	/** Uncommitted local echo and message_end deliveries for the active run. */
 	liveMessages: AgentMessage[];
@@ -103,6 +105,7 @@ export const EMPTY_MESSAGE_STREAM = {
 };
 
 const initialState = {
+	handoff: [] as AgentMessage[],
 	messages: [] as AgentMessage[],
 	liveMessages: [] as AgentMessage[],
 	lastAppended: [] as AgentMessage[],
@@ -123,7 +126,12 @@ const initialState = {
  * The transcript's rows in order: committed messages, then this run's deliveries and waiting echoes. Rows keep
  * the host's order and are never sorted by `timestamp`, which another computer's clock wrote.
  */
-export function transcriptRows(messages: AgentMessage[], liveMessages: AgentMessage[]): AgentMessage[] {
+export function transcriptRows(
+	messages: AgentMessage[],
+	liveMessages: AgentMessage[],
+	handoff?: AgentMessage[],
+): AgentMessage[] {
+	if (handoff?.length) return [...handoff, ...messages, ...liveMessages];
 	return liveMessages.length === 0 ? messages : [...messages, ...liveMessages];
 }
 

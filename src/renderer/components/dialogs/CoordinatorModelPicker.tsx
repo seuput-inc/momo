@@ -139,7 +139,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 			subProvider: option.model.subProvider ?? null,
 		};
 		const apply = async (signal: AbortSignal): Promise<boolean | "busy"> => {
-			const request = beginModelRequest(effectiveTabId);
+			const request = beginModelRequest(effectiveTabId, selection.accountId);
 			let res: { ok: true; closed?: boolean } | { ok: false; error?: string | null };
 			if (device) {
 				const reply = await rpc.command({
@@ -175,9 +175,17 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 				else
 					request.lateSuccess(async () => {
 						const state = await refreshModelState(effectiveTabId, request.current);
-						if (!selectionMatches(state, selection)) return;
+						const tab = useTabsStore.getState().tabs.find(t => t.id === effectiveTabId);
+						const stock = option.account.kind === "omp";
+						if (
+							stock &&
+							((tab?.backend && tab.backend.kind !== "omp") || (state?.backend && state.backend.kind !== "omp"))
+						)
+							return;
+						const ompOwner = stock ? tab?.accountId : undefined;
+						if (!selectionMatches(state, selection, ompOwner)) return;
 						const live = sessionRuntimeStore<ModelStore>(effectiveTabId, "model")?.getState();
-						if (request.current() && selectionMatches(live, selection)) {
+						if (request.current() && selectionMatches(live, selection, ompOwner)) {
 							recordTabSelection(effectiveTabId, selection);
 							request.settle(true);
 						}

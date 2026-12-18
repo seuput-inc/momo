@@ -1,11 +1,13 @@
 import type { StoreApi } from "zustand/vanilla";
 import { codedError } from "../../shared/ipc-error-codes";
+import type { IpcTabStatusPayload } from "../../shared/ipc-types";
 import { restartCutsOf } from "../../shared/restart-cuts";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
+import { sameSessionPath } from "../../shared/session-path-match";
 import { createAutopilotStore } from "./autopilot";
 import { type ComposerStore, createComposerStore } from "./composer";
 import { createExtensionUiStore } from "./extension-ui";
-import { createMessagesStore, type MessagesStore } from "./messages";
+import { createMessagesStore, type MessagesStore, transcriptRows } from "./messages";
 import { createModelStore, type ModelStore } from "./model";
 import { createQueueStore } from "./queue";
 import { createSessionStore, type SessionStore } from "./session";
@@ -52,8 +54,12 @@ export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 // per-tab queue. No further turn may use that runtime's old label until the
 // host answers, or a newer pick commits. A rejected retry proves nothing
 // about the earlier request.
-type ModelRequest = { reconcile?: () => Promise<void> };
+type AccountHandoff = { accountId: string; rows: MessagesStore["messages"] };
+type ModelRequest = { reconcile?: () => Promise<void>; handoff?: AccountHandoff };
 const modelRequests = new WeakMap<SessionRuntime, ModelRequest[]>();
+// The receipt and the pushed identity travel separately. A receipt can free
+// the send gate while the renderer still shows the previous session file.
+const confirmedHandoffs = new WeakMap<SessionRuntime, AccountHandoff>();
 
 /** While the picker still owns the reply there is nothing for the person to do. */
 export function modelSelectionState(tabId: string): "applying" | "unconfirmed" | null {
@@ -67,19 +73,27 @@ export function modelSelectionPending(tabId: string): boolean {
 	return modelSelectionState(tabId) !== null;
 }
 
-export function beginModelRequest(tabId: string) {
+export function beginModelRequest(tabId: string, accountId?: string) {
 	const runtime = sessionRuntime(tabId);
 	const token: ModelRequest = {};
+	// A candidate can report ready (and hydrate its empty journal) before
+	// its new file reaches the tab list. Keep the loaded rows from before the pick.
+	if (accountId && accountId !== tabForCommand(tabId)?.accountId) {
+		const state = sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState();
+		if (state) token.handoff = { accountId, rows: transcriptRows(state.messages, [], state.handoff) };
+	}
 	// A timed-out pick can still be refused while a retry is in front of it.
 	// Remove each refusal in place so subsequent retries cannot revive it.
 	const pending = (runtime && modelRequests.get(runtime)) ?? [];
 	pending.push(token);
 	if (runtime) modelRequests.set(runtime, pending);
-	const current = () =>
-		runtime !== null && sessionRuntime(tabId) === runtime && modelRequests.get(runtime)?.at(-1) === token;
-	const clear = () => {
-		if (!runtime) return;
-		modelRequests.delete(runtime);
+	const owner = () => {
+		const active = sessionRuntime(tabId);
+		return active && modelRequests.get(active) === pending ? active : null;
+	};
+	const current = () => owner() !== null && pending.at(-1) === token;
+	const clear = (active: SessionRuntime) => {
+		modelRequests.delete(active);
 		notifySelectionChange();
 	};
 	return {
@@ -91,16 +105,20 @@ export function beginModelRequest(tabId: string) {
 			if (current()) void reconcile();
 		},
 		settle(committed: boolean) {
-			if (!runtime || modelRequests.get(runtime) !== pending) return;
+			const active = owner();
+			if (!active) return;
 			if (committed) {
 				// A confirmed latest pick supersedes every earlier host mutation.
-				if (current()) clear();
+				if (current()) {
+					if (token.handoff) confirmedHandoffs.set(active, token.handoff);
+					clear(active);
+				}
 				return;
 			}
 			const wasCurrent = current();
 			const index = pending.indexOf(token);
 			if (index !== -1) pending.splice(index, 1);
-			if (!pending.length) clear();
+			if (!pending.length) clear(active);
 			else if (wasCurrent) void pending.at(-1)?.reconcile?.();
 		},
 	};
@@ -166,7 +184,11 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 			rpcCommand = { ...rpcCommand, level: "events" };
 		}
 		const changesSession = SESSION_CHANGING_COMMANDS.has(rpcCommand.type);
-		if (changesSession) generation++;
+		if (changesSession) {
+			generation++;
+			confirmedHandoffs.delete(runtime);
+			for (const request of modelRequests.get(runtime) ?? []) request.handoff = undefined;
+		}
 		const requestGeneration = generation;
 		const origin = sessionRuntimeStore<SessionStore>(tabId, "session")?.getState().sessionId;
 		const handoff = submitsTurn && switching.get(tabId);
@@ -231,13 +253,37 @@ export function ensureTabRuntime(tabId: string): SessionRuntime {
 	return sessionRuntime(tabId) ?? createTabRuntime(tabId);
 }
 
-/** Replace stale session state, retaining unsent input only across a process restart. */
-export function replaceTabRuntime(tabId: string): SessionRuntime {
-	const recovering = sessionRuntime(tabId)?.recovering;
-	const composer = recovering ? sessionRuntimeStore<ComposerStore>(tabId, "composer") : null;
+/** A restart or the account handoff requested in this tab continues the same conversation. */
+export function replaceTabRuntime(tabId: string, next?: IpcTabStatusPayload): SessionRuntime {
+	const previous = sessionRuntime(tabId);
+	const recovering = previous?.recovering;
+	const pending = previous && modelRequests.get(previous);
+	const tab = tabForCommand(tabId);
+	const request = pending?.findLast(item => item.handoff?.accountId === next?.accountId);
+	const candidate = request?.handoff ?? (previous && confirmedHandoffs.get(previous));
+	const handoff =
+		next &&
+		tab &&
+		candidate &&
+		candidate.accountId === next.accountId &&
+		tab.device === next.device &&
+		(!next.cwd || !tab.cwd || sameSessionPath(tab.cwd, next.cwd))
+			? candidate
+			: null;
+	const composer = recovering || handoff ? sessionRuntimeStore<ComposerStore>(tabId, "composer") : null;
 	deleteSessionRuntime(tabId);
 	const runtime = createTabRuntime(tabId);
 	runtime.recovering = recovering;
+	if (handoff) {
+		// The journal is new. The native handoff alone supplies history to the
+		// first prompt. Keep the send gate until the actual receipt, even here.
+		if (pending) modelRequests.set(runtime, pending);
+		// The pool releases the old file before the new process reports its id.
+		if (tab?.sessionId && next?.sessionId === tab.sessionId) {
+			if (!request) confirmedHandoffs.set(runtime, handoff);
+		} else if (request) request.handoff = undefined;
+		sessionRuntimeStore<MessagesStore>(tabId, "messages")?.setState({ handoff: handoff.rows });
+	}
 	if (composer) {
 		// The pending send still owns this draft. Its ACK/failure must settle into
 		// the recovered task even when an unsaved Core session gets a fresh id.

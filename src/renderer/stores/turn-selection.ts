@@ -1,6 +1,7 @@
 import { codedError } from "../../shared/ipc-error-codes";
 import type { AccountModelRef } from "../../shared/orchestration";
 import type { ModelInfo, RpcThinkingLevelState, ThinkingLevel } from "../../shared/rpc-types";
+import { liveModelRoute } from "../lib/coordinator-selection";
 import { translate } from "../lib/i18n";
 import { createTabRpc, type TabRpc } from "../lib/tab-rpc";
 import { type ModelStore, useModelStore } from "./model";
@@ -67,11 +68,15 @@ export async function applyEffort(
 export function selectionMatches(
 	live: { accountId?: string | null; model?: ModelInfo | null } | null | undefined,
 	selection: AccountModelRef,
+	ompOwner?: string,
 ): boolean {
+	// Stock get_state identifies the route by provider. Only the pool knows
+	// which registered OMP profile owns the process that answered.
+	if (ompOwner && ompOwner !== selection.accountId) return false;
 	return (
-		live?.accountId === selection.accountId &&
-		live.model?.id === selection.modelId &&
-		(live.model.subProvider ?? null) === (selection.subProvider ?? null)
+		(live?.accountId ?? ompOwner) === selection.accountId &&
+		live?.model?.id === selection.modelId &&
+		(liveModelRoute(live.model, !!ompOwner) ?? null) === (selection.subProvider ?? null)
 	);
 }
 

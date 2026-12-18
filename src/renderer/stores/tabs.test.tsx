@@ -58,7 +58,7 @@ import { useBotsStore } from "./bots";
 import { type ComposerStore, useComposerStore } from "./composer";
 import { type ExtensionUiStore, useExtensionUiStore } from "./extension-ui";
 import { useForkHandoffStore } from "./fork-handoff";
-import { type MessagesStore, useMessagesStore } from "./messages";
+import { type MessagesStore, transcriptRows, useMessagesStore } from "./messages";
 import { useModelStore } from "./model";
 import { type QueueStore, useQueueStore } from "./queue";
 import { type SessionStore, useSessionStore } from "./session";
@@ -66,7 +66,7 @@ import { sessionRuntime, sessionRuntimeStore, setFocusedSessionRuntime } from ".
 import { useSidebarPrefs } from "./sidebar-prefs";
 import { useSubagentsStore } from "./subagents";
 import { READY_WAIT_CAP_MS, tabReady } from "./tab-ready-gate";
-import { ensureTabRuntime } from "./tab-runtime";
+import { beginModelRequest, ensureTabRuntime } from "./tab-runtime";
 import * as tabsModule from "./tabs";
 import {
 	endTabSignIn,
@@ -460,6 +460,74 @@ describe("tabs store boot reconciliation", () => {
 		status({ sessionId: "s2", title: null });
 		expect(auto()).toBeUndefined();
 	});
+
+	it.each(["status", "list", "receipt first", "file released"])(
+		"keeps the conversation and draft when a retried account switch replaces the session (%s)",
+		async via => {
+			seedTabs();
+			const original = { ...tabInfo("t0", "/alpha"), accountId: "one", sessionId: "s-old", sessionPath: "/old" };
+			const next = { ...original, accountId: "two", sessionId: "srv", sessionPath: "/new" };
+			const { applyTabStatus, reconcileTabs } = useTabsStore.getState();
+			applyTabStatus(original);
+			fillLiveStores("old");
+			const composer = sessionRuntimeStore<ComposerStore>("t0", "composer");
+			beginModelRequest("t0", "two").settle(false);
+			const retry = beginModelRequest("t0", "two");
+			if (via === "list") {
+				omp.tabs.list.mockResolvedValue([{ ...next, active: true }]);
+				await reconcileTabs();
+			} else {
+				// The pool can announce the new account before the candidate's file.
+				if (via === "receipt first") retry.settle(true);
+				applyTabStatus({ ...original, accountId: "two", sessionPath: via === "file released" ? null : "/old" });
+				if (via === "file released") retry.settle(true);
+				applyTabStatus(next);
+			}
+			if (via === "status" || via === "list") {
+				await expect(ensureTabRuntime("t0").command({ type: "prompt", message: "too early" })).rejects.toThrow(
+					"model_selection_unconfirmed",
+				);
+				retry.settle(true);
+			}
+			await hydrateTabSession("t0");
+			expect(useComposerStore.getState().draft).toBe("draft-old");
+			expect(sessionRuntimeStore("t0", "composer")).toBe(composer);
+			const visible = () => {
+				const state = useMessagesStore.getState();
+				return transcriptRows(state.messages, state.liveMessages, state.handoff);
+			};
+			expect(visible()).toEqual([msg("hello-old")]);
+			expect(useMessagesStore.getState().messages).toEqual([]);
+			expect(useQueueStore.getState().steering).toEqual([]);
+			useMessagesStore.getState().appendMessage(msg("next"));
+			expect(visible()).toEqual([msg("hello-old"), msg("next")]);
+			applyTabStatus({ ...next, sessionId: "unrelated", sessionPath: "/other" });
+			expect(useComposerStore.getState().draft).toBe("");
+			expect(visible()).toEqual([]);
+		},
+	);
+
+	it.each(["refused", "different account", "different folder", "different device"])(
+		"does not carry a draft to an unrelated replacement (%s)",
+		scenario => {
+			seedTabs();
+			const original = { ...tabInfo("t0", "/alpha"), accountId: "one", sessionId: "s-old" };
+			const { applyTabStatus } = useTabsStore.getState();
+			applyTabStatus(original);
+			fillLiveStores("old");
+			const pick = beginModelRequest("t0", "two");
+			if (scenario === "refused") pick.settle(false);
+			applyTabStatus({
+				...original,
+				sessionId: "another",
+				accountId: scenario === "different account" ? "three" : "two",
+				cwd: scenario === "different folder" ? "/beta" : original.cwd,
+				device: scenario === "different device" ? "peer" : undefined,
+			});
+			expect(useComposerStore.getState().draft).toBe("");
+			expect(useMessagesStore.getState().handoff).toEqual([]);
+		},
+	);
 
 	it("retains unsent input when restarting an unpersisted session changes its identity", () => {
 		seedTabs();
