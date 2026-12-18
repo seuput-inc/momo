@@ -45,7 +45,7 @@ pub(super) mod skills;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::mail_sender;
+pub(crate) use tests::{mail_sender, mail_sender_with_upload};
 mod watch;
 mod worker_opener;
 

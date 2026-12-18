@@ -669,12 +669,20 @@ fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
     let mut changed = original.clone();
     changed.details["text"] = json!("Different report");
     assert!(matches!(outbox.register(changed), Registration::Conflict));
-    let mut replaced = original.clone();
-    replaced.attachments.as_mut().unwrap().files[0].file.sha256 = "b".repeat(64);
-    assert!(matches!(
-        outbox.register(replaced.clone()),
-        Registration::Conflict
-    ));
+    let check_conflicts = |outbox: &MailOutbox| {
+        let changes: [fn(&mut AttachmentRef); 4] = [
+            |file| file.sha256 = "b".repeat(64),
+            |file| file.name = "another".into(),
+            |file| file.mime_type = "text/html".into(),
+            |file| file.size += 1,
+        ];
+        for change in changes {
+            let mut replaced = original.clone();
+            change(&mut replaced.attachments.as_mut().unwrap().files[0].file);
+            assert!(matches!(outbox.register(replaced), Registration::Conflict));
+        }
+    };
+    check_conflicts(&outbox);
     assert!(
         outbox
             .done_instructions(&accepted, "later".into())
@@ -684,7 +692,7 @@ fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
     assert_eq!(outbox.pending(), [accepted.clone()]);
     outbox.settle(&original.id);
     let settled = open();
-    assert!(matches!(settled.register(replaced), Registration::Conflict));
+    check_conflicts(&settled);
     let mut other = original.clone();
     other.device = Some("other".into());
     assert!(matches!(settled.register(other), Registration::Conflict));

@@ -169,7 +169,7 @@ pub fn delivery_for(kind: MailKind) -> MailDelivery {
 }
 
 /// A report's own text never opens or closes its wrapper (a forged sender, or words read as outside the report).
-fn in_mail(value: &str) -> String {
+pub(crate) fn in_mail(value: &str) -> String {
     value
         .replace("<momo-mail", "<\u{200b}momo-mail")
         .replace("</momo-mail", "</\u{200b}momo-mail")
@@ -569,7 +569,8 @@ impl Mailbox {
                     || previous.text != mail.text
                     || previous.files != mail.files
                     || previous.checks != mail.checks
-                    || previous.attachments != mail.attachments)
+                    || previous.attachments.as_ref().map(AttachedSet::identity)
+                        != mail.attachments.as_ref().map(AttachedSet::identity))
             {
                 return Err("This report id already names another report".into());
             }

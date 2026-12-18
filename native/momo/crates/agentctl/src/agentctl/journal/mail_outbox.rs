@@ -22,7 +22,7 @@ use super::{
     Clock, THREE_DAYS_MS, js_number, number, object, read_array, string, stringify, system_clock,
     write_text,
 };
-use crate::agentctl::rules::mail::MailDelivery;
+use crate::agentctl::rules::mail::{MailDelivery, in_mail};
 
 pub const MAIL_OUTBOX_MAX: usize = 100;
 pub const MAIL_OUTBOX_TTL_MS: f64 = THREE_DAYS_MS;
@@ -166,24 +166,32 @@ fn digest(value: impl serde::Serialize) -> String {
     crate::sha256_hex(&serde_json::to_vec(&value).expect("JSON mail"))
 }
 
-// Upload time is local bookkeeping. Bind each path to its actual file (including
-// its hash), even though the receiver's display details only name the file.
+// A repeated tool call lands the same bytes in a new upload directory. Omit
+// only the generated attachment lines and their matching display paths, never
+// an occurrence in the author's text, changed files or checks.
 fn done_digest(content: &str, details: &Value, attached: Option<&AttachedSet>) -> String {
-    let attachments = attached.map(|set| {
-        let files: Vec<_> = set
-            .files
-            .iter()
-            .map(|file| (&file.file, &file.path))
-            .collect();
-        (&set.images, files)
-    });
+    let attachments = attached.map(AttachedSet::identity);
     let body = report_body(content);
-    digest((
-        body.is_some(),
-        body.unwrap_or(content),
-        details,
-        attachments,
-    ))
+    let text = body.unwrap_or(content);
+    let Some(set) = attached.filter(|set| !set.files.is_empty()) else {
+        return digest((body.is_some(), text, details, attachments));
+    };
+    let lines = format!("\n{}", in_mail(&set.attached_lines().join("\n")));
+    let parts = match text.rsplit_once(&lines) {
+        Some((before, after)) if after.is_empty() || after.starts_with('\n') => {
+            (before, Some(after))
+        }
+        _ => (text, None),
+    };
+    let mut details = details.clone();
+    if let Some(listed) = details.get_mut("attachments").and_then(Value::as_array_mut) {
+        for (item, file) in listed.iter_mut().skip(set.images.len()).zip(&set.files) {
+            if item["kind"] == "file" && item["path"] == file.path {
+                item["path"] = Value::Null;
+            }
+        }
+    }
+    digest((body.is_some(), parts, details, attachments))
 }
 
 impl OutboxMail {
@@ -206,7 +214,9 @@ impl OutboxMail {
         key == self.done_digest()
             || source == Some(key.as_str())
             || source.is_some_and(|old| {
-                self.attachments.as_ref() == attached && old == digest((content, details))
+                self.attachments.as_ref().map(AttachedSet::identity)
+                    == attached.map(AttachedSet::identity)
+                    && old == digest((content, details))
             })
     }
 

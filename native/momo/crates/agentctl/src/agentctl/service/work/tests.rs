@@ -34,7 +34,7 @@ use super::super::tuning::Tuning;
 use super::super::{AgentControl, Files};
 use super::command_timeout;
 use super::review::{cost_split_of, saved_edits};
-use crate::agentctl::journal::system_clock;
+use crate::agentctl::journal::{Clock, system_clock};
 
 #[tokio::test]
 async fn simultaneous_bot_creates_claim_one_name_and_folder() {
@@ -72,6 +72,16 @@ fn rig_files(
     files: &Files,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
+    rig_files_at(state, caps, files, system_clock(), reply)
+}
+
+fn rig_files_at(
+    state: Value,
+    caps: Caps,
+    files: &Files,
+    clock: Clock,
+    reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
+) -> (AgentControl, Asked) {
     let (port, lines) = port_for(state);
     let asked = play_main(port.clone(), lines, reply);
     let tuning = Tuning {
@@ -81,7 +91,7 @@ fn rig_files(
         turn_start_wait_ms: 50,
         ..Tuning::default()
     };
-    let control = AgentControl::new(port, caps, files, tuning, system_clock()).unwrap();
+    let control = AgentControl::new(port, caps, files, tuning, clock).unwrap();
     (control, asked)
 }
 
@@ -2029,6 +2039,22 @@ pub(crate) fn mail_sender(
     deleted: bool,
     receive: impl Fn(&Value) -> Result<Value, String> + Send + 'static,
 ) -> AgentControl {
+    mail_sender_with_upload(
+        file,
+        deleted,
+        system_clock(),
+        || "/up/result.txt".into(),
+        receive,
+    )
+}
+
+pub(crate) fn mail_sender_with_upload(
+    file: &Path,
+    deleted: bool,
+    clock: Clock,
+    upload: impl Fn() -> String + Send + 'static,
+    receive: impl Fn(&Value) -> Result<Value, String> + Send + 'static,
+) -> AgentControl {
     let files = Files {
         mail_outbox: Some(super::super::JournalFile {
             file: Some(file.to_owned()),
@@ -2041,13 +2067,17 @@ pub(crate) fn mail_sender(
     world["tabs"][3]["looked"] = json!(true);
     world["tabs"][3]["lastRun"] = json!({"id":1, "stopReason":"stop", "reply":"Result: ok"});
     let main = main_of(|_, _| None);
-    let (control, _) = rig_files(
+    let (control, _) = rig_files_at(
         world.clone(),
         Caps::default(),
         &files,
+        clock,
         move |method, args| match method {
             "mail" => receive(args),
-            "land" => Ok(json!({"ok":true, "path":"/up/result.txt"})),
+            "command" if args["command"]["type"] == "agent_control_attachment" => Ok(json!({
+                "success":true, "data":{"name":"result.txt", "mimeType":"text/plain", "dataBase64":"c2FtcGxl"}
+            })),
+            "land" => Ok(json!({"ok":true, "path":upload()})),
             _ => main(method, args),
         },
     );

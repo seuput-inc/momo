@@ -913,10 +913,14 @@ mod tests {
     }
 
     fn accept_done(dir: &std::path::Path) {
+        accept_report(dir, "done-1");
+    }
+
+    fn accept_report(dir: &std::path::Path, id: &str) {
         use crate::agent::journal::TurnCheckpoint;
         let receiver = lane(dir);
         let (store, journal) = receiver.mail_store().unwrap();
-        let key = format!("momo-mail:{}", crate::hex(&Sha256::digest(b"done-1")));
+        let key = format!("momo-mail:{}", crate::hex(&Sha256::digest(id.as_bytes())));
         store
             .append_entry(
                 &journal,
@@ -933,7 +937,95 @@ mod tests {
                 },
             )
             .unwrap();
-        assert_eq!(receiver.journaled_mail().unwrap(), ["done-1"]);
+        assert_eq!(receiver.journaled_mail().unwrap(), [id]);
+    }
+
+    // Run the tool twice. Each call reads the same bytes, but the upload store
+    // allocates another directory after a restart or expiry of the landed cache.
+    async fn rereport_with_upload(restart: bool, settled: bool) {
+        use crate::agentctl::journal::attachments::UPLOAD_TTL_MS;
+        use crate::agentctl::service::work::mail_sender_with_upload;
+        use std::sync::Mutex;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(Mutex::new(Vec::new()));
+        let uploads = Arc::new(Mutex::new(Vec::new()));
+        let now = Arc::new(Mutex::new(1_800_000_000_000.0));
+        let receiver = Arc::new(Mutex::new(replay_receiver(
+            dir.path(),
+            false,
+            queues.clone(),
+        )));
+        let open = || {
+            let clock = now.clone();
+            let paths = uploads.clone();
+            let receive = receiver.clone();
+            mail_sender_with_upload(
+                &file,
+                false,
+                Arc::new(move || *clock.lock().unwrap()),
+                move || {
+                    let path = format!("/up/{}/result.txt", momo_remote::web::uploads::uuid());
+                    paths.lock().unwrap().push(path.clone());
+                    path
+                },
+                move |args| receive.lock().unwrap()(args),
+            )
+        };
+        let args = json!({"kind":"done", "id":"same-report", "text":"Result: ok",
+            "attachments":[{"path":"/w/result.txt"}]});
+        let mut sender = open();
+        let first = sender.run("work1", "momo_report", args.clone(), None).await;
+        assert!(!first.is_error, "{}", first.text);
+        let id = sender.host.outbox().unwrap().pending()[0].id.clone();
+        if settled {
+            accept_report(dir.path(), &id);
+            sender.redeliver_mail_now().await;
+            assert!(sender.host.outbox().unwrap().pending().is_empty());
+        }
+        if restart {
+            sender.host.port().close();
+            drop(sender);
+            sender = open();
+        } else {
+            *now.lock().unwrap() += UPLOAD_TTL_MS + 1.0;
+        }
+        let second = sender.run("work1", "momo_report", args, None).await;
+        {
+            let paths = uploads.lock().unwrap();
+            assert_eq!(paths.len(), 2);
+            assert_ne!(paths[0], paths[1]);
+            assert!(queues.lock().unwrap()[0].contains(&paths[0]));
+        }
+        assert!(
+            !second.is_error && second.text.contains("already delivered"),
+            "{}",
+            second.text
+        );
+        assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
+        if !settled {
+            accept_report(dir.path(), &id);
+            sender.redeliver_mail_now().await;
+        }
+        sender.auto_close("bot1").await.unwrap();
+        assert!(sender.host.outbox().unwrap().pending().is_empty());
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_rereport_after_restart_before_acceptance() {
+        rereport_with_upload(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_after_restart_after_acceptance() {
+        rereport_with_upload(true, true).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_after_upload_expires() {
+        rereport_with_upload(false, true).await;
     }
 
     #[tokio::test]
