@@ -52,6 +52,8 @@ struct Document {
     frame: Option<String>,
     loader: Option<String>,
     main_world: contexts::MainWorld,
+    refresh: Option<tokio::task::AbortHandle>,
+    title_revision: u64,
     watches: HashSet<String>,
     debugger: Option<String>,
     viewport: Viewport,
@@ -1562,6 +1564,8 @@ async fn register(
             frame: None,
             loader: None,
             main_world: contexts::MainWorld::default(),
+            refresh: None,
+            title_revision: 0,
             watches: HashSet::new(),
             debugger: None,
             viewport,
@@ -2244,6 +2248,7 @@ async fn observe(
 ) {
     #[cfg(feature = "test-automation")]
     let mut handling = (String::new(), Instant::now());
+    let mut refreshes = tokio::task::JoinSet::<Refresh>::new();
     loop {
         #[cfg(feature = "test-automation")]
         if handling.1.elapsed() >= Duration::from_millis(500) {
@@ -2252,7 +2257,16 @@ async fn observe(
                 json!({"method":handling.0,"elapsedMs":handling.1.elapsed().as_millis()}),
             );
         }
-        let mut event = match receive.recv().await {
+        let next = tokio::select! {
+            result = refreshes.join_next(), if !refreshes.is_empty() => {
+                if let Some(Ok(refresh)) = result {
+                    refresh.publish(&pages);
+                }
+                continue;
+            }
+            event = receive.recv() => event,
+        };
+        let mut event = match next {
             Ok(event) => event,
             Err(error) => {
                 crate::log::log("preview.events.ended", json!({"error":error.to_string()}));
@@ -2524,6 +2538,11 @@ async fn observe(
                     }
                 }
                 Some(contexts::Notification::Title(title)) => {
+                    entry
+                        .document
+                        .lock()
+                        .expect("Preview document")
+                        .title_revision += 1;
                     let changed = {
                         let mut registry = runtime().registry.lock().expect("registry");
                         let current = registry.current(identity);
@@ -2713,7 +2732,7 @@ async fn observe(
             main_world.observe(&event, frame.as_deref());
         }
         if event.method == "Page.lifecycleEvent" {
-            lifecycle(&entry, route.wc, &event.params).await;
+            lifecycle(&entry, route.wc, &event.params, &mut refreshes);
         }
         if event.method == "Page.frameNavigated"
             && event.params.pointer("/frame/parentId").is_none()
@@ -2732,7 +2751,7 @@ async fn observe(
             event.method.as_str(),
             "Page.frameNavigated" | "Page.navigatedWithinDocument"
         ) {
-            refresh_state(&entry, route.wc).await;
+            refresh_state(&entry, route.wc, &mut refreshes);
         }
     }
 }
@@ -2907,7 +2926,12 @@ fn stop_loading(entry: &Entry, wc: u64) {
     }
 }
 
-async fn lifecycle(entry: &Entry, wc: u64, params: &Value) {
+fn lifecycle(
+    entry: &Entry,
+    wc: u64,
+    params: &Value,
+    refreshes: &mut tokio::task::JoinSet<Refresh>,
+) {
     let matching = {
         let mut document = entry.document.lock().expect("Preview document");
         if params["frameId"].as_str() != document.frame.as_deref() {
@@ -2924,24 +2948,7 @@ async fn lifecycle(entry: &Entry, wc: u64, params: &Value) {
     match params["name"].as_str() {
         Some("DOMContentLoaded") => wc_event(wc, "dom-ready", json!([])),
         Some("load") => {
-            let identity = {
-                runtime()
-                    .registry
-                    .lock()
-                    .expect("registry")
-                    .page(wc)
-                    .map(|page| page.identity)
-            };
-            refresh_state(entry, wc).await;
-            if !identity.is_some_and(|identity| {
-                runtime()
-                    .registry
-                    .lock()
-                    .expect("registry")
-                    .current(identity)
-            }) {
-                return;
-            }
+            refresh_state(entry, wc, refreshes);
             stop_loading(entry, wc);
             wc_event(wc, "did-finish-load", json!([]));
             if let Some(win) = runtime()
@@ -2957,60 +2964,123 @@ async fn lifecycle(entry: &Entry, wc: u64, params: &Value) {
         _ => {}
     }
 }
-async fn refresh_state(entry: &Entry, wc: u64) {
-    let identity = runtime()
+// A renderer can hold Runtime.evaluate until a redirect's Fetch pause is released.
+// The observer must keep draining that same stream while the replies are pending.
+struct Refresh {
+    identity: Identity,
+    task: tokio::task::Id,
+    history: Option<(bool, bool)>,
+    title: Option<String>,
+    revision: u64,
+    context: Option<Arc<str>>,
+}
+
+fn refresh_state(entry: &Entry, wc: u64, refreshes: &mut tokio::task::JoinSet<Refresh>) {
+    let Some(identity) = runtime()
         .registry
         .lock()
         .expect("registry")
         .page(wc)
-        .map(|page| page.identity);
-    let Some(identity) = identity else {
+        .map(|p| p.identity)
+    else {
         return;
     };
-    if let Ok(history) = entry
-        .page
-        .command("Page.getNavigationHistory", json!({}))
-        .await
-    {
-        if original(identity).is_err() {
-            return;
+    let mut doc = entry.document.lock().expect("Preview document");
+    let handle = Refresh::start(
+        refreshes,
+        entry.page.clone(),
+        identity,
+        doc.main_world.id().zip(doc.main_world.capture()),
+        doc.title_revision,
+    );
+    if let Some(previous) = doc.refresh.replace(handle) {
+        previous.abort();
+    }
+}
+
+impl Refresh {
+    fn start(
+        refreshes: &mut tokio::task::JoinSet<Self>,
+        page: Arc<Page>,
+        identity: Identity,
+        context: Option<(i64, Arc<str>)>,
+        revision: u64,
+    ) -> tokio::task::AbortHandle {
+        refreshes.spawn(async move {
+            let history = page
+                .command("Page.getNavigationHistory", json!({}))
+                .await
+                .ok()
+                .and_then(|history| {
+                    let index = history["currentIndex"].as_u64()?;
+                    let entries = history["entries"].as_array()?;
+                    Some((index > 0, index + 1 < entries.len() as u64))
+                });
+            let title = if let Some((context, _)) = &context {
+                page.command(
+                    "Runtime.evaluate",
+                    json!({"expression":"document.title","contextId":context,"returnByValue":true}),
+                )
+                .await
+                .ok()
+                .and_then(|answer| answer.pointer("/result/value")?.as_str().map(str::to_owned))
+            } else {
+                None
+            };
+            Self {
+                identity,
+                task: tokio::task::id(),
+                history,
+                title,
+                revision,
+                context: context.map(|(_, unique)| unique),
+            }
+        })
+    }
+
+    // Only the observer publishes, in order with document changes and title bindings.
+    fn publish(self, pages: &Pages) {
+        let wc = self.identity.wc;
+        let Ok(entry) = pages.entry(wc) else { return };
+        let fresh_title = {
+            let mut doc = entry.document.lock().expect("Preview document");
+            if doc
+                .refresh
+                .as_ref()
+                .is_none_or(|handle| handle.id() != self.task)
+            {
+                return;
+            }
+            doc.refresh = None;
+            doc.title_revision == self.revision
+                && self
+                    .context
+                    .as_ref()
+                    .is_some_and(|unique| doc.main_world.owns(unique))
+        };
+        let title = self.title.filter(|_| fresh_title);
+        {
+            let mut registry = runtime().registry.lock().expect("registry");
+            if !registry.current(self.identity) {
+                return;
+            }
+            if let Some(title) = &title
+                && let Some(page) = registry.page_mut(wc)
+            {
+                page.title.clone_from(title);
+            }
         }
-        if let (Some(index), Some(entries)) = (
-            history["currentIndex"].as_u64(),
-            history["entries"].as_array(),
-        ) {
+        if let Some((back, forward)) = self.history {
             crate::native_sink::emit(
                 "wc.state",
-                json!({"wcId":wc,"canGoBack":index>0,"canGoForward":index+1<entries.len() as u64}),
+                json!({"wcId":wc,"canGoBack":back,"canGoForward":forward}),
             );
         }
-    }
-    let context = entry
-        .document
-        .lock()
-        .expect("Preview document")
-        .main_world
-        .id();
-    if let Some(context) = context
-        && let Ok(title) = entry
-            .page
-            .command(
-                "Runtime.evaluate",
-                json!({"expression":"document.title","contextId":context,"returnByValue":true}),
-            )
-            .await
-    {
-        if original(identity).is_err() {
-            return;
-        }
-        if let Some(title) = title.pointer("/result/value").and_then(Value::as_str) {
-            if let Some(page) = runtime().registry.lock().expect("registry").page_mut(wc) {
-                page.title = title.to_owned();
-            }
+        if let Some(title) = title {
             #[cfg(feature = "test-automation")]
             crate::log::log(
                 "preview.title.refresh",
-                json!({"wcId":wc,"hash":format!("{:016x}", contexts::fingerprint(title))}),
+                json!({"wcId":wc,"hash":format!("{:016x}", contexts::fingerprint(&title))}),
             );
             wc_state(wc);
             wc_event(wc, "page-title-updated", json!([title, true]));
