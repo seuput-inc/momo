@@ -167,7 +167,7 @@ test("ai-memory loads through an app-owned root and shows one memory section wit
 			const settings = await openSettings(page);
 			await expect(settings.locator('[data-settings-section="memory"]')).toHaveCount(1);
 			await expect(settings.locator("#settings-memory")).toHaveCount(1);
-			await expect(settings.locator("#settings-memory")).toContainText("Memory");
+			await expect(settings.locator("#settings-memory").getByRole("tablist", { name: "Memory" })).toBeVisible();
 			const section = settings.locator("#settings-memory");
 			await expect(section.locator("[role='switch']")).toHaveCount(0);
 			await expect(section.locator("#setting-aiMemory")).toHaveCount(0);
