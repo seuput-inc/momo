@@ -108,7 +108,7 @@ const TERMINAL_DISPLAY_PATHS = new Set([
 
 function settingRow(page: Page, pathName: string): Locator {
 	const custom: Record<string, string> = {
-		modelRoles: "settings-models-roles",
+		modelRoles: "settings-orchestration-roles",
 		"task.agentAccountPools": "settings-models-account-pools",
 		"compaction.modelThresholds": "settings-models-compaction-limits",
 		disabledExtensions: "settings-tools-other-extensions",
@@ -136,6 +136,13 @@ async function pollSetting(page: Page, pathName: string, expected: unknown): Pro
 	return readSetting(page, pathName);
 }
 
+/** The open value dropdown: it is drawn over the page (OverlayPortal), outside the row that opened it. */
+function valuePicker(page: Page): Locator {
+	return page
+		.locator("body > div:not(#root)")
+		.filter({ has: page.getByRole("textbox", { name: /^Search (?!settings)/ }) });
+}
+
 /**
  * Open a value dropdown (ModelValueSelect) and return once it is open and settled: a model or provider picker shows a
  * spinner until `get_available_models`/`get_providers` answers, then its list, or its error and Retry.
@@ -147,13 +154,14 @@ async function pollSetting(page: Page, pathName: string, expected: unknown): Pro
  * that closes it comes one frame after the answer); a panel that closed meanwhile is opened again, now on a page that
  * no longer moves. A read that failed throws with the picker's own message.
  */
-async function openValuePicker(row: Locator, trigger: Locator): Promise<void> {
-	const list = row.getByRole("listbox");
-	const retry = row.getByRole("button", { name: "Retry" });
+async function openValuePicker(trigger: Locator): Promise<void> {
+	const panel = valuePicker(trigger.page());
+	const list = panel.getByRole("listbox");
+	const retry = panel.getByRole("button", { name: "Retry" });
 	await expect(async () => {
 		if ((await trigger.getAttribute("aria-expanded")) !== "true") await trigger.click();
 		await expect(list.or(retry).first()).toBeVisible({ timeout: 10_000 });
-		await row.page().evaluate(
+		await trigger.page().evaluate(
 			() =>
 				new Promise(done => {
 					requestAnimationFrame(() => requestAnimationFrame(done));
@@ -237,6 +245,8 @@ function safeStringValue(entry: SettingEntry, profile: string): string {
 	if (path.includes("url") || path.endsWith("endpoint")) return "http://127.0.0.1:9/gui-audit";
 	if (entry.path.toLowerCase().includes("path") || entry.path.includes("directory")) return profile;
 	if (entry.path.includes("interpreter")) return "/usr/bin/python3";
+	// Stock takes `ladder`, `none` or a duration and refuses any other text (omp 19.6.0).
+	if (entry.path === "wait.idleTimeout") return "30m";
 	return `__gui_audit__${entry.path.replaceAll(".", "_")}`;
 }
 
@@ -439,11 +449,12 @@ async function mutateEntry(
 				if ((await trigger.count()) > 0) {
 					const marker =
 						entry.path === "shellPath" ? "/bin/sh" : `__gui_audit__/${entry.path.replaceAll(".", "_")}`;
-					await openValuePicker(row, trigger);
-					const pickerInput = row.locator("input").last();
+					await openValuePicker(trigger);
+					const picker = valuePicker(page);
+					const pickerInput = picker.locator("input");
 					if ((await pickerInput.count()) > 0) {
 						await pickerInput.fill(marker);
-						const custom = row.locator('[role="listbox"] button').filter({ hasText: marker });
+						const custom = picker.locator('[role="listbox"] button').filter({ hasText: marker });
 						await expect(custom.last()).toBeVisible();
 						if ((await custom.count()) > 0) {
 							await custom.last().click();
@@ -459,12 +470,12 @@ async function mutateEntry(
 									notes,
 								};
 							}
-							await openValuePicker(row, trigger);
+							await openValuePicker(trigger);
 							if (initial === "") {
-								await row.getByRole("option", { name: /Clear/ }).click();
+								await picker.getByRole("option", { name: /Clear/ }).click();
 							} else {
 								await pickerInput.fill(String(initial));
-								await row
+								await picker
 									.locator('[role="listbox"] button')
 									.filter({ hasText: String(initial) })
 									.last()
@@ -506,13 +517,16 @@ async function mutateEntry(
 			const textarea = row.locator("textarea").first();
 			if ((await textarea.count()) > 0) {
 				// An array of records takes records of its own shape (stock drops an item of the wrong shape and reads the
-				// default back): the approval rules are `{match, approval}`, the interceptor's are `{pattern, tool, message}`.
+				// default back): the approval rules are `{match, approval}`, the interceptors'
+				// are `{pattern, tool, message}` and `{tools, pattern, message}`.
 				const changed =
 					entry.path === "bash.patterns"
 						? [{ match: "echo gui-audit-block", approval: "deny" }]
 						: entry.path === "bashInterceptor.patterns"
 							? [{ pattern: "^gui-audit-block\\s", tool: "bash", message: "gui audit" }]
-							: ["__gui_audit__"];
+							: entry.path === "toolInterceptor.rules"
+								? [{ tools: ["bash"], pattern: "^gui-audit-block\\s", message: "gui audit" }]
+								: ["__gui_audit__"];
 				await textarea.fill(JSON.stringify(changed, null, 2));
 				await row.getByRole("button", { name: /Apply/ }).click();
 				const readbackValue = await pollSetting(page, entry.path, changed);
@@ -635,11 +649,12 @@ async function mutateEntry(
 				const trigger = row.getByRole("button", { name: /Add provider/ }).first();
 				if ((await trigger.count()) > 0) {
 					const marker = "__gui_audit_provider__";
-					await openValuePicker(row, trigger);
-					const pickerInput = row.locator("input").last();
+					await openValuePicker(trigger);
+					const picker = valuePicker(page);
+					const pickerInput = picker.locator("input");
 					if ((await pickerInput.count()) > 0) {
 						await pickerInput.fill(marker);
-						const custom = row.getByRole("option", { name: new RegExp(marker) });
+						const custom = picker.getByRole("option", { name: new RegExp(marker) });
 						await expect(custom.last()).toBeVisible();
 						if ((await custom.count()) > 0) {
 							await custom.last().click();
@@ -665,6 +680,13 @@ async function mutateEntry(
 			const add = row.getByRole("button", { name: /Add/ }).first();
 			if ((await add.count()) > 0) {
 				await add.click();
+				// A role's Add opens its model dialog and commits nothing by itself: close the dialog again.
+				if ((await add.getAttribute("aria-haspopup")) === "dialog") {
+					const dialog = page.getByRole("dialog");
+					await expect(dialog).toBeVisible();
+					await page.keyboard.press("Escape");
+					await expect(dialog).toHaveCount(0);
+				}
 				const changed = await readSetting(page, entry.path);
 				// Add row commits a placeholder entry directly (no picker opens), so there is
 				// nothing to dismiss; an Escape here would close the whole Settings dialog.
