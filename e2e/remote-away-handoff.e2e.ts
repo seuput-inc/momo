@@ -180,7 +180,8 @@ test("a session B's own window holds runs its control tools on B, so it opens an
 	await untilAnswered(b, coordinator as string);
 
 	// A's hub finds it in B's list, marked open in a tab on B, and hands it the work.
-	const openThere = /\n- (\S+) "[^\n]*\n[^\n]*; open in a tab on PC-B: idle\n/;
+	// The opener's report also matches the search and can be newer than the coordinator.
+	const openThere = /\n- (\S+) "coordinator on B"\n[^\n]*; open in a tab on PC-B: idle\n/;
 	let stored = "";
 	await expect
 		.poll(

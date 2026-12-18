@@ -25,7 +25,7 @@ import {
 	type RemoteInstance,
 	type RemoteProfile,
 } from "./remote-harness";
-import { openWorkBoard } from "./work-rail";
+import { openWorkBoardZone } from "./work-rail";
 
 // Momo control tools beyond the caller's window (src/main/agent-control): another window's sessions, saved
 // sessions read and reopened without a tab, a judged compare of two sessions, and sessions on a paired device: one
@@ -49,6 +49,13 @@ const GIT_ENV = {
 };
 const git = (cwd: string, ...args: string[]) =>
 	execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+
+// A finished child alone leaves the opener's work rail empty. Give the opener an unfinished task
+// so its board is still available to inspect the child's done row.
+async function keepOpenerRail(page: Page): Promise<void> {
+	const todo = await page.evaluate(() => window.omp.rpc.command({ type: "bash", command: "fixture:todo" }));
+	expect(todo).toMatchObject({ success: true });
+}
 
 test.describe("on this computer", () => {
 	let app: ElectronApplication;
@@ -445,7 +452,7 @@ test.describe("on a paired device", () => {
 		expect(own.isError, own.text).toBe(false);
 		const [hostChild] = opened(own.text);
 		await untilAnswered(host.page, hostChild as string);
-		const openThere = /\n- (\S+) "[^\n]*\n[^\n]*; open in a tab on PC-B: idle\n/;
+		const openThere = /\n- (\S+) "Work in the host's own window"\n[^\n]*; open in a tab on PC-B: idle\n/;
 		let stored = "";
 		await expect
 			.poll(
@@ -530,6 +537,8 @@ test.describe("on a paired device", () => {
 			.toBe(child);
 
 		// The child runs on the host's omp; its control tools are answered here, as this computer's tab.
+		// Keep this tab for the report and sidebar checks. An idle worker with a delivered done report is retired.
+		await app.page.locator(`.omp-session-pane[data-tab-id="${child}"] [data-composer-input]`).fill("Follow up");
 		const asChild = await caller(app.page, hostProfile.record, child);
 		const report = await asChild("momo_report", { kind: "done", text: "Finished on PC-B", dispatch: "d1" });
 		expect(report.isError, report.text).toBe(false);
@@ -542,7 +551,8 @@ test.describe("on a paired device", () => {
 		await expect(mail).toContainText("Finished on PC-B");
 		// The board opens from the composer's work rail (#48), the side panel (open by itself on a wide window) closed.
 		await app.page.setViewportSize({ width: 1600, height: 900 });
-		await openWorkBoard(app.page);
+		await keepOpenerRail(app.page);
+		await openWorkBoardZone(app.page, "now");
 		// The opener's work board lists it like a local child: one opened-session row with its status, the device's
 		// name and its last report. Finished, it folds into the "1 done" row (4e95e79e2) once this window has heard its
 		// turn's end, which may come before or after this look: either way a tap on the fold shows the row.
@@ -628,7 +638,7 @@ test.describe("on a paired device", () => {
 		);
 
 		// The opener's work board, from the composer's work rail (#48).
-		await openWorkBoard(app.page);
+		await openWorkBoardZone(app.page, "now");
 		const row = app.page.locator(`[data-work-board-panel] [data-board-opened="${child}"]`);
 		await expect(row).toHaveAttribute("data-status", "running", { timeout: 30_000 });
 		await expect(row.locator("[data-board-device]")).toHaveText("PC-B");
@@ -648,6 +658,7 @@ test.describe("on a paired device", () => {
 		await expect(row).toHaveAttribute("title", /Halfway on PC-B/);
 
 		// The turn on the host ends: the row stops running and folds into the finished children's "1 done" row.
+		await keepOpenerRail(app.page);
 		await app.page.evaluate(
 			id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:finish" }),
 			child as string,
@@ -671,7 +682,7 @@ test.describe("on a paired device", () => {
 			id => window.omp.rpc.commandForTab(id, { type: "prompt", message: "fixture running" }),
 			child as string,
 		);
-		await openWorkBoard(app.page);
+		await openWorkBoardZone(app.page, "now");
 		const row = app.page.locator(`[data-work-board-panel] [data-board-opened="${child}"]`);
 		await expect(row).toHaveAttribute("data-status", "running", { timeout: 30_000 });
 		const seconds = async (): Promise<number | null> => {
@@ -715,6 +726,7 @@ test.describe("on a paired device", () => {
 		if (shots) await app.page.screenshot({ path: path.join(shots, "remote-child-after-blip.png") });
 
 		// The turn ends on the host: the row stops running and folds into the "1 done" row.
+		await keepOpenerRail(app.page);
 		await app.page.evaluate(
 			id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:finish" }),
 			child as string,

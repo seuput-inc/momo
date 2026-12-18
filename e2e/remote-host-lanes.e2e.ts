@@ -1,6 +1,6 @@
 /**
  * One place everywhere for a host's no-project sessions (two apps on the fake omp, remote-harness.ts). A session in a
- * computer's own `~/.omp/work` (where `momo_session_open {device}` without a folder starts one) sits in that
+ * computer's own `~/momo/chats` (where `momo_session_open {device}` without a folder starts one) sits in that
  * computer's Chats section; a paired device's section for it puts the row in that host's Chats section too, by the
  * host's workspace it asks over the link, never as a project. Before, the device listed it as a project while the
  * host showed it only among chats, so each side "lost" the other's session. The rule is unit-tested in
@@ -81,12 +81,13 @@ test("a host's work-folder sessions sit among the chats on the host and on the d
 			})
 			.toBe("ready");
 		await a.evaluate(id => window.omp.rpc.commandForTab(id, { type: "prompt", message: "hello" }), tabId);
-		// The row's key is the tab's until the host names its session file, then the file's: read it on every look.
+		// Match the host's saved session, since a transient live row can change keys after the first prompt.
 		await expect
 			.poll(
 				async () => {
 					const tab = (await a.evaluate(() => window.omp.tabs.list())).find(entry => entry.tabId === tabId);
-					const deviceRowSelector = `[data-device-session=${cssString(tab?.sessionPath ?? `tab:${tabId}`)}]`;
+					if (!tab?.sessionPath) return 0;
+					const deviceRowSelector = `[data-device-session=${cssString(tab.sessionPath)}]`;
 					return section.locator(`[data-sidebar-chats="${deviceId}"] ${deviceRowSelector}`).count();
 				},
 				{ timeout: 30_000 },

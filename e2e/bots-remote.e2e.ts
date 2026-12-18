@@ -211,6 +211,7 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 			b.evaluate(id => window.omp.bots.command({ action: "update", id, paused: true }), courier.id),
 		).rejects.toThrow(/offline/);
 		await b.screenshot({ path: "test-results/bots-remote-offline.png", scale: "css", animations: "disabled" });
+		await b.getByRole("button", { name: "Back to session", exact: true }).click();
 		await proxy.restore();
 		const legacyRow = b.locator(`[data-bot-entry="${old.id}"]`);
 		await expect(legacyRow).toHaveCount(1);
