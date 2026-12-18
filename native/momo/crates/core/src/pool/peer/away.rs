@@ -56,6 +56,12 @@ pub(crate) fn waits_for_device(tab: &str) -> bool {
     CALLS.with_borrow(|calls| calls.values().any(|c| c.tab == tab && c.waiting))
 }
 
+// A call keeps its owner's tab even before the notice, including a call
+// outside a foreground turn. A cancelled receiver no longer needs the tab.
+pub(super) fn pending(view: u64) -> bool {
+    CALLS.with_borrow(|calls| calls.keys().any(|(id, _)| *id == view))
+}
+
 fn change_wait(tab: &str, change: impl FnOnce(&mut HashMap<Ticket, Pending>)) {
     let before = crate::pool::waits_for_device(tab);
     CALLS.with_borrow_mut(change);
@@ -131,6 +137,21 @@ pub(super) struct Request {
     changes: watch::Receiver<State>,
 }
 
+impl Drop for Request {
+    fn drop(&mut self) {
+        // A cancelled waiter must not leave work to replay. Once this
+        // sender is gone the ticket may already belong to a new request.
+        if self.changes.has_changed().is_err() {
+            return;
+        }
+        if let Ok(Some(call)) = CALLS.try_with(|calls| calls.borrow_mut().remove(&self.ticket))
+            && call.waiting
+        {
+            sessions_changed();
+        }
+    }
+}
+
 pub(super) fn start(view: &View, rtab: &str, payload: Value) -> R<Request> {
     let ticket = (view.id, payload["id"].clone());
     let (state, changes) = watch::channel(State::Away);
@@ -200,10 +221,11 @@ pub(super) fn device_name(ctx: &Ctx, device: &str) -> String {
     .unwrap_or_else(|| "the opening device".into())
 }
 
-// The worker mailbox has its own opener and attachment checks (reports.rs).
-// Never select a tool or a local bot identity from a peer-supplied frame.
-fn forwarded(name: &str) -> bool {
+// Managed tabs use their own receipt protocol. Only workerReportResult
+// crosses their side channel (item.rs), never an ordinary tool result.
+fn forwarded(rtab: &str, name: &str) -> bool {
     matches!(name, "momo_sessions" | "momo_session_open")
+        && !crate::remote::devices::tab::is_item_tab(rtab)
 }
 
 pub(in crate::pool) async fn run(
@@ -215,13 +237,13 @@ pub(in crate::pool) async fn run(
     call: CallId,
 ) -> R<ToolOutcome> {
     let remote = TABS.with_borrow(|book| -> R<_> {
-        if !forwarded(name) || call.local_session.is_some() {
-            return Ok(None);
-        }
         let Some(((device, rtab), view)) = book.views.iter().find(|(_, v)| v.owner && v.tab == tab)
         else {
             return Ok(None);
         };
+        if !forwarded(rtab, name) || call.local_session.is_some() {
+            return Ok(None);
+        }
         if !ctx.with(|p| {
             p.entry(tab)
                 .is_some_and(|e| e.device_views.contains(&view.id))
@@ -279,7 +301,7 @@ pub(in crate::pool) fn receive(ctx: &Ctx, tab: &str, payload: &Value) {
     let Some(id) = payload["id"].as_str().filter(|id| !id.is_empty()) else {
         return;
     };
-    let Some(name) = payload["toolName"].as_str().filter(|s| forwarded(s)) else {
+    let Some(name) = payload["toolName"].as_str().filter(|s| forwarded(tab, s)) else {
         return;
     };
     let Some((seq, peer)) = ctx.with(|p| {
@@ -344,22 +366,7 @@ mod tests {
     use super::*;
 
     fn view(link: Option<u64>) -> View {
-        View {
-            tab: "hosted".into(),
-            id: crate::remote::next_id(),
-            link,
-            owner: true,
-            fresh: false,
-            worker: None,
-            scope: Scope::detached(),
-            shown: true,
-            observing: false,
-            former: Vec::new(),
-            omp: "run".into(),
-            turn: 0,
-            finished: false,
-            run: Default::default(),
-        }
+        View::new("hosted", crate::remote::next_id(), link, true)
     }
 
     fn payload() -> Value {
@@ -368,8 +375,10 @@ mod tests {
 
     #[test]
     fn a_host_cannot_choose_another_device_control_or_bypass_report_checks() {
-        assert!(forwarded("momo_sessions"));
-        assert!(forwarded("momo_session_open"));
+        for tool in ["momo_sessions", "momo_session_open"] {
+            assert!(forwarded("r2", tool));
+            assert!(!forwarded("item-0123456789abcdef0123456789abcdef", tool));
+        }
         for tool in [
             "momo_report",
             "momo_app",
@@ -377,7 +386,7 @@ mod tests {
             "gui_terminal_read",
             "other",
         ] {
-            assert!(!forwarded(tool));
+            assert!(!forwarded("r2", tool));
         }
     }
 
@@ -434,8 +443,12 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_pending_call_keeps_its_own_idle_tab_until_cancelled() {
         let (_profile, ctx) = crate::pool::desktop_resume::test_desktop();
-        let mut v = view(Some(crate::remote::next_id()));
-        v.tab = "held".into();
+        let mut v = View::new(
+            "held",
+            crate::remote::next_id(),
+            Some(crate::remote::next_id()),
+            true,
+        );
         ctx.with(|pool| {
             let e = pool.entry_mut(&v.tab).unwrap();
             e.win_id = super::super::HOST;
@@ -445,10 +458,20 @@ mod tests {
         assert!(!held(&v));
         let request = start(&v, "r", payload()).unwrap();
         v.detach();
-        assert!(held(&v), "the grace check must preserve an outstanding call");
+        assert!(
+            held(&v),
+            "the grace check must preserve an outstanding call"
+        );
         cancel(&v.tab, Some(&json!("test")));
         assert!(!held(&v));
         assert!(request.wait(Duration::ZERO).await.is_err());
+        let abandoned = start(&v, "r", payload()).unwrap();
+        assert!(held(&v));
+        drop(abandoned);
+        assert!(!held(&v));
+        let replacement = start(&v, "r", payload()).unwrap();
+        assert!(held(&v));
+        drop(replacement);
     }
 
     #[tokio::test(start_paused = true)]

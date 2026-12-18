@@ -367,6 +367,7 @@ fn held_open(ctx: &Ctx, tab: &str, id: u64) -> bool {
         p.entry(tab).is_some_and(|e| {
             e.busy()
                 || e.reject_close_busy()
+                || away::pending(id)
                 || e.awaiting_connection
                 || e.scheduled_retry.is_some()
                 || e.cut_off.is_some()
