@@ -1,7 +1,7 @@
 //! The shell owns the cores and their stdio, page pushes and private clients endpoints.
 use crate::relock::Relock;
 use crate::system_info::{node_arch, node_platform};
-use crate::{core_ipc, core_pages, log, wire::WireError};
+use crate::{core_ipc, core_pages, core_stderr, log, wire::WireError};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::io;
@@ -15,22 +15,31 @@ use std::time::{Duration, Instant};
 #[path = "../../core/src/owner.rs"]
 pub(crate) mod owner;
 
-/// Spawns the cores asked for, holds their stdio and reports their end (`core.*` events). Each core's page pushes go
-/// into the windows' outboxes (`core_pages`), in its stdout's order.
+/// Spawns the cores asked for, holds their stdio, logs their stderr (`core_stderr.rs`) and reports their end. Each
+/// core's page pushes go into the windows' outboxes (`core_pages`), in its stdout's order.
 pub(crate) fn owner() -> &'static Arc<owner::Owner> {
     static OWNER: LazyLock<Arc<owner::Owner>> = LazyLock::new(|| {
         owner::Owner::with_pages(
             Arc::new(|event: &str, data: Value| {
                 let generation = data["generation"].as_u64();
-                if matches!(event, "core.started" | "core.startFailed" | "core.ended") {
-                    log::log(event, data);
-                }
-                if event == "core.ended"
-                    && let Some(generation) = generation
-                {
-                    core_ipc::ended(generation);
-                    forget_place(generation);
-                    own_ended(generation);
+                match (event, generation) {
+                    // Its diagnostics and panics, bounded (`core_stderr.rs`).
+                    ("core.stderr", Some(generation)) => {
+                        if let Some(line) = data["line"].as_str() {
+                            core_stderr::heard(generation, line);
+                        }
+                    }
+                    ("core.gone", Some(generation)) => core_stderr::gone(generation),
+                    ("core.started" | "core.startFailed", _) => log::log(event, data),
+                    ("core.ended", _) => {
+                        log::log(event, data);
+                        if let Some(generation) = generation {
+                            core_ipc::ended(generation);
+                            forget_place(generation);
+                            own_ended(generation);
+                        }
+                    }
+                    _ => {}
                 }
             }),
             Some(Arc::new(|page: owner::PageEvent| match page {

@@ -1,10 +1,15 @@
 //! The shell's log: one JSON object per line on stderr (the e2e harness and a developer read it there) and in
 //! `<userData>/tauri-shell.jsonl` once that folder is known. `{"t": <ms since start>, "event": …, …}`.
+//!
+//! The file moves to `tauri-shell.jsonl.1` (replacing an older one) once it passes `MAX_BYTES`, when a launch opens it
+//! and while it runs (a core's stderr is logged here too, `core_stderr.rs`), so it never grows without bound and the
+//! previous run's last lines stay readable after a large one. Every end of the process writes `shell.ended {code}` last
+//! and waits for what is queued to reach the disk (`ended`).
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -12,6 +17,8 @@ use serde_json::{Map, Value, json};
 
 static START: OnceLock<Instant> = OnceLock::new();
 static LOGGER: OnceLock<Logger> = OnceLock::new();
+/// A log file was named (`open_file`): this process is a launch of the app, not a command-line helper run.
+static OPENED: AtomicBool = AtomicBool::new(false);
 
 enum Record {
     Open(PathBuf),
@@ -51,12 +58,16 @@ impl Logger {
     }
 
     fn start() -> Self {
+        Self::start_with(MAX_BYTES)
+    }
+
+    fn start_with(max_bytes: u64) -> Self {
         let (logger, rx) = Self::channel(1024);
         let dropped = logger.dropped.clone();
         // If thread creation fails the disconnected queue still never blocks its callers.
         let _ = std::thread::Builder::new()
             .name("shell-log".into())
-            .spawn(move || write_records(rx, &dropped));
+            .spawn(move || write_records(rx, &dropped, Sink::new(max_bytes)));
         logger
     }
 
@@ -66,10 +77,42 @@ impl Logger {
         }
     }
 
-    fn flush(&self) -> bool {
+    /// Queues `record`, waiting for room until `deadline`: only for the process's end, never on a running path.
+    fn send_by(&self, mut record: Record, deadline: Instant) -> bool {
+        loop {
+            match self.tx.try_send(record) {
+                Ok(()) => return true,
+                Err(mpsc::TrySendError::Full(back)) if Instant::now() < deadline => {
+                    record = back;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// Waits until `deadline` for every line queued before to reach the file. A full queue is waited out within the
+    /// same bound (it gave up at once before, so the last lines of an exit after a burst were lost with the process).
+    fn flush_by(&self, deadline: Instant) -> bool {
         let (tx, rx) = mpsc::channel();
-        self.tx.try_send(Record::Flush(tx)).is_ok()
-            && rx.recv_timeout(Duration::from_secs(1)).is_ok()
+        self.send_by(Record::Flush(tx), deadline)
+            && rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .is_ok()
+    }
+
+    #[cfg(test)]
+    fn flush(&self, wait: Duration) -> bool {
+        self.flush_by(Instant::now() + wait)
+    }
+
+    /// The process's last line and its flush (`ended`), both within `wait`.
+    fn end(&self, opened: bool, code: i32, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        if opened && !self.send_by(Record::line("shell.ended", json!({"code": code})), deadline) {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        self.flush_by(deadline)
     }
 }
 
@@ -91,12 +134,15 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// The log file is cut back to nothing at the start of a launch once it passes this size.
+/// Past this size the log file moves to `<name>.1`: at a launch's open, and as soon as a write passes it.
 const MAX_BYTES: u64 = 4 << 20;
+/// The longest the process's end waits for its log to reach the disk: a stalled sink must not hold the process open.
+const EXIT_FLUSH: Duration = Duration::from_secs(2);
 
 /// Opens the log file for appending; the lines logged so far are not repeated there. Appending, not truncating: a second
 /// launch of the same profile (it hands its arguments to the first and exits) must not wipe the running shell's log.
 pub fn open_file(path: &Path) {
+    OPENED.store(true, Ordering::Release);
     LOGGER
         .get_or_init(Logger::start)
         .enqueue(Record::Open(path.to_owned()));
@@ -108,60 +154,121 @@ pub fn log(event: &str, fields: Value) {
         .enqueue(Record::line(event, fields));
 }
 
-/// Only on process exit, after the event loop has returned. A stalled sink must not hold the process open.
-pub fn flush_on_exit() {
+/// The end of the process, whichever way it ends (a run that returned or failed, a launch that handed its arguments to
+/// the running shell, a forced end): `shell.ended {code}` as its last line once a log file was opened (a command-line
+/// helper run writes none), then up to `EXIT_FLUSH` for the queue to reach the disk. Only once the event loop has
+/// returned, or instead of it.
+pub fn ended(code: i32) {
     if let Some(logger) = LOGGER.get() {
-        let _ = logger.flush();
+        logger.end(OPENED.load(Ordering::Acquire), code, EXIT_FLUSH);
     }
 }
 
-fn append_file(path: &Path) -> Option<BufWriter<File>> {
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES) {
+/// `<path>.1`.
+fn rotated(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".1");
+    PathBuf::from(name)
+}
+
+/// Moves the file to `<path>.1`; where it cannot move (Windows, a reader holding `.1`), it is emptied instead.
+fn rotate(path: &Path) {
+    if std::fs::rename(path, rotated(path)).is_err() {
         let _ = std::fs::remove_file(path);
     }
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .ok()
-        .map(BufWriter::new)
 }
 
-fn write_records(rx: mpsc::Receiver<Record>, dropped: &AtomicU64) {
-    let mut file: Option<BufWriter<File>> = None;
+/// Where lines go: the file named last, with what it held when opened plus what was written since.
+struct Sink {
+    max_bytes: u64,
+    path: Option<PathBuf>,
+    file: Option<BufWriter<File>>,
+    written: u64,
+}
+
+impl Sink {
+    fn new(max_bytes: u64) -> Self {
+        Self {
+            max_bytes,
+            path: None,
+            file: None,
+            written: 0,
+        }
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        self.file = None;
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > self.max_bytes) {
+            rotate(&path);
+        }
+        self.reopen(&path);
+        self.path = Some(path);
+    }
+
+    fn reopen(&mut self, path: &Path) {
+        self.written = std::fs::metadata(path).map_or(0, |m| m.len());
+        self.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .ok()
+            .map(BufWriter::new);
+    }
+
+    fn write(&mut self, line: &str) {
+        let Some(file) = &mut self.file else { return };
+        if writeln!(file, "{line}").is_ok() {
+            self.written += line.len() as u64 + 1;
+        }
+        if self.written > self.max_bytes {
+            if let Some(mut file) = self.file.take() {
+                let _ = file.flush();
+            }
+            if let Some(path) = self.path.clone() {
+                rotate(&path);
+                self.reopen(&path);
+                // A file that could neither move nor go is tried again only after half as much again.
+                self.written = self.written.min(self.max_bytes / 2);
+            }
+        }
+    }
+
+    fn flush(&mut self) -> bool {
+        self.file.as_mut().is_none_or(|f| f.flush().is_ok())
+    }
+}
+
+fn write_records(rx: mpsc::Receiver<Record>, dropped: &AtomicU64, mut sink: Sink) {
     while let Ok(first) = rx.recv() {
         // Flush at the end of each burst so a quiet shell's diagnostic log is current.
         for record in std::iter::once(first).chain(rx.try_iter().take(63)) {
             let lost = dropped.swap(0, Ordering::Relaxed);
             if lost != 0 {
                 write_line(
-                    &mut file,
+                    &mut sink,
                     now_ms(),
                     "log.dropped".into(),
                     json!({"count":lost}),
                 );
             }
             match record {
-                Record::Open(path) => file = append_file(&path),
-                Record::Line { t, event, fields } => write_line(&mut file, t, event, fields),
+                Record::Open(path) => sink.open(path),
+                Record::Line { t, event, fields } => write_line(&mut sink, t, event, fields),
                 Record::Flush(tx) => {
-                    let flushed = file.as_mut().is_none_or(|f| f.flush().is_ok());
-                    if flushed {
+                    if sink.flush() {
                         let _ = tx.send(());
                     }
                 }
             }
         }
-        if let Some(file) = &mut file {
-            let _ = file.flush();
-        }
+        sink.flush();
     }
 }
 
-fn write_line(file: &mut Option<BufWriter<File>>, t: u64, event: String, fields: Value) {
+fn write_line(sink: &mut Sink, t: u64, event: String, fields: Value) {
     let mut object = Map::new();
     object.insert("t".into(), json!(t));
     object.insert("event".into(), Value::String(event));
@@ -175,14 +282,23 @@ fn write_line(file: &mut Option<BufWriter<File>>, t: u64, event: String, fields:
     let line = Value::Object(object).to_string();
     // A GUI-subsystem process started without a console has no valid stderr: a failed write is nothing to report.
     let _ = writeln!(std::io::stderr(), "[shell] {line}");
-    if let Some(file) = file {
-        let _ = writeln!(file, "{line}");
-    }
+    sink.write(&line);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bound for what a test waits on, never reached: each wait ends as soon as the writer did its part.
+    const WAIT: Duration = Duration::from_secs(60);
+
+    fn read_lines(path: &Path) -> Vec<Value> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
 
     #[test]
     fn full_log_queue_never_waits_for_disk_and_counts_lost_lines() {
@@ -204,12 +320,8 @@ mod tests {
         logger.enqueue(Record::Open(path.clone()));
         logger.enqueue(Record::line("first", json!({"n":1})));
         logger.enqueue(Record::line("second", json!(2)));
-        assert!(logger.flush());
-        let lines: Vec<Value> = std::fs::read_to_string(path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        assert!(logger.flush(WAIT));
+        let lines = read_lines(&path);
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], json!({}));
         assert!(lines[1]["t"].is_u64());
@@ -217,5 +329,68 @@ mod tests {
         assert_eq!(lines[1]["n"], 1);
         assert_eq!(lines[2]["event"], "second");
         assert_eq!(lines[2]["value"], 2);
+    }
+
+    #[test]
+    fn an_exit_behind_a_full_queue_still_writes_its_last_line() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("tauri-shell.jsonl");
+        let (logger, rx) = Logger::channel(2);
+        logger.enqueue(Record::Open(path.clone()));
+        logger.enqueue(Record::line("busy", Value::Null));
+        // The queue is full and nothing reads it yet: the end waits for room instead of giving up.
+        let dropped = logger.dropped.clone();
+        let ending = std::thread::spawn(move || logger.end(true, 0, WAIT));
+        let writer = std::thread::spawn(move || write_records(rx, &dropped, Sink::new(MAX_BYTES)));
+        assert!(ending.join().unwrap());
+        // The logger went with its thread: the writer ends once it wrote what was queued.
+        writer.join().unwrap();
+        let events: Vec<_> = read_lines(&path)
+            .into_iter()
+            .map(|line| line["event"].clone())
+            .collect();
+        assert_eq!(events, [json!("busy"), json!("shell.ended")]);
+    }
+
+    #[test]
+    fn a_helper_run_without_a_log_file_writes_no_end_line() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("tauri-shell.jsonl");
+        let logger = Logger::start();
+        logger.enqueue(Record::Open(path.clone()));
+        assert!(logger.end(false, 1, WAIT));
+        assert!(read_lines(&path).is_empty());
+        assert!(logger.end(true, 1, WAIT));
+        assert_eq!(read_lines(&path)[0]["event"], "shell.ended");
+        assert_eq!(read_lines(&path)[0]["code"], 1);
+    }
+
+    #[test]
+    fn a_large_log_moves_to_dot_1_at_open_and_while_it_is_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("tauri-shell.jsonl");
+        let previous = format!(
+            "{}\n",
+            json!({"event": "shell.started", "pad": "x".repeat(300)})
+        );
+        std::fs::write(&path, &previous).unwrap();
+        let logger = Logger::start_with(256);
+        logger.enqueue(Record::Open(path.clone()));
+        assert!(logger.flush(WAIT));
+        // The previous run's lines are kept beside the new file, not removed.
+        assert_eq!(std::fs::read_to_string(rotated(&path)).unwrap(), previous);
+        // About 58 bytes a line: the fifth passes 256 bytes and moves the file, the last two start the next one.
+        for n in 0..7 {
+            logger.enqueue(Record::line("line", json!({"n": n, "pad": "y".repeat(20)})));
+        }
+        assert!(logger.flush(WAIT));
+        let numbers = |path: &Path| -> Vec<Value> {
+            read_lines(path)
+                .into_iter()
+                .map(|line| line["n"].clone())
+                .collect()
+        };
+        assert_eq!(numbers(&rotated(&path)), [0, 1, 2, 3, 4].map(|n| json!(n)));
+        assert_eq!(numbers(&path), [json!(5), json!(6)]);
     }
 }
