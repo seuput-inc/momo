@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value};
 
-use super::attachments::{Attached, AttachedSet, read_attached};
+use super::attachments::{Attached, AttachedSet, LandedCache, read_attached};
 use super::{
     Clock, THREE_DAYS_MS, js_number, number, object, read_array, string, stringify, system_clock,
     write_text,
@@ -156,14 +156,44 @@ pub fn parse_entry(value: &Value) -> Option<OutboxMail> {
 /// The closing tag is escaped inside the report by mail_text. Only the host's
 /// generated instructions after it can change when the same report is posted again.
 fn report_body(content: &str) -> Option<&str> {
-    content
-        .strip_prefix("<momo-mail ")?
-        .split_once("\n</momo-mail>")
-        .map(|(body, _)| body)
+    content.split_once("\n</momo-mail>").map(|(body, _)| body)
 }
 
 fn digest(value: impl serde::Serialize) -> String {
     crate::sha256_hex(&serde_json::to_vec(&value).expect("JSON mail"))
+}
+
+fn upload_lines(set: &AttachedSet) -> String {
+    format!("\n{}", in_mail(&set.attached_lines().join("\n")))
+}
+
+fn split_uploads<'a>(body: &'a str, set: &AttachedSet) -> Option<(&'a str, &'a str)> {
+    body.rsplit_once(&upload_lines(set))
+        .filter(|(_, after)| after.is_empty() || after.starts_with('\n'))
+}
+
+type UploadLocations = Vec<(String, f64)>;
+
+fn locations(set: &AttachedSet) -> UploadLocations {
+    set.files
+        .iter()
+        .map(|f| (f.path.clone(), f.landed_at))
+        .collect()
+}
+
+fn set_upload_paths(details: &mut Value, set: &AttachedSet, paths: Option<&UploadLocations>) {
+    if let Some(listed) = details.get_mut("attachments").and_then(Value::as_array_mut) {
+        for (i, (item, file)) in listed
+            .iter_mut()
+            .skip(set.images.len())
+            .zip(&set.files)
+            .enumerate()
+        {
+            if item["kind"] == "file" && item["path"] == file.path {
+                item["path"] = paths.map_or(Value::Null, |paths| Value::String(paths[i].0.clone()));
+            }
+        }
+    }
 }
 
 // A repeated tool call lands the same bytes in a new upload directory. Omit
@@ -171,30 +201,42 @@ fn digest(value: impl serde::Serialize) -> String {
 // an occurrence in the author's text, changed files or checks.
 fn done_digest(content: &str, details: &Value, attached: Option<&AttachedSet>) -> String {
     let attachments = attached.map(AttachedSet::identity);
-    let body = report_body(content);
+    let body = report_body(content).and_then(|body| body.strip_prefix("<momo-mail "));
     let text = body.unwrap_or(content);
     let Some(set) = attached.filter(|set| !set.files.is_empty()) else {
         return digest((body.is_some(), text, details, attachments));
     };
-    let lines = format!("\n{}", in_mail(&set.attached_lines().join("\n")));
-    let parts = match text.rsplit_once(&lines) {
-        Some((before, after)) if after.is_empty() || after.starts_with('\n') => {
-            (before, Some(after))
-        }
-        _ => (text, None),
-    };
+    let parts =
+        split_uploads(text, set).map_or((text, None), |(before, after)| (before, Some(after)));
     let mut details = details.clone();
-    if let Some(listed) = details.get_mut("attachments").and_then(Value::as_array_mut) {
-        for (item, file) in listed.iter_mut().skip(set.images.len()).zip(&set.files) {
-            if item["kind"] == "file" && item["path"] == file.path {
-                item["path"] = Value::Null;
-            }
-        }
-    }
+    set_upload_paths(&mut details, set, None);
     digest((body.is_some(), parts, details, attachments))
 }
 
 impl OutboxMail {
+    // Change only the generated lines and display paths. The author may have
+    // quoted one of the paths, and the sender tab or git status may have changed.
+    fn replace_uploads(&mut self, locations: UploadLocations) -> bool {
+        let Some(set) = self.attachments.as_mut() else {
+            return false;
+        };
+        let body = report_body(&self.content).unwrap_or(&self.content);
+        let Some((before, after)) = split_uploads(body, set) else {
+            return false;
+        };
+        if locations.len() != set.files.len() {
+            return false;
+        }
+        let range = before.len()..body.len() - after.len();
+        set_upload_paths(&mut self.details, set, Some(&locations));
+        for (file, (path, at)) in set.files.iter_mut().zip(locations) {
+            file.path = path;
+            file.landed_at = at;
+        }
+        self.content.replace_range(range, &upload_lines(set));
+        true
+    }
+
     fn done_digest(&self) -> String {
         done_digest(&self.content, &self.details, self.attachments.as_ref())
     }
@@ -248,7 +290,7 @@ pub(crate) enum Registration {
 }
 
 /// Before a done replay the receiver may already have the original, or any
-/// handoff whose reply was lost. Keep only the generated instructions, never
+/// handoff whose reply was lost. Keep only generated instructions and upload locations, never
 /// a second copy of the report or its attachments. Once the receiver answers,
 /// the exact payload it took is the only one to resend.
 #[derive(Default, serde::Deserialize, serde::Serialize)]
@@ -262,14 +304,29 @@ struct DoneReplay {
     source: Option<String>,
     #[serde(default)]
     instructions: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    uploads: Vec<UploadLocations>,
 }
 
 impl DoneReplay {
+    fn remember_upload(&mut self, old: &AttachedSet, new: &AttachedSet) {
+        if !self.confirmed
+            && old
+                .files
+                .iter()
+                .zip(&new.files)
+                .any(|(a, b)| a.path != b.path)
+        {
+            self.uploads.push(locations(old));
+        }
+    }
+
     fn active(&self) -> bool {
         self.confirmed
             || self.report.is_some()
             || self.source.is_some()
             || !self.instructions.is_empty()
+            || !self.uploads.is_empty()
     }
 }
 
@@ -432,7 +489,11 @@ impl MailOutbox {
                 Registration::Conflict
             };
         }
-        if let Some((held, replay)) = state.entries.iter().find(|(held, _)| held.id == entry.id)
+        let now = (state.now)();
+        if let Some((held, replay)) = state
+            .entries
+            .iter_mut()
+            .find(|(held, _)| held.id == entry.id)
             && replay.active()
         {
             // The sender tab may be gone. Its fallback id and the new attempt's
@@ -454,7 +515,24 @@ impl MailOutbox {
                     matches_report,
                 )
             {
-                return Registration::Retry(Box::new(held.clone()));
+                let mut retry = held.clone();
+                let fresh = |set: &AttachedSet| {
+                    set.files
+                        .iter()
+                        .all(|f| LandedCache::fresh(f.landed_at, now))
+                };
+                if !replay.confirmed
+                    && let (Some(old), Some(new)) = (&held.attachments, &entry.attachments)
+                    && !fresh(old)
+                    && fresh(new)
+                    && old.identity() == new.identity()
+                    && retry.replace_uploads(locations(new))
+                {
+                    replay.remember_upload(old, new);
+                    *held = retry.clone();
+                    state.save();
+                }
+                return Registration::Retry(Box::new(retry));
             }
             return Registration::Conflict;
         }
@@ -478,6 +556,29 @@ impl MailOutbox {
         let state = self.state();
         let (_, replay) = state.entries.iter().find(|(held, _)| held == mail)?;
         Some((replay.source.clone(), replay.report.clone()))
+    }
+
+    pub(crate) fn confirmed_done(&self, mail: &OutboxMail) -> bool {
+        self.state()
+            .entries
+            .iter()
+            .any(|(held, replay)| held == mail && replay.confirmed)
+    }
+
+    // Only after a receiver conflict: it may have taken the previous upload
+    // before the sender lost the reply. Keep that version through a restart.
+    pub(crate) fn previous_upload(&self, mail: &OutboxMail) -> Option<OutboxMail> {
+        let mut state = self.state();
+        let (held, replay) = state
+            .entries
+            .iter_mut()
+            .find(|(held, replay)| held == mail && !replay.confirmed)?;
+        if !held.replace_uploads(replay.uploads.pop()?) {
+            return None;
+        }
+        let retry = held.clone();
+        state.save();
+        Some(retry)
     }
 
     /// Newest first. An empty list means the receiver already took the saved bytes.
@@ -525,6 +626,7 @@ impl MailOutbox {
             held.details.clone_from(accepted.1);
             replay.confirmed = true;
             replay.instructions.clear();
+            replay.uploads.clear();
             state.save();
         }
     }
@@ -556,6 +658,12 @@ impl MailOutbox {
             return;
         };
         if kept.details["kind"] == "done" {
+            if replay.confirmed && (kept.content != content || kept.details != *details) {
+                return;
+            }
+            if let Some(old) = &kept.attachments {
+                replay.remember_upload(old, attachments);
+            }
             replay.source.get_or_insert_with(|| kept.done_digest());
         }
         kept.content = content.to_owned();

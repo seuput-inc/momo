@@ -286,6 +286,9 @@ impl Host {
             .attachments
             .as_ref()
             .filter(|set| !set.files.is_empty())
+            && !self
+                .outbox()
+                .is_some_and(|outbox| outbox.confirmed_done(mail))
         {
             let (files, moved, changed) = self.rehome(tab_id, &set.files).await?;
             if changed {

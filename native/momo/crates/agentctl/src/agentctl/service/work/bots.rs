@@ -249,6 +249,45 @@ impl Host {
         images: &[Value],
         guidance: Option<String>,
     ) -> R<Option<MailAnswer>> {
+        let mut current = mail;
+        let mut prior;
+        loop {
+            match self
+                .send_done_upload(tab_id, current, images, guidance.clone())
+                .await
+            {
+                Err(error) if self.retry_conflict(tab_id, current, &error) => {
+                    let Some(previous) = self
+                        .outbox()
+                        .and_then(|outbox| outbox.previous_upload(current))
+                    else {
+                        return Err(error);
+                    };
+                    prior = previous;
+                    current = &prior;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn retry_conflict(&self, tab_id: &str, mail: &OutboxMail, error: &Fail) -> bool {
+        error.message().ends_with(REPORT_CONFLICT)
+            && self.state().tabs.iter().any(|tab| {
+                tab.tab_id == tab_id
+                    && tab.session_path.as_ref() == Some(&mail.session_path)
+                    && tab.device == mail.device
+            })
+            && !self.holds(&mail.session_path, mail.device.as_deref())
+    }
+
+    async fn send_done_upload(
+        &self,
+        tab_id: &str,
+        mail: &OutboxMail,
+        images: &[Value],
+        guidance: Option<String>,
+    ) -> R<Option<MailAnswer>> {
         let outbox = self
             .outbox()
             .ok_or_else(|| Fail::other("Missing report outbox"))?;
@@ -275,16 +314,7 @@ impl Host {
                     .send_mail_with(tab_id, &content, &details, mail.delivery, images)
                     .await
                 {
-                    Err(error) if error.message().ends_with(REPORT_CONFLICT) => {
-                        if !self.state().tabs.iter().any(|tab| {
-                            tab.tab_id == tab_id
-                                && tab.session_path.as_ref() == Some(&mail.session_path)
-                                && tab.device == mail.device
-                        }) || self.holds(&mail.session_path, mail.device.as_deref())
-                        {
-                            return Err(error);
-                        }
-                    }
+                    Err(error) if self.retry_conflict(tab_id, mail, &error) => {}
                     Ok(Some(answer)) => {
                         outbox.confirm_done(&mail.id, original, (&content, &details));
                         return Ok(Some(answer));

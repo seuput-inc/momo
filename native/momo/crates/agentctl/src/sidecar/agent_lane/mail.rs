@@ -1124,6 +1124,138 @@ mod tests {
         rereport(false, true, Rereport::Upload).await;
     }
 
+    #[derive(Clone, Copy)]
+    enum FirstHandoff {
+        Offline,
+        Confirmed,
+        LostReply,
+    }
+
+    async fn retry_expired_upload(first: FirstHandoff) {
+        use crate::agentctl::journal::attachments::UPLOAD_TTL_MS;
+        use crate::agentctl::service::work::mail_sender_with_upload;
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(Mutex::new(Vec::new()));
+        let receiver = Arc::new(Mutex::new(replay_receiver(
+            dir.path(),
+            false,
+            queues.clone(),
+        )));
+        let now = Arc::new(Mutex::new(1_800_000_000_000.0));
+        let uploads = Arc::new(AtomicUsize::new(0));
+        let initial = Arc::new(AtomicBool::new(true));
+        let open = || {
+            let clock = now.clone();
+            let paths = uploads.clone();
+            let receive = receiver.clone();
+            let initial = initial.clone();
+            mail_sender_with_upload(
+                &file,
+                false,
+                false,
+                None,
+                Arc::new(move || *clock.lock().unwrap()),
+                move || format!("/up/{}/result.txt", paths.fetch_add(1, Ordering::Relaxed)),
+                move |args| {
+                    if initial.swap(false, Ordering::Relaxed) {
+                        match first {
+                            FirstHandoff::Offline => return Err("offline".into()),
+                            FirstHandoff::LostReply => {
+                                receive.lock().unwrap()(args)?;
+                                return Err("lost reply".into());
+                            }
+                            FirstHandoff::Confirmed => {}
+                        }
+                    }
+                    receive.lock().unwrap()(args)
+                },
+            )
+        };
+        let args = json!({"kind":"done","id":"expired","text":"Original /up/0/result.txt\n완료\nResult: ok",
+            "attachments":[{"path":"/w/result.txt"}]});
+        let mut sender = open();
+        let sent = sender.run("work1", "momo_report", args.clone(), None).await;
+        let offline = matches!(first, FirstHandoff::Offline);
+        assert_eq!(sent.is_error, !matches!(first, FirstHandoff::Confirmed));
+        assert_eq!(queues.lock().unwrap().len(), usize::from(!offline));
+        let pending = sender.host.outbox().unwrap().pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].details["attachments"][0]["path"],
+            "/up/0/result.txt"
+        );
+        *now.lock().unwrap() += UPLOAD_TTL_MS + 1.0;
+        if !offline {
+            // Force the retry through the persisted outbox, not the live seen map.
+            sender.host.port().close();
+            sender = open();
+        }
+        let retry = sender.run("work1", "momo_report", args.clone(), None).await;
+        assert!(!retry.is_error, "{}", retry.text);
+        let expected = if offline {
+            "/up/1/result.txt"
+        } else {
+            "/up/0/result.txt"
+        };
+        if offline {
+            assert!(retry.text.contains(expected), "{}", retry.text);
+        } else {
+            assert!(retry.text.contains("already delivered"), "{}", retry.text);
+        }
+        let expected_body = pending[0]
+            .content
+            .split_once("\n</momo-mail>")
+            .unwrap()
+            .0
+            .replace(
+                "Attached: /up/0/result.txt",
+                &format!("Attached: {expected}"),
+            );
+        assert!(queues.lock().unwrap()[0].contains(&expected_body));
+        assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
+        sender.host.port().close();
+        let sender = open();
+        let pinned = sender.host.outbox().unwrap().pending().pop().unwrap();
+        assert_eq!(pinned.details["attachments"][0]["path"], expected);
+        assert_eq!(pinned.attachments.as_ref().unwrap().files[0].path, expected);
+        assert_eq!(
+            pinned.content.split_once("\n</momo-mail>").unwrap().0,
+            expected_body
+        );
+        assert_eq!(pinned.details["text"], args["text"]);
+        let again = sender.run("work1", "momo_report", args, None).await;
+        assert!(
+            !again.is_error && again.text.contains("already delivered"),
+            "{}",
+            again.text
+        );
+        assert_eq!(sender.host.outbox().unwrap().pending(), [pinned]);
+        accept_report(dir.path(), &pending[0].id);
+        sender.redeliver_mail_now().await;
+        assert!(sender.host.outbox().unwrap().pending().is_empty());
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_uses_new_path_before_receipt() {
+        retry_expired_upload(FirstHandoff::Offline).await;
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_preserves_confirmed_path() {
+        retry_expired_upload(FirstHandoff::Confirmed).await;
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_recovers_a_lost_reply() {
+        retry_expired_upload(FirstHandoff::LostReply).await;
+    }
+
     #[tokio::test]
     async fn done_rereport_new_tab_before_acceptance() {
         rereport(true, false, Rereport::NewTab { attached: false }).await;
