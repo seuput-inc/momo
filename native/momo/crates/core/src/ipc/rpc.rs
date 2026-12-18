@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::agent::{BackendId, ResumeHandle};
 use crate::ipc::{Handled, IpcContext};
 use crate::pool::{CommandTarget, PageTarget, TurnTicket};
 use crate::server::Fault;
@@ -141,6 +142,18 @@ pub(crate) async fn from_peer(
         )
     };
     let cmd = &mut payload["command"];
+    // Only the paired agent's transcript read carries this precondition. Strip
+    // it here so the normal page and lane checks still see the exact command.
+    let expected = match cmd
+        .as_object_mut()
+        .and_then(|m| m.remove("forAgentsSession"))
+    {
+        Some(Value::String(path)) if cmd["type"] == "get_transcript_page" && !path.is_empty() => {
+            Some(path)
+        }
+        Some(_) => return Err(blocked()),
+        None => None,
+    };
     if !peer_command(cmd)
         || matches!(
             cmd["type"].as_str(),
@@ -153,7 +166,6 @@ pub(crate) async fn from_peer(
             )
         )
         || crate::hub::desktop::host_only(&cmd["type"])
-        || cmd.get("forAgentsSession").is_some()
     {
         return Err(blocked());
     }
@@ -171,6 +183,15 @@ pub(crate) async fn from_peer(
     let original = cmd.get("id").cloned();
     let charge = held.clone().unwrap_or_else(|| format!("tab:{request_id}"));
     let metered = crate::hub::desktop::uses_model(cmd);
+    let agent_page = if let Some(path) = expected {
+        let tab = payload["tabId"].as_str().ok_or_else(blocked)?.to_owned();
+        let backend = visible_page_backend(&profile, win, &tab, &path)
+            .await
+            .ok_or_else(blocked)?;
+        Some((tab, path, backend))
+    } else {
+        None
+    };
     let dir = profile.clone();
     let submit = async move {
         if metered {
@@ -184,6 +205,16 @@ pub(crate) async fn from_peer(
         submit.await?
     }
     .unwrap_or_default();
+    // A page can finish after a session switch or a change to the hidden list.
+    // Never return its contents or vouch for the old session in that case.
+    if let Some((tab, path, backend)) = agent_page
+        && response["success"] == true
+    {
+        if visible_page_backend(&profile, win, &tab, &path).await != Some(backend) {
+            return Err(blocked());
+        }
+        response["forAgentsVerified"] = Value::String(path);
+    }
     if let Some(obj) = response.as_object_mut() {
         if let Some(id) = original {
             obj.insert("id".into(), id);
@@ -192,6 +223,55 @@ pub(crate) async fn from_peer(
         }
     }
     Ok(response)
+}
+
+/// Both the backend and the exact session must come from the authenticated
+/// host tab. A native id alone can name conversations on different backends.
+async fn page_backend(win: i64, tab: &str, path: &str) -> Option<BackendId> {
+    let rows = crate::tools::run_pool("tabsForWindow", json!({"win":win}))
+        .await
+        .ok()?;
+    let row = rows.as_array()?.iter().find(|row| row["tabId"] == tab)?;
+    if row["sessionPath"] != path || !row["device"].is_null() {
+        return None;
+    }
+    let backend = serde_json::from_value(row["backend"].clone()).ok()?;
+    if let Some(handle) = row.get("resumeHandle")
+        && (handle["backend"] != row["backend"]
+            || (backend != BackendId::Omp && handle["nativeId"] != path))
+    {
+        return None;
+    }
+    Some(backend)
+}
+
+async fn visible_page_backend(
+    profile: &std::path::Path,
+    win: i64,
+    tab: &str,
+    path: &str,
+) -> Option<BackendId> {
+    let backend = page_backend(win, tab, path).await?;
+    let hidden = || {
+        crate::sessions::ipc::peer::hidden_paths(&profile.join("prefs.json").to_string_lossy()).ok()
+    };
+    if backend == BackendId::Omp {
+        // A backend change can leave the previous provider id on the tab
+        // until its new session arrives. It never identifies an omp file.
+        return (!crate::schedules::rules::native_session_id(path)
+            && !hidden()?.iter().any(|file| file == path))
+        .then_some(backend);
+    }
+    let handle = ResumeHandle::new(backend, path);
+    let dir = profile.to_owned();
+    let journal =
+        tokio::task::spawn_blocking(move || crate::sessions::AgentPageJournal::open(&dir, &handle))
+            .await
+            .ok()??;
+    // A header read yields the hub. Recheck the binding and use the latest
+    // hidden list before dispatching the page or releasing its response.
+    (page_backend(win, tab, path).await? == backend && !journal.hidden(&hidden()?))
+        .then_some(backend)
 }
 
 fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) -> Handled {
@@ -876,6 +956,309 @@ mod tests {
         ] {
             assert!(!peer_read(&json!({"type":kind})));
         }
+    }
+
+    #[tokio::test]
+    async fn paired_agent_pages_require_the_current_visible_session_on_every_read() {
+        // The hub reserves desktop instance zero for the process lifetime. The
+        // existing peer loopback also opens it, so give this fixture its own hub.
+        const CHILD: &str = "MOMO_TEST_PEER_TRANSCRIPT";
+        let profile = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "ipc::rpc::tests::paired_agent_pages_require_the_current_visible_session_on_every_read"])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", profile.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        crate::server::registry();
+        let (events, _keep, _frames) = crate::server::Events::capture();
+        let seen = crate::pool::peer::test_owner(events, profile.path().into()).await;
+        let dir = profile.path().to_owned();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        crate::hub::post(move || {
+            crate::hub::spawn(async move {
+                check_paired_pages(&dir, seen).await;
+                tx.send(()).unwrap();
+            });
+        });
+        rx.await.unwrap();
+        crate::pool::peer::test_close().await;
+    }
+
+    async fn bind_paired_tab(backend: Option<BackendId>, file: &str) {
+        use crate::tools::run_pool;
+        let selection = json!({"win":7,"tab":"paired-holder","backend":backend,
+            "accountId":backend.map(|_| "synthetic"),"rollback":true});
+        assert_eq!(
+            run_pool("recordTabSelection", selection).await.unwrap(),
+            true
+        );
+        if let Some(backend) = backend.filter(|b| b.uses_session_cli()) {
+            let handle = ResumeHandle::new(backend, file);
+            run_pool(
+                "feed",
+                json!({"tab":"paired-holder","event":"resumeHandle","payload":handle}),
+            )
+            .await
+            .unwrap();
+        } else {
+            run_pool(
+                "noteSessionFile",
+                json!({"tab":"paired-holder","file":file}),
+            )
+            .await
+            .unwrap();
+        }
+    }
+
+    async fn blocked_after_dispatch(
+        read: impl Future<Output = Result<Value, Fault>>,
+        seen: &mut tokio::sync::mpsc::UnboundedReceiver<Value>,
+        change: impl Future<Output = ()>,
+    ) {
+        // The fake lane signals before replying. Stop polling the read at that
+        // boundary so the change always precedes the host's response check.
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            request = seen.recv() => assert_eq!(request.unwrap()["command"]["type"], "get_transcript_page"),
+            result = &mut read => panic!("read finished before dispatch: {result:?}"),
+        }
+        change.await;
+        assert_eq!(read.await.unwrap_err().code, "remote_blocked");
+    }
+
+    async fn check_paired_pages(
+        profile: &std::path::Path,
+        mut seen: tokio::sync::mpsc::UnboundedReceiver<Value>,
+    ) {
+        use crate::agent::journal::{
+            JournalHeader, JournalStore, cli_journal_id, new_pending_handle,
+        };
+        use crate::agent::{DirectApiProvider, ProviderCliKind};
+        use crate::sessions::journal_ref;
+        let prefs = profile.join("prefs.json");
+        let mut host = ctx(None, None);
+        host.user_data = Some(profile.into());
+        host.caller.device_id = Some("paired".into());
+        let send = |command: Value| {
+            let payload = json!({"tabId":"paired-holder","command":command});
+            from_peer(host.clone(), 7, payload, "read".into())
+        };
+        let path = "/test/held.jsonl";
+        bind_paired_tab(Some(BackendId::Omp), path).await;
+        let page = json!({"type":"get_transcript_page","id":"p1","fromEnd":true,"limit":8,"imageRefs":true});
+        let mut marked = page.clone();
+        marked["forAgentsSession"] = json!(path);
+        assert!(!peer_command(&marked));
+        let reply = send(marked.clone()).await.unwrap();
+        assert_eq!(reply["success"], true);
+        assert_eq!(reply["id"], "p1");
+        assert_eq!(reply["forAgentsVerified"], path);
+        assert_eq!(seen.try_recv().unwrap(), json!({"gui":true,"command":page}));
+
+        // Fail closed if the host can no longer read its visibility settings.
+        std::fs::create_dir(&prefs).unwrap();
+        assert_eq!(
+            send(marked.clone()).await.unwrap_err().code,
+            "remote_blocked"
+        );
+        std::fs::remove_dir(&prefs).unwrap();
+
+        for (key, value) in [
+            ("forAgentsSession", Value::Null),
+            ("forAgentsSession", json!(true)),
+            ("forAgentsSession", json!("")),
+            ("forAgentsSession", json!("/test/previous.jsonl")),
+            ("type", json!("get_state")),
+            ("type", json!("get_settings_schema")),
+            ("type", json!("read_image_blob")),
+            ("type", json!("agent_control_item_mail")),
+            ("type", json!("agent_control_worker")),
+            ("type", json!("agent_control_aside")),
+            ("itemTab", json!("other")),
+            ("itemFirst", json!(false)),
+            ("id", json!("gui-m-1")),
+            ("forAgentsVerified", json!(path)),
+        ] {
+            let mut invalid = marked.clone();
+            invalid[key] = value;
+            assert_eq!(send(invalid).await.unwrap_err().code, "remote_blocked");
+        }
+        assert!(seen.try_recv().is_err());
+        // The host checks older pages again even after one succeeded.
+        let older = json!({"type":"get_transcript_page","cursor":"older","limit":8,"forAgentsSession":path});
+        let reply = send(older.clone()).await.unwrap();
+        assert_eq!(reply["forAgentsVerified"], path);
+        assert_eq!(
+            seen.try_recv().unwrap()["command"],
+            json!({"type":"get_transcript_page","cursor":"older","limit":8})
+        );
+        let hide = |values| {
+            crate::prefs::set(prefs.to_str().unwrap(), "sidebar.agentHidden", values).unwrap()
+        };
+        hide(json!([path]));
+        assert_eq!(send(older).await.unwrap_err().code, "remote_blocked");
+        assert_eq!(send(marked).await.unwrap_err().code, "remote_blocked");
+        assert!(seen.try_recv().is_err());
+
+        // Hiding a session from agents does not hide it from its paired viewer.
+        let viewer = send(page.clone()).await.unwrap();
+        assert_eq!(viewer["success"], true);
+        assert!(viewer.get("forAgentsVerified").is_none());
+        assert_eq!(seen.try_recv().unwrap()["command"], page);
+
+        // The tab holds the provider id, whereas the sidebar hides a journal
+        // address. Either may also still refer to the provisional conversation.
+        let store = JournalStore::new(profile.join("agent-journals"));
+        let native = "550e8400-e29b-41d4-a716-446655440256";
+        let mut provider = page.clone();
+        provider["forAgentsSession"] = json!(native);
+        for kind in [
+            ProviderCliKind::Codex,
+            ProviderCliKind::ClaudeCode,
+            ProviderCliKind::Antigravity,
+        ] {
+            let backend = BackendId::ProviderCli(kind);
+            bind_paired_tab(Some(backend), native).await;
+            let journal = cli_journal_id(backend, native);
+            let pending = new_pending_handle(backend).unwrap();
+            let mut header = JournalHeader::new(&journal, backend);
+            header
+                .metadata
+                .insert("catalogNativeId".into(), native.into());
+            header
+                .metadata
+                .insert("previousPendingId".into(), pending.native_id.clone());
+            store.create_new(&header).unwrap();
+            hide(json!([path]));
+            assert_eq!(
+                send(provider.clone()).await.unwrap()["forAgentsVerified"],
+                native
+            );
+            assert_eq!(seen.try_recv().unwrap()["command"], page);
+            for alias in [
+                journal_ref(backend, &journal),
+                native.to_owned(),
+                journal_ref(backend, &pending.journal_id().unwrap()),
+                pending.native_id,
+            ] {
+                hide(json!([alias]));
+                assert_eq!(
+                    send(provider.clone()).await.unwrap_err().code,
+                    "remote_blocked",
+                    "{kind} {alias}"
+                );
+                assert!(seen.try_recv().is_err());
+                hide(json!([]));
+                blocked_after_dispatch(send(provider.clone()), &mut seen, async {
+                    hide(json!([alias]))
+                })
+                .await;
+            }
+        }
+
+        // Reusing the same id on a different backend also replaces the session.
+        hide(json!([]));
+        let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+        for id in [native, "other-thread"] {
+            blocked_after_dispatch(
+                send(provider.clone()),
+                &mut seen,
+                bind_paired_tab(Some(codex), id),
+            )
+            .await;
+        }
+        // The resume handle still names other-thread. A matching file alone
+        // cannot identify this conversation while a switch is under way.
+        crate::tools::run_pool(
+            "noteSessionFile",
+            json!({"tab":"paired-holder","file":native}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            send(provider.clone()).await.unwrap_err().code,
+            "remote_blocked"
+        );
+        // Even an empty hidden list cannot vouch for an unverified journal.
+        let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        for (id, backend, recorded) in [
+            ("wrong-backend", claude, Some("wrong-backend")),
+            ("wrong-id", codex, Some(native)),
+            ("no-id", codex, None),
+        ] {
+            let mut header = JournalHeader::new(cli_journal_id(codex, id), backend);
+            if let Some(recorded) = recorded {
+                header
+                    .metadata
+                    .insert("catalogNativeId".into(), recorded.into());
+            }
+            store.create_new(&header).unwrap();
+        }
+        std::fs::write(
+            store
+                .path_for(&cli_journal_id(codex, "unreadable"))
+                .unwrap(),
+            b"broken",
+        )
+        .unwrap();
+        for id in [
+            "missing",
+            "unreadable",
+            "wrong-backend",
+            "wrong-id",
+            "no-id",
+        ] {
+            bind_paired_tab(Some(codex), id).await;
+            provider["forAgentsSession"] = json!(id);
+            assert_eq!(
+                send(provider.clone()).await.unwrap_err().code,
+                "remote_blocked",
+                "{id}"
+            );
+        }
+        assert!(seen.try_recv().is_err());
+
+        // Direct API handles name the journal itself. Losing that proof
+        // during a read must also withhold the answer.
+        let direct = BackendId::DirectApi(DirectApiProvider::Anthropic);
+        let file = store
+            .create_new(&JournalHeader::new("direct-test", direct))
+            .unwrap();
+        let id = crate::agent::journal::format_direct_resume_id("direct-test");
+        bind_paired_tab(Some(direct), &id).await;
+        provider["forAgentsSession"] = json!(id);
+        assert_eq!(
+            send(provider.clone()).await.unwrap()["forAgentsVerified"],
+            id
+        );
+        assert_eq!(seen.try_recv().unwrap()["command"], page);
+        blocked_after_dispatch(send(provider.clone()), &mut seen, async {
+            std::fs::remove_file(file).unwrap()
+        })
+        .await;
+
+        // Clearing the account leaves this fixture waiting for a selection.
+        // Check that last, while the original provider journal still exists.
+        provider["forAgentsSession"] = json!(native);
+        for backend in [Some(BackendId::Omp), None] {
+            bind_paired_tab(backend, native).await;
+            assert_eq!(
+                send(provider.clone()).await.unwrap_err().code,
+                "remote_blocked"
+            );
+        }
+        assert!(seen.try_recv().is_err());
     }
 
     #[test]

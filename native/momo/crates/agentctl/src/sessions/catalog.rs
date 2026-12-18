@@ -186,7 +186,7 @@ pub(super) struct Lookup {
     hidden: Vec<String>,
 }
 
-fn resume(header: &JournalHeader, accounts: &HashMap<String, BackendId>) -> Option<ResumeHandle> {
+fn journal_native_id(header: &JournalHeader) -> Option<String> {
     let native = match header.backend {
         BackendId::DirectApi(_) => format_direct_resume_id(&header.journal_id),
         BackendId::ProviderCli(_) => header.metadata.get("catalogNativeId")?.clone(),
@@ -195,6 +195,11 @@ fn resume(header: &JournalHeader, accounts: &HashMap<String, BackendId>) -> Opti
     if AdapterRegistry::journal_id(header.backend, &native).as_deref() != Some(&header.journal_id) {
         return None;
     }
+    Some(native)
+}
+
+fn resume(header: &JournalHeader, accounts: &HashMap<String, BackendId>) -> Option<ResumeHandle> {
+    let native = journal_native_id(header)?;
     // An older header may prove the conversation but not the owning account.
     let account = header.metadata.get("accountId")?.clone();
     if accounts.get(&account) != Some(&header.backend) {
@@ -296,6 +301,27 @@ fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool
             || AdapterRegistry::journal_id(header.backend, key).as_deref()
                 == Some(&header.journal_id)
     })
+}
+
+/// A paired agent page needs proof of the live conversation even when nothing
+/// is hidden. Load only its header, then test the latest preferences on the hub.
+pub struct AgentPageJournal(JournalHeader);
+
+impl AgentPageJournal {
+    pub fn open(profile: &Path, handle: &ResumeHandle) -> Option<Self> {
+        if !crate::schedules::rules::native_session_id(&handle.native_id) {
+            return None;
+        }
+        let store = JournalStore::new(profile.join("agent-journals"));
+        let path = journal_ref(handle.backend, &handle.journal_id()?);
+        let header = referenced_header(&store, &path)?;
+        (journal_native_id(&header)? == handle.native_id).then_some(Self(header))
+    }
+
+    pub fn hidden(&self, hidden: &[String]) -> bool {
+        let path = journal_ref(self.0.backend, &self.0.journal_id);
+        journal_hidden(hidden, &path, &self.0)
+    }
 }
 
 /// An agent can ask for a registered Home before it has a list row. Apply
