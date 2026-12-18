@@ -29,8 +29,7 @@ import { closeBrowser, hitSizes, launchBrowser, variants } from "./harness";
 
 const captures = process.env.MOMO_PHONE_COMPOSER;
 /**
- * The idle chrome (header 36 px, the work strip's two lines, the composer) at 390x844 without suggestions: measured
- * (20.9 % since the phone strip says a line per running thing), plus one point.
+ * The idle chrome at 390x844 without suggestions includes the header, the composer and its work rail.
  */
 const PHONE_CHROME_MAX = 0.219;
 /** The transcript left above a 336 px keyboard under the same chrome: measured (295.5 px), less a few. */
@@ -214,6 +213,15 @@ async function boxOf(locator: Locator): Promise<Box> {
 	return box;
 }
 
+/** The work rail is now the first line inside the border. Budget it separately from the field and toolbar. */
+async function expectComposerHeight(page: Page, contentLimit: number): Promise<Box> {
+	const box = await boxOf(page.locator(".omp-composer-box"));
+	const rail = await boxOf(page.locator("[data-work-rail-line]"));
+	expect(rail.height).toBe(36);
+	expect(box.height - rail.height).toBeLessThanOrEqual(contentLimit);
+	return box;
+}
+
 /** The chrome around the transcript: what the header, work strip and composer take of the screen. */
 async function chromePx(page: Page): Promise<{ transcript: number; chrome: number; share: number; visible: number }> {
 	const visible = page.viewportSize()?.height ?? 0;
@@ -310,9 +318,7 @@ for (const engine of ENGINES) {
 						// Every composer control is inside the box: no status row, no ⋯ fold toggle.
 						await expect(page.locator("[data-run-more]")).toHaveCount(0);
 						await expect(page.locator("[data-status-row]")).toHaveCount(0);
-						const box = await boxOf(page.locator(".omp-composer-box"));
-						console.log(`phone composer box ${box.height}px`);
-						expect(box.height).toBeLessThanOrEqual(90);
+						const box = await expectComposerHeight(page, 90);
 						const plusBox = await boxOf(plus(page));
 						const moreBox = await boxOf(runChip(page));
 						const modelBox = await boxOf(modelChip(page));
@@ -590,8 +596,16 @@ for (const engine of ENGINES) {
 						await expect(page.locator("[data-delegation-option]").first()).toBeAttached();
 						await page.keyboard.press("Escape");
 						await keyboardUp(page, 190);
+						await expect(page.locator(".omp-next-chips")).toBeVisible();
 						const box = await boxOf(page.locator(".omp-composer-box"));
 						expect(box.y + box.height).toBeLessThanOrEqual(190 + 1);
+						await field(page).fill("a\nb\nc");
+						const send = sendSlot(page).locator('[data-send-state="send"]');
+						await expect(send).toBeEnabled();
+						await expect(page.locator(".omp-next-chips[data-away]")).toHaveJSProperty("offsetHeight", 0);
+						await capture(page, "landscape-multiline", engine, theme, lang);
+						await expect(page.locator(".omp-composer-box")).toBeInViewport({ ratio: 1 });
+						await expect(send).toBeInViewport({ ratio: 1 });
 					} finally {
 						await page.context().close();
 					}
@@ -621,31 +635,22 @@ for (const engine of ENGINES) {
 				test("reaches every control with a finger: 44 px where nothing is adjacent, no tap stolen from the row", async () => {
 					const page = await openPhone(engine, { lang, theme, stt: true });
 					try {
-						const reach = async (locator: Locator, label: string, min: number) => {
-							for (const size of await hitSizes(locator)) {
-								expect(size.hit.width, `${label} ${size.label} width`).toBeGreaterThanOrEqual(min);
-								expect(size.hit.height, `${label} ${size.label} height`).toBeGreaterThanOrEqual(min);
-							}
-						};
-						// Every composer control is drawn 44 px on a phone (the owner's decision, 25 Nov 2026), so each is its
-						// own 44 px target without taking a neighbour's tap.
-						for (const [locator, label] of [
-							[plus(page), "+"],
-							[contextRing(page), "context ring"],
-							[sendSlot(page).locator("button"), "Send/mic"],
-							[runChip(page), "Run chip"],
-							[modelChip(page), "model chip"],
+						// The leading pair share a 2 px gap to leave room for the model name (#244).
+						for (const [locator, width] of [
+							[plus(page), 36],
+							[runChip(page), 36],
+							[contextRing(page), 44],
+							[sendSlot(page).locator("button"), 44],
+							[modelChip(page), 44],
 						] as const) {
-							await reach(locator, label, 44);
-							for (const size of await hitSizes(locator))
-								expect(size.visual.height, `${label} drawn height`).toBeGreaterThanOrEqual(43.5);
-						}
-						for (const locator of [
-							plus(page),
-							sendSlot(page).locator("button").first(),
-							runChip(page),
-							modelChip(page),
-						]) {
+							const sizes = await hitSizes(locator);
+							expect(sizes.length).toBeGreaterThan(0);
+							for (const { visual, hit, label } of sizes) {
+								expect(hit.width, `${label} width`).toBeGreaterThanOrEqual(width);
+								expect(hit.height, `${label} height`).toBeGreaterThanOrEqual(44);
+								if (width === 36) expect(visual.width, `${label} drawn width`).toBe(34);
+								expect(visual.height, `${label} drawn height`).toBeGreaterThanOrEqual(43.5);
+							}
 							// The row scrolls sideways: a control past its edge is scrolled to first, as a finger would.
 							await locator.first().scrollIntoViewIfNeeded();
 							expect(await ownShare(locator)).toBe(1);
@@ -655,14 +660,12 @@ for (const engine of ENGINES) {
 					}
 				});
 
-				test("holds twenty pictures in one scrolling row (a box of 154 px or less) and types at 40 ms or less on a 4x slower CPU", async () => {
+				test("holds twenty pictures in one scrolling row and types at 40 ms or less on a 4x slower CPU", async () => {
 					const page = await openPhone(engine, { lang, theme });
 					try {
 						await attach(page, 20);
 						await expect(page.locator(".omp-attach-strip")).toBeVisible();
-						const box = await boxOf(page.locator(".omp-composer-box"));
-						// 150 until the controls row was drawn 44 px (the owner's decision, 25 Nov 2026): the box is 4 px taller.
-						expect(box.height, "20 pictures").toBeLessThanOrEqual(154);
+						await expectComposerHeight(page, 154);
 						await capture(page, "attachments", engine, theme, lang);
 						if (engine.type === chromium) {
 							const cdp = await page.context().newCDPSession(page);

@@ -28,6 +28,16 @@ export async function phonePaired(page: Page): Promise<void> {
 		.toBe(true);
 }
 
+/** On the web, opening a session in a new window selects it on this page via the same store as the drawer. */
+export async function viewPhoneSession(page: Page, cwd: string, sessionPath: string | null | undefined): Promise<void> {
+	if (!sessionPath) throw new Error("Expected a saved desktop session");
+	expect(await page.evaluate(args => window.omp.sessions.openInNewWindow(args), { cwd, sessionPath })).toBe(true);
+	await expect
+		.poll(() => page.evaluate(async () => (await window.omp.tabs.list()).find(tab => tab.active)?.sessionPath))
+		.toBe(sessionPath);
+	await expect(page.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
+}
+
 /**
  * Every main-frame load of the phone's page from now on (status, type, path) and each navigation, for an
  * attachment when a step meets one it did not expect. Seen on hosted runners only, in WebKit: a page that passed

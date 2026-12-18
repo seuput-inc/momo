@@ -1463,6 +1463,11 @@ html[data-input="touch"] .omp-work-head-side {
 	--hit-gap-y: 12px;
 }
 
+/* On touch, Copy follows the chevron. Its 6 px reach needs more than the 4 px gap between them. */
+html[data-input="touch"] .omp-work-head-side .omp-work-copy ~ .omp-execution-group-header--embedded {
+	margin-inline-end: var(--sc-space-1);
+}
+
 html[data-input="touch"] .omp-work-head-side .omp-work-copy {
 	--hit-gap-x: 12px;
 	margin-inline-end: 4px;

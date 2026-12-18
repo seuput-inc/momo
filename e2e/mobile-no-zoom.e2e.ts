@@ -99,12 +99,12 @@ test("two fingers zoom a picture in the viewer, never the page, and one finger t
 	const center = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
 	const cdp = await context.newCDPSession(page);
 	await cdp.send("Input.synthesizePinchGesture", { ...center, scaleFactor: 2.5, gestureSourceType: "touch" });
-	await page.waitForTimeout(300);
+	await expect(viewer).toHaveAttribute("data-pinch-zoomed", "true");
 	expect(await page.evaluate(() => window.visualViewport?.scale ?? 1), "the page").toBe(1);
 	const zoomed = await imageScale();
 	expect(zoomed.scale).toBeGreaterThan(1.8);
-	// A tap does not drop the zoom into actual size: the pinch's own lift is no click.
-	await expect(viewer).toHaveAttribute("aria-pressed", "false");
+	// Both actual size and pinch zoom offer a return to fit. The pinch must keep its own scale.
+	await expect(viewer).toHaveAttribute("aria-pressed", "true");
 
 	await cdp.send("Input.synthesizeScrollGesture", {
 		...center,
@@ -113,10 +113,9 @@ test("two fingers zoom a picture in the viewer, never the page, and one finger t
 		gestureSourceType: "touch",
 		speed: 400,
 	});
-	await page.waitForTimeout(300);
+	await expect.poll(async () => (await imageScale()).x).toBeGreaterThan(zoomed.x + 40);
 	const moved = await imageScale();
 	expect(moved.scale).toBeCloseTo(zoomed.scale, 2);
-	expect(moved.x).toBeGreaterThan(zoomed.x + 40);
 	expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBe(1);
 
 	// Closing and opening again starts from the fit.

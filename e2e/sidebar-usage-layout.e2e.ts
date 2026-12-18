@@ -4,24 +4,25 @@
  * cap, wrapping and clipping that linkedom cannot; the popover's behaviour stays in components/usage/UsagePanel.test.tsx.
  * The same made-up reports feed the fake omp's blocked-account parity sheet.
  */
-import { createServer as createNetServer } from "node:net";
 import * as path from "node:path";
-import { chromium, expect, test } from "@playwright/test";
+import { chromium, expect, type Page, test } from "@playwright/test";
 import { createServer } from "vite";
+import { freePort } from "./fixture/test-ports";
 
-// One test owns its server and browser, so no fixture state crosses tests or workers.
-test("the status bar's usage popover shows all three sign-ins and their windows above the bar", async () => {
-	const probe = createNetServer();
-	const listening = Promise.withResolvers<void>();
-	probe.once("error", listening.reject);
-	probe.listen(0, "127.0.0.1", listening.resolve);
-	await listening.promise;
-	const address = probe.address();
-	if (typeof address !== "object" || !address) throw new Error("expected a listening port");
-	const port = address.port;
-	const closed = Promise.withResolvers<void>();
-	probe.close(error => (error ? closed.reject(error) : closed.resolve()));
-	await closed.promise;
+// Keep the active sign-in as the representative, even when its allowance is exhausted.
+async function focusOmp(page: Page): Promise<void> {
+	await page.locator("[data-status-usage]").waitFor();
+	await page.evaluate(() => {
+		const store = window.__stores!.tabs;
+		const { tabs, activeTabId } = store.getState() as { tabs: { id: string }[]; activeTabId: string };
+		store.setState({
+			tabs: tabs.map(tab => (tab.id === activeTabId ? { ...tab, accountId: "acct_omp_host" } : tab)),
+		});
+	});
+}
+
+test("the status bar's usage popover shows the active sign-in and its windows above the bar", async () => {
+	const port = await freePort();
 	const server = await createServer({
 		configFile: path.resolve("vite.harness.config.ts"),
 		server: { host: "127.0.0.1", port, strictPort: true },
@@ -33,6 +34,7 @@ test("the status bar's usage popover shows all three sign-ins and their windows 
 		const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
 		await page.addInitScript(() => localStorage.setItem("omp.sidebarWidth", "227"));
 		await page.goto(`http://127.0.0.1:${port}/harness.html?theme=dark&lang=ko&usage=blocked&platform=darwin`);
+		await focusOmp(page);
 		await page.locator("[data-status-usage]").click();
 		const block = page.locator('[data-usage-panel="popover"]');
 		const scroller = block.locator("[data-usage-rows]");
@@ -94,6 +96,7 @@ test("the status bar's usage popover shows all three sign-ins and their windows 
 		await detail.locator("[data-usage-detail-back]").click();
 		await expect(block).toBeVisible();
 		await page.goto(`http://127.0.0.1:${port}/harness.html?theme=dark&lang=ko&usage=windows&platform=darwin`);
+		await focusOmp(page);
 		await page.locator("[data-status-usage]").click();
 		const wideLast = rows.last();
 		await wideLast.scrollIntoViewIfNeeded();

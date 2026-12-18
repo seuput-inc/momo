@@ -11,7 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { exitApp, launchApp, variants } from "./harness";
-import { closeSidePanel, dockedPanel, openWorkBoard, workRail } from "./work-rail";
+import { closeSidePanel, dockedPanel, openWorkBoardZone, workRail } from "./work-rail";
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -137,11 +137,14 @@ for (const language of variants(["en", "ko"] as const))
 				await expect(page.locator('[data-dock-card="todo"]')).toBeHidden();
 				await capture("narrow");
 
-				// The rail's chevron opens the board above the composer, with the running agents and the plan.
-				await openWorkBoard(page);
+				// The rail opens a summary. Unfold each section to read its rows.
+				await openWorkBoardZone(page, "now");
 				await expect(board).toBeVisible();
-				await expect(board.getByRole("heading", { name: text.now, exact: true })).toBeVisible();
+				await expect(
+					board.getByRole("heading").getByRole("button", { name: text.now, exact: true }),
+				).toHaveAttribute("aria-expanded", "true");
 				await expect(board.locator('[data-board-agent="sa-explore"]')).toContainText("Map the settings code");
+				await openWorkBoardZone(page, "plan");
 				await expect(board.locator('[data-board-section="plan"]')).toContainText("Fixture task 1");
 				const boardBox = await board.boundingBox();
 				if (!boardBox) throw new Error("expected the board");
@@ -180,7 +183,7 @@ test("a 30-task plan's bar stays left of its count, and the count stays in the p
 					document.documentElement.style.setProperty("--gui-font-size", scaled);
 				}, fontSize);
 				await page.setViewportSize({ width, height: 900 });
-				const board = await openWorkBoard(page);
+				const board = await openWorkBoardZone(page, "plan");
 				await expect(board, `board open at ${width} px, ${fontSize} px text`).toBeVisible();
 				await expect(board.locator(".omp-work-board-progress")).toContainText("15/30");
 				const geometry = await board.locator('[data-board-section="plan"] .omp-work-board-title').evaluate(head => {
@@ -232,18 +235,21 @@ for (const language of variants(["en", "ko"] as const))
 				const strip = page.locator("[data-status-usage]");
 				const panel = page.locator('[data-usage-panel="popover"]');
 				const rows = panel.locator("[data-usage-entry]");
-				// No footer usage block on a desktop window, and the strip stands with its label before anything is measured.
+				// The strip has an accessible name even while only the activity icon is visible.
 				await expect(page.locator("[data-rail-pin='usage']")).toHaveCount(0);
-				await expect(strip).toContainText(language === "en" ? "Usage" : "사용");
+				await expect(strip).toBeVisible();
+				await expect(strip).toHaveAccessibleName(
+					language === "en" ? "Usage of every account" : "모든 계정의 사용량",
+				);
 
 				// Providers the fixture adds with each count, and the sign-ins they hold in all.
 				for (const count of [1, 2, 3, 5]) {
 					await fixture(page, `fixture:usage-accounts:${count}`);
-					await page.reload();
-					await page.waitForFunction(() => window.omp?.rpc != null);
-					await expect(page.locator("[data-usage-chip]").first()).toBeVisible();
 					await strip.click();
+					// Re-read the running fixture's accounts, including when the previous overview is cached.
+					await panel.locator("[data-usage-refresh]").click();
 					await expect(rows).toHaveCount(count);
+					await expect(strip.locator("[data-usage-chip]").first()).toBeVisible();
 					// Most used first (the default order): the fixture gives each later provider more.
 					await expect(panel.locator("[data-usage-sort]")).toHaveAttribute("data-usage-sort", "usage:desc");
 					// Detailed: each row's windows with their share; the reset rides the row's title.

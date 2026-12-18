@@ -580,6 +580,31 @@ test("responsive smoke 1280×480 desktop: a stack of toasts taller than the wind
 	await page.context().close();
 });
 
+test("responsive audit: rounded controls keep their edges and a shortened summary keeps its full name", async () => {
+	if (!browser) throw new Error("the browser is not up");
+	const look = PHONE_LANDSCAPE;
+	const page = await browser.newPage({ viewport: { width: look.width, height: look.height }, hasTouch: true });
+	await page.setContent(`<!doctype html><body style="margin:50px">
+		<button aria-label="Edited 1 file and ran 1 command" style="width:120px;height:44px;border-radius:16px">
+			<span class="omp-execution-group-summary">
+				<span class="omp-summary-part" style="display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Edited 1 file and ran 1 command</span>
+			</span>
+		</button>
+	</body>`);
+	const findings = async () =>
+		(await measure(page, look)).filter(issue => issue.kind === "stolen-tap" || issue.kind === "truncated");
+	expect(await findings()).toEqual([]);
+	await page.evaluate(() => {
+		document.querySelector("button")?.removeAttribute("aria-label");
+		document.body.insertAdjacentHTML(
+			"beforeend",
+			'<button style="position:absolute;left:165px;top:50px;width:44px;height:44px">Next</button>',
+		);
+	});
+	expect((await findings()).map(issue => issue.kind)).toEqual(["truncated", "stolen-tap"]);
+	await page.close();
+});
+
 /**
  * The audit judges a popover inside a scroller by what the scroller lets through, on the axes it scrolls only: a toast
  * scrolled past the bottom of its stack is reachable, but a fixed dialog escapes the scroller around it and a box

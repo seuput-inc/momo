@@ -165,14 +165,14 @@ test("a session no window shows keeps its sidebar row current: subagents, run st
 		await send(desk, back, { type: "prompt", message: "fixture running" });
 		await expect(backRow).toHaveAttribute("data-signal", "running", { timeout: 15_000 });
 		await send(desk, back, { type: "bash", command: "fixture:subagents" });
-		await expect.poll(() => running(backRow), { timeout: 15_000 }).toBe(2);
+		await runningBecomes(desk, backRow, back, 2);
 		expect(await running(frontRow)).toBe(0);
 		await captureTo(CAPTURES, desk, "desktop-1-subagents-running");
 
 		// A page that loads while they run reads them at once.
 		await desk.reload();
 		await desk.waitForFunction(() => window.omp?.rpc != null);
-		await expect.poll(() => running(backRow), { timeout: 15_000 }).toBe(2);
+		await runningBecomes(desk, backRow, back, 2);
 		expect((await tabsOf(desk)).find(tab => tab.active)?.tabId).toBe(shown);
 		expect(await running(frontRow)).toBe(0);
 
@@ -201,7 +201,7 @@ test("a session no window shows keeps its sidebar row current: subagents, run st
 		await frontRow.click();
 		await expect.poll(async () => (await tabsOf(desk)).find(tab => tab.active)?.tabId).toBe(shown);
 		await send(desk, back, { type: "bash", command: "fixture:subagents" });
-		await expect.poll(() => running(backRow), { timeout: 15_000 }).toBe(2);
+		await runningBecomes(desk, backRow, back, 2);
 		expect(await running(frontRow)).toBe(0);
 		await captureTo(CAPTURES, desk, "desktop-4-split-unfocused");
 		for (const id of ["sa-explore", "sa-nested"])
@@ -247,13 +247,13 @@ test("a session no window shows keeps its sidebar row current: subagents, run st
 		const shownRow = await rowOf(phone, drawer, phoneFront);
 		await expect(hiddenRow).toBeVisible({ timeout: 30_000 });
 		await send(phone, phoneBack, { type: "bash", command: "fixture:subagents" });
-		await expect.poll(() => running(hiddenRow), { timeout: 15_000 }).toBe(2);
+		await runningBecomes(phone, hiddenRow, phoneBack, 2);
 		expect(await running(shownRow)).toBe(0);
 		await captureTo(CAPTURES, phone, "phone-1-subagents-running");
 		await send(phone, phoneBack, { type: "bash", command: "fixture:subagents:finish:sa-explore" });
-		await expect.poll(() => running(hiddenRow), { timeout: 15_000 }).toBe(1);
+		await runningBecomes(phone, hiddenRow, phoneBack, 1);
 		await send(phone, phoneBack, { type: "bash", command: "fixture:subagents:finish:sa-nested" });
-		await expect.poll(() => running(hiddenRow), { timeout: 15_000 }).toBe(0);
+		await runningBecomes(phone, hiddenRow, phoneBack, 0);
 		// The page goes to the background while the session works, every time (the owner's report, 7 Nov 2026: a paired
 		// host's session on the phone, its row with no count until tapped): the computer drops a hidden page's stream
 		// pushes, these subagents' starts among them. Back in front, the row counts them with no tap. The first time, the
@@ -277,7 +277,7 @@ test("a session no window shows keeps its sidebar row current: subagents, run st
 			// They end while the page is in front: the count goes with them.
 			for (const id of ["sa-explore", "sa-nested"])
 				await send(phone, phoneBack, { type: "bash", command: `fixture:subagents:finish:${id}` });
-			await expect.poll(() => running(hiddenRow), { timeout: 15_000 }).toBe(0);
+			await runningBecomes(phone, hiddenRow, phoneBack, 0);
 		}
 		await context.close();
 	} finally {

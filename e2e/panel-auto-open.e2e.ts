@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import { exitApp, launchApp } from "./harness";
+import { dockedPanel } from "./work-rail";
 
 // The side panel opening by itself on the fake omp's `fixture flow` run, which is opt-in (`autoOpenChanges`
 // off by default): with the switch on, a turn that edited files opens Changes at its end, never mid-stream,
@@ -44,7 +45,8 @@ async function launch(root: string, prefs: Record<string, unknown> = {}): Promis
 		profile: root,
 	});
 	const page = await app.firstWindow();
-	await page.setViewportSize({ width: 1440, height: 900 });
+	// A wide window opens Work on its own. Start below that threshold to isolate the opt-in edit rule.
+	await page.setViewportSize({ width: 1000, height: 900 });
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect
 		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
@@ -66,17 +68,22 @@ function driver(page: Page, tab: string) {
 		const input = page.locator("textarea").first();
 		await input.fill("fixture flow");
 		await input.press("Enter");
-		await page.waitForTimeout(300);
+		// The composer can show Stop before the fixture receives its prompt.
+		await expect
+			.poll(
+				async () => (await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "get_state" }), tab)).data,
+			)
+			.toMatchObject({ isStreaming: true });
 	};
 	return { op, start };
 }
-
-const panel = (page: Page) => page.locator("aside.omp-inspector");
 
 async function withApp(prefs: Record<string, unknown>, body: (launched: Launched) => Promise<void>): Promise<void> {
 	const root = await fs.mkdtemp(path.join(os.tmpdir(), "momo-auto-open-"));
 	const launched = await launch(root, prefs);
 	try {
+		await expect(launched.page.locator('[data-tour="panel"]')).toBeVisible();
+		await expect(dockedPanel(launched.page)).toHaveCount(0);
 		await body(launched);
 	} finally {
 		await exitApp(launched.app);
@@ -90,11 +97,13 @@ test("an edit turn opens Changes at its end, not before, once the switch is on",
 		await flow.start();
 		await flow.op({ op: "call", id: "e1", name: "edit", args: { path: "a.txt" } });
 		await flow.op({ op: "end", id: "e1", text: "Edited a.txt" });
-		await page.waitForTimeout(1200);
-		await expect(panel(page)).toHaveCount(0);
+		await expect(
+			page.locator('.omp-execution-group[data-state="running"] .omp-execution-group-header'),
+		).toHaveAttribute("aria-label", /Working · 1 step/);
+		await expect(dockedPanel(page)).toHaveCount(0);
 		await flow.op({ op: "reply", text: "done" });
-		await expect(panel(page)).toBeVisible();
-		await expect(panel(page).getByText("a.txt").first()).toBeVisible();
+		await expect(dockedPanel(page).locator('[data-inspector-tab="diff"]')).toHaveAttribute("aria-pressed", "true");
+		await expect(dockedPanel(page).getByText("a.txt").first()).toBeVisible();
 	});
 });
 
@@ -105,7 +114,13 @@ test("by default an edit turn leaves the panel closed", async () => {
 		await flow.op({ op: "call", id: "e1", name: "edit", args: { path: "a.txt" } });
 		await flow.op({ op: "end", id: "e1", text: "Edited a.txt" });
 		await flow.op({ op: "reply", text: "done" });
-		await page.waitForTimeout(1500);
-		await expect(panel(page)).toHaveCount(0);
+		await expect
+			.poll(
+				async () =>
+					(await page.evaluate(() => window.omp.tabs.list())).find(entry => entry.tabId === tab)?.lastRun?.reply,
+			)
+			.toBe("done");
+		await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+		await expect(dockedPanel(page)).toHaveCount(0);
 	});
 });

@@ -40,6 +40,7 @@ const HTML: &str = r##"<!doctype html>
   window.trustedClick = false;
   window.trustedInput = false;
   window.clickTrace = [];
+  window.clickArmed = Promise.withResolvers();
   window.traceClick = (type, event) => {
     if (window.clickTrace.length >= 24) return;
     const hit = document.elementFromPoint(50, 95);
@@ -319,12 +320,21 @@ async fn scenario(browser: &Browser, fixture: &Fixture, scratch: &Path) -> Resul
         .submit_command(
             "Runtime.evaluate",
             json!({
-                "expression": "new Promise(resolve => { document.querySelector('#button').addEventListener('click', e => resolve({trusted: e.isTrusted}), {once: true}); traceClick('armed'); })",
+                "expression": "new Promise(resolve => { document.querySelector('#button').addEventListener('click', e => resolve({trusted: e.isTrusted}), {once: true}); traceClick('armed'); clickArmed.resolve(true); })",
                 "awaitPromise": true,
                 "returnByValue": true,
             }),
         )
         .map_err(|e| format!("submit click listener: {e:?}"))?;
+    // CDP queues commands in order, but input can reach the renderer before the script runs.
+    let armed = page
+        .evaluate("window.clickArmed.promise", false)
+        .await
+        .map_err(|e| format!("wait for click listener: {e:?}"))?;
+    check!(
+        armed == json!(true),
+        "click listener was not armed: {armed}"
+    );
     for kind in ["mousePressed", "mouseReleased"] {
         page.command(
             "Input.dispatchMouseEvent",

@@ -155,15 +155,14 @@ html:not([data-input="touch"]) .omp-session-sidebar .omp-sidebar-head {
 }
 
 /* The second line's controls are 18 px: the family chip and the ⋯ (an 18 px square, so the branch beside a chip keeps
-   a short name whole in a 248 px sidebar) keep the row at two lines. Under a finger mobile.css widens the ⋯ to its
-   44 px slot and both hit areas past the line without growing it. */
+   a short name whole in a 248 px sidebar) keep the row at two lines. Touch screens and drawers give the menu its own column. */
 .omp-session-sidebar .omp-sidebar-session-row .omp-family-chip {
 	height: 1.125rem;
 }
 
 .omp-session-sidebar .omp-sidebar-session-row [data-sidebar-row-menu] {
-	width: var(--sc-button-sm);
-	height: var(--sc-button-sm);
+	width: 1.125rem;
+	height: 1.125rem;
 }
 
 /* A session row out of view skips style, layout and paint. With 500 stored
@@ -750,10 +749,10 @@ html[data-shell] :is(.omp-session-sidebar:not(.omp-drawer .omp-session-sidebar),
 	padding-bottom: var(--safe-b);
 }
 
+html[data-input="touch"] .omp-session-sidebar [data-sidebar-row-menu],
 html[data-shell]
 	.omp-session-sidebar
 	:is(
-		[data-sidebar-row-menu],
 		[data-sidebar-group-new],
 		[data-device-group-new],
 		[data-sidebar-device-add],
@@ -826,14 +825,17 @@ html[data-shell="phone"][data-input] :is(.omp-session-sidebar, .omp-sidebar-sess
 
 /* Give the menu its own column across both lines. A button in the metadata line alone
    used to add its full touch height below the title of every indexed session. */
+html[data-input="touch"] .omp-sidebar-session-row:has([data-sidebar-row-menu]),
 .omp-drawer .omp-sidebar-session-row:has([data-sidebar-row-menu]) {
 	padding-inline-end: var(--sc-row-action, 36px);
 }
 
+html[data-input="touch"] .omp-session-row-end:has(> [data-sidebar-row-menu]),
 .omp-drawer .omp-session-row-end:has(> [data-sidebar-row-menu]) {
 	position: static;
 }
 
+html[data-input="touch"] .omp-session-sidebar .omp-sidebar-session-row [data-sidebar-row-menu],
 html[data-shell] .omp-drawer .omp-sidebar-session-row [data-sidebar-row-menu] {
 	position: absolute;
 	inset: 0 0 0 auto;
@@ -844,11 +846,6 @@ html[data-shell] .omp-drawer .omp-sidebar-session-row [data-sidebar-row-menu] {
 	margin-block: auto;
 	--hit-gap-x: 0px;
 	--hit-gap-y: 0px;
-}
-
-html[data-input="touch"] .omp-session-sidebar .omp-sidebar-session-row [data-sidebar-row-menu] {
-	min-width: var(--sc-touch-target);
-	min-height: 32px;
 }
 
 html[data-shell] .omp-session-sidebar .omp-sidebar-session-row .omp-family-chip {

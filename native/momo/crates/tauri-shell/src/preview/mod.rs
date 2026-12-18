@@ -2422,7 +2422,7 @@ async fn synchronize_pending(entry: &Entry) -> bool {
             if let Err(error) = result {
                 crate::log::log(
                     "preview.surface.synchronize",
-                    json!({"wcId":key.wc,"code":error.code}),
+                    json!({"wcId":key.wc,"code":error.code,"message":error.message}),
                 );
             }
         }

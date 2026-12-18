@@ -78,7 +78,9 @@ impl SurfaceChange {
     }
 }
 
-fn current(wc: u64) -> Result<(native::SurfaceKey, Option<u64>, f64), WireError> {
+type ViewState = (native::SurfaceKey, Option<u64>, f64);
+
+fn current(wc: u64) -> Result<ViewState, WireError> {
     let registry = runtime().registry.lock().expect("registry");
     let page = registry
         .page(wc)
@@ -96,6 +98,27 @@ fn current(wc: u64) -> Result<(native::SurfaceKey, Option<u64>, f64), WireError>
         parent,
         page.zoom,
     ))
+}
+
+// Layout belongs to the view across navigations. Retry only before applying
+// it, while we still own surface_change and no later layout can overtake it.
+async fn synchronized_view<F: Future<Output = bool>>(
+    view: Option<u64>,
+    current: impl Fn() -> Result<ViewState, WireError>,
+    synchronize: impl Fn() -> F,
+) -> Result<ViewState, WireError> {
+    let mut state = current()?;
+    loop {
+        let key = state.0;
+        if view != Some(key.view) {
+            return Err(WireError::new("gone", "Preview view identity changed"));
+        }
+        let settled = synchronize().await;
+        state = current()?;
+        if settled && state.0 == key {
+            return Ok(state);
+        }
+    }
 }
 
 fn check(key: native::SurfaceKey) -> Result<(), WireError> {
@@ -216,14 +239,13 @@ pub(super) async fn operation(
     }
     let surface = &entry.surface_change;
     let _surface_change = surface.lock(op).await;
-    let (key, parent, zoom) = current(wc)?;
-    if params["viewId"].as_u64() != Some(key.view) {
-        return Err(WireError::new("gone", "Preview view identity changed"));
-    }
     // A queued layout can win the lock ahead of the observer's UI task.
-    if !super::synchronize_pending(&entry).await {
-        return Err(WireError::new("gone", "Preview document changed"));
-    }
+    let (key, parent, zoom) = synchronized_view(
+        params["viewId"].as_u64(),
+        || current(wc),
+        || super::synchronize_pending(&entry),
+    )
+    .await?;
     let args = &params["args"];
     match op {
         "attach" => {
@@ -373,4 +395,46 @@ pub(super) async fn operation(
         op => return Err(crate::unsupported(&format!("view.op {op}"))),
     }
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[tokio::test]
+    async fn layout_follows_navigation_during_surface_sync_but_never_a_different_view() {
+        let first = native::SurfaceKey {
+            wc: 2,
+            view: 1,
+            generation: 1,
+        };
+        let next = native::SurfaceKey {
+            generation: 2,
+            ..first
+        };
+        let key = Cell::new(first);
+        let read = || Ok((key.get(), Some(3), 1.0));
+        // A navigation can replace the pending key during the UI call (false)
+        // or just before synchronize_pending reads it (true).
+        for settled in [false, true] {
+            key.set(first);
+            let calls = Cell::new(0);
+            let state = synchronized_view(Some(1), read, || async {
+                calls.set(calls.get() + 1);
+                key.replace(next) == next || settled
+            })
+            .await
+            .unwrap();
+            assert_eq!(state.0, next);
+            assert_eq!(calls.get(), 2);
+        }
+        let error = synchronized_view(Some(1), read, || async {
+            key.set(native::SurfaceKey { view: 4, ..next });
+            false
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "gone");
+    }
 }

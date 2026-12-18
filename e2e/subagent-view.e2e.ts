@@ -110,6 +110,8 @@ for (const language of variants(["en", "ko"] as const))
 				try {
 					const errors: string[] = [];
 					page.on("pageerror", error => errors.push(error.message));
+					// A new tab has no session row until its first prompt or title.
+					await fixture(page, "fixture:title:Subagent transcript");
 					await fixture(page, "fixture:subagents");
 					await fixture(page, "fixture:subagents:transcript");
 					await openSidebarFamily(page);

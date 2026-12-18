@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { expect, type Locator, test } from "@playwright/test";
 import { exitApp, fixtureOmp, launchApp, pressShortcutUntilVisible, variants } from "./harness";
 import { selectInspectorView } from "./select-inspector-view";
+import { openSidePanel } from "./work-rail";
 
 for (const theme of variants(["light", "dark"] as const)) {
 	test(`all panel views, modes and responsive chrome in ${theme}`, async () => {
@@ -22,7 +23,7 @@ for (const theme of variants(["light", "dark"] as const)) {
 		);
 		await fs.writeFile(
 			path.join(desktop, "prefs.json"),
-			JSON.stringify({ language: "en", theme, firstRunComplete: true, defaultPanelTab: "files" }),
+			JSON.stringify({ language: "en", themeName: theme, firstRunComplete: true, defaultPanelTab: "files" }),
 		);
 		const bin = await fixtureOmp(profile);
 		const natives =
@@ -41,13 +42,19 @@ for (const theme of variants(["light", "dark"] as const)) {
 		});
 		try {
 			const page = await app.firstWindow();
+			await page.setViewportSize({ width: 1280, height: 900 });
 			await page.waitForFunction(() => window.omp?.rpc != null);
 			await expect
 				.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status)
 				.toBe("ready");
-			const aside = page.locator("aside[data-docked]");
-			await pressShortcutUntilVisible(page, "ControlOrMeta+j", aside);
-			await expect(aside.locator(".omp-panel-topbar button")).toHaveCount(5);
+			const aside = await openSidePanel(page);
+			const checkViews = async (names: string[]) => {
+				const views = aside.locator("[data-panel-views]");
+				await expect(views.getByRole("button")).toHaveCount(names.length);
+				for (const name of names) await expect(views.getByRole("button", { name, exact: true })).toBeVisible();
+			};
+			await checkViews(["Work", "Explorer", "Agents", "Source Control", "Checks"]);
+			await expect(aside.getByRole("button", { name: "Close side panel" })).toBeVisible();
 			const openSheet = async (id: string, title: string) => {
 				const search = page.getByRole("dialog").getByRole("combobox");
 				await pressShortcutUntilVisible(page, "ControlOrMeta+k", search);
@@ -61,8 +68,6 @@ for (const theme of variants(["light", "dark"] as const)) {
 				await expect(page.getByRole("dialog", { name: title })).toHaveCount(0);
 			};
 			await expect(aside.getByRole("searchbox", { name: "Search files" })).toBeVisible();
-			for (const label of ["Explorer", "Agents", "Source Control", "Checks"])
-				await expect(aside.getByRole("button", { name: label, exact: true })).toBeVisible();
 			await aside.screenshot({ animations: "disabled", path: test.info().outputPath(`header-${theme}.png`) });
 			await expect(aside.getByRole("button", { name: "View options", exact: true })).toHaveCount(0);
 			await expect(aside.getByRole("button", { name: "More", exact: true })).toHaveCount(0);
@@ -83,8 +88,7 @@ for (const theme of variants(["light", "dark"] as const)) {
 				await panel.screenshot({ animations: "disabled", path: test.info().outputPath(`${name}-${theme}.png`) });
 			};
 			const selectView = async (panel: Locator, label: "Terminal" | "Changes" | "Preview" | "Files") => {
-				// A window under 1000 px heads the panel with the four short view names (PanelContainer `compact`); a wider
-				// one with Orca's, whatever the docking (the panel docks at every width).
+				// Compact windows use the short view names.
 				const wide = await page.evaluate(() => innerWidth >= 1000);
 				const title =
 					wide && label === "Changes" ? "Source Control" : wide && label === "Files" ? "Explorer" : label;
@@ -176,9 +180,10 @@ for (const theme of variants(["light", "dark"] as const)) {
 				await test.info().attach("resize-state.json", { body: JSON.stringify({ requested, measured }, null, 2) });
 				throw error;
 			}
-			// A narrow window keeps the panel docked and open beside the sessions (panels-sidebar.md › The panel never
-			// covers a session): no sheet, no scrim, and it ends inside the window with the sessions' 320 px left of it.
-			await expect(aside).toBeVisible();
+			// Narrowing closes the panel. Reopen it to check that it still docks beside the sessions at the floor.
+			await expect(aside).toHaveCount(0);
+			await openSidePanel(page);
+			await checkViews(["Work", "Terminal", "Changes", "Preview", "Files"]);
 			await expect(page.getByRole("dialog", { name: "Side panel", exact: true })).toHaveCount(0);
 			const room = await page.evaluate(() => {
 				const box = document.querySelector("aside.omp-inspector")?.getBoundingClientRect();

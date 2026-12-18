@@ -14,7 +14,7 @@ import { RAIL_PX } from "../src/shared/boot-shell-geometry";
 import { freePort } from "./fixture/test-ports";
 import { expectTouchInput, reassertTouch } from "./fixture/touch-emulation";
 import { animationsDone, hitSizes } from "./harness";
-import { openWorkBoard } from "./work-rail";
+import { openWorkBoardZone } from "./work-rail";
 
 const SHOTS = process.env.MOMO_SIDEBAR_NAV_SHOTS;
 
@@ -63,14 +63,18 @@ async function openHarness(
 	const view = options.phone || options.drawer ? "host=1&quiet=bot" : "platform=darwin";
 	await page.goto(`${origin}/harness.html?theme=light&lang=${lang}&${view}${options.fresh ? "" : "&nav=all"}`);
 	if (options.phone) await reassertTouch(page);
-	await expect(page.locator("[data-titlebar-session-name]")).toBeVisible({ timeout: 30_000 });
 	if (options.phone || options.drawer) {
-		await page.locator("button:visible:has(svg.lucide-menu)").first().click();
+		// On the bot home page the bot pill takes the title's place.
+		await page.getByRole("button", { name: /Open menu|메뉴 열기/ }).click();
 		await expect(page.locator("[data-drawer] [data-sidebar-nav]")).toBeVisible();
 		// The drawer slides in: measure and capture where it comes to rest.
 		await animationsDone(page.locator("[data-drawer] [data-sidebar-nav]"));
 	}
-	if (!options.fresh) await expect(page.locator('[data-sidebar-nav-row="agents"]:visible')).toBeVisible();
+	await expect(
+		page.locator(
+			options.fresh ? '[data-sidebar-nav-row="stats"]:visible' : '[data-sidebar-nav-row="agents"]:visible',
+		),
+	).toBeVisible({ timeout: 30_000 });
 	return page;
 }
 
@@ -121,7 +125,7 @@ test("Korean sidebar defaults before and after on desktop and at 390 px", async 
 			if (!phone) {
 				// The menu is ready before the board's session reads finish on a cold page. The board opens from the
 				// composer's work rail (#48), the side panel closed first.
-				const board = await openWorkBoard(page);
+				const board = await openWorkBoardZone(page, "current");
 				await expect(board.locator("[data-board-spend-cost]")).toBeVisible();
 				for (const row of ["unlanded", "check", "branch"])
 					await expect(board.locator(`[data-board-session="${row}"]`)).toBeVisible();

@@ -273,7 +273,15 @@ for (const surface of SURFACES)
 		await expect(cue).toHaveAttribute("data-working", "turn");
 		await expect(cue.locator(".omp-composer-particles-rim")).toBeVisible();
 		await expect(cue.locator(".omp-particles")).toBeHidden();
-		expect(await cue.evaluate(layer => layer.getAnimations({ subtree: true }).length)).toBe(0);
+		// A completed entrance fade stays in getAnimations() because it has fill-mode: both.
+		await expect
+			.poll(() =>
+				cue.evaluate(
+					layer =>
+						layer.getAnimations({ subtree: true }).filter(animation => animation.playState !== "finished").length,
+				),
+			)
+			.toBe(0);
 		await page.context().close();
 	});
 

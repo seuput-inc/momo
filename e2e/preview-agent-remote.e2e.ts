@@ -6,7 +6,7 @@ import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscal
 import * as native from "./fixture/native-driver";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { defaultTailscaleScenario } from "./fixture/tailscale-scenario";
-import { exitApp, pressShortcutUntilVisible } from "./harness";
+import { exitApp, openPanelView } from "./harness";
 import { ClickProbe } from "./preview-agent-click-probe";
 import {
 	connectRelay,
@@ -297,9 +297,7 @@ test("a paired device's own Preview page is driven by the agent of the host's ta
 		const { host, client, hostProfile, deviceId } = computers;
 		await openHostFolder(client.page, deviceId, hostProfile.project);
 
-		const aside = client.page.locator("aside[data-docked]");
-		await pressShortcutUntilVisible(client.page, "ControlOrMeta+j", aside);
-		await aside.getByRole("button", { name: "Preview", exact: true }).click();
+		const aside = await openPanelView(client.page, "preview");
 		const view = viewOf(aside);
 		await view.address.fill(fixture.url);
 		await view.address.press("Enter");

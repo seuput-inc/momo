@@ -13,7 +13,7 @@ import * as path from "node:path";
 import { type BrowserType, chromium, devices, expect, type Page, test, webkit } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
-import { phonePaired, recordPhoneLoads, ServeProxy, serveSites } from "./fixture/phone-serve";
+import { phonePaired, recordPhoneLoads, ServeProxy, serveSites, viewPhoneSession } from "./fixture/phone-serve";
 import {
 	closeBrowser,
 	controlToolCaller,
@@ -162,16 +162,7 @@ for (const engine of ENGINES)
 				.toBeTruthy();
 			// The phone opens it as a drawer row's tap does: a web window's spawn of a session a desktop window holds
 			// views that tab.
-			const viewed = await phone.evaluate(
-				([cwd, sessionPath]) => window.omp.tabs.spawn({ cwd, kind: "agent", sessionPath }),
-				[project, deskSession ?? ""] as const,
-			);
-			if (!viewed?.tabId) throw new Error(`the phone could not view it: ${JSON.stringify(viewed)}`);
-			await phone.goto(`${proxy.url}/#/open?tab=${viewed.tabId}`);
-			await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
-			await expect
-				.poll(async () => (await phone.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.sessionPath)
-				.toBe(deskSession);
+			await viewPhoneSession(phone, project, deskSession);
 			await desk.evaluate(
 				id => window.omp.rpc.commandForTab(id, { type: "prompt", message: "fixture steer work" }),
 				deskTab,
@@ -219,29 +210,11 @@ for (const engine of ENGINES)
 			const openerSession = (await desk.evaluate(() => window.omp.tabs.list())).find(
 				tab => tab.tabId === opener,
 			)?.sessionPath;
-			const viewedOpener = await phone.evaluate(
-				([cwd, sessionPath]) => window.omp.tabs.spawn({ cwd, kind: "agent", sessionPath }),
-				[project, openerSession ?? ""] as const,
-			);
-			if (!viewedOpener?.tabId) throw new Error("the phone could not view the opener");
-			await phone.goto(`${proxy.url}/#/open?tab=${viewedOpener.tabId}`);
-			await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
-			const phoneTabs = async () =>
-				(await phone.evaluate(() => window.omp.tabs.list())).map(tab => ({
-					id: tab.tabId,
-					active: tab.active,
-					path: tab.sessionPath,
-					title: tab.title,
-				}));
-			await expect
-				.poll(async () => (await phoneTabs()).find(tab => tab.active)?.path, {
-					message: JSON.stringify({ openerSession, viewed: viewedOpener.tabId, tabs: await phoneTabs() }),
-				})
-				.toBe(openerSession);
+			await viewPhoneSession(phone, project, openerSession);
 			await expect(strip)
 				.toBeVisible({ timeout: 20_000 })
 				.catch(async error => {
-					const active = (await phoneTabs()).find(tab => tab.active)?.id ?? "";
+					const active = (await phone.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId ?? "";
 					const review = await phone.evaluate(
 						id => window.omp.rpc.commandForTab(id, { type: "agent_control_review" }),
 						active,

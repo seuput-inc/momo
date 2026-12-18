@@ -13,8 +13,17 @@ import * as path from "node:path";
 import { chromium, devices, expect, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
-import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { captureTo, controlToolCaller, cssString, exitApp, fixtureOmp, openedSessions, untilAnswered } from "./harness";
+import { phonePaired, ServeProxy, serveSites, viewPhoneSession } from "./fixture/phone-serve";
+import {
+	captureTo,
+	closeBrowser,
+	controlToolCaller,
+	cssString,
+	exitApp,
+	fixtureOmp,
+	openedSessions,
+	untilAnswered,
+} from "./harness";
 import { closeWorkBoard, openWorkBoardZone, railOpener } from "./work-rail";
 
 const CAPTURES = process.env.MOMO_VIEWER_FAMILY;
@@ -126,13 +135,7 @@ test("a phone viewing a desktop's session lists the sessions its agent opened, r
 		const phone = await context.newPage();
 		await phone.goto(`${proxy.url}/`);
 		await phonePaired(phone);
-		const viewed = await phone.evaluate(
-			([cwd, sessionPath]) => window.omp.tabs.spawn({ cwd, kind: "agent", sessionPath }),
-			[project, openerSession] as const,
-		);
-		if (!viewed?.tabId) throw new Error(`the phone could not view the opener: ${JSON.stringify(viewed)}`);
-		await phone.goto(`${proxy.url}/#/open?tab=${viewed.tabId}`);
-		await expect(phone.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
+		await viewPhoneSession(phone, project, openerSession);
 		const phoneTabs = () => phone.evaluate(() => window.omp.tabs.list());
 		expect((await phoneTabs()).some(tab => children.includes(tab.tabId))).toBe(false);
 		// The work board (in the rail's sheet, its Now zone) saying both (52ed702f) says the page settled on the opener
@@ -194,7 +197,7 @@ test("a phone viewing a desktop's session lists the sessions its agent opened, r
 		expect((await phoneTabs()).find(tab => tab.active)?.tabId).toBe(children[0]);
 		expect((await deskTabs()).length).toBe(before.length);
 	} finally {
-		await browser.close().catch(() => undefined);
+		await closeBrowser(browser).catch(() => undefined);
 		await proxy?.close().catch(() => undefined);
 		if (app) await exitApp(app).catch(() => undefined);
 		await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
