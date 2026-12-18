@@ -214,6 +214,14 @@ fn done_digest(content: &str, details: &Value, attached: Option<&AttachedSet>) -
 }
 
 impl OutboxMail {
+    /// A sweep and a repeated report must make the same reversible change.
+    pub(crate) fn refresh_uploads(&mut self, renewed: &AttachedSet) -> bool {
+        self.attachments
+            .as_ref()
+            .is_some_and(|old| old.identity() == renewed.identity())
+            && self.replace_uploads(locations(renewed))
+    }
+
     // Change only the generated lines and display paths. The author may have
     // quoted one of the paths, and the sender tab or git status may have changed.
     fn replace_uploads(&mut self, locations: UploadLocations) -> bool {
@@ -525,8 +533,7 @@ impl MailOutbox {
                     && let (Some(old), Some(new)) = (&held.attachments, &entry.attachments)
                     && !fresh(old)
                     && fresh(new)
-                    && old.identity() == new.identity()
-                    && retry.replace_uploads(locations(new))
+                    && retry.refresh_uploads(new)
                 {
                     replay.remember_upload(old, new);
                     *held = retry.clone();
@@ -573,9 +580,10 @@ impl MailOutbox {
             .entries
             .iter_mut()
             .find(|(held, replay)| held == mail && !replay.confirmed)?;
-        if !held.replace_uploads(replay.uploads.pop()?) {
+        if !held.replace_uploads(replay.uploads.last()?.clone()) {
             return None;
         }
+        replay.uploads.pop();
         let retry = held.clone();
         state.save();
         Some(retry)

@@ -1131,7 +1131,7 @@ mod tests {
         LostReply,
     }
 
-    async fn retry_expired_upload(first: FirstHandoff) {
+    async fn retry_expired_upload(first: FirstHandoff, sweep_first: bool) {
         use crate::agentctl::journal::attachments::UPLOAD_TTL_MS;
         use crate::agentctl::service::work::mail_sender_with_upload;
         use std::sync::Mutex;
@@ -1189,6 +1189,15 @@ mod tests {
             "/up/0/result.txt"
         );
         *now.lock().unwrap() += UPLOAD_TTL_MS + 1.0;
+        if sweep_first {
+            sender.redeliver_mail_now().await;
+            assert_eq!(uploads.load(Ordering::Relaxed), 2);
+            assert_eq!(queues.lock().unwrap().len(), 1);
+            assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
+            if !offline {
+                assert_eq!(sender.host.outbox().unwrap().pending(), pending);
+            }
+        }
         if !offline {
             // Force the retry through the persisted outbox, not the live seen map.
             sender.host.port().close();
@@ -1201,7 +1210,7 @@ mod tests {
         } else {
             "/up/0/result.txt"
         };
-        if offline {
+        if offline && !sweep_first {
             assert!(retry.text.contains(expected), "{}", retry.text);
         } else {
             assert!(retry.text.contains("already delivered"), "{}", retry.text);
@@ -1243,17 +1252,27 @@ mod tests {
 
     #[tokio::test]
     async fn done_expired_upload_uses_new_path_before_receipt() {
-        retry_expired_upload(FirstHandoff::Offline).await;
+        retry_expired_upload(FirstHandoff::Offline, false).await;
     }
 
     #[tokio::test]
     async fn done_expired_upload_preserves_confirmed_path() {
-        retry_expired_upload(FirstHandoff::Confirmed).await;
+        retry_expired_upload(FirstHandoff::Confirmed, false).await;
     }
 
     #[tokio::test]
     async fn done_expired_upload_recovers_a_lost_reply() {
-        retry_expired_upload(FirstHandoff::LostReply).await;
+        retry_expired_upload(FirstHandoff::LostReply, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_sweep_preserves_quoted_path_before_receipt() {
+        retry_expired_upload(FirstHandoff::Offline, true).await;
+    }
+
+    #[tokio::test]
+    async fn done_expired_upload_sweep_recovers_original_after_lost_reply() {
+        retry_expired_upload(FirstHandoff::LostReply, true).await;
     }
 
     #[tokio::test]

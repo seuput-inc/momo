@@ -24,7 +24,7 @@ use super::text::saved_id_of_path;
 use super::types::{Attachment, ControlTab, RpcResponse};
 use crate::agentctl::journal::attachments::{
     ATTACHMENT_MAX_BYTES, AttachedSet, AttachmentRef, Inline, LandedCache, LandedFile, Problem,
-    Resolved, dedupe_by_sha, image_block, move_paths, move_paths_deep, plan, sha256_hex, shas_sig,
+    Resolved, dedupe_by_sha, image_block, move_paths, plan, sha256_hex, shas_sig,
 };
 use crate::agentctl::journal::mail_outbox::OutboxMail;
 use crate::agentctl::journal::send_outbox::OutboxSend;
@@ -290,7 +290,7 @@ impl Host {
                 .outbox()
                 .is_some_and(|outbox| outbox.confirmed_done(mail))
         {
-            let (files, moved, changed) = self.rehome(tab_id, &set.files).await?;
+            let (files, _, changed) = self.rehome(tab_id, &set.files).await?;
             if changed {
                 let now = (self.clock)();
                 for file in &files {
@@ -301,12 +301,14 @@ impl Host {
                     images: set.images.clone(),
                     files,
                 };
-                mail.content = move_paths(&mail.content, &moved);
-                mail.details = move_paths_deep(&mail.details, &moved);
+                if !mail.refresh_uploads(&renewed) {
+                    return Err(Problem(
+                        "the stored report does not match its attachment list".into(),
+                    ));
+                }
                 if let Some(outbox) = self.outbox() {
                     outbox.relanded(&mail.id, &mail.content, &mail.details, &renewed);
                 }
-                mail.attachments = Some(renewed);
             }
         }
         self.stored_images_p(mail.attachments.as_ref()).await
