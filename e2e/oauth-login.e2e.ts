@@ -16,7 +16,7 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
@@ -150,16 +150,36 @@ for (const first of ["subscription", "key"] as const) {
 		const loginIds = async () =>
 			(await readRecords(record)).filter(row => row.type === "login").map(row => row.providerId);
 		const openedCount = async () => (await opened()).length;
+		// The first run connects the profile's own account; Add account puts the second sign-in into an account of its own.
+		const registered = () =>
+			page.evaluate(async () => (await window.omp.accounts.list()).accounts.map(account => account.id));
+		let added = "";
+		const keyAccount = () => (first === "key" ? undefined : added);
 		const saved = (view: Page) =>
-			view.evaluate(async () =>
-				(await window.omp.models.listProviders()).providers.map(({ id, api, baseUrl, hasApiKey, models }) => ({
-					id,
-					api,
-					baseUrl,
-					hasApiKey,
-					models: models.map(model => model.id),
-				})),
+			view.evaluate(
+				async account =>
+					(await window.omp.models.listProviders(undefined, account)).providers.map(
+						({ id, api, baseUrl, hasApiKey, models }) => ({
+							id,
+							api,
+							baseUrl,
+							hasApiKey,
+							models: models.map(model => model.id),
+						}),
+					),
+				keyAccount(),
 			);
+		/** Both sign-ins stand in Settings › Accounts, the key under the Claude heading. */
+		const expectBoth = async (accounts: Locator) => {
+			const claude = accounts.locator('[data-settings-group="anthropic"]');
+			await expect(claude.locator('[data-provider-row="anthropic"]')).toBeVisible();
+			if (first === "key")
+				await expect(
+					claude.locator(`[data-provider-row="anthropic"] [data-provider-account="${keyId}"]`),
+				).toBeVisible();
+			// The fake's subscription leaves no credential in the new account, so only a key names its provider there.
+			await expect((first === "key" ? accounts : claude).locator(`[data-account-card="${added}"]`)).toBeVisible();
+		};
 		const expected = [
 			{
 				id: keyId,
@@ -172,20 +192,27 @@ for (const first of ["subscription", "key"] as const) {
 		try {
 			let subscriptions = 0;
 			for (const [index, method] of [first, first === "key" ? "subscription" : "key"].entries()) {
+				const before = await registered();
 				if (index === 1) {
 					await expect(firstRun).toHaveCount(0);
 					await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
 					await settings.locator('[data-settings-section="accounts"]').click();
+					await settings.locator("[data-add-account-button]").click();
+					await page.locator('[data-wizard-category="omp"]').click();
 				}
-				const enter =
-					index === 0
-						? firstRun.locator('[data-provider-connect="anthropic"]')
-						: settings.locator('[data-provider-add="anthropic"]');
+				const enter = (index === 0 ? firstRun : page.locator('[data-add-account-step="omp"]')).locator(
+					'[data-provider-connect="anthropic"]',
+				);
 				await enter.click();
 				const subscription = chooser.getByRole("button", { name: tr("ko", "providers.featured.subscription") });
 				const key = chooser.getByRole("button", { name: tr("ko", "providers.featured.apiKey") });
 				await expect(subscription).toBeVisible();
 				await expect(key).toBeVisible();
+				if (index === 1) {
+					const fresh = (await registered()).filter(id => !before.includes(id));
+					expect(fresh).toHaveLength(1);
+					added = fresh[0] ?? "";
+				}
 				await chooser.getByRole("button", { name: tr("ko", "common.cancel"), exact: true }).click();
 				await expect(enter).toBeVisible();
 				expect(await loginIds()).toHaveLength(subscriptions);
@@ -229,11 +256,16 @@ for (const first of ["subscription", "key"] as const) {
 					expect(await loginIds()).toHaveLength(subscriptions);
 					expect(await openedCount()).toBe(subscriptions);
 				}
+				if (index === 1) {
+					await expect(
+						page.getByText(
+							tr("ko", "accounts.wizard.added", { label: tr("ko", "accounts.storage.isolatedOmp") }),
+						),
+					).toBeVisible();
+					await expect(page.locator("[data-add-account-step]")).toHaveCount(0);
+				}
 			}
-			await expect(settings.locator('[data-provider-row="anthropic"]')).toBeVisible();
-			await expect(
-				settings.locator(`[data-provider-row="anthropic"] [data-provider-account="${keyId}"]`),
-			).toBeVisible();
+			await expectBoth(settings);
 			await exitApp(app);
 			running = null;
 			running = await reopen();
@@ -241,15 +273,11 @@ for (const first of ["subscription", "key"] as const) {
 			const reopenedSettings = again.locator("[data-settings-page]");
 			await pressShortcutUntilVisible(again, "ControlOrMeta+Comma", reopenedSettings);
 			await reopenedSettings.locator('[data-settings-section="accounts"]').click();
-			await expect(reopenedSettings.locator('[data-provider-row="anthropic"]')).toBeVisible();
-			await expect(
-				reopenedSettings.locator(`[data-provider-row="anthropic"] [data-provider-account="${keyId}"]`),
-			).toBeVisible();
+			await expectBoth(reopenedSettings);
 			expect(await saved(again)).toEqual(expected);
 			expect(await loginIds()).toEqual(["anthropic"]);
-			expect((await fs.readFile(path.join(root, "agent", "models.yml"), "utf8")).includes(dummyClaudeKey)).toBe(
-				true,
-			);
+			const profile = keyAccount() ? path.join(root, "desktop", "accounts", "omp", added) : path.join(root, "agent");
+			expect((await fs.readFile(path.join(profile, "models.yml"), "utf8")).includes(dummyClaudeKey)).toBe(true);
 			expect((await fs.readFile(record, "utf8")).includes(dummyClaudeKey)).toBe(false);
 		} finally {
 			if (running) await exitApp(running);
