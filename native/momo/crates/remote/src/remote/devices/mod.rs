@@ -94,6 +94,7 @@ struct HostRole {
 
 struct PeerLink {
     id: u64,
+    item_pin: Option<gate::ItemPin>,
     device: String,
     version: String,
     session_lists: bool,
@@ -173,6 +174,8 @@ pub struct Devices {
     paired_hosts_change: tokio::sync::Mutex<()>,
     source: Source,
     native_access: bool,
+    #[cfg(feature = "test-support")]
+    item_policy: Mutex<Option<(Vec<String>, bool)>>,
     keep_awake: Option<u64>,
     peers: Arc<Mutex<Store>>,
     hosts: Arc<Mutex<Store>>,
@@ -1264,6 +1267,7 @@ pub fn opened(
         // Revoking the device takes the same lock: the link is either still arriving or already in its live set.
         inner.host.links.push(PeerLink {
             id: link,
+            item_pin: gate::ItemPin::read(&peer),
             device: device.clone(),
             version: app_version.into(),
             session_lists,
@@ -1395,6 +1399,8 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         paired_hosts_change: tokio::sync::Mutex::const_new(()),
         source: params.tailnet.map_or(Source::Main, Source::Core),
         native_access: params.native_access,
+        #[cfg(feature = "test-support")]
+        item_policy: Mutex::default(),
         keep_awake: params.keep_awake,
         peers: store::open(&params.user_data, Kind::Peers),
         hosts: store::open(&params.user_data, Kind::Hosts),
@@ -1980,6 +1986,7 @@ mod tests {
             remote::state().links.insert(id, socket);
             devices.inner().host.links.push(PeerLink {
                 id,
+                item_pin: None,
                 device: "same-device".into(),
                 version: String::new(),
                 session_lists: slim,

@@ -616,18 +616,27 @@ impl AgentBackend {
             let message = request["message"]
                 .as_str()
                 .ok_or_else(|| fault("Missing item message"))?;
-            let granted = crate::agentctl::service::native_lane(tab, self.backend, Some(session))
-                .is_some_and(|(ctl, _)| {
-                    request["session"].as_str() == Some(session.as_str())
-                        && ctl.permits_item_mail(
-                            request["item"].as_str().unwrap_or(""),
-                            request["generation"].as_u64().unwrap_or(0),
-                            session,
-                            None,
-                            id,
-                            &crate::sha256_hex(message.as_bytes()),
-                        )
-                });
+            // The peer owner granted the message fingerprint at host.item.command.
+            // A new generation or a session switch still invalidates that grant.
+            let granted = request["session"].as_str() == Some(session.as_str())
+                && if self.paired_item.is_some() {
+                    self.paired_assignment(session)
+                        .is_some_and(|(item, generation)| {
+                            request["item"] == item && request["generation"] == generation
+                        })
+                } else {
+                    crate::agentctl::service::native_lane(tab, self.backend, Some(session))
+                        .is_some_and(|(ctl, _)| {
+                            ctl.permits_item_mail(
+                                request["item"].as_str().unwrap_or(""),
+                                request["generation"].as_u64().unwrap_or(0),
+                                session,
+                                None,
+                                id,
+                                &crate::sha256_hex(message.as_bytes()),
+                            )
+                        })
+                };
             if !granted {
                 return Err(fault("This worker no longer holds the item mail."));
             }

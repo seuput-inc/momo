@@ -29,7 +29,11 @@ pub(crate) use bot_usage::bot_usage;
 mod claims;
 mod close_tab;
 mod desktop_autopilot;
+pub(crate) use desktop_autopilot::create_agent;
 mod desktop_control;
+pub(crate) use desktop_control::discard_item_tree;
+#[cfg(test)]
+pub(crate) use desktop_control::test_invoke;
 mod desktop_events;
 mod desktop_gui;
 pub(crate) mod peer;
@@ -1015,6 +1019,9 @@ impl Ctx {
             "resumeHandle":item["resumeHandle"],"sessionTitle":saved["sessionTitle"]["text"],
             "sessionTitleSource":saved["sessionTitle"]["source"],
         });
+        if win == peer::HOST {
+            peer::item::bind_lane(tab, &mut params);
+        }
         // The host already ranked a routed worker's siblings, including the
         // preflight backend pin and any image billing restrictions.
         if let Some(rotation) = selected.get("spawnRotation") {

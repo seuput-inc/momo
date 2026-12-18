@@ -80,7 +80,10 @@ it("binds the paired computer requests sent by the native clients exactly once",
 	}
 	// Operations selected from an enum, shared constant or dynamically built tab name.
 	const tab = source(`${devices}tab.rs`);
-	for (const name of captures(tab, /\.tab_method\("(\w+)"\)/g)) sent.add(`tab.${name}`);
+	for (const name of captures(tab, /\.tab_method\("(\w+)"\)/g)) {
+		sent.add(`tab.${name}`);
+		sent.add(`host.item.${name}`);
+	}
 	for (const name of methods(tab)) if (name.startsWith("tab.") || name.startsWith("host.signIn.")) sent.add(name);
 	for (const file of [
 		workspace,
@@ -104,16 +107,28 @@ it("binds the paired computer requests sent by the native clients exactly once",
 		for (const name of captures(source(file), /"((?:launchProfile|host\.modelSetup\.pick)\.\w+)"/g)) sent.add(name);
 	}
 	for (const [key, name] of constants) if (key.endsWith("_METHOD")) sent.add(name);
-	// Old peers may accept managed workers. Native hosts explicitly refuse
-	// them before launch. Pace is queried only when its capability is set.
-	expect(source("core/src/pool/desktop_control/callbacks.rs")).toContain('unsupported("a paired managed launch")');
-	expect(source("core/src/pool/peer.rs")).toContain('rtab.starts_with("item-")');
-	sent.delete("host.item.fence");
+	// Managed workers bind the verdict to the link that delivered the challenge.
+	for (const name of methods(source(`${devices}client.rs`))) if (name === "host.item.verdict") sent.add(name);
+	// Pace is queried only when its capability is set.
 	sent.delete("sessions.pace");
 	// peer_delete selects the wire method before calling request(host, method, ...).
 	const deletion = source("agentctl/src/sessions/ipc/lifecycle.rs").split("fn peer_delete(")[1].split("\n}")[0];
 	for (const name of methods(deletion)) sent.add(name);
 	expect([...registered, ...machine].sort()).toEqual([...sent].sort());
+});
+
+it("keeps managed launches fenced through the worker's first command", () => {
+	const callbacks = source("core/src/pool/desktop_control/callbacks.rs");
+	const host = source(`${desktop}managed.rs`);
+	const pool = source("core/src/pool/peer/item.rs");
+	const client = source(`${devices}client.rs`);
+	expect(callbacks).not.toContain('unsupported("a paired managed launch")');
+	for (const name of ["fence", "backend", "accept", "worktree", "open", "start", "restart", "command", "verdict"])
+		expect(registered.filter(method => method === `host.item.${name}`)).toHaveLength(1);
+	expect(host).toContain('"peerItemReceipt"');
+	expect(host).toContain('"ownerGrantsPeerItem"');
+	expect(client).toMatch(/request_on\(\s*Some\(link\),\s*"host.item.verdict"/);
+	expect(pool).toContain("check_peer_item(");
 });
 
 it("pairs each admitted desktop operation with its native host dispatch", () => {
@@ -129,6 +144,7 @@ it("pairs each admitted desktop operation with its native host dispatch", () => 
 				source(`${desktop}bots.rs`),
 				source(`${desktop}sessions.rs`).split("fn summary_push")[0],
 				source(`${desktop}peer_services.rs`),
+				source(`${desktop}managed.rs`),
 				source("agentctl/src/sessions/ipc/peer.rs"),
 				source("core/src/pool/peer.rs").split("async fn serve(")[1],
 				source("core/src/pool/peer/preview.rs"),

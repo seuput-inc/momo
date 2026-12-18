@@ -727,7 +727,7 @@ pub enum SideChannel {
     Sending(BoxFuture<'static, Result<(), LinkError>>),
 }
 
-fn is_item_tab(rtab: &str) -> bool {
+pub fn is_item_tab(rtab: &str) -> bool {
     rtab.strip_prefix("item-").is_some_and(|hex| {
         hex.len() == 32
             && hex

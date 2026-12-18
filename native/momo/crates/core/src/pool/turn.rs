@@ -412,11 +412,12 @@ impl TurnTicket {
         device: Option<String>,
     ) -> Result<Value, Fault> {
         let ticket = self.clone();
+        let lease = super::peer::item::current_lease();
         super::on_pool(Some(self.pool), move |ctx| {
             Box::pin(async move {
                 let ctx = ctx.ok_or_else(disconnected)?;
                 ticket
-                    .prepare(&ctx, command, timeout, user_data, device)
+                    .prepare(&ctx, command, timeout, user_data, device, lease)
                     .await
             })
         })
@@ -430,6 +431,7 @@ impl TurnTicket {
         timeout: Duration,
         user_data: Option<PathBuf>,
         device: Option<String>,
+        lease: Option<super::peer::item::Lease>,
     ) -> Result<Value, Fault> {
         let kind = command["type"].as_str().unwrap_or_default();
         if !crate::sidecar::LocalCommand::is_page_turn(kind) {
@@ -533,6 +535,10 @@ impl TurnTicket {
         let id = format!("gui-m-page-{}", self.token);
         command["id"] = json!(id);
         command.as_object_mut().unwrap().remove("deliveryId");
+        // Quota checks or the bridge can outlive the owner's short grant.
+        if let Some(lease) = &lease {
+            lease.verify(ctx).await?;
+        }
         ctx.with(|pool| {
             let entry = pool
                 .entry_mut(&self.tab)
@@ -549,6 +555,9 @@ impl TurnTicket {
         } else {
             target
         };
+        if let Some(lease) = lease {
+            lease.submitting();
+        }
         target.submit(self.token, command, timeout).await
     }
 }
@@ -842,6 +851,7 @@ async fn worker_pool_turn_start_and_error_handoff_only_after_the_last_sibling() 
                     sidecar::COMMAND_TIMEOUT,
                     None,
                     None,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -975,6 +985,7 @@ async fn quota_worker_continues_until_success_or_all_accounts_reject() {
                     &ctx,
                     json!({"type":"prompt","message":"fresh input"}),
                     sidecar::COMMAND_TIMEOUT,
+                    None,
                     None,
                     None,
                 )

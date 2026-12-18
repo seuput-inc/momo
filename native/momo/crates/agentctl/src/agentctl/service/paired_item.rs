@@ -1,5 +1,7 @@
 //! The execution host's receipts. Only the authenticated owner of a receipt can use it.
+use crate::agent::BackendId;
 use crate::relock::Relock;
+use crate::sessions::deleted;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -9,17 +11,40 @@ use super::fail::{Fail, R, fail};
 use super::types::{DeviceState, ItemOpen};
 use super::{AgentControl, INSTANCES};
 
+// The control snapshot can lag a deletion. Consult the live store too.
+// An in-progress mutation blocks use but cannot retire an execution.
+pub(super) fn tombstoned(state: &super::host::HostState, path: &str, device: Option<&str>) -> bool {
+    state.deleted_at_path(path, device).is_some() || deleted::has_of(path, device, None)
+}
+
+fn unavailable(path: &str, tombstone: impl Fn(&str) -> bool) -> bool {
+    deleted::mutating(path, None) || tombstone(path)
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Receipt {
     peer: String,
     tab: String,
     #[serde(flatten)]
     effect: ItemOpen,
+    backend: Option<BackendId>,
     worktree: Option<(String, Option<Worktree>)>,
     opened: bool,
+    // Only the execution host can observe an unbound session. This path
+    // fences deletion and ownership but cannot authorize a command or export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed: Option<String>,
     session: Option<String>,
     first: Option<String>,
     confirmed: bool,
+    #[serde(default)]
+    aborted: bool,
+}
+
+impl Receipt {
+    fn path(&self) -> Option<&str> {
+        self.session.as_deref().or(self.observed.as_deref())
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -28,6 +53,8 @@ pub(super) struct Worktree {
     path: String,
     branch: String,
     base_cwd: String,
+    #[serde(default)]
+    setup_pending: bool,
 }
 
 #[derive(Deserialize)]
@@ -36,8 +63,14 @@ pub(super) enum Step {
     Ready,
     Accept {
         effect: ItemOpen,
+        backend: BackendId,
     },
     Read,
+    Abort {
+        #[serde(default)]
+        closed: bool,
+    },
+    Discarded,
     Worktree {
         fingerprint: String,
     },
@@ -48,6 +81,10 @@ pub(super) enum Step {
     Open {
         session: Option<String>,
     },
+    #[serde(skip)]
+    Observe {
+        session: String,
+    },
     Bind {
         session: String,
     },
@@ -56,6 +93,12 @@ pub(super) enum Step {
         fingerprint: String,
     },
     Confirm {
+        fingerprint: String,
+    },
+    // Only the local sender of this attempt can prove it never submitted.
+    #[serde(skip)]
+    CancelFirst {
+        session: String,
         fingerprint: String,
     },
 }
@@ -77,10 +120,14 @@ impl Receipts {
     }
 
     fn bound(&self, peer: &str, tab: Option<&str>, session: Option<&str>) -> Option<&Receipt> {
-        let mut found = self.rows.as_ref()?.iter().filter(|r| {
+        let rows = self.rows.as_ref()?;
+        let mut found = rows.iter().filter(|r| {
             r.peer == peer
-                && (tab == Some(r.tab.as_str())
-                    || session.is_some() && session == r.session.as_deref())
+                && r.opened
+                && !r.aborted
+                && tab == Some(r.tab.as_str())
+                && (session.is_none() || session == r.session.as_deref())
+                && !retired(rows, r)
         });
         let row = found.next()?;
         found.next().is_none().then_some(row)
@@ -98,16 +145,26 @@ impl Receipts {
             .as_mut()
             .ok_or_else(|| Fail::Tool("The peer receipt journal is unavailable.".into()))?;
         if matches!(step, Step::Ready) {
-            return Ok(json!(true));
+            return Ok(json!(1));
         }
         let idx = rows.iter().position(|r| r.peer == peer && r.tab == tab);
         if idx.is_some_and(|i| retired(rows, &rows[i])) {
             return fail("The peer receipt belongs to a retired generation.");
         }
+        if let Some(i) = idx {
+            let row = &rows[i];
+            if row.aborted && !matches!(step, Step::Abort { .. } | Step::Discarded) {
+                return fail("The peer launch was rolled back.");
+            }
+            if row.path().is_some_and(|p| unavailable(p, &deleted)) {
+                return fail("The worker was deleted.");
+            }
+        }
         let (next, result) = match step {
-            Step::Accept { effect } => {
+            Step::Accept { effect, backend } => {
                 if effect.item.is_empty()
-                    || effect.generation == 0
+                    || effect.item.encode_utf16().count() > 200
+                    || !(1..=9_007_199_254_740_991).contains(&effect.generation)
                     || !tab.strip_prefix("item-").is_some_and(|key| {
                         key == effect.effect_key
                             && key.len() == 32
@@ -120,6 +177,7 @@ impl Receipts {
                     let r = &rows[i];
                     return if r.effect.item == effect.item
                         && r.effect.generation == effect.generation
+                        && r.backend == Some(backend)
                     {
                         Ok(json!(true))
                     } else {
@@ -131,7 +189,7 @@ impl Receipts {
                     .rev()
                     .find(|r| r.peer == peer && r.effect.item == effect.item)
                     && (prior.effect.generation >= effect.generation
-                        || !prior.session.as_deref().is_some_and(deleted))
+                        || !prior.aborted && !prior.path().is_some_and(&deleted))
                 {
                     return fail(
                         "The prior execution has not been confirmed deleted on this host.",
@@ -142,11 +200,14 @@ impl Receipts {
                         peer: peer.into(),
                         tab: tab.into(),
                         effect,
+                        backend: Some(backend),
                         worktree: None,
                         opened: false,
+                        observed: None,
                         session: None,
                         first: None,
                         confirmed: false,
+                        aborted: false,
                     },
                     json!(true),
                 )
@@ -154,14 +215,35 @@ impl Receipts {
             step => {
                 let i = idx.ok_or_else(|| Fail::Tool("No such peer receipt.".into()))?;
                 let r = &rows[i];
-                if r.session.as_deref().is_some_and(deleted) {
-                    return fail("The worker was deleted.");
-                }
+                let observe = matches!(step, Step::Observe { .. });
                 match step {
+                    Step::Discarded => {
+                        if !r.aborted {
+                            return fail("The launch is still active.");
+                        }
+                        let mut next = r.clone();
+                        next.worktree = None;
+                        (next, json!(true))
+                    }
+                    // Only the host pool can confirm closure under the tab lock.
+                    // A first submission remains fenced even if its reply was lost.
+                    Step::Abort { closed } => {
+                        if r.opened && !closed || r.first.is_some() {
+                            return fail("The worker is still open or has already received work.");
+                        }
+                        let mut next = r.clone();
+                        next.aborted = true;
+                        (
+                            next,
+                            json!(r.worktree.as_ref().and_then(|(_, tree)| tree.as_ref())),
+                        )
+                    }
                     Step::Read => {
                         return Ok(json!({
                             "item":r.effect.item, "generation":r.effect.generation,
-                            "effectKey":r.effect.effect_key, "session":r.session
+                            "effectKey":r.effect.effect_key, "session":r.session,
+                            "opened":r.opened,"confirmed":r.confirmed,"backend":r.backend,
+                            "worktree":r.worktree.as_ref().and_then(|(_, tree)|tree.as_ref())
                         }));
                     }
                     Step::Worktree { fingerprint } => {
@@ -215,11 +297,11 @@ impl Receipts {
                         next.opened = true;
                         (next, json!(true))
                     }
-                    Step::Bind { session } => {
+                    Step::Observe { session } | Step::Bind { session } => {
                         if rows
                             .iter()
                             .enumerate()
-                            .any(|(j, other)| j != i && other.session.as_ref() == Some(&session))
+                            .any(|(j, other)| j != i && other.path() == Some(session.as_str()))
                         {
                             return fail(
                                 "Another managed receipt already owns this saved session.",
@@ -227,15 +309,21 @@ impl Receipts {
                         }
                         if !r.opened
                             || session.is_empty()
-                            || r.session.as_ref().is_some_and(|s| s != &session)
+                            || !observe && unavailable(&session, &deleted)
+                            || r.path().is_some_and(|s| s != session)
                         {
                             return fail("The worker changed sessions.");
                         }
-                        if r.session.is_some() {
+                        if r.session.is_some() || observe && r.observed.is_some() {
                             return Ok(json!(true));
                         }
                         let mut next = r.clone();
-                        next.session = Some(session);
+                        if observe {
+                            next.observed = Some(session);
+                        } else {
+                            next.observed = None;
+                            next.session = Some(session);
+                        }
                         (next, json!(true))
                     }
                     Step::First {
@@ -263,6 +351,20 @@ impl Receipts {
                         }
                         let mut next = r.clone();
                         next.first = Some(fingerprint);
+                        (next, json!(true))
+                    }
+                    Step::CancelFirst {
+                        session,
+                        fingerprint,
+                    } => {
+                        if r.confirmed
+                            || r.session.as_ref() != Some(&session)
+                            || r.first.as_ref() != Some(&fingerprint)
+                        {
+                            return fail("No matching unsent first prompt.");
+                        }
+                        let mut next = r.clone();
+                        next.first = None;
                         (next, json!(true))
                     }
                     Step::Confirm { fingerprint } => {
@@ -326,7 +428,13 @@ impl Receipts {
         if retired(rows, row) {
             return fail("The peer receipt belongs to a retired generation.");
         }
-        if !row.opened || row.session.as_deref().is_some_and(deleted) {
+        if row.aborted
+            || !row.opened
+            || row
+                .session
+                .as_deref()
+                .is_none_or(|p| unavailable(p, deleted))
+        {
             return fail("The worker is not running.");
         }
         match &row.worktree {
@@ -359,16 +467,104 @@ pub struct Check {
     pub mail: Option<MailCheck>,
 }
 
+/// Only the caller that wrote First receives this handle. A retry, a
+/// restart, or a peer request cannot cancel an earlier sender's receipt.
+pub struct FirstReservation {
+    control: AgentControl,
+    peer: String,
+    tab: String,
+    session: String,
+    fingerprint: String,
+}
+
+impl FirstReservation {
+    pub fn cancel_unsent(self) -> R<Value> {
+        self.control.peer_receipt(
+            &self.peer,
+            &self.tab,
+            Step::CancelFirst {
+                session: self.session,
+                fingerprint: self.fingerprint,
+            },
+        )
+    }
+
+    pub fn confirm(self) -> R<Value> {
+        self.control.peer_receipt(
+            &self.peer,
+            &self.tab,
+            Step::Confirm {
+                fingerprint: self.fingerprint,
+            },
+        )
+    }
+}
+
 impl AgentControl {
+    pub(super) fn peer_receipt(&self, peer: &str, tab: &str, step: Step) -> R<Value> {
+        let state = self.host.state();
+        if !state.enabled {
+            return fail("Agent control is disabled.");
+        }
+        self.peer_receipts
+            .relock()
+            .apply(peer, tab, step, |path| tombstoned(&state, path, None))
+    }
+
+    pub fn reserve_peer_first(
+        &self,
+        peer: &str,
+        tab: &str,
+        session: &str,
+        fingerprint: String,
+    ) -> R<Option<FirstReservation>> {
+        let taken = self.peer_receipt(
+            peer,
+            tab,
+            Step::First {
+                session: session.into(),
+                fingerprint: fingerprint.clone(),
+            },
+        )?;
+        match taken.as_bool() {
+            Some(false) => Ok(None),
+            Some(true) => Ok(Some(FirstReservation {
+                control: self.clone(),
+                peer: peer.into(),
+                tab: tab.into(),
+                session: session.into(),
+                fingerprint,
+            })),
+            None => fail("Invalid first prompt receipt."),
+        }
+    }
+
+    pub fn observe_peer_session(&self, peer: &str, tab: &str, session: &str) -> R<Value> {
+        self.peer_receipt(
+            peer,
+            tab,
+            Step::Observe {
+                session: session.into(),
+            },
+        )
+    }
+
+    pub fn paired_worker_session(&self, session: &str) -> bool {
+        self.peer_receipts
+            .relock()
+            .rows
+            .as_ref()
+            .is_none_or(|rows| rows.iter().any(|r| r.path() == Some(session)))
+    }
+
     pub(super) fn owner_grants(&self, device: &str, tab: &str, check: &Check) -> bool {
         let state = self.host.state();
         if !state.enabled
             || state
                 .device(device)
                 .is_none_or(|d| d.state != DeviceState::Online)
-            || state
-                .deleted_at_path(&check.session, Some(device))
-                .is_some()
+            || deleted::mutating(&check.session, Some(device))
+            || tombstoned(&state, &check.session, Some(device))
         {
             return false;
         }
@@ -386,6 +582,7 @@ impl AgentControl {
             .and_then(|i| i.work.as_ref())
             .is_some_and(|w| w.accepted_tab.as_deref() == Some(tab));
         matches.next().is_none()
+            && worker.tab_id == tab
             && self.holds_item(worker, &check.item, check.generation)
             && accepted
             && self.mail_granted(check, Some(device))
@@ -412,7 +609,7 @@ pub fn bound_sessions(profile: &Path) -> Option<std::collections::HashSet<String
         receipts
             .rows?
             .into_iter()
-            .filter_map(|r| r.session)
+            .filter_map(|r| r.session.or(r.observed))
             .collect(),
     )
 }
@@ -449,7 +646,7 @@ pub async fn permitted(file: &Path, peer: &str, tab: &str, pid: u32, check: &Che
     let Some(control) = control else { return false };
     let enabled = || {
         let state = control.host.state();
-        state.enabled && state.deleted_at_path(&check.session, None).is_none()
+        state.enabled && !unavailable(&check.session, |p| tombstoned(&state, p, None))
     };
     if !enabled() {
         return false;
@@ -482,12 +679,156 @@ pub async fn permitted(file: &Path, peer: &str, tab: &str, pid: u32, check: &Che
 mod tests {
     use super::*;
 
+    fn accept_omp(effect: ItemOpen) -> Step {
+        Step::Accept {
+            effect,
+            backend: BackendId::Omp,
+        }
+    }
+
     fn effect(key: char, generation: u64) -> ItemOpen {
         ItemOpen {
             item: "immutable-9".into(),
             generation,
             effect_key: key.to_string().repeat(32),
         }
+    }
+
+    #[test]
+    fn owner_fence_is_the_numeric_protocol_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut receipts = Receipts::new(Some(&dir.path().join("items.json")));
+        assert_eq!(
+            receipts
+                .apply("A", "capability", Step::Ready, |_| false)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn abort_is_durable_and_only_releases_a_bound_worker_after_close_before_submission() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("items.json");
+        let mut receipts = Receipts::new(Some(&profile));
+        let tab = format!("item-{}", "a".repeat(32));
+        let second = format!("item-{}", "b".repeat(32));
+        let accept = |key, generation| accept_omp(effect(key, generation));
+        receipts
+            .apply("owner", &tab, accept('a', 1), |_| false)
+            .unwrap();
+        assert!(
+            receipts
+                .apply("other", &tab, Step::Abort { closed: false }, |_| false)
+                .is_err()
+        );
+        receipts
+            .apply("owner", &tab, Step::Abort { closed: false }, |_| false)
+            .unwrap();
+        let mut receipts = Receipts::new(Some(&profile));
+        assert!(
+            receipts
+                .apply("owner", &tab, Step::Read, |_| false)
+                .is_err()
+        );
+        assert!(
+            receipts
+                .apply("owner", &tab, accept('a', 1), |_| false)
+                .is_err()
+        );
+        receipts
+            .apply("owner", &second, accept('b', 2), |_| false)
+            .unwrap();
+        receipts
+            .apply("owner", &second, Step::Open { session: None }, |_| false)
+            .unwrap();
+        let bind = || Step::Bind {
+            session: "session".into(),
+        };
+        assert!(receipts.apply("owner", &second, bind(), |_| true).is_err());
+        receipts.apply("owner", &second, bind(), |_| false).unwrap();
+        assert!(
+            receipts
+                .apply("owner", &second, Step::Abort { closed: false }, |_| false)
+                .is_err()
+        );
+        assert!(
+            receipts
+                .apply("owner", &second, accept('b', 2), |_| true)
+                .is_err()
+        );
+        assert!(
+            receipts
+                .bound("owner", Some(&tab), Some("session"))
+                .is_none()
+        );
+        assert!(
+            receipts
+                .bound("owner", Some(&second), Some("wrong"))
+                .is_none()
+        );
+        assert!(
+            receipts
+                .bound("owner", Some(&second), Some("session"))
+                .is_some()
+        );
+        let fingerprint = "a".repeat(64);
+        receipts
+            .apply(
+                "owner",
+                &second,
+                Step::First {
+                    session: "session".into(),
+                    fingerprint: fingerprint.clone(),
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert!(
+            serde_json::from_value::<Step>(json!({
+                "op":"cancelFirst", "session":"session", "fingerprint":fingerprint,
+            }))
+            .is_err()
+        );
+        for (path, hash) in [("other", fingerprint.clone()), ("session", "b".repeat(64))] {
+            assert!(
+                receipts
+                    .apply(
+                        "owner",
+                        &second,
+                        Step::CancelFirst {
+                            session: path.into(),
+                            fingerprint: hash,
+                        },
+                        |_| false
+                    )
+                    .is_err()
+            );
+        }
+        receipts
+            .apply(
+                "owner",
+                &second,
+                Step::CancelFirst {
+                    session: "session".into(),
+                    fingerprint,
+                },
+                |_| false,
+            )
+            .unwrap();
+        let mut receipts = Receipts::new(Some(&profile));
+        receipts
+            .apply("owner", &second, Step::Abort { closed: true }, |_| false)
+            .unwrap();
+        let third = format!("item-{}", "c".repeat(32));
+        receipts
+            .apply("owner", &third, accept('c', 3), |_| false)
+            .unwrap();
+        assert!(
+            receipts
+                .bound("owner", Some(&second), Some("session"))
+                .is_none()
+        );
     }
 
     #[test]
@@ -499,21 +840,14 @@ mod tests {
         let mut receipts = Receipts::new(Some(&profile));
         assert!(
             receipts
-                .apply(
-                    "A",
-                    &tab,
-                    Step::Accept {
-                        effect: old.clone()
-                    },
-                    |_| false
-                )
+                .apply("A", &tab, accept_omp(old.clone()), |_| false)
                 .is_ok()
         );
         drop(receipts);
         let mut receipts = Receipts::new(Some(&profile));
         assert_eq!(
             receipts
-                .apply("A", &tab, Step::Accept { effect: old }, |_| false)
+                .apply("A", &tab, accept_omp(old), |_| false)
                 .unwrap(),
             true
         );
@@ -533,6 +867,7 @@ mod tests {
             branch: "item".into(),
             path: "/host/tree".into(),
             base_cwd: "/host".into(),
+            setup_pending: false,
         };
         assert!(
             receipts
@@ -580,6 +915,11 @@ mod tests {
             fingerprint: fingerprint.clone(),
         };
         assert_eq!(receipts.apply("A", &tab, first(), |_| false).unwrap(), true);
+        assert!(
+            receipts
+                .apply("A", &tab, Step::Abort { closed: true }, |_| false)
+                .is_err()
+        );
         let mut receipts = Receipts::new(Some(&profile));
         assert!(receipts.apply("A", &tab, first(), |_| false).is_err());
         assert!(
@@ -598,37 +938,35 @@ mod tests {
             receipts.apply("A", &tab, first(), |_| false).unwrap(),
             false
         );
-        let next = effect('b', 2);
-        let next_tab = format!("item-{}", next.effect_key);
-        assert!(
-            receipts
-                .apply(
-                    "A",
-                    &next_tab,
-                    Step::Accept {
-                        effect: next.clone()
-                    },
-                    |_| false
-                )
-                .is_err()
-        );
-        assert!(
-            receipts
-                .apply("A", &next_tab, Step::Accept { effect: next }, |p| p
-                    == session)
-                .is_ok()
-        );
-        assert!(receipts.apply("A", &tab, first(), |_| false).is_err());
         assert!(
             receipts
                 .apply(
                     "A",
                     &tab,
-                    Step::Accept {
-                        effect: effect('a', 1)
+                    Step::CancelFirst {
+                        session: session.clone(),
+                        fingerprint: fingerprint.clone(),
                     },
                     |_| false
                 )
+                .is_err()
+        );
+        let next = effect('b', 2);
+        let next_tab = format!("item-{}", next.effect_key);
+        assert!(
+            receipts
+                .apply("A", &next_tab, accept_omp(next.clone()), |_| false)
+                .is_err()
+        );
+        assert!(
+            receipts
+                .apply("A", &next_tab, accept_omp(next), |p| p == session)
+                .is_ok()
+        );
+        assert!(receipts.apply("A", &tab, first(), |_| false).is_err());
+        assert!(
+            receipts
+                .apply("A", &tab, accept_omp(effect('a', 1)), |_| false)
                 .is_err()
         );
     }
@@ -640,9 +978,7 @@ mod tests {
         let open = effect('c', 1);
         let tab = format!("item-{}", open.effect_key);
         let mut receipts = Receipts::new(Some(&profile));
-        let accept = || Step::Accept {
-            effect: open.clone(),
-        };
+        let accept = || accept_omp(open.clone());
         assert_eq!(
             receipts.apply("A", &tab, accept(), |_| false).unwrap(),
             true
@@ -678,14 +1014,7 @@ mod tests {
         let tab = format!("item-{}", open.effect_key);
         let mut receipts = Receipts::new(Some(&profile));
         receipts
-            .apply(
-                "A",
-                &tab,
-                Step::Accept {
-                    effect: open.clone(),
-                },
-                |_| false,
-            )
+            .apply("A", &tab, accept_omp(open.clone()), |_| false)
             .unwrap();
         // No worktree yet: nothing to share from.
         assert!(receipts.artifact_root("A", &tab, |_| false).is_err());
@@ -710,6 +1039,7 @@ mod tests {
                         path: tree.to_string_lossy().into_owned(),
                         branch: "item".into(),
                         base_cwd: dir.path().to_string_lossy().into_owned(),
+                        setup_pending: false,
                     },
                 },
                 |_| false,
@@ -722,15 +1052,41 @@ mod tests {
         receipts
             .apply("A", &tab, Step::Open { session: None }, |_| false)
             .unwrap();
-        let (found, root) = receipts.artifact_root("A", &tab, |_| false).unwrap();
-        assert_eq!((found.item.as_str(), found.generation), ("immutable-9", 1));
-        assert_eq!(root, tree);
-        let read = crate::remotebytes::artifact::export(&root, "out/result.md", 0, 64).unwrap();
-        assert_eq!(read.bytes, b"done");
-        assert!(crate::remotebytes::artifact::export(&root, "../secret", 0, 64).is_err());
-        // Another peer, another tab, a deleted worker: refused.
-        assert!(receipts.artifact_root("B", &tab, |_| false).is_err());
-        assert!(receipts.artifact_root("A", "item-x", |_| false).is_err());
+        let path = "/host/w.jsonl";
+        assert!(serde_json::from_value::<Step>(json!({"op":"observe","session":path})).is_err());
+        receipts
+            .apply(
+                "A",
+                &tab,
+                Step::Observe {
+                    session: path.into(),
+                },
+                |_| false,
+            )
+            .unwrap();
+        let mut receipts = Receipts::new(Some(&profile));
+        assert!(
+            receipts
+                .apply("A", &tab, Step::Read, |p| p == path)
+                .is_err()
+        );
+        assert!(receipts.bound("A", Some(&tab), Some(path)).is_none());
+        assert!(
+            receipts
+                .apply(
+                    "A",
+                    &tab,
+                    Step::Bind {
+                        session: "other".into()
+                    },
+                    |_| false
+                )
+                .is_err()
+        );
+        assert!(
+            receipts.artifact_root("A", &tab, |_| false).is_err(),
+            "not bound yet"
+        );
         receipts
             .apply(
                 "A",
@@ -741,6 +1097,15 @@ mod tests {
                 |_| false,
             )
             .unwrap();
+        let (found, root) = receipts.artifact_root("A", &tab, |_| false).unwrap();
+        assert_eq!((found.item.as_str(), found.generation), ("immutable-9", 1));
+        assert_eq!(root, tree);
+        let read = crate::remotebytes::artifact::export(&root, "out/result.md", 0, 64).unwrap();
+        assert_eq!(read.bytes, b"done");
+        assert!(crate::remotebytes::artifact::export(&root, "../secret", 0, 64).is_err());
+        // Another peer, another tab, a deleted worker: refused.
+        assert!(receipts.artifact_root("B", &tab, |_| false).is_err());
+        assert!(receipts.artifact_root("A", "item-x", |_| false).is_err());
         assert!(
             receipts
                 .artifact_root("A", &tab, |p| p == "/host/w.jsonl")
@@ -752,7 +1117,7 @@ mod tests {
             .apply(
                 "A",
                 &format!("item-{}", next.effect_key),
-                Step::Accept { effect: next },
+                accept_omp(next),
                 |p| p == "/host/w.jsonl",
             )
             .unwrap();
@@ -770,14 +1135,7 @@ mod tests {
         std::fs::create_dir(&file).unwrap();
         assert!(
             receipts
-                .apply(
-                    "A",
-                    &tab,
-                    Step::Accept {
-                        effect: old.clone()
-                    },
-                    |_| false
-                )
+                .apply("A", &tab, accept_omp(old.clone()), |_| false)
                 .is_err()
         );
         assert!(
@@ -790,7 +1148,7 @@ mod tests {
         let mut receipts = Receipts::new(Some(&profile));
         assert!(
             receipts
-                .apply("A", &tab, Step::Accept { effect: old }, |_| false)
+                .apply("A", &tab, accept_omp(old), |_| false)
                 .is_err()
         );
     }

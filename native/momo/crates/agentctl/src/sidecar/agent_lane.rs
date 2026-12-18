@@ -2305,6 +2305,8 @@ pub(super) struct AgentBackend {
     /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
     /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
     pub worker: bool,
+    /// Launch-only (receipt file, authenticated peer, managed rtab).
+    pub(super) paired_item: Option<(String, String, String)>,
     /// Only a fresh worker explicitly opened without a worktree. Never a permission grant.
     plain_worker: bool,
     /// A worker on a backend with no instruction channel (generic PTY) whose conversation does not hold the contract
@@ -2520,6 +2522,7 @@ impl AgentBackend {
                 .as_ref()
                 .and_then(|h| h.metadata.get("effort").cloned()),
             worker: resume_handle.as_ref().is_some_and(ResumeHandle::is_worker),
+            paired_item: None,
             plain_worker: resume_handle.as_ref().is_some_and(|h| {
                 h.metadata.get(ResumeHandle::WORKER_KEY).map(String::as_str) == Some(PLAIN_WORKER)
             }),
@@ -3097,6 +3100,30 @@ impl AgentBackend {
             self.handle_changed = true;
         }
         self.resume_handle = Some(handle);
+    }
+
+    pub(super) fn paired_session_visible(&self) -> bool {
+        let Some((file, _, _)) = &self.paired_item else {
+            return false;
+        };
+        let Some(profile) = std::path::Path::new(file).parent() else {
+            return false;
+        };
+        let Some(handle) = self.resume_handle.as_ref() else {
+            return false;
+        };
+        crate::sessions::ipc::peer::hidden_paths(&profile.join("prefs.json").to_string_lossy())
+            .is_ok_and(|hidden| !crate::sessions::agent_journal_hidden(profile, &hidden, handle))
+    }
+
+    fn paired_assignment(&self, session: &str) -> Option<(String, u64)> {
+        let (file, peer, tab) = self.paired_item.as_ref()?;
+        crate::agentctl::service::paired_item::assignment(
+            file.as_ref(),
+            peer,
+            Some(tab),
+            Some(session),
+        )
     }
 
     /// Marks the chat a worker (`agent_control_worker`). A backend without an instruction channel gets the contract
@@ -6252,14 +6279,16 @@ impl AgentBackend {
                     return Err(Fault::new("invalid_params", "agent_control needs a from"));
                 }
                 let managed = parsed.get("managed") == Some(&Value::Bool(true));
-                if managed
-                    && !crate::agentctl::service::native_lane(
-                        tab,
-                        self.backend,
-                        self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
-                    )
-                    .is_some_and(|(control, owner)| control.native_worker(&owner))
-                {
+                let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());
+                let granted = || {
+                    if self.paired_item.is_some() {
+                        session.and_then(|s| self.paired_assignment(s)).is_some()
+                    } else {
+                        crate::agentctl::service::native_lane(tab, self.backend, session)
+                            .is_some_and(|(control, owner)| control.native_worker(&owner))
+                    }
+                };
+                if managed && !granted() {
                     return Err(Fault::new(
                         "assignment_revoked",
                         "No current managed-item assignment for this worker.",

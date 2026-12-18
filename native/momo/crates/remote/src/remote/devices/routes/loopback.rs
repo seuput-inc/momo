@@ -43,9 +43,10 @@ impl Loopback {
             .unwrap();
         let book = devices::instance(id).unwrap();
         book.bind_desktop(handler);
+        *book.item_policy.relock() = Some((vec!["owner".into()], false));
         let peer = "12345678-1234-4321-89ab-123456789abc".to_string();
         let row =
-            json!({"deviceId":peer,"name":"Laptop","staticPub":"key","nodeId":"node","pairedAt":1})
+            json!({"deviceId":peer,"name":"Laptop","staticPub":"key","nodeId":"node","login":"owner","pairedAt":1})
                 .as_object()
                 .unwrap()
                 .clone();
@@ -122,13 +123,50 @@ impl Loopback {
             self.pending.push(frame);
         }
     }
-    pub async fn request_id(&mut self, id: u64, method: &str, params: Value) -> Value {
+    pub fn item_policy(&self, login: &str, blocked: bool) {
+        *devices::instance(self.id).unwrap().item_policy.relock() =
+            Some((vec![login.to_owned()], blocked));
+    }
+    pub fn replace_key(&self, key: &str) {
+        devices::instance(self.id)
+            .unwrap()
+            .peers
+            .relock()
+            .update(&self.peer, vec![("staticPub".into(), Some(json!(key)))])
+            .unwrap();
+    }
+    async fn send_id(&mut self, id: u64, method: &str, params: Value) {
         self.client.send(&json!({"t":"req","id":id,"method":method,"epoch":"87654321-1234-4321-89ab-123456789abc","params":params})).await.unwrap();
+    }
+    pub async fn send_request(&mut self, method: &str, params: Value) -> u64 {
+        self.next += 1;
+        self.send_id(self.next, method, params).await;
+        self.next
+    }
+    pub async fn response(&mut self, id: u64) -> Value {
         self.read(|f| f["t"] == "res" && f["id"] == id).await
     }
+    pub async fn request_id(&mut self, id: u64, method: &str, params: Value) -> Value {
+        self.send_id(id, method, params).await;
+        self.response(id).await
+    }
     pub async fn request(&mut self, method: &str, params: Value) -> Value {
-        self.next += 1;
-        self.request_id(self.next, method, params).await
+        let id = self.send_request(method, params).await;
+        self.response(id).await
+    }
+    pub async fn challenge(&mut self) -> Value {
+        let id = self.next;
+        let mut reply = self
+            .read(|f| {
+                f["t"] == "evt" && f["event"] == "host.item.check"
+                    || f["t"] == "res" && f["id"] == id
+            })
+            .await;
+        assert_eq!(
+            reply["t"], "evt",
+            "command ended without an owner check: {reply}"
+        );
+        reply["data"].take()
     }
     pub async fn event(&mut self, name: &str) -> Value {
         self.read(|f| f["t"] == "evt" && f["event"] == name).await["data"].take()

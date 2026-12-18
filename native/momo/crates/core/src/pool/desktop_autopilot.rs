@@ -234,7 +234,7 @@ async fn localized(args: &Value) -> R<Value> {
     )))
 }
 
-pub(super) async fn create_agent(command: &Value) -> R<Value> {
+pub(crate) async fn create_agent(command: &Value) -> R<Value> {
     let mut worker = command.clone();
     worker["type"] = json!("worker");
     create(&worker).await

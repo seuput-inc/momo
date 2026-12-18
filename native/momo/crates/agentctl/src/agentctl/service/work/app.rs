@@ -448,18 +448,27 @@ impl AgentControl {
                 others().next().map(|tab| tab.tab_id.clone())
             }
         };
+        let send = async |tab: &str| {
+            // Keep the schema and its checked reads and writes on the private
+            // app callback, even for another computer's tab.
+            if matches!(
+                command["type"].as_str(),
+                Some("get_settings_schema" | "get_settings" | "set_setting")
+            ) {
+                self.host.app_rpc(tab, command).await
+            } else {
+                self.host
+                    .command(tab, command, Deadline::Ms(timeout_ms))
+                    .await
+            }
+        };
         if let Some(via) = via {
-            return self
-                .host
-                .command(&via, command, Deadline::Ms(timeout_ms))
-                .await;
+            return send(&via).await;
         }
         let scoped = self.mem().app_runs.contains_key(caller_tab_id);
         let sent = async {
             let tab = self.utility_tab(caller_tab_id, device.as_ref()).await?;
-            self.host
-                .command(&tab, command, Deadline::Ms(timeout_ms))
-                .await
+            send(&tab).await
         }
         .await;
         // Outside an app action nothing ends the session later: it goes with this call.
