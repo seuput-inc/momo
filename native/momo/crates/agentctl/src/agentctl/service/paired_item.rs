@@ -1,6 +1,7 @@
 //! The execution host's receipts. Only the authenticated owner of a receipt can use it.
 use crate::agent::BackendId;
 use crate::relock::Relock;
+use crate::sessions::deleted;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,16 @@ use serde_json::{Value, json};
 use super::fail::{Fail, R, fail};
 use super::types::{DeviceState, ItemOpen};
 use super::{AgentControl, INSTANCES};
+
+// The control snapshot can lag a deletion. Consult the live store too.
+// An in-progress mutation blocks use but cannot retire an execution.
+pub(super) fn tombstoned(state: &super::host::HostState, path: &str, device: Option<&str>) -> bool {
+    state.deleted_at_path(path, device).is_some() || deleted::has_of(path, device, None)
+}
+
+fn unavailable(path: &str, tombstone: impl Fn(&str) -> bool) -> bool {
+    deleted::mutating(path, None) || tombstone(path)
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Receipt {
@@ -70,6 +81,12 @@ pub(super) enum Step {
     Confirm {
         fingerprint: String,
     },
+    // Only the local sender of this attempt can prove it never submitted.
+    #[serde(skip)]
+    CancelFirst {
+        session: String,
+        fingerprint: String,
+    },
 }
 
 pub(super) struct Receipts {
@@ -125,7 +142,11 @@ impl Receipts {
             if row.aborted && !matches!(step, Step::Abort { .. } | Step::Discarded) {
                 return fail("The peer launch was rolled back.");
             }
-            if row.session.as_deref().is_some_and(&deleted) {
+            if row
+                .session
+                .as_deref()
+                .is_some_and(|p| unavailable(p, &deleted))
+            {
                 return fail("The worker was deleted.");
             }
         }
@@ -276,7 +297,7 @@ impl Receipts {
                         }
                         if !r.opened
                             || session.is_empty()
-                            || deleted(&session)
+                            || unavailable(&session, &deleted)
                             || r.session.as_ref().is_some_and(|s| s != &session)
                         {
                             return fail("The worker changed sessions.");
@@ -313,6 +334,20 @@ impl Receipts {
                         }
                         let mut next = r.clone();
                         next.first = Some(fingerprint);
+                        (next, json!(true))
+                    }
+                    Step::CancelFirst {
+                        session,
+                        fingerprint,
+                    } => {
+                        if r.confirmed
+                            || r.session.as_ref() != Some(&session)
+                            || r.first.as_ref() != Some(&fingerprint)
+                        {
+                            return fail("No matching unsent first prompt.");
+                        }
+                        let mut next = r.clone();
+                        next.first = None;
                         (next, json!(true))
                     }
                     Step::Confirm { fingerprint } => {
@@ -376,7 +411,13 @@ impl Receipts {
         if retired(rows, row) {
             return fail("The peer receipt belongs to a retired generation.");
         }
-        if row.aborted || !row.opened || row.session.as_deref().is_some_and(deleted) {
+        if row.aborted
+            || !row.opened
+            || row
+                .session
+                .as_deref()
+                .is_none_or(|p| unavailable(p, deleted))
+        {
             return fail("The worker is not running.");
         }
         match &row.worktree {
@@ -409,7 +450,78 @@ pub struct Check {
     pub mail: Option<MailCheck>,
 }
 
+/// Only the caller that wrote First receives this handle. A retry, a
+/// restart, or a peer request cannot cancel an earlier sender's receipt.
+pub struct FirstReservation {
+    control: AgentControl,
+    peer: String,
+    tab: String,
+    session: String,
+    fingerprint: String,
+}
+
+impl FirstReservation {
+    pub fn cancel_unsent(self) -> R<Value> {
+        self.control.peer_receipt(
+            &self.peer,
+            &self.tab,
+            Step::CancelFirst {
+                session: self.session,
+                fingerprint: self.fingerprint,
+            },
+        )
+    }
+
+    pub fn confirm(self) -> R<Value> {
+        self.control.peer_receipt(
+            &self.peer,
+            &self.tab,
+            Step::Confirm {
+                fingerprint: self.fingerprint,
+            },
+        )
+    }
+}
+
 impl AgentControl {
+    pub(super) fn peer_receipt(&self, peer: &str, tab: &str, step: Step) -> R<Value> {
+        let state = self.host.state();
+        if !state.enabled {
+            return fail("Agent control is disabled.");
+        }
+        self.peer_receipts
+            .relock()
+            .apply(peer, tab, step, |path| tombstoned(&state, path, None))
+    }
+
+    pub fn reserve_peer_first(
+        &self,
+        peer: &str,
+        tab: &str,
+        session: &str,
+        fingerprint: String,
+    ) -> R<Option<FirstReservation>> {
+        let taken = self.peer_receipt(
+            peer,
+            tab,
+            Step::First {
+                session: session.into(),
+                fingerprint: fingerprint.clone(),
+            },
+        )?;
+        match taken.as_bool() {
+            Some(false) => Ok(None),
+            Some(true) => Ok(Some(FirstReservation {
+                control: self.clone(),
+                peer: peer.into(),
+                tab: tab.into(),
+                session: session.into(),
+                fingerprint,
+            })),
+            None => fail("Invalid first prompt receipt."),
+        }
+    }
+
     pub fn paired_worker_session(&self, session: &str) -> bool {
         self.peer_receipts
             .relock()
@@ -424,9 +536,8 @@ impl AgentControl {
             || state
                 .device(device)
                 .is_none_or(|d| d.state != DeviceState::Online)
-            || state
-                .deleted_at_path(&check.session, Some(device))
-                .is_some()
+            || deleted::mutating(&check.session, Some(device))
+            || tombstoned(&state, &check.session, Some(device))
         {
             return false;
         }
@@ -444,6 +555,7 @@ impl AgentControl {
             .and_then(|i| i.work.as_ref())
             .is_some_and(|w| w.accepted_tab.as_deref() == Some(tab));
         matches.next().is_none()
+            && worker.tab_id == tab
             && self.holds_item(worker, &check.item, check.generation)
             && accepted
             && self.mail_granted(check, Some(device))
@@ -507,7 +619,7 @@ pub async fn permitted(file: &Path, peer: &str, tab: &str, pid: u32, check: &Che
     let Some(control) = control else { return false };
     let enabled = || {
         let state = control.host.state();
-        state.enabled && state.deleted_at_path(&check.session, None).is_none()
+        state.enabled && !unavailable(&check.session, |p| tombstoned(&state, p, None))
     };
     if !enabled() {
         return false;
@@ -633,8 +745,57 @@ mod tests {
                 .bound("owner", Some(&second), Some("session"))
                 .is_some()
         );
+        let fingerprint = "a".repeat(64);
+        receipts
+            .apply(
+                "owner",
+                &second,
+                Step::First {
+                    session: "session".into(),
+                    fingerprint: fingerprint.clone(),
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert!(
+            serde_json::from_value::<Step>(json!({
+                "op":"cancelFirst", "session":"session", "fingerprint":fingerprint,
+            }))
+            .is_err()
+        );
+        for (path, hash) in [("other", fingerprint.clone()), ("session", "b".repeat(64))] {
+            assert!(
+                receipts
+                    .apply(
+                        "owner",
+                        &second,
+                        Step::CancelFirst {
+                            session: path.into(),
+                            fingerprint: hash,
+                        },
+                        |_| false
+                    )
+                    .is_err()
+            );
+        }
+        receipts
+            .apply(
+                "owner",
+                &second,
+                Step::CancelFirst {
+                    session: "session".into(),
+                    fingerprint,
+                },
+                |_| false,
+            )
+            .unwrap();
+        let mut receipts = Receipts::new(Some(&profile));
         receipts
             .apply("owner", &second, Step::Abort { closed: true }, |_| false)
+            .unwrap();
+        let third = format!("item-{}", "c".repeat(32));
+        receipts
+            .apply("owner", &third, accept('c', 3), |_| false)
             .unwrap();
         assert!(
             receipts
@@ -750,6 +911,19 @@ mod tests {
             receipts.apply("A", &tab, first(), |_| false).unwrap(),
             false
         );
+        assert!(
+            receipts
+                .apply(
+                    "A",
+                    &tab,
+                    Step::CancelFirst {
+                        session: session.clone(),
+                        fingerprint: fingerprint.clone(),
+                    },
+                    |_| false
+                )
+                .is_err()
+        );
         let next = effect('b', 2);
         let next_tab = format!("item-{}", next.effect_key);
         assert!(
@@ -851,15 +1025,10 @@ mod tests {
         receipts
             .apply("A", &tab, Step::Open { session: None }, |_| false)
             .unwrap();
-        let (found, root) = receipts.artifact_root("A", &tab, |_| false).unwrap();
-        assert_eq!((found.item.as_str(), found.generation), ("immutable-9", 1));
-        assert_eq!(root, tree);
-        let read = crate::remotebytes::artifact::export(&root, "out/result.md", 0, 64).unwrap();
-        assert_eq!(read.bytes, b"done");
-        assert!(crate::remotebytes::artifact::export(&root, "../secret", 0, 64).is_err());
-        // Another peer, another tab, a deleted worker: refused.
-        assert!(receipts.artifact_root("B", &tab, |_| false).is_err());
-        assert!(receipts.artifact_root("A", "item-x", |_| false).is_err());
+        assert!(
+            receipts.artifact_root("A", &tab, |_| false).is_err(),
+            "not bound yet"
+        );
         receipts
             .apply(
                 "A",
@@ -870,6 +1039,15 @@ mod tests {
                 |_| false,
             )
             .unwrap();
+        let (found, root) = receipts.artifact_root("A", &tab, |_| false).unwrap();
+        assert_eq!((found.item.as_str(), found.generation), ("immutable-9", 1));
+        assert_eq!(root, tree);
+        let read = crate::remotebytes::artifact::export(&root, "out/result.md", 0, 64).unwrap();
+        assert_eq!(read.bytes, b"done");
+        assert!(crate::remotebytes::artifact::export(&root, "../secret", 0, 64).is_err());
+        // Another peer, another tab, a deleted worker: refused.
+        assert!(receipts.artifact_root("B", &tab, |_| false).is_err());
+        assert!(receipts.artifact_root("A", "item-x", |_| false).is_err());
         assert!(
             receipts
                 .artifact_root("A", &tab, |p| p == "/host/w.jsonl")

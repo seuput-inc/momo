@@ -733,6 +733,14 @@ impl AgentControl {
         let mut target: DeviceScope = None;
         if let Some(name) = &args.device {
             let named = self.device(name)?;
+            // A paired assignment needs a first delivery before the host
+            // can accept later messages. A follow-up above is not an assignment.
+            if named.is_some()
+                && args.item.is_some()
+                && args.message.as_deref().is_none_or(|s| s.trim().is_empty())
+            {
+                return fail("A managed worker on a paired device needs a first message.");
+            }
             let reached: Option<ControlDevice> = match named {
                 Some(named) => Some(self.reach(named).await?),
                 None => None,

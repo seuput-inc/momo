@@ -4,11 +4,16 @@ use super::{
     Ctx, DESKTOP, HOST, Key, LinkError, PeerReply, R, TABS, blocked, check_deleted, close, invalid,
     lookup, missing, open, reports,
 };
+use crate::agentctl::service::{fault_of, paired_item::FirstReservation};
 use crate::hub::desktop::{bots, check_peer_item, item_receipt, require_item_peer};
 use crate::ipc::IpcContext;
 use crate::remote::devices::{routes::WireRequest, tab::is_item_tab};
 use crate::server::Fault;
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 tokio::task_local! {
@@ -34,6 +39,19 @@ pub(in crate::pool) fn bind_lane(tab: &str, params: &mut Value) {
         params["itemWorkerPeer"] = peer.into();
         params["itemWorkerTab"] = rtab.into();
     }
+}
+
+// Before the owner sends its marker the session is already visible to
+// the pool, but the receipt does not yet bind it. Keep an ordinary rtab
+// from joining or taking over the detached managed view in this window.
+pub(super) fn managed_session(ctx: &Ctx, path: &str) -> bool {
+    ctx.view_target(path).as_str().is_some_and(|tab| {
+        TABS.with_borrow(|book| {
+            book.views
+                .iter()
+                .any(|((_, rtab), v)| v.owner && v.tab == tab && is_item_tab(rtab))
+        })
+    })
 }
 
 fn visible(ctx: &Ctx, session: &str) -> R<()> {
@@ -144,6 +162,7 @@ pub(in crate::pool) struct Lease {
     session: String,
     live: Live,
     started: Instant,
+    submitted: Arc<AtomicBool>,
 }
 
 pub(in crate::pool) fn current_lease() -> Option<Lease> {
@@ -151,6 +170,12 @@ pub(in crate::pool) fn current_lease() -> Option<Lease> {
 }
 
 impl Lease {
+    // The turn ticket crosses a task boundary. From this point even a
+    // timeout or a dropped reply must leave the durable first fence intact.
+    pub(in crate::pool) fn submitting(&self) {
+        self.submitted.store(true, Ordering::Release);
+    }
+
     pub(in crate::pool) async fn verify(&self, ctx: &Ctx) -> R<()> {
         if runner(ctx, &self.key, &self.session).await? != self.live
             || self.started.elapsed() >= Duration::from_millis(1500)
@@ -287,45 +312,68 @@ impl Target<'_> {
 
     async fn open(&self, host: &str, params: &Value, effect: &Value) -> PeerReply {
         let path = super::session_path(params, host)?;
-        let existing =
-            TABS.with_borrow(|b| b.views.get(self.key).map(|v| (v.tab.clone(), v.owner)));
+        let existing = TABS.with_borrow(|b| {
+            b.views
+                .get(self.key)
+                .map(|v| (v.tab.clone(), v.id, v.owner))
+        });
         let fresh = path.is_none() && existing.is_none();
         if (fresh || params.get("backend").is_some())
             && (!effect["backend"].is_object() || params["backend"] != effect["backend"])
             || params.get("sessionRef").is_some()
             || params.get("kind").is_some_and(|k| k != "agent")
             || effect["worktree"]["path"].is_string() && params["cwd"] != effect["worktree"]["path"]
-            || existing.as_ref().is_some_and(|(_, owner)| !owner)
             || fresh && (effect["opened"] == true || params["fresh"] != true)
         {
             return Err(blocked().into());
         }
-        // A reconnect may carry just the rtab. Validate the session behind
-        // that handle before open() can replay its snapshot or any reports.
-        if let Some((tab, _)) = &existing {
-            let held = self.ctx.with(|p| p.entry(tab)?.session_file.clone());
-            if effect["session"].is_string() && effect["session"].as_str() != held.as_deref() {
+        // The owner may already know the session when the link drops
+        // before Bind. Only the very same hosted view can vouch for it.
+        let mut rejoin;
+        let params = if let Some((tab, id, owner)) = &existing {
+            let held = self
+                .ctx
+                .with(|p| {
+                    p.entry(tab)
+                        .filter(|e| e.win_id == HOST && e.device_views.contains(id))
+                        .map(|e| e.session_file.clone())
+                })
+                .ok_or_else(missing)?;
+            if !owner
+                || effect["opened"] != true
+                || effect["session"].is_string() && effect["session"].as_str() != held.as_deref()
+                || path.is_some() && path != held.as_deref()
+            {
                 return Err(blocked().into());
             }
             if let Some(session) = held.as_deref() {
                 visible(self.ctx, session)?;
+                if self.ctx.view_target(session) != *tab {
+                    return Err(blocked().into());
+                }
             }
-        }
-        if let Some(path) = path {
-            visible(self.ctx, path)?;
-            if effect["session"] != path
-                || ["momo-live:", "momo-journal:", "momo-wsl:"]
-                    .iter()
-                    .any(|p| path.starts_with(p))
-                || self
-                    .ctx
-                    .view_target(path)
-                    .as_str()
-                    .is_some_and(|tab| existing.as_ref().is_none_or(|(held, _)| held != tab))
-            {
-                return Err(blocked().into());
+            // Reattach by key without awaiting the file gate or allowing
+            // a path-based acquisition if a detached view expires.
+            rejoin = params.clone();
+            rejoin
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove("sessionPath");
+            &rejoin
+        } else {
+            if let Some(path) = path {
+                visible(self.ctx, path)?;
+                if effect["session"] != path
+                    || ["momo-live:", "momo-journal:", "momo-wsl:"]
+                        .iter()
+                        .any(|p| path.starts_with(p))
+                    || self.ctx.view_target(path).is_string()
+                {
+                    return Err(blocked().into());
+                }
             }
-        }
+            params
+        };
         let result = async {
             let opened = OPENING
                 .scope(
@@ -479,6 +527,7 @@ impl Target<'_> {
             session,
             live,
             started,
+            submitted: Arc::default(),
         };
         lease.verify(self.ctx).await?;
         let mut command = cmd.clone();
@@ -490,7 +539,7 @@ impl Target<'_> {
                 false,
             )?;
         }
-        let mut fingerprint = None;
+        let mut reservation = None;
         if bind {
             command.as_object_mut().unwrap().remove("itemTab");
             self.receipt(json!({"op":"bind","session":lease.session}))
@@ -503,24 +552,20 @@ impl Target<'_> {
                     .to_string()
                     .as_bytes(),
             );
-            let taken = self
-                .receipt(json!({"op":"first","session":lease.session,"fingerprint":hash}))
-                .await?;
-            if taken == false {
+            reservation = require_item_peer(&self.key.0, self.wire.link)?
+                .reserve_peer_first(&self.key.0, &self.key.1, &lease.session, hash)
+                .map_err(|e| fault_of(&e))?;
+            if reservation.is_none() {
                 return Ok(Route::Answer(
                     json!({"type":"response","command":kind,"success":true}),
                 ));
             }
-            if taken != true {
-                return Err(blocked());
-            }
-            fingerprint = Some(hash);
         }
         let submission = Submission {
             lease,
             tab: tab.to_owned(),
             command,
-            fingerprint,
+            reservation,
         };
         if bind {
             let (_, id, _) = lookup(self.key, self.wire.link)?;
@@ -546,39 +591,58 @@ pub(super) struct Submission {
     lease: Lease,
     tab: String,
     command: Value,
-    fingerprint: Option<String>,
+    reservation: Option<FirstReservation>,
 }
+
+#[cfg(test)]
+thread_local! { static DELAY_FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 
 impl Submission {
     pub(super) async fn send(self, ctx: &Ctx) -> R<Value> {
         let lease = self.lease;
-        lease.verify(ctx).await?;
+        #[cfg(test)]
+        if self.reservation.is_some() && DELAY_FIRST.replace(false) {
+            tokio::time::sleep(Duration::from_millis(1550)).await;
+        }
         let result = LEASE
-            .scope(
-                lease.clone(),
+            .scope(lease.clone(), async {
+                lease.verify(ctx).await?;
                 crate::pool::desktop_control::command(
                     ctx,
                     &self.tab,
                     self.command,
                     crate::sidecar::COMMAND_TIMEOUT,
-                ),
-            )
-            .await?;
-        if result["success"] == true
-            && let Some(fingerprint) = self.fingerprint
+                )
+                .await
+            })
+            .await;
+        let Some(first) = self.reservation else {
+            return result;
+        };
+        if !lease.submitted.load(Ordering::Acquire)
+            && !result
+                .as_ref()
+                .is_ok_and(|response| response["success"] == true)
         {
-            if runner(ctx, &lease.key, &lease.session).await? != lease.live {
-                return Err(missing());
-            }
-            item_receipt(
-                &lease.key.0,
-                lease.live.link,
-                &lease.key.1,
-                json!({"op":"confirm","fingerprint":fingerprint}),
-            )
-            .await?;
+            // Only the call that reserved this first prompt can undo it.
+            // No inference from the error code or from a lost connection.
+            first.cancel_unsent().map_err(|e| fault_of(&e))?;
+            return result;
         }
-        Ok(result)
+        let unknown = || {
+            Fault::new(
+                "rpc_delivery_unknown",
+                "The worker may have received its first message.",
+            )
+        };
+        let response = result.map_err(|_| unknown())?;
+        if response["success"] == true {
+            if runner(ctx, &lease.key, &lease.session).await.ok().as_ref() != Some(&lease.live) {
+                return Err(unknown());
+            }
+            first.confirm().map_err(|_| unknown())?;
+        }
+        Ok(response)
     }
 }
 
@@ -587,11 +651,14 @@ pub(crate) async fn test_item_lane(
     peer: String,
     rtab: String,
     session: String,
+    delay_first: bool,
+    lose_reply: bool,
 ) -> (String, tokio::sync::mpsc::UnboundedReceiver<Value>) {
     crate::pool::on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move {
             let ctx = ctx.unwrap();
             let key = (peer, rtab);
+            DELAY_FIRST.set(delay_first);
             let tab = TABS.with_borrow(|b| b.views[&key].tab.clone());
             let lane = ctx.with(|p| p.entry(&tab).unwrap().local_lane.clone().unwrap());
             // lane_ended posts its cleanup to the hub. Detach the original
@@ -601,6 +668,7 @@ pub(crate) async fn test_item_lane(
             let state = json!({
                 "sessionFile": session,
                 "backend": {"kind":"omp"},
+                "loseItemReply": lose_reply,
                 "itemWorkerPeer": key.0,
                 "itemWorkerTab": key.1
             });

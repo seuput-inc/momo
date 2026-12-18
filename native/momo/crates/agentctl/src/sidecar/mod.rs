@@ -1124,6 +1124,17 @@ pub fn register_test_command_lane_shared(
                     let _ = reply.send(Ok((1, 1, None, omp)));
                 }
                 Msg::LocalCommand { command, reply, .. }
+                    if command.0["type"] == "set_goal"
+                        && state
+                            .as_ref()
+                            .is_some_and(|s| s["itemWorkerPeer"].is_string()) =>
+                {
+                    seen.send(command.0).unwrap();
+                    let _ = reply.send(Ok(Some(
+                        serde_json::json!({"success":true,"type":"response","command":"set_goal"}),
+                    )));
+                }
+                Msg::LocalCommand { command, reply, .. }
                     if command.0["type"] == "get_messages"
                         && state.as_ref().is_some_and(|s| s["messages"].is_array()) =>
                 {
@@ -1193,7 +1204,9 @@ pub fn register_test_command_lane_shared(
                     let value: Value = serde_json::from_str(command.get()).unwrap();
                     let response = serde_json::json!({"success":true,"type":"response","command":value["type"],"id":value["id"]});
                     seen.send(value).unwrap();
-                    let _ = reply.send(Ok(Some(response)));
+                    if !state.as_ref().is_some_and(|s| s["loseItemReply"] == true) {
+                        let _ = reply.send(Ok(Some(response)));
+                    }
                     let _ = receipt.send(Ok(()));
                 }
                 Msg::Seq(_, Command::Stock { command, reply, .. }) => {

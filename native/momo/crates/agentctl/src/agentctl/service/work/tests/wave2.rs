@@ -2068,6 +2068,24 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
     assert!(control.owner_grants("d1", &id, &check));
     assert!(!control.owner_grants("d2", &id, &check));
     assert!(!control.owner_grants("d1", "other", &check));
+    // Reopening the same file on the same device does not hand a lease
+    // to another tab, even if it names the accepted tab as a former id.
+    let replacement = "item-0123456789abcdef0123456789abcdef";
+    world["tabs"][3] = tab(
+        replacement,
+        json!({"device":"d1","sessionPath":check.session,"openedBySession":"/s/bot.jsonl","formerIds":[id]}),
+    );
+    crate::ports::apply_state(control.host.port(), 3, &world.to_string()).unwrap();
+    assert!(!control.owner_grants("d1", &id, &check));
+    assert!(!control.owner_grants("d1", replacement, &check));
+    world["tabs"][3] = tab(
+        &id,
+        json!({"device":"d1","sessionPath":check.session,"openedBySession":"/s/bot.jsonl"}),
+    );
+    world["windowOf"][&id] = json!("w");
+    world["parents"][&id] = json!({"callerTabId":"bot1"});
+    crate::ports::apply_state(control.host.port(), 4, &world.to_string()).unwrap();
+    assert!(control.owner_grants("d1", &id, &check));
     check.generation = 1;
     assert!(!control.owner_grants("d1", &id, &check));
     let report = control
@@ -2090,10 +2108,50 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
     );
     check.generation = 2;
     world["tabs"][3] = tab(&id, json!({"device":"d2","sessionPath":"/s/peer.jsonl"}));
-    crate::ports::apply_state(control.host.port(), 3, &world.to_string()).unwrap();
+    crate::ports::apply_state(control.host.port(), 5, &world.to_string()).unwrap();
     assert!(!control.owner_grants("d2", &id, &check));
     assert!(!control.owner_grants("d1", &id, &check));
     receiver.lock().unwrap().take();
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn paired_item_requires_a_first_message_before_host_lookup_or_reservation() {
+    let root = Scratch::new();
+    let mut world = bot_world(&root.0.join("ada").to_string_lossy());
+    world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"}]);
+    let (control, asked) = rig_files(
+        world,
+        Caps {
+            services: super::super::super::host::Services::PeerOverride,
+            ..Default::default()
+        },
+        &bot_files(&root),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    control.create_bot("Ada", None, None).unwrap();
+    control.observe_bots();
+    let item = add(&control, "Paired", None).await;
+    for mut args in [
+        json!({}),
+        json!({"message":""}),
+        json!({"message":" \n\t","mode":"goal"}),
+        json!({"model":"review"}),
+    ] {
+        args["item"] = json!(item);
+        args["device"] = json!("Desk");
+        args["worktree"] = json!(true);
+        args["folder"] = json!("/repo");
+        let reply = control.run("bot1", "momo_session_open", args, None).await;
+        assert!(
+            reply.is_error && reply.text.contains("first message"),
+            "{}",
+            reply.text
+        );
+        assert!(control.items().get(&item).unwrap().work.is_none());
+    }
+    assert_eq!(count(&asked, "peerRequestOverride", None), 0);
+    assert_eq!(count(&asked, "spawn", None), 0);
     control.host.port().close();
 }
 

@@ -1,6 +1,7 @@
 //! The owner's dispatch is durable in AgentControl. A tool lease only lives on
 //! the connection that asked for it and is discarded when that link closes.
 use super::*;
+use crate::agentctl::service::AgentControl;
 use crate::remote::{
     self,
     devices::{self, tab::is_item_tab},
@@ -12,6 +13,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_millis(1250);
 
 struct Challenge {
     link: u64,
+    session: String,
     mail: Option<String>,
     answer: oneshot::Sender<bool>,
 }
@@ -47,6 +49,11 @@ impl Challenges {
             return Err(denied());
         }
         if let Some(check) = waiting.remove(request) {
+            if crate::sessions::deleted::has_of(&check.session, None, None)
+                || crate::sessions::deleted::mutating(&check.session, None)
+            {
+                return Err(denied());
+            }
             let _ = check.answer.send(allowed && mail == check.mail.as_deref());
         }
         Ok(Value::Null)
@@ -61,20 +68,19 @@ fn denied() -> Fault {
 }
 
 impl Services {
-    fn item_peer(&self, peer: &str, link: u64) -> R<()> {
+    fn item_peer(&self, peer: &str, link: u64) -> R<AgentControl> {
         if !remote::has_link(link) {
             return Err(Fault::new("remote_offline", "The peer connection ended."));
         }
         if !self
             .links()
             .is_some_and(|links| links.allows_item_peer(peer, link))
-            || !self
-                .control()
-                .is_some_and(|control| control.host.state().enabled)
         {
             return Err(denied());
         }
-        Ok(())
+        self.control()
+            .filter(|control| control.host.state().enabled)
+            .ok_or_else(denied)
     }
 
     async fn agent_control(&self, method: &str, args: Value) -> R<Value> {
@@ -273,7 +279,7 @@ impl Services {
     }
 }
 
-pub(crate) fn require_item_peer(peer: &str, link: u64) -> R<()> {
+pub(crate) fn require_item_peer(peer: &str, link: u64) -> R<AgentControl> {
     active().ok_or_else(denied)?.item_peer(peer, link)
 }
 
@@ -322,6 +328,7 @@ async fn challenge_owner(peer: &str, tab: &str, pid: u32, check: &Value) -> bool
         request.clone(),
         Challenge {
             link,
+            session: session.into(),
             mail: check["mail"]["key"].as_str().map(str::to_owned),
             answer,
         },

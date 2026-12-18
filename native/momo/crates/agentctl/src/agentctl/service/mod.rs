@@ -2304,16 +2304,7 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
         "peerItemReceipt" => {
             let peer = text_arg(&args, "peer", method)?;
             let tab = text_arg(&args, "tab", method)?;
-            let state = control.host.state();
-            if !state.enabled {
-                return reply::<Value>(fail("Agent control is disabled."));
-            }
-            reply(control.peer_receipts.relock().apply(
-                &peer,
-                &tab,
-                args_of(args["step"].clone(), method)?,
-                |path| state.deleted_at_path(path, None).is_some(),
-            ))
+            reply(control.peer_receipt(&peer, &tab, args_of(args["step"].clone(), method)?))
         }
         // The execution host reads a file of a peer's managed worker for the item owner (`host.item.artifact`).
         "pairedArtifactExport" => {
@@ -2324,24 +2315,24 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
             let length = args["length"]
                 .as_u64()
                 .unwrap_or(crate::remotebytes::artifact::ARTIFACT_CHUNK_BYTES);
-            let state = control.host.state();
-            if !state.enabled {
-                return reply::<Value>(fail("Agent control is disabled."));
-            }
-            let (effect, root) =
-                match control
+            let authorized = || {
+                let state = control.host.state();
+                if !state.enabled {
+                    return fail("Agent control is disabled.");
+                }
+                control
                     .peer_receipts
                     .relock()
-                    .artifact_root(&peer, &tab, |p| state.deleted_at_path(p, None).is_some())
-                {
-                    Ok(found) => found,
-                    Err(error) => return reply::<Value>(Err(error)),
-                };
+                    .artifact_root(&peer, &tab, |p| paired_item::tombstoned(&state, p, None))
+            };
+            let (_, root) = authorized().map_err(|e| fault_of(&e))?;
             let read = tokio::task::spawn_blocking(move || {
                 crate::remotebytes::artifact::export(&root, &path, offset, length)
             })
             .await
             .map_err(|error| Fault::new("internal", error.to_string()))?;
+            // Deletion or retirement during the blocking read also revokes access.
+            let (effect, _) = authorized().map_err(|e| fault_of(&e))?;
             reply(read.map_err(paired_artifacts::refused).map(|read| {
                 use base64::Engine;
                 json!({

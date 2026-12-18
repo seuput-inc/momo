@@ -949,6 +949,10 @@ async fn serve(
                 return command.send(&ctx).await.map_err(Into::into);
             }
         }
+    } else if method == "tab.open"
+        && session_path(&params, &host)?.is_some_and(|path| item::managed_session(&ctx, path))
+    {
+        return Err(blocked().into());
     } else {
         method
     };

@@ -666,18 +666,47 @@ mod peer_tests {
         }
     }
 
-    #[tokio::test]
-    async fn managed_peer_only_accepts_a_fenced_generation() {
+    use managed::tests::Case;
+    macro_rules! managed_case {
+        ($name:ident, $case:ident) => {
+            #[tokio::test]
+            async fn $name() {
+                isolated_managed_peer(
+                    concat!("hub::desktop::peer_tests::", stringify!($name)),
+                    Case::$case,
+                )
+                .await;
+            }
+        };
+    }
+    managed_case!(managed_peer_only_accepts_a_fenced_generation, Normal);
+    managed_case!(
+        managed_peer_blocks_deleted_session_before_snapshot_refresh,
+        Deleted
+    );
+    managed_case!(
+        managed_peer_reconnects_before_bind_to_its_own_session,
+        Reconnect
+    );
+    managed_case!(managed_peer_retries_after_expiry_before_submission, Expire);
+    managed_case!(
+        managed_peer_never_repeats_a_turn_with_a_lost_reply,
+        LostReply
+    );
+    managed_case!(managed_peer_submits_a_first_goal_once, Goal);
+    managed_case!(
+        managed_peer_rolls_back_after_reconnecting_and_expiring,
+        Rollback
+    );
+
+    async fn isolated_managed_peer(test: &str, case: Case) {
         // Instance zero lives for the lifetime of the hub. Give this paired
         // desktop its own process, profile and home, including on failure.
         const CHILD: &str = "MOMO_TEST_MANAGED_PEER";
         let home = tempfile::tempdir().unwrap();
         if std::env::var_os(CHILD).is_none() {
             let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "hub::desktop::peer_tests::managed_peer_only_accepts_a_fenced_generation",
-                ])
+                .args(["--exact", test])
                 .env(CHILD, "1")
                 .env("MOMO_TEST_MOMO_HOME", home.path())
                 .output()
@@ -698,7 +727,7 @@ mod peer_tests {
         let _fixture = sessions::Fixture::new(profile, events.clone(), frames, rx, wire.id);
         let denied = wire.request("host.item.fence", json!({})).await;
         assert_eq!(denied["error"]["code"], "remote_blocked", "{denied}");
-        managed::tests::check(&mut wire, profile, events).await;
+        Box::pin(managed::tests::check(&mut wire, profile, events, case)).await;
     }
 
     #[tokio::test]

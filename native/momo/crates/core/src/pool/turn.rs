@@ -536,7 +536,7 @@ impl TurnTicket {
         command["id"] = json!(id);
         command.as_object_mut().unwrap().remove("deliveryId");
         // Quota checks or the bridge can outlive the owner's short grant.
-        if let Some(lease) = lease {
+        if let Some(lease) = &lease {
             lease.verify(ctx).await?;
         }
         ctx.with(|pool| {
@@ -555,6 +555,9 @@ impl TurnTicket {
         } else {
             target
         };
+        if let Some(lease) = lease {
+            lease.submitting();
+        }
         target.submit(self.token, command, timeout).await
     }
 }

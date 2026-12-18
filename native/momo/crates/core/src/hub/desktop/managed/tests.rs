@@ -10,6 +10,17 @@ use crate::agentctl::{
 use crate::pool::peer;
 use devices::routes::Loopback;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::hub::desktop) enum Case {
+    Normal,
+    Deleted,
+    Reconnect,
+    Expire,
+    Rollback,
+    LostReply,
+    Goal,
+}
+
 struct Control;
 impl Drop for Control {
     fn drop(&mut self) {
@@ -34,7 +45,12 @@ async fn answer(wire: &mut Loopback, tab: &str, session: &str, allowed: bool) {
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
-pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, profile: &Path, events: Events) {
+pub(in crate::hub::desktop) async fn check(
+    wire: &mut Loopback,
+    profile: &Path,
+    events: Events,
+    case: Case,
+) {
     let _seen = peer::test_owner(events.clone(), profile.to_path_buf()).await;
     let state = serde_json::from_value(json!({"enabled":true})).unwrap();
     let port = crate::ports::Port::open(&events, PORT, state).unwrap();
@@ -150,7 +166,7 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, profile: &Path, 
     .unwrap();
     let replay = wire.request("host.item.worktree", request.clone()).await;
     assert_eq!(replay["result"]["path"], json!(worktree), "{replay}");
-    let mut changed = request;
+    let mut changed = request.clone();
     changed["name"] = json!("different");
     assert_eq!(
         wire.request("host.item.worktree", changed).await["ok"],
@@ -166,8 +182,14 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, profile: &Path, 
     let started = wire.request("host.item.open", open.clone()).await;
     assert_eq!(started["ok"], true, "{started}");
     let session = profile.join("worker.jsonl").to_string_lossy().into_owned();
-    let (hosted, mut seen) =
-        peer::test_item_lane(wire.peer.clone(), tab.clone(), session.clone()).await;
+    let (hosted, mut seen) = peer::test_item_lane(
+        wire.peer.clone(),
+        tab.clone(),
+        session.clone(),
+        matches!(case, Case::Expire | Case::Rollback),
+        case == Case::LostReply,
+    )
+    .await;
     let activated = wire.request("host.item.start", json!({"rtab":tab})).await;
     assert_eq!(activated["ok"], true, "{activated}");
     let active_rollback = wire
@@ -178,19 +200,35 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, profile: &Path, 
         "{active_rollback}"
     );
     assert!(worktree.is_dir());
+    if matches!(case, Case::Reconnect | Case::Rollback) {
+        wire.reconnect().await;
+        let stolen = wire
+            .request("tab.open", json!({"rtab":"another","sessionPath":session}))
+            .await;
+        assert_eq!(stolen["error"]["code"], "remote_blocked", "{stolen}");
+        let mut resume = open.clone();
+        resume["sessionPath"] = json!("unrelated.jsonl");
+        let changed = wire.request("host.item.open", resume.clone()).await;
+        assert_eq!(changed["error"]["code"], "remote_blocked", "{changed}");
+        resume["sessionPath"] = json!(session);
+        let joined = wire.request("host.item.open", resume).await;
+        assert_eq!(joined["ok"], true, "{joined}");
+    }
     let mark = json!({"rtab":tab,"reportOpener":"paired-holder","command":{"type":"agent_control_worker","managed":true,"itemTab":tab,"from":"owner"}});
-    let expired = wire.send_request("host.item.command", mark.clone()).await;
-    let event = wire.challenge().await;
-    let refused = wire.response(expired).await;
-    assert_eq!(refused["error"]["code"], "remote_blocked", "{refused}");
-    let late = wire
-        .request(
-            "host.item.verdict",
-            json!({"request":event["request"],"allowed":true,"mailKey":null}),
-        )
-        .await;
-    assert_eq!(late["error"]["code"], "remote_blocked", "{late}");
-    assert!(seen.try_recv().is_err());
+    if case == Case::Normal {
+        let expired = wire.send_request("host.item.command", mark.clone()).await;
+        let event = wire.challenge().await;
+        let refused = wire.response(expired).await;
+        assert_eq!(refused["error"]["code"], "remote_blocked", "{refused}");
+        let late = wire
+            .request(
+                "host.item.verdict",
+                json!({"request":event["request"],"allowed":true,"mailKey":null}),
+            )
+            .await;
+        assert_eq!(late["error"]["code"], "remote_blocked", "{late}");
+        assert!(seen.try_recv().is_err());
+    }
     for allowed in [false, true] {
         let id = wire.send_request("host.item.command", mark.clone()).await;
         answer(wire, &tab, &session, allowed).await;
@@ -239,37 +277,135 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, profile: &Path, 
         redirected["error"]["code"], "remote_blocked",
         "{redirected}"
     );
-    for _ in 0..2 {
-        let cmd = json!({"rtab":tab,"command":{"type":"prompt","itemFirst":tab,"message":"first"}});
-        let id = wire.send_request("host.item.command", cmd).await;
+    let cmd = if case == Case::Goal {
+        json!({"rtab":tab,"command":{"type":"set_goal","itemFirst":tab,"objective":"first"}})
+    } else {
+        json!({"rtab":tab,"command":{"type":"prompt","itemFirst":tab,"message":"first"}})
+    };
+    if matches!(case, Case::Expire | Case::Rollback) {
+        let id = wire.send_request("host.item.command", cmd.clone()).await;
+        answer(wire, &tab, &session, true).await;
+        let expired = wire.response(id).await;
+        assert_eq!(expired["error"]["code"], "remote_blocked", "{expired}");
+        assert!(seen.try_recv().is_err());
+    }
+    if case == Case::Rollback {
+        let closed = wire.request("tab.close", json!({"rtab":tab})).await;
+        crate::sidecar::unregister_test_lane(&hosted);
+        assert_eq!(closed["ok"], true, "{closed}");
+        // Supply an empty, current index for this isolated desktop. Use the
+        // real discard checks and Git removal for the recorded checkout.
+        let events = svc.events.clone();
+        crate::hub::post(move || {
+            use crate::hub::session_list;
+            session_list::attach("owner".into(), events);
+            let mut copy = session_list::publication("owner", None).unwrap();
+            copy["catalog"] = json!({"sessions":[]});
+            session_list::publication("owner", Some(copy)).unwrap();
+        });
+        let discarded = wire
+            .request("host.item.worktree", json!({"itemTab":tab,"discard":true}))
+            .await;
+        assert_eq!(discarded["result"], "removed", "{discarded}");
+        assert!(!worktree.exists());
+        let next = wire.request("host.item.accept", accept('c', 3)).await;
+        assert_eq!(next["result"], true, "{next}");
+        peer::test_close().await;
+        return;
+    }
+    for attempt in 0..2 {
+        let id = wire.send_request("host.item.command", cmd.clone()).await;
         answer(wire, &tab, &session, true).await;
         let reply = wire.response(id).await;
-        assert_eq!(reply["result"]["success"], true, "{reply}");
+        if case == Case::LostReply {
+            if attempt == 0 {
+                assert_eq!(reply["error"]["code"], "rpc_delivery_unknown", "{reply}");
+            } else {
+                assert!(
+                    reply["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("unconfirmed"),
+                    "{reply}"
+                );
+            }
+        } else {
+            assert_eq!(reply["result"]["success"], true, "{reply}");
+        }
     }
-    assert_eq!(seen.try_recv().unwrap()["message"], "first");
+    let sent = seen.try_recv().unwrap();
+    assert_eq!(sent["type"], cmd["command"]["type"]);
+    assert_eq!(
+        sent[if case == Case::Goal {
+            "objective"
+        } else {
+            "message"
+        }],
+        "first"
+    );
     assert!(seen.try_recv().is_err());
 
     let args = json!({"kind":"done","text":"done","dispatch":"d1"});
     crate::pool::test_invoke("state", json!({})).await.unwrap();
-    let report = async {
-        let result = ctl.run(&hosted, "momo_report", args.clone(), None).await;
-        assert!(!result.is_error, "{}", result.text);
-    };
-    let receiver = async {
-        let msg = wire.tab_event(&tab, "workerReport").await;
-        assert_eq!(msg["args"], args);
-        assert_eq!(msg["opener"], "paired-holder");
-        let result = json!({"type":"workerReportResult","id":msg["id"],"result":{"isError":false,"text":"received"}});
-        let ack = wire
-            .request("tab.sideChannel", json!({"rtab":tab,"frame":result}))
+    // Run the worker's control call in its own task, as in the desktop.
+    let worker = hosted.clone();
+    let report_args = args.clone();
+    let report =
+        tokio::spawn(async move { ctl.run(&worker, "momo_report", report_args, None).await });
+    let msg = wire.tab_event(&tab, "workerReport").await;
+    assert_eq!(msg["args"], args);
+    assert_eq!(msg["opener"], "paired-holder");
+    let result = json!({"type":"workerReportResult","id":msg["id"],"result":{"isError":false,"text":"received"}});
+    let ack = wire
+        .request("tab.sideChannel", json!({"rtab":tab,"frame":result}))
+        .await;
+    assert_eq!(ack["ok"], true, "{ack}");
+    let reported = report.await.unwrap();
+    assert!(!reported.is_error, "{}", reported.text);
+    if case == Case::Deleted {
+        std::fs::write(worktree.join("output.txt"), b"fixture").unwrap();
+        let artifact = json!({"itemTab":tab,"path":"output.txt","offset":0,"length":7});
+        let read = wire.request("host.item.artifact", artifact.clone()).await;
+        assert_eq!(read["result"]["dataBase64"], "Zml4dHVyZQ==", "{read}");
+        let pending = wire.send_request("host.item.command", mark).await;
+        let event = wire.challenge().await;
+        crate::sessions::deleted::add_of(&session, None, None);
+        let verdict = wire
+            .request(
+                "host.item.verdict",
+                json!({"request":event["request"],"allowed":true,"mailKey":null}),
+            )
             .await;
-        assert_eq!(ack["ok"], true, "{ack}");
-    };
-    tokio::join!(report, receiver);
-    crate::sessions::deleted::add_of(&session, None, None);
-    let deleted = wire.request("host.item.start", json!({"rtab":tab})).await;
-    crate::sessions::deleted::clear(&session);
-    assert_eq!(deleted["ok"], false, "{deleted}");
+        assert_eq!(verdict["error"]["code"], "remote_blocked", "{verdict}");
+        assert_eq!(wire.response(pending).await["ok"], false);
+        assert!(seen.try_recv().is_err());
+        let mut leaks = Vec::new();
+        for (method, args) in [
+            ("host.item.open", open.clone()),
+            ("host.item.start", json!({"rtab":tab})),
+            (
+                "host.item.restart",
+                json!({"rtab":tab,"sessionPath":session}),
+            ),
+            (
+                "host.item.command",
+                json!({"rtab":tab,"command":{"type":"get_state"}}),
+            ),
+            ("host.item.artifact", artifact),
+            ("host.item.accept", accept('b', 2)),
+            ("host.item.worktree", request),
+        ] {
+            let refused = wire.request(method, args).await;
+            if refused["ok"] != false || !refused["result"].is_null() {
+                leaks.push(method);
+            }
+        }
+        crate::sessions::deleted::clear(&session);
+        assert!(
+            leaks.is_empty(),
+            "deleted session still exposed by {leaks:?}"
+        );
+    }
     let closed = wire.request("tab.close", json!({"rtab":tab})).await;
     crate::sidecar::unregister_test_lane(&hosted);
     assert_eq!(closed["ok"], true, "{closed}");
@@ -292,6 +428,7 @@ async fn verdict_requires_the_same_link_and_mail_and_disconnect_drops_the_waiter
             "request".into(),
             Challenge {
                 link: 7,
+                session: "fixture.jsonl".into(),
                 mail: Some("key".into()),
                 answer,
             },

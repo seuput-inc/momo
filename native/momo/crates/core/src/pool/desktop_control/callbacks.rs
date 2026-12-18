@@ -1029,6 +1029,12 @@ pub(in crate::pool) async fn command(
         // turn as a page's Stop does: through its adapter, pinned to the process running now.
         lane.stop(&request, timeout).await?
     } else {
+        if kind == "set_goal"
+            && let Some(lease) = pool::peer::item::current_lease()
+        {
+            lease.verify(ctx).await?;
+            lease.submitting();
+        }
         lane.command(LocalCommand::internal(request), timeout)
             .await?
     };
