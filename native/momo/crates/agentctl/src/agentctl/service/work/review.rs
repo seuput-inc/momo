@@ -22,24 +22,20 @@ use super::super::text::{ask_title, current_step, is_agent_card, transcript_page
 use super::super::types::{ClosedChild, ControlTab, CostSplit, StoredSession, TabStatus};
 use super::super::util::{Flight, join};
 use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
-use crate::git::branches::WorktreeRef;
+use crate::git::branches::{ReviewFacts, ReviewPass, WorktreeRef};
 use crate::relock::Relock;
 
 /// How many of an opener's children are read at once: each read runs several gits, and an opener's whole family was
 /// read together on every push and every 10 s sweep (#786).
 const REVIEW_PARALLEL: usize = 4;
-/// How long a landed, clean child's verdict stands without git while nothing its stamp reads moved. A file edited in
-/// place, or made below the worktree's top folder, moves none of it: git reads the child again this often anyway.
-const LANDED_RECHECK: Duration = Duration::from_secs(60);
-/// Landed verdicts kept; the oldest goes first.
-const LANDED_MAX: usize = 256;
+/// Recheck even without a stamp change. Edits in place below the top folder may move no stamp.
+const RECHECK: Duration = Duration::from_secs(60);
+const MAX_CHILDREN: usize = 512;
 
-/// One file's size and modification time; none while it is missing.
 type FileStamp = Option<(u64, SystemTime)>;
 
-/// A resting child of this computer by tab, checkout and last ended turn: a new turn is a new child to judge.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct LandedKey {
+struct ChildKey {
     tab: String,
     path: String,
     branch: String,
@@ -47,45 +43,74 @@ struct LandedKey {
     run: Option<u64>,
 }
 
-/// Children whose review found their branch landed and their worktree clean, with what their stamp read just before
-/// git said so (#786: the 10 s sweep ran `status`, `diff`, `reflog` and `rev-list` for every such child until it
-/// closed). The verdict stands while the stamp reads the same and `LANDED_RECHECK` has not passed.
-#[derive(Default)]
-struct LandedChildren {
-    known: HashMap<LandedKey, (Vec<FileStamp>, Instant)>,
-    order: VecDeque<LandedKey>,
+pub(super) struct Stamp {
+    key: ChildKey,
+    files: Vec<FileStamp>,
 }
 
-static LANDED: LazyLock<Mutex<LandedChildren>> = LazyLock::new(Mutex::default);
+impl Stamp {
+    pub(super) async fn read(tab: &ControlTab) -> Option<Self> {
+        if tab.device.is_some() {
+            return None;
+        }
+        let tree = tab.worktree.as_ref()?.reference();
+        let key = ChildKey {
+            tab: tab.tab_id.clone(),
+            path: tree.path.clone(),
+            branch: tree.branch.clone(),
+            base_cwd: tree.base_cwd.clone(),
+            run: tab.last_run.as_ref().and_then(|run| run.id),
+        };
+        let files = tokio::task::spawn_blocking(move || checkout_stamp(&tree))
+            .await
+            .ok()??;
+        Some(Self { key, files })
+    }
+}
 
-impl LandedChildren {
-    fn holds(&self, key: &LandedKey, stamp: &[FileStamp]) -> bool {
-        self.known
-            .get(key)
-            .is_some_and(|(seen, at)| seen == stamp && at.elapsed() < LANDED_RECHECK)
+/// Per ended turn, keep only a clean review or a reason to leave the checkout alone.
+/// No cached answer can approve retirement.
+pub(super) struct Children<T> {
+    known: HashMap<ChildKey, (Vec<FileStamp>, Instant, T)>,
+    order: VecDeque<ChildKey>,
+}
+
+impl<T: Clone> Children<T> {
+    pub(super) fn new() -> Self {
+        Self {
+            known: HashMap::new(),
+            order: VecDeque::new(),
+        }
     }
 
-    fn keep(&mut self, key: LandedKey, stamp: Vec<FileStamp>) {
+    pub(super) fn get(&mut self, stamp: &Stamp) -> Option<T> {
+        let (seen, at, value) = self.known.get(&stamp.key)?;
+        if *seen == stamp.files && at.elapsed() < RECHECK {
+            return Some(value.clone());
+        }
+        self.known.remove(&stamp.key);
+        self.order.retain(|key| key != &stamp.key);
+        None
+    }
+
+    pub(super) fn keep(&mut self, stamp: Stamp, value: T) {
         if self
             .known
-            .insert(key.clone(), (stamp, Instant::now()))
+            .insert(stamp.key.clone(), (stamp.files, Instant::now(), value))
             .is_none()
         {
-            self.order.push_back(key);
+            self.order.push_back(stamp.key);
         }
-        while self.order.len() > LANDED_MAX {
+        while self.order.len() > MAX_CHILDREN {
             if let Some(oldest) = self.order.pop_front() {
                 self.known.remove(&oldest);
             }
         }
     }
-
-    fn forget(&mut self, key: &LandedKey) {
-        if self.known.remove(key).is_some() {
-            self.order.retain(|kept| kept != key);
-        }
-    }
 }
+
+static REVIEWED: LazyLock<Mutex<Children<ReviewFacts>>> =
+    LazyLock::new(|| Mutex::new(Children::new()));
 
 fn file_stamp(path: &Path) -> FileStamp {
     let meta = std::fs::metadata(path).ok()?;
@@ -104,10 +129,9 @@ fn git_dir(checkout: &Path) -> Option<PathBuf> {
 
 /// What a commit, checkout, reset, stage, merge, fetch or push in the child's worktree or its parent checkout moves,
 /// read from the file system without git: the worktree's top folder (a file made or removed there), its git folder's
-/// `HEAD`, `index` and `HEAD` log, the branch's ref and log, `packed-refs`, `FETCH_HEAD`, the folders refs are renamed
-/// into (the branch's and each remote's), and the parent checkout's `HEAD`, `index` and `HEAD` log. None when either
+/// `HEAD`, `index` and `HEAD` log, the branch's ref and log, `packed-refs`, `FETCH_HEAD`, the remote ref folders, and the parent checkout's `HEAD`, `index` and `HEAD` log. None when either
 /// is no git checkout this computer can read.
-fn landed_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
+fn checkout_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
     let tree = Path::new(&worktree.path);
     let own = git_dir(tree)?;
     let parent = git_dir(Path::new(&worktree.base_cwd))?;
@@ -125,6 +149,7 @@ fn landed_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
             .join("refs")
             .join("heads")
             .join(&worktree.branch),
+        common.join("config"),
         common.join("packed-refs"),
         common.join("FETCH_HEAD"),
         parent.join("HEAD"),
@@ -132,8 +157,14 @@ fn landed_stamp(worktree: &WorktreeRef) -> Option<Vec<FileStamp>> {
         parent.join("logs").join("HEAD"),
         remotes.clone(),
     ];
-    paths.extend(branch.parent().map(Path::to_owned));
+    // Shared ref directories change whenever *any* worker commits. Only this branch
+    // and its base can change this child's verdict.
     paths.push(branch);
+    if let Ok(head) = std::fs::read_to_string(parent.join("HEAD"))
+        && let Some(name) = head.trim().strip_prefix("ref: refs/heads/")
+    {
+        paths.push(common.join("refs/heads").join(name));
+    }
     let mut each_remote: Vec<PathBuf> = std::fs::read_dir(&remotes)
         .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
         .unwrap_or_default();
@@ -258,7 +289,12 @@ impl AgentControl {
     /// `#reviewItem`: a child's review item, or None when nothing is left to review: an idle child whose branch
     /// landed (its tip is in the parent's branch or the upstream it tracks) with no uncommitted or untracked file,
     /// which ended well and waits on no answer. A landed child with files left over lists only those files.
-    async fn review_item(&self, tab: &ControlTab, session: &SessionState) -> Option<Value> {
+    async fn review_item(
+        &self,
+        tab: &ControlTab,
+        session: &SessionState,
+        pass: &ReviewPass,
+    ) -> Option<Value> {
         // A tab restored but not started (asleep) runs nothing; one starting or restarting may still be working.
         let running = tab.busy
             || waits(tab)
@@ -326,64 +362,43 @@ impl AgentControl {
         };
         let reference = worktree.reference();
         let resting = !running && !failed && !waiting;
-        // A resting child of this computer whose landed, clean verdict still stands needs no git.
-        let landed = tab.device.is_none().then(|| LandedKey {
-            tab: tab.tab_id.clone(),
-            path: reference.path.clone(),
-            branch: reference.branch.clone(),
-            base_cwd: reference.base_cwd.clone(),
-            run: tab.last_run.as_ref().and_then(|run| run.id),
-        });
-        let stamp = match &landed {
-            Some(_) if resting => {
-                let read = reference.clone();
-                tokio::task::spawn_blocking(move || landed_stamp(&read))
-                    .await
-                    .ok()
-                    .flatten()
-            }
-            _ => None,
+        let stamp = if !running {
+            Stamp::read(tab).await
+        } else {
+            None
         };
-        if let (Some(key), Some(stamp)) = (&landed, &stamp)
-            && LANDED.relock().holds(key, stamp)
-        {
-            self.mem().conflicts.remove(&tab.tab_id);
-            return None;
-        }
-        if let Some(key) = &landed {
-            LANDED.relock().forget(key);
-        }
-        match self
-            .host
-            .branch_facts(&reference, tab.device.as_deref())
-            .await
-        {
+        let cached = stamp
+            .as_ref()
+            .and_then(|stamp| REVIEWED.relock().get(stamp));
+        let facts = match cached {
+            Some(facts) => Ok(facts),
+            None => {
+                let read = self
+                    .host
+                    .review_facts(pass, &reference, tab.device.as_deref())
+                    .await;
+                if let Ok(facts) = &read
+                    && facts.uncommitted == 0
+                    && let Some(stamp) = stamp
+                {
+                    REVIEWED.relock().keep(stamp, facts.clone());
+                }
+                read
+            }
+        };
+        match facts {
             Ok(facts) => {
-                let clean = facts.uncommitted == 0 && facts.untracked == 0;
-                if facts.merged && clean && resting {
-                    if let (Some(key), Some(stamp)) = (landed, stamp) {
-                        LANDED.relock().keep(key, stamp);
-                    }
+                if facts.merged && facts.uncommitted == 0 && resting {
                     self.mem().conflicts.remove(&tab.tab_id);
                     return None;
                 }
                 item.insert("branch".into(), json!(facts.branch));
                 item.insert("baseBranch".into(), json!(facts.base_branch));
                 item.insert("commitsAhead".into(), json!(facts.commits_ahead));
-                item.insert("files".into(), json!(facts.files.len()));
-                item.insert(
-                    "added".into(),
-                    json!(facts.files.iter().map(|file| file.added).sum::<u64>()),
-                );
-                item.insert(
-                    "removed".into(),
-                    json!(facts.files.iter().map(|file| file.removed).sum::<u64>()),
-                );
-                // Untracked files are work the branch does not hold yet either.
-                item.insert(
-                    "uncommitted".into(),
-                    json!(facts.uncommitted + facts.untracked),
-                );
+                item.insert("files".into(), json!(facts.files));
+                item.insert("added".into(), json!(facts.added));
+                item.insert("removed".into(), json!(facts.removed));
+                item.insert("uncommitted".into(), json!(facts.uncommitted));
                 Some(Value::Object(item))
             }
             Err(_) => {
@@ -444,6 +459,7 @@ impl AgentControl {
             .collect();
         // The session's own journal too: the family's cost (Work tree head) is it plus all it opened.
         let caller = tabs.iter().find(|tab| tab.tab_id == caller_tab_id);
+        let pass = &ReviewPass::default();
         let rows: Vec<_> = children
             .iter()
             .map(|tab| {
@@ -455,7 +471,7 @@ impl AgentControl {
                             if reviewed {
                                 None
                             } else {
-                                self.review_item(tab, &session).await
+                                self.review_item(tab, &session, pass).await
                             }
                         },
                         self.usage_of(tab, Some(session.clone())),
@@ -1102,6 +1118,79 @@ mod tests {
         assert_eq!((items().await, reads()), (1, 8));
         assert_eq!((items().await, reads()), (1, 9));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn idle_unmerged_workers_do_not_repeat_git_on_every_sweep() {
+        let temp = tempfile::tempdir().unwrap();
+        let main = temp.path().join("main");
+        crate::git::repo_at(&main);
+        let mut kids = Vec::new();
+        for n in 0..20 {
+            let branch = format!("momo/agent/{n}");
+            let tree = temp.path().join(format!("worker-{n}"));
+            sh(
+                &main,
+                &["worktree", "add", "-qb", &branch, tree.to_str().unwrap()],
+            );
+            let mut kid = child(
+                &format!("kid{n}"),
+                &json!({
+                    "name": branch, "branch": branch, "baseCwd": main, "path": tree,
+                }),
+                1,
+                false,
+            );
+            kid["status"] = json!("asleep");
+            kid["autoClosable"] = json!(true);
+            kid["restored"] = json!(true);
+            kid["lastRun"] = Value::Null;
+            kids.push(kid);
+        }
+        // Git may pack every loose ref on the first commit after creating many branches.
+        // Do that before measuring a change confined to just one child.
+        sh(&main, &["pack-refs", "--all"]);
+        let (port, lines) = port_for(family(kids));
+        let asked = play_main(port.clone(), lines, |method, _| match method {
+            "command" => Ok(serde_json::from_str(OK).unwrap()),
+            "storedMessages" => {
+                Ok(json!([{"role":"assistant","content":"Ready.\nResult: ok","stopReason":"stop"}]))
+            }
+            "branchFacts" => Ok(facts(false, 0)),
+            "landing" => Ok(json!({"hasWork":true, "landed":false, "clean":true})),
+            other => Err(format!("no {other}")),
+        });
+        let control = control_of(port);
+        let reads = || {
+            asked
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, _)| matches!(method.as_str(), "branchFacts" | "landing"))
+                .count()
+        };
+        let sweep = || async {
+            let review = control.review("boss").await.unwrap();
+            assert_eq!(review["items"].as_array().unwrap().len(), 20);
+            control.auto_close("boss").await.unwrap();
+        };
+        sweep().await;
+        let cold = reads();
+        assert_eq!(
+            cold, 40,
+            "each worker has both a review and a retirement check"
+        );
+        for _ in 0..4 {
+            sweep().await;
+        }
+        assert_eq!(reads(), cold, "no repeated git on unchanged workers");
+        commit(&temp.path().join("worker-1"), "edited");
+        sweep().await;
+        assert_eq!(reads() - cold, 2, "only the moved child");
+        let before = reads();
+        commit(&main, "landed");
+        sweep().await;
+        assert_eq!(reads() - before, 40, "the base moved outside Momo");
     }
 
     #[tokio::test]

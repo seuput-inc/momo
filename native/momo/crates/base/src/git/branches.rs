@@ -474,6 +474,15 @@ async fn measure(git: &Git, worktree: &WorktreeRef) -> Result<Measure, Fault> {
         read_base(git, &worktree.base_cwd),
         text(git, &worktree.path, &["rev-parse", "HEAD"]),
     )?;
+    measure_from(git, worktree, base, tip).await
+}
+
+async fn measure_from(
+    git: &Git,
+    worktree: &WorktreeRef,
+    base: Base,
+    tip: String,
+) -> Result<Measure, Fault> {
     let Landing {
         landed, diff_base, ..
     } = landing(git, &worktree.path, &base, &tip).await?;
@@ -520,6 +529,166 @@ pub struct BranchFacts {
     pub merged: bool,
 }
 
+/// The review board needs only these counts. In particular, it never shows how far behind
+/// the child started (the reason to read its reflog) or the parent checkout's dirty files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReviewFacts {
+    pub branch: String,
+    pub base_branch: Option<String>,
+    pub merged: bool,
+    pub commits_ahead: u64,
+    pub uncommitted: usize,
+    pub files: usize,
+    pub added: u64,
+    pub removed: u64,
+}
+
+impl ReviewFacts {
+    fn new(
+        branch: String,
+        base_branch: Option<String>,
+        merged: bool,
+        commits_ahead: u64,
+        uncommitted: usize,
+        files: &[FileChange],
+    ) -> Self {
+        Self {
+            branch,
+            base_branch,
+            merged,
+            commits_ahead,
+            uncommitted,
+            files: files.len(),
+            added: files.iter().map(|file| file.added).sum(),
+            removed: files.iter().map(|file| file.removed).sum(),
+        }
+    }
+}
+
+impl From<BranchFacts> for ReviewFacts {
+    fn from(facts: BranchFacts) -> Self {
+        Self::new(
+            facts.branch,
+            facts.base_branch,
+            facts.merged,
+            facts.commits_ahead,
+            facts.uncommitted + facts.untracked,
+            &facts.files,
+        )
+    }
+}
+
+async fn changes(
+    git: &Git,
+    path: &str,
+    merge_base: &str,
+) -> Result<(Vec<FileChange>, bool), Fault> {
+    let diff = text(
+        git,
+        path,
+        &["diff", "--numstat", "--no-renames", merge_base],
+    )
+    .await?;
+    let mut files = numstat(&diff);
+    let truncated = files.len() > MAX_FILES;
+    files.truncate(MAX_FILES);
+    Ok((files, truncated))
+}
+
+struct ReviewBase {
+    base: Base,
+    merged: std::collections::HashSet<String>,
+}
+
+impl ReviewBase {
+    async fn read(git: &Git, cwd: &str) -> Result<Self, Fault> {
+        let base = read_base(git, cwd).await?;
+        let mut args = vec![
+            "for-each-ref",
+            "--format=%(objectname)",
+            "--merged",
+            &base.head,
+        ];
+        if let Some(upstream) = &base.upstream {
+            args.extend(["--merged", upstream]);
+        }
+        args.push("refs/heads");
+        // Only a positive hit by commit id is used. Detached heads, a ref moved during the
+        // pass, a squash, or a git without this filter take the ordinary landing check.
+        let output = git.run(cwd, &args, slow()).await?;
+        let merged = if output.code == 0 && !output.truncated {
+            output.text().lines().map(str::to_owned).collect()
+        } else {
+            Default::default()
+        };
+        Ok(Self { base, merged })
+    }
+}
+
+type ReviewRead = Arc<tokio::sync::OnceCell<Result<ReviewBase, Fault>>>;
+
+/// One snapshot per parent for the whole review, including later groups of children.
+/// Never used by a merge, a close, a removal or even the next review.
+#[derive(Default)]
+pub struct ReviewPass(Mutex<HashMap<String, ReviewRead>>);
+
+impl ReviewPass {
+    pub async fn read(&self, git: &Git, tree: &WorktreeRef) -> Result<ReviewFacts, Fault> {
+        let cell = self
+            .0
+            .relock()
+            .entry(tree.base_cwd.clone())
+            .or_default()
+            .clone();
+        let args = [
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            "-z",
+            "--untracked-files=all",
+        ];
+        let (base, status) = tokio::join!(
+            cell.get_or_init(|| ReviewBase::read(git, &tree.base_cwd)),
+            git.text_with(&tree.path, &args, slow()),
+        );
+        let snapshot = base.as_ref().map_err(Clone::clone)?;
+        let status = status?;
+        let Some(tip) = status
+            .split('\0')
+            .next()
+            .and_then(|line| line.strip_prefix("# branch.oid "))
+            .filter(|oid| same_commit(oid, oid))
+        else {
+            return facts(git, tree).await.map(Into::into);
+        };
+        let uncommitted = parse::status_v2_entries(&status).paths().count();
+        let (merged, merge_base) = if snapshot.merged.contains(tip) {
+            (true, tip.to_owned())
+        } else {
+            let measure = measure_from(git, tree, snapshot.base.clone(), tip.to_owned()).await?;
+            (measure.landed, measure.merge_base)
+        };
+        let (commits_ahead, files) = if merged && uncommitted == 0 {
+            (0, Vec::new())
+        } else {
+            let (ahead, (files, _)) = tokio::try_join!(
+                commits_between(git, &tree.path, &merge_base, tip),
+                changes(git, &tree.path, &merge_base),
+            )?;
+            (ahead, files)
+        };
+        Ok(ReviewFacts::new(
+            tree.branch.clone(),
+            snapshot.base.branch.clone(),
+            merged,
+            commits_ahead,
+            uncommitted,
+            &files,
+        ))
+    }
+}
+
 pub async fn facts(git: &Git, worktree: &WorktreeRef) -> Result<BranchFacts, Fault> {
     let Measure {
         base,
@@ -528,18 +697,14 @@ pub async fn facts(git: &Git, worktree: &WorktreeRef) -> Result<BranchFacts, Fau
         target,
         merge_base,
     } = measure(git, worktree).await?;
-    let numstat_args = ["diff", "--numstat", "--no-renames", &merge_base];
-    let (ahead, behind, created, numstat_text, own, parent) = tokio::try_join!(
+    let (ahead, behind, created, (files, files_truncated), own, parent) = tokio::try_join!(
         commits_between(git, &worktree.path, &merge_base, &tip),
         commits_between(git, &worktree.path, &tip, &target),
         created_at(git, &worktree.base_cwd, &worktree.branch),
-        text(git, &worktree.path, &numstat_args),
+        changes(git, &worktree.path, &merge_base),
         dirtiness(git, &worktree.path),
         base_dirtiness(git, &worktree.base_cwd),
     )?;
-    let mut files = numstat(&numstat_text);
-    let files_truncated = files.len() > MAX_FILES;
-    files.truncate(MAX_FILES);
     // An untouched branch "landed" only by sitting in its base's history: how far behind it starts still counts.
     let has_work = created.is_some_and(|created| created != tip);
     Ok(BranchFacts {
@@ -1712,6 +1877,72 @@ pub mod tests {
         std::fs::write(dir.join(file), file).unwrap();
         sh(dir, &["add", file]);
         sh(dir, &["commit", "-qm", file]);
+    }
+
+    #[tokio::test]
+    async fn review_reads_ancestry_once_for_the_whole_family_and_never_reads_a_reflog() {
+        use crate::git::{repo_at, run::test_support};
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("base");
+        repo_at(&main);
+        let mut trees = Vec::new();
+        for n in 0..16 {
+            let tree = WorktreeRef {
+                path: dir
+                    .path()
+                    .join(format!("worker-{n}"))
+                    .to_string_lossy()
+                    .into_owned(),
+                branch: format!("momo/agent/{n}"),
+                base_cwd: main.to_string_lossy().into_owned(),
+            };
+            sh(&main, &["worktree", "add", "-qb", &tree.branch, &tree.path]);
+            trees.push(tree);
+        }
+        commit(&main, "next");
+        let trace = dir.path().join("trace.json");
+        let mut runner = test_support::runner();
+        runner.env.insert(
+            "GIT_TRACE2_EVENT".into(),
+            trace.to_string_lossy().into_owned(),
+        );
+        let git = Git::new(runner, crate::server::Scope::detached());
+        let pass = ReviewPass::default();
+        for tree in &trees {
+            let result = pass.read(&git, tree).await.unwrap();
+            assert!(result.merged && result.uncommitted == 0 && result.files == 0);
+        }
+        let trace = std::fs::read_to_string(trace).unwrap();
+        let starts: Vec<_> = trace
+            .lines()
+            .filter(|line| line.contains(r#""event":"start""#))
+            .collect();
+        // Only local changes require reading the individual checkouts. The four base
+        // commands and one ancestry command serve the entire pass, even serially.
+        assert_eq!(
+            starts
+                .iter()
+                .filter(|line| line.contains(r#""status""#))
+                .count(),
+            trees.len()
+        );
+        assert_eq!(starts.len(), 5 + trees.len(), "{starts:?}");
+        assert!(starts.iter().all(|line| !line.contains("reflog")));
+
+        let tree = &trees[0];
+        let path = std::path::Path::new(&tree.path);
+        let compare = || async {
+            let board = ReviewPass::default().read(&git, tree).await.unwrap();
+            assert_eq!(board, ReviewFacts::from(facts(&git, tree).await.unwrap()));
+        };
+        commit(path, "unmerged");
+        compare().await;
+        std::fs::write(path.join("README.md"), "edited").unwrap();
+        std::fs::write(path.join("untracked"), "new").unwrap();
+        compare().await;
+        sh(&main, &["merge", "-q", "--squash", &tree.branch]);
+        sh(&main, &["commit", "-qm", "squash"]);
+        compare().await;
     }
 
     #[tokio::test]

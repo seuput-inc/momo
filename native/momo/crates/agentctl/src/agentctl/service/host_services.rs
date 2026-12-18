@@ -213,6 +213,20 @@ impl Host {
             .map_err(failed)
     }
 
+    pub async fn review_facts(
+        &self,
+        pass: &branches::ReviewPass,
+        worktree: &WorktreeRef,
+        device: Option<&str>,
+    ) -> R<branches::ReviewFacts> {
+        if !self.native_services() || device.is_some() {
+            return self.branch_facts(worktree, device).await.map(Into::into);
+        }
+        pass.read(&local_git().await?, worktree)
+            .await
+            .map_err(failed)
+    }
+
     pub async fn branch_evidence(
         &self,
         worktree: &WorktreeRef,

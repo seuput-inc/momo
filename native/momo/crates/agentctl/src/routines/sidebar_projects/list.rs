@@ -481,6 +481,7 @@ impl Folders {
         if request["action"] == "get" {
             ordinary.retain(|cwd| candidates.contains(cwd));
         }
+        let mut probe = Vec::new();
         for cwd in candidates {
             if !Path::new(&cwd).is_dir() {
                 ordinary.remove(&cwd);
@@ -495,8 +496,10 @@ impl Folders {
             {
                 continue;
             }
-            let origins = crate::git::project::project_origins(vec![cwd.clone()]).await;
-            let origin = &origins[&cwd];
+            probe.push(cwd);
+        }
+        // A repository's linked folders share one branch listing, even on the first index tick.
+        for (cwd, origin) in crate::git::project::project_origins(probe).await {
             let tree = &origin["worktree"];
             let linked = if tree.is_object() {
                 if let Some(kind) = tree["kind"].as_str() {

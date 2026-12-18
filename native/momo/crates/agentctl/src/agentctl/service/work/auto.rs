@@ -19,6 +19,7 @@ use super::super::text::{TranscriptEnding, label, transcript_ending, transcript_
 use super::super::types::{
     AgentMessage, ClosedChild, ControlTab, ReportArgs, SessionStateInfo, StoredSession, TabStatus,
 };
+use super::review::{Children, Stamp};
 use super::{EVIDENCE_MESSAGES, MESSAGE_MAX_CHARS};
 use crate::agentctl::journal::session_fates::fate_by;
 use crate::agentctl::rules::auto_close::{
@@ -70,6 +71,9 @@ struct SavedEndings {
     known: HashMap<String, (FileStamp, SavedEnding)>,
     order: VecDeque<String>,
 }
+
+static KEPT: LazyLock<Mutex<Children<BranchLanding>>> =
+    LazyLock::new(|| Mutex::new(Children::new()));
 
 static SAVED_ENDINGS: LazyLock<Mutex<SavedEndings>> = LazyLock::new(Mutex::default);
 
@@ -572,6 +576,31 @@ impl AgentControl {
             {
                 facts.collected = true;
             }
+            // Without a branch the same rules decide every prerequisite for closing. An open
+            // item, an uncollected answer or a person's tab needs no git on any sweep.
+            if tab.worktree.is_some() {
+                if matches!(auto_close_decision(&facts), AutoCloseDecision::Keep(_)) {
+                    continue;
+                }
+                let stamp = Stamp::read(tab).await;
+                if let Some(known) = stamp.as_ref().and_then(|stamp| KEPT.relock().get(stamp)) {
+                    facts.branch = Some(known);
+                    if matches!(auto_close_decision(&facts), AutoCloseDecision::Keep(_)) {
+                        continue;
+                    }
+                }
+                facts.branch = self.branch_landing(tab).await;
+                if let Some(branch) = facts.branch
+                    && branch.clean
+                    && (!branch.landed || !branch.has_work)
+                    && let Some(stamp) = stamp
+                {
+                    KEPT.relock().keep(stamp, branch);
+                }
+                if self.moved(tab) {
+                    continue;
+                }
+            }
             match auto_close_decision(&facts) {
                 AutoCloseDecision::Close {
                     remove_worktree,
@@ -921,27 +950,23 @@ impl AgentControl {
     }
 
     async fn branch_landing(&self, tab: &ControlTab) -> Option<BranchLanding> {
-        match &tab.worktree {
-            Some(worktree) => Some(
-                match self
-                    .host
-                    .landing(&worktree.reference(), tab.device.as_deref())
-                    .await
-                {
-                    Ok(landing) => BranchLanding {
-                        has_work: landing.has_work,
-                        landed: landing.landed,
-                        clean: landing.clean,
-                    },
-                    Err(_) => BranchLanding {
-                        has_work: false,
-                        landed: false,
-                        clean: false,
-                    },
-                },
-            ),
-            None => None,
-        }
+        let worktree = tab.worktree.as_ref()?;
+        let Ok(landing) = self
+            .host
+            .landing(&worktree.reference(), tab.device.as_deref())
+            .await
+        else {
+            return Some(BranchLanding {
+                has_work: false,
+                landed: false,
+                clean: false,
+            });
+        };
+        Some(BranchLanding {
+            has_work: landing.has_work,
+            landed: landing.landed,
+            clean: landing.clean,
+        })
     }
 
     /// `#autoCloseFacts`.
@@ -1007,7 +1032,6 @@ impl AgentControl {
             None => session_last,
         }
         .filter(|_| !unreplied);
-        let branch = self.branch_landing(tab).await;
         let stop_reason = tab
             .last_run
             .as_ref()
@@ -1075,7 +1099,7 @@ impl AgentControl {
                     }
                     None => Verdict::Missing,
                 },
-                branch,
+                branch: None,
                 looked: tab.looked,
                 user_touched: tab.user_touched || restored_touched,
                 collected,
@@ -1412,7 +1436,8 @@ pub(super) mod tests {
         let file = saved_file("asleep");
         let kid = json!({ "tabId": "kid", "title": "kid", "cwd": "/w", "status": "asleep", "busy": false,
                           "asks": [], "hidden": false, "sessionPath": file.to_string_lossy(),
-                          "autoClosable": true, "restored": true });
+                          "autoClosable": true, "restored": true,
+                          "worktree": {"path":"/w","name":"test","branch":"test","baseCwd":"/base"} });
         // The person typed into it: it stays open, pass after pass.
         let typed = json!([
             { "role": "user", "content": "look at the logs" },
@@ -1425,6 +1450,14 @@ pub(super) mod tests {
         control.auto_close("boss").await.unwrap();
         assert_eq!(saved_reads(&asked), 1, "the same file is not read again");
 
+        assert!(
+            !asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(method, _)| method == "landing"),
+            "a person’s prompt already rules out retirement"
+        );
         append(&file);
         control.auto_close("boss").await.unwrap();
         assert_eq!(saved_reads(&asked), 2, "a written file is read again");
