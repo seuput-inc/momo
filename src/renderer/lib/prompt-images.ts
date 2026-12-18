@@ -9,6 +9,13 @@ export function imageBytes(data: string, mimeType: string): string {
 	return data?.startsWith(prefix) ? data.slice(prefix.length) : data;
 }
 
+/** A retry of an outbox item keeps its id. A new send of a recalled picture gets a new one. */
+export function promptImages(images: readonly ImageContent[], deliveryId?: string): ImageContent[] {
+	if (!images.length) return [];
+	const clientMessageId = deliveryId ?? crypto.randomUUID();
+	return images.map(image => ({ ...image, clientMessageId }));
+}
+
 function pictures(message: AgentMessage): ImageContent[] {
 	return message.role === "user" && Array.isArray(message.content)
 		? message.content.filter(block => block.type === "image")
@@ -20,11 +27,15 @@ export function samePromptPictures(left: AgentMessage, right: AgentMessage): boo
 	const a = pictures(left);
 	const b = pictures(right);
 	if (a.length !== b.length) return false;
-	if (!a.length) return true;
 	if (left.entryId && right.entryId && left.entryId !== right.entryId) return false;
-	if (left.optimistic && !left.optimisticDelivered && (right.promptFrom || right.fromOtherViewer)) return false;
+	const waiting = left.optimistic && !left.optimisticDelivered;
+	if (waiting && (right.promptFrom || right.fromOtherViewer)) return false;
 	return a.every((image, i) => {
 		const other = b[i];
+		if (image.clientMessageId && other.clientMessageId) {
+			if (image.clientMessageId !== other.clientMessageId) return false;
+			if (left.optimistic) return true;
+		}
 		if (image.mimeType !== other.mimeType) return false;
 		const web = image.blobUrl?.startsWith(WEB_BLOB_URL_PREFIX);
 		const otherWeb = other.blobUrl?.startsWith(WEB_BLOB_URL_PREFIX);

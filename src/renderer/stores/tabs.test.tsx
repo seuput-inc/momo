@@ -467,7 +467,6 @@ describe("tabs store boot reconciliation", () => {
 			.getState()
 			.applyTabStatus({ kind: "agent", tabId: "t0", cwd: "/alpha", status: "ready", sessionId: "before-restart" });
 		useComposerStore.getState().setDraft("unsent recovery draft");
-		useComposerStore.getState().setSubmissionUncertain(true);
 		useTabsStore.getState().applyTabStatus({
 			kind: "agent",
 			tabId: "t0",
@@ -481,7 +480,6 @@ describe("tabs store boot reconciliation", () => {
 		expect(useComposerStore.getState()).toMatchObject({
 			draft: "unsent recovery draft",
 			sending: false,
-			submissionUncertain: true,
 		});
 	});
 

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IpcOpenExtensionRequest } from "../../shared/ipc-types";
 import type { ExtensionUIRequest, RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import type { ExtensionUiStore } from "../stores/extension-ui";
+import type { MessagesStore } from "../stores/messages";
 import type { SessionTab } from "../stores/tabs";
 import type { WebRuntime } from "../web/runtime";
 import type { WsConnectionState } from "../web/ws-transport";
@@ -123,6 +124,42 @@ describe("outbox delivery", () => {
 		stop = second.installOutboxDelivery();
 		await vi.waitFor(() => expect(second.useOutboxStore.getState().items).toEqual([]));
 		expect(sentPrompts()[0]).toEqual({ message: "one", deliveryId: id });
+	});
+
+	it.each(["before", "after"])("never replays a held picture delivered %s the reply times out", async when => {
+		vi.useFakeTimers();
+		const { holdMessage, installOutboxDelivery, useOutboxStore, tab } = await page();
+		const { sessionRuntimeStore } = await import("../stores/session-runtime-context");
+		const { ensureTabRuntime } = await import("../stores/tab-runtime");
+		ensureTabRuntime(tab.id);
+		const messages = sessionRuntimeStore<MessagesStore>(tab.id, "messages")!;
+		messages.getState().setSharedTab(true);
+		const lost = Promise.withResolvers<RpcResponse>();
+		commandForTab.mockReturnValueOnce(lost.promise);
+		holdMessage(tab, { text: "[Image #1]", images: [{ type: "image", mimeType: "image/png", data: "AQ==" }] });
+		setLink("open");
+		stop = installOutboxDelivery();
+		const request = commandForTab.mock.calls[0][1];
+		if (request.type !== "prompt") throw new Error("missing prompt");
+		const picture = { ...request.images![0], data: "Ag==", mimeType: "image/webp" };
+		expect(picture.clientMessageId).toBe(request.deliveryId);
+		const timeOut = () => lost.resolve({ ...ok, success: false, code: "rpc_delivery_unknown", error: "timeout" });
+		if (when === "after") {
+			timeOut();
+			await vi.advanceTimersByTimeAsync(1900);
+		}
+		messages.getState().applyEvents([
+			{
+				type: "message_end",
+				message: { role: "user", content: [{ type: "text", text: request.message }, picture], timestamp: 1 },
+			},
+		]);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(useOutboxStore.getState().items).toEqual([]);
+		expect(messages.getState().liveMessages[0].fromOtherViewer).toBeUndefined();
+		if (when === "before") timeOut();
+		await vi.advanceTimersByTimeAsync(5000);
+		expect(sentPrompts()).toHaveLength(1);
 	});
 
 	it.each(["rpc_delivery_unknown", "busy"])("retries %s with the same id", async code => {

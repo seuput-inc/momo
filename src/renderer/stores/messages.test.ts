@@ -801,6 +801,76 @@ describe("a tab another window shows too (multi-viewer)", () => {
 		expect(store.getState().messages.find(message => message.entryId === "entry-1")?.fromOtherViewer).toBe(true);
 	});
 
+	it("does not assign a same-text sender to a second prompt on commit", () => {
+		const store = shared();
+		const theirs = delivery("same", 1, { promptFrom: "tablet", entryId: "a" });
+		const mine = delivery("same", 2, { entryId: "b" });
+		const third = delivery("same", 3, { entryId: "c" });
+		store.getState().appendLiveMessage({ ...echo("same", 0), optimisticAfterEntryId: null });
+		store.getState().applyEvents([{ type: "message_end", message: theirs }]);
+		expect(store.getState().liveMessages[0].optimisticDelivered).toBeUndefined();
+		store.getState().applyEvents([
+			{ type: "message_end", message: mine },
+			{ type: "message_end", message: third },
+			{ type: "agent_end", messages: [theirs, mine, third] },
+		]);
+		expect(store.getState().messages).toEqual([theirs, mine, { ...third, fromOtherViewer: true }]);
+		expect(store.getState().liveMessages).toEqual([]);
+	});
+
+	it.each(["live", "snapshot"])("uses one receipt just once across a %s, a refresh and a replay", source => {
+		const store = shared();
+		const first = delivery("repeat", 1, { entryId: "a" });
+		const second = delivery("repeat", 2, { entryId: "b" });
+		const a = store.getState().noteOwnSend("repeat");
+		const b = store.getState().noteOwnSend("repeat");
+		expect(a).not.toBe(b);
+		if (source === "live") store.getState().applyEvents([{ type: "message_end", message: first }]);
+		store.getState().reconcileFetched([first]);
+		store.getState().reconcileFetched([first]);
+		store.getState().applyEvents([{ type: "agent_end", messages: [first] }]);
+		expect(store.getState().ownSends).toEqual([b]);
+		store.getState().applyEvents([{ type: "message_end", message: second }]);
+		expect(store.getState().liveMessages).toEqual([second]);
+		expect(store.getState().ownSends).toEqual([]);
+	});
+
+	it("keeps an identical picture from a second device distinct through a follow-up and replay", () => {
+		const store = shared();
+		const image = { type: "image" as const, data: "AQ==", mimeType: "image/png", clientMessageId: "mine" };
+		store.getState().noteOwnSend("", [image]);
+		const other = delivery("", 1, { content: [{ ...image, clientMessageId: "other" }] });
+		const mine = delivery("", 2, { content: [{ ...image, data: "", blobUrl: "/blob/new", mimeType: "image/webp" }] });
+		store.getState().applyEvents([
+			{ type: "message_end", message: other },
+			{ type: "message_end", message: mine },
+			{ type: "message_end", message: mine },
+		]);
+		expect(store.getState().liveMessages).toEqual([{ ...other, fromOtherViewer: true }, mine]);
+		expect(store.getState().ownSends).toEqual([]);
+	});
+
+	it("matches a re-encoded picture and bot note from a snapshot before its event", () => {
+		const store = shared();
+		const picture = { type: "image" as const, mimeType: "image/png", data: "AQ==", clientMessageId: "mine" };
+		store.getState().appendLiveMessage({
+			...echo("look", 0),
+			content: [{ type: "text", text: "look" }, picture],
+			optimisticAfterEntryId: null,
+		});
+		const message = delivery("", 1, {
+			entryId: "host",
+			content: [
+				{ type: "text", text: "look\n\n<momo-bot-note>\nprivate\n</momo-bot-note>" },
+				{ ...picture, mimeType: "image/webp", data: "Ag==" },
+			],
+		});
+		store.getState().reconcileFetched([message]);
+		store.getState().applyEvents([{ type: "message_end", message }]);
+		expect(store.getState().liveMessages).toEqual([]);
+		expect(store.getState().messages).toEqual([message]);
+	});
+
 	it("marks nothing on a single-window tab", () => {
 		const store = createMessagesStore();
 		store.getState().applyEvents([{ type: "message_end", message: delivery("typed elsewhere", 2) }]);

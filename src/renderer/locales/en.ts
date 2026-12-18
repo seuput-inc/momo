@@ -7453,10 +7453,6 @@ export const en: Record<string, string> = {
 	"benchmark.requestScale": "Up to {count} model requests. Mixed workloads rotate within these runs.",
 	"shareDialog.previewTrimmed":
 		"This preview already includes size reductions. The displayed content is what will be uploaded.",
-	"input.deliveryUnknownTitle": "Delivery not confirmed",
-	"input.deliveryUnknown":
-		"The turn may already be running. Check the transcript and queue before sending this draft again.",
-	"input.allowResend": "I checked; allow sending",
 	"settings.section.general": "General",
 	"settings.section.appearance": "Appearance & input",
 	"settings.section.keyboard": "Keyboard shortcuts",

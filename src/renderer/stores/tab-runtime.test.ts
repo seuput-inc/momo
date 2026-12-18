@@ -182,3 +182,18 @@ it("preserves a committed session change acknowledgement when its metadata arriv
 	expect(await runtime.command({ type: "new_session" })).toMatchObject({ success: true, data: { cancelled: false } });
 	expect(sessionRuntimeStore<SessionStore>("tab-a", "session")?.getState().sessionId).toBe("committed-session");
 });
+
+it.each(["prompt", "steer", "follow_up"] as const)(
+	"keeps an accepted %s receipt when a recovered session changes id",
+	async type => {
+		const runtime = createTabRuntime("tab-a");
+		const state = sessionRuntimeStore<SessionStore>("tab-a", "session")!;
+		state.setState({ sessionId: "before" });
+		const accepted = { type: "response", command: type, success: true } as const;
+		vi.spyOn(window.omp.rpc, "commandForTab").mockImplementationOnce(async () => {
+			state.setState({ sessionId: "after" });
+			return accepted;
+		});
+		expect(await runtime.command({ type, message: "sent once" })).toEqual(accepted);
+	},
+);

@@ -22,7 +22,6 @@ import { useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useActiveTabKind, useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
-import { Banner, Button } from "../../common";
 import { AskDockSlot, BelowEditorDockSlot } from "../../dialogs/prompt/ask-dock";
 import { useFirstRunActive } from "../../onboarding/FirstRunSlot";
 import { WorkRail } from "../work-rail/WorkRail";
@@ -127,8 +126,6 @@ export function InputArea() {
 	} = useComposerMenu({ text, textareaRef, placeDraft, commands, emojiAutocomplete, cwd, routeReady, runtimeTabId });
 	const sending = useComposerStore(state => state.sending);
 	const setSending = useComposerStore(state => state.setSending);
-	const submissionUncertain = useComposerStore(state => state.submissionUncertain);
-	const setSubmissionUncertain = useComposerStore(state => state.setSubmissionUncertain);
 	/** A manual /compact or handoff runs: Esc is its cancel (the status row says so), not the draft's double Esc. */
 	const manualMaintenance = useSessionStore(s => s.compactionInfo?.reason === "manual");
 	const [historySearchOpen, setHistorySearchOpen] = useState(false);
@@ -261,7 +258,7 @@ export function InputArea() {
 	});
 	/**
 	 * Send the draft; true when it went out (the draft emptied), which also makes this session's
-	 * suggestion stale. False when nothing left: empty, still sending or connecting, delivery unknown.
+	 * suggestion stale. False when nothing left: empty, still sending or connecting.
 	 */
 	const send = useCallback(
 		(overrideText?: string): boolean => {
@@ -332,7 +329,6 @@ export function InputArea() {
 		!routeReady ||
 		(sendStatus !== "ready" && sendStatus !== "starting") ||
 		sending ||
-		submissionUncertain ||
 		pictureSlots.length !== images.length ||
 		(!text.trim() && images.length === 0);
 	// The toolbar is memoised: its handlers keep their identity while the draft changes.
@@ -463,20 +459,6 @@ export function InputArea() {
 						)}
 						{expanded && (
 							<ComposerExpandedHeader editor={externalEditor} onCollapse={() => toggleExpanded(false)} />
-						)}
-						{submissionUncertain && (
-							<Banner
-								actions={
-									<Button onClick={() => setSubmissionUncertain(false)} size="sm">
-										{t("input.allowResend")}
-									</Button>
-								}
-								className="m-2 mb-0"
-								live
-								variant="warning"
-							>
-								{t("input.deliveryUnknown")}
-							</Banner>
 						)}
 						<ComposerEditBanner onCancel={cancelQueueEdit} />
 						<ComposerRestoredQueue onSettled={focusField} />

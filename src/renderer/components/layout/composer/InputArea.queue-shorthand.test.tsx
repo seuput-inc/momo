@@ -367,8 +367,6 @@ describe("InputArea queue shorthand submit", () => {
 			await pressEnter(findTextarea());
 			await flush();
 			expect(useToastStore.getState().toasts.at(-1)?.title).toBe(translate("input.sendFailed"));
-			expect(useComposerStore.getState().submissionUncertain).toBe(false);
-			expect(document.body.textContent).not.toContain(translate("input.allowResend"));
 			expect(useComposerStore.getState().draft).toBe("look");
 			await pressEnter(findTextarea());
 			await flush();
@@ -376,7 +374,90 @@ describe("InputArea queue shorthand submit", () => {
 		},
 	);
 
-	it("restores an unacknowledged send after process recovery and blocks duplicate submission", async () => {
+	it("releases a ready composer when the remote request never answers", async () => {
+		useTimeoutClock();
+		await mount(true);
+		prompt.mockReturnValueOnce(new Promise(() => {}));
+		await typeInto(findTextarea(), "release notes");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(prompt).toHaveBeenCalledTimes(1);
+		await advance(35_000);
+		expect(useComposerStore.getState().sending).toBe(false);
+		expect(useMessagesStore.getState().liveMessages).toEqual([]);
+		expect(useComposerStore.getState().draft).toBe("release notes");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(prompt).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(["reply", "disconnect", "snapshot", "restart"])(
+		"keeps a received prompt out of the draft when the reply is lost (%s)",
+		async scenario => {
+			await mount(true);
+			const pending = Promise.withResolvers<RpcResponse>();
+			prompt.mockReturnValueOnce(pending.promise);
+			const message: AgentMessage = { role: "user", content: "received", timestamp: 2, entryId: "host" };
+			await typeInto(findTextarea(), "received");
+			await pressEnter(findTextarea());
+			await flush();
+			await typeInto(findTextarea(), "next");
+			if (scenario === "snapshot" || scenario === "restart") {
+				if (scenario === "restart") {
+					await act(async () => {
+						sessionRuntime("t0")!.recovering = true;
+						replaceTabRuntime("t0").recovering = false;
+						setFocusedSessionRuntime("t0");
+					});
+				}
+				vi.spyOn(sessionHydration, "hydrateTabSession").mockImplementationOnce(async () => {
+					useMessagesStore.getState().reconcileFetched([message]);
+				});
+			} else {
+				await act(async () => {
+					useSessionStore.setState({ isStreaming: true });
+					useMessagesStore.getState().applyEvents([{ type: "agent_start" }, { type: "message_end", message }]);
+				});
+			}
+			if (scenario === "disconnect") pending.reject(new Error("connection lost"));
+			else
+				pending.resolve({
+					type: "response",
+					command: "prompt",
+					success: false,
+					code: "rpc_delivery_unknown",
+					error: "timeout",
+				});
+			await flush();
+			expect(useComposerStore.getState()).toMatchObject({ draft: "next", sending: false });
+			expect(useToastStore.getState().toasts).toEqual([]);
+			expect(useInputHistoryStore.getState().entries.map(item => item.prompt)).toEqual(["received"]);
+			expect(prompt).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it("accepts a newly queued follow-up while its reply is lost, ignoring pre-existing chips", async () => {
+		await mount();
+		const chip = { id: "old", text: "same", editable: true, timestamp: 1 };
+		const pending = Promise.withResolvers<RpcResponse>();
+		followUp.mockReturnValueOnce(pending.promise);
+		await act(async () => useQueueStore.getState().setFromFrame({ steering: [], followUp: [chip] }));
+		await typeInto(findTextarea(), "-> same");
+		await pressEnter(findTextarea());
+		await flush();
+		await act(async () => useQueueStore.getState().setFromFrame({ steering: [], followUp: [chip] }));
+		expect(useComposerStore.getState().sending).toBe(true);
+		await act(async () =>
+			useQueueStore.getState().setFromFrame({ steering: [], followUp: [chip, { ...chip, id: "new" }] }),
+		);
+		expect(useComposerStore.getState().sending).toBe(false);
+		pending.reject(new Error("lost reply"));
+		await flush();
+		expect(useComposerStore.getState().draft).toBe("");
+		expect(followUp).toHaveBeenCalledTimes(1);
+	});
+
+	it("restores an unacknowledged send after process recovery for immediate retry", async () => {
 		await mount(true);
 		const hydration = vi.spyOn(sessionHydration, "hydrateTabSession");
 		const pending = Promise.withResolvers<RpcResponse>();
@@ -418,22 +499,11 @@ describe("InputArea queue shorthand submit", () => {
 		});
 		// Joined like every restore (prependToDraft): a blank line between.
 		expect(useComposerStore.getState().draft).toBe("preserve in-flight input\n\nnext draft");
-		expect(useComposerStore.getState().submissionUncertain).toBe(true);
 		expect(useComposerStore.getState().sending).toBe(false);
+		expect(document.querySelector('[data-slot="send"] button')?.getAttribute("disabled")).toBeNull();
 		await pressEnter(findTextarea());
 		await flush();
-		expect(prompt).toHaveBeenCalledTimes(1);
-		// The warning says why, Send is held, and only the user's "allow sending" releases it.
-		expect(document.body.textContent).toContain(translate("input.deliveryUnknown"));
-		const send = () =>
-			document.querySelector(`button[aria-label="${translate("input.send")}"]`) as unknown as TestElement | null;
-		expect(send()?.getAttribute("disabled")).not.toBeNull();
-		const allow = buttonWithText(translate("input.allowResend"));
-		if (!allow) throw new Error("no allow-resend button");
-		await click(allow);
-		expect(useComposerStore.getState().submissionUncertain).toBe(false);
-		expect(document.body.textContent).not.toContain(translate("input.deliveryUnknown"));
-		expect(send()?.getAttribute("disabled")).toBeNull();
+		expect(prompt).toHaveBeenCalledTimes(2);
 	});
 
 	it("enables the platform spellcheck and autocorrect pipeline", async () => {
@@ -471,14 +541,18 @@ describe("InputArea queue shorthand submit", () => {
 		await typeInto(findTextarea(), "-> check picture");
 		await pressEnter(findTextarea());
 		await flush();
-		expect(prompt).toHaveBeenCalledWith("check picture", [picture], "followUp");
+		expect(prompt).toHaveBeenCalledWith(
+			"check picture",
+			[{ ...picture, clientMessageId: expect.any(String) }],
+			"followUp",
+		);
 		await act(async () =>
 			useQueueStore.getState().setFromFrame({
 				steering: [],
 				followUp: [{ id: "image-1", text: "check picture", editable: true, timestamp: 1 }],
 			}),
 		);
-		expect(useQueueStore.getState().followUp[0]?.images).toEqual([picture]);
+		expect(useQueueStore.getState().followUp[0]?.images).toEqual(prompt.mock.calls[0][1]);
 	});
 
 	it("queues an extension command whose name has an underscore through prompt, not followUp", async () => {
@@ -506,7 +580,7 @@ describe("InputArea queue shorthand submit", () => {
 		expect(steer).not.toHaveBeenCalled();
 	});
 
-	it("preserves only the unacknowledged queue remainder and prevents retry after transport loss", async () => {
+	it("preserves only the unacknowledged queue remainder and allows retry after transport loss", async () => {
 		await mount();
 		followUp.mockResolvedValueOnce(ok()).mockRejectedValueOnce(new Error("transport disconnected"));
 		await typeInto(findTextarea(), "=>\n1. accepted\n2. uncertain\n3. unsent");
@@ -515,10 +589,10 @@ describe("InputArea queue shorthand submit", () => {
 		await flush();
 		expect(followUp).toHaveBeenCalledTimes(2);
 		expect(useComposerStore.getState().draft).toBe("=>\n1. uncertain\n2. unsent");
-		expect(useComposerStore.getState().submissionUncertain).toBe(true);
+		expect(useComposerStore.getState().sending).toBe(false);
 		await pressEnter(findTextarea());
 		await flush();
-		expect(followUp).toHaveBeenCalledTimes(2);
+		expect(followUp.mock.calls.map(([item]) => item)).toEqual(["accepted", "uncertain", "uncertain", "unsent"]);
 	});
 
 	it("splits an enumerated list into one followUp per item while streaming", async () => {
@@ -547,21 +621,23 @@ describe("InputArea queue shorthand submit", () => {
 		expect(steer).not.toHaveBeenCalled();
 	});
 
-	it.each([false, true])("echoes Enter in the running chat before the RPC settles (shared %s)", async shared => {
+	it.each(["local", "shared", "paired"])("echoes a running send before the reply (%s)", async route => {
 		await mount();
-		if (shared) {
+		const hostDecides = route !== "local";
+		if (hostDecides) {
 			await act(async () => {
-				useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, shared })) }));
-				useMessagesStore.getState().setSharedTab(true);
+				const target = route === "shared" ? { shared: true as const } : { device: "paired-host" };
+				useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, ...target })) }));
+				useMessagesStore.getState().setSharedTab(route === "shared");
 			});
 		}
 		const deferred = Promise.withResolvers<RpcResponse>();
-		(shared ? prompt : steer).mockReturnValueOnce(deferred.promise);
+		(hostDecides ? prompt : steer).mockReturnValueOnce(deferred.promise);
 		await typeInto(findTextarea(), "plain guidance");
 		await pressEnter(findTextarea());
 		await flush();
 
-		if (shared) expect(prompt).toHaveBeenCalledWith("plain guidance", [], "steer");
+		if (hostDecides) expect(prompt).toHaveBeenCalledWith("plain guidance", [], "steer");
 		else expect(steer).toHaveBeenCalledWith("plain guidance", []);
 		expect(followUp).not.toHaveBeenCalled();
 		expect(useMessagesStore.getState().liveMessages).toMatchObject([
@@ -595,6 +671,7 @@ describe("InputArea queue shorthand submit", () => {
 		expect(useMessagesStore.getState().liveMessages).toEqual([]);
 		deferred.resolve(ok());
 		await flush();
+		expect(prompt.mock.calls.length + steer.mock.calls.length).toBe(1);
 	});
 
 	it("removes only the rejected steer echo and restores its draft", async () => {
@@ -1473,6 +1550,7 @@ describe("InputArea file intake", () => {
 			expect(prompt).toHaveBeenCalledWith(
 				"compare [Image #1] [Image #2] these",
 				["a", "c"].map(value => ({
+					clientMessageId: expect.any(String),
 					type: "image",
 					mimeType: "image/png",
 					data: btoa(value),
@@ -2782,7 +2860,9 @@ describe("InputArea composer audit", () => {
 			if (!stopAndSend) throw new Error("Stop and send missing");
 			await click(stopAndSend);
 			await advance(STOP_TAIL_MS + 1); // The nested setTimeout(0) dispatches on the next tick.
-			expect(steer).toHaveBeenCalledWith("hello there", [image("AQ==").content]);
+			expect(steer).toHaveBeenCalledWith("hello there", [
+				{ ...image("AQ==").content, clientMessageId: expect.any(String) },
+			]);
 		} finally {
 			uninstallFakeMic();
 		}
@@ -2907,6 +2987,54 @@ describe("InputArea attachments (DI-9, DI-14, DI-15, DI-18)", () => {
 		preview: `data:image/png;base64,${data}`,
 	});
 
+	it.each(["", "[Image #1]", "[Image #1] caption"])(
+		"shows one shared steer after stock re-encodes a picture with text %j",
+		async text => {
+			await mount(true);
+			await act(async () => {
+				useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, shared: true })) }));
+				useSessionStore.setState({ isStreaming: true });
+				useMessagesStore.getState().setSharedTab(true);
+				useComposerStore.getState().setImages([png("AQ==")]);
+			});
+			if (text) await typeInto(findTextarea(), text);
+			await pressEnter(findTextarea());
+			await flush();
+			expect(prompt).toHaveBeenCalledTimes(1);
+			const image = { ...prompt.mock.calls[0][1][0], mimeType: "image/webp", data: "Ag==" };
+			const message: AgentMessage = {
+				role: "user",
+				timestamp: 4,
+				steering: true,
+				content: text ? [{ type: "text", text }, image] : [image],
+			};
+			await act(async () =>
+				useMessagesStore.getState().applyEvents([
+					{ type: "message_end", message },
+					{ type: "message_end", message },
+				]),
+			);
+			expect(useMessagesStore.getState().liveMessages).toHaveLength(1);
+			expect(useMessagesStore.getState().liveMessages[0].fromOtherViewer).toBeUndefined();
+			await act(async () =>
+				useQueueStore.getState().setFromFrame({
+					steering: [{ id: "steer", text: text || "[Image]", editable: !!text, timestamp: 4 }],
+					followUp: [],
+				}),
+			);
+			expect(document.querySelector("[data-composer-queue]")).toBeNull();
+			const committed = { ...message, entryId: "host" };
+			await act(async () => {
+				useMessagesStore.getState().applyEvents([{ type: "agent_end", messages: [committed] }]);
+				useMessagesStore.getState().reconcileFetched([committed]);
+				useMessagesStore.getState().applyEvents([{ type: "message_end", message }]);
+			});
+			expect(useMessagesStore.getState().messages).toEqual([committed]);
+			expect(useMessagesStore.getState().liveMessages).toEqual([]);
+			expect(prompt).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it.each(["", "look"])("shows a running picture send with caption %j only in chat", async text => {
 		await mount();
 		const picture = png("AQ==");
@@ -2914,7 +3042,7 @@ describe("InputArea attachments (DI-9, DI-14, DI-15, DI-18)", () => {
 		if (text) await typeInto(findTextarea(), text);
 		await pressEnter(findTextarea());
 		await flush();
-		expect(steer).toHaveBeenCalledWith(text, [picture.content]);
+		expect(steer).toHaveBeenCalledWith(text, [{ ...picture.content, clientMessageId: expect.any(String) }]);
 		await act(async () =>
 			useQueueStore.getState().setFromFrame({
 				steering: [{ id: "pic", text: text || "[Image]", editable: !!text, timestamp: 1 }],
@@ -2936,7 +3064,7 @@ describe("InputArea attachments (DI-9, DI-14, DI-15, DI-18)", () => {
 		await flush();
 		expect(prompt).toHaveBeenCalledWith(
 			text,
-			images.map(image => image.content),
+			images.map(image => ({ ...image.content, clientMessageId: expect.any(String) })),
 		);
 	});
 

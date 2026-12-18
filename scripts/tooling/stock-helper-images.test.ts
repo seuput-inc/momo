@@ -17,7 +17,11 @@ afterEach(() => {
 
 const realRoot = path.join(os.homedir(), ".bun", "install", "global", "node_modules", "@oh-my-pi", "pi-coding-agent");
 
-async function toModel(data: string, mimeType: string): Promise<{ result?: { mimeType: string }; error?: string }> {
+async function toModel(
+	data: string,
+	mimeType: string,
+	clientMessageId?: string,
+): Promise<{ result?: { mimeType: string; clientMessageId?: string }; error?: string }> {
 	const child = spawn("bun", [path.resolve("resources/gui-bridge/stock-helper/host.ts"), "stock"], {
 		stdio: ["pipe", "pipe", "pipe"],
 		env: { ...process.env, OMP_PACKAGE_ROOT: realRoot },
@@ -26,10 +30,10 @@ async function toModel(data: string, mimeType: string): Promise<{ result?: { mim
 	child.stderr.resume();
 	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 	child.stdin.write(
-		`${JSON.stringify({ id: 1, method: "image.toModel", params: { type: "image", data, mimeType } })}\n`,
+		`${JSON.stringify({ id: 1, method: "image.toModel", params: { type: "image", data, mimeType, clientMessageId } })}\n`,
 	);
 	const { value } = await lines.next();
-	return JSON.parse(value as string) as { result?: { mimeType: string }; error?: string };
+	return JSON.parse(value as string);
 }
 
 /** A 2×2 24-bit BMP, a format no provider takes. */
@@ -68,7 +72,9 @@ function bunReadsAvif(): boolean {
 
 describe.skipIf(!existsSync(realRoot))("image.toModel on the installed omp", () => {
 	it("turns a BMP and an AVIF into a format models take, and refuses bytes that are no picture", async () => {
-		const converted = await toModel(bmp(), "image/bmp");
+		const id = crypto.randomUUID();
+		const converted = await toModel(bmp(), "image/bmp", id);
+		expect(converted.result?.clientMessageId).toBe(id);
 		expect(converted.error).toBeUndefined();
 		expect(["image/png", "image/jpeg"]).toContain(converted.result?.mimeType);
 		// A phone's AVIF takes the same road (ws-router.ts convertsForModel). Stock converts with Bun.Image, which reads

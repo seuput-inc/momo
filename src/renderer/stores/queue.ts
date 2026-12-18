@@ -12,9 +12,10 @@
  * (ComposerQueue) and its edit bar (ComposerQueueEdit).
  */
 import { createStore } from "zustand/vanilla";
-import type { ImageContent, RpcGetQueueResult, RpcQueuedMessage } from "../../shared/rpc-types";
+import type { AgentMessage, ImageContent, RpcGetQueueResult, RpcQueuedMessage } from "../../shared/rpc-types";
+import { samePromptPictures } from "../lib/prompt-images";
 import { IMAGE_ONLY_CHIP, queueChipLabel } from "../lib/queue-chip";
-import { isWaitingEcho, useMessagesStore, userText } from "./messages";
+import { useMessagesStore, userText } from "./messages";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
 
 export type QueueLane = "steering" | "followUp";
@@ -63,7 +64,7 @@ export interface QueueStore {
 	 * text only, so the renderer keeps the pictures and attaches them to the chip that shows up with that text
 	 * (`images` on the item, which the tray counts). `text` is what stock will show: the message, or "[Image]".
 	 */
-	expectImages: (text: string, images: ImageContent[]) => void;
+	expectImages: (text: string, images: ImageContent[]) => () => void;
 	/**
 	 * An edited message is about to be queued again in `lane`: the first snapshot that lists a new chip with `text`
 	 * notes it as moved (its frame may come before or after the send's answer). Returns the call-off for a refused send.
@@ -153,7 +154,11 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 				apply(snapshot);
 			},
 			expectImages: (text, images) => {
-				if (images.length > 0) pending.push({ text, images, at: Date.now() });
+				const expected = { text, images, at: Date.now() };
+				if (images.length > 0) pending.push(expected);
+				return () => {
+					pending = pending.filter(item => item !== expected);
+				};
 			},
 			expectEdited: (text, lane) => {
 				const edit = { text, lane, at: Date.now() };
@@ -176,6 +181,13 @@ export const createQueueStore = (command: TabCommand = activeTabCommand) => {
 const defaultQueueStore = createQueueStore();
 export const useQueueStore = createScopedStoreHook("queue", defaultQueueStore);
 
+/** Native queues carry attachments. Stock may report just the chip text until delivery. */
+export function matchesQueuedPrompt(echo: AgentMessage, item: RpcQueuedMessage): boolean {
+	const text = userText(echo);
+	if (item.text !== text && item.text !== queueChipLabel(text, item.images?.length)) return false;
+	return !item.images || samePromptPictures(echo, { role: "user", content: item.images });
+}
+
 /** Stock includes even injected steers in its snapshots until recorded. Don't show a second
  * copy of this composer's sends in the tray. Preserve the host snapshot for Stop and recovery. */
 export function useQueuedMessages(): { steering: RpcQueuedMessage[]; followUp: RpcQueuedMessage[] } {
@@ -186,11 +198,8 @@ export function useQueuedMessages(): { steering: RpcQueuedMessage[]; followUp: R
 	const visible = [...steering];
 	// Match one new row per echo. An older identical row may have been promoted explicitly.
 	for (const echo of live) {
-		if (!isWaitingEcho(echo)) continue;
-		const text = userText(echo);
-		const index = visible.findLastIndex(
-			item => (!text && !item.text) || item.text === queueChipLabel(text, item.images?.length),
-		);
+		if (!echo.optimistic) continue;
+		const index = visible.findLastIndex(item => matchesQueuedPrompt(echo, item));
 		if (index !== -1) visible.splice(index, 1);
 	}
 	return { steering: visible, followUp };
