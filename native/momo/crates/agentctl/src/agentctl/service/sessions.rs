@@ -703,11 +703,8 @@ impl AgentControl {
             && (host_work.is_some() || !tab.status.is_up())
             && let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty())
         {
-            let messages = self
-                .stored_read(&self.tab_row(tab, path))
-                .await
-                .map(|(messages, _, _)| messages)
-                .unwrap_or_default();
+            // Only a successful read can count as collection in result_until.
+            let (messages, _, _) = self.stored_read(&self.tab_row(tab, path)).await?;
             last = transcript_ending(&messages)
                 .last
                 .filter(|last| !last.is_empty());

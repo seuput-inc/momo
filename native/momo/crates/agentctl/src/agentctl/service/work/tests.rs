@@ -248,6 +248,58 @@ async fn worker_session_references_are_unambiguous_and_device_scoped() {
 }
 
 #[tokio::test]
+async fn asleep_worker_result_distinguishes_owner_refusal_from_empty_history() {
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    for case in ["empty", "hidden", "missing", "offline", "denied"] {
+        let mut state = family();
+        state["tabs"][1] = tab(
+            "alpha001",
+            json!({
+                "sessionPath":"native-worker", "backend":backend, "status":"asleep",
+                "agentWorker":true, "device":"desk"
+            }),
+        );
+        let journal = crate::sessions::journal_ref(
+            backend,
+            &crate::agent::journal::cli_journal_id(backend, "native-worker"),
+        );
+        let (control, asked) = rig(state, Caps::default(), move |method, args| match method {
+            "stored" if case == "offline" => Err("Owner unavailable".into()),
+            "stored" if case == "missing" => Ok(json!([])),
+            "stored" => Ok(json!([{"id":journal, "path":journal, "hidden":case == "hidden"}])),
+            "storedMessages" if case == "denied" => {
+                Err("No visible session for this caller.".into())
+            }
+            "storedMessages" => Ok(json!([])),
+            _ => main_of(|_, _| None)(method, args),
+        });
+        for tool in ["momo_session_read", "momo_session_result"] {
+            let (text, error) = run(&control, tool, json!({"session":"alpha001"})).await;
+            assert_eq!(error, case != "empty", "{case} {tool}: {text}");
+            if case == "denied" {
+                assert!(
+                    text.contains("No visible session for this caller."),
+                    "{text}"
+                );
+            }
+        }
+        assert_eq!(
+            control.mem().collected.contains("alpha001"),
+            case == "empty"
+        );
+        for (method, args) in asked.lock().unwrap().iter() {
+            if method == "stored" {
+                assert_eq!(args["device"], "desk");
+                assert_eq!(args["forAgents"], true);
+            } else if method == "storedMessages" {
+                assert!(matches!(case, "empty" | "denied"));
+                assert_eq!(args["session"]["device"], "desk");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn worker_session_references_read_native_history_after_sleep_and_close() {
     let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
     let native = "01a26b2f-74af-7808-8af4-398bf6e00000";
@@ -1945,10 +1997,31 @@ async fn delayed_done_keeps_the_result_but_drops_obsolete_board_and_deleted_sess
     let (control, asked, _) = ada(&root, Mails::default(), |_, _| None).await;
     let (_, error) = run(&control, "momo_bot", json!({"action":"pause","bot":"Ada"})).await;
     assert!(!error);
-    for from in ["send1", "work1"] {
-        let details = json!({"id":from,"from":from,"kind":"done","text":"Result: ok"});
+    for (id, from, advice) in [
+        (
+            "deleted",
+            "send1",
+            "This child session ended its turn without calling momo_report.",
+        ),
+        (
+            "silent",
+            "work1",
+            "This child session ended its turn without calling momo_report.",
+        ),
+        (
+            "settled",
+            "work1",
+            "It was still working when it reported, so a momo_merge or collect then was early.",
+        ),
+        (
+            "ordinary",
+            "work1",
+            "Judge it against the acceptance you gave.",
+        ),
+    ] {
+        let details = json!({"id":id,"from":from,"kind":"done","text":"Result: ok"});
         let content = format!(
-            "<momo-mail from=\"{from}\" kind=\"done\">\nResult: ok\n</momo-mail>\nmomo_session_read #806 아직 working\nReady: #807"
+            "<momo-mail from=\"{from}\" kind=\"done\">\nResult: ok\n</momo-mail>\n{advice} momo_session_read #806 아직 working\nReady: #807"
         );
         control
             .host
@@ -1972,7 +2045,7 @@ async fn delayed_done_keeps_the_result_but_drops_obsolete_board_and_deleted_sess
     let (_, error) = run(&control, "momo_bot", json!({"action":"resume","bot":"Ada"})).await;
     assert!(!error);
     let mails = mails_to(&asked, "bot1");
-    assert_eq!(mails.len(), 2);
+    assert_eq!(mails.len(), 4);
     for mail in mails {
         let text = mail["content"].as_str().unwrap();
         assert!(text.contains("Result: ok"));
@@ -1984,6 +2057,18 @@ async fn delayed_done_keeps_the_result_but_drops_obsolete_board_and_deleted_sess
             );
         } else {
             assert!(text.contains("momo_session_read"), "{text}");
+            match mail["details"]["id"].as_str().unwrap() {
+                "silent" => assert!(
+                    text.contains("without calling momo_report")
+                        && text.contains("momo_session_send"),
+                    "{text}"
+                ),
+                "settled" => assert!(
+                    text.contains("still working when it reported") && text.contains("still idle"),
+                    "{text}"
+                ),
+                _ => assert!(text.contains("Judge the report"), "{text}"),
+            }
         }
     }
 }

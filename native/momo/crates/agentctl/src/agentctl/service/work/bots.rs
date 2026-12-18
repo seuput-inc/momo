@@ -184,7 +184,7 @@ impl RedeliverDeps for OutboxTabs<'_> {
         // instructions, including those saved by older versions.
         if mail.details["kind"] == "done"
             && let Some(from) = mail.details["from"].as_str()
-            && let Some((body, _)) = mail.content.split_once("\n</momo-mail>")
+            && let Some((body, previous)) = mail.content.split_once("\n</momo-mail>")
         {
             let state = self.control.host.state();
             let worker = state.tabs.iter().find(|tab| {
@@ -195,7 +195,9 @@ impl RedeliverDeps for OutboxTabs<'_> {
             });
             let guidance = if let Some(worker) = worker {
                 let opener = state.tabs.iter().find(|tab| tab.tab_id == tab_id);
-                self.control.done_guidance(worker, opener)
+                self.control
+                    .refreshed_auto_guidance(worker, previous)
+                    .unwrap_or_else(|| self.control.done_guidance(worker, opener))
             } else if self
                 .control
                 .fate_of(&state, from)

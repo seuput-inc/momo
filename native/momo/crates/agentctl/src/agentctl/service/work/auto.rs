@@ -195,7 +195,38 @@ pub(super) fn same_worker_session(tab: &ControlTab, saved: &str) -> bool {
             && stored_session_ref(tab, path) == stored_session_ref(tab, saved))
 }
 
+// The opening sentence identifies the notice in outbox entries from older
+// versions too. Never copy the previous board snapshot from the suffix.
+const SILENT: (&str, &str) = (
+    "This child session ended its turn without calling momo_report.",
+    "If already collected or deleted, use this report and skip session lookup. Otherwise inspect its work with momo_session_read or send follow-up instructions with momo_session_send.",
+);
+const SETTLED: (&str, &str) = (
+    "It was still working when it reported, so a momo_merge or collect then was early.",
+    "If already collected or deleted, use the earlier report and skip session lookup. Otherwise confirm it is still idle before you merge (momo_merge), or judge it (momo_compare, momo_session_read) and reply.",
+);
+
 impl AgentControl {
+    fn auto_guidance(&self, worker: &ControlTab, (notice, action): (&str, &str)) -> String {
+        let mut guidance = format!("{notice} {action}");
+        if let Some(reminder) = self.working_item_done_reminder(worker) {
+            guidance.push(' ');
+            guidance.push_str(&reminder);
+        }
+        guidance
+    }
+
+    pub(super) fn refreshed_auto_guidance(
+        &self,
+        worker: &ControlTab,
+        previous: &str,
+    ) -> Option<String> {
+        [SILENT, SETTLED]
+            .into_iter()
+            .find(|(notice, _)| previous.trim_start().starts_with(notice))
+            .map(|kind| self.auto_guidance(worker, kind))
+    }
+
     /// `#tabRow`: a tab's saved session as a stored row, read on the computer the tab runs on.
     pub fn tab_row(&self, tab: &ControlTab, path: &str) -> StoredSession {
         StoredSession {
@@ -855,11 +886,7 @@ impl AgentControl {
             mail
         };
         mail.dispatch = dispatch;
-        let base_instruction = "This child session ended its turn without calling momo_report. If already collected or deleted, use this report and skip session lookup. Otherwise inspect its work with momo_session_read or send follow-up instructions with momo_session_send.";
-        mail.instruction = Some(match self.working_item_done_reminder(tab) {
-            Some(reminder) => format!("{base_instruction} {reminder}"),
-            None => base_instruction.to_owned(),
-        });
+        mail.instruction = Some(self.auto_guidance(tab, SILENT));
         self.host
             .mail(
                 &caller.tab_id,
@@ -950,11 +977,7 @@ impl AgentControl {
             mail
         };
         mail.dispatch = owed.dispatch.clone();
-        let base_instruction = "It was still working when it reported, so a momo_merge or collect then was early. If already collected or deleted, use the earlier report and skip session lookup. Otherwise confirm it is still idle before you merge (momo_merge), or judge it (momo_compare, momo_session_read) and reply.";
-        mail.instruction = Some(match self.working_item_done_reminder(tab) {
-            Some(reminder) => format!("{base_instruction} {reminder}"),
-            None => base_instruction.to_owned(),
-        });
+        mail.instruction = Some(self.auto_guidance(tab, SETTLED));
         // Taken before the send: a second pass while it is on its way finds nothing owed.
         self.mem().settle_owed.remove(&tab.tab_id);
         self.host
