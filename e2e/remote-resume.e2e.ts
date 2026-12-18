@@ -146,13 +146,15 @@ async function expectHostReady(page: Page, sessionPath: string): Promise<void> {
 	await expect
 		.poll(
 			() =>
-				page.evaluate(async file => {
+				page.evaluate(async () => {
 					const all = await window.omp.sessions.summaries();
-					return all?.sessions.filter(row => row.sessionPath === file).map(row => row.status);
-				}, sessionPath),
+					return all?.sessions
+						.filter(row => row.openFor !== undefined)
+						.map(({ sessionPath, status }) => ({ sessionPath, status }));
+				}),
 			{ timeout: 30_000 },
 		)
-		.toEqual(["ready"]);
+		.toEqual([{ sessionPath, status: "ready" }]);
 }
 
 /** A profile survives restarts. The page, errors and teardown always follow its latest launch. */
