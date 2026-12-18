@@ -1,4 +1,5 @@
 import type { StoreApi } from "zustand/vanilla";
+import { codedError } from "../../shared/ipc-error-codes";
 import { restartCutsOf } from "../../shared/restart-cuts";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { createAutopilotStore } from "./autopilot";
@@ -24,14 +25,85 @@ import { deferTurn, tabForCommand, tabReady } from "./tab-ready-gate";
 import { createTodoStore } from "./todo";
 import { createToolsStore } from "./tools";
 
+// The outbox can stay mounted across a disconnect, a retry and a late receipt.
+const selectionListeners = new Set<() => void>();
+export function onModelSelectionChange(listener: () => void): () => void {
+	selectionListeners.add(listener);
+	return () => selectionListeners.delete(listener);
+}
+function notifySelectionChange() {
+	for (const listener of selectionListeners) listener();
+}
+
 // A backend switch can replace the runtime. A send made during it waits on either side of the handoff.
 const switching = new Map<string, Promise<void>>();
 export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 	switching.set(tabId, until);
+	notifySelectionChange();
 	const release = () => {
-		if (switching.get(tabId) === until) switching.delete(tabId);
+		if (switching.get(tabId) !== until) return;
+		switching.delete(tabId);
+		notifySelectionChange();
 	};
 	void until.then(release, release);
+}
+
+// Losing the page's wait does not cancel a selection already in the host's
+// per-tab queue. No further turn may use that runtime's old label until the
+// host answers, or a newer pick commits. A rejected retry proves nothing
+// about the earlier request.
+type ModelRequest = { reconcile?: () => Promise<void> };
+const modelRequests = new WeakMap<SessionRuntime, ModelRequest[]>();
+
+/** While the picker still owns the reply there is nothing for the person to do. */
+export function modelSelectionState(tabId: string): "applying" | "unconfirmed" | null {
+	if (switching.has(tabId)) return "applying";
+	const runtime = sessionRuntime(tabId);
+	return runtime && modelRequests.has(runtime) ? "unconfirmed" : null;
+}
+
+/** Background delivery must leave the item editable until the tab can accept a turn. */
+export function modelSelectionPending(tabId: string): boolean {
+	return modelSelectionState(tabId) !== null;
+}
+
+export function beginModelRequest(tabId: string) {
+	const runtime = sessionRuntime(tabId);
+	const token: ModelRequest = {};
+	// A timed-out pick can still be refused while a retry is in front of it.
+	// Remove each refusal in place so subsequent retries cannot revive it.
+	const pending = (runtime && modelRequests.get(runtime)) ?? [];
+	pending.push(token);
+	if (runtime) modelRequests.set(runtime, pending);
+	const current = () =>
+		runtime !== null && sessionRuntime(tabId) === runtime && modelRequests.get(runtime)?.at(-1) === token;
+	const clear = () => {
+		if (!runtime) return;
+		modelRequests.delete(runtime);
+		notifySelectionChange();
+	};
+	return {
+		current,
+		// A late success may be hidden behind a newer pick. Only a refusal
+		// of that pick makes the earlier receipt relevant again.
+		lateSuccess(reconcile: () => Promise<void>) {
+			token.reconcile = reconcile;
+			if (current()) void reconcile();
+		},
+		settle(committed: boolean) {
+			if (!runtime || modelRequests.get(runtime) !== pending) return;
+			if (committed) {
+				// A confirmed latest pick supersedes every earlier host mutation.
+				if (current()) clear();
+				return;
+			}
+			const wasCurrent = current();
+			const index = pending.indexOf(token);
+			if (index !== -1) pending.splice(index, 1);
+			if (!pending.length) clear();
+			else if (wasCurrent) void pending.at(-1)?.reconcile?.();
+		},
+	};
 }
 
 const SESSION_CHANGING_COMMANDS = new Set<RpcCommand["type"]>([
@@ -80,7 +152,11 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 		// An old dialog/continuation must not send a mutation to this tab's new owner.
 		if (sessionRuntime(tabId) !== runtime) return Promise.resolve(replacedSessionResponse(rpcCommand));
 		const submitsTurn =
-			rpcCommand.type === "prompt" || rpcCommand.type === "steer" || rpcCommand.type === "follow_up";
+			rpcCommand.type === "prompt" ||
+			rpcCommand.type === "steer" ||
+			rpcCommand.type === "follow_up" ||
+			rpcCommand.type === "abort_and_prompt" ||
+			rpcCommand.type === "retry";
 		// Hydration reasserts progress; keep events while an inline surface owns a lease.
 		if (
 			rpcCommand.type === "set_subagent_subscription" &&
@@ -99,6 +175,8 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 			: tabReady(tabId);
 		const dispatch = async (): Promise<RpcResponse> => {
 			if (sessionRuntime(tabId) !== runtime) return replacedSessionResponse(rpcCommand);
+			if (submitsTurn && modelRequests.has(runtime))
+				throw codedError("model_selection_unconfirmed", "Model selection was not confirmed");
 			if (
 				(rpcCommand.type === "get_model_roles" || rpcCommand.type === "agent_control_review") &&
 				!supportsSessionRead(tabId, rpcCommand.type)

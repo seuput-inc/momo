@@ -6,12 +6,15 @@
  * Exercises buildCommandMenu directly with a mocked window.omp.rpc.
  */
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import type { RpcCommand } from "../../shared/rpc-types";
+import { useMessagesStore } from "../stores/messages";
 import { useSessionStore } from "../stores/session";
 import { useToastStore } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { commandAffordance, commandContext, ok } from "../test-support/command-context";
-import { buildCommandMenu, type CommandRegistryContext } from "./command-registry";
+import { buildCommandMenu, type CommandRegistryContext, createCommandContext } from "./command-registry";
 import { translate } from "./i18n";
+import { createTabRpc } from "./tab-rpc";
 
 const lastToast = () => useToastStore.getState().toasts.at(-1);
 
@@ -53,6 +56,26 @@ afterEach(() => {
 const wired = (name: string) => commandAffordance(ctx, name);
 
 describe("one-shot action wiring", () => {
+	it.each([false, true])("routes resend through the tab's model selection guard (streaming=%s)", async streaming => {
+		rpc.prompt = vi.fn(async () => ok());
+		rpc.abortAndPrompt = rpc.prompt;
+		const command = vi.fn(async (_command: RpcCommand) => ok());
+		const context = createCommandContext(ctx, { t: translate, rpc: createTabRpc(command), hydrateSession });
+		useSessionStore.setState({ isStreaming: streaming });
+		useMessagesStore.getState().appendMessage({ role: "user", content: "again", timestamp: 1 });
+		try {
+			await context.retryLastTurn();
+			expect(rpc.prompt).not.toHaveBeenCalled();
+			expect(command).toHaveBeenCalledOnce();
+			expect(command.mock.calls[0][0]).toMatchObject({
+				type: streaming ? "abort_and_prompt" : "prompt",
+				message: "again",
+			});
+		} finally {
+			useMessagesStore.getState().reset();
+		}
+	});
+
 	it("opens the compare row under Orchestration", () => {
 		const openSettings = vi.fn();
 		ctx = { ...ctx, openSettings };

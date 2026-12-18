@@ -250,7 +250,7 @@ export async function refreshSessionModes(tabId: string): Promise<void> {
 export async function refreshModelState(
 	tabId = useTabsStore.getState().activeTabId,
 	current?: HydrationGuard,
-): Promise<void> {
+): Promise<RpcSessionState | undefined> {
 	if (!tabId) return;
 	const runtime = isTabClosed(tabId) ? sessionRuntime(tabId) : ensureTabRuntime(tabId);
 	if (!runtime) return;
@@ -269,6 +269,7 @@ export async function refreshModelState(
 			// follow the switch even though the token count did not change.
 			writeUsage(state);
 		});
+		return state;
 	} catch {
 		// Transient — the next hydration retries.
 	}

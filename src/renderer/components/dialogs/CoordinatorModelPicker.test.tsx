@@ -9,6 +9,8 @@ import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../
 import { FocusedRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { accountsOrchestrationEn, accountsOrchestrationKo } from "../../locales/accounts-orchestration";
 import { useAccountsStore } from "../../stores/accounts";
+import { useComposerStore } from "../../stores/composer";
+import { useMessagesStore } from "../../stores/messages";
 import { useModelStore } from "../../stores/model";
 import { useOrchestrationStore } from "../../stores/orchestration";
 import { refreshAccountModels } from "../../stores/refresh-account-models";
@@ -284,7 +286,8 @@ describe("CoordinatorModelPicker", () => {
 		]);
 		await act(async () => {
 			rows[1].click();
-			// The picker closes after the lazy role save and get_state, both of which need this test's window.omp.
+			// Finish the lazy role save while this test still owns window.omp.
+			await vi.dynamicImportSettled();
 			await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
 		});
 		expect(setSelection).toHaveBeenCalledWith(expect.objectContaining({ tabId: "legacy", modelId: opus.id }));
@@ -1483,6 +1486,199 @@ describe("CoordinatorModelPicker", () => {
 				props.onKeyDown({ key: name, preventDefault() {}, nativeEvent: { isComposing: false } }),
 			);
 		};
+
+		it.each([
+			"lost receipt",
+			"late commit",
+			"late reconciliation",
+			"remote timeout",
+			"late state",
+			"refused",
+			"disconnected",
+			"slow default save",
+			"refresh refused",
+		])("settles an idle Neon to Codex pick before sending (%s)", async scenario => {
+			const tab = "idle-selection";
+			const device = scenario === "disconnected" || scenario === "remote timeout" ? "studio" : undefined;
+			const link = (state: "online" | "offline") =>
+				useRemoteStore.setState({
+					state: { hosts: [{ deviceId: "studio", name: "Studio", state }] } as ReturnType<
+						typeof useRemoteStore.getState
+					>["state"],
+				});
+			const receipt = Promise.withResolvers<{ ok: boolean; error?: string }>();
+			const stale = Promise.withResolvers<unknown>();
+			const save = Promise.withResolvers<void>();
+			const update = vi.fn(async ({ config }: { config: object }) => {
+				if (scenario === "slow default save") await save.promise;
+				return { ok: true, config, revision: 2 };
+			});
+			const [neon, carbon] = agy.cachedModels;
+			const [destination] = codex.cachedModels;
+			const next = { accountId: agy.id, modelId: carbon.id, subProvider: null };
+			let live = neon;
+			const setSelection = vi.fn(async ({ modelId }: { modelId: string }) => {
+				if (modelId === destination.id) return receipt.promise;
+				expect(modelId).toBe(carbon.id);
+				live = carbon;
+				return { ok: true };
+			});
+			const sends: string[] = [];
+			const commandForTab = vi.fn(async (_id: string, cmd: { type: string; modelId?: string }) => {
+				if (cmd.type === "set_model") {
+					if (cmd.modelId === destination.id)
+						return receipt.promise.then(() =>
+							scenario === "remote timeout"
+								? { success: false, code: "remote_timeout", error: "timeout" }
+								: { success: true },
+						);
+					live = carbon;
+					return { success: true };
+				}
+				if (cmd.type === "prompt") sends.push(`${live === destination ? codex.id : agy.id}/${live.id}`);
+				if (cmd.type === "get_state" && live === destination) {
+					if (scenario === "late state" || scenario === "late reconciliation") return stale.promise;
+					if (scenario === "refresh refused") return { success: false, error: "unavailable" };
+					return { success: true, data: { model: live, accountId: codex.id, backend: codex.backend } };
+				}
+				return {
+					success: true,
+					data: { model: live, accountId: agy.id, backend: agy.backend, availableThinkingLevels: ["high"] },
+				};
+			});
+			const accounts = { list: async () => ({ accounts: [agy, codex], revision: 1 }) };
+			Reflect.set(window, "omp", {
+				accounts,
+				accountTarget: () => ({ accounts }),
+				tabs: { setSelection },
+				rpc: { commandForTab },
+				orchestration: {
+					get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }),
+					update,
+				},
+			});
+			if (device) link("online");
+			useTabsStore.setState({
+				activeTabId: tab,
+				tabs: [
+					{
+						id: tab,
+						device,
+						kind: "agent",
+						cwd: "/repo",
+						status: "ready",
+						unreadDone: false,
+						backend: agy.backend,
+						accountId: agy.id,
+					},
+				],
+			});
+			const runtime = ensureTabRuntime(tab);
+			setFocusedSessionRuntime(tab);
+			useModelStore.setState({ accountId: agy.id, model: neon, availableThinkingLevels: ["high"] });
+			useComposerStore.setState({ draft: "keep" });
+			useMessagesStore.getState().appendMessage({ role: "user", content: "history", timestamp: 1 });
+			const history = useMessagesStore.getState().messages;
+			useUiStore.setState({ modelPickerOpen: true });
+			const row = (id: string) => document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!;
+			try {
+				await mount(tab);
+				await act(async () => document.querySelector<HTMLElement>('[data-tab-id="openai"]')!.click());
+				vi.useFakeTimers();
+				await act(async () => row(destination.id).click());
+				expect(row(destination.id).disabled).toBe(true);
+				if (device)
+					expect(commandForTab).toHaveBeenCalledWith(
+						tab,
+						expect.objectContaining({ type: "set_model", accountId: codex.id, modelId: destination.id }),
+						expect.any(Number),
+					);
+				else
+					expect(setSelection).toHaveBeenCalledWith({
+						tabId: tab,
+						accountId: codex.id,
+						modelId: destination.id,
+						subProvider: null,
+					});
+				const held = runtime.command({ type: "prompt", message: "keep" }).catch(error => error);
+				if (scenario === "late state" || scenario === "slow default save" || scenario === "refresh refused") {
+					expect(sends).toEqual([]);
+					live = destination;
+					await act(async () => {
+						receipt.resolve({ ok: true });
+						await vi.dynamicImportSettled();
+					});
+				}
+				if (scenario === "slow default save" || scenario === "refresh refused") {
+					expect(update).toHaveBeenCalledOnce();
+					expect(useUiStore.getState().modelPickerOpen).toBe(false);
+					expect(useModelStore.getState().model?.id).toBe(destination.id);
+					expect((await held).success).toBe(true);
+					expect(sends).toEqual([`${codex.id}/${destination.id}`]);
+					return;
+				}
+				if (scenario === "refused" || scenario === "remote timeout")
+					await act(async () => receipt.resolve({ ok: false, error: "switch_failed" }));
+				else if (device) {
+					await act(async () => link("offline"));
+					await act(async () => link("online"));
+				} else
+					await act(async () => {
+						await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
+					});
+				expect(useUiStore.getState().modelPickerOpen).toBe(true);
+				await act(async () => document.querySelector<HTMLElement>('[data-tab-id="google"]')!.click());
+				expect(row(carbon.id).disabled).toBe(false);
+				expect(sends).toEqual([]);
+				expect(await held).toBeInstanceOf(Error);
+				expect(useComposerStore.getState().draft).toBe("keep");
+				expect(useMessagesStore.getState().messages).toBe(history);
+				if (["late commit", "lost receipt", "late reconciliation", "remote timeout"].includes(scenario)) {
+					// The host may have installed the new lane without delivering its answer yet.
+					live = destination;
+					if (scenario === "late reconciliation") {
+						await act(async () => receipt.resolve({ ok: true }));
+						expect(commandForTab).toHaveBeenCalledWith(tab, { type: "get_state", brief: true }, undefined);
+					}
+					const uncertain = await runtime.command({ type: "prompt", message: "keep" }).catch(error => error);
+					expect(sends).toEqual([]);
+					expect(uncertain).toBeInstanceOf(Error);
+					if (scenario === "late commit") {
+						await act(async () => receipt.resolve({ ok: true }));
+						expect(useModelStore.getState()).toMatchObject({
+							accountId: codex.id,
+							model: { id: destination.id },
+						});
+						expect(update).not.toHaveBeenCalled();
+						expect(sends).toEqual([]);
+						await runtime.command({ type: "prompt", message: "retry" });
+						expect(sends).toEqual([`${codex.id}/${destination.id}`]);
+						return;
+					}
+				}
+				await act(async () => {
+					row(carbon.id).click();
+					await vi.dynamicImportSettled();
+				});
+				expect(useUiStore.getState().modelPickerOpen).toBe(false);
+				await act(async () => {
+					receipt.resolve({ ok: true });
+					stale.resolve({ success: true, data: { accountId: codex.id, model: destination } });
+				});
+				expect(useAccountsStore.getState().selectionByTab[tab]).toEqual(next);
+				expect(useModelStore.getState().model?.id).toBe(carbon.id);
+				await runtime.command({ type: "prompt", message: "retry" });
+				expect(sends).toEqual([`${agy.id}/${carbon.id}`]);
+			} finally {
+				receipt.resolve({ ok: false });
+				stale.resolve(null);
+				await act(async () => save.resolve());
+				vi.useRealTimers();
+				await unmountPicker();
+				setFocusedSessionRuntime(null);
+				useRemoteStore.getState().reset();
+			}
+		});
 
 		function largeCatalog() {
 			return {

@@ -1379,8 +1379,10 @@ export function createCommandContext(
 		focusDockCard: ui.focusDockCard,
 		retryTurn: () => retryFailedTurn(rpc),
 		retryLastTurn: () =>
-			retryLastTurnShared(() =>
-				toast({ variant: "warning", title: t("palette.retryNothing"), message: t("palette.retryNothingDesc") }),
+			retryLastTurnShared(
+				() =>
+					toast({ variant: "warning", title: t("palette.retryNothing"), message: t("palette.retryNothingDesc") }),
+				rpc,
 			),
 		forkSession: forkSessionFromGui,
 		hydrateSession,

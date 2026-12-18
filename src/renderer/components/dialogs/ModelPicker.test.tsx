@@ -528,37 +528,40 @@ describe("ModelPicker pick", () => {
 		expect(rows("anthropic-api-key-2")).toHaveLength(1);
 		expect(setModelRole).not.toHaveBeenCalled();
 	});
-	it("does not send an expired model change after a slow compaction finishes", async () => {
-		const pending = Promise.withResolvers<ReturnType<typeof ok>>();
-		const compact = vi.fn(() => pending.promise);
-		Reflect.set(window.omp.rpc, "compact", compact);
-		await mount(MODELS.map(model => ({ ...model, contextWindow: 100 })));
-		await act(async () =>
-			useSessionStore.setState({
-				isStreaming: true,
-				contextUsage: { tokens: 200, contextWindow: 400, percent: 50 },
-			}),
-		);
-		await switchProvider("openai");
-		const option = document.querySelector('[data-model-group="recent"] [role="option"]') as unknown as HTMLElement;
-		await act(async () => option.click());
-		vi.useFakeTimers();
-		try {
-			await act(async () => useSessionStore.setState({ isStreaming: false }));
-			expect(compact).toHaveBeenCalledOnce();
-			await act(async () => {
-				await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
-			});
-			expect(useModelStore.getState().nextTurn).toBeNull();
-			await act(async () => pending.resolve(ok({})));
-			expect(setModel).not.toHaveBeenCalled();
-			expect(useSessionStore.getState().isCompacting).toBe(false);
-		} finally {
-			pending.resolve(ok({}));
-			vi.useRealTimers();
-			Reflect.deleteProperty(window.omp.rpc, "compact");
-		}
-	});
+	it.each([false, true])(
+		"does not send an expired model change after a slow compaction finishes (streaming=%s)",
+		async streaming => {
+			const pending = Promise.withResolvers<ReturnType<typeof ok>>();
+			const compact = vi.fn(() => pending.promise);
+			Reflect.set(window.omp.rpc, "compact", compact);
+			await mount(MODELS.map(model => ({ ...model, contextWindow: 100 })));
+			await act(async () =>
+				useSessionStore.setState({
+					isStreaming: streaming,
+					contextUsage: { tokens: 200, contextWindow: 400, percent: 50 },
+				}),
+			);
+			await switchProvider("openai");
+			const option = document.querySelector('[data-model-group="recent"] [role="option"]') as unknown as HTMLElement;
+			vi.useFakeTimers();
+			try {
+				await act(async () => option.click());
+				if (streaming) await act(async () => useSessionStore.setState({ isStreaming: false }));
+				expect(compact).toHaveBeenCalledOnce();
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
+				});
+				expect(useModelStore.getState().nextTurn).toBeNull();
+				await act(async () => pending.resolve(ok({})));
+				expect(setModel).not.toHaveBeenCalled();
+				expect(useSessionStore.getState().isCompacting).toBe(false);
+			} finally {
+				pending.resolve(ok({}));
+				vi.useRealTimers();
+				Reflect.deleteProperty(window.omp.rpc, "compact");
+			}
+		},
+	);
 
 	it("defers a stock OMP pick until the turn ends", async () => {
 		await mount();

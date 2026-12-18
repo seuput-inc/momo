@@ -23,7 +23,7 @@ import { type SessionStore, useSessionStore } from "../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
-import { pickerLevels, queueTurnSelection } from "../../stores/turn-selection";
+import { applyModelSelection, pickerLevels, queueTurnSelection } from "../../stores/turn-selection";
 import { useUiStore } from "../../stores/ui";
 import {
 	Badge,
@@ -419,7 +419,7 @@ function LegacyOmpModelPicker() {
 	};
 
 	const select = async (provider: string, modelId: string, auto: boolean, accountId?: string) => {
-		if (!sidecarReady) return;
+		if (!sidecarReady || switching !== null) return;
 
 		const target = availableModels.find(
 			m =>
@@ -427,7 +427,7 @@ function LegacyOmpModelPicker() {
 				m.id === modelId &&
 				(accountId === undefined || (m as RemoteAwareModel).accountId === accountId),
 		);
-		const apply = async (signal?: AbortSignal) => {
+		const apply = async (signal: AbortSignal) => {
 			// The last answer may have filled the destination's context since the pick.
 			const session = sessionRuntimeStore<SessionStore>(tabId, "session") ?? useSessionStore;
 			const overContext = target !== undefined && isOverContext(target, session.getState().contextUsage);
@@ -437,7 +437,7 @@ function LegacyOmpModelPicker() {
 					cancelled,
 					skipped,
 				} = await runManualMaintenance("compact", () => tabRpc.compact(), tabId);
-				if (signal?.aborted) return;
+				if (signal.aborted) return;
 				if (cancelled) return void toast({ variant: "info", message: t("command.compactCancelled") });
 				if (!skipped && !compactRes.success)
 					return void toastError({ title: t("modelPicker.compactFailed"), error: compactRes });
@@ -456,13 +456,14 @@ function LegacyOmpModelPicker() {
 							...(effectiveAccountId ? { accountId: effectiveAccountId } : {}),
 						})
 					: await tabRpc.setModel(provider, modelId);
-			if (signal?.aborted) return;
+			if (signal.aborted) return;
 			if (!response.success) return void toastError({ title: t("modelPicker.failed"), error: response });
 			if (tabId) applyModelInfo(response.data, tabId, { picked: true });
 			if (overContext) await (tabId ? hydrateTabSession(tabId) : hydrateSession());
-			else if (tabId) await refreshModelState(tabId);
+			else if (tabId) await refreshModelState(tabId, () => !signal.aborted);
 			return true;
 		};
+		const pick = async (signal: AbortSignal) => (await apply(signal)) === true;
 		const original =
 			live?.id === modelId &&
 			(!accountId || (live as RemoteAwareModel).accountId === accountId) &&
@@ -470,15 +471,14 @@ function LegacyOmpModelPicker() {
 		if (
 			target &&
 			queueTurnSelection(tabId, {
-				target: original
-					? undefined
-					: {
-							model: target,
-							auto,
-							nativeBackend: false,
-							levels: target.reasoning === false ? [] : undefined,
-							apply: async signal => (await apply(signal)) === true,
-						},
+				original,
+				target: {
+					model: target,
+					auto,
+					nativeBackend: false,
+					levels: target.reasoning === false ? [] : undefined,
+					apply: pick,
+				},
 			})
 		) {
 			close();
@@ -486,7 +486,7 @@ function LegacyOmpModelPicker() {
 		}
 		setSwitching(accountId ? `${accountId}:${provider}/${modelId}` : `${provider}/${modelId}`);
 		try {
-			if (await apply()) close();
+			if (await applyModelSelection(tabId, pick)) close();
 		} catch (cause) {
 			toastError({ title: t("modelPicker.failed"), error: cause });
 		} finally {

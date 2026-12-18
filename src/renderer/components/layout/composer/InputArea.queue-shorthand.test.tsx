@@ -8,12 +8,14 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { emptyOrchestrationConfig } from "../../../../shared/orchestration";
 import type { AgentMessage, MessagesPage, RpcCommand, RpcResponse } from "../../../../shared/rpc-types";
 import * as sessionHydration from "../../../hooks/session-hydration";
 import { resetSessionSurface } from "../../../hooks/use-session-switch";
 import { filePickInProgress } from "../../../lib/file-pick";
 import { clearHistoryImages, rememberHistoryImages } from "../../../lib/history-images";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
+import { installOutboxDelivery } from "../../../lib/outbox-delivery";
 import { expandPasteMarkers, pasteMarkerText, storePaste } from "../../../lib/paste-blobs";
 import { METER_BARS, recordAndTranscribe, STOP_TAIL_MS, stopVoiceRecording } from "../../../lib/voice";
 import { advance, requestFrame, useTimeoutClock } from "../../../test-support/clock";
@@ -25,6 +27,7 @@ import { reportLatency } from "../../../test-support/interaction-latency";
 import "../../../lib/dictation-live";
 import "../../../lib/dictation-text";
 import "../../../lib/stt-prepare";
+import { useAccountsStore } from "../../../stores/accounts";
 import { useComposerStore } from "../../../stores/composer";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useFirstRunStore } from "../../../stores/first-run";
@@ -32,7 +35,10 @@ import { useInputHistoryStore } from "../../../stores/input-history";
 import { useMessagesStore } from "../../../stores/messages";
 import { useModelStore } from "../../../stores/model";
 import { useNextPromptStore } from "../../../stores/next-prompt";
+import { useOrchestrationStore } from "../../../stores/orchestration";
+import { useOutboxStore } from "../../../stores/outbox";
 import { useQueueStore } from "../../../stores/queue";
+import { useRemoteStore } from "../../../stores/remote";
 import { useSessionStore } from "../../../stores/session";
 import {
 	SessionRuntimeProvider,
@@ -41,11 +47,14 @@ import {
 	withSessionRuntime,
 } from "../../../stores/session-runtime-context";
 import { useSettingsStore } from "../../../stores/settings";
+import { READY_WAIT_CAP_MS } from "../../../stores/tab-ready-gate";
 import { createTabRuntime, replaceTabRuntime } from "../../../stores/tab-runtime";
 import { pushTabExtensionUiRequest, useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
+import { queueTurnSelection } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
 import { type FakeMic, FakeStream, installFakeMic, uninstallFakeMic } from "../../../test-support/dictation";
+import { CoordinatorModelPicker } from "../../dialogs/CoordinatorModelPicker";
 import { preloadDictationViews } from "./ComposerUnderField";
 import { InputArea } from "./InputArea";
 import * as imageUtils from "./input-area-utils";
@@ -350,6 +359,271 @@ describe("InputArea queue shorthand submit", () => {
 		await flush();
 		expect(prompt).toHaveBeenCalledTimes(2);
 		expect(useComposerStore.getState().draft).toBe("fifth");
+	});
+
+	it.each([false, true])("holds Enter through a refused queued model pick (newer pick: %s)", async newer => {
+		await mount(true);
+		const first = Promise.withResolvers<boolean>();
+		const model = { provider: "openai", id: "first" };
+		let account = "original";
+		const sends: string[] = [];
+		prompt.mockImplementation(async message => {
+			sends.push(account + "/" + message);
+			return ok();
+		});
+		await act(async () => {
+			useSessionStore.setState({ isStreaming: true });
+			queueTurnSelection("t0", { target: { model, nativeBackend: true, apply: () => first.promise } });
+			useSessionStore.setState({ isStreaming: false });
+		});
+		await typeInto(findTextarea(), "keep this");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(useComposerStore.getState().draft).toBe("");
+		expect(sends).toEqual([]);
+		await act(async () => {
+			if (newer) {
+				queueTurnSelection("t0", {
+					target: {
+						model: { ...model, id: "second" },
+						nativeBackend: true,
+						apply: async () => {
+							account = "latest";
+							return true;
+						},
+					},
+				});
+			}
+			first.resolve(false);
+		});
+		await flush();
+		expect(sends).toEqual(newer ? ["latest/keep this"] : []);
+		expect(useComposerStore.getState()).toMatchObject({ sending: false, draft: newer ? "" : "keep this" });
+	});
+
+	const pickerScenarios = [
+		"return accepted",
+		"return refused",
+		"older refusal first",
+		"newer refusal first",
+		"late success first",
+		"late success last",
+		"late success but read fails",
+		"lost ack",
+		"paired outbox",
+	];
+	it.each(pickerScenarios)("routes Enter from Neon through overlapping picker requests (%s)", async scenario => {
+		useTimeoutClock();
+		const paired = scenario === "paired outbox";
+		if (paired) {
+			await loadLocale("ko");
+			setLanguageOverride("ko");
+		}
+		await mount(true);
+		const neon = { id: "gemini-4-neon", provider: "google", name: "Gemini 4 Neon" };
+		const sol = { id: "gpt-6.2-sol", provider: "openai-codex", name: "GPT-6.2 Sol" };
+		const accounts = [neon, sol].map((model, i) => ({
+			id: i ? "codex" : "agy",
+			label: i ? "Codex" : "Antigravity",
+			kind: "provider_cli",
+			backend: { kind: "provider_cli", provider: i ? "codex" : "antigravity" },
+			status: { state: "ready" },
+			enabled: true,
+			cachedModels: [model],
+		}));
+		const first = Promise.withResolvers<boolean>();
+		const second = Promise.withResolvers<boolean>();
+		let live = accounts[0];
+		const setSelection = vi.fn(async ({ accountId }: { accountId: string }) => {
+			const accepted = await (accountId === "codex" ? first : second).promise;
+			if (accepted) live = accounts.find(a => a.id === accountId)!;
+			return accepted ? { ok: true } : { ok: false, error: "refused" };
+		});
+		Object.assign(window.omp, {
+			accounts: { list: async () => ({ accounts, revision: 1 }) },
+			accountTarget: () => ({ accounts: window.omp.accounts }),
+			tabs: { setSelection },
+			orchestration: {
+				get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }),
+				update: async ({ config }: { config: object }) => ({ ok: true, config, revision: 2 }),
+			},
+		});
+		const read = Promise.withResolvers<void>();
+		const late = scenario.startsWith("late success");
+		const failedRead = scenario === "late success but read fails";
+		const sends: string[] = [];
+		const deliveries: (string | undefined)[] = [];
+		let attempts = 0;
+		const link = (state: "online" | "offline") =>
+			useRemoteStore.setState({
+				state: { hosts: [{ deviceId: "studio", name: "Studio", state }] } as ReturnType<
+					typeof useRemoteStore.getState
+				>["state"],
+			});
+		const stop = paired ? installOutboxDelivery() : undefined;
+		const command = window.omp.rpc.commandForTab;
+		window.omp.rpc.commandForTab = async (id, cmd, timeout) => {
+			if (paired && cmd.type === "set_model") {
+				expect(cmd).toMatchObject({ accountId: "codex", modelId: sol.id });
+				live = accounts[1];
+				await (++attempts === 1 ? first : second).promise;
+				return ok();
+			}
+			if (paired && cmd.type === "prompt") deliveries.push(cmd.deliveryId);
+			if (late && cmd.type === "get_state") {
+				await read.promise;
+				if (failedRead) throw new Error("offline");
+			}
+			if (cmd.type === "get_state")
+				return ok({ model: live.cachedModels[0], accountId: live.id, backend: live.backend });
+			if (cmd.type === "prompt") sends.push([live.id, live.cachedModels[0].id, cmd.message].join("/"));
+			return command(id, cmd, timeout);
+		};
+		const host = document.body.appendChild(document.createElement("div"));
+		const picker = createRoot(host as unknown as Element);
+		const pick = async (tab: string, model: string) => {
+			await act(async () => useUiStore.getState().openModelPicker());
+			await act(async () => document.querySelector<HTMLElement>(`[data-tab-id="${tab}"]`)!.click());
+			await act(async () => document.querySelector<HTMLElement>(`[data-model-id="${model}"]`)!.click());
+		};
+		const enter = async () => {
+			await pressEnter(findTextarea());
+			await flush();
+		};
+		const queued = scenario.startsWith("return");
+		try {
+			await act(async () => {
+				if (paired) {
+					link("online");
+					useTabsStore.setState(({ tabs }) => ({ tabs: [{ ...tabs[0], device: "studio" }] }));
+				}
+				useModelStore.setState({ accountId: live.id, model: neon });
+				useSessionStore.setState({ isStreaming: queued });
+				picker.render(
+					<I18nProvider>
+						<SessionRuntimeProvider runtime={sessionRuntime("t0")!}>
+							<CoordinatorModelPicker />
+						</SessionRuntimeProvider>
+					</I18nProvider>,
+				);
+			});
+			await pick("openai", sol.id);
+			if (paired) {
+				expect(attempts).toBe(1);
+				await act(async () => {
+					link("offline");
+					useUiStore.getState().closeModelPicker();
+				});
+				await typeInto(findTextarea(), "keep");
+				await enter();
+				const id = useOutboxStore.getState().items[0].id;
+				const tray = () => document.querySelector("[data-composer-outbox]")!;
+				const note = () => tray().querySelector("[data-outbox-note]")?.textContent;
+				expect(note()).toBe("연결되면 보낼게요");
+				expect(tray().textContent).toContain("연결을 기다리는 중");
+				await act(async () => {
+					link("online");
+					// The host installed the new model. Hydration alone is not the lost receipt.
+					useModelStore.setState({ accountId: live.id, model: sol });
+				});
+				await advance(30 * 60_000);
+				expect(sends).toEqual([]);
+				expect(note()).toBe("모델을 다시 선택해 주세요.");
+				expect(tray().textContent).not.toContain("연결");
+				expect(tray().getAttribute("aria-label")).toBe(note());
+				await pick("openai", sol.id);
+				expect(attempts).toBe(2);
+				expect(note()).toBe("전송 대기 중");
+				expect(tray().textContent).not.toContain("다시 선택");
+				expect(tray().textContent).not.toContain("연결");
+				expect(sends).toEqual([]);
+				await act(async () => second.resolve(true));
+				await advance(4000);
+				expect(sends).toEqual(["codex/gpt-6.2-sol/keep"]);
+				expect(deliveries).toEqual([id]);
+				expect(tray()).toBeNull();
+				return;
+			}
+			if (queued) await act(async () => useSessionStore.setState({ isStreaming: false }));
+			expect(setSelection).toHaveBeenCalledOnce();
+			await typeInto(findTextarea(), "keep");
+			await enter();
+			expect(useComposerStore.getState().draft).toBe("");
+			expect(sends).toEqual([]);
+			if (!queued) await advance(READY_WAIT_CAP_MS);
+			await pick("google", neon.id);
+			if (queued) {
+				await act(async () => first.resolve(true));
+				expect(sends).toEqual([]);
+				expect(setSelection).toHaveBeenNthCalledWith(
+					2,
+					expect.objectContaining({ accountId: "agy", modelId: neon.id }),
+				);
+				await act(async () => second.resolve(scenario === "return accepted"));
+				if (scenario === "return refused") {
+					expect(sends).toEqual([]);
+					expect(useComposerStore.getState()).toMatchObject({ draft: "keep", sending: false });
+					expect(useModelStore.getState()).toMatchObject({ accountId: "codex", model: { id: sol.id } });
+					return;
+				}
+			} else {
+				expect(setSelection).toHaveBeenCalledTimes(2);
+				if (late || scenario === "lost ack") {
+					if (scenario === "late success first" || failedRead) await act(async () => first.resolve(true));
+					await act(async () => second.resolve(false));
+					if (scenario === "late success last") await act(async () => first.resolve(true));
+					if (!late) live = accounts[1];
+					await enter();
+					expect(sends).toEqual([]);
+					expect(useComposerStore.getState().draft).toBe("keep");
+					await act(async () => {
+						if (failedRead) useModelStore.setState({ accountId: "codex", model: sol });
+						read.resolve();
+					});
+					expect(sends).toEqual([]);
+					expect(useComposerStore.getState().draft).toBe("keep");
+					await enter();
+					if (!late || failedRead) {
+						expect(sends).toEqual([]);
+						expect(useComposerStore.getState().draft).toBe("keep");
+						return;
+					}
+					expect(sends).toEqual(["codex/gpt-6.2-sol/keep"]);
+					expect(useModelStore.getState()).toMatchObject({ accountId: "codex", model: { id: sol.id } });
+					return;
+				}
+				if (scenario === "older refusal first") {
+					await act(async () => first.resolve(false));
+					await act(async () => second.resolve(false));
+				} else {
+					await act(async () => second.resolve(false));
+					await enter();
+					expect(sends).toEqual([]);
+					await act(async () => first.resolve(false));
+				}
+				expect(useComposerStore.getState().draft).toBe("keep");
+				await enter();
+			}
+			expect(sends).toEqual(["agy/gemini-4-neon/keep"]);
+			expect(useModelStore.getState()).toMatchObject({ accountId: "agy", model: { id: neon.id } });
+			expect(useComposerStore.getState()).toMatchObject({ draft: "", sending: false });
+		} finally {
+			await act(async () => {
+				first.resolve(false);
+				second.resolve(false);
+				stop?.();
+				picker.unmount();
+				host.remove();
+				if (paired) {
+					useRemoteStore.getState().reset();
+					useOutboxStore.getState().reset();
+					setLanguageOverride(null);
+				}
+				useUiStore.getState().closeModelPicker();
+				useAccountsStore.getState().reset();
+				useOrchestrationStore.getState().reset();
+			});
+		}
 	});
 
 	it.each(["unsupported_capability", "invalid_params"])(

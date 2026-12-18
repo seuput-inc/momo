@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
 import type { RpcCommand } from "../../shared/rpc-types";
+import { errorMessage } from "../lib/error-detail";
+import { loadLocale, setLanguageOverride } from "../lib/i18n";
 import type { ModelStore } from "./model";
 import type { SessionStore } from "./session";
 import { deleteSessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
 import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
-import { createTabRuntime, replaceTabRuntime } from "./tab-runtime";
-import { queueTurnSelection } from "./turn-selection";
+import { beginModelRequest, createTabRuntime, replaceTabRuntime } from "./tab-runtime";
+import { applyModelSelection, queueTurnSelection } from "./turn-selection";
 
 const id = "turn-selection";
 const model = { provider: "openai", id: "next" };
@@ -31,6 +33,106 @@ afterEach(() => {
 });
 
 describe("turn selection", () => {
+	it.each([
+		["ko", "모델을 다시 선택해 주세요."],
+		["en", "Select the model again."],
+	] as const)("explains an unconfirmed model selection in %s", async (lang, message) => {
+		const { runtime, rpc } = runningTab();
+		beginModelRequest(id);
+		await loadLocale(lang);
+		setLanguageOverride(lang);
+		try {
+			const error = await runtime.command({ type: "prompt", message: "keep" }).catch(error => error);
+			expect(errorMessage(error)).toBe(message);
+			expect(ipcErrorCode(error)).toBe("model_selection_unconfirmed");
+			expect(rpc).not.toHaveBeenCalled();
+		} finally {
+			setLanguageOverride(null);
+		}
+	});
+
+	it.each([{ type: "abort_and_prompt", message: "again" }, { type: "retry" }] as const)(
+		"blocks $type during an unconfirmed model selection",
+		async command => {
+			const { runtime, rpc } = runningTab();
+			beginModelRequest(id);
+			await expect(runtime.command(command)).rejects.toThrow("model_selection_unconfirmed");
+			expect(rpc).not.toHaveBeenCalled();
+		},
+	);
+
+	it("reconfirms the displayed model after an unconfirmed model selection during a turn", async () => {
+		const { runtime, session, rpc } = runningTab();
+		beginModelRequest(id);
+		const apply = vi.fn(async () => {
+			beginModelRequest(id).settle(true);
+			return true;
+		});
+		queueTurnSelection(id, { original: true, target: { model, nativeBackend: true, apply } });
+		expect(apply).not.toHaveBeenCalled();
+		session.setState({ isStreaming: false });
+		await Promise.resolve();
+		expect(apply).toHaveBeenCalledOnce();
+		await runtime.command({ type: "prompt", message: "send" });
+		expect(rpc).toHaveBeenCalledOnce();
+	});
+
+	it("retires a former picker's pending switch when the tab is revisited and another pick wins", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const pending = Promise.withResolvers<boolean>();
+		const publish = vi.fn();
+		const old = applyModelSelection(id, async signal => {
+			await pending.promise;
+			if (!signal.aborted) publish("old");
+			return true;
+		}).catch(error => error);
+		const held = runtime.command({ type: "prompt", message: "old" }).catch(error => error);
+		await applyModelSelection(id, async () => {
+			publish("new");
+			return true;
+		});
+		pending.resolve(true);
+		await old;
+		expect(publish.mock.calls).toEqual([["new"]]);
+		expect(ipcErrorCode(await held)).toBe("model_selection_unconfirmed");
+		await runtime.command({ type: "prompt", message: "next" });
+		expect(rpc.mock.calls.map(([, command]) => command)).toEqual([{ type: "prompt", message: "next" }]);
+	});
+
+	it.each([false, true])("holds a send after a busy reply until ready or expiry (ready=%s)", async ready => {
+		vi.useFakeTimers();
+		const { session, runtime, rpc } = runningTab();
+		const state = sessionRuntimeStore<ModelStore>(id, "model")!;
+		const apply = vi.fn<() => Promise<true | "busy">>().mockResolvedValueOnce("busy").mockResolvedValue(true);
+		try {
+			queueTurnSelection(id, { target: { model, nativeBackend: true, apply } });
+			session.setState({ isStreaming: false });
+			await vi.advanceTimersByTimeAsync(0);
+			const held = runtime.command({ type: "prompt", message: "blocked" }).catch(error => error);
+			session.setState({ sessionName: "unrelated" });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(apply).toHaveBeenCalledOnce();
+			expect(rpc).not.toHaveBeenCalled();
+			if (ready) {
+				session.setState({ runStatusVersion: 1 });
+				expect((await held).success).toBe(true);
+				expect(apply).toHaveBeenCalledTimes(2);
+				expect(rpc).toHaveBeenCalledOnce();
+				expect(state.getState().nextTurn).toBeNull();
+				return;
+			}
+			await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
+			expect(apply).toHaveBeenCalledOnce();
+			expect(state.getState().nextTurn).toBeNull();
+			expect(ipcErrorCode(await held)).toBe("model_selection_unconfirmed");
+			expect(rpc).not.toHaveBeenCalled();
+		} finally {
+			state.setState({ nextTurn: null });
+			vi.useRealTimers();
+		}
+	});
+
 	it("expires the selection itself, refuses its waiting turn and ignores its late reply", async () => {
 		vi.useFakeTimers();
 		const { session, runtime, rpc } = runningTab();
@@ -46,7 +148,7 @@ describe("turn selection", () => {
 			const refused = runtime.command({ type: "prompt", message: "abandoned" }).catch(error => error);
 			await vi.advanceTimersByTimeAsync(100);
 			expect(state.getState().nextTurn).toBeNull();
-			expect(ipcErrorCode(await refused)).toBe("sidecar_not_ready");
+			expect(ipcErrorCode(await refused)).toBe("model_selection_unconfirmed");
 			queueTurnSelection(id, { target: { model, nativeBackend: true, apply: latest } }, true);
 			const retry = runtime.command({ type: "prompt", message: "retry" });
 			stalled.resolve(true);
@@ -222,7 +324,7 @@ describe("turn selection", () => {
 		expect(apply).not.toHaveBeenCalled();
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state"]);
 	});
-	it("ignores a transient end inside a retry batch and never sends effort to a rejected destination", async () => {
+	it("ignores a transient end inside a retry batch and keeps the draft when the queued destination refuses", async () => {
 		const { session, runtime, rpc } = runningTab();
 		const apply = vi.fn(async () => false);
 		queueTurnSelection(id, { target: { model, nativeBackend: true, apply } });
@@ -232,8 +334,11 @@ describe("turn selection", () => {
 		await runtime.command({ type: "get_state" });
 		expect(apply).not.toHaveBeenCalled();
 		session.setState({ isStreaming: false });
-		await runtime.command({ type: "prompt", message: "next" });
+		const refusal = await runtime.command({ type: "prompt", message: "next" }).catch(error => error);
+		expect(ipcErrorCode(refusal)).toBe("model_selection_unconfirmed");
 		expect(apply).toHaveBeenCalledOnce();
+		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state"]);
+		await runtime.command({ type: "prompt", message: "retry" });
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["get_state", "prompt"]);
 	});
 });
