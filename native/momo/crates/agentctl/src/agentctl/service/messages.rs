@@ -1371,6 +1371,21 @@ impl AgentControl {
         });
         mail.dispatch = args.dispatch.clone().filter(|d| !d.is_empty());
         if to_parent && kind == MailKind::Done {
+            // Keep the author's exact input separate from custody and pace. A commit
+            // between attempts changes the rendered report, including details.text.
+            mail.report_key = Some(crate::sha256_hex(
+                &serde_json::to_vec(&(
+                    caller.session_path.as_deref().unwrap_or(&caller.tab_id),
+                    &caller.device,
+                    &mail.from_bot,
+                    &args.text,
+                    &mail.dispatch,
+                    &mail.files,
+                    &mail.checks,
+                    mail.attachments.as_ref().map(|set| set.identity()),
+                ))
+                .expect("JSON report"),
+            ));
             mail.instruction =
                 Some(self.done_guidance(caller, tabs.iter().find(|tab| tab.tab_id == to)));
         }

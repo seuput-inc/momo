@@ -890,7 +890,7 @@ impl Host {
         delivery: MailDelivery,
         attached: Option<&AttachedSet>,
     ) -> R<()> {
-        self.mail_held(tab_id, content, details, delivery, attached)
+        self.mail_held(tab_id, content, details, delivery, attached, None)
             .await
             .map(|_| ())
     }
@@ -904,6 +904,7 @@ impl Host {
         details: &Value,
         delivery: MailDelivery,
         attached: Option<&AttachedSet>,
+        report_key: Option<&str>,
     ) -> R<bool> {
         let images = self.stored_images(attached).await?;
         let mut registration = Registration::New;
@@ -912,31 +913,35 @@ impl Host {
             let state = self.state();
             let tab = state.tabs.iter().find(|tab| tab.tab_id == tab_id)?;
             // The reporting session, told when this cannot be delivered with its attachments.
-            let sender = details.get("from").and_then(Value::as_str).map(|from| {
-                match state.tabs.iter().find(|tab| tab.tab_id == from) {
-                    Some(tab) => (
-                        tab.session_path
-                            .clone()
-                            .filter(|p| !p.is_empty())
-                            .unwrap_or_else(|| from.to_owned()),
-                        tab.device.clone().filter(|d| !d.is_empty()),
-                    ),
-                    None => (from.to_owned(), None),
-                }
+            let from = details.get("from").and_then(Value::as_str);
+            let worker = from.and_then(|from| state.tabs.iter().find(|tab| tab.tab_id == from));
+            let sender = from.map(|from| match worker {
+                Some(tab) => (
+                    tab.session_path
+                        .clone()
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or_else(|| from.to_owned()),
+                    tab.device.clone().filter(|d| !d.is_empty()),
+                ),
+                None => (from.to_owned(), None),
             });
-            registration = outbox.register(OutboxMail {
-                id: id.to_owned(),
-                session_path: tab.session_path.clone().filter(|path| !path.is_empty())?,
-                device: tab.device.clone().filter(|device| !device.is_empty()),
-                from: sender.as_ref().map(|(path, _)| path.clone()),
-                from_device: sender.as_ref().and_then(|(_, device)| device.clone()),
-                content: content.to_owned(),
-                details: details.clone(),
-                delivery,
-                attachments: attached.cloned(),
-                attachments_corrupt: false,
-                at: clock(),
-            });
+            registration = outbox.register_report(
+                OutboxMail {
+                    id: id.to_owned(),
+                    session_path: tab.session_path.clone().filter(|path| !path.is_empty())?,
+                    device: tab.device.clone().filter(|device| !device.is_empty()),
+                    from: sender.as_ref().map(|(path, _)| path.clone()),
+                    from_device: sender.as_ref().and_then(|(_, device)| device.clone()),
+                    content: content.to_owned(),
+                    details: details.clone(),
+                    delivery,
+                    attachments: attached.cloned(),
+                    attachments_corrupt: false,
+                    at: clock(),
+                },
+                report_key,
+                worker.map_or(&[][..], |tab| tab.former_ids.as_slice()),
+            );
             Some((
                 outbox,
                 id.to_owned(),

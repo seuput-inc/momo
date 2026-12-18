@@ -214,17 +214,19 @@ impl RedeliverDeps for OutboxTabs<'_> {
             } else {
                 DELAYED_REPORT.to_owned()
             };
-            let source = host.outbox()?.done_source(&mail);
+            let (source, report) = host.outbox()?.done_source(&mail)?;
             let answer = host
                 .send_done_versions(tab_id, &mail, &images, Some(guidance))
                 .await
                 .ok()??;
             // The sweep may even settle the outbox before auto_done runs.
-            if self
-                .control
-                .mailbox
-                .received_done(tab_id, &mail, source.as_deref())
-            {
+            if self.control.mailbox.received_done(
+                tab_id,
+                worker.map_or(from, |tab| tab.tab_id.as_str()),
+                &mail,
+                source.as_deref(),
+                report.as_deref(),
+            ) {
                 self.control.arrive(tab_id);
             }
             return Some(answer);

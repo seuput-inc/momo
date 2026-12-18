@@ -37,6 +37,7 @@ fn mail_of(value: &Value) -> Mail {
         to: s(&value["to"]),
         kind: MailKind::parse(value["kind"].as_str().unwrap()).unwrap(),
         text: s(&value["text"]),
+        report_key: None,
         files: strings(&value["files"]),
         checks: value["checks"].as_array().map(|checks| {
             checks

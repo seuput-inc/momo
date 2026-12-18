@@ -940,12 +940,25 @@ mod tests {
         assert_eq!(receiver.journaled_mail().unwrap(), [id]);
     }
 
-    // Run the tool twice. Each call reads the same bytes, but the upload store
-    // allocates another directory after a restart or expiry of the landed cache.
-    async fn rereport_with_upload(restart: bool, settled: bool) {
+    #[derive(Clone, Copy)]
+    enum Rereport {
+        Upload,
+        NewTab { attached: bool },
+        Commit,
+    }
+
+    // Run the tool twice, including the sender's current tab, git state and upload paths.
+    async fn rereport(restart: bool, settled: bool, change: Rereport) {
         use crate::agentctl::journal::attachments::UPLOAD_TTL_MS;
         use crate::agentctl::service::work::mail_sender_with_upload;
         use std::sync::Mutex;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let attached = matches!(
+            change,
+            Rereport::Upload | Rereport::NewTab { attached: true }
+        );
+        let new_tab = matches!(change, Rereport::NewTab { .. });
+        let dirty = matches!(change, Rereport::Commit).then(|| Arc::new(AtomicU32::new(2)));
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("outbox.json");
         let queues = Arc::new(Mutex::new(Vec::new()));
@@ -956,13 +969,15 @@ mod tests {
             false,
             queues.clone(),
         )));
-        let open = || {
+        let open = |restored| {
             let clock = now.clone();
             let paths = uploads.clone();
             let receive = receiver.clone();
             mail_sender_with_upload(
                 &file,
                 false,
+                restored,
+                dirty.clone(),
                 Arc::new(move || *clock.lock().unwrap()),
                 move || {
                     let path = format!("/up/{}/result.txt", momo_remote::web::uploads::uuid());
@@ -972,12 +987,19 @@ mod tests {
                 move |args| receive.lock().unwrap()(args),
             )
         };
-        let args = json!({"kind":"done", "id":"same-report", "text":"Result: ok",
-            "attachments":[{"path":"/w/result.txt"}]});
-        let mut sender = open();
+        let mut args = json!({"kind":"done", "id":"same-report", "text":"Result: ok"});
+        if attached {
+            args["attachments"] = json!([{"path":"/w/result.txt"}]);
+        }
+        let mut sender = open(false);
         let first = sender.run("work1", "momo_report", args.clone(), None).await;
         assert!(!first.is_error, "{}", first.text);
         let id = sender.host.outbox().unwrap().pending()[0].id.clone();
+        if let Some(dirty) = &dirty {
+            assert!(first.text.contains("commit what belongs"), "{}", first.text);
+            assert!(queues.lock().unwrap()[0].contains("2 uncommitted file(s)"));
+            dirty.store(0, Ordering::Relaxed);
+        }
         if settled {
             accept_report(dir.path(), &id);
             sender.redeliver_mail_now().await;
@@ -986,12 +1008,13 @@ mod tests {
         if restart {
             sender.host.port().close();
             drop(sender);
-            sender = open();
-        } else {
+            sender = open(new_tab);
+        } else if attached {
             *now.lock().unwrap() += UPLOAD_TTL_MS + 1.0;
         }
-        let second = sender.run("work1", "momo_report", args, None).await;
-        {
+        let tab = if new_tab { "work9" } else { "work1" };
+        let second = sender.run(tab, "momo_report", args.clone(), None).await;
+        if attached {
             let paths = uploads.lock().unwrap();
             assert_eq!(paths.len(), 2);
             assert_ne!(paths[0], paths[1]);
@@ -1002,7 +1025,36 @@ mod tests {
             "{}",
             second.text
         );
-        assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
+        assert!(sender.mailbox.dispatch_finished(tab, "bot1"));
+        // A fresh mailbox must also reject changed inputs against the stored
+        // report. Even a Git-looking line in the author's own text counts.
+        for (field, replacement) in [
+            (
+                "text",
+                json!(
+                    "Result: ok\n\nGit (omp/agent/a): 2 commit(s) not in main yet; 2 uncommitted file(s)."
+                ),
+            ),
+            ("files", json!(["src/a.ts"])),
+            ("checks", json!([{"command":"test","passed":true}])),
+            ("attachments", json!([{"path":"/w/edited.txt"}])),
+            ("attachments", json!([{"path":"/w/renamed.txt"}])),
+        ] {
+            let mut changed = args.clone();
+            changed[field] = replacement;
+            let fresh = restart.then(|| open(new_tab));
+            let worker = fresh.as_ref().unwrap_or(&sender);
+            let rejected = worker.run(tab, "momo_report", changed, None).await;
+            assert!(
+                rejected.is_error && rejected.text.contains("already names another report"),
+                "{field}: {}",
+                rejected.text
+            );
+            if let Some(fresh) = fresh {
+                assert!(!fresh.mailbox.dispatch_finished(tab, "bot1"));
+                fresh.host.port().close();
+            }
+        }
         if !settled {
             accept_report(dir.path(), &id);
             sender.redeliver_mail_now().await;
@@ -1015,17 +1067,47 @@ mod tests {
 
     #[tokio::test]
     async fn done_rereport_after_restart_before_acceptance() {
-        rereport_with_upload(true, false).await;
+        rereport(true, false, Rereport::Upload).await;
     }
 
     #[tokio::test]
     async fn done_rereport_after_restart_after_acceptance() {
-        rereport_with_upload(true, true).await;
+        rereport(true, true, Rereport::Upload).await;
     }
 
     #[tokio::test]
     async fn done_rereport_after_upload_expires() {
-        rereport_with_upload(false, true).await;
+        rereport(false, true, Rereport::Upload).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_new_tab_before_acceptance() {
+        rereport(true, false, Rereport::NewTab { attached: false }).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_new_tab_after_acceptance() {
+        rereport(true, true, Rereport::NewTab { attached: false }).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_new_tab_with_upload_before_acceptance() {
+        rereport(true, false, Rereport::NewTab { attached: true }).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_new_tab_with_upload_after_acceptance() {
+        rereport(true, true, Rereport::NewTab { attached: true }).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_commit_same_launch() {
+        rereport(false, true, Rereport::Commit).await;
+    }
+
+    #[tokio::test]
+    async fn done_rereport_commit_and_restart() {
+        rereport(true, true, Rereport::Commit).await;
     }
 
     #[tokio::test]

@@ -228,6 +228,16 @@ impl OutboxMail {
             key,
         ))
     }
+
+    pub(crate) fn scoped_report(&self, tab: &str, key: &str) -> String {
+        self.receipt_key(&digest((
+            &self.from,
+            &self.from_device,
+            tab,
+            &self.details["dispatch"],
+            key,
+        )))
+    }
 }
 
 pub(crate) enum Registration {
@@ -245,6 +255,8 @@ pub(crate) enum Registration {
 struct DoneReplay {
     #[serde(default)]
     confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report: Option<String>,
     // The first report, before uploads moved or a settlement notice was dated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source: Option<String>,
@@ -254,7 +266,10 @@ struct DoneReplay {
 
 impl DoneReplay {
     fn active(&self) -> bool {
-        self.confirmed || self.source.is_some() || !self.instructions.is_empty()
+        self.confirmed
+            || self.report.is_some()
+            || self.source.is_some()
+            || !self.instructions.is_empty()
     }
 }
 
@@ -264,6 +279,8 @@ impl DoneReplay {
 struct DoneReceipt {
     id: String,
     at: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report: Option<String>,
     original: String,
     accepted: String,
 }
@@ -377,19 +394,39 @@ impl MailOutbox {
     }
 
     pub(crate) fn register(&self, entry: OutboxMail) -> Registration {
+        self.register_report(entry, None, &[])
+    }
+
+    pub(crate) fn register_report(
+        &self,
+        entry: OutboxMail,
+        report_key: Option<&str>,
+        former_ids: &[String],
+    ) -> Registration {
         if entry.never_replayed() {
             return Registration::New;
         }
+        // Try the host's former ids only in this same session and device scope.
+        let scoped = |tab: &str| report_key.map(|key| entry.scoped_report(tab, key));
+        let report = entry.details["from"].as_str().and_then(scoped);
+        let matches_report = |key: &String| {
+            report.as_ref() == Some(key)
+                || former_ids.iter().any(|id| scoped(id).as_ref() == Some(key))
+        };
         let mut state = self.state();
         if let Some(receipt) = state
             .receipts
             .iter()
             .find(|r| r.id == entry.id && r.at >= (state.now)() - MAIL_OUTBOX_TTL_MS)
         {
-            let key = entry.receipt_key(&entry.done_digest());
-            return if !entry.attachments_corrupt
-                && (key == receipt.original || key == receipt.accepted)
-            {
+            let same = receipt.report.as_ref().map_or_else(
+                || {
+                    let key = entry.receipt_key(&entry.done_digest());
+                    key == receipt.original || key == receipt.accepted
+                },
+                matches_report,
+            );
+            return if !entry.attachments_corrupt && same {
                 Registration::Settled
             } else {
                 Registration::Conflict
@@ -404,11 +441,17 @@ impl MailOutbox {
                 && held.device == entry.device
                 && held.delivery == entry.delivery
                 && !entry.attachments_corrupt
-                && held.matches_done(
-                    replay.source.as_deref(),
-                    &entry.content,
-                    &entry.details,
-                    entry.attachments.as_ref(),
+                && !held.attachments_corrupt
+                && replay.report.as_ref().map_or_else(
+                    || {
+                        held.matches_done(
+                            replay.source.as_deref(),
+                            &entry.content,
+                            &entry.details,
+                            entry.attachments.as_ref(),
+                        )
+                    },
+                    matches_report,
                 )
             {
                 return Registration::Retry(Box::new(held.clone()));
@@ -416,20 +459,25 @@ impl MailOutbox {
             return Registration::Conflict;
         }
         state.entries.retain(|(held, _)| held.id != entry.id);
-        state.entries.push((entry, DoneReplay::default()));
+        state.entries.push((
+            entry,
+            DoneReplay {
+                report,
+                ..Default::default()
+            },
+        ));
         state.trim();
         state.save();
         Registration::New
     }
 
-    pub(crate) fn done_source(&self, mail: &OutboxMail) -> Option<String> {
-        self.state()
-            .entries
-            .iter()
-            .find(|(held, _)| held == mail)?
-            .1
-            .source
-            .clone()
+    pub(crate) fn done_source(
+        &self,
+        mail: &OutboxMail,
+    ) -> Option<(Option<String>, Option<String>)> {
+        let state = self.state();
+        let (_, replay) = state.entries.iter().find(|(held, _)| held == mail)?;
+        Some((replay.source.clone(), replay.report.clone()))
     }
 
     /// Newest first. An empty list means the receiver already took the saved bytes.
@@ -470,7 +518,7 @@ impl MailOutbox {
             return;
         };
         if !replay.confirmed {
-            if original != accepted || held.attachments.is_some() {
+            if original != accepted || held.attachments.is_some() || replay.report.is_some() {
                 replay.source.get_or_insert_with(|| held.done_digest());
             }
             accepted.0.clone_into(&mut held.content);
@@ -547,6 +595,7 @@ impl MailOutbox {
             state.receipts.push(DoneReceipt {
                 id: mail.id.clone(),
                 at: mail.at,
+                report: replay.report,
                 original: mail.receipt_key(&source),
                 accepted: mail.receipt_key(&mail.done_digest()),
             });

@@ -709,6 +709,45 @@ fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
 }
 
 #[test]
+fn done_repost_requires_the_same_sender_and_a_known_previous_tab() {
+    use super::mail_outbox::Registration;
+    let outbox = MailOutbox::with_clock(None, fixed(2_000.0));
+    let mut first = mail("report");
+    first.from = Some("/s/worker.jsonl".into());
+    first.from_device = Some("host-a".into());
+    first.details["from"] = json!("old");
+    let register = |entry: OutboxMail, former: &[String]| {
+        outbox.register_report(entry, Some("same input"), former)
+    };
+    assert!(matches!(register(first.clone(), &[]), Registration::New));
+    let sent = (&*first.content, &first.details);
+    outbox.confirm_done(&first.id, sent, sent);
+    let mut restored = first.clone();
+    restored.details["from"] = json!("new");
+    let former = ["old".to_owned()];
+    for settled in [false, true] {
+        if settled {
+            outbox.settle(&first.id);
+        }
+        assert!(matches!(
+            register(restored.clone(), &[]),
+            Registration::Conflict
+        ));
+        let mut other = restored.clone();
+        other.from = Some("/s/other.jsonl".into());
+        assert!(matches!(register(other, &former), Registration::Conflict));
+        let mut other = restored.clone();
+        other.from_device = Some("host-b".into());
+        assert!(matches!(register(other, &former), Registration::Conflict));
+        let result = register(restored.clone(), &former);
+        assert!(matches!(
+            (settled, result),
+            (false, Registration::Retry(_)) | (true, Registration::Settled)
+        ));
+    }
+}
+
+#[test]
 fn a_repeated_id_is_kept_once() {
     let outbox = MailOutbox::with_clock(None, fixed(2_000.0));
     outbox.keep(mail("a"));

@@ -464,6 +464,7 @@ impl AgentControl {
                         &mail_details(&mail),
                         delivery_for(mail.kind),
                         mail.attachments.as_ref(),
+                        mail.report_key.as_deref(),
                     )
                     .await
                     .map_err(|error| error.message())?;

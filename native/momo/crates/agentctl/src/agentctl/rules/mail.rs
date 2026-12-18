@@ -86,6 +86,9 @@ pub struct Mail {
     pub to: String,
     pub kind: MailKind,
     pub text: String,
+    /// Sender-only fingerprint of an explicit done call, before Momo adds git and pace.
+    #[serde(skip)]
+    pub(crate) report_key: Option<String>,
     pub files: Option<Vec<String>>,
     pub checks: Option<Vec<MailCheck>>,
     /// The dispatch the sender worked on (the opener's message it answers).
@@ -121,6 +124,7 @@ impl Mail {
             to: to.to_owned(),
             kind,
             text: text.to_owned(),
+            report_key: None,
             files: None,
             checks: None,
             dispatch: None,
@@ -566,7 +570,8 @@ impl Mailbox {
                 && previous.kind == Done
                 && previous.id == mail.id
                 && (mail.kind != Done
-                    || previous.text != mail.text
+                    || previous.report_key != mail.report_key
+                    || (previous.report_key.is_none() && previous.text != mail.text)
                     || previous.files != mail.files
                     || previous.checks != mail.checks
                     || previous.attachments.as_ref().map(AttachedSet::identity)
@@ -645,8 +650,10 @@ impl Mailbox {
     pub(crate) fn received_done(
         &self,
         receiver: &str,
+        sender: &str,
         held: &crate::agentctl::journal::mail_outbox::OutboxMail,
         source: Option<&str>,
+        report: Option<&str>,
     ) -> bool {
         let Some(from) = held.details["from"].as_str() else {
             return false;
@@ -655,18 +662,29 @@ impl Mailbox {
         if tables.seen.contains(&held.id) {
             return false;
         }
-        let Some(state) = tables.state.get(&format!("{from}>{receiver}")) else {
+        let Some(state) = tables.state.get(&format!("{sender}>{receiver}")) else {
             return false;
         };
         let last = &state.last;
         if last.kind != Done
             || last.id != held.id
             || held.delivery != delivery_for(Done)
-            || !held.matches_done(
-                source,
-                &mail_text(last),
-                &mail_details(last),
-                last.attachments.as_ref(),
+            || !report.map_or_else(
+                || {
+                    held.matches_done(
+                        source,
+                        &mail_text(last),
+                        &mail_details(last),
+                        last.attachments.as_ref(),
+                    )
+                },
+                |expected| {
+                    last.dispatch.as_deref() == held.details["dispatch"].as_str()
+                        && last
+                            .report_key
+                            .as_ref()
+                            .is_some_and(|key| held.scoped_report(from, key) == expected)
+                },
             )
         {
             return false;

@@ -2042,6 +2042,8 @@ pub(crate) fn mail_sender(
     mail_sender_with_upload(
         file,
         deleted,
+        false,
+        None,
         system_clock(),
         || "/up/result.txt".into(),
         receive,
@@ -2051,6 +2053,8 @@ pub(crate) fn mail_sender(
 pub(crate) fn mail_sender_with_upload(
     file: &Path,
     deleted: bool,
+    restored: bool,
+    uncommitted: Option<Arc<std::sync::atomic::AtomicU32>>,
     clock: Clock,
     upload: impl Fn() -> String + Send + 'static,
     receive: impl Fn(&Value) -> Result<Value, String> + Send + 'static,
@@ -2066,6 +2070,16 @@ pub(crate) fn mail_sender_with_upload(
     world["tabs"][3]["autoClosable"] = json!(true);
     world["tabs"][3]["looked"] = json!(true);
     world["tabs"][3]["lastRun"] = json!({"id":1, "stopReason":"stop", "reply":"Result: ok"});
+    if restored {
+        world["tabs"][3]["tabId"] = json!("work9");
+        world["tabs"][3]["formerIds"] = json!(["work1"]);
+        world["parents"] = json!({"work9":{"callerTabId":"bot1"}});
+        world["windowOf"].as_object_mut().unwrap().remove("work1");
+        world["windowOf"]["work9"] = json!("w");
+    }
+    if uncommitted.is_some() {
+        world["tabs"][3]["worktree"] = worktree("omp/agent/a");
+    }
     let main = main_of(|_, _| None);
     let (control, _) = rig_files_at(
         world.clone(),
@@ -2074,9 +2088,28 @@ pub(crate) fn mail_sender_with_upload(
         clock,
         move |method, args| match method {
             "mail" => receive(args),
-            "command" if args["command"]["type"] == "agent_control_attachment" => Ok(json!({
-                "success":true, "data":{"name":"result.txt", "mimeType":"text/plain", "dataBase64":"c2FtcGxl"}
-            })),
+            "branchFacts" => Ok(facts(
+                &branch_of(args),
+                uncommitted
+                    .as_ref()
+                    .map_or(0, |dirty| dirty.load(Ordering::Relaxed)),
+            )),
+            "command" if args["command"]["type"] == "agent_control_attachment" => {
+                let path = &args["command"]["path"];
+                let name = if path == "/w/renamed.txt" {
+                    "renamed.txt"
+                } else {
+                    "result.txt"
+                };
+                let bytes = if path == "/w/edited.txt" {
+                    "ZWRpdGVk"
+                } else {
+                    "c2FtcGxl"
+                };
+                Ok(
+                    json!({"success":true, "data":{"name":name, "mimeType":"text/plain", "dataBase64":bytes}}),
+                )
+            }
             "land" => Ok(json!({"ok":true, "path":upload()})),
             _ => main(method, args),
         },
