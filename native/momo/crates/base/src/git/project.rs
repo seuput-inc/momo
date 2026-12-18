@@ -19,7 +19,7 @@ use super::{
 use crate::clock::now_ms;
 use crate::fs::disk::spelled;
 use crate::ipc::{Handled, IpcContext};
-use crate::run::Runner;
+use crate::run::{Opts, Runner};
 use crate::server::{Fault, Registry, Reply, Scope};
 
 #[derive(Clone, Serialize)]
@@ -43,25 +43,32 @@ fn project(f: Facts) -> Option<Project> {
     } else {
         f.primary.as_deref()?
     };
+    let linked = f.git_dir.trim_end_matches(separators) != common;
+    project_at(
+        root,
+        linked.then(|| Worktree {
+            branch: f.branch,
+            folder: f.toplevel.unwrap_or(f.git_dir),
+        }),
+    )
+}
+
+fn project_at(root: &str, worktree: Option<Worktree>) -> Option<Project> {
     if root.is_empty() {
         return None;
     }
     let name = root
-        .rsplit(separators)
+        .rsplit(['/', '\\'])
         .find(|part| !part.is_empty())
         .unwrap_or(root);
     let name = name
         .strip_suffix(".git")
         .filter(|s| !s.is_empty())
         .unwrap_or(name);
-    let linked = f.git_dir.trim_end_matches(separators) != common;
     Some(Project {
         project: name.to_owned(),
         root: root.to_owned(),
-        worktree: linked.then(|| Worktree {
-            branch: f.branch,
-            folder: f.toplevel.unwrap_or(f.git_dir),
-        }),
+        worktree,
     })
 }
 
@@ -464,7 +471,85 @@ fn absolute(cwd: &str) -> Option<String> {
     Some(dir.join(cwd).to_string_lossy().into_owned())
 }
 
-async fn resolve_one_origin(cwd: &str, now: u64, runner: Option<Runner>) -> Option<Value> {
+/// The sidebar refreshes hundreds of linked folders together. A folder's .git file only selects
+/// the batch. Git must also name that exact checkout and its branch. Detached, unborn, relocated
+/// and unrecognised checkouts still take the ordinary origin read.
+type Checkouts = HashMap<String, String>;
+type Batch = Mutex<HashMap<String, Arc<OnceCell<Option<Checkouts>>>>>;
+
+async fn checked_out(cwd: &str, runner: Runner) -> Option<Checkouts> {
+    let git = Git::new(runner, Scope::detached());
+    // Loose shortening matches origin::read, even for a branch that shares its name with a tag.
+    let output = git
+        .run(
+            cwd,
+            &[
+                "-c",
+                "core.warnAmbiguousRefs=false",
+                "for-each-ref",
+                "--format=%(refname:short)%00%(worktreepath)%00",
+                "refs/heads",
+            ],
+            Opts {
+                timeout_ms: Some(10_000),
+                ..Opts::default()
+            },
+        )
+        .await
+        .ok()?;
+    if output.code != 0 || output.truncated {
+        return None;
+    }
+    let printed = std::str::from_utf8(&output.stdout).ok()?;
+    let mut fields = printed.split_terminator('\0');
+    let mut found = HashMap::new();
+    while let Some(branch) = fields.next() {
+        let branch = branch.trim_start_matches(['\r', '\n']);
+        if branch.is_empty() {
+            break;
+        }
+        let folder = fields.next()?;
+        if !folder.is_empty() {
+            found.insert(super::read::native(folder), branch.to_owned());
+        }
+    }
+    Some(found)
+}
+
+async fn linked_project(batch: &Batch, cwd: &str, runner: &Runner) -> Option<Project> {
+    let folder = std::path::PathBuf::from(cwd);
+    let (root, folder) = super::read::blocking(move || {
+        let root = crate::fs::linked_root(&folder)?;
+        Some((root, spelled(&std::fs::canonicalize(folder).ok()?)))
+    })
+    .await
+    .ok()??;
+    let listing = batch
+        .lock()
+        .unwrap()
+        .entry(root.clone())
+        .or_default()
+        .clone();
+    let checkouts = listing
+        .get_or_init(|| checked_out(cwd, runner.clone()))
+        .await
+        .as_ref()?;
+    let branch = checkouts.get(&folder)?.clone();
+    project_at(
+        &root,
+        Some(Worktree {
+            branch: Some(branch),
+            folder,
+        }),
+    )
+}
+
+async fn resolve_one_origin(
+    cwd: &str,
+    now: u64,
+    runner: Option<&Runner>,
+    batch: &Batch,
+) -> Option<Value> {
     if cwd.is_empty() {
         return None;
     }
@@ -474,8 +559,13 @@ async fn resolve_one_origin(cwd: &str, now: u64, runner: Option<Runner>) -> Opti
         return None;
     }
     let origin = ORIGINS
-        .origin(&abs, now, now_ms, || {
-            look_up(&abs, runner, Scope::detached())
+        .origin(&abs, now, now_ms, || async {
+            if let Some(runner) = runner
+                && let Some(project) = linked_project(batch, &abs, runner).await
+            {
+                return Ok(Some(project));
+            }
+            look_up(&abs, runner.cloned(), Scope::detached()).await
         })
         .await
         .ok()??;
@@ -524,10 +614,19 @@ pub async fn project_origins(folders: Vec<String>) -> Map<String, Value> {
     } else {
         None
     };
+    resolve_origins(folders, now, runner.as_ref()).await
+}
+
+async fn resolve_origins(
+    folders: Vec<String>,
+    now: u64,
+    runner: Option<&Runner>,
+) -> Map<String, Value> {
+    let batch = Batch::default();
     let resolved: Vec<_> = stream::iter(folders.iter().cloned())
         .map(|cwd| {
-            let runner = runner.clone();
-            async move { resolve_one_origin(&cwd, now, runner).await }
+            let batch = &batch;
+            async move { resolve_one_origin(&cwd, now, runner, batch).await }
         })
         .buffered(LOOKUPS)
         .collect()
@@ -817,6 +916,56 @@ mod tests {
         let answers = futures_util::future::join_all(asks).await;
         assert!(answers.iter().all(|answer| matches!(answer, Ok(None))));
         assert_eq!(most.load(SeqCst), LOOKUPS);
+    }
+
+    #[tokio::test]
+    async fn a_sidebar_batch_starts_one_git_for_all_linked_branches_and_none_on_a_hit() {
+        use crate::git::{repo_at, sh};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        repo_at(&root);
+        let mut folders = Vec::new();
+        for n in 0..66 {
+            let branch = format!("momo/agent/{n}");
+            let path = temp.path().join(format!("worker {n}"));
+            sh(
+                &root,
+                &["worktree", "add", "-qb", &branch, path.to_str().unwrap()],
+            );
+            folders.push(spelled(&std::fs::canonicalize(path).unwrap()));
+        }
+        sh(&root, &["tag", "momo/agent/1"]);
+        let trace = temp.path().join("trace.json");
+        let mut runner = crate::git::run::test_support::runner();
+        runner.env.insert(
+            "GIT_TRACE2_EVENT".into(),
+            trace.to_string_lossy().into_owned(),
+        );
+        let starts = || {
+            std::fs::read_to_string(&trace)
+                .unwrap()
+                .lines()
+                .filter(|line| line.contains(r#""event":"start""#))
+                .count()
+        };
+        let read = || resolve_origins(folders.clone(), now_ms(), Some(&runner));
+        let origins = read().await;
+        assert_eq!(starts(), 1);
+        for (n, folder) in folders.iter().enumerate() {
+            let prefix = if n == 1 { "heads/" } else { "" };
+            assert_eq!(
+                origins[folder]["worktree"]["branch"],
+                format!("{prefix}momo/agent/{n}")
+            );
+            assert_eq!(origins[folder]["project"], "repo");
+        }
+        assert_eq!(read().await, origins);
+        assert_eq!(starts(), 1);
+        sh(Path::new(&folders[0]), &["switch", "--detach", "-q"]);
+        let later = resolve_origins(folders.clone(), now_ms() + 31_000, Some(&runner)).await;
+        assert!(later[&folders[0]]["worktree"].is_object());
+        assert!(later[&folders[0]]["worktree"]["branch"].is_null());
+        assert_eq!(starts(), 3, "one new listing and the detached checkout");
     }
 
     #[tokio::test]

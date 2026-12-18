@@ -27,11 +27,6 @@ const MAX_NEXT_PROMPT_CHILDREN: usize = 20;
 /// A child's title is cut to this for them.
 const NEXT_PROMPT_TITLE_CHARS: usize = 200;
 
-/// `value` as JSON (a family's concrete review type, or the JSON it answers).
-fn json_of<T: Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).unwrap_or(Value::Null)
-}
-
 /// The children of `items` still running or waiting, for the opener's prompt suggestions (bridge next-prompt): those run
 /// in their own tabs, so the opener's omp lists none of them as running work, and a suggestion once told the user to
 /// approve work a child was already doing.
@@ -292,7 +287,7 @@ impl Runtime {
         {
             let mut updated = (*last).clone();
             self.control.refresh_review_waits(tab, &mut updated);
-            self.publish_review(tab, updated, Some(&last));
+            self.publish_review(tab, Arc::new(updated), Some(&last));
         }
         self.settle_review(tab);
     }
@@ -329,14 +324,9 @@ impl Runtime {
         };
         let read = slot.read.clone();
         tokio::spawn(async move {
-            let review = slot
-                .runtime
-                .control
-                .review(&slot.tab)
-                .await
-                .map(|review| Arc::new(json_of(&review)));
+            let review = slot.runtime.control.review(&slot.tab).await.map(Arc::new);
             if let Ok(review) = &review {
-                slot.runtime.send_review(&slot.tab, (**review).clone());
+                slot.runtime.publish_review(&slot.tab, review.clone(), None);
             }
             slot.finish(review);
         });
@@ -381,17 +371,21 @@ impl Runtime {
     /// list never holds the children (they are tabs of the window that opened them), so these rows are all it knows
     /// of them: without them its work strip said nothing while the children worked.
     pub fn send_review(self: &Arc<Self>, tab: &str, review: Value) {
-        self.publish_review(tab, review, None);
+        self.publish_review(tab, Arc::new(review), None);
     }
 
     /// Takes `review` as `tab`'s list sent, with the children it names, and hands both to main after the ones on their
     /// way (`Lane`): main applies them in the order this lock took them.
-    fn publish_review(self: &Arc<Self>, tab: &str, review: Value, based_on: Option<&Arc<Value>>) {
+    fn publish_review(
+        self: &Arc<Self>,
+        tab: &str,
+        review: Arc<Value>,
+        based_on: Option<&Arc<Value>>,
+    ) {
         // No board shows an outside caller's sessions: it lists them with momo_sessions.
         if is_outside(tab) {
             return;
         }
-        let review = Arc::new(review);
         let items = review
             .get("items")
             .and_then(Value::as_array)
@@ -410,7 +404,9 @@ impl Runtime {
                 return;
             }
             for item in items {
-                if let Some(child) = item.get("tabId").and_then(Value::as_str) {
+                if let Some(child) = item.get("tabId").and_then(Value::as_str)
+                    && rt.listed_in.get(child).map(String::as_str) != Some(tab)
+                {
                     rt.listed_in.insert(child.to_owned(), tab.to_owned());
                 }
             }
@@ -459,7 +455,7 @@ impl Runtime {
         if !self.host().state().enabled {
             return Ok(json!({ "members": [] }));
         }
-        Ok(json_of(&self.control.family_edits(tab, since).await?))
+        self.control.family_edits(tab, since).await
     }
 
     /// A running child's step and cost move inside its turn, with no busy or idle edge to push them. A work board that
@@ -509,7 +505,7 @@ impl Runtime {
             .flatten();
         self.rt().live_reviews.remove(tab);
         if let Some(review) = answer {
-            self.publish_review(tab, review, Some(&sent));
+            self.publish_review(tab, Arc::new(review), Some(&sent));
         }
     }
 }
@@ -910,6 +906,37 @@ mod tests {
             ["reviewSent", "nextPromptChildren", "nextPromptChildren"]
                 .map(str::to_owned)
                 .to_vec()
+        );
+        control.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn sweep_shares_the_board_and_does_not_list_sessions_for_other_families() {
+        let main = Main::default();
+        let mut state = family("Kid");
+        for n in 0..212 {
+            let id = format!("other-{n}");
+            let mut unrelated = tab(&id);
+            unrelated["title"] = json!("");
+            state["tabs"].as_array_mut().unwrap().push(unrelated);
+            state["windowOf"][&id] = json!("w");
+        }
+        let (control, runtime) = main.open(7_469, state);
+        let review = runtime
+            .read_review("boss")
+            .wait()
+            .await
+            .unwrap()
+            .ok()
+            .unwrap();
+        assert!(Arc::ptr_eq(&review, &runtime.rt().review_sent["boss"]));
+        assert_eq!(review["items"].as_array().unwrap().len(), 1);
+        assert!(
+            main.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(method, _)| method != "stored")
         );
         control.host.port().close();
     }
