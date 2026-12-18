@@ -279,9 +279,23 @@ fn grace(key: Key, id: u64, revoked: bool) {
     });
 }
 
+/// Whether this computer is shared, and still with `device`.
+fn shared_with(ctx: &Ctx, device: &str) -> R<bool> {
+    let profile = ctx
+        .with(|p| p.desktop.as_ref().map(|d| d.profile.clone()))
+        .ok_or_else(no_desktop)?;
+    let prefs = profile.join("prefs.json");
+    let shared = crate::prefs::get(&prefs.to_string_lossy(), "remote.hostEnabled")?;
+    Ok(shared == Some(json!(true))
+        && remote::devices::naming::sole()?
+            .paired_name(device)
+            .is_some())
+}
+
 /// The tab a device's turn goes on in after this computer relaunched: the one that already shows its session, else
 /// the device's own again, unstarted and without a link, as a lost link leaves it, so the device's next `tab.open`
-/// takes it back. None while this computer is not shared, or not with that device any more.
+/// takes it back. None while this computer is not shared, or not with that device any more, and for a managed
+/// worker's tab (`item`): only its owner's receipt may run that worker again.
 pub(super) async fn revive(
     ctx: &Ctx,
     mut key: Key,
@@ -291,20 +305,16 @@ pub(super) async fn revive(
     let Some(file) = args.session_path.clone() else {
         return Ok(None);
     };
-    let profile = ctx
-        .with(|p| p.desktop.as_ref().map(|d| d.profile.clone()))
-        .ok_or_else(no_desktop)?;
-    let prefs = profile.join("prefs.json");
-    if crate::prefs::get(&prefs.to_string_lossy(), "remote.hostEnabled")? != Some(json!(true))
-        || remote::devices::naming::sole()?
-            .paired_name(&key.0)
-            .is_none()
-    {
+    if remote::devices::tab::is_item_tab(&key.1) {
         return Ok(None);
     }
     // The device may be back already and opening the same session.
     let gate = ctx.open_gate(None, &file);
     let _file_gate = gate.lock().await;
+    // Sharing or the pairing can end while the file was held, and `revoked` finds no view to close yet.
+    if !shared_with(ctx, &key.0)? {
+        return Ok(None);
+    }
     if let Some(tab) = ctx.view_target(&file).as_str() {
         return Ok(Some(tab.to_owned()));
     }
@@ -317,6 +327,11 @@ pub(super) async fn revive(
         p.windows.entry(HOST).or_default();
     });
     if !ctx.acquire(args, saved).await?.0 {
+        return Ok(None);
+    }
+    // Nothing yields from here until the view is in the book, where a later `revoked` finds it.
+    if !shared_with(ctx, &key.0).unwrap_or(false) {
+        ctx.release(&tab).await?;
         return Ok(None);
     }
     TABS.with_borrow_mut(|b| {
@@ -380,7 +395,9 @@ fn kept(ctx: &Ctx, device: &str) -> Value {
     let mut tabs = Vec::new();
     TABS.with_borrow(|book| {
         for ((peer, rtab), view) in &book.views {
+            // A managed worker's tab goes back through its owner's receipt (`item`).
             if peer != device
+                || remote::devices::tab::is_item_tab(rtab)
                 || view.link.is_some()
                 || !view.owner
                 || !held_open(ctx, &view.tab, view.id)
@@ -412,6 +429,20 @@ fn kept(ctx: &Ctx, device: &str) -> Value {
         }
     });
     json!({"tabs":tabs})
+}
+
+/// How long a question for the kept tabs waits for this computer's launch: well under the device's own deadline.
+const KEPT_WAIT: Duration = Duration::from_secs(15);
+
+/// `kept` once this computer's relaunch has its interrupted turns back: before, a device that relaunched with it
+/// would hear that nothing is kept, and never ask again on this link. `pending` when that takes longer.
+async fn kept_after_launch(ctx: &Ctx, device: &str) -> Value {
+    let launch = tokio::time::timeout(KEPT_WAIT, super::desktop_resume::revived()).await;
+    let mut answer = kept(ctx, device);
+    if launch.is_err() {
+        answer["pending"] = json!(true);
+    }
+    answer
 }
 
 fn observe(ctx: &Ctx, tab: &str) {
@@ -1000,7 +1031,12 @@ async fn serve(
         return Err(missing().into());
     }
     if method == "tabs.kept" {
-        return Ok(kept(&ctx, &peer));
+        let answer = kept_after_launch(&ctx, &peer).await;
+        // The wait can outlive the link, and with it the pairing.
+        if !remote::has_link(wire.link) {
+            return Err(missing().into());
+        }
+        return Ok(answer);
     }
     let rtab = params["rtab"]
         .as_str()
@@ -1408,8 +1444,22 @@ async fn serve(
     Ok(Value::Null)
 }
 
-/// A host's tab closed on this computer: the host and the session's file there.
-type Closed = (String, String);
+/// A host's tab closed on this computer. The host knows it by its id here, or one it had before a relaunch; a tab
+/// closed before it heard its session's lasting file is recognized by those alone.
+#[derive(Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+struct Closed {
+    device: String,
+    rtabs: Vec<String>,
+    session: Option<String>,
+}
+
+impl Closed {
+    fn names(&self, device: &str, rtab: &str, session: &str) -> bool {
+        self.device == device
+            && (self.session.as_deref() == Some(session) || self.rtabs.iter().any(|id| id == rtab))
+    }
+}
+
 const CLOSED_FILE: &str = "closed-host-tabs.json";
 const CLOSED_MAX: usize = 200;
 
@@ -1445,14 +1495,24 @@ fn closed<T>(ctx: &Ctx, work: impl FnOnce(&mut Vec<Closed>) -> T) -> Option<T> {
 
 /// The end of a tab a host runs, unless this computer quits: a quit leaves the tab to come back.
 fn note_closed(ctx: &Ctx, tab: &str) {
-    let key: Option<Closed> = ctx.with(|p| {
+    let row = ctx.with(|p| {
         let entry = p.entry_any(tab).filter(|_| !p.quitting)?;
-        Some((entry.device.clone()?, entry.session_file.clone()?))
+        let former = entry.former.iter().flat_map(|(_, ids)| ids);
+        Some(Closed {
+            device: entry.device.clone()?,
+            rtabs: std::iter::once(&entry.tab_id)
+                .chain(former)
+                .cloned()
+                .collect(),
+            session: entry.session_file.clone(),
+        })
     });
-    if let Some(key) = key {
+    if let Some(row) = row {
         closed(ctx, |rows| {
-            rows.retain(|row| *row != key);
-            rows.push(key);
+            rows.retain(|old| {
+                old.device != row.device || old.session.is_none() || old.session != row.session
+            });
+            rows.push(row);
             rows.drain(..rows.len().saturating_sub(CLOSED_MAX));
         });
     }
@@ -1461,7 +1521,12 @@ fn note_closed(ctx: &Ctx, tab: &str) {
 /// A closed tab whose session a tab here shows again is the person's again, and may come back once more.
 pub(super) fn forget_reopened(ctx: &Ctx) {
     closed(ctx, |rows| {
-        rows.retain(|(device, file)| ctx.with(|p| p.owner_entry(Some(device), file).is_none()));
+        rows.retain(|row| {
+            let Some(file) = &row.session else {
+                return true;
+            };
+            ctx.with(|p| p.owner_entry(Some(&row.device), file).is_none())
+        });
     });
 }
 
@@ -1483,6 +1548,7 @@ fn kept_tabs(answer: &Value) -> Vec<Kept> {
     rows.filter_map(|row| <Kept as serde::Deserialize>::deserialize(row).ok())
         .filter(|tab| {
             !tab.rtab.is_empty()
+                && !remote::devices::tab::is_item_tab(&tab.rtab)
                 && !tab.session_path.is_empty()
                 && matches!(tab.kind.as_str(), "agent" | "chat")
                 && matches!(
@@ -1541,12 +1607,15 @@ async fn readopt_over(
     };
     while let Some(asked) = link() {
         let current = || link() == Some(asked);
+        let mut pending = false;
         let answer = ask().await;
         if !current() {
             continue;
         }
         match answer {
             Ok(answer) => {
+                // The host is still starting: it may have more tabs back by the next question.
+                pending = answer["pending"] == true;
                 for tab in kept_tabs(&answer) {
                     match adopt(ctx, device, &tab, &current).await {
                         Ok(Some(row)) => log("readopt", row),
@@ -1564,7 +1633,10 @@ async fn readopt_over(
             Err(fault) => failed(fault),
         }
         if current() {
-            return;
+            if !pending {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 }
@@ -1588,12 +1660,16 @@ async fn adopt(
         Some((entry.tab_id.clone(), entry.status == "asleep"))
     });
     let held = holder.is_some();
+    let was_closed = |row: &Closed| row.names(device, &kept.rtab, file);
+    if held {
+        // Shown here again: a close before its file was known names it no more.
+        closed(ctx, |rows| rows.retain(|row| !was_closed(row)));
+    }
     let tab = match holder {
         Some((_, false)) => return Ok(None),
         Some((tab, true)) => tab,
         None => {
-            let key = (device.to_owned(), file.clone());
-            if closed(ctx, |rows| rows.contains(&key)) != Some(false) {
+            if closed(ctx, |rows| rows.iter().any(was_closed)) != Some(false) {
                 return Ok(None);
             }
             let Some(win) = ctx.with(|p| p.desktop.as_ref()?.published.first().copied()) else {
@@ -2028,6 +2104,133 @@ mod tests {
         assert!(saved[0]["peer"].is_null(), "the turn is the window's now");
     }
 
+    /// A relaunch whose turn's file is held while the device's access ends.
+    async fn access_ends_while_the_file_is_held(end: impl FnOnce(&Loopback, &std::path::Path)) {
+        use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        share(home.path());
+        let (file, marker) = cut(home.path(), &wire.peer);
+        let gate = ctx.open_gate(None, &file);
+        let open = gate.lock().await;
+        let ending = async {
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            end(&wire, home.path());
+            crate::hub::run_here();
+            drop(open);
+        };
+        let markers = json!([marker]);
+        tokio::join!(test_relaunch(&markers), ending);
+        assert!(hosted(&ctx).is_empty());
+        assert!(TABS.with_borrow(|b| b.views.is_empty()));
+        reset();
+    }
+
+    #[tokio::test]
+    async fn a_pairing_that_ends_while_the_file_is_held_gives_no_turn_back() {
+        access_ends_while_the_file_is_held(|wire, _| {
+            wire.revoke();
+            revoked(wire.peer.clone());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn sharing_that_ends_while_the_file_is_held_gives_no_turn_back() {
+        access_ends_while_the_file_is_held(|_, home| {
+            let prefs = home.join("prefs.json");
+            let prefs = prefs.to_string_lossy();
+            crate::prefs::set(&prefs, "remote.hostEnabled", json!(false)).unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_pairing_that_ends_while_the_tab_is_made_gives_no_turn_back() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        share(home.path());
+        let (file, _) = cut(home.path(), &wire.peer);
+        // A checkout being removed makes the new tab look its folder up on the disk first.
+        let removing = home.path().join("removing");
+        ctx.with(|p| p.desktop.as_mut().unwrap().removing.insert(removing));
+        let args = Acquire {
+            cwd: home.path().to_string_lossy().into_owned(),
+            session_path: Some(file),
+            kind: "agent".into(),
+            ..Default::default()
+        };
+        let key = (wire.peer.clone(), "before".to_owned());
+        let ending = async {
+            wire.revoke();
+            revoked(wire.peer.clone());
+            crate::hub::run_here();
+        };
+        let (tab, ()) = tokio::join!(revive(&ctx, key, args, None), ending);
+        assert_eq!(tab.unwrap(), None);
+        assert!(hosted(&ctx).is_empty());
+        assert!(TABS.with_borrow(|b| b.views.is_empty()));
+        reset();
+    }
+
+    #[tokio::test]
+    async fn a_managed_workers_turn_is_left_to_its_owners_receipt() {
+        use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        share(home.path());
+        let (file, mut marker) = cut(home.path(), &wire.peer);
+        let item = "item-0123456789abcdef0123456789abcdef";
+        marker["rtab"] = json!(item);
+        assert_eq!(test_relaunch(&json!([marker])).await, json!([]));
+        assert!(hosted(&ctx).is_empty());
+        // Nor is a live one offered as an ordinary tab.
+        ctx.register_session_file("held", &file).await.unwrap();
+        ctx.with(|p| p.entry_mut("held").unwrap().tracking.run.running = true);
+        test_view("held", &wire.peer, item, true);
+        assert_eq!(kept(&ctx, &wire.peer), json!({"tabs":[]}));
+        test_view("held", &wire.peer, "plain", true);
+        assert_eq!(kept(&ctx, &wire.peer)["tabs"][0]["rtab"], "plain");
+        reset();
+    }
+
+    #[tokio::test]
+    async fn a_device_that_asks_before_this_computers_launch_hears_of_the_turns_it_gives_back() {
+        use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        share(home.path());
+        let (file, marker) = cut(home.path(), &wire.peer);
+        let markers = json!([marker]);
+        let launch = async {
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            test_relaunch(&markers).await
+        };
+        let (answer, _) = tokio::join!(kept_after_launch(&ctx, &wire.peer), launch);
+        assert_eq!(answer["tabs"][0]["sessionPath"], file, "{answer}");
+        assert!(answer.get("pending").is_none());
+        reset();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_launch_that_takes_long_answers_that_more_may_come() {
+        let (_home, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let answer = kept_after_launch(&ctx, "laptop").await;
+        assert_eq!(answer, json!({"tabs":[], "pending":true}));
+    }
+
     #[tokio::test]
     async fn a_device_turn_stays_cut_while_this_computer_is_not_shared() {
         use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
@@ -2321,6 +2524,61 @@ mod tests {
         reset();
         device.online(json!([working("shut")])).await;
         assert_eq!(device.sessions(), ["/host/sessions/lost.jsonl", file]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_is_still_starting_is_asked_again_on_the_same_link() {
+        let (_home, device) = Device::open();
+        launched().await;
+        let starting = json!({"tabs":[], "pending":true});
+        device.answers.borrow_mut().push_back(Ok(starting));
+        device.online(json!([working("lost")])).await;
+        assert_eq!(device.asked.get(), 2);
+        assert_eq!(device.sessions(), ["/host/sessions/lost.jsonl"]);
+    }
+
+    #[tokio::test]
+    async fn a_hosts_tab_closed_before_its_file_was_known_stays_closed() {
+        let (_home, device) = Device::open();
+        launched().await;
+        let open = async |tab: &str, file: Option<&str>| {
+            let args = Acquire {
+                win: 6,
+                tab: tab.into(),
+                device: Some("studio".into()),
+                session_path: file.map(str::to_owned),
+                former_ids: file.map(|_| vec!["older".into()]),
+                cwd: "/host/work".into(),
+                kind: "agent".into(),
+                fresh: file.is_none(),
+                defer_start: true,
+                ..Default::default()
+            };
+            assert!(device.ctx.acquire(args, None).await.unwrap().0);
+        };
+        open("fresh", None).await;
+        open("provisional", Some("momo-pending-1")).await;
+        device.ctx.release("fresh").await.unwrap();
+        device.ctx.release("provisional").await.unwrap();
+        let tabs = json!([
+            working("fresh"),
+            working("provisional"),
+            working("older"),
+            working("lost")
+        ]);
+        // Also after a relaunch, whose own book starts empty.
+        reset();
+        device.online(tabs).await;
+        assert_eq!(device.sessions(), ["/host/sessions/lost.jsonl"]);
+
+        // The person opened its session again: the host knows it by that tab now, and the old id only as a former one.
+        let mut again = working("again");
+        again["formerRtabs"] = json!(["fresh"]);
+        device.online(json!([again])).await;
+        assert_eq!(
+            device.sessions(),
+            ["/host/sessions/lost.jsonl", "/host/sessions/again.jsonl"]
+        );
     }
 
     #[tokio::test]

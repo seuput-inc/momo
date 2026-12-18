@@ -24,6 +24,10 @@ struct Owner {
     link: bool,
     /// Set once the launch has its windows and their saved tabs back.
     launched: tokio::sync::watch::Sender<bool>,
+    /// Set once the launch has given its markers' turns their tabs back.
+    revived: tokio::sync::watch::Sender<bool>,
+    /// The machine's last `setAwaiting` for a tab while the pool has not applied it, and how many are on their way.
+    awaiting: HashMap<String, (bool, usize)>,
     /// The launch markers of paired devices' turns, which name the device's own tab (`rtab`) for `open_tab`.
     peers: Vec<Value>,
     /// Each tab's turn at the last `sync`: `true` while one runs, else the number of the last one that ended.
@@ -125,6 +129,14 @@ async fn env(ctx: &Ctx, tab: &str) -> R<Value> {
             if let Some((device, _)) = row["tabId"].as_str().and_then(peer::owner) {
                 row["peer"] = json!(device);
             }
+            // The pool hears a wait's start and end a step later than the machine decided it. Read before that,
+            // a wait that is over would be marked again.
+            if let Some(awaiting) = row["tabId"]
+                .as_str()
+                .and_then(|tab| OWNER.with_borrow(|o| Some(o.awaiting.get(tab)?.0)))
+            {
+                row["awaitingConnection"] = json!(awaiting);
+            }
         }
     }
     let fact = facts
@@ -145,10 +157,23 @@ pub(super) async fn restored() -> bool {
     launched.wait_for(|launched| *launched).await.is_ok()
 }
 
+/// Waits until the launch has given the interrupted turns their tabs back; false when this desktop ends before.
+pub(super) async fn revived() -> bool {
+    let mut revived = OWNER.with_borrow(|o| o.revived.subscribe());
+    revived.wait_for(|revived| *revived).await.is_ok()
+}
+
 pub(super) async fn launch() -> R<()> {
     if OWNER.with_borrow(|o| o.launched.send_replace(true)) {
         return Ok(());
     }
+    let launched = relaunch().await;
+    // A launch that failed gives no more tabs back either: nobody waits for it.
+    OWNER.with_borrow(|o| o.revived.send_replace(true));
+    launched
+}
+
+async fn relaunch() -> R<()> {
     // Feed the initial link as an edge so an offline start arms recovery
     // even if the renderer misses the first online event.
     if !OWNER.with_borrow(|o| o.link) {
@@ -160,9 +185,11 @@ pub(super) async fn launch() -> R<()> {
 pub(super) async fn sync(ctx: &Ctx) -> R<()> {
     if !frozen(ctx) {
         peer::forget_reopened(ctx);
-        let env = env(ctx, "").await?;
+        let mut env = env(ctx, "").await?;
         if let Some(started) = missed_start(&env) {
             call(RESUME, "sync", json!({"env":started})).await?;
+            // That turn can have ended a wait the facts read before it still show.
+            env = self::env(ctx, "").await?;
         }
         call(RESUME, "sync", json!({"env":env})).await?;
     }
@@ -682,9 +709,28 @@ fn push(id: u64, item: Value) {
         Some(
             "changed" | "setResuming" | "setCutOff" | "setScheduled" | "setAwaiting" | "abortRetry",
         ) => {
+            let waiting = (item["k"] == "setAwaiting").then(|| {
+                let tab = item["tab"].as_str().unwrap_or_default().to_owned();
+                OWNER.with_borrow_mut(|o| {
+                    let (last, coming) = o.awaiting.entry(tab.clone()).or_default();
+                    *last = item["awaiting"] == true;
+                    *coming += 1;
+                });
+                tab
+            });
             hub::spawn(async move {
                 if let Err(e) = update(item).await {
                     eprintln!("[resume] {}", e.message);
+                }
+                if let Some(tab) = waiting {
+                    OWNER.with_borrow_mut(|o| {
+                        if let Some((_, coming)) = o.awaiting.get_mut(&tab) {
+                            *coming -= 1;
+                            if *coming == 0 {
+                                o.awaiting.remove(&tab);
+                            }
+                        }
+                    });
                 }
             });
         }
@@ -1286,6 +1332,48 @@ mod tests {
             {"type":"agent_end","messages":[answer]}]);
         ctx.feed("held", "events", &turn, false).await.unwrap();
         hub::run_here();
+        assert_eq!(test_markers(), json!([]));
+    }
+
+    /// `held` waits for the connection after a turn the network failed.
+    async fn waiting_for_the_network() -> (tempfile::TempDir, Ctx) {
+        let (profile, ctx) = test_desktop_without_omp();
+        ctx.register_session_file("held", "/work/example.jsonl")
+            .await
+            .unwrap();
+        launch().await.unwrap();
+        let offline = json!({"online":false, "isOnline":false});
+        call(NETWORK, "report", offline).await.unwrap();
+        let failed = json!({"role":"assistant","content":[],"stopReason":"error",
+            "errorMessage":"getaddrinfo ENOTFOUND api.example.com"});
+        let turn = json!([{"type":"agent_start"}, {"type":"message_end","message":failed},
+            {"type":"agent_end","messages":[failed]}]);
+        ctx.feed("held", "events", &turn, false).await.unwrap();
+        hub::run_here();
+        assert_eq!(test_markers()[0]["reason"], "network");
+        assert!(ctx.with(|p| p.entries[0].awaiting_connection));
+        (profile, ctx)
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_network_wait_leaves_no_marker() {
+        let (_profile, ctx) = waiting_for_the_network().await;
+        peer_step(&ctx, "cancelWait", "held").await.unwrap();
+        hub::run_here();
+        assert!(!ctx.with(|p| p.entries[0].awaiting_connection));
+        assert_eq!(test_markers(), json!([]));
+        assert!(OWNER.with_borrow(|o| o.awaiting.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn a_short_turn_that_ends_a_network_wait_leaves_no_marker() {
+        let (_profile, ctx) = waiting_for_the_network().await;
+        let answer = json!({"role":"assistant","content":[],"stopReason":"stop"});
+        let turn = json!([{"type":"agent_start"}, {"type":"message_end","message":answer},
+            {"type":"agent_end","messages":[answer]}]);
+        ctx.feed("held", "events", &turn, false).await.unwrap();
+        hub::run_here();
+        assert!(!ctx.with(|p| p.entries[0].awaiting_connection));
         assert_eq!(test_markers(), json!([]));
     }
 
