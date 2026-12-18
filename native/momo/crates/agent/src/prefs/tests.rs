@@ -174,7 +174,8 @@ fn a_file_that_is_not_json_is_moved_aside_and_its_last_good_copy_comes_back() {
 
     let ours = |entry: &Value| {
         entry["quarantined"].as_str().is_some_and(|q| {
-            aside.iter().any(|a| a == q) || q.starts_with("window-state.json.corrupt-")
+            (entry["restored"] == true && aside.iter().any(|a| a == q))
+                || q.starts_with("window-state.json.corrupt-")
         })
     };
     let told: Vec<Value> = super::recovered().into_iter().filter(ours).collect();
@@ -184,6 +185,24 @@ fn a_file_that_is_not_json_is_moved_aside_and_its_last_good_copy_comes_back() {
     assert!(told[0]["backupAt"].as_i64().unwrap() > 0);
     assert_eq!(told[1]["file"], json!("window-state.json"));
     assert_eq!(told[1]["restored"], json!(false));
+
+    // A second crash left a zero-length primary. Recover the previous revision,
+    // leaving both the valid backup and the first quarantine intact.
+    let backup = file.with_added_extension("bak");
+    let good = std::fs::read(&backup).unwrap();
+    std::fs::write(&file, b"").unwrap();
+    assert_eq!(get(name, "theme").unwrap(), Some(json!("dark")));
+    let restored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(restored["theme"], "dark");
+    assert!(restored.get("language").is_none());
+    assert_eq!(std::fs::read(backup).unwrap(), good);
+    assert_eq!(std::fs::read(dir.path().join(&aside[0])).unwrap(), nul);
+    let recovered = super::recovered()
+        .into_iter()
+        .find(|entry| entry["file"] == "prefs.json" && entry["restored"] == true)
+        .unwrap();
+    let empty = dir.path().join(recovered["quarantined"].as_str().unwrap());
+    assert_eq!(std::fs::metadata(empty).unwrap().len(), 0);
 }
 
 #[test]

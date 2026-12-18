@@ -23,7 +23,7 @@ use crate::agent::backends::direct_api::validate_direct_api_url;
 use crate::agent::journal::now_unix_ms;
 use crate::agent::service::redact_secrets;
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
-use crate::disk::tree::{quarantine, read_backup, read_optional, write_atomic_if, write_json};
+use crate::disk::tree::{quarantine, read_backup, read_optional, write_durable_bytes, write_json};
 
 use super::cleanup::{self, ProfileUsers};
 use super::models::{clean_catalog, curated_models_for, placeholder};
@@ -3319,7 +3319,7 @@ impl AccountRegistry {
         let root = temp.path().join(".gemini");
         prepare_agy_conversations(&self.user_data, &root).ok()?;
         let file = root.join(AGY_TOKEN);
-        if write_atomic_if(&file, text.as_bytes(), Some(0o600), 0o700, &|| true).is_err() {
+        if write_durable_bytes(&file, text.as_bytes(), Some(0o600), 0o700).is_err() {
             return None;
         }
         let identity = cli_profile_identity(kind, binary, temp.path(), windows).await?;
@@ -4057,7 +4057,7 @@ fn copy_file_0600(src: &Path, dst: &Path) -> std::io::Result<()> {
         ));
     }
     let bytes = fs::read(src)?;
-    write_atomic_if(dst, &bytes, Some(0o600), 0o700, &|| true)
+    write_durable_bytes(dst, &bytes, Some(0o600), 0o700)
         .map_err(|fault| std::io::Error::other(fault.message))?;
     Ok(())
 }

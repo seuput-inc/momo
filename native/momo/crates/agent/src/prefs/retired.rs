@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use serde_json::{Map, Value};
 
 use super::{read_key, remove_key, write_key};
-use crate::disk::tree::write_atomic_if;
+use crate::disk::tree::write_durable_bytes;
 
 /// Switches merged into one: the old values decide the new one once, before `RETIRED` deletes them. A new value
 /// already stored wins, so a later read changes nothing.
@@ -279,7 +279,7 @@ fn retire_bot_wakes(store: &Map<String, Value>, file: &Path) {
         return;
     }
     let text = serde_json::to_string_pretty(&stored).expect("JSON always serializes");
-    if let Err(fault) = write_atomic_if(file, text.as_bytes(), None, 0o777, &|| true) {
+    if let Err(fault) = write_durable_bytes(file, text.as_bytes(), None, 0o777) {
         eprintln!(
             "momo-core: the former bot's schedules could not be turned off: {}",
             fault.message
