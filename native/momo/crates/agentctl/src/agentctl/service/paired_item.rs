@@ -30,11 +30,21 @@ struct Receipt {
     backend: Option<BackendId>,
     worktree: Option<(String, Option<Worktree>)>,
     opened: bool,
+    // Only the execution host can observe an unbound session. This path
+    // fences deletion and ownership but cannot authorize a command or export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observed: Option<String>,
     session: Option<String>,
     first: Option<String>,
     confirmed: bool,
     #[serde(default)]
     aborted: bool,
+}
+
+impl Receipt {
+    fn path(&self) -> Option<&str> {
+        self.session.as_deref().or(self.observed.as_deref())
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -70,6 +80,10 @@ pub(super) enum Step {
     },
     Open {
         session: Option<String>,
+    },
+    #[serde(skip)]
+    Observe {
+        session: String,
     },
     Bind {
         session: String,
@@ -142,11 +156,7 @@ impl Receipts {
             if row.aborted && !matches!(step, Step::Abort { .. } | Step::Discarded) {
                 return fail("The peer launch was rolled back.");
             }
-            if row
-                .session
-                .as_deref()
-                .is_some_and(|p| unavailable(p, &deleted))
-            {
+            if row.path().is_some_and(|p| unavailable(p, &deleted)) {
                 return fail("The worker was deleted.");
             }
         }
@@ -179,7 +189,7 @@ impl Receipts {
                     .rev()
                     .find(|r| r.peer == peer && r.effect.item == effect.item)
                     && (prior.effect.generation >= effect.generation
-                        || !prior.aborted && !prior.session.as_deref().is_some_and(&deleted))
+                        || !prior.aborted && !prior.path().is_some_and(&deleted))
                 {
                     return fail(
                         "The prior execution has not been confirmed deleted on this host.",
@@ -193,6 +203,7 @@ impl Receipts {
                         backend: Some(backend),
                         worktree: None,
                         opened: false,
+                        observed: None,
                         session: None,
                         first: None,
                         confirmed: false,
@@ -204,6 +215,7 @@ impl Receipts {
             step => {
                 let i = idx.ok_or_else(|| Fail::Tool("No such peer receipt.".into()))?;
                 let r = &rows[i];
+                let observe = matches!(step, Step::Observe { .. });
                 match step {
                     Step::Discarded => {
                         if !r.aborted {
@@ -285,11 +297,11 @@ impl Receipts {
                         next.opened = true;
                         (next, json!(true))
                     }
-                    Step::Bind { session } => {
+                    Step::Observe { session } | Step::Bind { session } => {
                         if rows
                             .iter()
                             .enumerate()
-                            .any(|(j, other)| j != i && other.session.as_ref() == Some(&session))
+                            .any(|(j, other)| j != i && other.path() == Some(session.as_str()))
                         {
                             return fail(
                                 "Another managed receipt already owns this saved session.",
@@ -297,16 +309,21 @@ impl Receipts {
                         }
                         if !r.opened
                             || session.is_empty()
-                            || unavailable(&session, &deleted)
-                            || r.session.as_ref().is_some_and(|s| s != &session)
+                            || !observe && unavailable(&session, &deleted)
+                            || r.path().is_some_and(|s| s != session)
                         {
                             return fail("The worker changed sessions.");
                         }
-                        if r.session.is_some() {
+                        if r.session.is_some() || observe && r.observed.is_some() {
                             return Ok(json!(true));
                         }
                         let mut next = r.clone();
-                        next.session = Some(session);
+                        if observe {
+                            next.observed = Some(session);
+                        } else {
+                            next.observed = None;
+                            next.session = Some(session);
+                        }
                         (next, json!(true))
                     }
                     Step::First {
@@ -522,12 +539,22 @@ impl AgentControl {
         }
     }
 
+    pub fn observe_peer_session(&self, peer: &str, tab: &str, session: &str) -> R<Value> {
+        self.peer_receipt(
+            peer,
+            tab,
+            Step::Observe {
+                session: session.into(),
+            },
+        )
+    }
+
     pub fn paired_worker_session(&self, session: &str) -> bool {
         self.peer_receipts
             .relock()
             .rows
             .as_ref()
-            .is_none_or(|rows| rows.iter().any(|r| r.session.as_deref() == Some(session)))
+            .is_none_or(|rows| rows.iter().any(|r| r.path() == Some(session)))
     }
 
     pub(super) fn owner_grants(&self, device: &str, tab: &str, check: &Check) -> bool {
@@ -582,7 +609,7 @@ pub fn bound_sessions(profile: &Path) -> Option<std::collections::HashSet<String
         receipts
             .rows?
             .into_iter()
-            .filter_map(|r| r.session)
+            .filter_map(|r| r.session.or(r.observed))
             .collect(),
     )
 }
@@ -1025,6 +1052,37 @@ mod tests {
         receipts
             .apply("A", &tab, Step::Open { session: None }, |_| false)
             .unwrap();
+        let path = "/host/w.jsonl";
+        assert!(serde_json::from_value::<Step>(json!({"op":"observe","session":path})).is_err());
+        receipts
+            .apply(
+                "A",
+                &tab,
+                Step::Observe {
+                    session: path.into(),
+                },
+                |_| false,
+            )
+            .unwrap();
+        let mut receipts = Receipts::new(Some(&profile));
+        assert!(
+            receipts
+                .apply("A", &tab, Step::Read, |p| p == path)
+                .is_err()
+        );
+        assert!(receipts.bound("A", Some(&tab), Some(path)).is_none());
+        assert!(
+            receipts
+                .apply(
+                    "A",
+                    &tab,
+                    Step::Bind {
+                        session: "other".into()
+                    },
+                    |_| false
+                )
+                .is_err()
+        );
         assert!(
             receipts.artifact_root("A", &tab, |_| false).is_err(),
             "not bound yet"

@@ -695,6 +695,10 @@ mod peer_tests {
     );
     managed_case!(managed_peer_submits_a_first_goal_once, Goal);
     managed_case!(
+        managed_peer_rejects_deletion_before_bind_even_after_close,
+        BeforeBind
+    );
+    managed_case!(
         managed_peer_rolls_back_after_reconnecting_and_expiring,
         Rollback
     );

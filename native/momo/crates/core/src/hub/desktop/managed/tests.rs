@@ -14,6 +14,7 @@ use devices::routes::Loopback;
 pub(in crate::hub::desktop) enum Case {
     Normal,
     Deleted,
+    BeforeBind,
     Reconnect,
     Expire,
     Rollback,
@@ -200,7 +201,7 @@ pub(in crate::hub::desktop) async fn check(
         "{active_rollback}"
     );
     assert!(worktree.is_dir());
-    if matches!(case, Case::Reconnect | Case::Rollback) {
+    if matches!(case, Case::Reconnect | Case::Rollback | Case::BeforeBind) {
         wire.reconnect().await;
         let stolen = wire
             .request("tab.open", json!({"rtab":"another","sessionPath":session}))
@@ -213,6 +214,12 @@ pub(in crate::hub::desktop) async fn check(
         resume["sessionPath"] = json!(session);
         let joined = wire.request("host.item.open", resume).await;
         assert_eq!(joined["ok"], true, "{joined}");
+    }
+    if case == Case::BeforeBind {
+        return Box::pin(deleted_before_bind(
+            wire, &hosted, &session, &open, &request, accept,
+        ))
+        .await;
     }
     let mark = json!({"rtab":tab,"reportOpener":"paired-holder","command":{"type":"agent_control_worker","managed":true,"itemTab":tab,"from":"owner"}});
     if case == Case::Normal {
@@ -277,6 +284,13 @@ pub(in crate::hub::desktop) async fn check(
         redirected["error"]["code"], "remote_blocked",
         "{redirected}"
     );
+    if matches!(case, Case::Expire | Case::LostReply) {
+        let limit = if case == Case::Expire { 1 } else { 2 };
+        devices::instance(wire.id)
+            .unwrap()
+            .set_peer_limits(&json!({"deviceId":wire.peer,"limits":{"requestsPerDay":limit}}))
+            .unwrap();
+    }
     let cmd = if case == Case::Goal {
         json!({"rtab":tab,"command":{"type":"set_goal","itemFirst":tab,"objective":"first"}})
     } else {
@@ -345,6 +359,13 @@ pub(in crate::hub::desktop) async fn check(
     );
     assert!(seen.try_recv().is_err());
 
+    if case == Case::LostReply {
+        assert!(bots::reserve(profile, &wire.peer, "remaining", false).unwrap());
+    }
+    if matches!(case, Case::Expire | Case::LostReply) {
+        let full = bots::reserve(profile, &wire.peer, "over-limit", false).unwrap_err();
+        assert_eq!(full.code, "remote_limit_reached");
+    }
     let args = json!({"kind":"done","text":"done","dispatch":"d1"});
     crate::pool::test_invoke("state", json!({})).await.unwrap();
     // Run the worker's control call in its own task, as in the desktop.
@@ -416,6 +437,53 @@ pub(in crate::hub::desktop) async fn check(
         .await;
     assert_eq!(late_rollback["ok"], false, "{late_rollback}");
     assert!(worktree.is_dir());
+    peer::test_close().await;
+}
+
+async fn deleted_before_bind(
+    wire: &mut Loopback,
+    hosted: &str,
+    session: &str,
+    open: &Value,
+    request: &Value,
+    accept: impl Fn(char, u64) -> Value,
+) {
+    let tab = &open["rtab"];
+    let worktree = Path::new(open["cwd"].as_str().unwrap());
+    std::fs::write(worktree.join("output.txt"), b"fixture").unwrap();
+    let artifact = json!({"itemTab":tab,"path":"output.txt"});
+    // Observing a path does not grant any authority before Bind.
+    assert_eq!(
+        wire.request("host.item.artifact", artifact.clone()).await["ok"],
+        false
+    );
+    crate::sessions::deleted::add_of(session, None, None);
+    let mut leaks = Vec::new();
+    for closed in [false, true] {
+        if closed {
+            let reply = wire.request("tab.close", json!({"rtab":tab})).await;
+            assert_eq!(reply["ok"], true, "{reply}");
+            crate::sidecar::unregister_test_lane(hosted);
+        }
+        for (method, args) in [
+            ("host.item.accept", accept('b', 2)),
+            ("host.item.worktree", request.clone()),
+            ("host.item.artifact", artifact.clone()),
+            ("host.item.open", open.clone()),
+            ("host.item.start", json!({"rtab":tab})),
+        ] {
+            let reply = wire.request(method, args).await;
+            if reply["ok"] != false || !reply["result"].is_null() {
+                leaks.push((closed, method));
+            }
+        }
+    }
+    let next = wire.request("host.item.accept", accept('c', 3)).await;
+    assert!(
+        leaks.is_empty() && next["result"] == true,
+        "leaks={leaks:?} next={next}"
+    );
+    crate::sessions::deleted::clear(session);
     peer::test_close().await;
 }
 

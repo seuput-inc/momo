@@ -243,6 +243,22 @@ pub(super) fn push(id: u64, item: &Value) {
     {
         return;
     }
+    // Register the pool's own observation before a reconnect or close can
+    // remove the only live association. The peer's request cannot set it.
+    if item["k"] == "sessionFile"
+        && let Some(file) = item["file"].as_str()
+        && !crate::agent::journal::is_pending_native_id(file)
+        && let Some((peer, tab)) = item["tab"]
+            .as_str()
+            .and_then(super::peer::item::managed_owner)
+        && let Ok(control) = service::instance(PORT)
+        && let Err(error) = control.observe_peer_session(&peer, &tab, file)
+    {
+        eprintln!(
+            "[paired-item] could not record the worker session: {}",
+            error.message()
+        );
+    }
     let mut activity = item["activity"].clone();
     super::spawn(async move {
         let Some(ctx) = ctx_of(DESKTOP) else { return };

@@ -79,6 +79,28 @@ fn item_peer_failure(error: &Fail) -> Option<Fail> {
 }
 
 impl OpeningItem<'_> {
+    // Once a failed setup's tab has closed, a lost discard reply must
+    // leave a bound session revoked but still reserved. A successful or
+    // unconfirmed first submission never reaches this teardown.
+    fn record_rollback(&self, device: &str, released: bool) -> R<()> {
+        let mut store = self.control.items();
+        if let Some(mut work) = store.get(self.id).and_then(|i| i.work.clone())
+            && work.generation == self.effect.generation
+            && work.effect_key == self.effect.effect_key
+            && work.device.as_deref() == Some(device)
+            && !work.released
+            && (released || work.session.is_some() && !work.revoked)
+        {
+            work.revoked = true;
+            work.released = released;
+            store.commit_work(self.id, work).map_err(Fail::Tool)?;
+            if released {
+                self.control.artifacts.relock().observe(self.id, None)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The host is the only authority on whether an accepted launch can be
     /// dropped. Silence or a lost connection leaves the same effect reserved.
     async fn rollback(
@@ -86,6 +108,7 @@ impl OpeningItem<'_> {
         device: &str,
         tree: Option<&super::super::types::TabWorktree>,
     ) -> R<Option<WorktreeRemoval>> {
+        self.record_rollback(device, false)?;
         let tab = format!("item-{}", self.effect.effect_key);
         let discard = tree.map_or(Value::Bool(true), |tree| json!(tree.reference()));
         let answer = self
@@ -105,18 +128,7 @@ impl OpeningItem<'_> {
         } else {
             return Ok(None);
         };
-        let mut store = self.control.items();
-        if let Some(mut work) = store.get(self.id).and_then(|i| i.work.clone())
-            && work.generation == self.effect.generation
-            && work.effect_key == self.effect.effect_key
-            && work.device.as_deref() == Some(device)
-            && !work.released
-        {
-            work.revoked = true;
-            work.released = true;
-            store.commit_work(self.id, work).map_err(Fail::Tool)?;
-            self.control.artifacts.relock().observe(self.id, None)?;
-        }
+        self.record_rollback(device, true)?;
         Ok(Some(removal))
     }
 }
@@ -1012,9 +1024,6 @@ impl AgentControl {
                     return fail(why);
                 }
                 let current = item.work.as_ref();
-                if let Some(work) = current.filter(|w| w.revoked && !w.released) {
-                    return fail(held_receipt(&state, work, id));
-                }
                 if let Some((incoming, _)) = &request
                     && current.is_some_and(|w| {
                         w.retired
@@ -1042,8 +1051,23 @@ impl AgentControl {
                     }
                     // The previous abort may have lost its reply. Only the
                     // identical request may finish it, never rerun it.
-                    retry_rollback = paired_item
-                        && work.session.is_none()
+                    let retry = retry.is_some()
+                        && work.device.as_ref() == device.as_ref().and_then(Option::as_ref)
+                        && !self.mem().item_opens.contains_key(id);
+                    retry_rollback = retry
+                        && paired_item
+                        && match work.session.as_deref() {
+                            None => !work.revoked,
+                            Some(path) => {
+                                work.revoked
+                                    && state
+                                        .deleted_at_path(path, work.device.as_deref())
+                                        .is_none()
+                                    && !state.tabs.iter().any(|t| {
+                                        t.device == work.device && t.session_path == work.session
+                                    })
+                            }
+                        }
                         && work.accepted_tab.as_ref().is_some_and(|tab| {
                             tab.strip_prefix("item-") == Some(work.effect_key.as_str())
                                 && !state
@@ -1051,11 +1075,10 @@ impl AgentControl {
                                     .iter()
                                     .any(|t| t.tab_id == *tab || t.former_ids.contains(tab))
                         });
-                    if retry.is_some()
-                        && work.device.as_ref() == device.as_ref().and_then(Option::as_ref)
-                        && (work.accepted_tab.is_none() || retry_rollback)
-                        && !self.mem().item_opens.contains_key(id)
-                    {
+                    if work.revoked && !retry_rollback {
+                        return fail(held_receipt(&state, work, id));
+                    }
+                    if retry && (work.accepted_tab.is_none() || retry_rollback) {
                         Some((
                             ItemOpen {
                                 item: id.clone(),
@@ -1773,6 +1796,16 @@ impl AgentControl {
         let mut item_linked = false;
         let steps = async {
             ptc::check_write(self)?;
+            // A disconnect during the worker marker can leave the outbox
+            // responsible for the entire first turn, including setup.
+            if let Some(item) = args.item.as_deref()
+                && crate::remote::devices::tab::is_item_tab(tab_id)
+            {
+                if !self.link_opened(caller, item, tab_id)? {
+                    return fail("The item closed before the first message.");
+                }
+                item_linked = true;
+            }
             if let Some((outbox, entry)) = &kept {
                 outbox.try_keep(entry.clone()).map_err(Fail::Tool)?;
             }
@@ -1797,16 +1830,6 @@ impl AgentControl {
             }
             ptc::check_write(self)?;
             self.still_open(follows)?;
-            // The owner's activity feed must already know the worker when its
-            // first report arrives, even if the command response never arrives.
-            if let Some(item) = args.item.as_deref()
-                && crate::remote::devices::tab::is_item_tab(tab_id)
-            {
-                if !self.link_opened(caller, item, tab_id)? {
-                    return fail("The item closed before the first message.");
-                }
-                item_linked = true;
-            }
             // Before its first message: a quick lookup may end before this call returns.
             if args.throwaway == Some(true) {
                 self.mem().throwaway.insert(tab_id.to_owned());

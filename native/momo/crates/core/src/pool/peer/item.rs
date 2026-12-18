@@ -26,15 +26,20 @@ tokio::task_local! {
     static LEASE: Lease;
 }
 
+pub(in crate::pool) fn managed_owner(tab: &str) -> Option<Key> {
+    TABS.with_borrow(|book| {
+        book.views
+            .iter()
+            .find(|((_, rtab), v)| v.tab == tab && v.owner && is_item_tab(rtab))
+            .map(|(key, _)| key.clone())
+    })
+}
+
 pub(in crate::pool) fn bind_lane(tab: &str, params: &mut Value) {
-    let key = OPENING.try_with(Clone::clone).ok().or_else(|| {
-        TABS.with_borrow(|book| {
-            book.views
-                .iter()
-                .find(|((_, rtab), v)| v.tab == tab && v.owner && is_item_tab(rtab))
-                .map(|(key, _)| key.clone())
-        })
-    });
+    let key = OPENING
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(|| managed_owner(tab));
     if let Some((peer, rtab)) = key {
         params["itemWorkerPeer"] = peer.into();
         params["itemWorkerTab"] = rtab.into();
@@ -45,13 +50,10 @@ pub(in crate::pool) fn bind_lane(tab: &str, params: &mut Value) {
 // the pool, but the receipt does not yet bind it. Keep an ordinary rtab
 // from joining or taking over the detached managed view in this window.
 pub(super) fn managed_session(ctx: &Ctx, path: &str) -> bool {
-    ctx.view_target(path).as_str().is_some_and(|tab| {
-        TABS.with_borrow(|book| {
-            book.views
-                .iter()
-                .any(|((_, rtab), v)| v.owner && v.tab == tab && is_item_tab(rtab))
-        })
-    })
+    ctx.view_target(path)
+        .as_str()
+        .and_then(managed_owner)
+        .is_some()
 }
 
 fn visible(ctx: &Ctx, session: &str) -> R<()> {
@@ -531,14 +533,14 @@ impl Target<'_> {
         };
         lease.verify(self.ctx).await?;
         let mut command = cmd.clone();
-        if crate::hub::desktop::uses_model(&command) && !(first && effect["confirmed"] == true) {
-            bots::reserve(
-                self.caller.user_data.as_deref().ok_or_else(blocked)?,
-                &self.key.0,
-                &format!("tab:{}", self.wire.key),
-                false,
-            )?;
-        }
+        let charge = if crate::hub::desktop::uses_model(&command) {
+            Some((
+                self.caller.user_data.clone().ok_or_else(blocked)?,
+                format!("tab:{}", self.wire.key),
+            ))
+        } else {
+            None
+        };
         let mut reservation = None;
         if bind {
             command.as_object_mut().unwrap().remove("itemTab");
@@ -566,6 +568,7 @@ impl Target<'_> {
             tab: tab.to_owned(),
             command,
             reservation,
+            charge,
         };
         if bind {
             let (_, id, _) = lookup(self.key, self.wire.link)?;
@@ -592,6 +595,7 @@ pub(super) struct Submission {
     tab: String,
     command: Value,
     reservation: Option<FirstReservation>,
+    charge: Option<(std::path::PathBuf, String)>,
 }
 
 #[cfg(test)]
@@ -600,12 +604,20 @@ thread_local! { static DELAY_FIRST: std::cell::Cell<bool> = const { std::cell::C
 impl Submission {
     pub(super) async fn send(self, ctx: &Ctx) -> R<Value> {
         let lease = self.lease;
-        #[cfg(test)]
-        if self.reservation.is_some() && DELAY_FIRST.replace(false) {
-            tokio::time::sleep(Duration::from_millis(1550)).await;
-        }
+        let mut charged = None;
         let result = LEASE
             .scope(lease.clone(), async {
+                // A replay never reaches this point. A quota refusal releases
+                // this caller's unsent first prompt through the same path below.
+                if let Some((profile, id)) = self.charge
+                    && bots::reserve(&profile, &lease.key.0, &id, false)?
+                {
+                    charged = Some((profile, id));
+                }
+                #[cfg(test)]
+                if self.reservation.is_some() && DELAY_FIRST.replace(false) {
+                    tokio::time::sleep(Duration::from_millis(1550)).await;
+                }
                 lease.verify(ctx).await?;
                 crate::pool::desktop_control::command(
                     ctx,
@@ -624,8 +636,12 @@ impl Submission {
                 .as_ref()
                 .is_ok_and(|response| response["success"] == true)
         {
-            // Only the call that reserved this first prompt can undo it.
+            // Keep the first prompt fenced until its own charge is refunded.
             // No inference from the error code or from a lost connection.
+            if let Some((profile, id)) = charged {
+                use crate::remote::quota::{self, Which};
+                quota::refund(&profile, Which::Peers, &lease.key.0, &id)?;
+            }
             first.cancel_unsent().map_err(|e| fault_of(&e))?;
             return result;
         }

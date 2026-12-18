@@ -1876,21 +1876,65 @@ async fn paired_review_backend_preflight() {
 
 #[tokio::test]
 async fn paired_item_releases_a_failed_spawn_before_retry_and_fences_reports() {
-    paired_item_launch(false, false).await;
+    paired_item_launch(PairedCase::Normal).await;
 }
 
 #[tokio::test]
 async fn paired_item_retries_an_unconfirmed_rollback_only_for_the_same_open() {
-    paired_item_launch(true, false).await;
+    paired_item_launch(PairedCase::LostRollback).await;
 }
 
 #[tokio::test]
 async fn paired_item_keeps_the_first_delivery_when_the_host_does_not_answer() {
-    paired_item_launch(false, true).await;
+    paired_item_launch(PairedCase::LostDelivery).await;
 }
 
-async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
+#[tokio::test]
+async fn paired_item_retries_discard_after_a_bound_prompt_expires_without_submission() {
+    paired_item_launch(PairedCase::Expired).await;
+}
+
+#[tokio::test]
+async fn paired_item_redelivery_after_offline_bind_links_the_session_before_reporting() {
+    paired_item_launch(PairedCase::OfflineBind).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PairedCase {
+    Normal,
+    LostRollback,
+    LostDelivery,
+    Expired,
+    OfflineBind,
+}
+
+fn paired_main(
+    case: PairedCase,
+    reply: impl Fn(&str, &Value) -> Option<Value> + Send + 'static,
+) -> impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static {
+    let main = bots_main(Mails::default(), reply);
+    let offline = std::sync::atomic::AtomicBool::new(true);
+    move |method, args| {
+        let disconnect = match case {
+            PairedCase::OfflineBind => {
+                method == "command" && args["command"]["type"] == "agent_control_worker"
+            }
+            PairedCase::Expired => {
+                method == "peerRequestOverride" && args["method"] == "host.item.worktree"
+            }
+            _ => false,
+        };
+        if disconnect && offline.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Err("[remote_offline] lost link".to_owned());
+        }
+        main(method, args)
+    }
+}
+
+async fn paired_item_launch(case: PairedCase) {
     use crate::agentctl::service::{host::Services, paired_item::Check, types::ItemOpen};
+    let lose_rollback = case == PairedCase::LostRollback;
+    let lose_delivery = case == PairedCase::LostDelivery;
     let root = Scratch::new();
     let mut world = bot_world(&root.0.join("ada").to_string_lossy());
     world["devices"] = json!([{"id":"d1","name":"Desk","state":"online"},{"id":"d2","name":"Spare","state":"online"}]);
@@ -1904,13 +1948,14 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
         world.clone(),
         Caps {
             services: Services::PeerOverride,
+            sent_marks: true,
             ..Default::default()
         },
         &Files {
             send_outbox: Some(super::super::super::JournalFile::default()),
             ..bot_files(&root)
         },
-        bots_main(Mails::default(), move |method, args| match method {
+        paired_main(case, move |method, args| match method {
             "peerRequestOverride" if args["method"] == "host.item.backend" => {
                 Some(json!({"kind":"omp"}))
             }
@@ -1938,7 +1983,7 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
                 assert_eq!(args["request"]["backend"]["kind"], "omp");
                 let id = format!("item-{}", effect.effect_key);
                 assert!(ctl.accept_item_open("bot1", &effect, &id).unwrap());
-                if effect.generation == 1 {
+                if effect.generation == 1 && case != PairedCase::Expired {
                     // A failed spawn answered without a tab.
                     return Some(Value::Null);
                 }
@@ -1963,11 +2008,18 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
                     id,
                     json!({"device":"d1","sessionPath":"/s/peer.jsonl","openedBySession":"/s/bot.jsonl"}),
                 );
+                after["tabs"][3]["webEdits"] = json!("clean");
                 after["windowOf"][id] = json!("w");
                 after["parents"][id] = json!({"callerTabId":"bot1"});
                 crate::ports::apply_state(ctl.host.port(), 2, &after.to_string()).unwrap();
                 Some(json!({"success":true,"data":{"sessionFile":"/s/peer.jsonl"}}))
             }
+            "release" => {
+                let ctl = service.lock().unwrap().clone().unwrap();
+                crate::ports::apply_state(ctl.host.port(), 3, &worker_world.to_string()).unwrap();
+                Some(json!(true))
+            }
+            "sentMarks" => Some(json!({"instance":"paired","journaled":[]})),
             "command" if args["command"]["type"] == "agent_control_worker" => {
                 let ctl = service.lock().unwrap().clone().unwrap();
                 let authorized = ctl.items().visible(ctl.now()).any(|item| {
@@ -1993,6 +2045,11 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
                     .filter(|link| link.kind == "session")
                     .map(|link| link.target.clone())
                     .collect();
+                if case == PairedCase::Expired {
+                    return Some(
+                        json!({"success":false,"code":"remote_blocked","error":"The managed worker lease expired."}),
+                    );
+                }
                 if lose_delivery {
                     return Some(
                         json!({"success":false,"code":"rpc_delivery_unknown","error":"private-detail"}),
@@ -2007,20 +2064,69 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
     control.create_bot("Ada", None, None).unwrap();
     control.observe_bots();
     let item = add(&control, "Paired", None).await;
+    let launch = async |key: &str, resent: bool| {
+        let (mut args, mut call) = open(&item, key);
+        call.as_mut().unwrap().resent = resent;
+        args["device"] = json!("Desk");
+        args["folder"] = json!("/repo");
+        args["worktree"] = json!(true);
+        control.run("bot1", "momo_session_open", args, call).await
+    };
+    let rollbacks = || {
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, args)| {
+                m == "peerRequestOverride" && args["method"] == "host.item.worktree"
+            })
+            .count()
+    };
+    if case == PairedCase::Expired {
+        let result = launch("expired", false).await;
+        assert!(result.is_error, "{}", result.text);
+        let held = control.items().get(&item).unwrap().work.clone().unwrap();
+        assert_eq!(held.session.as_deref(), Some("/s/peer.jsonl"));
+        assert!(held.revoked && !held.released);
+        assert_eq!(count(&asked, "release", None), 1);
+        assert!(control.send_outbox.as_ref().unwrap().pending().is_empty());
+        assert_eq!(rollbacks(), 1);
+        assert!(launch("other", false).await.is_error);
+        let mut reused = world.clone();
+        reused["tabs"][3] = tab("other", json!({"device":"d1","sessionPath":held.session}));
+        crate::ports::apply_state(control.host.port(), 4, &reused.to_string()).unwrap();
+        assert!(launch("expired", true).await.is_error);
+        assert_eq!(rollbacks(), 1);
+        crate::ports::apply_state(control.host.port(), 5, &world.to_string()).unwrap();
+        let result = launch("expired", true).await;
+        let released = control.items().get(&item).unwrap().work.clone().unwrap();
+        assert!(released.released, "{}", result.text);
+        assert_eq!(released.generation, held.generation);
+        assert_eq!(rollbacks(), 2);
+        assert_eq!(count(&asked, "spawn", None), 1);
+        assert_eq!(count(&asked, "command", Some("prompt")), 1);
+        receiver.lock().unwrap().take();
+        control.host.port().close();
+        return;
+    }
     let mut attempts = vec![("failed", true)];
     if lose_rollback {
         attempts.extend([("different", false), ("failed", true)]);
     }
-    attempts.extend([("retry", lose_delivery), ("duplicate", false)]);
+    attempts.extend([
+        ("retry", lose_delivery || case == PairedCase::OfflineBind),
+        ("duplicate", false),
+    ]);
     for (index, (key, fails)) in attempts.into_iter().enumerate() {
-        let (mut args, mut call) = open(&item, key);
-        call.as_mut().unwrap().resent = key == "failed" && index > 0;
-        args["device"] = json!("Desk");
-        args["folder"] = json!("/repo");
-        args["worktree"] = json!(true);
-        let result = control.run("bot1", "momo_session_open", args, call).await;
+        let result = launch(key, key == "failed" && index > 0).await;
         assert_eq!(result.is_error, fails, "{}", result.text);
-        if key == "retry" && lose_delivery {
+        if key == "retry" && case == PairedCase::OfflineBind {
+            assert_eq!(count(&asked, "command", Some("prompt")), 0);
+            assert_eq!(control.send_outbox.as_ref().unwrap().pending().len(), 1);
+            control.redeliver_sends().await.unwrap();
+            control.redeliver_sends().await.unwrap();
+            assert_eq!(count(&asked, "command", Some("prompt")), 1);
+        } else if key == "retry" && lose_delivery {
             assert!(!result.text.contains("private-detail"));
             let pending = control.send_outbox.as_ref().unwrap().pending();
             assert_eq!(pending.len(), 1);
@@ -2032,13 +2138,7 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
         }
     }
     assert_eq!(count(&asked, "spawn", None), 2);
-    let rollbacks = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(m, args)| m == "peerRequestOverride" && args["method"] == "host.item.worktree")
-        .count();
-    assert_eq!(rollbacks, if lose_rollback { 2 } else { 1 });
+    assert_eq!(rollbacks(), if lose_rollback { 2 } else { 1 });
     assert_eq!(count(&asked, "command", Some("prompt")), 1);
     let linked = control
         .items()
@@ -2097,20 +2197,29 @@ async fn paired_item_launch(lose_rollback: bool, lose_delivery: bool) {
         )
         .await;
     assert!(!report.is_error, "{}", report.text);
-    assert!(
-        control
-            .items()
-            .get(&item)
-            .unwrap()
-            .events
-            .iter()
-            .any(|e| e.kind == "worker")
-    );
+    let worker_events = control
+        .items()
+        .get(&item)
+        .unwrap()
+        .events
+        .iter()
+        .filter(|event| event.kind == "worker")
+        .count();
+    assert_eq!(worker_events, 1);
     check.generation = 2;
     world["tabs"][3] = tab(&id, json!({"device":"d2","sessionPath":"/s/peer.jsonl"}));
     crate::ports::apply_state(control.host.port(), 5, &world.to_string()).unwrap();
     assert!(!control.owner_grants("d2", &id, &check));
     assert!(!control.owner_grants("d1", &id, &check));
+    if matches!(case, PairedCase::Normal | PairedCase::LostDelivery) {
+        // Losing the tab after a submission cannot turn the original request
+        // into a discard, even if its reply never arrived.
+        world["tabs"].as_array_mut().unwrap().pop();
+        crate::ports::apply_state(control.host.port(), 6, &world.to_string()).unwrap();
+        let _ = launch("retry", true).await;
+        assert_eq!(rollbacks(), 1);
+        assert_eq!(count(&asked, "spawn", None), 2);
+    }
     receiver.lock().unwrap().take();
     control.host.port().close();
 }
