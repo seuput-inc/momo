@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
+import nativeLabels from "../native/momo/crates/tauri-shell/src/native_labels.json" with { type: "json" };
 import { AGENT_POWERS_MIGRATION_PREF, AGENT_POWERS_MIGRATION_VERSION } from "../src/shared/agent-control";
 import { exitApp, launchApp, readRecords } from "./harness";
 
@@ -12,6 +13,9 @@ import { exitApp, launchApp, readRecords } from "./harness";
 // the agent may flip the agent-power switches. Stored off, "Let agents manage other sessions" decides: a sensitive
 // action (an auto-update switch) runs without a card while it is on and asks with it stored off; an action that
 // erases data (a saved session) asks either way; the agent-power switches are refused.
+
+/** The approval card's title, the copy the shell serves the core (`agentControl.appTitle`). */
+const CARD_TITLE = nativeLabels["agentControl.appTitle"].en;
 
 let app: ElectronApplication;
 let page: Page;
@@ -130,7 +134,7 @@ test("with full control and manage stored off a sensitive action asks with the c
 		.getByRole("button", { name: /Needs input/ })
 		.first()
 		.click({ timeout: 30_000 });
-	await expect(page.getByText("[Momo]").first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText(CARD_TITLE).first()).toBeVisible({ timeout: 30_000 });
 	await page.getByRole("button", { name: /^Deny/ }).first().click();
 	const refused = await denied;
 	expect(refused.isError).toBe(true);
@@ -142,7 +146,7 @@ test("with full control and manage stored off a sensitive action asks with the c
 		.getByRole("button", { name: /Needs input/ })
 		.first()
 		.click({ timeout: 30_000 });
-	await expect(page.getByText("[Momo]").first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText(CARD_TITLE).first()).toBeVisible({ timeout: 30_000 });
 	await page
 		.getByRole("button", { name: /^Approve/ })
 		.first()
@@ -171,7 +175,7 @@ test("with full control stored off a sensitive action runs without a card, a del
 	const changed = await app_("settings.toolsAutoUpdate", { value: false });
 	expect(changed.isError).toBe(false);
 	await expect.poll(() => storedPref("toolsAutoUpdate")).toBe(false);
-	await expect(page.getByText("[Momo]")).toHaveCount(0);
+	await expect(page.getByText(CARD_TITLE)).toHaveCount(0);
 
 	// Erasing a saved session asks whatever the switch says; a refusal runs nothing.
 	const erased = app_("sessions.delete", { sessionPath: path.join(profile, "agent", "never-saved.jsonl") });
@@ -179,7 +183,7 @@ test("with full control stored off a sensitive action runs without a card, a del
 		.getByRole("button", { name: /Needs input/ })
 		.first()
 		.click({ timeout: 30_000 });
-	await expect(page.getByText("[Momo]").first()).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByText(CARD_TITLE).first()).toBeVisible({ timeout: 30_000 });
 	await page.getByRole("button", { name: /^Deny/ }).first().click();
 	const refused = await erased;
 	expect(refused.isError).toBe(true);
@@ -200,5 +204,5 @@ test("by default (full control) erasing and sensitive actions run without a card
 	await expect.poll(() => storedPref("agentControlApprove")).toBe(true);
 	expect((await app_("cards.answer", {})).isError).toBe(true);
 	expect((await app_("credentials.read", {})).isError).toBe(true);
-	await expect(page.getByText("[Momo]")).toHaveCount(0);
+	await expect(page.getByText(CARD_TITLE)).toHaveCount(0);
 });
