@@ -5,6 +5,79 @@ use serde_json::{Value, json};
 use shell_preview::Viewport;
 use std::sync::Arc;
 
+/// The log timestamps come from the shell clock. Only fixed operation names
+/// cross this boundary, never command arguments, results or page data.
+pub(super) struct SurfaceChange {
+    wc: u64,
+    lock: tokio::sync::Mutex<()>,
+}
+
+pub(super) struct ChangeGuard<'a> {
+    _lock: tokio::sync::MutexGuard<'a, ()>,
+    wc: u64,
+    operation: &'a str,
+}
+
+impl Drop for ChangeGuard<'_> {
+    fn drop(&mut self) {
+        if cfg!(feature = "test-automation") {
+            crate::log::log(
+                "preview.surface.release",
+                json!({"wcId":self.wc,"op":self.operation}),
+            );
+        }
+    }
+}
+
+impl SurfaceChange {
+    pub(super) fn new(wc: u64) -> Self {
+        Self {
+            wc,
+            lock: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    pub(super) async fn lock<'a>(&'a self, operation: &'a str) -> ChangeGuard<'a> {
+        let operation = match operation {
+            "attach" | "detach" | "setBounds" | "setVisible" | "synchronize" | "close" => operation,
+            _ => "unknown",
+        };
+        let lock = self.lock.lock().await;
+        if cfg!(feature = "test-automation") {
+            crate::log::log(
+                "preview.surface.acquire",
+                json!({"wcId":self.wc,"op":operation}),
+            );
+        }
+        ChangeGuard {
+            _lock: lock,
+            wc: self.wc,
+            operation,
+        }
+    }
+
+    pub(super) async fn call<T, E>(
+        &self,
+        operation: &'static str,
+        request: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        if cfg!(feature = "test-automation") {
+            crate::log::log(
+                "preview.surface.call",
+                json!({"wcId":self.wc,"op":operation}),
+            );
+        }
+        let result = request.await;
+        if cfg!(feature = "test-automation") {
+            crate::log::log(
+                "preview.surface.reply",
+                json!({"wcId":self.wc,"op":operation,"ok":result.is_ok()}),
+            );
+        }
+        result
+    }
+}
+
 fn current(wc: u64) -> Result<(native::SurfaceKey, Option<u64>, f64), WireError> {
     let registry = runtime().registry.lock().expect("registry");
     let page = registry
@@ -71,7 +144,10 @@ async fn resize(
     win: Option<u64>,
     zoom: f64,
 ) -> Result<f64, WireError> {
-    let scale = super::native_scale(win).await?;
+    let scale = entry
+        .surface_change
+        .call("nativeScale", super::native_scale(win))
+        .await?;
     check(key)?;
     if !scale.is_finite()
         || scale <= 0.0
@@ -94,8 +170,11 @@ async fn resize(
             device_scale_factor: scale,
         };
         entry
-            .page
-            .resize(super::layout_metrics(viewport, zoom)?)
+            .surface_change
+            .call(
+                "Emulation.setDeviceMetricsOverride",
+                entry.page.resize(super::layout_metrics(viewport, zoom)?),
+            )
             .await
             .map_err(super::wire)?;
         check(key)?;
@@ -112,7 +191,10 @@ async fn painting(entry: &Entry, key: native::SurfaceKey, visible: bool) -> Resu
 }
 
 async fn detach(entry: &Entry, key: native::SurfaceKey) -> Result<(), WireError> {
-    surface::dispose(key).await?;
+    entry
+        .surface_change
+        .call("dispose", surface::dispose(key))
+        .await?;
     *entry.publisher.lock().expect("Preview publisher") = None;
     let (current, _, _) = current(key.wc)?;
     if current.view != key.view {
@@ -132,10 +214,15 @@ pub(super) async fn operation(
         super::close(pages, wc).await?;
         return Ok(json!({}));
     }
-    let _surface_change = entry.surface_change.lock().await;
+    let surface = &entry.surface_change;
+    let _surface_change = surface.lock(op).await;
     let (key, parent, zoom) = current(wc)?;
     if params["viewId"].as_u64() != Some(key.view) {
         return Err(WireError::new("gone", "Preview view identity changed"));
+    }
+    // A queued layout can win the lock ahead of the observer's UI task.
+    if !super::synchronize_pending(&entry).await {
+        return Err(WireError::new("gone", "Preview document changed"));
     }
     let args = &params["args"];
     match op {
@@ -163,21 +250,32 @@ pub(super) async fn operation(
             };
             let scale = resize(&entry, key, rect, Some(win), zoom).await?;
             if parent == Some(win) {
-                surface::bounds(key, native::Bounds { rect, scale }).await?;
-                surface::visible(key, visible && usable(rect)).await?;
+                surface
+                    .call(
+                        "bounds",
+                        surface::bounds(key, native::Bounds { rect, scale }),
+                    )
+                    .await?;
+                surface
+                    .call("visible", surface::visible(key, visible && usable(rect)))
+                    .await?;
             } else {
                 if parent.is_some() {
                     detach(&entry, key).await?;
                 }
-                let publisher = surface::attach(
-                    Arc::clone(pages),
-                    Arc::clone(&entry),
-                    key,
-                    win,
-                    native::Bounds { rect, scale },
-                    false,
-                )
-                .await?;
+                let publisher = surface
+                    .call(
+                        "attach",
+                        surface::attach(
+                            Arc::clone(pages),
+                            Arc::clone(&entry),
+                            key,
+                            win,
+                            native::Bounds { rect, scale },
+                            false,
+                        ),
+                    )
+                    .await?;
                 let stored = {
                     let registry = runtime().registry.lock().expect("registry");
                     if registry.page(wc).is_some_and(|page| {
@@ -192,10 +290,12 @@ pub(super) async fn operation(
                     }
                 };
                 if !stored {
-                    let _ = surface::dispose(key).await;
+                    let _ = surface.call("dispose", surface::dispose(key)).await;
                     return Err(WireError::new("gone", "Preview document changed"));
                 }
-                surface::visible(key, visible && usable(rect)).await?;
+                surface
+                    .call("visible", surface::visible(key, visible && usable(rect)))
+                    .await?;
             }
             painting(&entry, key, visible && usable(rect)).await?;
             if visible && usable(rect) {
@@ -221,11 +321,20 @@ pub(super) async fn operation(
             if let Some(win) = parent {
                 let scale = resize(&entry, key, rect, Some(win), zoom).await?;
                 if !usable(rect) {
-                    surface::visible(key, false).await?;
+                    surface
+                        .call("visible", surface::visible(key, false))
+                        .await?;
                 }
-                surface::bounds(key, native::Bounds { rect, scale }).await?;
+                surface
+                    .call(
+                        "bounds",
+                        surface::bounds(key, native::Bounds { rect, scale }),
+                    )
+                    .await?;
                 if usable(rect) {
-                    surface::visible(key, visible).await?;
+                    surface
+                        .call("visible", surface::visible(key, visible))
+                        .await?;
                 }
             }
             entry.document.lock().expect("Preview document").layout = Some(ViewLayout {
@@ -248,7 +357,9 @@ pub(super) async fn operation(
                 .ok_or_else(|| WireError::new("invalid", "Preview view layout missing"))?
                 .bounds;
             if parent.is_some() {
-                surface::visible(key, visible && usable(rect)).await?;
+                surface
+                    .call("visible", surface::visible(key, visible && usable(rect)))
+                    .await?;
             }
             entry.document.lock().expect("Preview document").layout = Some(ViewLayout {
                 bounds: rect,

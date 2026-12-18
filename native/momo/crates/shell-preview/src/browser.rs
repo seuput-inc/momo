@@ -58,6 +58,9 @@ pub struct Credentials {
 pub trait NavigationHandler: Send + Sync {
     fn allow(&self, navigation: Navigation) -> Pin<Box<dyn Future<Output = bool> + Send>>;
 
+    /// Diagnostic only. An expired decision always aborts the intercepted request.
+    fn navigation_expired(&self, _session: &str, _request: &str) {}
+
     /// Asks the person for a server's credentials; `None` cancels the challenge (the page shows the server's 401).
     fn authenticate(
         &self,
@@ -1210,18 +1213,22 @@ async fn policy_event(
                 && document
                 && let Some(handler) = handler
             {
+                let session = event
+                    .session_id
+                    .as_deref()
+                    .ok_or_else(|| Error::new("cdp", "Missing navigation session"))?;
                 let navigation = Navigation {
-                    session_id: event
-                        .session_id
-                        .clone()
-                        .ok_or_else(|| Error::new("cdp", "Missing navigation session"))?,
+                    session_id: session.to_owned(),
                     frame_id: string_field(&event.params, "frameId")?,
                     request_id: id.clone(),
                     url: url.to_owned(),
                 };
                 allowed = tokio::time::timeout(Duration::from_secs(2), handler.allow(navigation))
                     .await
-                    .unwrap_or(false);
+                    .unwrap_or_else(|_| {
+                        handler.navigation_expired(session, &id);
+                        false
+                    });
             }
             if allowed && let Some(requests) = requests {
                 let target = target
@@ -1312,6 +1319,30 @@ mod tests {
                 Box::pin(async { false })
             }
         }
+        assert_aborted(Arc::new(DenyRedirect)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_navigation_reports_the_hop_and_still_aborts_at_two_seconds() {
+        #[derive(Default)]
+        struct Waiting(AtomicBool);
+        impl NavigationHandler for Waiting {
+            fn allow(&self, _: Navigation) -> Pin<Box<dyn Future<Output = bool> + Send>> {
+                Box::pin(std::future::pending())
+            }
+            fn navigation_expired(&self, session: &str, request: &str) {
+                assert_eq!((session, request), ("page", "second"));
+                assert!(!self.0.swap(true, Ordering::SeqCst));
+            }
+        }
+        let waiting = Arc::new(Waiting::default());
+        let started = tokio::time::Instant::now();
+        assert_aborted(waiting.clone()).await;
+        assert_eq!(started.elapsed(), Duration::from_secs(2));
+        assert!(waiting.0.load(Ordering::SeqCst));
+    }
+
+    async fn assert_aborted(handler: Arc<dyn NavigationHandler>) {
         let (transport, peer) = connected(Duration::from_secs(10));
         let (read, mut write) = tokio::io::split(peer);
         let mut read = BufReader::new(read);
@@ -1328,7 +1359,7 @@ mod tests {
             policy_event(
                 &transport,
                 &event,
-                Some(&DenyRedirect),
+                Some(handler.as_ref()),
                 &initializations,
                 None,
             )
