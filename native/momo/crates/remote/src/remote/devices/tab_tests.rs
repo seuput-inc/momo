@@ -208,6 +208,22 @@ impl Recorder {
             .collect()
     }
 
+    fn failed_open(&self) -> Value {
+        self.outs()
+            .into_iter()
+            .find_map(|out| match out {
+                Out::Log {
+                    step: "failed",
+                    mut details,
+                } => {
+                    assert!(details.remove("ms").is_some_and(|v| v.is_u64()));
+                    Some(Value::Object(details))
+                }
+                _ => None,
+            })
+            .expect("failed open diagnostic")
+    }
+
     fn clear(&self) {
         self.outs.lock().unwrap().clear();
     }
@@ -971,6 +987,10 @@ async fn hands_the_hosts_refusals_of_a_session_to_the_pool_never_an_error_tab() 
     r.tab.restart(None, Some("/s/held.jsonl".into()));
     settle().await;
     assert_eq!(r.out.events("shownElsewhere"), vec![holder]);
+    assert_eq!(
+        r.out.failed_open(),
+        json!({"step":"open","code":"session_open_in_tab","holder":true})
+    );
     let r = rig();
     r.link.handle(
         "tab.open",
@@ -982,7 +1002,33 @@ async fn hands_the_hosts_refusals_of_a_session_to_the_pool_never_an_error_tab() 
     r.tab.restart(None, Some("/s/held.jsonl".into()));
     settle().await;
     assert_eq!(r.out.events("shownElsewhere"), vec![Value::Null]);
+    assert_eq!(
+        r.out.failed_open(),
+        json!({"step":"open","code":"session_open_in_tab","holder":false})
+    );
     assert!(!r.out.status_names().contains(&"error".to_owned()));
+}
+
+#[tokio::test]
+async fn a_failed_acquisition_keeps_the_tab_and_logs_only_a_known_reason() {
+    for (code, expected) in [
+        ("session_mutating", "session_mutating"),
+        ("session_start_failed", "session_start_failed"),
+        ("session_registration_failed", "session_registration_failed"),
+        ("private_host_data", "unknown"),
+    ] {
+        let r = rig();
+        // A native code wins even if the host quoted an older refusal while reporting this one.
+        let message =
+            "Could not open /private/session for account X after [session_open_in_tab] busy";
+        r.link.handle("tab.open", fail(code, message));
+        r.tab.restart(None, Some("/private/session".into()));
+        settle().await;
+        assert_eq!(r.tab.status(), "error");
+        assert_eq!(r.tab.status_payload()["message"], message);
+        assert!(r.out.events("shownElsewhere").is_empty());
+        assert_eq!(r.out.failed_open(), json!({"step":"open","code":expected}));
+    }
 }
 
 #[tokio::test]

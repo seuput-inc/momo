@@ -732,6 +732,24 @@ mod peer_tests {
             )
             .await;
         assert_eq!(duplicate["error"]["code"], "session_open_in_tab");
+        let removing = bot.join("removing");
+        std::fs::create_dir(&removing).unwrap();
+        peer::test_removing(removing.canonicalize().unwrap()).await;
+        let refused = wire
+            .request("tab.open", json!({"rtab":"r4","cwd":removing,"fresh":true}))
+            .await;
+        assert_eq!(
+            (&refused["error"]["code"], &duplicate["error"]["holder"]),
+            (
+                &json!("worktree_removing"),
+                &json!({"device":wire.peer,"rtab":"r1","name":""})
+            )
+        );
+        assert!(refused["error"].get("holder").is_none());
+        for rtab in ["r3", "r4"] {
+            let start = wire.request("tab.start", json!({"rtab":rtab})).await;
+            assert_eq!(start["error"]["code"], "unknown_tab");
+        }
         let denied = wire
             .request(
                 "tab.command",

@@ -327,7 +327,7 @@ async fn native_tab_binds_only_a_pinned_host_and_drops_its_events_on_close() {
     use crate::remote::devices;
     use crate::server::Scope;
     let dir = tempfile::tempdir().unwrap();
-    let (events, _keep, _frames) = Events::capture();
+    let (events, _keep, mut frames) = Events::capture();
     let call = |params: Value| Call {
         params: serde_json::value::to_raw_value(&params).unwrap(),
         bin: None,
@@ -384,9 +384,19 @@ async fn native_tab_binds_only_a_pinned_host_and_drops_its_events_on_close() {
     let event = json!({"rtab":"saved-child","name":"status","arg":{"status":"ready","statusPayload":{},"kind":"agent","cwd":"/real/work","processAlive":true,"omp":"a"}});
     link_event(u64::MAX, &event);
     assert_eq!(tab.status(), "asleep");
+    // Begin waiting on the link, then deliver the host's ready status.
+    tab.start();
+    tokio::task::yield_now().await;
     link_event(client, &event);
     assert_eq!(tab.status(), "ready");
     assert_eq!(tab.cwd(), "/real/work");
+    let logs: Vec<_> = std::iter::from_fn(|| frames.try_recv().ok())
+        .map(|frame| serde_json::from_slice::<Value>(&frame.into_parts().0).unwrap())
+        .filter(|frame| frame["event"] == "remote.tab.log")
+        .collect();
+    assert_eq!(logs.len(), 1);
+    assert_eq!(logs[0]["data"]["step"], "ready");
+    assert_eq!(logs[0]["data"]["tab"], handle);
     devices.unlink(peer);
     link();
     let next = devices.inner().clients[peer].id;

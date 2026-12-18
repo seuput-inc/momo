@@ -2716,6 +2716,65 @@ async fn account_admission_checks_the_callers_tab_and_rechecks_a_question_before
 }
 
 #[tokio::test]
+async fn a_phone_follows_its_computers_remote_tab_without_changing_the_desktops_focus() {
+    let mut main = Main::start(opts()).await;
+    main.answer = Box::new(|q, item| match q {
+        "selfDevice" => json!("this-computer"),
+        _ => default_answer(q, item),
+    });
+    main.call(
+        "seed",
+        json!({"tabs":[
+            {"tab":"desktop","win":1,"device":"host","sessionFile":"native-id"},
+            {"tab":"phone","win":-7,"device":"host","sessionFile":"journal-ref"},
+            {"tab":"elsewhere","win":2,"device":"other","sessionFile":"journal-ref"}
+        ]}),
+    )
+    .await;
+    main.feed(
+        "phone",
+        "shownElsewhere",
+        json!({"device":"this-computer","rtab":"desktop","name":""}),
+    )
+    .await;
+    let changes = main.sends("TAB_LIST_CHANGED");
+    let redirects: Vec<_> = changes
+        .iter()
+        .filter(|(_, data)| data["shown"].is_object())
+        .collect();
+    assert_eq!(redirects.len(), 1);
+    let (wins, data) = redirects[0];
+    assert_eq!(wins, &[-7]);
+    assert_eq!(data["closed"], json!(["phone"]));
+    assert_eq!(data["shown"], json!({"tabId":"desktop"}));
+    assert_eq!(data["tabs"][0]["tabId"], "desktop");
+    assert_eq!(data["tabs"][0]["shared"], true);
+    assert_eq!(main.owner("native-id", Some("host")).await["winId"], 1);
+    assert_eq!(main.asks("spawn"), 0);
+}
+
+#[tokio::test]
+async fn an_old_hosts_unnamed_refusal_carries_the_file_for_a_manual_retry() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "seed",
+        json!({"tabs":[
+            {"tab":"phone","win":-7,"kind":"chat","device":"host","sessionFile":"native-id"}
+        ]}),
+    )
+    .await;
+    main.feed("phone", "shownElsewhere", Value::Null).await;
+    let (wins, data) = main.sends("TAB_LIST_CHANGED").pop().unwrap();
+    assert_eq!(wins, [-7]);
+    assert_eq!(data["closed"], json!(["phone"]));
+    assert_eq!(
+        data["shown"],
+        json!({"host":"host","sessionPath":"native-id","kind":"chat"})
+    );
+    assert_eq!(main.asks("spawn"), 0);
+}
+
+#[tokio::test]
 async fn a_paired_window_can_spawn_in_an_explicit_host_worktree_without_a_desktop_cwd() {
     let mut main = Main::start(opts()).await;
     main.acquire("previous", -7, None, true).await;

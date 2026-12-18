@@ -1304,6 +1304,18 @@ pub(crate) async fn test_owner(
     .unwrap()
 }
 #[cfg(test)]
+pub(crate) async fn test_removing(path: std::path::PathBuf) {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            ctx.unwrap()
+                .with(|p| p.desktop.as_mut().unwrap().removing.insert(path))
+        })
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(test)]
 pub(crate) async fn test_worker_bridge(peer: String, rtab: String) {
     on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move {
