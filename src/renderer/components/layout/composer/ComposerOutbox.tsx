@@ -1,6 +1,6 @@
 /**
  * What this session's person sent while the link to the computer was down, waiting in the outbox (stores/outbox.ts)
- * until lib/outbox-delivery.ts sends it: "Will send when connected", then one chip per message or answer, oldest
+ * until lib/outbox-delivery.ts sends it: the reason for waiting, then one chip per message or answer, oldest
  * first. A message's pencil puts it back in the field (ahead of any draft) and takes it out of the outbox, its × takes
  * it back for good; an answer's × takes it back and puts the question's card up again. One the computer refused says
  * why and offers to try again; what follows it waits until then.
@@ -8,16 +8,36 @@
  * ONE 36 px row at the top of the composer box, like the paused queue (`ComposerRestoredQueue`): the chips scroll
  * sideways. Nothing is drawn while nothing waits.
  */
-import { AlertTriangle, CloudOff, MessageCircleQuestion, Pencil, RotateCcw, Send } from "lucide-react";
-import { useMemo } from "react";
+import { AlertTriangle, Clock3, CloudOff, MessageCircleQuestion, Pencil, RotateCcw, Send } from "lucide-react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useT } from "../../../lib/i18n";
+import { useSendsHeld } from "../../../lib/outbox-delivery";
 import { queueChipLabel } from "../../../lib/queue-chip";
 import { type OutboxItem, outboxFor, outboxSession, useOutboxStore } from "../../../stores/outbox";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { modelSelectionState, onModelSelectionChange } from "../../../stores/tab-runtime";
 import { pushTabExtensionUiRequest, useTabsStore } from "../../../stores/tabs";
 import { Chip, IconButton, Tooltip } from "../../common";
 
-function OutboxChip({ item, tabId, onSettled }: { item: OutboxItem; tabId: string; onSettled: () => void }) {
+type WaitReason = "offline" | "reselect" | "waiting";
+const waitIcon = { offline: CloudOff, reselect: AlertTriangle, waiting: Clock3 };
+const waitLabel = {
+	offline: "outbox.label",
+	reselect: "ipcError.model_selection_unconfirmed",
+	waiting: "outbox.waiting",
+} as const;
+
+function OutboxChip({
+	item,
+	tabId,
+	reason,
+	onSettled,
+}: {
+	item: OutboxItem;
+	tabId: string;
+	reason: WaitReason;
+	onSettled: () => void;
+}) {
 	const t = useT();
 	const drop = useOutboxStore(state => state.drop);
 	const patch = useOutboxStore(state => state.patch);
@@ -33,9 +53,15 @@ function OutboxChip({ item, tabId, onSettled }: { item: OutboxItem; tabId: strin
 				? Send
 				: send.kind === "answer"
 					? MessageCircleQuestion
-					: CloudOff;
+					: reason === "offline"
+						? CloudOff
+						: Clock3;
 	const stateWord =
-		item.state === "failed" ? t("outbox.failed", { error: item.error ?? "" }) : t(`outbox.${item.state}`);
+		item.state === "failed"
+			? t("outbox.failed", { error: item.error ?? "" })
+			: item.state === "sending"
+				? t("outbox.sending")
+				: t(reason === "offline" ? "outbox.held" : waitLabel[reason]);
 	return (
 		<Chip
 			as="li"
@@ -99,7 +125,6 @@ function OutboxChip({ item, tabId, onSettled }: { item: OutboxItem; tabId: strin
 }
 
 export function ComposerOutbox({ onSettled }: { onSettled: () => void }) {
-	const t = useT();
 	const tabId = useRuntimeTabId() ?? useTabsStore.getState().activeTabId;
 	const session = useTabsStore(state => {
 		const tab = state.tabs.find(entry => entry.id === tabId);
@@ -109,24 +134,45 @@ export function ComposerOutbox({ onSettled }: { onSettled: () => void }) {
 	const saved = useOutboxStore(state => state.saved);
 	const items = useMemo(() => (session ? outboxFor(all, session) : []), [all, session]);
 	if (!tabId || items.length === 0) return null;
+	return <OutboxRow items={items} onSettled={onSettled} saved={saved} tabId={tabId} />;
+}
+
+function OutboxRow({
+	items,
+	onSettled,
+	saved,
+	tabId,
+}: {
+	items: OutboxItem[];
+	onSettled: () => void;
+	saved: boolean;
+	tabId: string;
+}) {
+	const t = useT();
+	const offline = useSendsHeld(tabId);
+	const selection = useSyncExternalStore(onModelSelectionChange, () => modelSelectionState(tabId));
+	const reselect = items[0].state === "held" && items[0].send.kind === "message" && selection === "unconfirmed";
+	const reason = offline ? "offline" : reselect ? "reselect" : "waiting";
+	const WaitIcon = waitIcon[reason];
+	const label = t(waitLabel[reason]);
 	return (
 		<section
-			aria-label={t("outbox.label")}
+			aria-label={label}
 			className="omp-composer-outbox flex h-9 shrink-0 items-center gap-2 pr-2 pl-3 pt-1 [--hit-gap-x:8px] [--hit-gap-y:4px]"
 			data-composer-outbox
 		>
 			<ul
-				aria-label={t("outbox.label")}
+				aria-label={label}
 				className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto [scrollbar-width:none]"
 			>
 				<li className="inline-flex shrink-0 items-center gap-1.5 text-sc-xs" data-outbox-note>
-					<CloudOff aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-warning)" />
+					<WaitIcon aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-warning)" />
 					<span className="whitespace-nowrap text-(--sc-text-secondary)" role="status">
-						{saved ? t("outbox.label") : t("outbox.notKept")}
+						{!saved && offline ? t("outbox.notKept") : label}
 					</span>
 				</li>
 				{items.map(item => (
-					<OutboxChip item={item} key={item.id} onSettled={onSettled} tabId={tabId} />
+					<OutboxChip item={item} key={item.id} onSettled={onSettled} reason={reason} tabId={tabId} />
 				))}
 			</ul>
 		</section>

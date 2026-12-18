@@ -784,6 +784,7 @@ export const ko: Record<string, string> = {
 	"input.refreshFailed": "세션 기록을 새로고침하지 못했어요",
 	"outbox.label": "연결되면 보낼게요",
 	"outbox.notKept": "연결되면 보낼게요 (브라우저 저장 공간이 가득 차서 페이지를 새로고침하면 사라져요)",
+	"outbox.waiting": "전송 대기 중",
 	"outbox.held": "연결을 기다리는 중",
 	"outbox.sending": "보내는 중",
 	"outbox.failed": "보내지 못했어요: {error}",

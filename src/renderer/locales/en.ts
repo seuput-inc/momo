@@ -788,6 +788,7 @@ export const en: Record<string, string> = {
 	"input.refreshFailed": "Couldn't refresh the transcript",
 	"outbox.label": "Will send when connected",
 	"outbox.notKept": "Will send when connected (not kept if this page reloads: the browser's storage is full)",
+	"outbox.waiting": "Waiting to send",
 	"outbox.held": "Waiting for the connection",
 	"outbox.sending": "Sending",
 	"outbox.failed": "Not sent: {error}",

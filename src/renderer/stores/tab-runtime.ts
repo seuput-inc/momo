@@ -25,12 +25,25 @@ import { deferTurn, tabForCommand, tabReady } from "./tab-ready-gate";
 import { createTodoStore } from "./todo";
 import { createToolsStore } from "./tools";
 
+// The outbox can stay mounted across a disconnect, a retry and a late receipt.
+const selectionListeners = new Set<() => void>();
+export function onModelSelectionChange(listener: () => void): () => void {
+	selectionListeners.add(listener);
+	return () => selectionListeners.delete(listener);
+}
+function notifySelectionChange() {
+	for (const listener of selectionListeners) listener();
+}
+
 // A backend switch can replace the runtime. A send made during it waits on either side of the handoff.
 const switching = new Map<string, Promise<void>>();
 export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 	switching.set(tabId, until);
+	notifySelectionChange();
 	const release = () => {
-		if (switching.get(tabId) === until) switching.delete(tabId);
+		if (switching.get(tabId) !== until) return;
+		switching.delete(tabId);
+		notifySelectionChange();
 	};
 	void until.then(release, release);
 }
@@ -42,10 +55,16 @@ export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 type ModelRequest = { reconcile?: () => Promise<void> };
 const modelRequests = new WeakMap<SessionRuntime, ModelRequest[]>();
 
+/** While the picker still owns the reply there is nothing for the person to do. */
+export function modelSelectionState(tabId: string): "applying" | "unconfirmed" | null {
+	if (switching.has(tabId)) return "applying";
+	const runtime = sessionRuntime(tabId);
+	return runtime && modelRequests.has(runtime) ? "unconfirmed" : null;
+}
+
 /** Background delivery must leave the item editable until the tab can accept a turn. */
 export function modelSelectionPending(tabId: string): boolean {
-	const runtime = sessionRuntime(tabId);
-	return switching.has(tabId) || (runtime !== null && modelRequests.has(runtime));
+	return modelSelectionState(tabId) !== null;
 }
 
 export function beginModelRequest(tabId: string) {
@@ -58,6 +77,11 @@ export function beginModelRequest(tabId: string) {
 	if (runtime) modelRequests.set(runtime, pending);
 	const current = () =>
 		runtime !== null && sessionRuntime(tabId) === runtime && modelRequests.get(runtime)?.at(-1) === token;
+	const clear = () => {
+		if (!runtime) return;
+		modelRequests.delete(runtime);
+		notifySelectionChange();
+	};
 	return {
 		current,
 		// A late success may be hidden behind a newer pick. Only a refusal
@@ -70,13 +94,13 @@ export function beginModelRequest(tabId: string) {
 			if (!runtime || modelRequests.get(runtime) !== pending) return;
 			if (committed) {
 				// A confirmed latest pick supersedes every earlier host mutation.
-				if (current()) modelRequests.delete(runtime);
+				if (current()) clear();
 				return;
 			}
 			const wasCurrent = current();
 			const index = pending.indexOf(token);
 			if (index !== -1) pending.splice(index, 1);
-			if (!pending.length) modelRequests.delete(runtime);
+			if (!pending.length) clear();
 			else if (wasCurrent) void pending.at(-1)?.reconcile?.();
 		},
 	};

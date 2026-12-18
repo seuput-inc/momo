@@ -14,7 +14,8 @@ import * as sessionHydration from "../../../hooks/session-hydration";
 import { resetSessionSurface } from "../../../hooks/use-session-switch";
 import { filePickInProgress } from "../../../lib/file-pick";
 import { clearHistoryImages, rememberHistoryImages } from "../../../lib/history-images";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
+import { installOutboxDelivery } from "../../../lib/outbox-delivery";
 import { expandPasteMarkers, pasteMarkerText, storePaste } from "../../../lib/paste-blobs";
 import { METER_BARS, recordAndTranscribe, STOP_TAIL_MS, stopVoiceRecording } from "../../../lib/voice";
 import { advance, requestFrame, useTimeoutClock } from "../../../test-support/clock";
@@ -35,7 +36,9 @@ import { useMessagesStore } from "../../../stores/messages";
 import { useModelStore } from "../../../stores/model";
 import { useNextPromptStore } from "../../../stores/next-prompt";
 import { useOrchestrationStore } from "../../../stores/orchestration";
+import { useOutboxStore } from "../../../stores/outbox";
 import { useQueueStore } from "../../../stores/queue";
+import { useRemoteStore } from "../../../stores/remote";
 import { useSessionStore } from "../../../stores/session";
 import {
 	SessionRuntimeProvider,
@@ -407,9 +410,15 @@ describe("InputArea queue shorthand submit", () => {
 		"late success last",
 		"late success but read fails",
 		"lost ack",
+		"paired outbox",
 	];
 	it.each(pickerScenarios)("routes Enter from Neon through overlapping picker requests (%s)", async scenario => {
 		useTimeoutClock();
+		const paired = scenario === "paired outbox";
+		if (paired) {
+			await loadLocale("ko");
+			setLanguageOverride("ko");
+		}
 		await mount(true);
 		const neon = { id: "gemini-4-neon", provider: "google", name: "Gemini 4 Neon" };
 		const sol = { id: "gpt-6.2-sol", provider: "openai-codex", name: "GPT-6.2 Sol" };
@@ -432,6 +441,7 @@ describe("InputArea queue shorthand submit", () => {
 		});
 		Object.assign(window.omp, {
 			accounts: { list: async () => ({ accounts, revision: 1 }) },
+			accountTarget: () => ({ accounts: window.omp.accounts }),
 			tabs: { setSelection },
 			orchestration: {
 				get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }),
@@ -442,8 +452,24 @@ describe("InputArea queue shorthand submit", () => {
 		const late = scenario.startsWith("late success");
 		const failedRead = scenario === "late success but read fails";
 		const sends: string[] = [];
+		const deliveries: (string | undefined)[] = [];
+		let attempts = 0;
+		const link = (state: "online" | "offline") =>
+			useRemoteStore.setState({
+				state: { hosts: [{ deviceId: "studio", name: "Studio", state }] } as ReturnType<
+					typeof useRemoteStore.getState
+				>["state"],
+			});
+		const stop = paired ? installOutboxDelivery() : undefined;
 		const command = window.omp.rpc.commandForTab;
 		window.omp.rpc.commandForTab = async (id, cmd, timeout) => {
+			if (paired && cmd.type === "set_model") {
+				expect(cmd).toMatchObject({ accountId: "codex", modelId: sol.id });
+				live = accounts[1];
+				await (++attempts === 1 ? first : second).promise;
+				return ok();
+			}
+			if (paired && cmd.type === "prompt") deliveries.push(cmd.deliveryId);
 			if (late && cmd.type === "get_state") {
 				await read.promise;
 				if (failedRead) throw new Error("offline");
@@ -467,15 +493,57 @@ describe("InputArea queue shorthand submit", () => {
 		const queued = scenario.startsWith("return");
 		try {
 			await act(async () => {
+				if (paired) {
+					link("online");
+					useTabsStore.setState(({ tabs }) => ({ tabs: [{ ...tabs[0], device: "studio" }] }));
+				}
 				useModelStore.setState({ accountId: live.id, model: neon });
 				useSessionStore.setState({ isStreaming: queued });
 				picker.render(
 					<I18nProvider>
-						<CoordinatorModelPicker />
+						<SessionRuntimeProvider runtime={sessionRuntime("t0")!}>
+							<CoordinatorModelPicker />
+						</SessionRuntimeProvider>
 					</I18nProvider>,
 				);
 			});
 			await pick("openai", sol.id);
+			if (paired) {
+				expect(attempts).toBe(1);
+				await act(async () => {
+					link("offline");
+					useUiStore.getState().closeModelPicker();
+				});
+				await typeInto(findTextarea(), "keep");
+				await enter();
+				const id = useOutboxStore.getState().items[0].id;
+				const tray = () => document.querySelector("[data-composer-outbox]")!;
+				const note = () => tray().querySelector("[data-outbox-note]")?.textContent;
+				expect(note()).toBe("연결되면 보낼게요");
+				expect(tray().textContent).toContain("연결을 기다리는 중");
+				await act(async () => {
+					link("online");
+					// The host installed the new model. Hydration alone is not the lost receipt.
+					useModelStore.setState({ accountId: live.id, model: sol });
+				});
+				await advance(30 * 60_000);
+				expect(sends).toEqual([]);
+				expect(note()).toBe("모델을 다시 선택해 주세요.");
+				expect(tray().textContent).not.toContain("연결");
+				expect(tray().getAttribute("aria-label")).toBe(note());
+				await pick("openai", sol.id);
+				expect(attempts).toBe(2);
+				expect(note()).toBe("전송 대기 중");
+				expect(tray().textContent).not.toContain("다시 선택");
+				expect(tray().textContent).not.toContain("연결");
+				expect(sends).toEqual([]);
+				await act(async () => second.resolve(true));
+				await advance(4000);
+				expect(sends).toEqual(["codex/gpt-6.2-sol/keep"]);
+				expect(deliveries).toEqual([id]);
+				expect(tray()).toBeNull();
+				return;
+			}
 			if (queued) await act(async () => useSessionStore.setState({ isStreaming: false }));
 			expect(setSelection).toHaveBeenCalledOnce();
 			await typeInto(findTextarea(), "keep");
@@ -543,8 +611,14 @@ describe("InputArea queue shorthand submit", () => {
 			await act(async () => {
 				first.resolve(false);
 				second.resolve(false);
+				stop?.();
 				picker.unmount();
 				host.remove();
+				if (paired) {
+					useRemoteStore.getState().reset();
+					useOutboxStore.getState().reset();
+					setLanguageOverride(null);
+				}
 				useUiStore.getState().closeModelPicker();
 				useAccountsStore.getState().reset();
 				useOrchestrationStore.getState().reset();
