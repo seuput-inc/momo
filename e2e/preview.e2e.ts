@@ -26,6 +26,11 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 			response.destroy();
 			return;
 		}
+		if (request.url === "/redirect") {
+			response.writeHead(200, { "Content-Type": "text/html" });
+			response.end(`<!doctype html><title>Redirecting</title><body onload="location.href='/edit'">`);
+			return;
+		}
 		if (request.url === "/edit") {
 			response.writeHead(200, { "Content-Type": "text/html" });
 			response.end('<!doctype html><title>Edit fixture</title><input id=field aria-label="Field">');
@@ -109,7 +114,8 @@ test("@smoke isolated Preview loads a local HTTP page without shell privileges",
 		).toBe(false);
 		// The application menu's edit commands (Cmd/Ctrl+A, C, V, X, Z) act on the Preview view that holds the window's
 		// native keyboard focus, as Electron's menu roles act on the focused webContents, not on the window's own page.
-		await page.getByRole("combobox", { name: "Preview URL" }).fill(`${url}edit`);
+		// The redirect's Fetch pause must reach policy while the first document's title read is pending.
+		await page.getByRole("combobox", { name: "Preview URL" }).fill(`${url}redirect`);
 		await page.getByRole("combobox", { name: "Preview URL" }).press("Enter");
 		await expect(page.locator("[data-preview-status]")).toHaveText("Edit fixture");
 		expect(await inspect({ run: "eval", code: "location.href" })).toBe(`${url}edit`);
