@@ -434,7 +434,13 @@ impl Service {
 
     async fn unit_inspect(&self) -> Result<ServiceUnit, Failure> {
         match &self.unit {
-            Some(unit) => Ok(unit.inspect(&self.owned_paths()).await),
+            Some(unit) => {
+                let observed = unit.inspect(&self.owned_paths()).await;
+                observed
+                    .check_folder(self.state().data_dir.as_deref())
+                    .map_err(Failure::step)?;
+                Ok(observed)
+            }
             None => {
                 serde_json::from_value(self.ask("unit", false, json!({ "op": "inspect" })).await?)
                     .map_err(|error| Failure::step(error.to_string()))
@@ -442,11 +448,11 @@ impl Service {
         }
     }
 
-    async fn unit_remove(&self) -> Result<(), Failure> {
+    async fn unit_remove(&self, observed: &ServiceUnit) -> Result<(), Failure> {
         match &self.unit {
             Some(unit) => {
                 let state = self.state();
-                unit.remove(state.data_dir.as_deref(), state.binary.as_deref())
+                unit.remove(observed, state.data_dir.as_deref(), state.binary.as_deref())
                     .await
                     .map_err(Failure::step)
             }
@@ -593,7 +599,10 @@ impl Service {
         }
         let unit = self.unit_inspect().await?;
         if unit.installed && !unit.ours {
-            self.remove_unit().await?;
+            if !server_was_up && unit.dormant_logon(self.state().data_dir.as_deref()) {
+                return Ok(());
+            }
+            self.remove_unit(&unit).await?;
         } else if unit.installed || !server_was_up {
             return Ok(());
         }
@@ -610,6 +619,11 @@ impl Service {
     /// connected is wired into its real agent dir by the very same command. It runs isolated: the service host it may
     /// start outlives Momo by design, and must not hold any handle of Momo's.
     async fn setup(&self, bin: &str, terminal: bool) -> Result<(), Failure> {
+        // Enabling terminal integration also runs setup, without the wiring pass's
+        // take_over. Check the current registration before either path can repoint it.
+        if !self.deps.no_service && self.deps.platform == "win32" && self.unit.is_some() {
+            self.unit_inspect().await?;
+        }
         let mut args: Vec<String> = ["setup", "--yes", "--agent", "omp"]
             .map(str::to_owned)
             .to_vec();
@@ -836,8 +850,8 @@ impl Service {
     }
 
     /// Remove ai-memory's unit (its server goes with it) and wait for the server to stop answering.
-    async fn remove_unit(&self) -> Result<(), Failure> {
-        self.unit_remove().await?;
+    async fn remove_unit(&self, observed: &ServiceUnit) -> Result<(), Failure> {
+        self.unit_remove(observed).await?;
         let deadline = self.now() + self.deps.health_wait_ms as i64;
         while self.healthy().await {
             if self.now() >= deadline {
@@ -856,7 +870,7 @@ impl Service {
             self.step_to("purge");
             let unit = self.unit_inspect().await?;
             if unit.installed && unit.ours {
-                self.remove_unit().await?;
+                self.remove_unit(&unit).await?;
             } else if unit.installed || self.healthy().await {
                 return Err(Failure::step(
                     "Cannot delete data while another memory service is active.",

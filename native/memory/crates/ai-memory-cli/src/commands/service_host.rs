@@ -102,7 +102,11 @@ fn processes(
     kind: sysinfo::ProcessRefreshKind,
 ) -> Result<sysinfo::System> {
     let own = sysinfo::Pid::from_u32(std::process::id());
-    ids.push(own);
+    // sysinfo consumes the updated bit once per requested PID. Asking
+    // twice removes the supervisor as stale during its own birth probe.
+    if !ids.contains(&own) {
+        ids.push(own);
+    }
     let mut table = sysinfo::System::new();
     table.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&ids), true, kind);
     anyhow::ensure!(
@@ -660,6 +664,13 @@ mod windows {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn supervisor_can_probe_its_own_birth_before_writing_the_first_record() {
+        let own = sysinfo::Pid::from_u32(std::process::id());
+        let table = processes(vec![own], sysinfo::ProcessRefreshKind::new()).unwrap();
+        assert_ne!(table.process(own).unwrap().start_time(), 0);
+    }
 
     /// A clean exit stops the host; failures restart it after the delay; a
     /// server that keeps failing quickly stops it on the fifth, and one that

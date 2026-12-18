@@ -993,8 +993,8 @@ fn recorder(
     (calls, exec)
 }
 
-fn unit_of(installed: bool, ours: bool) -> ServiceUnit {
-    ServiceUnit { installed, ours }
+fn status(unit: &ServiceUnit) -> (bool, bool) {
+    (unit.installed, unit.ours)
 }
 
 #[tokio::test]
@@ -1007,8 +1007,8 @@ async fn reads_and_removes_the_launch_agent() {
     let (calls, exec) = recorder(|_| (0, String::new()));
     let unit = Unit::launchd(&home, 501, exec);
     assert_eq!(
-        unit.inspect(std::slice::from_ref(&staged)).await,
-        unit_of(false, false)
+        status(&unit.inspect(std::slice::from_ref(&staged)).await),
+        (false, false)
     );
     let plist = home
         .join("Library")
@@ -1020,22 +1020,21 @@ async fn reads_and_removes_the_launch_agent() {
         &format!("<string>{}</string>", in_staged.to_string_lossy()),
     );
     assert_eq!(
-        unit.inspect(std::slice::from_ref(&staged)).await,
-        unit_of(true, true)
+        status(&unit.inspect(std::slice::from_ref(&staged)).await),
+        (true, true)
     );
     write(&plist, "<string>/opt/homebrew/bin/ai-memory</string>");
     assert_eq!(
-        unit.inspect(std::slice::from_ref(&staged)).await,
-        unit_of(true, false)
+        status(&unit.inspect(std::slice::from_ref(&staged)).await),
+        (true, false)
     );
     // The binary in use counts as owned too.
     write(&plist, "<string>/dev/build/ai-memory</string>");
-    assert_eq!(
-        unit.inspect(&[staged, "/dev/build/ai-memory".to_owned()])
-            .await,
-        unit_of(true, true)
-    );
-    unit.remove(None, None).await.unwrap();
+    let observed = unit
+        .inspect(&[staged, "/dev/build/ai-memory".to_owned()])
+        .await;
+    assert_eq!(status(&observed), (true, true));
+    unit.remove(&observed, None, None).await.unwrap();
     assert_eq!(
         *calls.lock().unwrap(),
         [format!("launchctl bootout gui/501/{LAUNCHD_LABEL}")]
@@ -1044,11 +1043,117 @@ async fn reads_and_removes_the_launch_agent() {
     let _ = fs::remove_dir_all(&home);
 }
 
-#[cfg(windows)]
 fn query(command: &str) -> String {
     format!(
         "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    ai-memory    REG_SZ    {command}\r\n\r\n"
     )
+}
+
+#[tokio::test]
+async fn a_logon_entry_replaced_while_the_host_stops_is_not_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("memory data");
+    let shown = dir.to_str().unwrap();
+    let staged = root.path().join("Local").join("ai-memory.exe");
+    let previous = root.path().join("Roaming").join("ai-memory.exe");
+    let bin = staged.to_str().unwrap();
+    write(&dir.join("service-host.json"), r#"{"supervisor_pid":4001}"#);
+    let first = query(&format!(
+        r#""{}" --data-dir "{shown}" --config "{shown}\config.toml" service-host"#,
+        previous.display()
+    ));
+    let next = query(&format!(r#""{bin}" --data-dir "{shown}" service-host"#));
+    let current = Mutex::new(first);
+    let (calls, exec) = recorder(move |command| {
+        if command.ends_with("service-host --stop") {
+            *current.relock() = next.clone();
+        }
+        (0, current.relock().clone())
+    });
+    let unit = Unit::logon(exec);
+    let observed = unit.inspect(&[bin.to_owned()]).await;
+    assert!(observed.installed && !observed.ours);
+    let outcome = unit.remove(&observed, Some(shown), Some(bin)).await;
+    let calls = calls.relock();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.ends_with("service-host --stop"))
+    );
+    assert!(!calls.iter().any(|call| call.starts_with("reg delete")));
+    assert!(outcome.is_err(), "setup must not overwrite the replacement");
+}
+
+#[tokio::test]
+async fn same_binary_does_not_authorize_stopping_a_different_data_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let staged = root.path().join("ai-memory.exe");
+    let bin = staged.to_str().unwrap();
+    let dir = root.path().join("memory data");
+    let shown = dir.to_str().unwrap();
+    let other = root.path().join("memory data 2");
+    fs::create_dir(&other).unwrap();
+    write(&dir.join("service-host.json"), r#"{"supervisor_pid":4001}"#);
+    let wrong = format!(r#""{bin}" --data-dir "{}" service-host"#, other.display());
+    for entry in [
+        query(&wrong),
+        query(&format!(
+            r#""{bin}" --data-dir "{shown}"\other service-host"#
+        )),
+        query(&format!(r#""{bin}" --data-dir "{shown}" mcp-bridge"#)),
+        query(&format!(r#""{bin}" --data-dir "{shown}" service-host"#))
+            .replace("REG_SZ", "REG_EXPAND_SZ"),
+    ] {
+        let (calls, exec) = recorder(move |_| (0, entry.clone()));
+        let unit = Unit::logon(exec);
+        let observed = unit.inspect(&[bin.to_owned()]).await;
+        assert!(observed.ours, "a matching path alone must not suffice");
+        assert!(observed.check_folder(Some(shown)).is_err());
+        assert!(
+            unit.remove(&observed, Some(shown), Some(bin))
+                .await
+                .is_err()
+        );
+        assert_eq!(calls.relock().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_stale_registration_can_be_repointed_but_not_removed_without_a_verified_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let shown = dir.path().to_str().unwrap();
+    let staged = dir.path().join("ai-memory.exe");
+    let bin = staged.to_str().unwrap();
+    let old = query(&format!(r#""{bin}" --data-dir "{shown}" service-host"#));
+    let (calls, exec) = recorder(move |_| (0, old.clone()));
+    let unit = Unit::logon(exec);
+    let observed = unit.inspect(&[]).await;
+    observed.check_folder(Some(shown)).unwrap();
+    assert!(observed.dormant_logon(Some(shown)));
+    assert!(
+        unit.remove(&observed, Some(shown), Some(bin))
+            .await
+            .is_err()
+    );
+    assert_eq!(calls.relock().len(), 1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_plain_run_path_matches_the_verbatim_folder_reported_by_setup() {
+    let dir = tempfile::tempdir().unwrap();
+    let canonical = dir.path().canonicalize().unwrap();
+    let shown = canonical.to_str().unwrap();
+    let plain = shown.trim_start_matches(r"\\?\").to_uppercase();
+    let old = query(&format!(
+        r#""C:\Old Tools\ai-memory.exe" --data-dir "{plain}\\" service-host"#
+    ));
+    let (_, exec) = recorder(move |_| (0, old.clone()));
+    Unit::logon(exec)
+        .inspect(&[])
+        .await
+        .check_folder(Some(shown))
+        .unwrap();
 }
 
 #[cfg(windows)]
@@ -1062,12 +1167,12 @@ async fn reads_the_logon_entry() {
     let (_, exec) = recorder(move |_| (0, answer.clone()));
     let unit = Unit::logon(exec);
     assert_eq!(
-        unit.inspect(&[staged.clone(), bin.to_owned()]).await,
-        unit_of(true, true)
+        status(&unit.inspect(&[staged.clone(), bin.to_owned()]).await),
+        (true, true)
     );
     assert_eq!(
-        unit.inspect(std::slice::from_ref(&staged)).await,
-        unit_of(true, false)
+        status(&unit.inspect(std::slice::from_ref(&staged)).await),
+        (true, false)
     );
 
     let answers = Mutex::new(vec![
@@ -1090,13 +1195,11 @@ async fn reads_the_logon_entry() {
     ]);
     let (calls, exec) = recorder(move |_| answers.lock().unwrap().remove(0));
     let unit = Unit::logon(exec);
-    for expected in [
-        unit_of(false, false),
-        unit_of(true, true),
-        unit_of(true, true),
-        unit_of(true, false),
-    ] {
-        assert_eq!(unit.inspect(std::slice::from_ref(&staged)).await, expected);
+    for expected in [(false, false), (true, true), (true, true), (true, false)] {
+        assert_eq!(
+            status(&unit.inspect(std::slice::from_ref(&staged)).await),
+            expected
+        );
     }
     assert_eq!(
         calls.lock().unwrap()[0],
@@ -1115,27 +1218,62 @@ async fn logon_removal_uses_the_staged_service_host_never_a_recorded_pid() {
         r#"{"supervisor_pid":4001,"server_pid":4002}"#,
     )
     .unwrap();
-    let (calls, exec) = recorder(|_| (0, String::new()));
-    Unit::logon(exec)
-        .remove(Some(&shown), Some(bin))
+    let former = dir
+        .join("Roaming")
+        .join("momo")
+        .join("tools")
+        .join("ai-memory")
+        .join("3.4.7-old")
+        .join("ai-memory.exe");
+    let old = query(&format!(
+        r#""{}" --data-dir "{shown}" --config "{shown}\config.toml" service-host"#,
+        former.display()
+    ));
+    let first = old.clone();
+    let (calls, exec) = recorder(move |_| (0, first.clone()));
+    let unit = Unit::logon(exec);
+    let observed = unit.inspect(&[bin.to_owned()]).await;
+    assert_eq!(status(&observed), (true, false));
+    unit.remove(&observed, Some(&shown), Some(bin))
         .await
         .unwrap();
+    let inspect =
+        r"reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ai-memory".to_owned();
     assert_eq!(
         *calls.lock().unwrap(),
         [
+            inspect.clone(),
+            inspect.clone(),
             format!("{bin} --data-dir {shown} service-host --stop"),
+            inspect,
             r"reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ai-memory /f"
                 .to_owned(),
         ]
     );
 
     // Failure is not permission to erase the registration or fall back to taskkill.
-    let (calls, exec) = recorder(|_| (1, String::new()));
+    let (calls, exec) = recorder(move |cmd| {
+        if cmd.starts_with("reg query") {
+            (0, old.clone())
+        } else {
+            (1, String::new())
+        }
+    });
     let unit = Unit::logon(exec);
-    assert!(unit.remove(Some(&shown), Some(bin)).await.is_err());
-    assert!(unit.remove(Some(&shown), None).await.is_err());
+    let observed = unit.inspect(&[]).await;
+    assert!(
+        unit.remove(&observed, Some(&shown), Some(bin))
+            .await
+            .is_err()
+    );
+    assert!(unit.remove(&observed, Some(&shown), None).await.is_err());
     assert_eq!(
-        *calls.lock().unwrap(),
+        calls
+            .relock()
+            .iter()
+            .filter(|call| !call.starts_with("reg query"))
+            .cloned()
+            .collect::<Vec<_>>(),
         [format!("{bin} --data-dir {shown} service-host --stop")]
     );
     assert!(dir.join("service-host.json").exists());

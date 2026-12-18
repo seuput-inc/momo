@@ -18,16 +18,45 @@ use crate::fs::order::{is_js_space, js_trim};
 pub const LAUNCHD_LABEL: &str = "com.github.akitaonrails.ai-memory";
 const RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "ai-memory";
-/// How long one `launchctl`, `reg` or `taskkill` may take.
+/// Also covers the service host's ten-second cooperative stop.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What the OS holds of ai-memory's service.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, serde::Deserialize)]
 pub struct ServiceUnit {
     /// ai-memory's unit exists for this user.
     pub installed: bool,
     /// ...and runs a binary Momo staged.
     pub ours: bool,
+    /// Keep the full query result, including the registry value type. Only a local inspection supplies it.
+    #[serde(skip)]
+    logon: Option<String>,
+}
+
+impl ServiceUnit {
+    /// A staged executable can also have been registered by another profile. Check the
+    /// data folder even when setup would repoint the registration without removing it.
+    pub fn check_folder(&self, data_dir: Option<&str>) -> Result<(), String> {
+        if let Some(output) = &self.logon {
+            let dir = data_dir.ok_or("Memory service data folder is unknown.")?;
+            if !logon_matches(output, Path::new(dir)) {
+                return Err(
+                    "The memory service logon entry does not identify this data folder.".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// A dormant registration for this folder can be updated in place by setup.
+    /// A missing host record is never permission to delete a Run value.
+    pub fn dormant_logon(&self, data_dir: Option<&str>) -> bool {
+        self.logon.is_some()
+            && data_dir.is_some_and(|dir| {
+                std::fs::symlink_metadata(Path::new(dir).join("service-host.json"))
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            })
+    }
 }
 
 /// One command's exit code and stdout; a command that cannot start or runs past its time is a failure (code 1).
@@ -90,7 +119,7 @@ pub fn command_program(line: &str) -> String {
 }
 
 /// `/^\s*ai-memory\s+REG_(EXPAND_)?SZ\s/i`, and where the value starts after `\s+`.
-fn entry_value(row: &str) -> Option<&str> {
+fn entry_value(row: &str) -> Option<(&'static str, &str)> {
     let rest = row.trim_start_matches(is_js_space);
     let name = rest.get(..RUN_VALUE.len())?;
     if !name.eq_ignore_ascii_case(RUN_VALUE) {
@@ -108,14 +137,70 @@ fn entry_value(row: &str) -> Option<&str> {
     })?;
     let rest = &spaced[kind.len()..];
     rest.starts_with(is_js_space)
-        .then(|| rest.trim_start_matches(is_js_space))
+        .then(|| (kind, rest.trim_start_matches(is_js_space)))
 }
 
 /// The entry's command line from `reg query` (`    ai-memory    REG_SZ    "C:\…\ai-memory.exe" service-host`).
 pub fn run_entry_command(output: &str) -> Option<String> {
     super::text::lines(output)
         .find_map(entry_value)
-        .map(|value| js_trim(value).to_owned())
+        .map(|(_, value)| js_trim(value).to_owned())
+}
+
+/// Read one path as quoted by ai-memory's render_windows. A closing quote
+/// must terminate the argument, and trailing backslashes have been doubled.
+fn quoted_path(input: &str) -> Option<(&Path, &str)> {
+    let (path, rest) = input.strip_prefix('"')?.split_once('"')?;
+    let slashes = path.len() - path.trim_end_matches('\\').len();
+    if !slashes.is_multiple_of(2) {
+        return None;
+    }
+    let path = Path::new(&path[..path.len() - slashes / 2]);
+    let rest = rest.strip_prefix(' ')?;
+    path.is_absolute().then_some((path, rest))
+}
+
+/// The CLI canonicalizes its data directory but writes the Run value without
+/// the Windows verbatim prefix. Compare the existing directories, so short
+/// names and drive/UNC spellings identify the same folder.
+fn logon_matches(output: &str, dir: &Path) -> bool {
+    let mut lines = super::text::lines(output).filter(|line| !line.trim().is_empty());
+    // setup writes REG_SZ. An expandable string could resolve to a different path at logon.
+    let Some(("REG_SZ", command)) = lines.find_map(entry_value) else {
+        return false;
+    };
+    if lines.next().is_some() || command.contains('\u{fffd}') || !dir.is_absolute() {
+        return false;
+    }
+    let Some((exe, args)) = quoted_path(command) else {
+        return false;
+    };
+    if !exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("ai-memory.exe"))
+    {
+        return false;
+    }
+    let registered = if args == "service-host" {
+        // Early logon entries used the CLI's default local data folder.
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return false;
+        };
+        PathBuf::from(local).join("ai-memory")
+    } else {
+        let Some((folder, rest)) = args.strip_prefix("--data-dir ").and_then(quoted_path) else {
+            return false;
+        };
+        let role = match rest.strip_prefix("--config ") {
+            Some(config) => quoted_path(config).map(|(_, role)| role),
+            None => Some(rest),
+        };
+        if role != Some("service-host") {
+            return false;
+        }
+        folder.to_owned()
+    };
+    matches!((registered.canonicalize(), dir.canonicalize()), (Ok(left), Ok(right)) if left == right)
 }
 
 /// How `launchctl`, `reg` and `taskkill` run: on the system, or a test's recorder.
@@ -146,6 +231,11 @@ pub struct Unit {
 }
 
 impl Unit {
+    async fn logon_value(&self) -> Option<String> {
+        let exit = (self.exec)("reg", &["query", RUN_KEY, "/v", RUN_VALUE]).await;
+        (exit.code == 0).then_some(exit.stdout)
+    }
+
     pub fn test_pid(file: PathBuf) -> Unit {
         Unit {
             kind: Kind::TestPid(file),
@@ -179,34 +269,34 @@ impl Unit {
                 ServiceUnit {
                     installed,
                     ours: installed,
+                    logon: None,
                 }
             }
             Kind::Launchd { plist, .. } => match read_text(plist) {
                 None => ServiceUnit {
                     installed: false,
                     ours: false,
+                    logon: None,
                 },
                 Some(text) => ServiceUnit {
                     installed: true,
                     ours: owned.iter().any(|path| text.contains(path.as_str())),
+                    logon: None,
                 },
             },
             Kind::Logon => {
-                let exit = (self.exec)("reg", &["query", RUN_KEY, "/v", RUN_VALUE]).await;
-                let command = (exit.code == 0)
-                    .then(|| run_entry_command(&exit.stdout))
-                    .flatten();
-                match command {
-                    None => ServiceUnit {
-                        installed: false,
-                        ours: false,
-                    },
-                    Some(command) => ServiceUnit {
-                        installed: true,
-                        ours: owned
-                            .iter()
-                            .any(|path| within_path(&command_program(&command), path)),
-                    },
+                let logon = self.logon_value().await;
+                let ours = logon
+                    .as_deref()
+                    .and_then(run_entry_command)
+                    .is_some_and(|command| {
+                        let program = command_program(&command);
+                        owned.iter().any(|path| within_path(&program, path))
+                    });
+                ServiceUnit {
+                    installed: logon.is_some(),
+                    ours,
+                    logon,
                 }
             }
         }
@@ -214,7 +304,12 @@ impl Unit {
 
     /// Stop the server and remove the unit (it comes back with the next `setup`). `data_dir`: ai-memory's data folder,
     /// whose `service-host.json` names the supervisor and server the logon entry started.
-    pub async fn remove(&self, data_dir: Option<&str>, binary: Option<&str>) -> Result<(), String> {
+    pub async fn remove(
+        &self,
+        observed: &ServiceUnit,
+        data_dir: Option<&str>,
+        binary: Option<&str>,
+    ) -> Result<(), String> {
         match &self.kind {
             Kind::TestPid(path) => {
                 if let Some(pid) = read_text(path)
@@ -234,16 +329,34 @@ impl Unit {
                 let _ = std::fs::remove_file(plist);
             }
             Kind::Logon => {
+                observed.check_folder(data_dir)?;
+                let entry = observed
+                    .logon
+                    .as_deref()
+                    .ok_or("Memory service logon entry was not inspected.")?;
                 let dir = data_dir.ok_or("Memory service data folder is unknown.")?;
                 let bin = binary
                     .filter(|bin| Path::new(bin).is_absolute())
                     .ok_or("Memory service executable is unavailable.")?;
+                if !std::fs::symlink_metadata(Path::new(dir).join("service-host.json"))
+                    .is_ok_and(|meta| meta.is_file())
+                {
+                    return Err("The memory service host record is unavailable.".into());
+                }
+                const CHANGED: &str = "The memory service logon entry changed.";
+                if self.logon_value().await.as_deref() != Some(entry) {
+                    return Err(CHANGED.into());
+                }
                 if (self.exec)(bin, &["--data-dir", dir, "service-host", "--stop"])
                     .await
                     .code
                     != 0
                 {
                     return Err("The memory service could not be safely stopped.".into());
+                }
+                // A different installation may have repointed the global value during the stop.
+                if self.logon_value().await.as_deref() != Some(entry) {
+                    return Err(CHANGED.into());
                 }
                 if (self.exec)("reg", &["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
                     .await
