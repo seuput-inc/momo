@@ -432,6 +432,26 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_pending_call_keeps_its_own_idle_tab_until_cancelled() {
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop();
+        let mut v = view(Some(crate::remote::next_id()));
+        v.tab = "held".into();
+        ctx.with(|pool| {
+            let e = pool.entry_mut(&v.tab).unwrap();
+            e.win_id = super::super::HOST;
+            e.device_views.push(v.id);
+        });
+        let held = |v: &View| super::super::held_open(&ctx, &v.tab, v.id);
+        assert!(!held(&v));
+        let request = start(&v, "r", payload()).unwrap();
+        v.detach();
+        assert!(held(&v), "the grace check must preserve an outstanding call");
+        cancel(&v.tab, Some(&json!("test")));
+        assert!(!held(&v));
+        assert!(request.wait(Duration::ZERO).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn cancellation_and_lane_end_never_transfer_a_call_to_the_host() {
         let v = view(None);
         let request = start(&v, "r", payload()).unwrap();
