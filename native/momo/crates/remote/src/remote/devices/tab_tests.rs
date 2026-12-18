@@ -1902,6 +1902,45 @@ async fn mirrors_the_hosts_scheduled_retry_by_this_computers_clock() {
 }
 
 #[tokio::test]
+async fn retry_after_a_refused_open_joins_a_new_host_view_without_restarting_its_owner() {
+    for viewing in [false, true] {
+        let r = rig();
+        let retry = || r.tab.restart(None, Some("/s/one.jsonl".into()));
+        r.link.handle("tab.open", fail("session_mutating", "Busy"));
+        retry();
+        settle().await;
+        assert_eq!(r.tab.status(), "error");
+
+        r.link.unhandle("tab.open");
+        if viewing {
+            // Another window opened the session before the retry. The host replays
+            // its live status before answering the viewer's open.
+            let tab = Arc::downgrade(&r.tab);
+            r.link.handle(
+                "tab.open",
+                Arc::new(move |_| {
+                    status(&tab.upgrade().unwrap(), "ready", json!({}));
+                    Box::pin(async {
+                        Ok(json!({"cwd":"/p","kind":"agent","attached":true,"viewing":true}))
+                    })
+                }),
+            );
+            r.link
+                .handle("tab.restart", fail("remote_blocked", "Owner only"));
+        }
+        retry();
+        settle().await;
+        assert_eq!(r.tab.shared(), viewing);
+        if viewing {
+            assert_eq!(r.tab.status(), "ready");
+            assert_eq!(r.link.methods(), ["tab.open", "tab.open"]);
+        } else {
+            assert_eq!(r.link.methods(), ["tab.open", "tab.open", "tab.start"]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn starts_a_restored_tab_on_its_session_without_restarting_the_omp_a_host_still_runs() {
     let r = rig();
     r.link.attach(true);

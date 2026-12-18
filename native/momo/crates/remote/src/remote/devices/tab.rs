@@ -1571,8 +1571,9 @@ impl RemoteTab {
                             }
                             advance(&mut st, Step::Start);
                             true
-                        } else if restart.is_none() {
-                            // Re-attached: the host re-sent the live status; a restart still applies.
+                        } else if opened.viewing || restart.is_none() {
+                            // A retry can join another window's tab. Keep its replayed status.
+                            // Only the owner may restart it.
                             advance(&mut st, Step::Ready);
                             return Ok(());
                         } else {
