@@ -6340,7 +6340,7 @@ SOFTWARE.
 ------------------------------------------------------------------------------
 
 ECC skills (https://github.com/affaan-m/ECC)
-Copyright (c) 2026 Affaan Mustafa, licensed under the MIT License. Skills and prompt commands copied from the ecc-pi-core 2.2.3 profile (pi/core, commit ff197a88b5c6c48ad5a34d4f9cb1e92cca48ab42) into resources/momo-builtin/ecc/ by scripts/sync-ecc.ts. Changes: every skill is hidden from the model's skill list and reached through one generated index skill (ecc); the plan command is renamed ecc-plan; skills that duplicate the built-in pstack workflow are left out, references to them point at pstack's counterparts; Claude Code names and paths are replaced by omp ones. The license text is also in resources/momo-builtin/ecc/UPSTREAM-LICENSE.
+Copyright (c) 2026 Affaan Mustafa, licensed under the MIT License. Skills and prompt commands copied from the ecc-pi-core 2.2.3 profile (pi/core, commit 2a71cbec980823921fcb4f8a4ecdaf404a30eb0c) into resources/momo-builtin/ecc/ by scripts/sync-ecc.ts. Changes: every skill is hidden from the model's skill list and reached through one generated index skill (ecc); the plan command is renamed ecc-plan; skills that duplicate the built-in pstack workflow are left out, references to them point at pstack's counterparts; Claude Code names and paths are replaced by omp ones. The license text is also in resources/momo-builtin/ecc/UPSTREAM-LICENSE.
 
 MIT License
 
