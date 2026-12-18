@@ -10,7 +10,6 @@
  * - the context inspector reads B's omp.
  * Captures in the test output directory.
  */
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,6 +18,7 @@ import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
 import { tinyPptx, tinyXlsx } from "./file-viewer-fixtures";
 import * as native from "./fixture/native-driver";
+import { gitSync as git, initRepoWithRemote } from "./fixture/test-repos";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_NEWER_OMP_VERSION } from "./fixture/version";
 import {
 	capture,
@@ -48,24 +48,15 @@ function translate(language: Language, key: string, vars: Record<string, string 
 	return template.replace(/\{(\w+)\}/g, (_, name: string) => String(vars[name] ?? `{${name}}`));
 }
 
-function git(cwd: string, ...args: string[]): string {
-	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-}
-
-/** B's project: a repository with a pushed first commit, two changed files and an origin. */
+/** B's project has the two test files on main and a tracking branch for the push check. */
 async function seedHostProject(root: string, project: string): Promise<string> {
 	const remote = path.join(root, "remote.git");
-	git(root, "init", "-q", "--bare", "remote.git");
-	git(project, "init", "-q", "-b", "main");
-	git(project, "config", "user.email", "host@example.com");
-	git(project, "config", "user.name", "Host");
-	git(project, "config", "commit.gpgsign", "false");
+	await initRepoWithRemote(project, remote);
 	await fs.mkdir(path.join(project, "src"));
 	await fs.writeFile(path.join(project, "notes.md"), "# Notes\n");
 	await fs.writeFile(path.join(project, "src", "app.ts"), "export const one = 1;\n");
 	git(project, "add", ".");
 	git(project, "commit", "-qm", "feat: seed the host project");
-	git(project, "remote", "add", "origin", remote);
 	git(project, "push", "-q", "-u", "origin", "main");
 	return remote;
 }
