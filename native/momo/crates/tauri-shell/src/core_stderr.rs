@@ -36,6 +36,7 @@ struct Tally {
     events: u32,
     skipped_lines: u64,
     skipped_events: u64,
+    private_block: bool,
 }
 
 impl Tally {
@@ -81,23 +82,47 @@ impl Gate {
             out.extend(tally.suppressed(generation));
             *tally = Tally {
                 window: Some(now),
+                private_block: tally.private_block,
                 ..Tally::default()
             };
         }
+        // Track a multi-line key even across the rate limit and window resets.
+        let hidden = tally.private_block || line.contains("-----BEGIN ");
+        tally.private_block = hidden && !line.contains("-----END ");
+        let structured = structured
+            .filter(|(event, _)| !hidden && matches!(event.as_str(), "panic" | "hub.slow"));
         match structured {
             Some(_) if tally.events >= EVENTS_PER_WINDOW => tally.skipped_events += 1,
             Some((event, fields)) => {
                 tally.events += 1;
                 let mut line = Map::new();
                 line.insert("generation".into(), generation.into());
-                line.extend(fields.into_iter().filter(|(key, _)| key != "generation"));
+                for (key, value) in fields {
+                    if key == "generation" || key == "t" {
+                        continue;
+                    }
+                    match value {
+                        Value::String(text) => {
+                            line.insert(key, Value::String(stderr_event::scrub(&text)));
+                        }
+                        Value::Number(_) | Value::Null => {
+                            line.insert(key, value);
+                        }
+                        _ => {}
+                    }
+                }
                 out.push((format!("core.{event}"), Value::Object(line)));
             }
             None if tally.lines >= LINES_PER_WINDOW => tally.skipped_lines += 1,
             None => {
                 tally.lines += 1;
                 let kept = stderr_event::cut(line, MAX_LINE_BYTES);
-                let mut fields = json!({"generation": generation, "line": kept});
+                let text = if hidden {
+                    crate::redact::REDACTED_SECRET.to_owned()
+                } else {
+                    stderr_event::scrub(kept)
+                };
+                let mut fields = json!({"generation": generation, "line": text});
                 if kept.len() < line.len() {
                     fields["cut"] = json!(line.len() - kept.len());
                 }
@@ -157,6 +182,26 @@ mod tests {
         let (_, fields) = gate.heard(4, &long, now).remove(0);
         assert_eq!(fields["line"].as_str().unwrap().len(), MAX_LINE_BYTES - 1);
         assert_eq!(fields["cut"], 2);
+    }
+
+    #[test]
+    fn the_shell_never_records_credential_lines_or_split_keys() {
+        let mut gate = Gate::default();
+        let now = Instant::now();
+        for line in [
+            "MOMO_SESSION_LEASE=private-fixture",
+            "Authorization: Bearer private-fixture",
+            "token=private-fixture",
+            r#"momo-event {"event":"panic","message":"password=private-fixture"}"#,
+            "-----BEGIN PRIVATE KEY-----",
+            "private-fixture",
+            "-----END PRIVATE KEY-----",
+        ] {
+            let output = gate.heard(1, line, now);
+            assert_eq!(output.len(), 1);
+            assert!(!output[0].1.to_string().contains("private-fixture"));
+        }
+        assert_eq!(gate.heard(1, "resumed", now)[0].1["line"], "resumed");
     }
 
     #[test]

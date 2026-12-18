@@ -41,5 +41,6 @@ pub(crate) fn facts() -> Value {
         "system": crate::system_info::diagnostics(&runtime.app_package, &runtime.system_info, runtime.packaged),
         "display": {"rendering": rendering, "reducedMotion": crate::system::reduced_motion()},
         "logLines": recent, "probeLines": probes,
+        "shellLines": reader::shell_events(&runtime.user_data),
     })
 }

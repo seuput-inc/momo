@@ -107,6 +107,11 @@ Var pid
       RMDir /r "$INSTDIR"
       ClearErrors
       Rename "$ompBackup" "$INSTDIR"
+      ${if} ${Errors}
+        !insertmacro ompLog "restore-failed: earlier backup retained"
+        SetErrorLevel 2
+        Quit
+      ${endIf}
     ${endIf}
     ${if} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
     ${andIf} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
@@ -139,12 +144,14 @@ Var pid
       ${else}
         ; A handle keeps the folder from moving: copy it. The old uninstaller then runs and clears the folder as it did.
         !insertmacro ompLog "keep-old-folder: rename failed after retries; falling back to copy"
-        ClearErrors
         RMDir /r "$ompBackup"
+        ClearErrors
         CopyFiles /SILENT "$INSTDIR\*.*" "$ompBackup"
         ${if} ${Errors}
           RMDir /r "$ompBackup"
-          DetailPrint "No copy of the old app could be made: this update cannot be undone"
+          !insertmacro ompLog "backup-failed: keeping the installed app"
+          SetErrorLevel 2
+          Quit
         ${else}
           StrCpy $ompBackupMode "copied"
         ${endIf}
@@ -259,18 +266,20 @@ Var pid
       ClearErrors
       Rename "$ompBackup" "$INSTDIR"
       ${if} ${Errors}
-        ; The folder is still there (a file in it is held): copy the old app over what is left, then drop the backup.
-        ClearErrors
-        CopyFiles /SILENT "$ompBackup\*.*" "$INSTDIR"
-        ${if} ${Errors}
-          !insertmacro ompLog "the old app could not be put back from $ompBackup"
-        ${else}
-          RMDir /r "$ompBackup"
-        ${endIf}
+        ; Fall back to the same checked copy used for a locked installation.
+        StrCpy $ompBackupMode "copied"
       ${endIf}
-    ${elseIf} $ompBackupMode == "copied"
+    ${endIf}
+    ${if} $ompBackupMode == "copied"
       RMDir /r "$INSTDIR"
+      ClearErrors
       CopyFiles /SILENT "$ompBackup\*.*" "$INSTDIR"
+      ${if} ${Errors}
+        ; Do not claim a successful restore or start a partially copied app.
+        !insertmacro ompLog "restore-failed: previous installation retained in backup"
+        SetErrorLevel 2
+        Quit
+      ${endIf}
       RMDir /r "$ompBackup"
     ${endIf}
     ${if} $ompBackupMode != ""

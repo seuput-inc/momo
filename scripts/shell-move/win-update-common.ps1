@@ -78,6 +78,32 @@ function Save-Text([string] $Source, [string] $Name, [int] $Tail = 0) {
 	} catch { Say "note: could not copy ${Source}: $($_.Exception.Message)" }
 }
 
+# Keep both generations. A log can rotate between an update and the final snapshot.
+function Save-UpdateLogs {
+	foreach ($suffix in '.1', '') {
+		foreach ($name in 'tauri-shell.jsonl', 'logs\gui-runtime.jsonl') {
+			$file = Join-Path $userData "$name$suffix"
+			if (Test-Path -LiteralPath $file) {
+				Save-Text $file (Split-Path -Leaf $file) 4000
+			}
+		}
+	}
+}
+
+# A duplicate --updated launch can already have handed over and exited by the
+# time the process snapshot runs. Count the starts in both logs as well.
+function Test-SingleUpdateStart {
+	$updated = @(foreach ($name in 'tauri-shell.jsonl.1', 'tauri-shell.jsonl') {
+		$file = Join-Path $userData $name
+		if (Test-Path -LiteralPath $file) {
+			Get-Content -LiteralPath $file | Where-Object { $_ -match 'shell\.started' } |
+				ForEach-Object { try { $_ | ConvertFrom-Json } catch { $null } } |
+				Where-Object { $_.event -eq 'shell.started' -and $_.argv -contains '--updated' }
+		}
+	})
+	Check ($updated.Count -eq 1) "the setup launched the updated shell once (saw $($updated.Count))"
+}
+
 # The update log's rows (source app-update, message = area, details.event = step).
 function Get-UpdateRows {
 	@(Get-Content -LiteralPath (Join-Path $userData 'logs\gui-runtime.jsonl') -ErrorAction SilentlyContinue |

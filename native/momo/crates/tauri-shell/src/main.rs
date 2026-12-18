@@ -46,6 +46,9 @@ mod native_ui;
 mod netmap;
 mod network;
 mod os_thumbnail;
+#[allow(dead_code)]
+#[path = "../../base/src/redact.rs"]
+mod redact;
 #[cfg(feature = "test-automation")]
 mod test_driver;
 

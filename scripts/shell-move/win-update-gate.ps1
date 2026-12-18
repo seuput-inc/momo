@@ -291,8 +291,7 @@ Save-Text $setupLog 'momo-setup.log'
 Save-Text (Join-Path $userData 'app-started.json') 'app-started.json'
 Save-Text (Join-Path $userData 'update-install.json') 'update-install.json'
 Save-Text (Join-Path $userData 'update-start-failed.json') 'update-start-failed.json'
-Save-Text (Join-Path $userData 'tauri-shell.jsonl') 'tauri-shell.jsonl' 4000
-Save-Text (Join-Path $userData 'logs\gui-runtime.jsonl') 'gui-runtime.jsonl' 4000
+Save-UpdateLogs
 if ($feed) { Save-Text (Join-Path $Out 'feed.log') 'feed-requests.log' }
 Stop-Installed
 if ($feed -and -not $feed.HasExited) { Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue }

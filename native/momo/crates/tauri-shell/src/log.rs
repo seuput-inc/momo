@@ -27,7 +27,10 @@ enum Record {
         event: String,
         fields: Value,
     },
-    Flush(mpsc::Sender<()>),
+    Flush {
+        end_code: Option<i32>,
+        reply: mpsc::Sender<()>,
+    },
 }
 
 impl Record {
@@ -43,6 +46,8 @@ impl Record {
 struct Logger {
     tx: mpsc::SyncSender<Record>,
     dropped: Arc<AtomicU64>,
+    closing: AtomicBool,
+    ended: OnceLock<bool>,
 }
 
 impl Logger {
@@ -52,6 +57,8 @@ impl Logger {
             Self {
                 tx,
                 dropped: Arc::default(),
+                closing: AtomicBool::new(false),
+                ended: OnceLock::new(),
             },
             rx,
         )
@@ -72,7 +79,7 @@ impl Logger {
     }
 
     fn enqueue(&self, record: Record) {
-        if self.tx.try_send(record).is_err() {
+        if !self.closing.load(Ordering::Acquire) && self.tx.try_send(record).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -93,9 +100,9 @@ impl Logger {
 
     /// Waits until `deadline` for every line queued before to reach the file. A full queue is waited out within the
     /// same bound (it gave up at once before, so the last lines of an exit after a burst were lost with the process).
-    fn flush_by(&self, deadline: Instant) -> bool {
-        let (tx, rx) = mpsc::channel();
-        self.send_by(Record::Flush(tx), deadline)
+    fn flush_by(&self, deadline: Instant, end_code: Option<i32>) -> bool {
+        let (reply, rx) = mpsc::channel();
+        self.send_by(Record::Flush { end_code, reply }, deadline)
             && rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .is_ok()
@@ -103,16 +110,21 @@ impl Logger {
 
     #[cfg(test)]
     fn flush(&self, wait: Duration) -> bool {
-        self.flush_by(Instant::now() + wait)
+        self.flush_by(Instant::now() + wait, None)
     }
 
     /// The process's last line and its flush (`ended`), both within `wait`.
     fn end(&self, opened: bool, code: i32, wait: Duration) -> bool {
         let deadline = Instant::now() + wait;
-        if opened && !self.send_by(Record::line("shell.ended", json!({"code": code})), deadline) {
-            self.dropped.fetch_add(1, Ordering::Relaxed);
+        if !opened {
+            return self.flush_by(deadline, None);
         }
-        self.flush_by(deadline)
+        // Refuse new producers while the last record waits for room. A producer
+        // already past this check cannot write after the writer's terminal flush.
+        self.closing.store(true, Ordering::Release);
+        *self
+            .ended
+            .get_or_init(|| self.flush_by(deadline, Some(code)))
     }
 }
 
@@ -134,7 +146,7 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Past this size the log file moves to `<name>.1`: at a launch's open, and as soon as a write passes it.
+/// Past this size the log file moves to `<name>.1`: at a launch's open, and before appending the next line.
 const MAX_BYTES: u64 = 4 << 20;
 /// The longest the process's end waits for its log to reach the disk: a stalled sink must not hold the process open.
 const EXIT_FLUSH: Duration = Duration::from_secs(2);
@@ -171,13 +183,6 @@ fn rotated(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Moves the file to `<path>.1`; where it cannot move (Windows, a reader holding `.1`), it is emptied instead.
-fn rotate(path: &Path) {
-    if std::fs::rename(path, rotated(path)).is_err() {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
 /// Where lines go: the file named last, with what it held when opened plus what was written since.
 struct Sink {
     max_bytes: u64,
@@ -201,16 +206,25 @@ impl Sink {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > self.max_bytes) {
-            rotate(&path);
-        }
+        self.written = std::fs::metadata(&path).map_or(0, |m| m.len());
         self.reopen(&path);
         self.path = Some(path);
     }
 
     fn reopen(&mut self, path: &Path) {
-        self.written = std::fs::metadata(path).map_or(0, |m| m.len());
-        self.file = OpenOptions::new()
+        // Keep the original when Windows has a reader holding the archive.
+        // Retry only after another half-budget of output rather than on every line.
+        if self.written > self.max_bytes {
+            self.written = if std::fs::rename(path, rotated(path)).is_ok() {
+                0
+            } else {
+                self.max_bytes / 2
+            };
+        }
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        self.file = options
             .create(true)
             .append(true)
             .open(path)
@@ -219,20 +233,21 @@ impl Sink {
     }
 
     fn write(&mut self, line: &str) {
-        let Some(file) = &mut self.file else { return };
-        if writeln!(file, "{line}").is_ok() {
-            self.written += line.len() as u64 + 1;
+        // Rotate only when another line follows. In particular, a last
+        // shell.ended crossing the limit must stay in the active file.
+        if self.written > self.max_bytes
+            && let Some(path) = self.path.clone()
+        {
+            if !self.flush() {
+                return;
+            }
+            self.file = None;
+            self.reopen(&path);
         }
-        if self.written > self.max_bytes {
-            if let Some(mut file) = self.file.take() {
-                let _ = file.flush();
-            }
-            if let Some(path) = self.path.clone() {
-                rotate(&path);
-                self.reopen(&path);
-                // A file that could neither move nor go is tried again only after half as much again.
-                self.written = self.written.min(self.max_bytes / 2);
-            }
+        if let Some(file) = &mut self.file
+            && writeln!(file, "{line}").is_ok()
+        {
+            self.written += line.len() as u64 + 1;
         }
     }
 
@@ -257,9 +272,20 @@ fn write_records(rx: mpsc::Receiver<Record>, dropped: &AtomicU64, mut sink: Sink
             match record {
                 Record::Open(path) => sink.open(path),
                 Record::Line { t, event, fields } => write_line(&mut sink, t, event, fields),
-                Record::Flush(tx) => {
+                Record::Flush { end_code, reply } => {
+                    if let Some(code) = end_code {
+                        write_line(
+                            &mut sink,
+                            now_ms(),
+                            "shell.ended".into(),
+                            json!({"code":code}),
+                        );
+                    }
                     if sink.flush() {
-                        let _ = tx.send(());
+                        let _ = reply.send(());
+                    }
+                    if end_code.is_some() {
+                        return;
                     }
                 }
             }
@@ -350,6 +376,68 @@ mod tests {
             .map(|line| line["event"].clone())
             .collect();
         assert_eq!(events, [json!("busy"), json!("shell.ended")]);
+    }
+
+    #[test]
+    fn the_end_line_crossing_the_size_limit_stays_in_the_active_log() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("tauri-shell.jsonl");
+        let prior = format!(
+            "{}\n",
+            json!({"padding": "x".repeat(MAX_BYTES as usize - 32)})
+        );
+        assert!((prior.len() as u64) < MAX_BYTES);
+        std::fs::write(&path, prior).unwrap();
+        let logger = Logger::start();
+        logger.enqueue(Record::Open(path.clone()));
+        assert!(logger.end(true, 7, WAIT));
+        let lines = read_lines(&path);
+        assert_eq!(lines.last().unwrap()["event"], "shell.ended");
+        assert_eq!(lines.last().unwrap()["code"], 7);
+    }
+
+    #[test]
+    fn failed_rotation_keeps_the_original_and_appends_the_exit() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("tauri-shell.jsonl");
+        std::fs::write(&path, "{\"event\":\"before\"}\n").unwrap();
+        // A directory at .1 makes the real rename fail on both platforms.
+        std::fs::create_dir(rotated(&path)).unwrap();
+        let logger = Logger::start_with(8);
+        logger.enqueue(Record::Open(path.clone()));
+        assert!(logger.end(true, 0, WAIT));
+        let lines = read_lines(&path);
+        assert_eq!(lines[0]["event"], "before");
+        assert_eq!(lines[1]["event"], "shell.ended");
+    }
+
+    #[test]
+    fn concurrent_producers_and_exits_can_never_follow_the_last_line() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("tauri-shell.jsonl");
+        let logger = Logger::start();
+        logger.enqueue(Record::Open(path.clone()));
+        assert!(logger.flush(WAIT));
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for code in [1, 2] {
+                let (start, logger) = (&start, &logger);
+                scope.spawn(move || {
+                    start.wait();
+                    assert!(logger.end(true, code, WAIT));
+                });
+            }
+            start.wait();
+            for _ in 0..2048 {
+                logger.enqueue(Record::line("busy", Value::Null));
+            }
+        });
+        let lines = read_lines(&path);
+        assert_eq!(
+            lines.iter().filter(|l| l["event"] == "shell.ended").count(),
+            1
+        );
+        assert_eq!(lines.last().unwrap()["event"], "shell.ended");
     }
 
     #[test]

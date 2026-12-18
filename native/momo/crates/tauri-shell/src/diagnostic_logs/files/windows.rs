@@ -32,25 +32,38 @@ use windows_sys::{
 
 const DIRECTORY_ACCESS: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
 
-pub(super) fn open(profile: &Path, archive: bool) -> io::Result<File> {
+pub(super) fn open(profile: &Path, archive: bool, shell: bool) -> io::Result<File> {
     let profile = OpenOptions::new()
         .access_mode(DIRECTORY_ACCESS)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(profile)?;
     check_disk_entry(&profile, true)?;
-    let logs = child(&profile, b"logs", DIRECTORY_ACCESS, FILE_DIRECTORY_FILE)?;
-    check_disk_entry(&logs, true)?;
+    let logs = if shell {
+        profile
+    } else {
+        let logs = child(&profile, b"logs", DIRECTORY_ACCESS, FILE_DIRECTORY_FILE)?;
+        check_disk_entry(&logs, true)?;
+        logs
+    };
     let leaf = if archive {
         child(
             &logs,
-            b"gui-runtime.jsonl.1",
+            if shell {
+                b"tauri-shell.jsonl.1"
+            } else {
+                b"gui-runtime.jsonl.1"
+            },
             FILE_GENERIC_READ,
             FILE_NON_DIRECTORY_FILE,
         )
     } else {
         child(
             &logs,
-            b"gui-runtime.jsonl",
+            if shell {
+                b"tauri-shell.jsonl"
+            } else {
+                b"gui-runtime.jsonl"
+            },
             FILE_GENERIC_READ,
             FILE_NON_DIRECTORY_FILE,
         )

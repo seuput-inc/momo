@@ -31,6 +31,8 @@ struct Shell {
     display: Display,
     log_lines: Vec<String>,
     probe_lines: Vec<String>,
+    #[serde(default)]
+    shell_lines: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -242,6 +244,16 @@ fn lines(generated: &str, facts: Shell, peers: Paired, setup: Option<Value>) -> 
         );
         lines.push(json!(""));
     }
+    if !facts.shell_lines.is_empty() {
+        lines.push(json!("## Shell events"));
+        lines.extend(
+            facts
+                .shell_lines
+                .into_iter()
+                .map(|line| json!({"log": line})),
+        );
+        lines.push(json!(""));
+    }
     lines.push(json!("## Runtime log (last 100 entries, repeats folded)"));
     if facts.log_lines.is_empty() {
         lines.push(json!("(empty)"));
@@ -337,12 +349,14 @@ mod tests {
             "system":{"appVersion":"1","packaged":true,"electron":"shell","chrome":"?","platform":"darwin",
                 "arch":"arm64","osRelease":"25","osVersion":"26","language":"ko"},
             "display":{"rendering":"hardware","reducedMotion":false},
-            "logLines":["token=private-marker"], "probeLines":[]
+            "logLines":["token=private-marker"], "probeLines":[],
+            "shellLines":["shell.ended password=private-marker"]
         }})).await.unwrap();
         let answer = page.await.unwrap().unwrap();
         let report: Value = serde_json::from_str(answer.result.get()).unwrap();
         let text = report["value"].as_str().unwrap();
         assert!(text.contains("token=<secret>"));
+        assert!(text.contains("shell.ended password=<secret>"));
         assert!(!text.contains("private-marker"));
         assert!(text.contains("Shell: shell, Chrome ?\n"));
         crate::ports::close_all(&shell);

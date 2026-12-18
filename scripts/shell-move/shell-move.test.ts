@@ -130,6 +130,19 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toContain(`WriteRegStr SHELL_CONTEXT "$${"{"}UNINSTALL_REGISTRY_KEY}" DisplayVersion`);
 	});
 
+	it("retains the rollback copy until restoration succeeds", () => {
+		for (const failure of [
+			"earlier backup retained",
+			"keeping the installed app",
+			"previous installation retained in backup",
+		]) {
+			expect(shipping).toContain(failure);
+		}
+		expect(shipping).toMatch(
+			/CopyFiles \/SILENT "\$ompBackup.*" "\$INSTDIR"\n\s+\$\{if\} \$\{Errors\}[\s\S]*?SetErrorLevel 2\n\s+Quit\n\s+\$\{endIf\}\n\s+RMDir \/r "\$ompBackup"/,
+		);
+	});
+
 	it("shows no dialog to an update: every MessageBox is behind `IfNot Silent` and `AndIfNot isUpdated`", () => {
 		// v0.127.0's "Restart & install" starts the setup without /S: a rollback's dialog would reach a person whose update
 		// went wrong (the dry run's two windows on the owner's desktop, 13 Nov 2026). An update reports through the
@@ -243,6 +256,18 @@ describe("resources/installer.nsh and the test seams", () => {
 });
 
 describe("win-update-real.ps1", () => {
+	it("checks the short-lived duplicate launch and saves both generations in both update gates", () => {
+		const common = read("scripts/shell-move/win-update-common.ps1");
+		expect(common).toContain("foreach ($suffix in '.1', '')");
+		expect(common).toContain("'tauri-shell.jsonl.1', 'tauri-shell.jsonl'");
+		expect(common).toContain("$_.argv -contains '--updated'");
+		expect(common).toContain("Check ($updated.Count -eq 1)");
+		for (const gate of ["win-update-gate.ps1", "win-update-real.ps1"]) {
+			expect(read(`scripts/shell-move/${gate}`)).toMatch(/^\s*Save-UpdateLogs$/m);
+		}
+		expect(read("scripts/shell-move/win-update-real.ps1")).toMatch(/^\s*Test-SingleUpdateStart$/m);
+	});
+
 	it("runs the candidate setup with the arguments electron-updater's doInstall builds for a restart without /S", () => {
 		// The contract of an installed Electron build's updater (electron-updater 6.8.12, the version the repository
 		// pinned last; read from its out/NsisUpdater.js and out/AppUpdater.js before it left package.json). NsisUpdater.doInstall starts from ["--updated"],

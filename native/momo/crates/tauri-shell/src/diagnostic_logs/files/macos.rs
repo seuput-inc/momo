@@ -9,16 +9,21 @@ use std::{
     path::Path,
 };
 
-pub(super) fn open(profile: &Path, archive: bool) -> io::Result<File> {
+pub(super) fn open(profile: &Path, archive: bool, shell: bool) -> io::Result<File> {
     let profile = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
         .open(profile)?;
-    let logs = child(&profile, c"logs", libc::O_DIRECTORY)?;
-    let name = if archive {
-        c"gui-runtime.jsonl.1"
+    let logs = if shell {
+        profile
     } else {
-        c"gui-runtime.jsonl"
+        child(&profile, c"logs", libc::O_DIRECTORY)?
+    };
+    let name = match (shell, archive) {
+        (true, false) => c"tauri-shell.jsonl",
+        (true, true) => c"tauri-shell.jsonl.1",
+        (false, false) => c"gui-runtime.jsonl",
+        (false, true) => c"gui-runtime.jsonl.1",
     };
     let file = child(&logs, name, libc::O_NONBLOCK | libc::O_NOCTTY)?;
     if file.metadata()?.is_file() {

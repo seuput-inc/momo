@@ -409,7 +409,8 @@ try {
 	Check ($runningNode.Count -eq 0) 'the installed app runs without a Node process'
 	Check (-not (Test-Path -LiteralPath (Join-Path $installDir 'resources\node'))) 'the installed app carries no Node runtime'
 	Check (-not (Test-Path -LiteralPath (Join-Path $installDir 'resources\app\out\main'))) 'the installed app carries no main bundle'
-	Check ($runningApp.Count -gt 0) 'Momo.exe of the install is running after the update'
+	Check ($runningApp.Count -eq 1) 'one installed Momo.exe is running after the update'
+	Test-SingleUpdateStart
 	if ($Mode -eq 'installer') {
 		Check ($setupExit -eq 0) 'the setup exited 0'
 		# The banner contract in one update (see the seeding above): the folder an earlier setup left is gone, this setup
@@ -442,9 +443,8 @@ try {
 	Save-Text (Join-Path $userData 'update-start-failed.json') 'update-start-failed.json'
 	Save-Text (Join-Path $userData 'app-started.json') 'app-started.json'
 	Save-Text (Join-Path $userData 'update-install.json') 'update-install.json'
-	Save-Text (Join-Path $userData 'tauri-shell.jsonl') 'tauri-shell.jsonl' 4000
+	Save-UpdateLogs
 	Save-Text (Join-Path $userData 'tauri-local-storage-import.json') 'tauri-local-storage-import.json'
-	Save-Text (Join-Path $userData 'logs\gui-runtime.jsonl') 'gui-runtime.jsonl' 4000
 	if ($feed) { Save-Text (Join-Path $Out 'feed.log') 'feed-requests.log' }
 	Get-ChildItem -LiteralPath $userData -Recurse -Depth 2 -Force -ErrorAction SilentlyContinue | Select-Object -First 400 -ExpandProperty FullName |
 		Set-Content -LiteralPath (Join-Path $Out 'userdata-tree.txt')

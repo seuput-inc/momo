@@ -79,3 +79,27 @@ fn newest_thirty_probes_top_up_from_archive_in_order() {
     fs::write(file, format!("{latest}\n").repeat(31)).unwrap();
     assert_eq!(lines(dir.path(), Selection::Probes), vec![latest; 30]);
 }
+
+#[test]
+fn shell_diagnostics_keep_the_rotated_exit_without_free_text() {
+    let dir = profile();
+    fs::write(
+        dir.path().join("tauri-shell.jsonl.1"),
+        r#"{"event":"core.stderr","line":"private"}
+{"event":"shell.ended","code":1,"message":"private"}"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("tauri-shell.jsonl"),
+        r#"{"event":"shell.started","argv":["private"],"at":10}
+{"event":"core.panic","generation":4,"code":"private","backtrace":"private"}
+not-json"#,
+    )
+    .unwrap();
+    let rows = super::shell_events(dir.path());
+    assert_eq!(rows.len(), 3);
+    assert!(!rows.join("").contains("private"));
+    assert!(rows[0].contains("shell.ended") && rows[0].contains(r#""code":1"#));
+    assert!(rows[1].contains("shell.started"));
+    assert!(rows[2].contains("core.panic"));
+}

@@ -11,13 +11,21 @@ mod platform;
 /// handles. Rotation may change which regular file is selected, not the open handle's target.
 /// This checks entry types, not provenance (including hard links) or file contents.
 pub(super) fn open(profile: &Path, archive: bool) -> io::Result<File> {
+    open_log(profile, archive, false)
+}
+
+pub(super) fn open_shell(profile: &Path, archive: bool) -> io::Result<File> {
+    open_log(profile, archive, true)
+}
+
+fn open_log(profile: &Path, archive: bool, shell: bool) -> io::Result<File> {
     #[cfg(any(target_os = "macos", windows))]
     {
-        platform::open(profile, archive)
+        platform::open(profile, archive, shell)
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let _ = (profile, archive);
+        let _ = (profile, archive, shell);
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 }
@@ -67,6 +75,8 @@ mod tests {
         let profile = tempdir()?;
         let logs = profile.path().join("logs");
         fs::create_dir(&logs)?;
+        symlink_file(&target, profile.path().join("tauri-shell.jsonl.1"))?;
+        assert!(open_shell(profile.path(), true).is_err());
         symlink_file(target, logs.join("gui-runtime.jsonl.1"))?;
         assert!(open(profile.path(), true).is_err());
         fs::create_dir(logs.join("gui-runtime.jsonl"))?;

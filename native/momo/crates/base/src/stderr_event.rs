@@ -58,6 +58,36 @@ pub fn cut(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+/// The same credential mask runs before the panic goes to stderr and when the
+/// shell captures plain diagnostics. Suppress whole lines carrying session
+/// proofs, authorization headers or private addresses, even when truncated.
+pub fn scrub(raw: &str) -> String {
+    let lower = raw.to_ascii_lowercase();
+    if [
+        "momo_session_lease",
+        "momo_bot_restart",
+        "authorization",
+        "cookie:",
+        "bearer ",
+        "-----begin ",
+        "-----end ",
+        "/users/",
+        "/home/",
+        "\\users\\",
+        "@",
+        ".ts.net",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+        || raw
+            .split(|c: char| !c.is_ascii_hexdigit())
+            .any(|part| part.len() >= 32)
+    {
+        return crate::redact::REDACTED_SECRET.to_owned();
+    }
+    crate::redact::secret_like(raw)
+}
+
 /// A panic's fields: the thread's name (`<unnamed>` for none) and id, where it panicked, its message and backtrace.
 pub fn panic_fields(
     thread: Option<&str>,
@@ -67,12 +97,13 @@ pub fn panic_fields(
     backtrace: &str,
 ) -> Value {
     let cut_backtrace = cut(backtrace, MAX_BACKTRACE_BYTES);
+    let trace: String = cut_backtrace.split_inclusive('\n').map(scrub).collect();
     let mut fields = json!({
-        "thread": thread.unwrap_or("<unnamed>"),
+        "thread": scrub(thread.unwrap_or("<unnamed>")),
         "threadId": thread_id,
-        "location": location,
-        "message": message,
-        "backtrace": cut_backtrace,
+        "location": location.as_deref().map(scrub),
+        "message": scrub(cut(message, 4096)),
+        "backtrace": trace,
     });
     if cut_backtrace.len() < backtrace.len() {
         fields["backtraceCut"] = json!(backtrace.len() - cut_backtrace.len());
@@ -134,6 +165,19 @@ mod tests {
         let (event, fields) = parse(&line("hub.slow", json!({"event": "x", "ms": 300}))).unwrap();
         assert_eq!((event.as_str(), &fields["ms"]), ("hub.slow", &json!(300)));
         assert_eq!(parse(&line("note", json!(3))).unwrap().1["value"], 3);
+    }
+
+    #[test]
+    fn credentials_in_a_panic_do_not_reach_stderr() {
+        let event = panic_fields(
+            None,
+            "ThreadId(2)",
+            None,
+            "password=private-fixture",
+            "0: function\n1: /Users/private-fixture/file.rs:9",
+        );
+        assert!(!event.to_string().contains("private-fixture"));
+        assert!(event["backtrace"].as_str().unwrap().contains("function"));
     }
 
     #[test]
