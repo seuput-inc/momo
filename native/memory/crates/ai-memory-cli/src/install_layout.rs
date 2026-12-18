@@ -12,4 +12,3 @@ pub const BINARY_NAME: &str = "ai-memory";
 
 /// Sibling hooks bundle dir in release archives and install prefixes.
 pub const HOOKS_DIR_NAME: &str = "hooks";
-

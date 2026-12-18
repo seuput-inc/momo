@@ -6804,7 +6804,8 @@ export default function AiMemoryExtension(api: any): void {{
 /// then `resources/gui-bridge/memory-prompt.ts` without its import of it.
 fn omp_shared_modules() -> String {
     const REDACTOR: &str = include_str!("../../../../../../resources/gui-bridge/redactor.ts");
-    const MEMORY_PROMPT: &str = include_str!("../../../../../../resources/gui-bridge/memory-prompt.ts");
+    const MEMORY_PROMPT: &str =
+        include_str!("../../../../../../resources/gui-bridge/memory-prompt.ts");
     assert_eq!(
         MEMORY_PROMPT.matches(OMP_SHARED_PROMPT_IMPORT).count(),
         1,
@@ -14592,11 +14593,8 @@ model = "gpt-5"
     fn omp_extension_names_prompts_and_keeps_children_out_of_handoffs() {
         let extension = build_omp_extension("http://127.0.0.1:49374", None, None, "denylist");
         // The shared module (resources/gui-bridge/memory-prompt.ts) is embedded byte for byte but for its one import line.
-        let prompt = include_str!("../../../../../../resources/gui-bridge/memory-prompt.ts").replacen(
-            OMP_SHARED_PROMPT_IMPORT,
-            "",
-            1,
-        );
+        let prompt = include_str!("../../../../../../resources/gui-bridge/memory-prompt.ts")
+            .replacen(OMP_SHARED_PROMPT_IMPORT, "", 1);
         assert!(extension.contains(&prompt));
         assert!(extension.contains("export function promptTitle("));
         // The first prompt of a session names it; every payload of a child carries its marker.
@@ -15918,7 +15916,9 @@ process.exit(0);
             let hooks = run["hooks"].as_array().unwrap();
             let opened: Vec<_> = hooks
                 .iter()
-                .filter(|hook| hook["sessionID"] == "agent-opened" && hook["event"] == "user-prompt")
+                .filter(|hook| {
+                    hook["sessionID"] == "agent-opened" && hook["event"] == "user-prompt"
+                })
                 .map(|hook| hook["subagentType"].as_str())
                 .collect();
             assert_eq!(opened, [Some("agent-opened"), None], "{run}");
@@ -15955,10 +15955,17 @@ process.exit(0);
                     events.iter().all(|(_, marker)| marker == agent_id),
                     "every {id} event must carry agent_id {agent_id}: {run}"
                 );
-                assert!(hooks.iter().filter(|hook| hook["sessionID"] == id).all(|hook| {
-                    hook["parent_agent_id"] == "Main"
-                        && hook["subagentType"] == if id == "clone" { "sub" } else { "explore" }
-                }), "{id}: {run}");
+                assert!(
+                    hooks
+                        .iter()
+                        .filter(|hook| hook["sessionID"] == id)
+                        .all(|hook| {
+                            hook["parent_agent_id"] == "Main"
+                                && hook["subagentType"]
+                                    == if id == "clone" { "sub" } else { "explore" }
+                        }),
+                    "{id}: {run}"
+                );
             }
             // The advisor's tool calls reach the top-level session as
             // `kind: "sub"` and must not mark it, or an opted-in project
@@ -15971,9 +15978,15 @@ process.exit(0);
                 main.iter().all(|(_, marker)| marker.is_null()),
                 "the top-level session must stay unmarked: {run}"
             );
-            assert!(hooks.iter().filter(|hook| hook["sessionID"] == "main").all(|hook| {
-                hook["subagentType"].is_null() && hook["parent_agent_id"].is_null()
-            }), "{run}");
+            assert!(
+                hooks
+                    .iter()
+                    .filter(|hook| hook["sessionID"] == "main")
+                    .all(|hook| {
+                        hook["subagentType"].is_null() && hook["parent_agent_id"].is_null()
+                    }),
+                "{run}"
+            );
             assert!(
                 session("legacy").iter().all(|(_, marker)| marker.is_null()),
                 "{run}"
@@ -19673,12 +19686,14 @@ mod identity_parity_tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let git = |args: &[&str]| {
-            assert!(Command::new("git")
-                .args(args)
-                .current_dir(&repo)
-                .status()
-                .unwrap()
-                .success());
+            assert!(
+                Command::new("git")
+                    .args(args)
+                    .current_dir(&repo)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
         };
         git(&["init", "-q"]);
         git(&["remote", "add", "origin", "git@github.com:acme/api.git"]);

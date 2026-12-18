@@ -1463,7 +1463,9 @@ pub async fn run(config: &Config, args: ServeArgs) -> Result<()> {
     if config.dream.enabled
         && let Some(omp) = config.dream_llm()
     {
-        maintenance_providers.overrides.insert(LlmWorkload::Dream, omp);
+        maintenance_providers
+            .overrides
+            .insert(LlmWorkload::Dream, omp);
     }
     let _maintenance_tasks = start_maintenance_scheduler(
         config.maintenance.clone(),
