@@ -44,6 +44,7 @@ import { useSettingsStore } from "../../../stores/settings";
 import { createTabRuntime, replaceTabRuntime } from "../../../stores/tab-runtime";
 import { pushTabExtensionUiRequest, useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
+import { queueTurnSelection } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
 import { type FakeMic, FakeStream, installFakeMic, uninstallFakeMic } from "../../../test-support/dictation";
 import { preloadDictationViews } from "./ComposerUnderField";
@@ -350,6 +351,46 @@ describe("InputArea queue shorthand submit", () => {
 		await flush();
 		expect(prompt).toHaveBeenCalledTimes(2);
 		expect(useComposerStore.getState().draft).toBe("fifth");
+	});
+
+	it.each([false, true])("holds Enter through a refused queued model pick (newer pick: %s)", async newer => {
+		await mount(true);
+		const first = Promise.withResolvers<boolean>();
+		const model = { provider: "openai", id: "first" };
+		let account = "original";
+		const sends: string[] = [];
+		prompt.mockImplementation(async message => {
+			sends.push(account + "/" + message);
+			return ok();
+		});
+		await act(async () => {
+			useSessionStore.setState({ isStreaming: true });
+			queueTurnSelection("t0", { target: { model, nativeBackend: true, apply: () => first.promise } });
+			useSessionStore.setState({ isStreaming: false });
+		});
+		await typeInto(findTextarea(), "keep this");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(useComposerStore.getState().draft).toBe("");
+		expect(sends).toEqual([]);
+		await act(async () => {
+			if (newer) {
+				queueTurnSelection("t0", {
+					target: {
+						model: { ...model, id: "second" },
+						nativeBackend: true,
+						apply: async () => {
+							account = "latest";
+							return true;
+						},
+					},
+				});
+			}
+			first.resolve(false);
+		});
+		await flush();
+		expect(sends).toEqual(newer ? ["latest/keep this"] : []);
+		expect(useComposerStore.getState()).toMatchObject({ sending: false, draft: newer ? "" : "keep this" });
 	});
 
 	it.each(["unsupported_capability", "invalid_params"])(
