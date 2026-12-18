@@ -19,6 +19,7 @@ import {
 	replacedSessionResponse,
 	setFocusedSessionRuntime,
 } from "../../stores/session-runtime-context";
+import { READY_WAIT_CAP_MS } from "../../stores/tab-ready-gate";
 import { ensureTabRuntime, replaceTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
@@ -476,6 +477,42 @@ describe("CoordinatorModelPicker", () => {
 		});
 		expect(useUiStore.getState().destination).toBe("settings");
 		expect(useUiStore.getState().settingsTab).toBe("accounts:add");
+	});
+
+	it("does not publish an expired account switch when its reply arrives late", async () => {
+		const pending = Promise.withResolvers<{ ok: true }>();
+		const setSelection = vi.fn(() => pending.promise);
+		const update = vi.fn(async () => ({ ok: true, config: emptyOrchestrationConfig(), revision: 2 }));
+		const commandForTab = vi.fn(async () => ({ success: true, data: {} }));
+		Reflect.set(window, "omp", {
+			accounts: { list: async () => ({ accounts: ACCOUNTS, revision: 1 }) },
+			orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }), update },
+			tabs: { setSelection },
+			rpc: { commandForTab },
+		});
+		useTabsStore.setState({ activeTabId: "late-account" });
+		useSessionStore.setState({ isStreaming: true });
+		useUiStore.setState({ modelPickerOpen: true });
+		await mount();
+		const option = document.querySelector('[data-model-account-id="acct_work"]') as HTMLButtonElement;
+		await act(async () => option.click());
+		vi.useFakeTimers();
+		try {
+			await act(async () => useSessionStore.setState({ isStreaming: false }));
+			expect(setSelection).toHaveBeenCalledOnce();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
+			});
+			expect(useModelStore.getState().nextTurn).toBeNull();
+			commandForTab.mockClear();
+			await act(async () => pending.resolve({ ok: true }));
+			expect(useAccountsStore.getState().selectionByTab["late-account"]).toBeUndefined();
+			expect(update).not.toHaveBeenCalled();
+			expect(commandForTab).not.toHaveBeenCalled();
+		} finally {
+			pending.resolve({ ok: true });
+			vi.useRealTimers();
+		}
 	});
 
 	it("hides disabled accounts and accepts a cross-account switch only for the end of the turn", async () => {

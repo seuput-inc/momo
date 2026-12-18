@@ -19,7 +19,8 @@ export interface TurnModel {
 	auto?: boolean;
 	nativeBackend: boolean;
 	levels?: ThinkingLevel[];
-	apply(): Promise<boolean | "busy">;
+	/** The batch can expire while a model change or its prerequisite is in flight. */
+	apply(signal: AbortSignal): Promise<boolean | "busy">;
 }
 
 export interface TurnSelection {
@@ -136,7 +137,7 @@ export function queueTurnSelection(
 					// Treat a lost reply like a refused pick. A different account
 					// selected in the meantime still has to run before the prompt.
 					result = await Promise.race([
-						pick.target.apply().catch(error => {
+						pick.target.apply(controller.signal).catch(error => {
 							if (!controller.signal.aborted) toastError({ title: translate("modelPicker.failed"), error });
 							return false;
 						}),

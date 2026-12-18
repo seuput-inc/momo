@@ -33,8 +33,9 @@ import {
 async function verifyReplacedModelApplied(
 	tabId: string,
 	selection: { accountId: string; modelId: string; subProvider: string | null },
+	signal?: AbortSignal,
 ): Promise<boolean> {
-	for (let i = 0; i < 2 && !isTabClosed(tabId); i++) {
+	for (let i = 0; i < 2 && !signal?.aborted && !isTabClosed(tabId); i++) {
 		const res = await (sessionRuntime(tabId) ?? ensureTabRuntime(tabId))
 			.command({ type: "get_state", brief: true })
 			.catch(() => null);
@@ -127,7 +128,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 			modelId: option.model.id,
 			subProvider: option.model.subProvider ?? null,
 		};
-		const apply = async (): Promise<boolean | "busy"> => {
+		const apply = async (signal?: AbortSignal): Promise<boolean | "busy"> => {
 			let res: { ok: true; closed?: boolean } | { ok: false; error?: string | null };
 			if (device) {
 				const reply = await rpc.command({
@@ -138,7 +139,8 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 				res = reply.success
 					? { ok: true }
 					: isSessionReplaced(reply)
-						? !isTabClosed(effectiveTabId) && (await verifyReplacedModelApplied(effectiveTabId, selection))
+						? !isTabClosed(effectiveTabId) &&
+							(await verifyReplacedModelApplied(effectiveTabId, selection, signal))
 							? { ok: true }
 							: isTabClosed(effectiveTabId)
 								? { ok: true, closed: true }
@@ -147,6 +149,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 			} else {
 				res = await window.omp.tabs.setSelection({ tabId: effectiveTabId, ...selection });
 			}
+			if (signal?.aborted) return false;
 			if (!res.ok) {
 				if (res.error === "busy") return "busy";
 				toastError({ title: t("modelPicker.failed"), error: res.error ?? "" });
@@ -156,6 +159,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 			recordTabSelection(effectiveTabId, selection);
 			if (!device) {
 				await loadOrchestration();
+				if (signal?.aborted || isTabClosed(effectiveTabId)) return false;
 				const { config, error: orchErr, setRole } = orchestrationStore.getState();
 				const prev = config.defaultCoordinator;
 				if (orchErr) toastError({ title: t("orchestration.error.saveFailed"), error: orchErr });
@@ -166,6 +170,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 					(prev.subProvider ?? null) !== selection.subProvider
 				) {
 					const saved = await setRole("defaultCoordinator", selection);
+					if (signal?.aborted || isTabClosed(effectiveTabId)) return false;
 					if (!saved.ok) toastError({ title: t("orchestration.error.saveFailed"), error: saved.error ?? "" });
 				}
 			}

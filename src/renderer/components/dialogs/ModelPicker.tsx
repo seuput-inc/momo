@@ -427,7 +427,7 @@ function LegacyOmpModelPicker() {
 				m.id === modelId &&
 				(accountId === undefined || (m as RemoteAwareModel).accountId === accountId),
 		);
-		const apply = async () => {
+		const apply = async (signal?: AbortSignal) => {
 			// The last answer may have filled the destination's context since the pick.
 			const session = sessionRuntimeStore<SessionStore>(tabId, "session") ?? useSessionStore;
 			const overContext = target !== undefined && isOverContext(target, session.getState().contextUsage);
@@ -437,6 +437,7 @@ function LegacyOmpModelPicker() {
 					cancelled,
 					skipped,
 				} = await runManualMaintenance("compact", () => tabRpc.compact(), tabId);
+				if (signal?.aborted) return;
 				if (cancelled) return void toast({ variant: "info", message: t("command.compactCancelled") });
 				if (!skipped && !compactRes.success)
 					return void toastError({ title: t("modelPicker.compactFailed"), error: compactRes });
@@ -455,6 +456,7 @@ function LegacyOmpModelPicker() {
 							...(effectiveAccountId ? { accountId: effectiveAccountId } : {}),
 						})
 					: await tabRpc.setModel(provider, modelId);
+			if (signal?.aborted) return;
 			if (!response.success) return void toastError({ title: t("modelPicker.failed"), error: response });
 			if (tabId) applyModelInfo(response.data, tabId, { picked: true });
 			if (overContext) await (tabId ? hydrateTabSession(tabId) : hydrateSession());
@@ -475,7 +477,7 @@ function LegacyOmpModelPicker() {
 							auto,
 							nativeBackend: false,
 							levels: target.reasoning === false ? [] : undefined,
-							apply: async () => (await apply()) === true,
+							apply: async signal => (await apply(signal)) === true,
 						},
 			})
 		) {
