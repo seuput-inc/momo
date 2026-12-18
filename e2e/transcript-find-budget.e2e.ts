@@ -85,19 +85,52 @@ for (const count of [5_000, 50_000]) {
 	test(`typing a query on ${count.toLocaleString("en")} messages never waits for find to read them`, async () => {
 		const page = await transcript(count);
 		try {
-			await page.evaluate(() => {
-				const w = window as unknown as { __long: number[]; __events: number[] };
-				w.__long = [];
-				w.__events = [];
+			const measurements = await page.evaluateHandle(() => {
+				const long: number[] = [];
 				new PerformanceObserver(list => {
-					for (const entry of list.getEntries()) w.__long.push(entry.duration);
+					for (const entry of list.getEntries()) long.push(entry.duration);
 				}).observe({ type: "longtask" });
-				new PerformanceObserver(list => {
-					for (const entry of list.getEntries())
-						if (["keydown", "keypress", "keyup", "input", "beforeinput"].includes(entry.name))
-							w.__events.push(entry.duration);
-				}).observe({ type: "event", durationThreshold: 16 } as PerformanceObserverInit);
+
+				// Count dispatches independently. Events below the threshold or still awaiting delivery
+				// at the snapshot have no timing. Never record typed characters or event targets.
+				const names = ["keydown", "keypress", "keyup", "input", "beforeinput"];
+				const dispatched = { typing: 0, escape: 0 };
+				let escapeStart = Infinity;
+				for (const name of names) {
+					window.addEventListener(
+						name,
+						event => {
+							if (event instanceof KeyboardEvent && event.key === "Escape" && event.type === "keydown")
+								escapeStart = event.timeStamp;
+							dispatched[event.timeStamp < escapeStart ? "typing" : "escape"]++;
+						},
+						true,
+					);
+				}
+				const entries: PerformanceEntry[] = [];
+				const observer = new PerformanceObserver(list => entries.push(...list.getEntries()));
+				const durationThreshold = 16;
+				observer.observe({ type: "event", durationThreshold } as PerformanceObserverInit);
 				window.dispatchEvent(new CustomEvent("omp:transcript-find", { detail: { tabId: "tab-1" } }));
+				return () => {
+					// Classify by event time even when the observer delivers a typing event after Escape.
+					const timings = entries
+						.concat(observer.takeRecords())
+						.filter(entry => names.includes(entry.name))
+						.map(entry => {
+							const { name, interactionId, startTime, processingStart, processingEnd, duration } =
+								entry as PerformanceEventTiming;
+							const phase = startTime < escapeStart ? "typing" : "escape";
+							return { phase, name, interactionId, startTime, processingStart, processingEnd, duration };
+						});
+					return {
+						long,
+						timings,
+						dispatched,
+						durationThreshold,
+						supported: PerformanceObserver.supportedEntryTypes.includes("event"),
+					};
+				};
 			});
 			const bar = page.locator("[data-transcript-find]");
 			const field = bar.locator("input").first();
@@ -114,12 +147,29 @@ for (const count of [5_000, 50_000]) {
 			await page.keyboard.press("Escape");
 			await expect(bar).toHaveCount(0);
 			const closed = Date.now() - closing;
-			const { long, events } = await page.evaluate(() => {
-				const w = window as unknown as { __long: number[]; __events: number[] };
-				return { long: w.__long, events: w.__events };
-			});
+			const { long, timings, dispatched, durationThreshold, supported } = await measurements.evaluate(read =>
+				read(),
+			);
+			const events = timings.map(event => event.duration);
+			for (const phase of ["typing", "escape"] as const) {
+				const samples = timings.filter(event => event.phase === phase);
+				console.log(
+					`[find timing] ${count} ${phase} supported=${supported} threshold=${durationThreshold}ms observed=${samples.length}/${dispatched[phase]} dispatched (missing may be below threshold or pending). Presentation delay is estimated because duration is rounded.`,
+				);
+				for (const sample of samples) {
+					const { startTime, processingStart, processingEnd, duration } = sample;
+					console.log(
+						`[find event] ${count} ${JSON.stringify({
+							...sample,
+							waitMs: processingStart - startTime,
+							processingMs: processingEnd - processingStart,
+							estimatedPresentationMs: Math.max(0, duration - (processingEnd - startTime)),
+						})}`,
+					);
+				}
+			}
 			console.log(
-				`[find budget] ${count} messages: typing 10 keys ${typing} ms, longest key event ${Math.max(0, ...events).toFixed(0)} ms, long tasks ${JSON.stringify(long.map(Math.round))}, status after 3 s "${status}", Escape ${closed} ms`,
+				`[find budget] ${count} messages: typing 10 keys ${typing} ms, longest key event ${events.length ? `${Math.max(...events)} ms` : "unobserved"}, long tasks ${JSON.stringify(long.map(Math.round))}, status after 3 s "${status}", Escape ${closed} ms`,
 			);
 			expect(long, "no main-thread task of 50 ms or more").toEqual([]);
 			expect(Math.max(0, ...events), "each key handled within 50 ms").toBeLessThan(50);
