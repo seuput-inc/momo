@@ -646,13 +646,18 @@ mod peer_tests {
             json!({"device":wire.peer,"rtab":"r1","name":""})
         );
         let removing = bot.join("removing");
-        std::fs::create_dir(&removing).unwrap();
-        peer::test_removing(removing.canonicalize().unwrap()).await;
-        let refused = wire
-            .request("tab.open", json!({"rtab":"r4","cwd":removing,"fresh":true}))
-            .await;
-        assert_eq!(refused["error"]["code"], "worktree_removing");
-        assert!(refused["error"].get("holder").is_none());
+        std::fs::create_dir_all(removing.join("src")).unwrap();
+        // Removal claims omit Windows' \\?\ prefix. Git can send the child with forward slashes.
+        let root = momo_base::fs::disk::real(&removing).await.unwrap();
+        let child = root.join("src").to_string_lossy().replace('\\', "/");
+        peer::test_removing(root).await;
+        for cwd in [json!(removing), json!(child)] {
+            let refused = wire
+                .request("tab.open", json!({"rtab":"r4","cwd":cwd,"fresh":true}))
+                .await;
+            assert_eq!(refused["error"]["code"], "worktree_removing", "{refused}");
+            assert!(refused["error"].get("holder").is_none());
+        }
         let deleted = bot.join("deleted.jsonl").to_string_lossy().into_owned();
         crate::sessions::deleted::add_of(&deleted, None, None);
         let gone = wire
