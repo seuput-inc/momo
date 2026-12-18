@@ -37,7 +37,7 @@ use crate::agentctl::journal::mail_outbox::{
 use crate::agentctl::journal::session_fates::FateState;
 use crate::agentctl::journal::write_text;
 use crate::agentctl::rules::mail::{
-    Mail, MailDelivery, MailKind, delivery_for, mail_details, mail_text,
+    Mail, MailDelivery, MailKind, REPORT_CONFLICT, delivery_for, mail_details, mail_text,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -275,11 +275,7 @@ impl Host {
                     .send_mail_with(tab_id, &content, &details, mail.delivery, images)
                     .await
                 {
-                    Err(error)
-                        if error
-                            .message()
-                            .ends_with("This report id already names another report") =>
-                    {
+                    Err(error) if error.message().ends_with(REPORT_CONFLICT) => {
                         if !self.state().tabs.iter().any(|tab| {
                             tab.tab_id == tab_id
                                 && tab.session_path.as_ref() == Some(&mail.session_path)

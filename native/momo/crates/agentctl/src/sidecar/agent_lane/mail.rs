@@ -945,6 +945,8 @@ mod tests {
         Upload,
         NewTab { attached: bool },
         Commit,
+        AfterConflict,
+        MixedOrder,
     }
 
     // Run the tool twice, including the sender's current tab, git state and upload paths.
@@ -957,7 +959,7 @@ mod tests {
             change,
             Rereport::Upload | Rereport::NewTab { attached: true }
         );
-        let new_tab = matches!(change, Rereport::NewTab { .. });
+        let new_tab = matches!(change, Rereport::NewTab { .. } | Rereport::AfterConflict);
         let dirty = matches!(change, Rereport::Commit).then(|| Arc::new(AtomicU32::new(2)));
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("outbox.json");
@@ -990,6 +992,9 @@ mod tests {
         let mut args = json!({"kind":"done", "id":"same-report", "text":"Result: ok"});
         if attached {
             args["attachments"] = json!([{"path":"/w/result.txt"}]);
+        } else if matches!(change, Rereport::MixedOrder) {
+            args["attachments"] =
+                json!([{"path":"/w/result.txt"},{"path":"/w/image.png"},{"path":"/w/edited.txt"}]);
         }
         let mut sender = open(false);
         let first = sender.run("work1", "momo_report", args.clone(), None).await;
@@ -1013,6 +1018,30 @@ mod tests {
             *now.lock().unwrap() += UPLOAD_TTL_MS + 1.0;
         }
         let tab = if new_tab { "work9" } else { "work1" };
+        if matches!(change, Rereport::AfterConflict | Rereport::MixedOrder) {
+            let mut wrong = args.clone();
+            if matches!(change, Rereport::MixedOrder) {
+                wrong["attachments"].as_array_mut().unwrap().swap(0, 1);
+            } else {
+                wrong["text"] = json!("rejected input");
+            }
+            let rejected = sender.run(tab, "momo_report", wrong, None).await;
+            assert!(
+                rejected.is_error && rejected.text.contains("already names another report"),
+                "{}",
+                rejected.text
+            );
+            let after = sender.mailbox.state(tab, "bot1");
+            let retry = sender.run(tab, "momo_report", args.clone(), None).await;
+            assert!(
+                !retry.is_error && retry.text.contains("already delivered"),
+                "{}",
+                retry.text
+            );
+            if restart {
+                assert!(after.is_none(), "a rejected call changed the mailbox");
+            }
+        }
         let second = sender.run(tab, "momo_report", args.clone(), None).await;
         if attached {
             let paths = uploads.lock().unwrap();
@@ -1063,6 +1092,21 @@ mod tests {
         assert!(sender.host.outbox().unwrap().pending().is_empty());
         assert_eq!(queues.lock().unwrap().len(), 1);
         sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_history_original_after_restart_conflict() {
+        rereport(true, true, Rereport::AfterConflict).await;
+    }
+
+    #[tokio::test]
+    async fn done_history_mixed_attachment_order() {
+        rereport(false, false, Rereport::MixedOrder).await;
+    }
+
+    #[tokio::test]
+    async fn done_history_mixed_attachment_order_after_restart() {
+        rereport(true, true, Rereport::MixedOrder).await;
     }
 
     #[tokio::test]

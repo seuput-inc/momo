@@ -77,7 +77,9 @@ use crate::agentctl::journal::rooms::Rooms;
 use crate::agentctl::journal::send_outbox::SendOutbox;
 use crate::agentctl::journal::session_fates::{FatedSession, SessionFates, fate_by};
 use crate::agentctl::journal::{Clock, system_clock};
-use crate::agentctl::rules::mail::{Deliver, Mail, Mailbox, delivery_for, mail_details, mail_text};
+use crate::agentctl::rules::mail::{
+    Deliver, DeliveryFailure, Mail, Mailbox, delivery_for, mail_details, mail_text,
+};
 use crate::ports::Port;
 use crate::server::{Call, Fault, Registry, Reply};
 
@@ -467,7 +469,10 @@ impl AgentControl {
                         mail.report_key.as_deref(),
                     )
                     .await
-                    .map_err(|error| error.message())?;
+                    .map_err(|failure| DeliveryFailure {
+                        error: failure.error.message(),
+                        kept: failure.kept,
+                    })?;
                 host.review_changed(&mail.to);
                 Ok(held)
             })

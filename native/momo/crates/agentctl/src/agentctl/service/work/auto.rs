@@ -797,7 +797,7 @@ impl AgentControl {
             && state.last.dispatch == dispatch
             && matches!(state.last.kind, MailKind::Done | MailKind::Review)
         {
-            // post_during records state before delivery. Retry a failed delivery with its original id, kind and
+            // The outbox accepted the report. Retry a failed delivery with its original id, kind and
             // attachments: an item's worker too, whose report stood unseen, its opener never woken and its worker slot
             // held for good (#626).
             if !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id) {

@@ -1382,7 +1382,10 @@ impl AgentControl {
                     &mail.dispatch,
                     &mail.files,
                     &mail.checks,
-                    mail.attachments.as_ref().map(|set| set.identity()),
+                    // The delivery format groups pictures and files. Preserve the
+                    // call's order before that split for duplicate detection.
+                    (!resolved.is_empty())
+                        .then(|| resolved.iter().map(|item| &item.file).collect::<Vec<_>>()),
                 ))
                 .expect("JSON report"),
             ));
@@ -1411,7 +1414,7 @@ impl AgentControl {
         }
         let outcome = self
             .mailbox
-            .post_during(mail.clone(), caller.busy_since)
+            .post_report(mail.clone(), caller.busy_since, &caller.former_ids)
             .await
             .map_err(Fail::other)?;
         if outcome == Posted::Delivered {

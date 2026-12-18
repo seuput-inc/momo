@@ -2096,6 +2096,12 @@ pub(crate) fn mail_sender_with_upload(
             )),
             "command" if args["command"]["type"] == "agent_control_attachment" => {
                 let path = &args["command"]["path"];
+                if path == "/w/image.png" {
+                    return Ok(
+                        json!({"success":true, "data":{"name":"image.png", "mimeType":"image/png",
+                        "dataBase64":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="}}),
+                    );
+                }
                 let name = if path == "/w/renamed.txt" {
                     "renamed.txt"
                 } else {
@@ -2126,6 +2132,82 @@ pub(crate) fn mail_sender_with_upload(
         crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
     }
     control
+}
+
+async fn repeat_after_note(tab: &str, linked: bool, remote: bool, changed: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let deliveries = Arc::new(AtomicU64::new(0));
+    let count = deliveries.clone();
+    let sender = mail_sender(&dir.path().join("outbox.json"), false, move |_| {
+        count.fetch_add(1, Ordering::Relaxed);
+        Ok(json!({"duplicate":false,"journaled":false}))
+    });
+    let mut done = json!({"kind":"done","id":"id1","text":"Result: ok"});
+    for args in [
+        done.clone(),
+        json!({"kind":"note","id":"id2","text":"note"}),
+    ] {
+        let posted = sender.run("work1", "momo_report", args, None).await;
+        assert!(!posted.is_error, "{}", posted.text);
+    }
+    if tab != "work1" || remote {
+        let mut world = bot_world("/ada");
+        world["tabs"][3]["tabId"] = json!(tab);
+        world["parents"] = json!({(tab):{"callerTabId":"bot1"}});
+        world["windowOf"][tab] = json!("w");
+        if linked {
+            world["tabs"][3]["formerIds"] = json!(["work1"]);
+        }
+        if remote {
+            world["tabs"][3]["device"] = json!("other-host");
+        }
+        crate::ports::apply_state(sender.host.port(), 1, &world.to_string()).unwrap();
+    }
+    if changed {
+        done["text"] = json!("Changed");
+    }
+    let retry = sender.run(tab, "momo_report", done, None).await;
+    if changed || remote || !linked {
+        assert!(
+            retry.is_error && retry.text.contains("already names another report"),
+            "{}",
+            retry.text
+        );
+        assert!(!sender.mailbox.dispatch_finished(tab, "bot1"));
+        assert_eq!(
+            sender.mailbox.state("work1", "bot1").unwrap().last.text,
+            "note"
+        );
+    } else {
+        assert!(
+            !retry.is_error && retry.text.contains("already delivered"),
+            "{}",
+            retry.text
+        );
+        assert!(sender.mailbox.dispatch_finished(tab, "bot1"));
+    }
+    assert_eq!(deliveries.load(Ordering::Relaxed), 2);
+    sender.host.port().close();
+}
+
+#[tokio::test]
+async fn done_history_changed_body_after_note() {
+    repeat_after_note("work1", false, false, true).await;
+}
+
+#[tokio::test]
+async fn done_history_unlinked_tab_after_note() {
+    repeat_after_note("work9", false, false, false).await;
+}
+
+#[tokio::test]
+async fn done_history_other_device_after_note() {
+    repeat_after_note("work9", true, true, false).await;
+}
+
+#[tokio::test]
+async fn done_history_linked_tab_finishes_after_note() {
+    repeat_after_note("work9", true, false, false).await;
 }
 
 #[tokio::test]

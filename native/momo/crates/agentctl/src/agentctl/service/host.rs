@@ -27,7 +27,7 @@ use crate::agentctl::app::AppState;
 use crate::agentctl::journal::Clock;
 use crate::agentctl::journal::attachments::{AttachedSet, AttachmentStore, LandedCache};
 use crate::agentctl::journal::mail_outbox::{MailAnswer, MailOutbox, OutboxMail, Registration};
-use crate::agentctl::rules::mail::MailDelivery;
+use crate::agentctl::rules::mail::{DeliveryFailure, MailDelivery, REPORT_CONFLICT};
 use crate::close_turn::AutoCloseTurn;
 use crate::ports::Port;
 
@@ -893,6 +893,7 @@ impl Host {
         self.mail_held(tab_id, content, details, delivery, attached, None)
             .await
             .map(|_| ())
+            .map_err(|failure| failure.error)
     }
 
     /// `mail_attached`, answering whether the receiver's bridge already held that id (`{duplicate}`): a report its
@@ -905,7 +906,7 @@ impl Host {
         delivery: MailDelivery,
         attached: Option<&AttachedSet>,
         report_key: Option<&str>,
-    ) -> R<bool> {
+    ) -> Result<bool, DeliveryFailure<Fail>> {
         let images = self.stored_images(attached).await?;
         let mut registration = Registration::New;
         let kept = self.outbox.as_ref().and_then(|(outbox, clock)| {
@@ -951,7 +952,7 @@ impl Host {
         });
         match registration {
             Registration::Conflict => {
-                return Err(Fail::other("This report id already names another report"));
+                return Err(Fail::other(REPORT_CONFLICT).into());
             }
             Registration::Settled => return Ok(true),
             _ => {}
@@ -964,11 +965,15 @@ impl Host {
             return Ok(false);
         }
         let answer = if let Registration::Retry(mail) = &registration {
-            self.send_done_versions(tab_id, mail, &images, None).await?
+            self.send_done_versions(tab_id, mail, &images, None).await
         } else {
             self.send_mail_with(tab_id, content, details, delivery, &images)
-                .await?
-        };
+                .await
+        }
+        .map_err(|error| DeliveryFailure {
+            kept: kept.is_some() && !error.message().ends_with(REPORT_CONFLICT),
+            error,
+        })?;
         let held = answer.as_ref().is_some_and(|answer| answer.duplicate);
         if let (Some((outbox, id, _, _)), Some(answer)) = (kept, answer) {
             if answer.duplicate && answer.journaled {
