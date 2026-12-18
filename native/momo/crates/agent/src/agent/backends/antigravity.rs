@@ -9764,11 +9764,6 @@ done"#,
         let handle = handle.unwrap();
         assert_eq!(handle.native_id, "conv-full");
         assert!(handle.continued().is_empty());
-        assert_eq!(
-            rpc_sessions(dir.path(), "session/close"),
-            ["conv-full", "conv-fresh-1"],
-            "the new conversation is closed"
-        );
         let backend = adapter.id();
         let journal_of = |native| crate::agent::journal::cli_journal_id(backend, native);
         assert!(store.exists(&journal_of("conv-full")).unwrap());
@@ -9782,6 +9777,14 @@ done"#,
         assert_eq!(
             rpc_sessions(dir.path(), "session/resume"),
             ["conv-full", "conv-full"]
+        );
+        // TurnFinished only queues session/close. The second turn's response
+        // proves the same ACP reader consumed the preceding frames, including
+        // the failed replacement's close and the next continuation's close.
+        assert_eq!(
+            rpc_sessions(dir.path(), "session/close"),
+            ["conv-full", "conv-fresh-1", "conv-full"],
+            "the failed replacement is closed before leaving the resumed conversation"
         );
         assert_eq!(
             rpc_sessions(dir.path(), "session/prompt"),
