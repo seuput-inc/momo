@@ -522,6 +522,52 @@ function Assert-Launches([string] $Version) {
 
 $aiMemoryRun = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
+# Exercise the installed supervisor independently of the logon entry. A
+# detached launcher reports success even when its child exits immediately.
+function Assert-MemoryHost($Binary) {
+	$data = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString()))).FullName
+	$record = Join-Path $data 'service-host.json'
+	$arguments = @('--data-dir', $data, '--config', (Join-Path $data 'config.toml'))
+	$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+	$listener.Start()
+	try { $bind = "127.0.0.1:$($listener.LocalEndpoint.Port)" } finally { $listener.Stop() }
+	$start = [Diagnostics.ProcessStartInfo]::new($Binary)
+	$start.Environment['AI_MEMORY_BIND'] = $bind
+	$start.Environment['AI_MEMORY_SERVER_URL'] = "http://$bind"
+	$start.UseShellExecute = $false
+	$start.RedirectStandardError = $true
+	foreach ($arg in ($arguments + @('service-host', '--supervise'))) { $start.ArgumentList.Add($arg) }
+	$service = $null
+	try {
+		& $Binary @arguments init *> $null
+		if ($LASTEXITCODE -ne 0) { Fail 'isolated memory init failed' }
+		$service = [Diagnostics.Process]::Start($start)
+		$stderr = $service.StandardError.ReadToEndAsync()
+		Wait-Until {
+			if ($service.HasExited) {
+				# Never print config, raw output or the bearer token minted by init.
+				$reason = [regex]::Matches($stderr.Result, 'memory service process query failed|cannot verify memory service process|missing supervisor|memory service record changed|os error [0-9]+|panicked at [^ ]+|unexpected argument|unrecognized subcommand|the server failed [0-9]+ times')
+				Fail "supervisor exited $($service.ExitCode), lock=$(Test-Path -LiteralPath (Join-Path $data 'service-host.lock')), record=$(Test-Path -LiteralPath $record), reasons=$($reason.Value -join ',')"
+			}
+			if (-not (Test-Path -LiteralPath $record)) { return $false }
+			$state = Get-Content -Raw -LiteralPath $record | ConvertFrom-Json
+			if ($state.supervisor_pid -ne $service.Id -or -not $state.supervisor_started -or -not $state.server_started) { return $false }
+			try { (Invoke-WebRequest -Uri "http://$bind/healthz" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { $false }
+		} 60 'the isolated memory service and its two recorded start times'
+		Ok 'the bundled supervisor recorded both process identities and started the server'
+	} finally {
+		if ($service -and -not $service.HasExited) {
+			& $Binary @arguments service-host --stop
+			if ($LASTEXITCODE -ne 0 -or -not $service.WaitForExit(20000)) {
+				if (-not $service.HasExited) { $service.Kill($true) }
+				Fail 'the isolated memory supervisor did not stop cooperatively'
+			}
+		}
+		if ($service) { $service.Dispose() }
+		Remove-Item -LiteralPath $data -Recurse -Force
+	}
+}
+
 # The packaged app's own memory: the bundled ai-memory.exe is copied into the tools dir (never run from the install
 # folder, which an update or the uninstaller replaces while the server runs), ai-memory's own `setup` writes its logon
 # entry for THAT copy and starts the server, Momo's extension root is generated, and omp's own agent dir and the
@@ -632,6 +678,7 @@ switch ($Mode) {
 	'silent' {
 		Invoke-SilentSetup $Setup @('/S')
 		$entry = Assert-PerUserInstall
+		Assert-MemoryHost (Join-Path $installDir 'resources\ai-memory-bin\ai-memory.exe')
 		Assert-Launches $entry.DisplayVersion
 		Assert-AiMemoryService
 		try {
