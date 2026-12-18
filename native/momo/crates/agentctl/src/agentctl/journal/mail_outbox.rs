@@ -153,6 +153,31 @@ pub fn parse_entry(value: &Value) -> Option<OutboxMail> {
     })
 }
 
+/// The closing tag is escaped inside the report by mail_text. Only the host's
+/// generated instructions after it can change when the same report is posted again.
+fn report_body(content: &str) -> Option<&str> {
+    content
+        .strip_prefix("<momo-mail ")?
+        .split_once("\n</momo-mail>")
+        .map(|(body, _)| body)
+}
+
+impl OutboxMail {
+    pub(crate) fn matches_done(&self, content: &str, details: &Value) -> bool {
+        self.details["kind"] == "done"
+            && self.details == *details
+            && (self.content == content
+                || matches!((report_body(&self.content), report_body(content)),
+                (Some(kept), Some(new)) if kept == new))
+    }
+}
+
+pub(crate) enum Registration {
+    New,
+    Retry(Box<OutboxMail>),
+    Conflict,
+}
+
 /// Before a done replay the receiver may already have the original, or any
 /// handoff whose reply was lost. Keep only the generated instructions, never
 /// a second copy of the report or its attachments. Once the receiver answers,
@@ -161,8 +186,15 @@ pub fn parse_entry(value: &Value) -> Option<OutboxMail> {
 struct DoneReplay {
     #[serde(default)]
     confirmed: bool,
+    // A settlement notification can also have its machine-generated body dated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
     #[serde(default)]
     instructions: Vec<String>,
+}
+
+fn source_digest(content: &str, details: &Value) -> String {
+    crate::sha256_hex(&serde_json::to_vec(&(content, details)).expect("JSON mail"))
 }
 
 struct State {
@@ -258,17 +290,41 @@ impl MailOutbox {
         self.state.relock()
     }
 
-    /// Keep an accepted report (the same id replaces its entry). A wake-up that starts a scoped turn (memory upkeep),
-    /// or a routine's that does not say it holds none, is never kept (`OutboxMail::never_replayed`).
+    /// A repeated done must use any versions the receiver could already hold.
+    /// A scoped wake-up or one that does not say it holds no scope is never kept (`OutboxMail::never_replayed`).
     pub fn keep(&self, entry: OutboxMail) {
+        self.register(entry);
+    }
+
+    pub(crate) fn register(&self, entry: OutboxMail) -> Registration {
         if entry.never_replayed() {
-            return;
+            return Registration::New;
         }
         let mut state = self.state();
+        if let Some((held, replay)) = state.entries.iter().find(|(held, _)| held.id == entry.id)
+            && (replay.confirmed || !replay.instructions.is_empty())
+        {
+            // The sender tab may be gone. Its fallback id and the new attempt's
+            // timestamp are not part of the report received by this session.
+            if held.session_path == entry.session_path
+                && held.device == entry.device
+                && held.delivery == entry.delivery
+                && held.attachments == entry.attachments
+                && held.attachments_corrupt == entry.attachments_corrupt
+                && (held.matches_done(&entry.content, &entry.details)
+                    || replay.source.as_ref().is_some_and(|digest| {
+                        *digest == source_digest(&entry.content, &entry.details)
+                    }))
+            {
+                return Registration::Retry(Box::new(held.clone()));
+            }
+            return Registration::Conflict;
+        }
         state.entries.retain(|(held, _)| held.id != entry.id);
         state.entries.push((entry, DoneReplay::default()));
         state.trim();
         state.save();
+        Registration::New
     }
 
     /// Newest first. An empty list means the receiver already took the saved bytes.
@@ -309,6 +365,9 @@ impl MailOutbox {
             return;
         };
         if !replay.confirmed {
+            if !held.matches_done(accepted.0, accepted.1) {
+                replay.source = Some(source_digest(original.0, original.1));
+            }
             accepted.0.clone_into(&mut held.content);
             held.details.clone_from(accepted.1);
             replay.confirmed = true;

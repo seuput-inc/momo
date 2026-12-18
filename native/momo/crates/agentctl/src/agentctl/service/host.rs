@@ -26,7 +26,7 @@ use super::types::{
 use crate::agentctl::app::AppState;
 use crate::agentctl::journal::Clock;
 use crate::agentctl::journal::attachments::{AttachedSet, AttachmentStore, LandedCache};
-use crate::agentctl::journal::mail_outbox::{MailAnswer, MailOutbox, OutboxMail};
+use crate::agentctl::journal::mail_outbox::{MailAnswer, MailOutbox, OutboxMail, Registration};
 use crate::agentctl::rules::mail::MailDelivery;
 use crate::close_turn::AutoCloseTurn;
 use crate::ports::Port;
@@ -906,6 +906,7 @@ impl Host {
         attached: Option<&AttachedSet>,
     ) -> R<bool> {
         let images = self.stored_images(attached).await?;
+        let mut registration = Registration::New;
         let kept = self.outbox.as_ref().and_then(|(outbox, clock)| {
             let id = details.get("id")?.as_str()?;
             let state = self.state();
@@ -923,7 +924,7 @@ impl Host {
                     None => (from.to_owned(), None),
                 }
             });
-            outbox.keep(OutboxMail {
+            registration = outbox.register(OutboxMail {
                 id: id.to_owned(),
                 session_path: tab.session_path.clone().filter(|path| !path.is_empty())?,
                 device: tab.device.clone().filter(|device| !device.is_empty()),
@@ -943,6 +944,9 @@ impl Host {
                 tab.device.clone(),
             ))
         });
+        if matches!(registration, Registration::Conflict) {
+            return Err(Fail::other("This report id already names another report"));
+        }
         // Paused chats wait for resume. A sleeping receiver has no lane until it
         // starts again. In both cases the outbox hands over the same id later.
         if let Some((_, _, Some(path), device)) = &kept
@@ -950,14 +954,17 @@ impl Host {
         {
             return Ok(false);
         }
-        let answer = self
-            .send_mail_with(tab_id, content, details, delivery, &images)
-            .await?;
+        let answer = if let Registration::Retry(mail) = &registration {
+            self.send_done_versions(tab_id, mail, &images, None).await?
+        } else {
+            self.send_mail_with(tab_id, content, details, delivery, &images)
+                .await?
+        };
         let held = answer.as_ref().is_some_and(|answer| answer.duplicate);
         if let (Some((outbox, id, _, _)), Some(answer)) = (kept, answer) {
             if answer.duplicate && answer.journaled {
                 outbox.settle(&id);
-            } else if details["kind"] == "done" {
+            } else if details["kind"] == "done" && matches!(registration, Registration::New) {
                 outbox.confirm_done(&id, (content, details), (content, details));
             }
         }

@@ -560,6 +560,19 @@ impl Mailbox {
         let stamped;
         {
             let mut tables = inner.tables();
+            // A replay receipt is for the actual report. Reject id reuse before
+            // replacing a failed post or treating the retry as already delivered.
+            if let Some(previous) = tables.state.get(&key).map(|state| &state.last)
+                && previous.kind == Done
+                && previous.id == mail.id
+                && (mail.kind != Done
+                    || previous.text != mail.text
+                    || previous.files != mail.files
+                    || previous.checks != mail.checks
+                    || previous.attachments != mail.attachments)
+            {
+                return Err("This report id already names another report".into());
+            }
             if tables.seen.contains(&mail.id) {
                 return Ok(Posted::Duplicate);
             }
@@ -624,6 +637,35 @@ impl Mailbox {
         } else {
             Posted::Delivered
         })
+    }
+
+    /// A failed post left its dispatch in state. A later outbox delivery can
+    /// finish only that exact report, never a newer dispatch or an id collision.
+    pub(crate) fn received_done(
+        &self,
+        receiver: &str,
+        held: &crate::agentctl::journal::mail_outbox::OutboxMail,
+    ) -> bool {
+        let Some(from) = held.details["from"].as_str() else {
+            return false;
+        };
+        let mut tables = self.inner.tables();
+        if tables.seen.contains(&held.id) {
+            return false;
+        }
+        let Some(state) = tables.state.get(&format!("{from}>{receiver}")) else {
+            return false;
+        };
+        let last = &state.last;
+        if last.kind != Done
+            || last.id != held.id
+            || last.attachments != held.attachments
+            || held.delivery != delivery_for(Done)
+            || !held.matches_done(&mail_text(last), &mail_details(last))
+        {
+            return false;
+        }
+        tables.seen.insert(held.id.clone())
     }
 
     /// A closed session leaves nothing behind.

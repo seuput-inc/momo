@@ -2036,13 +2036,18 @@ pub(crate) fn mail_sender(
         ..Default::default()
     };
     let mut world = bot_world("/ada");
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    world["tabs"][3]["autoClosable"] = json!(true);
+    world["tabs"][3]["looked"] = json!(true);
+    world["tabs"][3]["lastRun"] = json!({"id":1, "stopReason":"stop", "reply":"Result: ok"});
+    let main = main_of(|_, _| None);
     let (control, _) = rig_files(
         world.clone(),
         Caps::default(),
         &files,
-        move |method, args| {
-            assert_eq!(method, "mail");
-            receive(args)
+        move |method, args| match method {
+            "mail" => receive(args),
+            _ => main(method, args),
         },
     );
     if deleted {

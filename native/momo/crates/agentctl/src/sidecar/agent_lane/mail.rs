@@ -994,6 +994,117 @@ mod tests {
         sender.host.port().close();
     }
 
+    async fn auto_done_retry(restart: bool, deleted: bool, lost: bool, settle_first: bool) {
+        use crate::agentctl::rules::mail::{Mail, MailKind};
+        use crate::agentctl::service::work::mail_sender;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("outbox.json");
+        let queues = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let receive = replay_receiver(dir.path(), lost, queues.clone());
+        let first = AtomicBool::new(true);
+        let mut sender = mail_sender(&file, false, move |args| {
+            if first.swap(false, Ordering::Relaxed) {
+                return Err("worker report offline".into());
+            }
+            receive(args)
+        });
+        let mut mail = Mail::new(
+            "done-1",
+            "work1",
+            "Work",
+            "bot1",
+            MailKind::Done,
+            "Result: ok",
+            sender.now(),
+        );
+        mail.instruction = Some("Original board guidance".into());
+        assert!(
+            sender
+                .mailbox
+                .post_during(mail.clone(), Some(1.0))
+                .await
+                .is_err()
+        );
+        assert!(!sender.mailbox.dispatch_finished("work1", "bot1"));
+        sender.redeliver_mail_now().await;
+        assert_eq!(sender.host.outbox().unwrap().pending().len(), 1);
+        assert!(!queues.lock().unwrap()[0].contains("Original board guidance"));
+        accept_done(dir.path());
+        if settle_first {
+            sender.redeliver_mail_now().await;
+            assert!(sender.host.outbox().unwrap().pending().is_empty());
+        }
+        // A restart loses the live mailbox. Repost its original report just as
+        // auto_done does with state.last, even if the sender tab has since gone.
+        let retry = if restart {
+            sender.host.port().close();
+            sender = mail_sender(
+                &file,
+                deleted,
+                replay_receiver(dir.path(), false, queues.clone()),
+            );
+            sender
+                .mailbox
+                .post_during(mail.clone(), Some(1.0))
+                .await
+                .map(|_| ())
+        } else {
+            sender
+                .auto_close("bot1")
+                .await
+                .map_err(|error| error.message())
+        };
+        sender.redeliver_mail_now().await;
+        sender.redeliver_mail_now().await;
+        assert_eq!(queues.lock().unwrap().len(), 1);
+        assert_eq!(
+            (
+                sender.host.outbox().unwrap().pending().len(),
+                sender.mailbox.dispatch_finished("work1", "bot1")
+            ),
+            (0, true),
+            "retry result: {retry:?}"
+        );
+        retry.unwrap();
+        mail.text = "Another report under the same id".into();
+        assert!(
+            sender
+                .mailbox
+                .post(mail)
+                .await
+                .unwrap_err()
+                .contains("already names another report")
+        );
+        assert!(sender.mailbox.dispatch_finished("work1", "bot1"));
+        sender.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn done_repost_auto_close_finishes_the_original_dispatch() {
+        auto_done_retry(false, false, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_outbox_settles_before_auto_close() {
+        auto_done_retry(false, false, false, true).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_restart_keeps_the_confirmed_version() {
+        auto_done_retry(true, false, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_restart_and_deletion_keeps_the_confirmed_version() {
+        auto_done_retry(true, true, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn done_repost_after_a_lost_reply_keeps_the_attempt_history() {
+        auto_done_retry(true, true, true, false).await;
+    }
+
     #[tokio::test]
     async fn done_replay_keeps_a_queued_wake_until_input_acceptance() {
         use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};

@@ -611,6 +611,69 @@ fn a_report_survives_a_relaunch_until_it_is_settled() {
 }
 
 #[test]
+fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
+    use super::attachments::{AttachedSet, AttachmentRef, LandedFile};
+    use super::mail_outbox::Registration;
+    let dir = Dir::new();
+    let file = dir.file("mail-outbox.json");
+    let open = || MailOutbox::with_clock(Some(file.clone()), fixed(2_000.0));
+    let mut original = mail("settled");
+    original.content = "Work is idle now".into();
+    original.details["text"] = json!(original.content);
+    let files = AttachedSet {
+        files: vec![LandedFile {
+            file: AttachmentRef {
+                sha256: "a".repeat(64),
+                name: "result".into(),
+                mime_type: "text/plain".into(),
+                size: 1,
+            },
+            path: "/up/result".into(),
+            landed_at: 1_000.0,
+        }],
+        ..Default::default()
+    };
+    original.attachments = Some(files.clone());
+    let outbox = open();
+    outbox.keep(original.clone());
+    outbox.done_instructions(&original, "first".into()).unwrap();
+    outbox.relanded(&original.id, &original.content, &original.details, &files);
+    outbox.keep(original.clone());
+    let outbox = open();
+    assert_eq!(
+        outbox.done_instructions(&original, "next".into()).unwrap(),
+        ["next", "first"]
+    );
+
+    let mut accepted = original.clone();
+    accepted.content = "Work finished the earlier turn".into();
+    accepted.details["text"] = json!(accepted.content);
+    outbox.confirm_done(
+        &original.id,
+        (&original.content, &original.details),
+        (&accepted.content, &accepted.details),
+    );
+    outbox.relanded(&accepted.id, &accepted.content, &accepted.details, &files);
+    let outbox = open();
+    assert!(matches!(
+        outbox.register(original.clone()),
+        Registration::Retry(_)
+    ));
+    let mut changed = original.clone();
+    changed.details["text"] = json!("Different report");
+    assert!(matches!(outbox.register(changed), Registration::Conflict));
+    assert!(
+        outbox
+            .done_instructions(&accepted, "later".into())
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(outbox.pending(), [accepted]);
+    outbox.settle(&original.id);
+    assert!(open().pending().is_empty());
+}
+
+#[test]
 fn a_repeated_id_is_kept_once() {
     let outbox = MailOutbox::with_clock(None, fixed(2_000.0));
     outbox.keep(mail("a"));
