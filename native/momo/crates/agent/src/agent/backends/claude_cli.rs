@@ -2419,6 +2419,17 @@ cat >/dev/null
         }
     }
 
+    /// Stop the old writer at the crash boundary. On the current-thread test runtime
+    /// send_turn has persisted the prompt but its spawned reader has not run yet.
+    /// Otherwise a normal EOF could finish the turn during the new adapter's disk read.
+    async fn crash_before_session_id(adapter: &ClaudeCliAdapter, session: &AgentSession) {
+        let runtime = lookup_session(&adapter.sessions, session).unwrap();
+        let task = runtime.active_turn_task.relock().take().unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        runtime.close_input(Some(1)).await;
+    }
+
     /// B3: a new tab's first message is on disk before Claude Code runs, under the Momo-named id the pool saved at
     /// start. Momo dies before Claude Code reports a session id: the restart reopens the message (the turn shown as
     /// interrupted) and sends nothing again.
@@ -2438,6 +2449,7 @@ cat >/dev/null
         let mut input = TurnInput::text("do not lose me");
         input.turn_gen = Some(1);
         adapter.send_turn(&session, input).await.unwrap();
+        crash_before_session_id(&adapter, &session).await;
 
         // The restart: a fresh adapter reopens the saved handle while the first one never finished the turn.
         let restarted =
@@ -2476,6 +2488,7 @@ cat >/dev/null
         let mut first = TurnInput::text("first, then a crash");
         first.turn_gen = Some(1);
         adapter.send_turn(&session, first).await.unwrap();
+        crash_before_session_id(&adapter, &session).await;
 
         let argv_log = dir.path().join("claude-args.log");
         let ndjson = dir.path().join("named.ndjson");
