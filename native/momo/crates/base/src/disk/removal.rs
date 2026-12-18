@@ -565,7 +565,9 @@ async fn branch_may_go(git: &Git, primary: &str, branch: &str, tip: &str) -> Res
     }
     Ok(merge_at(git, primary, Some(branch), primary, tip)
         .await?
-        .is_some_and(|merge| merge.merged()))
+        .is_some_and(|merge| {
+            merge.merged() || (crate::git::agent_branch(branch) && merge.unchanged())
+        }))
 }
 
 /// Whether a branch other than `branch`, a tag or a remote holds `commit` (in `cwd`'s repository): deleting `branch`
@@ -994,6 +996,58 @@ pub mod tests {
             Ok(removed) => panic!("removed {removed:?}"),
             Err(fault) => fault.message,
         }
+    }
+
+    #[tokio::test]
+    async fn fast_forwarded_agent_branches_go_but_an_unmerged_agent_tip_stays() {
+        let root = temp("agent-ancestry");
+        let (repo, landed) = repo_with(&root, "landed", "momo/agent/landed");
+        commit(&landed, "done.txt", "done\n");
+        run(&repo, &["merge", "--ff-only", "momo/agent/landed"]);
+        let id = identity(&git(), &s(&landed)).await.unwrap();
+        assert!(
+            remove_workspace(&git(), &request(id, true))
+                .await
+                .unwrap()
+                .branch_deleted
+        );
+        let (_, pending) = repo_with(&root, "pending", "omp/agent/pending");
+        commit(&pending, "work.txt", "pending\n");
+        let id = identity(&git(), &s(&pending)).await.unwrap();
+        assert!(
+            !remove_workspace(&git(), &request(id, true))
+                .await
+                .unwrap()
+                .branch_deleted
+        );
+        assert_eq!(
+            run(&repo, &["log", "-1", "--format=%s", "omp/agent/pending"]).trim(),
+            "work.txt"
+        );
+        let (_, shared) = repo_with(&root, "shared", "momo/agent/shared");
+        let second = root.join("still-in-use");
+        run(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "--force",
+                &s(&second),
+                "momo/agent/shared",
+            ],
+        );
+        let id = identity(&git(), &s(&shared)).await.unwrap();
+        assert!(
+            !remove_workspace(&git(), &request(id, true))
+                .await
+                .unwrap()
+                .branch_deleted
+        );
+        assert_eq!(
+            run(&second, &["rev-parse", "HEAD"]),
+            run(&repo, &["rev-parse", "HEAD"])
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

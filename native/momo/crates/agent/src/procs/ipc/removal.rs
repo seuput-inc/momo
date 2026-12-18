@@ -2,7 +2,7 @@
 //! catalog may reach git. A second confirmation is about the exact checkout and
 //! work the first one listed. The final removal still verifies the sealed work.
 use momo_base::disk::{
-    cleanup::{Blocker, Candidate, Reason},
+    cleanup::{Blocker, Candidate},
     removal::{self, Identity, Work},
 };
 use momo_base::git::run::Git;
@@ -92,8 +92,8 @@ pub(super) async fn plan(
     if !hard.is_empty() {
         return Ok(json!({"kind":"kept","path":path,"blockers":hard}));
     }
-    let merged = candidate.reasons.contains(&Reason::Merged);
     let identity = removal::identity(git, &candidate.target.path).await?;
+    let merged = candidate.retire_branch() && identity.branch == candidate.target.branch;
     let work = removal::work(git, &identity, !merged).await?;
     let risky: Vec<_> = candidate
         .blockers

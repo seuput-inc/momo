@@ -1211,6 +1211,12 @@ async fn open_desktop_pool(
             .ok_or_else(|| Fault::invalid_params("Missing desktop resources"))?,
     );
     let bridge = builtin.with_file_name("gui-bridge");
+    if !recovering && let Err(error) = crate::omp::reap_desktop(&profile, &bridge).await {
+        eprintln!(
+            "momo-core: could not reconcile the previous session ledger ({})",
+            error.code
+        );
+    }
     desktop_control::open(&events, &profile, builtin).await?;
     desktop_gui::mcp::start_refresh();
     crate::routines::sidebar_projects::start_desktop(

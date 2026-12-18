@@ -229,6 +229,18 @@ pub struct Candidate {
     pub processes_known: bool,
 }
 
+impl Candidate {
+    /// A fast-forwarded agent branch is classified as unchanged. Keep personal
+    /// branches even if they happen to point at the same commit as the default.
+    pub fn retire_branch(&self) -> bool {
+        self.target
+            .branch
+            .as_deref()
+            .is_some_and(crate::git::agent_branch)
+            && (self.reasons.contains(&Reason::Merged) || self.reasons.contains(&Reason::Unchanged))
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Scan {

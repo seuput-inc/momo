@@ -1243,6 +1243,19 @@ pub async fn delete_at(
     {
         return Ok(Removal::BranchKept);
     }
+    // update-ref does not protect a branch checked out elsewhere (including
+    // a second linked checkout created with --force). Recheck after removal.
+    let linked = git
+        .raw(primary, &["worktree", "list", "--porcelain", "-z"])
+        .await?;
+    if linked.code != 0
+        || linked
+            .text()
+            .split('\0')
+            .any(|part| part.strip_prefix("branch ") == Some(reference))
+    {
+        return Ok(Removal::BranchKept);
+    }
     let deleted = git
         .raw(primary, &["update-ref", "-d", reference, tip])
         .await?;

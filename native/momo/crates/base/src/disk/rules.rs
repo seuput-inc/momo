@@ -805,7 +805,10 @@ pub async fn plan(
             Verdict::Keep { .. } => None,
         };
         rows.push(PlanRow {
-            delete_branch: candidate.reasons.contains(&Reason::Merged),
+            delete_branch: candidate.retire_branch()
+                && identity
+                    .as_ref()
+                    .is_some_and(|current| current.branch == candidate.target.branch),
             candidate,
             rule_reasons,
             last_activity_at,

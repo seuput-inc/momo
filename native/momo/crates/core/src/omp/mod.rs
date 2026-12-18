@@ -62,6 +62,9 @@ struct PidParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReapParams {
+    /// A native startup may race a live sibling. Only reap proven orphans.
+    #[serde(skip)]
+    desktop: bool,
     file: String,
     /// This app's gui-bridge folder, which every omp it spawns has in its command line.
     bridge_dir: String,
@@ -295,11 +298,26 @@ async fn exited(params: PidParams, scope: Scope) -> Result<(), Fault> {
 
 /// A sidecar lane spawned the omp `pid` itself: named in `file` until `record_exit`.
 pub(crate) async fn record_spawn(file: &str, pid: u32) -> Result<(), Fault> {
-    let params = PidParams {
-        file: file.to_owned(),
-        pid,
-    };
-    track(params, Scope::detached()).await
+    #[cfg(target_os = "macos")]
+    {
+        check_pid(pid)?;
+        edit(file.into(), Scope::detached(), move |entries| {
+            entries.retain(|entry| entry.pid != pid);
+            entries.push(Entry {
+                pid,
+                started: crate::sys::started_ms(pid).map(|ms| ms as f64),
+            });
+        })
+        .await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let params = PidParams {
+            file: file.to_owned(),
+            pid,
+        };
+        track(params, Scope::detached()).await
+    }
 }
 
 /// A sidecar lane's omp `pid` has exited.
@@ -391,6 +409,8 @@ fn see(pid: u32) -> Seen {
 /// A process a reap stops for an entry.
 struct Leftover {
     pid: u32,
+    #[cfg(unix)]
+    started: Option<f64>,
     /// It and everything it started, each opened to end it, itself first; empty when it cannot be opened.
     #[cfg(windows)]
     tree: Vec<crate::sys::Process>,
@@ -413,7 +433,10 @@ fn find(entries: &[Entry], bridge_dir: &str) -> Vec<Finding> {
         .map(|entry| {
             let verdict = judge(entry, &see(entry.pid), bridge_dir);
             let stop = if verdict == Verdict::Ours {
-                vec![Leftover { pid: entry.pid }]
+                vec![Leftover {
+                    pid: entry.pid,
+                    started: entry.started,
+                }]
             } else {
                 Vec::new()
             };
@@ -527,7 +550,12 @@ async fn stop(
     kill_wait: Duration,
 ) -> bool {
     let pid = leftover.pid;
-    let ours = || matches!(see(pid), Seen::Command(line) if line.contains(&bridge_dir));
+    let ours = || {
+        matches!(see(pid), Seen::Command(line) if line.contains(&bridge_dir))
+            && leftover
+                .started
+                .is_none_or(|ms| crate::sys::started_ms(pid).map(|n| n as f64) == Some(ms))
+    };
     let gone = || !crate::sys::alive(pid);
     if !ours() {
         return true;
@@ -567,6 +595,45 @@ async fn stop(
     gone_within(kill_wait, gone).await
 }
 
+/// At native boot a ledger entry alone is not authority to kill a live session.
+/// A lost output peer on the exact recorded process, or a dead Windows shim
+/// with a verified child, proves that its old host is gone.
+pub(crate) async fn reap_desktop(profile: &Path, bridge: &Path) -> Result<(), Fault> {
+    reap(
+        ReapParams {
+            desktop: true,
+            file: profile.join("omp-pids.json").to_string_lossy().into_owned(),
+            bridge_dir: bridge.to_string_lossy().into_owned(),
+            grace_ms: 5_000,
+            kill_wait_ms: 5_000,
+        },
+        Scope::detached(),
+    )
+    .await
+    .map(|_| ())
+}
+
+fn orphaned(leftover: &Leftover) -> bool {
+    #[cfg(windows)]
+    {
+        leftover.orphan
+    }
+    #[cfg(target_os = "macos")]
+    {
+        leftover.started.is_some_and(|ms| {
+            ms > 0.0
+                && crate::sys::group_owner_start(leftover.pid).is_some_and(|(_, uid, start)| {
+                    uid == crate::sys::own_uid() && start as f64 == ms
+                })
+        }) && crate::sys::output_closed(leftover.pid) == Some(momo_base::procs::Peer::Closed)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = leftover;
+        false
+    }
+}
+
 /// Stops the omps the file names that still run and are still this app's, and drops the entries that are settled.
 /// The file changes only at the end, so a crash during the reap leaves every leftover listed.
 async fn reap(params: ReapParams, scope: Scope) -> Result<Reaped, Fault> {
@@ -585,7 +652,15 @@ async fn reap(params: ReapParams, scope: Scope) -> Result<Reaped, Fault> {
         blocking(move || {
             let before = read(&file);
             let entries = parse(&before);
-            let findings = find(&entries, &bridge_dir);
+            let mut findings = find(&entries, &bridge_dir);
+            if params.desktop {
+                for finding in &mut findings {
+                    if finding.stop.iter().any(|leftover| !orphaned(leftover)) {
+                        finding.stop.clear();
+                        finding.verdict = Verdict::Unresolved;
+                    }
+                }
+            }
             (before, entries, findings)
         })
         .await?
@@ -802,6 +877,7 @@ mod tests {
 
     fn reaping(file: &str, bridge_dir: &str, grace_ms: u64) -> ReapParams {
         ReapParams {
+            desktop: false,
             file: file.to_owned(),
             bridge_dir: bridge_dir.to_owned(),
             grace_ms,
@@ -824,6 +900,23 @@ mod tests {
             command.arg("120");
             command
         }
+    }
+
+    #[tokio::test]
+    async fn desktop_launch_drops_a_dead_ledger_entry_without_killing_a_live_owner() {
+        let (dir, file) = temp_ledger();
+        let mut started = Started::default();
+        let pid = started.spawn(long());
+        record_spawn(&file, pid).await.unwrap();
+        let mut entries = entries_of(&file);
+        entries.push(Entry {
+            pid: 999_999_999,
+            started: Some(1.0),
+        });
+        std::fs::write(&file, render(&entries)).unwrap();
+        reap_desktop(dir.path(), Path::new("sleep")).await.unwrap();
+        assert!(started.running(pid));
+        assert_eq!(entries_of(&file), entries[..1]);
     }
 
     #[tokio::test]

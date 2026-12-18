@@ -1253,7 +1253,18 @@ impl Pool {
         (0..self.size)
             .map(|i| {
                 let held = match File::open(self.slot_path(i)) {
-                    Ok(file) => !try_lock(&file).unwrap_or(false),
+                    Ok(file) if try_lock(&file).unwrap_or(false) => {
+                        // Keep the lock through removal. A new holder cannot publish
+                        // its owner between this read and the unlink.
+                        if self
+                            .read_owner(i)
+                            .is_some_and(|o| o.pid > 0 && !crate::sys::alive(o.pid))
+                        {
+                            let _ = fs::remove_file(self.owner_path(i));
+                        }
+                        false
+                    }
+                    Ok(_) => true,
                     Err(_) => false,
                 };
                 SlotView {
@@ -1339,6 +1350,26 @@ mod tests {
     fn rand_bits() -> u64 {
         use std::hash::{BuildHasher, RandomState};
         RandomState::new().hash_one(0u8)
+    }
+
+    #[test]
+    fn stale_owners_require_both_a_free_slot_and_a_dead_pid() {
+        let (dir, pool) = temp_pool(1);
+        let slot = open_rw(&pool.slot_path(0)).unwrap();
+        let path = pool.owner_path(0);
+        let mut record = owner("old");
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(!pool.slots()[0].held);
+        assert!(path.exists());
+        record.pid = u32::MAX;
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(try_lock(&slot).unwrap());
+        assert!(pool.slots()[0].held);
+        assert!(path.exists());
+        drop(slot);
+        assert!(!pool.slots()[0].held);
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

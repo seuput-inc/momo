@@ -1311,16 +1311,18 @@ fn approval_of(work: &crate::disk::removal::Work) -> crate::disk::removal::Appro
 }
 
 /// One removal through the one strict removal (`disk::removal::remove_workspace`): the worktree still `expect`, its
-/// branch kept, and with `approved` exactly that work and nothing that appeared since. A refusal keeps it and says why.
+/// agent branch eligible for retirement only on an ordinary close, never on the
+/// session exit path which separately checks its original base commit.
 async fn remove_strictly(
     git: &Git,
     path: &str,
     expect: crate::disk::removal::Identity,
     approved: Option<crate::disk::removal::Approval>,
+    retire_agent: bool,
 ) -> Result<(), Fault> {
     let request = crate::disk::removal::Request {
+        delete_branch: retire_agent && expect.branch.as_deref().is_some_and(super::agent_branch),
         expect,
-        delete_branch: false,
         ignored_ok: false,
         approved,
         saved_dir: None,
@@ -1338,7 +1340,7 @@ async fn remove_strictly(
 }
 
 /// The removal `removal` cleared, by the one strict removal: the checkout goes only while it is still `expect`, with
-/// `force` exactly the uncommitted changes and own commits `removal` read (`work`); its branch stays; git's list is
+/// `force` exactly the uncommitted changes and own commits `removal` read (`work`); personal branches stay; git's list is
 /// pruned.
 pub async fn remove(
     git: &Git,
@@ -1347,7 +1349,7 @@ pub async fn remove(
     expect: crate::disk::removal::Identity,
     work: Option<&crate::disk::removal::Work>,
 ) -> Result<Removed, Fault> {
-    remove_strictly(git, path, expect, work.map(approval_of)).await?;
+    remove_strictly(git, path, expect, work.map(approval_of), true).await?;
     if let Some(pruned) =
         super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await
     {
@@ -1633,7 +1635,7 @@ pub async fn session_remove(
             )));
         }
         let approved = pin.approved.as_ref().map(approval_of);
-        if let Err(fault) = remove_strictly(git, path, expect, approved).await {
+        if let Err(fault) = remove_strictly(git, path, expect, approved, false).await {
             return Err(failed(format!(
                 "{}; branch '{branch}' kept.",
                 fault.message
