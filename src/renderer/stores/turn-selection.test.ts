@@ -6,7 +6,7 @@ import type { SessionStore } from "./session";
 import { deleteSessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
 import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
 import { createTabRuntime, replaceTabRuntime } from "./tab-runtime";
-import { queueTurnSelection } from "./turn-selection";
+import { applyModelSelection, queueTurnSelection } from "./turn-selection";
 
 const id = "turn-selection";
 const model = { provider: "openai", id: "next" };
@@ -31,6 +31,62 @@ afterEach(() => {
 });
 
 describe("turn selection", () => {
+	it("retires a former picker's pending switch when the tab is revisited and another pick wins", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const pending = Promise.withResolvers<boolean>();
+		const publish = vi.fn();
+		const old = applyModelSelection(id, async signal => {
+			await pending.promise;
+			if (!signal.aborted) publish("old");
+			return true;
+		}).catch(error => error);
+		const held = runtime.command({ type: "prompt", message: "old" }).catch(error => error);
+		await applyModelSelection(id, async () => {
+			publish("new");
+			return true;
+		});
+		pending.resolve(true);
+		await old;
+		expect(publish.mock.calls).toEqual([["new"]]);
+		expect(ipcErrorCode(await held)).toBe("sidecar_not_ready");
+		await runtime.command({ type: "prompt", message: "next" });
+		expect(rpc.mock.calls.map(([, command]) => command)).toEqual([{ type: "prompt", message: "next" }]);
+	});
+
+	it.each([false, true])("holds a send after a busy reply until ready or expiry (ready=%s)", async ready => {
+		vi.useFakeTimers();
+		const { session, runtime, rpc } = runningTab();
+		const state = sessionRuntimeStore<ModelStore>(id, "model")!;
+		const apply = vi.fn<() => Promise<true | "busy">>().mockResolvedValueOnce("busy").mockResolvedValue(true);
+		try {
+			queueTurnSelection(id, { target: { model, nativeBackend: true, apply } });
+			session.setState({ isStreaming: false });
+			await vi.advanceTimersByTimeAsync(0);
+			const held = runtime.command({ type: "prompt", message: "blocked" }).catch(error => error);
+			session.setState({ sessionName: "unrelated" });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(apply).toHaveBeenCalledOnce();
+			expect(rpc).not.toHaveBeenCalled();
+			if (ready) {
+				session.setState({ runStatusVersion: 1 });
+				expect((await held).success).toBe(true);
+				expect(apply).toHaveBeenCalledTimes(2);
+				expect(rpc).toHaveBeenCalledOnce();
+				expect(state.getState().nextTurn).toBeNull();
+				return;
+			}
+			await vi.advanceTimersByTimeAsync(READY_WAIT_CAP_MS);
+			expect(apply).toHaveBeenCalledOnce();
+			expect(state.getState().nextTurn).toBeNull();
+			expect(ipcErrorCode(await held)).toBe("sidecar_not_ready");
+			expect(rpc).not.toHaveBeenCalled();
+		} finally {
+			state.setState({ nextTurn: null });
+			vi.useRealTimers();
+		}
+	});
+
 	it("expires the selection itself, refuses its waiting turn and ignores its late reply", async () => {
 		vi.useFakeTimers();
 		const { session, runtime, rpc } = runningTab();
