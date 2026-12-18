@@ -280,8 +280,9 @@ test("a session an agent opened and then deleted leaves the host, a paired compu
 		await captureTo(CAPTURES, a, "remote-1-before-device");
 		await captureTo(CAPTURES, phone, "remote-1-before-phone");
 
-		// The opener deletes its child (`momo_session_stop {delete: true}`): it leaves every view by itself.
-		const deleted = await call("momo_session_stop", { session: byOpener.tab, delete: true });
+		// "fixture steer work" was typed into the child, so deletion needs a user turn.
+		// Its automatic report may have woken the opener since "hello". Start a fresh turn for the call.
+		const deleted = await call("momo_session_stop", { session: byOpener.tab, delete: true }, "prompt");
 		expect(deleted.isError, deleted.text).toBe(false);
 		await goneEverywhere(byOpener.file, "remote-2");
 		await captureTo(CAPTURES, b, "remote-2-opener-deleted-host");
