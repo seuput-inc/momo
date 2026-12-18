@@ -299,6 +299,22 @@ describe("ComposerQueue", () => {
 		expect(row.querySelector("[data-queue-images]")?.textContent).toContain("2 images");
 	});
 
+	it.each([
+		["[Image #1]", 1, "Image only", false],
+		["[Image #1]\n[Image #2]", 2, "Image only · 2", false],
+		["look at [Image #1]", 1, "look at [Image #1]", true],
+		["[Image #2]", 1, "[Image #2]", true],
+		["[Image #1]", 0, "[Image #1]", true],
+	] as const)("shows %s with %i pictures without changing the queued text", async (text, count, label, editable) => {
+		await mount([], []);
+		const image = { type: "image" as const, data: "AA==", mimeType: "image/png" };
+		if (count) useQueueStore.getState().expectImages(text, Array(count).fill(image));
+		await act(async () => useQueueStore.getState().setFromFrame({ steering: [], followUp: [queued("f1", text)] }));
+		expect(document.querySelector("[data-queue-row-text]")?.textContent).toBe(label);
+		expect(Boolean(document.querySelector('button[aria-label^="Edit"]'))).toBe(editable);
+		expect(useQueueStore.getState().followUp[0].text).toBe(text);
+	});
+
 	it("clears both lanes", async () => {
 		await mount([queued("s1", "one")], [queued("f1", "two")]);
 		const clear = document.querySelector("[data-queue-clear]") as unknown as TestElement;

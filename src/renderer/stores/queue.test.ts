@@ -10,7 +10,7 @@ import { loadLocale, setLanguageOverride } from "../lib/i18n";
 import { sendWithReceipt } from "../lib/prompt-delivery";
 import { routeCommands } from "../test-support/route-commands";
 import { createMessagesStore } from "./messages";
-import { createQueueStore, useQueueStore } from "./queue";
+import { createQueueStore, matchesQueuedPrompt, useQueueStore } from "./queue";
 
 const getQueue = vi.fn();
 (globalThis as Record<string, unknown>).window = { omp: { rpc: routeCommands({ getQueue }) } };
@@ -82,6 +82,14 @@ describe("pictures sent into a run", () => {
 	const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
 
 	afterEach(() => setLanguageOverride(null));
+
+	it("matches pictures by the numbered prompt, never by a caption equal to its translated label", () => {
+		const text = "[Image #1]";
+		const prompt = { role: "user" as const, content: [{ type: "text" as const, text }, image] };
+		const row = { ...queued("native", text), images: [image] };
+		expect(matchesQueuedPrompt(prompt, row)).toBe(true);
+		expect(matchesQueuedPrompt(prompt, { ...row, text: "Image only" })).toBe(false);
+	});
 
 	it.each(["before", "after", "refused", "drained"])(
 		"keeps a picture on its first follow-up only (second chip or first reply: %s)",

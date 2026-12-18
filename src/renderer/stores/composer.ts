@@ -13,6 +13,7 @@
  */
 import { createStore } from "zustand/vanilla";
 import type { ImageContent } from "../../shared/rpc-types";
+import { imageReference, mapPictureReferences } from "../lib/picture-references";
 import { isWaitingEcho, type MessagesStore, useMessagesStore, userText } from "./messages";
 import { createScopedStoreHook, sessionRuntimeStore } from "./session-runtime-context";
 
@@ -47,18 +48,6 @@ function withReady(slots: readonly DraftPictureSlot[], ready: readonly ComposerI
 	const left = new Set(ready);
 	const kept = slots.filter(slot => !isReadyPicture(slot) || left.delete(slot));
 	return [...kept, ...left];
-}
-
-const imageReference = (number: number) => `[Image #${number}]`;
-
-/** Rewrite complete references to this draft's own pictures, leaving the surrounding prose intact. */
-function mapPictureReferences(text: string, count: number, map: (number: number) => number | null): string {
-	return text.replace(/\[Image #([1-9]\d*)\]( ?)/g, (token, digits, space) => {
-		const number = Number(digits);
-		if (number > count) return token;
-		const next = map(number);
-		return next === null ? "" : imageReference(next) + space;
-	});
 }
 
 export function offsetPictureReferences(text: string, count: number, offset: number): string {

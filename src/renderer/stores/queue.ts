@@ -14,7 +14,7 @@
 import { createStore } from "zustand/vanilla";
 import type { AgentMessage, ImageContent, RpcGetQueueResult, RpcQueuedMessage } from "../../shared/rpc-types";
 import { pictures, samePromptPictures } from "../lib/prompt-images";
-import { IMAGE_ONLY_CHIP, queueChipLabel } from "../lib/queue-chip";
+import { IMAGE_ONLY_CHIP, onlyPictureReferences, queueChipLabel } from "../lib/queue-chip";
 import { confirmPromptDelivery, onPromptDelivery, useMessagesStore, userText } from "./messages";
 import { activeTabCommand, createScopedStoreHook, type TabCommand } from "./session-runtime-context";
 
@@ -90,7 +90,8 @@ export interface QueueStore {
 
 function withPictures(item: RpcQueuedMessage, images: ImageContent[] | undefined): RpcQueuedMessage {
 	const text = item.text === IMAGE_ONLY_CHIP ? queueChipLabel(item.text, images?.length ?? 0) : item.text;
-	return text === item.text && !images ? item : { ...item, text, ...(images ? { images } : {}) };
+	if (!images) return text === item.text ? item : { ...item, text };
+	return { ...item, text, images, editable: item.editable && !onlyPictureReferences(item.text, images.length) };
 }
 
 export const createQueueStore = (command: TabCommand = activeTabCommand) => {
@@ -276,12 +277,11 @@ export function matchesQueuedPrompt(
 	purpose: "receipt" | "display" = "receipt",
 ): boolean {
 	const text = userText(echo);
-	if (
-		item.text !== text &&
-		item.text !== (text || IMAGE_ONLY_CHIP) &&
-		item.text !== queueChipLabel(text, item.images?.length)
-	)
-		return false;
+	if (item.text !== text && item.text !== (text || IMAGE_ONLY_CHIP)) {
+		// Only stock's placeholder is localized in the store. A translated label can't acknowledge a numbered prompt.
+		if (text && text !== IMAGE_ONLY_CHIP) return false;
+		if (item.text !== queueChipLabel(text, item.images?.length)) return false;
+	}
 	if (!item.images) return purpose === "display" || pictures(echo).length === 0;
 	if (purpose === "receipt") {
 		const id = pictures(echo)[0]?.clientMessageId;
