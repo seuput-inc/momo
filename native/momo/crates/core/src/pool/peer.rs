@@ -70,6 +70,24 @@ pub(super) fn reset() {
 }
 
 impl View {
+    fn new(tab: &str, id: u64, link: Option<u64>, owner: bool) -> Self {
+        Self {
+            tab: tab.to_owned(),
+            id,
+            link,
+            owner,
+            fresh: false,
+            worker: None,
+            scope: Scope::detached(),
+            shown: true,
+            observing: false,
+            former: vec![],
+            omp: crate::web::uploads::uuid(),
+            turn: 0,
+            finished: true,
+            run: Default::default(),
+        }
+    }
     fn emit(&self, rtab: &str, name: &str, arg: &Value) {
         if let Some(link) = self.link {
             remote::host_event([(link, self.id, rtab)], name, arg);
@@ -113,14 +131,41 @@ pub(super) fn push(item: &Value) {
     if item["k"] == "emitView"
         && let Some(event) = item["event"].as_str()
     {
+        let arg = match event {
+            "scheduledRetry" => retry_arg(&item["arg"]),
+            _ => item["arg"].clone(),
+        };
         TABS.with_borrow(|book| {
             for ((_, rtab), v) in &book.views {
                 if item["view"] == v.id && item["tab"] == v.tab {
-                    v.emit(rtab, event, &item["arg"]);
+                    v.emit(rtab, event, &arg);
                 }
             }
         });
     }
+}
+
+/// A scheduled retry as the device reads it: the time left, never this computer's clock.
+fn retry_arg(retry: &Value) -> Value {
+    let Some(at) = retry["at"].as_f64() else {
+        return Value::Null;
+    };
+    let left = (at - momo_base::clock::now_ms() as f64).max(0.0);
+    let mut arg = json!({"remainingMs":left, "attempt":retry["attempt"]});
+    if retry["limit"] == true {
+        arg["limit"] = json!(true);
+    }
+    arg
+}
+
+/// The paired device whose tab runs `tab`'s turns, with that tab's id on the device. None for a window's tab,
+/// whichever devices view it.
+pub(super) fn owner(tab: &str) -> Option<Key> {
+    TABS.with_borrow(|book| {
+        let mut views = book.views.iter();
+        let (key, _) = views.find(|(_, v)| v.owner && v.tab == tab)?;
+        Some(key.clone())
+    })
 }
 
 pub(super) fn emit(tab: &str, name: &str, arg: &Value) {
@@ -196,30 +241,87 @@ pub(crate) fn disconnected(link: u64, revoked: bool) {
                 .collect::<Vec<_>>()
         });
         for (key, id) in held {
-            super::spawn(async move {
-                loop {
-                    if !revoked {
-                        tokio::time::sleep(GRACE).await;
-                    }
-                    let Some(ctx) = super::ctx_of(DESKTOP) else {
-                        return;
-                    };
-                    let Some(tab) = TABS.with_borrow(|b| {
-                        b.views
-                            .get(&key)
-                            .filter(|v| v.id == id && v.link.is_none())
-                            .map(|v| v.tab.clone())
-                    }) else {
-                        return;
-                    };
-                    if revoked || !held_open(&ctx, &tab, id) {
-                        let _ = close(&ctx, &key).await;
-                        return;
-                    }
-                }
-            });
+            grace(key, id, revoked);
         }
     });
+}
+
+/// A tab without its device's link closes once its grace period ends with no work held in it.
+fn grace(key: Key, id: u64, revoked: bool) {
+    super::spawn(async move {
+        loop {
+            if !revoked {
+                tokio::time::sleep(GRACE).await;
+            }
+            let Some(ctx) = super::ctx_of(DESKTOP) else {
+                return;
+            };
+            let Some(tab) = TABS.with_borrow(|b| {
+                b.views
+                    .get(&key)
+                    .filter(|v| v.id == id && v.link.is_none())
+                    .map(|v| v.tab.clone())
+            }) else {
+                return;
+            };
+            if revoked || !held_open(&ctx, &tab, id) {
+                let _ = close(&ctx, &key).await;
+                return;
+            }
+        }
+    });
+}
+
+/// The tab a device's turn goes on in after this computer relaunched: the one that already shows its session, else
+/// the device's own again, unstarted and without a link, as a lost link leaves it, so the device's next `tab.open`
+/// takes it back. None while this computer is not shared, or not with that device any more.
+pub(super) async fn revive(
+    ctx: &Ctx,
+    mut key: Key,
+    mut args: Acquire,
+    saved: Option<&Value>,
+) -> R<Option<String>> {
+    let Some(file) = args.session_path.clone() else {
+        return Ok(None);
+    };
+    let profile = ctx
+        .with(|p| p.desktop.as_ref().map(|d| d.profile.clone()))
+        .ok_or_else(no_desktop)?;
+    let prefs = profile.join("prefs.json");
+    if crate::prefs::get(&prefs.to_string_lossy(), "remote.hostEnabled")? != Some(json!(true))
+        || remote::devices::naming::sole()?
+            .paired_name(&key.0)
+            .is_none()
+    {
+        return Ok(None);
+    }
+    // The device may be back already and opening the same session.
+    let gate = ctx.open_gate(None, &file);
+    let _file_gate = gate.lock().await;
+    if let Some(tab) = ctx.view_target(&file).as_str() {
+        return Ok(Some(tab.to_owned()));
+    }
+    let id = remote::next_id();
+    let tab = format!("hosted-{id}");
+    args.win = HOST;
+    args.tab = tab.clone();
+    args.defer_start = true;
+    ctx.with(|p| {
+        p.windows.entry(HOST).or_default();
+    });
+    if !ctx.acquire(args, saved).await?.0 {
+        return Ok(None);
+    }
+    TABS.with_borrow_mut(|b| {
+        // The device's tab moved on to another session meanwhile. Its next open still finds this one by its file.
+        if b.views.contains_key(&key) {
+            key.1.clone_from(&tab);
+        }
+        b.views.insert(key.clone(), View::new(&tab, id, None, true));
+    });
+    ctx.device_view_added(&tab, id).await?;
+    grace(key, id, false);
+    Ok(Some(tab))
 }
 
 /// The paired devices whose tab here runs a turn (main's `HostServices.runningPeers` before the native cutover): the
@@ -285,11 +387,12 @@ fn kept(ctx: &Ctx, device: &str) -> Value {
                 let Some(file) = &entry.session_file else {
                     return;
                 };
-                let state = if entry.awaiting_connection {
+                let state = if entry.awaiting_connection || entry.scheduled_retry.is_some() {
                     "waiting"
                 } else if pool.request_owners.iter().any(|(_, seq)| *seq == entry.seq) {
                     "asking"
-                } else if entry.busy() {
+                // A turn a relaunch still owes reads idle until its omp is up.
+                } else if entry.busy() || entry.resuming {
                     "running"
                 } else {
                     "settling"
@@ -655,27 +758,9 @@ async fn open(
         }) {
             return Err(missing().into());
         }
-        TABS.with_borrow_mut(|b| {
-            b.views.insert(
-                key.clone(),
-                View {
-                    tab: tab.clone(),
-                    id,
-                    link: Some(link),
-                    owner,
-                    worker: None,
-                    fresh: owner && path.is_none() && params["fresh"] == true,
-                    scope: Scope::detached(),
-                    shown: true,
-                    observing: false,
-                    former: vec![],
-                    omp: crate::web::uploads::uuid(),
-                    turn: 0,
-                    finished: true,
-                    run: Default::default(),
-                },
-            )
-        });
+        let mut view = View::new(&tab, id, Some(link), owner);
+        view.fresh = owner && path.is_none() && params["fresh"] == true;
+        TABS.with_borrow_mut(|b| b.views.insert(key.clone(), view));
         ctx.device_view_added(&tab, id).await?;
         (tab, id, owner)
     };
@@ -728,7 +813,7 @@ async fn open(
         "awaitingConnection",
         &json!(snapshot["awaitingConnection"] == true),
     );
-    send("scheduledRetry", &snapshot["scheduledRetry"]);
+    send("scheduledRetry", &retry_arg(&snapshot["scheduledRetry"]));
     send("cutOff", &snapshot["cutOff"]);
     reports::replay(key);
     Ok(json!({"cwd":cwd,"kind":kind,"attached":attached,"viewing":!owner}))
@@ -1383,6 +1468,13 @@ pub(crate) async fn test_owner(
     .await
     .unwrap()
 }
+/// A view in the book as a device's link leaves it: `owner` runs its turns here, else it watches a window's tab.
+#[cfg(test)]
+pub(super) fn test_view(tab: &str, peer: &str, rtab: &str, owner: bool) {
+    let view = View::new(tab, remote::next_id(), None, owner);
+    TABS.with_borrow_mut(|b| b.views.insert((peer.into(), rtab.into()), view));
+}
+
 #[cfg(test)]
 pub(crate) async fn test_removing(path: std::path::PathBuf) {
     on_pool(Some(DESKTOP), move |ctx| {
@@ -1517,6 +1609,7 @@ mod tests {
 
     #[tokio::test]
     async fn fanout_targets_only_the_live_views_of_the_emitting_tab() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
         let home = tempfile::tempdir().unwrap();
         let (events, _keep, _frames) = Events::capture();
         let mut wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
@@ -1527,25 +1620,8 @@ mod tests {
                 (3, "away", "a", None),
                 (4, "right", "a", Some(wire.link)),
             ] {
-                book.views.insert(
-                    (wire.peer.clone(), rtab.into()),
-                    View {
-                        tab: tab.into(),
-                        id,
-                        link,
-                        owner: false,
-                        fresh: false,
-                        worker: None,
-                        scope: Scope::detached(),
-                        shown: true,
-                        observing: false,
-                        former: vec![],
-                        omp: "omp".into(),
-                        turn: 0,
-                        finished: false,
-                        run: Default::default(),
-                    },
-                );
+                let view = View::new(tab, id, link, false);
+                book.views.insert((wire.peer.clone(), rtab.into()), view);
             }
         });
         let update = json!([{"type":"message_update", "message":{"timestamp":1,"content":[]}}]);
@@ -1562,5 +1638,187 @@ mod tests {
         assert_eq!(seen, ["left", "right"]);
         assert_eq!(wire.event("tab.event").await["name"], "viewEnded");
         reset();
+    }
+
+    #[tokio::test]
+    async fn a_hosts_scheduled_retry_reaches_the_device_as_time_left() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let (events, _keep, _frames) = Events::capture();
+        let mut wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        test_view("a", &wire.peer, "r1", true);
+        let view = TABS.with_borrow_mut(|b| {
+            let view = b.views.values_mut().next().unwrap();
+            view.link = Some(wire.link);
+            view.id
+        });
+        let now = momo_base::clock::now_ms() as f64;
+        for retry in [
+            json!({"at":now + 60_000.0,"attempt":1,"limit":true}),
+            json!({"at":now - 1.0,"attempt":3}),
+            Value::Null,
+        ] {
+            push(
+                &json!({"k":"emitView","tab":"a","view":view,"event":"scheduledRetry","arg":retry}),
+            );
+        }
+        let limit = wire.tab_event("r1", "scheduledRetry").await;
+        let left = limit["remainingMs"].as_f64().expect("time left");
+        assert!((1.0..=60_000.0).contains(&left), "{limit}");
+        assert_eq!(limit, json!({"remainingMs":left,"attempt":1,"limit":true}));
+        let due = wire.tab_event("r1", "scheduledRetry").await;
+        assert_eq!(due, json!({"remainingMs":0.0,"attempt":3}));
+        assert_eq!(wire.tab_event("r1", "scheduledRetry").await, Value::Null);
+        reset();
+    }
+
+    /// A device's turn the last process of this computer left running, in `home`.
+    fn cut(home: &std::path::Path, peer: &str) -> (String, Value) {
+        let file = home.join("turn.jsonl").to_string_lossy().into_owned();
+        std::fs::write(&file, "").unwrap();
+        let marker = json!({"window":HOST,"tab":"hosted-1","cwd":home,"kind":"agent","sessionPath":file,
+            "startedAt":1.0,"reason":"running","peer":peer,"rtab":"before"});
+        (file, marker)
+    }
+
+    /// The person's "share this computer" switch, as Settings stores it.
+    fn share(home: &std::path::Path) {
+        let prefs = home.join("prefs.json");
+        crate::prefs::set(&prefs.to_string_lossy(), "remote.hostEnabled", json!(true)).unwrap();
+    }
+
+    fn hosted(ctx: &Ctx) -> Vec<String> {
+        ctx.with(|p| {
+            let entries = p.entries.iter().filter(|e| e.win_id == HOST);
+            entries.map(|e| e.tab_id.clone()).collect()
+        })
+    }
+
+    #[tokio::test]
+    async fn a_relaunched_host_continues_a_device_turn_in_a_tab_the_device_takes_back() {
+        use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let mut wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        share(home.path());
+        let (file, marker) = cut(home.path(), &wire.peer);
+        let saved = test_relaunch(&json!([marker])).await;
+        let tabs = hosted(&ctx);
+        assert_eq!(
+            tabs.len(),
+            1,
+            "the turn goes on outside this computer's windows"
+        );
+        assert_eq!(saved.as_array().unwrap().len(), 1);
+        assert_eq!(saved[0]["tab"], tabs[0]);
+        assert_eq!(saved[0]["peer"], wire.peer);
+        assert_eq!(saved[0]["rtab"], "before");
+        // The turn is owed but not started: the device is told it runs, under the id it knew.
+        let kept = kept(&ctx, &wire.peer);
+        assert_eq!(kept["tabs"][0]["state"], "running", "{kept}");
+        assert_eq!(kept["tabs"][0]["rtab"], "before");
+        assert_eq!(kept["tabs"][0]["sessionPath"], file);
+
+        let caller = crate::ipc::IpcContext {
+            user_data: Some(home.path().to_owned()),
+            caller: crate::ipc::Caller {
+                key: format!("peer:{}", wire.peer),
+                device_id: Some(wire.peer.clone()),
+                window: None,
+                conn_id: None,
+                native_window: Some(false),
+                schedule_reservation_id: None,
+            },
+        };
+        let retry =
+            json!({"at":momo_base::clock::now_ms() as f64 + 60_000.0,"attempt":1,"limit":true});
+        ctx.with(|p| p.entry_mut(&tabs[0]).unwrap().scheduled_retry = Some(retry));
+        let key = (wire.peer.clone(), "after".to_string());
+        let params = json!({"rtab":"after","sessionPath":file});
+        let opened = open(&ctx, &wire.host, &key, wire.link, &params, &caller)
+            .await
+            .unwrap();
+        assert_eq!(opened["viewing"], false);
+        assert_eq!(hosted(&ctx), tabs, "no second tab on the session");
+        let (tab, former) =
+            TABS.with_borrow(|b| (b.views[&key].tab.clone(), b.views[&key].former.clone()));
+        assert_eq!(tab, tabs[0]);
+        assert_eq!(former, ["before"]);
+        let left = wire.tab_event("after", "scheduledRetry").await;
+        assert!(
+            left["remainingMs"].as_f64().is_some_and(|ms| ms > 0.0),
+            "{left}"
+        );
+        reset();
+    }
+
+    #[tokio::test]
+    async fn a_turn_given_back_to_a_device_that_stays_away_closes_once_it_is_over() {
+        use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        share(home.path());
+        let (_, marker) = cut(home.path(), &wire.peer);
+        test_relaunch(&json!([marker])).await;
+        let tabs = hosted(&ctx);
+        assert_eq!(tabs.len(), 1);
+        tokio::time::pause();
+        let grace_passes = async || {
+            crate::hub::run_here();
+            tokio::time::advance(GRACE + Duration::from_secs(1)).await;
+            crate::hub::run_here();
+        };
+        grace_passes().await;
+        assert_eq!(hosted(&ctx), tabs, "the turn is still owed");
+        ctx.with(|p| p.entry_mut(&tabs[0]).unwrap().resuming = false);
+        grace_passes().await;
+        assert!(hosted(&ctx).is_empty());
+        assert_eq!(owner(&tabs[0]), None);
+    }
+
+    #[tokio::test]
+    async fn a_device_turn_whose_session_a_window_shows_goes_on_there_once() {
+        use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        share(home.path());
+        let (file, marker) = cut(home.path(), &wire.peer);
+        ctx.register_session_file("held", &file).await.unwrap();
+        let saved = test_relaunch(&json!([marker])).await;
+        assert!(hosted(&ctx).is_empty());
+        assert_eq!(saved.as_array().unwrap().len(), 1);
+        assert_eq!(saved[0]["tab"], "held");
+        assert!(saved[0]["peer"].is_null(), "the turn is the window's now");
+    }
+
+    #[tokio::test]
+    async fn a_device_turn_stays_cut_while_this_computer_is_not_shared() {
+        use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        let (_, marker) = cut(home.path(), &wire.peer);
+        assert_eq!(test_relaunch(&json!([marker])).await, json!([]));
+        assert!(hosted(&ctx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_removed_device_is_given_no_turn_back() {
+        use crate::pool::desktop_resume::{test_desktop_without_omp, test_relaunch};
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (home, ctx) = test_desktop_without_omp();
+        let (events, _keep, _frames) = Events::capture();
+        let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+        share(home.path());
+        wire.revoke();
+        let (_, marker) = cut(home.path(), &wire.peer);
+        assert_eq!(test_relaunch(&json!([marker])).await, json!([]));
+        assert!(hosted(&ctx).is_empty());
     }
 }
