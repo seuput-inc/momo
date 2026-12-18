@@ -1,6 +1,7 @@
 /** Real key management and session selection against a strictly local, key-specific Claude API. */
 import { expect, test } from "@playwright/test";
 import { _electron as electron } from "playwright";
+import { CLAUDE_API_URL } from "../resources/gui-bridge/claude-key-models";
 import { en } from "../src/renderer/locales/en";
 import type { RpcSessionState, RpcSkillsResult } from "../src/shared/rpc-types";
 import { guardProvider, keys, offered, profile, provider, ready, seedKeyModels, shared } from "./claude-key-fixture";
@@ -18,27 +19,28 @@ test("two Claude keys share the subscription heading, list their own models and 
 		const opened = await watchExternalOpens(app);
 		const page = await app.firstWindow();
 		await ready(page);
+		// Add account puts each key into an account of its own (oauth-login.e2e.ts adds one through the dialog). A profile
+		// that holds several keys keeps them, so they are saved here with the call the key form makes.
+		for (const [index, apiKey] of keys.entries())
+			await page.evaluate(provider => window.omp.models.upsertProvider(provider), {
+				id: keyProviders[index] as string,
+				onlyIfAbsent: true as const,
+				baseUrl: CLAUDE_API_URL,
+				api: "anthropic-messages" as const,
+				auth: "apiKey" as const,
+				apiKey,
+				models: [],
+			});
 		const settings = page.locator("[data-settings-page]");
 		await pressShortcutUntilVisible(page, "ControlOrMeta+Comma", settings);
 		await settings.locator('[data-settings-section="accounts"]').click();
-		for (const key of keys) {
-			await settings.locator('[data-provider-add="anthropic"]').click();
-			await page
-				.locator("[data-claude-connect]")
-				.getByRole("button", { name: en["providers.featured.apiKey"] })
-				.click();
-			const form = page.locator("[data-claude-key]");
-			await form.locator('input[type="password"]').fill(key);
-			await form.locator('button[type="submit"]').click();
-			await expect(form).toBeHidden();
-		}
-		const list = settings.locator("[data-provider-list]");
+		const list = settings.locator('[data-settings-group="anthropic"] [data-provider-list]');
 		await expect(list.getByText(en["providers.apiBalanceUnknown"]).first()).toBeVisible();
 		await list.getByRole("button", { name: en["providers.consoleBilling"] }).first().click();
 		await expect.poll(async () => (await opened()).at(-1)).toBe("https://platform.claude.com/settings/billing");
 		await list.screenshot({ path: test.info().outputPath("connected.png") });
-		const headings = await list
-			.locator(':scope > [data-provider-row^="anthropic"]')
+		const headings = await settings
+			.locator('[data-provider-list] > [data-provider-row^="anthropic"]')
 			.evaluateAll(rows => rows.map(row => row.getAttribute("data-provider-row")));
 		const models = await page.evaluate(async () =>
 			(await window.omp.models.listProviders()).providers
