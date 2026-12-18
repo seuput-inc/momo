@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub(super) struct RowDelta {
-    /// For each new row, its equal row in the previous copy. Main can reuse that exact object.
+    /// Only the mirror needs the prior index of each equal row to reuse that object.
     pub prior: Vec<Option<usize>>,
     /// Changed rows in the new copy, in display order.
     pub set: Vec<usize>,
@@ -17,30 +17,41 @@ impl RowDelta {
     }
 }
 
-pub(super) fn diff(before: &[Value], after: &[Value], key: &str) -> RowDelta {
-    let mut old: HashMap<_, _> = before
-        .iter()
-        .enumerate()
-        .filter_map(|(i, row)| Some((row[key].as_str()?, i)))
-        .collect();
-    let mut prior = Vec::with_capacity(after.len());
+pub(super) fn diff(before: &[Value], after: &[Value], key: &str, mirror: bool) -> RowDelta {
+    let mut old = HashMap::with_capacity(before.len());
+    old.extend(
+        before
+            .iter()
+            .enumerate()
+            .filter_map(|(i, row)| Some((row[key].as_str()?, i))),
+    );
+    let mut prior = Vec::with_capacity(if mirror { after.len() } else { 0 });
     let mut set = Vec::new();
     for (i, row) in after.iter().enumerate() {
         let same = row[key]
             .as_str()
             .and_then(|id| old.remove(id))
             .filter(|&index| before[index] == *row);
-        prior.push(same);
+        if mirror {
+            prior.push(same);
+        }
         if same.is_none() {
             set.push(i);
         }
     }
-    let remove = before
-        .iter()
-        .filter_map(|row| row[key].as_str())
-        .filter(|id| old.remove(*id).is_some())
-        .map(str::to_owned)
-        .collect();
+    let mut remove = Vec::with_capacity(old.len());
+    // Most refreshes have no removals. Preserve the previous display order
+    // when there are any, stopping once every removed path is accounted for.
+    for row in before {
+        if old.is_empty() {
+            break;
+        }
+        if let Some(id) = row[key].as_str()
+            && old.remove(id).is_some()
+        {
+            remove.push(id.to_owned());
+        }
+    }
     RowDelta { prior, set, remove }
 }
 
@@ -62,10 +73,14 @@ mod tests {
             json!({"path":"b"}),
             json!({"value":1,"path":"c"}),
         ];
-        let delta = diff(&before, &after, "path");
+        let delta = diff(&before, &after, "path", true);
         assert_eq!(delta.prior, [None, None, Some(3)]);
         assert_eq!(delta.set, [0, 1]);
         assert_eq!(delta.remove, ["z", "a"]);
-        assert!(diff(&after, &after, "path").is_empty());
+        let desktop = diff(&before, &after, "path", false);
+        assert!(desktop.prior.is_empty());
+        assert_eq!(desktop.set, delta.set);
+        assert_eq!(desktop.remove, delta.remove);
+        assert!(diff(&after, &after, "path", false).is_empty());
     }
 }

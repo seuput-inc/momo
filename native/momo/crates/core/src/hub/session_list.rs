@@ -510,21 +510,27 @@ impl List {
     fn publish(&mut self, next: Catalog) -> Option<Value> {
         let before = &self.copy;
         let base = (self.state.serial > 0).then(|| self.version());
-        let delta = session_rows::diff(&before.sessions, &next.sessions, "path");
+        let mirror = matches!(self.out, Target::Hub(_));
+        let delta = session_rows::diff(&before.sessions, &next.sessions, "path", mirror);
         if base.is_some() && delta.is_empty() && before.sources == next.sources {
             return None;
         }
-        // Unchanged rows cross as indexes so main keeps their objects. A rename only sends one row body.
-        let rows: Vec<_> = next
-            .sessions
-            .iter()
-            .zip(delta.prior)
-            .map(|(row, prior)| prior.map_or_else(|| row.clone(), Value::from))
-            .collect();
         self.state.serial += 1;
-        let publication = json!({
-            "base": base, "version": self.version(), "rows":rows, "set":delta.set, "remove":delta.remove, "sources":next.sources,
+        let mut publication = json!({
+            "base": base, "version": self.version(), "set":delta.set, "remove":delta.remove,
         });
+        // Only the mirror needs one entry per row to reuse unchanged objects.
+        // The desktop reads changed bodies directly from the retained catalog.
+        if mirror {
+            let rows = next
+                .sessions
+                .iter()
+                .zip(delta.prior)
+                .map(|(row, prior)| prior.map_or_else(|| row.clone(), Value::from))
+                .collect();
+            publication["rows"] = Value::Array(rows);
+            publication["sources"] = json!(next.sources);
+        }
         self.copy = next;
         Some(publication)
     }
@@ -533,6 +539,35 @@ impl List {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_publications_skip_the_mirrors_full_row_array() {
+        let (events, _frames, _rx) = Events::capture();
+        let mut list = List {
+            out: Target::Desktop(events),
+            page: Some("owner".into()),
+            epoch: "desktop".into(),
+            state: Checkpoint::default(),
+            copy: Catalog::default(),
+            dates: HashMap::new(),
+        };
+        let catalog = |title: &str| Catalog {
+            sessions: vec![json!({"path":"a"}), json!({"path":"b","title":title})],
+            sources: None,
+        };
+        let first = list.publish(catalog("old")).unwrap();
+        assert!(first.get("rows").is_none());
+        let change = list.publish(catalog("new")).unwrap();
+        assert!(change.get("rows").is_none());
+        assert_eq!(change["set"], json!([1]));
+        assert_eq!(change["base"], first["version"]);
+        assert_eq!(list.copy.sessions[1]["title"], "new");
+        assert!(list.publish(catalog("new")).is_none());
+
+        list.out = Target::Hub(Out::of(1));
+        let mirror = list.publish(catalog("again")).unwrap();
+        assert_eq!(mirror["rows"], json!([0, {"path":"b","title":"again"}]));
+    }
 
     #[test]
     fn native_peer_rejects_late_read_gaps_foreign_rows_and_previous_link_results() {

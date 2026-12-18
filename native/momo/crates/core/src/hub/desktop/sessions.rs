@@ -80,7 +80,7 @@ pub(super) async fn request(
     }
     let ctx = svc.session_context(Some(peer_id));
     match method.as_str() {
-        notices::SUMMARIES_METHOD => svc.publish_summaries().await,
+        notices::SUMMARIES_METHOD => svc.publish_summaries(true).await,
         host_view::REMOTE_OPENED_METHOD => {
             Ok(json!({"tabs":crate::pool::ipc_remote_opened(None).await?}))
         }
@@ -152,25 +152,18 @@ impl Services {
         }
     }
 
-    async fn publish_summaries(&self) -> R<Value> {
+    async fn publish_summaries(&self, reply: bool) -> R<Value> {
         let _lock = self.sessions.refresh.lock().await;
         let facts = ipc::summary_facts(self.session_context(None)).await?;
-        let sources: Vec<_> = facts
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|row| json!({"facts":row}))
-            .collect();
-        let params =
-            to_raw_value(&json!({"sources":sources,"events":[]})).map_err(Fault::internal)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         hub::post(move || {
-            let result = match (session_summaries::KIND.call)(ROSTER, "publish", &params) {
-                hub::Outcome::Now(result) => result.map(|_| session_summaries::current(None)),
-                _ => Err(Fault::internal(
-                    "Unexpected asynchronous roster publication",
-                )),
-            };
+            let result = session_summaries::publish_desktop(ROSTER, facts).map(|()| {
+                if reply {
+                    session_summaries::current(None)
+                } else {
+                    Value::Null
+                }
+            });
             let _ = tx.send(result);
         });
         rx.await.map_err(Fault::internal)?
@@ -198,7 +191,7 @@ impl Services {
     }
 
     async fn refresh_sessions(&self) {
-        let _ = self.publish_summaries().await;
+        let _ = self.publish_summaries(false).await;
         if let Ok(tabs) = crate::pool::ipc_remote_opened(None).await
             && replace(&self.sessions.opened, &tabs)
         {
