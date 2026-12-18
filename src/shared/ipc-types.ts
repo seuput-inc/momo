@@ -1266,12 +1266,12 @@ export interface IpcTabListChangedPayload {
 }
 
 /**
- * Where a session shows that a paired host refused to open in a new tab (`session_open_in_tab`: another tab there holds
- * it). `tabId`: a tab of this window shows it, and the window switches to it. Otherwise the session is open on another
- * device: `host` is the paired computer it runs on, `holder` the name of the device whose tab holds it, when the host
- * named one (an older host does not).
+ * A paired host refused a duplicate open. Switch to `tabId` when this window shows it. Only `holder` identifies
+ * the device showing the session. Keep the retry target even if the refusal arrives before the spawn reply.
  */
-export type IpcShownElsewhere = { tabId: string } | { host: string; holder?: string };
+export type IpcShownElsewhere =
+	| { tabId: string }
+	| { host: string; holder?: string; sessionPath?: string; kind?: SessionKind };
 
 /** `PREFS_CHANGED` event payload: the preference key another window wrote. */
 export interface IpcPrefsChangedPayload {
