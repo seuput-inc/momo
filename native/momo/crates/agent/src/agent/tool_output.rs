@@ -376,14 +376,20 @@ impl Archive {
 // A location or explanation can be several paragraphs away from its
 // warning. Only treat a diagnostic run as self-contained when immediately
 // surrounded by repeated progress lines. Otherwise keep the whole log,
-// including on repeats (no archive entry). A passing Vitest row may name
-// the error it tests without reporting a diagnostic.
+// including on repeats (no archive entry). Keep successful summaries in
+// the excerpt without treating Cargo's "0 failed" as a diagnostic block.
 fn ambiguous_diagnostic(lines: &[String]) -> bool {
     let boundary = |near: Option<&String>, far: Option<&String>| {
         near.is_none_or(|line| diagnostic(line) || (!line.trim().is_empty() && far == Some(line)))
     };
     lines.iter().enumerate().any(|(i, line)| {
-        !line.trim_start().starts_with("✓ ") && diagnostic(line) && {
+        let line = line.trim();
+        let cargo_ok = line.starts_with("test result: ok.")
+            && line
+                .split(';')
+                .nth(1)
+                .is_some_and(|field| field.trim() == "0 failed");
+        !line.starts_with("✓ ") && !cargo_ok && diagnostic(line) && {
             let mut before = lines[..i].iter().rev();
             !boundary(before.next(), before.next()) || !boundary(lines.get(i + 1), lines.get(i + 2))
         }
@@ -391,6 +397,12 @@ fn ambiguous_diagnostic(lines: &[String]) -> bool {
 }
 
 fn diagnostic(line: &str) -> bool {
+    // Passing test names can contain diagnostic keywords. Keeping every
+    // such row would fill the excerpt even when the run was clean.
+    let line = line.trim();
+    if line.starts_with("test ") && line.ends_with(" ... ok") {
+        return false;
+    }
     let lower = line.to_ascii_lowercase();
     [
         "error",
@@ -415,6 +427,43 @@ fn diagnostic(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cargo_success_with_diagnostic_test_names_shortens_first_and_repeat() {
+        let archive = Archive::default();
+        let summary = "test result: ok. 240 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.03s";
+        let mut raw = String::from("     Running unittests src/lib.rs\n\nrunning 240 tests\n");
+        for i in 0..240 {
+            let name = [
+                "handles_failure",
+                "reports_error",
+                "shows_warning",
+                "ordinary",
+            ][i % 4];
+            raw.push_str(&format!("test agent::tests::{name}_{i} ... ok\n"));
+        }
+        raw.push_str(&format!("\n{summary}\n\n"));
+        let args =
+            json!({"command":"cargo test -p momo-agent","result":{"exit_code":0,"output":raw}});
+        let first = archive.call(&args).await.expect("successful Cargo excerpt");
+        let again = archive.call(&args).await.expect("repeat link");
+        assert!(first.contains(summary) && again.contains(summary));
+        assert!(
+            again.contains("Same output") && again.len() < first.len() && first.len() < raw.len()
+        );
+        let id = archive.files.relock().front().unwrap().id.clone();
+        assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+
+        for issue in [
+            "test broken ... FAILED",
+            "warning: unused variable\n  --> src/lib.rs:7:3",
+            "test result: FAILED. 230 passed; 10 failed;\nsee failures above",
+        ] {
+            let log = raw.replace("test agent::tests::ordinary_103 ... ok", issue);
+            let result = archive.shorten("cargo test", &log, false).await;
+            assert!(result.as_deref().unwrap_or(&log).contains(issue));
+        }
+    }
 
     #[tokio::test]
     async fn regression_multiline_diagnostics_survive_first_and_repeat() {
