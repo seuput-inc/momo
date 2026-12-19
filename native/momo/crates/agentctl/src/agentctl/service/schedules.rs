@@ -231,3 +231,67 @@ impl AgentControl {
             })
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+async fn paired_schedule_uses_only_the_requested_host_even_when_it_refuses() {
+    use super::host::{Caps, Services};
+    use super::tests::{asked_with, message_tab, port_for, rig_with_port};
+
+    for refusal in [None, Some("unsupported"), Some("remote_blocked")] {
+        let (control, asked) = rig_with_port(
+            port_for(json!({
+                "manageEnabled": true, "scheduleDevices": ["", "b"],
+                "devices": [{"id":"b","name":"PC-B","state":"online"}],
+                "tabs": [message_tab("caller")]
+            })),
+            Caps {
+                services: Services::PeerOverride,
+                ..Default::default()
+            },
+            &Default::default(),
+            Default::default(),
+            move |method, args| {
+                if method != "peerRequestOverride" || args["device"] != "b" {
+                    return Err("wrong schedule service".into());
+                }
+                match args["method"].as_str() {
+                    Some("host.schedules.command") if refusal == Some("unsupported") => {
+                        Err("[unsupported] old host".into())
+                    }
+                    Some("host.schedules.command") => Ok(json!({"schedules":[]})),
+                    Some("host.schedules.create") if refusal == Some("remote_blocked") => {
+                        Err("[remote_blocked] permission withdrawn".into())
+                    }
+                    Some("host.schedules.create") => {
+                        let mut row = args["params"]["draft"].clone();
+                        row["id"] = json!("created");
+                        Ok(json!({"id":"created","state":{"schedules":[row]}}))
+                    }
+                    _ => Err("unexpected request".into()),
+                }
+            },
+        );
+        let args = serde_json::from_value(json!({
+            "action":"create", "device":"PC-B", "name":"nightly",
+            "prompt":"Say OK.", "every_minutes":60, "folder":"/project"
+        }))
+        .unwrap();
+        let out = control.schedule(&control.host.state().tabs[0], args).await;
+        control.host.port().close();
+        match refusal {
+            Some(code) => assert!(out.unwrap_err().has_code(code)),
+            None => assert!(out.unwrap().contains("in /project on PC-B; id created;")),
+        }
+        let calls = asked_with(&asked, "peerRequestOverride");
+        assert_eq!(
+            calls.len(),
+            if refusal == Some("unsupported") { 1 } else { 2 }
+        );
+        assert_eq!(calls[0]["params"]["request"], json!({"action":"get"}));
+        if let Some(create) = calls.get(1) {
+            assert_eq!(create["params"]["draft"]["autoApprove"], false);
+        }
+        assert!(asked_with(&asked, "schedules.create").is_empty());
+    }
+}

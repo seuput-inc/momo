@@ -136,11 +136,38 @@ pub(super) fn opener<'a>(
 
 /// Read ownership from the entry, never from the launcher, page, or tool arguments.
 async fn snapshot(ctx: &Ctx) -> R<Value> {
+    snapshot_with(
+        ctx,
+        crate::hub::desktop::bots::control_devices(),
+        crate::remote::devices::client::session_summaries,
+    )
+    .await
+}
+
+fn control_status(row: &mut Value) {
+    if row["status"] == "awaiting_connection" {
+        row["status"] = json!("waiting");
+    }
+}
+
+async fn snapshot_with(
+    ctx: &Ctx,
+    devices: Vec<Value>,
+    remote_summaries: impl Fn(&str) -> Value,
+) -> R<Value> {
     let groups = ctx.control_tabs().await?;
+    let sources = ctx.summary_sources();
+    let asks: std::collections::HashMap<_, _> = sources
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|source| Some((source["tabId"].as_str()?, source["ask"].as_str()?)))
+        .collect();
     let prefs = ctx
         .with(|pool| pool.desktop.as_ref().map(|d| d.inputs["prefs"].clone()))
         .ok_or_else(no_desktop)?;
     let mut observed = Vec::new();
+    let mut local = Vec::new();
     let mut outside = None;
     for group in groups.as_array().into_iter().flatten() {
         let Some(win) = group["win"].as_i64() else {
@@ -157,6 +184,13 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
                 let e = pool.entry(id)?;
                 if e.win_id != win {
                     return None;
+                }
+                if e.device.is_none() && !e.hosted_view && e.session_file.is_some() {
+                    let mut facts = Ctx::summary_facts_with(
+                        pool, e, asks.get(id).copied(), row["cwd"].as_str().unwrap_or_default()
+                    );
+                    control_status(&mut facts);
+                    local.push(facts);
                 }
                 let handle = e.resume_handle.as_ref().filter(|h| {
                     Some(h.backend) == e.backend
@@ -190,8 +224,11 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
                     row[k] = control[k].clone();
                 }
             }
-            if row["status"] == "awaiting_connection" {
-                row["status"] = json!("waiting");
+            control_status(&mut row);
+            if let Some(device) = row["device"].as_str().filter(|s| !s.is_empty())
+                && let Some(host) = devices.iter().find(|d| d["id"] == device)
+            {
+                entry["deviceName"] = host["name"].clone();
             }
             entry["row"] = row;
             entry["asks"] = json!(questions(group, id));
@@ -219,11 +256,39 @@ async fn snapshot(ctx: &Ctx) -> R<Value> {
             })
             .collect(),
     );
+    let mut summaries = serde_json::Map::new();
+    summaries.insert(String::new(), Value::Array(local));
+    let mut schedules = vec![""];
+    for device in &devices {
+        let Some(id) = device["id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && device["state"] == "online")
+        else {
+            continue;
+        };
+        // Scheduling goes through the paired command and its host-side permission
+        // check. A legacy host can refuse it, never redirect it here.
+        schedules.push(id);
+        let mut snapshot = remote_summaries(id);
+        if let Some(rows) = snapshot["sessions"].as_array_mut() {
+            for row in rows.iter_mut() {
+                control_status(row);
+            }
+            // A malformed host copy is unknown. Treating it as an empty
+            // list could mark a held session idle, and aborting here would
+            // discard every other computer's state.
+            if let Ok(known) = serde_json::from_value::<Vec<service::types::SessionSummary>>(
+                Value::Array(std::mem::take(rows)),
+            ) {
+                summaries.insert(id.to_owned(), json!(known));
+            }
+        }
+    }
     let closed = stored::children(crate::prefs::get(file, stored::CLOSED)?.as_ref());
     Ok(
         json!({"prefsFile":prefs,"observed":observed,"outsideCallers":crate::control::desktop::outside(),
-        "devices":crate::hub::desktop::bots::control_devices(),
-        "outsideWindow":outside,"app":{"korean":korean},"scheduleDevices":[""],"texts":texts,"closedChildren":closed}),
+        "devices":devices,
+        "outsideWindow":outside,"app":{"korean":korean},"scheduleDevices":schedules,"summaries":summaries,"texts":texts,"closedChildren":closed}),
     )
 }
 
@@ -497,4 +562,39 @@ async fn a_restored_worker_is_bound_back_by_its_opener_s_session_only() {
             Some("/s/bot.jsonl")
         );
     });
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn paired_snapshot_uses_the_owner_name_online_schedules_and_only_known_summaries() {
+    let (profile, ctx) = super::desktop_resume::test_desktop();
+    ctx.with(|p| {
+        p.desktop.as_mut().unwrap().inputs = json!({"prefs":profile.path().join("prefs.json")});
+        p.entries[0].device = Some("b".into());
+    });
+    let devices = vec![
+        json!({"id":"b","name":"PC-B","state":"online"}),
+        json!({"id":"other","name":"Other","state":"online"}),
+        json!({"id":"old","name":"Old","state":"online"}),
+        json!({"id":"invalid","name":"Invalid","state":"online"}),
+        json!({"id":"away","name":"Away","state":"offline"}),
+    ];
+    let wire = snapshot_with(&ctx, devices, |device| match device {
+        "b" => json!({"sessions":[{"sessionPath":"/a","status":"ready"}]}),
+        "other" => json!({"sessions":[{"sessionPath":"/a","status":"running"},{"sessionPath":"/w","status":"awaiting_connection"}]}),
+        "invalid" => json!({"sessions":[{"sessionPath":"/a"}]}),
+        "old" => Value::Null,
+        _ => panic!("must not consult an offline host"),
+    })
+    .await
+    .unwrap();
+    let state: service::host::HostState = serde_json::from_value(wire).unwrap();
+    assert_eq!(state.tabs[0].device_name.as_deref(), Some("PC-B"));
+    assert!(state.has_schedules(None) && state.has_schedules(Some("b")));
+    assert!(!state.has_schedules(Some("away")) && !state.has_schedules(Some("unpaired")));
+    assert!(!state.summaries_known(Some("away")) && !state.summaries_known(Some("old")));
+    assert!(!state.summaries_known(Some("invalid")));
+    assert_eq!(state.summaries(Some("b"))[0].status.as_str(), "ready");
+    assert_eq!(state.summaries(Some("other"))[0].status.as_str(), "running");
+    assert_eq!(state.summaries(Some("other"))[1].status.as_str(), "waiting");
 }
