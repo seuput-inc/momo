@@ -3018,3 +3018,70 @@ async fn paired_wait_preserves_only_worker_liveness_before_indexing() {
     );
     control.host.port().close();
 }
+
+/// Remote link and first-save notifications come from the host. They must
+/// advance even while no agent is allowed to read the running tab.
+#[tokio::test(start_paused = true)]
+async fn paired_wait_collects_the_verified_answer_when_the_running_worker_finishes() {
+    for (index, mode) in ["blip", "fresh", "listed"].into_iter().enumerate() {
+        let mut view = desk_tab("v", false);
+        view["busy"] = json!(true);
+        view["status"] = json!("running");
+        view["lastRun"] = json!({"stopReason":"stop","reply":"previous answer"});
+        let start = tokio::time::Instant::now();
+        let (control, _) = rig_with(
+            982_901 + index as u64,
+            desk_state(vec![view]),
+            move |method, args, _| {
+                let early = start.elapsed().as_secs() < 1;
+                match method {
+                    "stored" if args["device"] == "d1" && args["forAgents"] == true => {
+                        match (early, mode) {
+                            (true, "blip") => Err("[remote_offline] the link dropped".into()),
+                            (true, "fresh") => Ok(json!([])),
+                            _ => Ok(json!([{"id":DESK_ID,"path":DESK_PATH}])),
+                        }
+                    }
+                    "command" if args["tabId"] == "v" => {
+                        assert!(!early || mode == "listed", "{mode}: premature read");
+                        if args["command"]["type"] == "get_state" {
+                            return Ok(json!({"success":true,"data":{"isSettled":!early}}));
+                        }
+                        assert_eq!(args["command"]["forAgentsSession"], DESK_PATH);
+                        let messages = if early {
+                            json!([])
+                        } else {
+                            json!([{"role":"assistant","content":"the answer"}])
+                        };
+                        Ok(json!({"success":true,"forAgentsVerified":DESK_PATH,
+                            "data":{"messages":messages,"totalMessages":u8::from(!early),"startIndex":0}}))
+                    }
+                    other => main_of(other, args),
+                }
+            },
+        );
+        let finish = async {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let state = desk_state(vec![desk_tab("v", false)]).to_string();
+            crate::ports::apply_state(control.host.port(), 100, &state).unwrap();
+        };
+        let (out, ()) = tokio::join!(
+            control.run(
+                "a",
+                "momo_session_result",
+                json!({"session":"v","wait":true,"timeout_seconds":8}),
+                None
+            ),
+            finish
+        );
+        assert!(
+            !out.is_error && out.text.contains("the answer"),
+            "{mode}: {}",
+            out.text
+        );
+        assert!(!out.text.contains("previous answer"));
+        assert!(control.mem().collected.contains("v"));
+        assert!(start.elapsed().as_secs() < 8);
+        control.host.port().close();
+    }
+}
