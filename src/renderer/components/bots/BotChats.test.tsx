@@ -898,7 +898,7 @@ describe("BotChats row context menu", () => {
 			it.each(
 				[true, false].flatMap(registered =>
 					[false, true].flatMap(unrelated =>
-						["closed", "session_running", "refused"].map(phase => ({ registered, unrelated, phase })),
+						["closed", "session_running", "refused", "reused"].map(phase => ({ registered, unrelated, phase })),
 					),
 				),
 			)(
@@ -942,14 +942,30 @@ describe("BotChats row context menu", () => {
 						translate("bots.chats.deleteMessage", { title: "Renamed" }),
 					);
 					if (phase === "closed") act(() => useTabsStore.setState({ tabs: [] }));
+					else if (phase === "reused")
+						act(() =>
+							useTabsStore.setState(({ tabs }) => ({
+								tabs: tabs.map(tab => ({
+									...tab,
+									sessionId: "C",
+									sessionPath: "/s/C.jsonl",
+									status: "running",
+								})),
+							})),
+						);
 					else if (phase === "refused") closeDeletedSession.mockResolvedValueOnce(false);
 					else deleteRpc.mockRejectedValueOnce(codedError("session_running", "Session is currently running"));
 					await confirmDelete();
 					expect
 						.soft(closeDeletedSession)
-						.toHaveBeenCalledExactlyOnceWith(file.path, phase === "closed" ? undefined : "t-side", {
-							rejectIfBusy: true,
-						});
+						.toHaveBeenCalledExactlyOnceWith(
+							file.path,
+							phase === "closed" || phase === "reused" ? undefined : "t-side",
+							{
+								rejectIfBusy: true,
+							},
+						);
+					if (phase === "reused") expect(useTabsStore.getState().tabs[0]?.sessionPath).toBe("/s/C.jsonl");
 					expect(deleteRpc.mock.calls).toEqual(phase === "refused" ? [] : [[file.path, ...host]]);
 					const toasts = useToastStore.getState().toasts;
 					if (phase !== "session_running") expect(toasts).toEqual([]);

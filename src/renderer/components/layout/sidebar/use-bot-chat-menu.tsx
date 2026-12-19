@@ -86,10 +86,15 @@ export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => 
 				!sameSessionPath(botChatReplaced(clicked, tabPath), path, options)
 			)
 				return;
-			return (
-				findSessionTab(tabs, tabPath ?? path, device, options) ??
-				tabs.find(row => !row.ghost && !row.sessionPath && row.device === device && row.id === session?.liveTabId)
+			const direct = findSessionTab(tabs, tabPath ?? path, device, options);
+			if (direct || !session?.liveTabId) return direct;
+			const live = tabs.find(
+				row => !row.ghost && !row.sessionPath && row.device === device && row.id === session.liveTabId,
 			);
+			if (!live) return;
+			// A reused tab can lose its path. Only an unsaved row is identified by the tab alone.
+			if (live.sessionId) return live.sessionId === session.id || live.sessionId === path ? live : undefined;
+			if (session.path === `tab:${live.id}` && session.id === session.path) return live;
 		};
 		const tab = menuTab();
 		// A registered native id can be deleted even without a tab. A tab id alone has no session to delete.

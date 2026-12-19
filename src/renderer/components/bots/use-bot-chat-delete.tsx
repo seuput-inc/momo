@@ -63,13 +63,14 @@ export function useBotChatDelete() {
 		const { bot, path, tab } = current;
 		const { device } = bot;
 		const options = sessionPathOptionsForDevice(device);
-		// A closed tab leaves the saved file intact. Never follow the old tab into another chat.
-		if (
-			asked.tabId &&
-			tab?.id !== asked.tabId &&
-			((current.aliased && tab) || useTabsStore.getState().tabs.some(other => other.id === asked.tabId))
-		)
-			return failed();
+		if (asked.tabId && tab?.id !== asked.tabId) {
+			if (current.aliased && tab) return failed();
+			// A reused tab no longer owns the saved file. Only the confirmed file may be deleted.
+			if (useTabsStore.getState().tabs.some(other => other.id === asked.tabId)) {
+				const { sessions } = sessionListFeed("global", device).store.getState();
+				if (current.aliased || !sessions.some(row => sameSessionPath(row.path, path, options))) return failed();
+			}
+		}
 		const warnHome = () => toast({ variant: "warning", message: t("bots.chats.homeStays") });
 		const warnBusy = () => toast({ variant: "warning", message: t("bots.chats.running") });
 		if (current.home) return warnHome();

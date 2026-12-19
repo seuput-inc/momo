@@ -4797,6 +4797,35 @@ describe("Sidebar device sections", () => {
 				},
 			);
 
+			it.each(["thread_c", undefined])(
+				`rejects Close from a feed-first menu after its tab loses its path (id=%s, paired=${paired}, d13 #881)`,
+				async sessionId => {
+					const { w, omp } = await openAda(paired);
+					const current = w.botRows[2]!;
+					act(() => replaceAdaChat(w));
+					await rightClick(rowFor(current.title!), 55, 76);
+					const close = translate("sidebar.menu.closeSession");
+					const { onClick } = reactProps<{ onClick(event: { altKey: boolean }): void }>(menuItem(close));
+					const tab = w.tabs.find(row => row.id === "t-bot-open")!;
+					const status = { ...tab, tabId: tab.id, status: "starting" as const };
+					act(() =>
+						useTabsStore
+							.getState()
+							.applyTabStatus({ ...status, sessionPath: current.path, sessionId: "thread_b" }),
+					);
+					act(() => useTabsStore.getState().applyTabStatus({ ...status, sessionPath: null, sessionId }));
+					expect(useTabsStore.getState().tabs.find(row => row.id === tab.id)).toMatchObject({
+						sessionPath: undefined,
+						sessionId,
+					});
+					expect.soft(menuItemLabels()).not.toContain(close);
+					// A click already dispatched to the original item must check the tab again.
+					await act(async () => onClick({ altKey: false }));
+					await flush();
+					expect(omp.tabs.close.mock.calls).toEqual([]);
+				},
+			);
+
 			it(`does not close the previous tab from B's menu after a return to A (paired=${paired}, d12 #881)`, async () => {
 				const { w, omp } = await openAda(paired);
 				const current = w.botRows[2]!;
