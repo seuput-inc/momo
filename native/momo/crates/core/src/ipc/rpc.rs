@@ -405,17 +405,25 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
             let state = !peer && state::state_read(requested);
             if !hosted && (peer || turn || state || local.is_some() || peer_read(requested)) {
                 let target = crate::pool::ipc_command_target(None, win, Some(tab.clone())).await;
-                let target = if matches!(target, Ok(None))
+                let target = if let Ok(Some(CommandTarget::PeerUnavailable(ref fault))) = target
+                    && fault.code != "remote_offline"
                     && peer
                     && kind == "set_model"
                     && requested["accountId"].is_string()
                 {
-                    crate::pool::peer::waiting_account_target(win, tab.clone()).await
+                    // Only an account-less host can bypass readiness. Keep the
+                    // original refusal if the host is not waiting for a pick.
+                    match crate::pool::peer::waiting_account_target(win, tab.clone()).await {
+                        Ok(None) => target,
+                        other => other,
+                    }
                 } else {
                     target
                 };
                 match target {
-                    Err(fault) => return startup_failure(requested, fault),
+                    Err(fault) | Ok(Some(CommandTarget::PeerUnavailable(fault))) => {
+                        return startup_failure(requested, fault);
+                    }
                     Ok(Some(CommandTarget::Local(tab, lane))) if state => {
                         state::read(win, tab, lane, requested, timeout).await
                     }
@@ -440,8 +448,8 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
                     Ok(None) if turn || peer => {
                         return Ok(Some(failure(
                             requested,
-                            "remote_offline",
-                            "The device running this tab is offline",
+                            "sidecar_not_connected",
+                            "The session is not connected",
                         )));
                     }
                     Ok(None) => Ok(None),
@@ -594,14 +602,11 @@ fn checked_target(
 fn startup_failure(command: &Value, fault: Fault) -> Result<Option<Value>, Fault> {
     if !matches!(
         fault.code.as_ref(),
-        "sidecar_not_connected" | "sidecar_not_ready"
+        "sidecar_not_connected" | "sidecar_not_ready" | "remote_offline"
     ) {
         return Err(fault);
     }
-    let code = fault.code.clone();
-    let mut frame = delivery_failure(command, fault);
-    frame["code"] = Value::from(code.as_ref());
-    Ok(Some(frame))
+    Ok(Some(failure(command, &fault.code, fault.message)))
 }
 
 /// The dispatched command gets the same failure frame as dispatchRpcCommand, with its original optional page id.
@@ -1353,6 +1358,31 @@ mod tests {
         ] {
             payload["timeoutMs"] = ms;
             assert!(local_target(&page, &payload, false).is_none());
+        }
+    }
+
+    #[test]
+    fn a_preflight_refusal_keeps_its_reason_and_page_id_only_before_dispatch() {
+        for kind in ["set_model", "prompt"] {
+            let request = json!({"type":kind,"id":"page"});
+            for code in [
+                "sidecar_not_ready",
+                "sidecar_not_connected",
+                "remote_offline",
+            ] {
+                let frame = startup_failure(&request, Fault::new(code, "refused"))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    frame,
+                    json!({"id":"page","type":"response","command":kind,
+                    "success":false,"code":code,"error":"refused"})
+                );
+                assert_eq!(
+                    delivery_failure(&request, Fault::new(code, "lost"))["code"],
+                    "rpc_delivery_unknown"
+                );
+            }
         }
     }
 

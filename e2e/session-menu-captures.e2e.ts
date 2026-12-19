@@ -1,9 +1,9 @@
 /**
- * The session row menu on this computer's rows and a paired host's, on two instances with the fake omp
- * (remote-harness.ts): one builder lists both (layout/sidebar/session-menu.ts), so a host's stored session has the
- * edits this computer's has and both offer Copy path. Checked on the real surface: the
- * labels of a session a tab holds and of a stored one, on each device. Opt-in: `MOMO_SESSION_MENU_SHOTS=<dir>`
- * writes `<device>-<state>-<lang>.png` of the open menu beside its row. The rules themselves are pinned by
+ * The same menu builder (layout/sidebar/session-menu.ts) handles local and paired sessions.
+ * Both menus offer the same edits and Copy path. Neither has Open or Open in new tab.
+ * Check the visible labels for open and stored sessions on two instances with the fake omp
+ * (remote-harness.ts). Set `MOMO_SESSION_MENU_SHOTS=<dir>` to save screenshots of each menu
+ * as `<device>-<state>-<lang>.png`. The menu rules are pinned by
  * `session-menu.test.ts` and `Sidebar.test.tsx`.
  */
 import * as fs from "node:fs/promises";

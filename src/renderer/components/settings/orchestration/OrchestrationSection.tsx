@@ -22,6 +22,7 @@ import { effortLabel } from "../../../lib/thinking-label";
 import * as accountOps from "../../../stores/account-ops";
 import { hasAccountsApi, registerAccountOps } from "../../../stores/accounts";
 import { registerOrchestrationOps } from "../../../stores/orchestration";
+import { useFocusedTabDevice } from "../../../stores/remote";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { pageMayUse } from "../../../web/runtime";
@@ -318,7 +319,10 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 		if (sub === "compare") setCompareOpen(true);
 	}, [sub]);
 
-	const showOmpAdvanced = !device && (!accountsApiAvailable || accounts.some(account => account.kind === "omp"));
+	// These controls use the focused tab's RPC. Never show them for another registry.
+	const focusedDevice = useFocusedTabDevice();
+	const showOmpAdvanced =
+		device === focusedDevice && (!accountsApiAvailable || accounts.some(account => account.kind === "omp"));
 	const runSave = async (action: Promise<{ ok: boolean; error?: string | null }>) => {
 		const res = await action;
 		if (!res.ok) toastError({ title: t("orchestration.error.saveFailed"), error: res.error ?? "" });
@@ -336,10 +340,8 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 			/>
 		);
 
-	const ompAdvanced = showOmpAdvanced ? (
+	const localControls = device ? null : (
 		<>
-			<ModelSetupEntry />
-			<ModelRolesSection />
 			<FallbackModelsSection />
 			<SchemaSection id="settings-models-defaults" paths={DEFAULT_PATHS} title={t("settings.models.defaults")} />
 			<SettingsSection
@@ -362,6 +364,14 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 					{compareOpen && <ModelCompareSection onOpenBenchmark={() => useUiStore.getState().openBenchmark()} />}
 				</div>
 			</SettingsSection>
+		</>
+	);
+
+	const ompAdvanced = showOmpAdvanced ? (
+		<>
+			<ModelSetupEntry />
+			<ModelRolesSection />
+			{localControls}
 		</>
 	) : null;
 

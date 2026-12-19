@@ -7,6 +7,7 @@ use crate::ipc::{Caller, IpcContext};
 use crate::remote::devices::{self, host_view, notices};
 use crate::sessions::ipc::{self, peer};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -19,6 +20,7 @@ pub(super) struct State {
     links: Mutex<HashMap<String, (u64, u64)>>,
     opened: Mutex<Value>,
     held: Mutex<Value>,
+    projects_dirty: AtomicBool,
     refresh_timer: Mutex<Option<mpsc::Sender<Instant>>>,
     refresh: tokio::sync::Mutex<()>,
 }
@@ -203,6 +205,7 @@ impl Services {
         {
             broadcast("sessions:held-changed", held);
         }
+        let refresh_projects = self.sessions.projects_dirty.swap(false, Ordering::AcqRel);
         if ipc::ipc_sessions_list(
             self.session_context(None),
             vec![json!({"scope":"global","versioned":true})],
@@ -214,6 +217,25 @@ impl Services {
             // version that appears current when the source is unknown.
             self.announce_sessions(notices::SESSIONS_CHANGED_EVENT, Value::Null);
             broadcast("sessions:changed", json!({}));
+            if refresh_projects {
+                self.sessions.projects_dirty.store(true, Ordering::Release);
+            }
+        } else if refresh_projects {
+            // Deletions share this refresh. The project service uses the current
+            // index and preserves manually added or pinned folders. Its push
+            // reaches the host's windows and every connected device.
+            if let Err(error) = crate::routines::sidebar_projects::ipc_command(
+                self.session_context(None),
+                vec![json!({"action":"get"})],
+            )
+            .await
+            {
+                self.sessions.projects_dirty.store(true, Ordering::Release);
+                eprintln!(
+                    "momo-core: could not refresh sidebar projects: {}",
+                    error.code
+                );
+            }
         }
     }
 
@@ -243,6 +265,7 @@ impl Services {
                 broadcast("sessions:links-changed", json!({}));
             }
             "sessions.deleted" if data["device"].is_null() => {
+                self.sessions.projects_dirty.store(true, Ordering::Release);
                 self.announce_sessions(
                     notices::SESSIONS_DELETED_EVENT,
                     json!({"paths":[data["sessionPath"]],"backend":data["backend"]}),

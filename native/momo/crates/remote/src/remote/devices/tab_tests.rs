@@ -1902,6 +1902,29 @@ async fn mirrors_the_hosts_scheduled_retry_by_this_computers_clock() {
 }
 
 #[tokio::test]
+async fn command_admission_distinguishes_a_failed_tab_from_a_lost_link() {
+    let r = rig();
+    let refusal = |pool| r.tab.command_refusal(pool).map(|e| e.code);
+    assert_eq!(refusal("ready").as_deref(), Some("sidecar_not_connected"));
+    for state in ["starting", "restarting", "error", "exited", "ready"] {
+        status(&r.tab, state, json!({}));
+        let expected = match state {
+            "ready" => None,
+            "starting" | "restarting" => Some("sidecar_not_ready"),
+            _ => Some("sidecar_not_connected"),
+        };
+        assert_eq!(refusal("ready").as_deref(), expected, "{state}");
+    }
+    assert_eq!(refusal("starting").as_deref(), Some("sidecar_not_ready"));
+    assert_eq!(refusal("error").as_deref(), Some("sidecar_not_connected"));
+    r.link.set_state(LinkState::Connecting);
+    assert_eq!(refusal("ready").as_deref(), Some("sidecar_not_ready"));
+    r.link.set_state(LinkState::Offline);
+    assert_eq!(refusal("error").as_deref(), Some("remote_offline"));
+    assert!(r.link.methods().is_empty());
+}
+
+#[tokio::test]
 async fn retry_after_a_refused_open_joins_a_new_host_view_without_restarting_its_owner() {
     for viewing in [false, true] {
         let r = rig();
@@ -1934,6 +1957,37 @@ async fn retry_after_a_refused_open_joins_a_new_host_view_without_restarting_its
         if viewing {
             assert_eq!(r.tab.status(), "ready");
             assert_eq!(r.link.methods(), ["tab.open", "tab.open"]);
+            // A second click now has a cached open. It must still ask for the
+            // owner's current status, never try to restart the owner's process.
+            r.tab
+                .restart(Some("/other".into()), Some("/s/other.jsonl".into()));
+            retry();
+            settle().await;
+            assert_eq!(r.tab.status(), "ready");
+            assert_eq!(r.link.methods(), ["tab.open", "tab.open", "tab.open"]);
+            let requests = r.link.sent();
+            let last = requests.iter().rfind(|s| s.method == "tab.open").unwrap();
+            assert_eq!(last.params["sessionPath"], "/s/one.jsonl");
+            assert_eq!(last.params["cwd"], "/p");
+            assert!(r.tab.shared());
+            assert!(r.tab.command_refusal("ready").is_none());
+            let pick = json!({"type":"set_model","modelId":"fixture"});
+            r.link.handle(
+                "tab.command",
+                answer(json!({"type":"response","command":"set_model","success":true})),
+            );
+            let response = r.tab.command(pick.clone(), None).await.unwrap();
+            assert_eq!(response["success"], true);
+            assert_eq!(r.link.sent().last().unwrap().params["command"], pick);
+            // A real access refusal on refresh still stands.
+            r.link.handle("tab.open", fail("remote_blocked", "Denied"));
+            retry();
+            settle().await;
+            assert_eq!(r.tab.status(), "error");
+            assert_eq!(
+                r.tab.command_refusal("error").unwrap().code,
+                "sidecar_not_connected"
+            );
         } else {
             assert_eq!(r.link.methods(), ["tab.open", "tab.open", "tab.start"]);
         }

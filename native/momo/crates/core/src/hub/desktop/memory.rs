@@ -43,7 +43,15 @@ impl Services {
     }
 
     fn sync_params(&self) -> Value {
-        json!({"sync":1,"stateFile":self.profile.join("ai-memory/sync.json"),"started":true})
+        let mut params =
+            json!({"sync":1,"stateFile":self.profile.join("ai-memory/sync.json"),"started":true});
+        // Any first call, including a link coming online, can create the sync timer.
+        if self.opts["isolated"] == true
+            && let Some(ms) = timing("MOMO_TEST_MEMORY_SYNC_MS")
+        {
+            params["intervalMs"] = json!(ms);
+        }
+        params
     }
 
     pub(super) async fn open_memory(self: &Arc<Self>, id: &str) -> R<()> {

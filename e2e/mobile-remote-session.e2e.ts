@@ -20,7 +20,15 @@ import { en } from "../src/renderer/locales/en";
 import { type FixtureTailscale, fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { defaultTailscaleScenario } from "./fixture/tailscale-scenario";
-import { controlToolCaller, cssString, exitApp, openedSessions, readRecords, untilAnswered } from "./harness";
+import {
+	closeBrowser,
+	controlToolCaller,
+	cssString,
+	exitApp,
+	openedSessions,
+	readRecords,
+	untilAnswered,
+} from "./harness";
 import {
 	connectHost,
 	freePort,
@@ -249,7 +257,7 @@ async function rig(
 
 async function teardown(setup: Rig | undefined): Promise<void> {
 	if (!setup) return;
-	await setup.browser.close().catch(() => undefined);
+	await closeBrowser(setup.browser).catch(() => undefined);
 	await setup.proxy.close().catch(() => undefined);
 	await setup.link.close().catch(() => undefined);
 	if (setup.client) await exitApp(setup.client.app);
@@ -384,7 +392,12 @@ test("a paired phone opens and works in sessions of a remote host this computer 
 			await openDrawer(phone);
 			await expect(phone.locator(`[data-drawer] [data-device-session=${cssString(childPath)}]`)).toHaveCount(1);
 			expect((await call("momo_tab_focus", { session: child })).isError).toBe(false);
-			await expect(phone.getByText("Run this on the other computer").first()).toBeVisible({ timeout: 30_000 });
+			// An agent's message starts folded. Its first line identifies the brief to expand.
+			const brief = phone.locator('[data-agent-mail="message"]').filter({ hasText: "Title: Check on the PC" });
+			await brief.getByRole("button", { name: /Title: Check on the PC/ }).click();
+			await expect(brief.locator("[data-agent-mail-body]").getByText("Run this on the other computer")).toBeVisible({
+				timeout: 30_000,
+			});
 			await expect(phone.getByText("Local fixture reply").first()).toBeVisible({ timeout: 30_000 });
 		});
 
@@ -437,7 +450,8 @@ test("a paired phone opens and works in sessions of a remote host this computer 
 			setup = { ...(setup as Rig), client: relaunched };
 			await hostOnline(relaunched);
 			await mobileWebReady(relaunched);
-			const [next] = serveSites((setup as Rig).tailscale);
+			const url = await relaunched.page.evaluate(async () => (await window.omp.mobileWeb.getState()).url);
+			const next = serveSites((setup as Rig).tailscale).find(target => `https://${target.site}` === url);
 			if (!next) throw new Error("no serve handler published after the relaunch");
 			(setup as Rig).proxy.retarget(next);
 			await phone.reload();

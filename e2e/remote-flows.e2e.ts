@@ -10,7 +10,6 @@
  * - the context inspector reads B's omp.
  * Captures in the test output directory.
  */
-import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -19,8 +18,18 @@ import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
 import { tinyPptx, tinyXlsx } from "./file-viewer-fixtures";
 import * as native from "./fixture/native-driver";
+import { gitSync as git, initRepoWithRemote } from "./fixture/test-repos";
 import { FIXTURE_MIN_OMP_VERSION, FIXTURE_NEWER_OMP_VERSION } from "./fixture/version";
-import { capture, cssString, exitApp, openDestination, openPanelView, openSettingsAdvanced, variants } from "./harness";
+import {
+	capture,
+	cssString,
+	exitApp,
+	openDestination,
+	openPanelView,
+	openSettingsAdvanced,
+	sessionRow,
+	variants,
+} from "./harness";
 import {
 	connectHost,
 	type Language,
@@ -39,24 +48,15 @@ function translate(language: Language, key: string, vars: Record<string, string 
 	return template.replace(/\{(\w+)\}/g, (_, name: string) => String(vars[name] ?? `{${name}}`));
 }
 
-function git(cwd: string, ...args: string[]): string {
-	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-}
-
-/** B's project: a repository with a pushed first commit, two changed files and an origin. */
+/** B's project has the two test files on main and a tracking branch for the push check. */
 async function seedHostProject(root: string, project: string): Promise<string> {
 	const remote = path.join(root, "remote.git");
-	git(root, "init", "-q", "--bare", "remote.git");
-	git(project, "init", "-q", "-b", "main");
-	git(project, "config", "user.email", "host@example.com");
-	git(project, "config", "user.name", "Host");
-	git(project, "config", "commit.gpgsign", "false");
+	await initRepoWithRemote(project, remote);
 	await fs.mkdir(path.join(project, "src"));
 	await fs.writeFile(path.join(project, "notes.md"), "# Notes\n");
 	await fs.writeFile(path.join(project, "src", "app.ts"), "export const one = 1;\n");
 	git(project, "add", ".");
 	git(project, "commit", "-qm", "feat: seed the host project");
-	git(project, "remote", "add", "origin", remote);
 	git(project, "push", "-q", "-u", "origin", "main");
 	return remote;
 }
@@ -162,7 +162,9 @@ for (const language of variants(["en", "ko"] as const))
 					await aside.getByRole("button", { name: /export const one/ }).click();
 					await expect(aside.locator("[data-viewer-kind]")).toBeVisible();
 					await aside.getByRole("button", { name: t("filesPanel.back"), exact: true }).click();
-					await aside.getByRole("button", { name: t("filesPanel.contentSearch.toggle"), exact: true }).click();
+					const names = aside.getByRole("radio", { name: t("filesPanel.names"), exact: true });
+					await names.click();
+					await expect(names).toBeChecked();
 				});
 
 				await test.step("changes: commit, push, history", async () => {
@@ -462,11 +464,7 @@ for (const language of variants(["en", "ko"] as const))
 
 					// A's own tab: A's roles, and nothing of the host's Momo in the app card.
 					// A's own tab's row: its session file once omp named one, else the live tab.
-					const own = (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.tabId === localTab.tabId);
-					const ownRow = a.locator(
-						`[data-session-path="tab:${localTab.tabId}"], [data-session-path=${cssString(own?.sessionPath ?? "")}]`,
-					);
-					await focusTab(localTab.tabId, ownRow.first());
+					await focusTab(localTab.tabId, await sessionRow(a, localTab.tabId));
 					await openRoles();
 					const ownRoles = settings.locator("#settings-models-roles");
 					// The role pickers ("Model for {role}") are loaded once the first one shows.
@@ -493,15 +491,7 @@ for (const language of variants(["en", "ko"] as const))
 					await capture(a, `${language}-${theme}-host-appearance`);
 					await closeSettings();
 					// A local tab brings A's own back, and nothing of B's was saved.
-					const own = (await a.evaluate(() => window.omp.tabs.list())).find(tab => tab.tabId === localTab.tabId);
-					await focusTab(
-						localTab.tabId,
-						a
-							.locator(
-								`[data-session-path="tab:${localTab.tabId}"], [data-session-path=${cssString(own?.sessionPath ?? "")}]`,
-							)
-							.first(),
-					);
+					await focusTab(localTab.tabId, await sessionRow(a, localTab.tabId));
 					await expect.poll(scheme).toBe(theme);
 					expect(
 						JSON.parse(await fs.readFile(path.join(clientProfile.desktop, "prefs.json"), "utf8")),

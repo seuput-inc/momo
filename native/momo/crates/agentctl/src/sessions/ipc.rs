@@ -316,7 +316,17 @@ pub async fn delete_bot_session(ctx: IpcContext, target: Value) -> Result<(), Fa
 pub fn ipc_sessions_delete(ctx: IpcContext, args: Vec<Value>) -> Handled {
     Box::pin(async move {
         let path = session_path(&args)?;
-        lifecycle::delete(ctx, path, &args[0], false).await?;
+        lifecycle::delete(ctx, path, &args[0], false)
+            .await
+            .map_err(|error| {
+                // The page receives only the exception message. Keep the
+                // refusal actionable on both the host and its paired device.
+                if error.code == "session_running" {
+                    error.marked()
+                } else {
+                    error
+                }
+            })?;
         Ok(None)
     })
 }
@@ -1276,6 +1286,9 @@ pub(super) mod tests {
             },
             |_, action| {
                 Box::pin(async move {
+                    if action["action"] == "inspect" && action["sessionPath"] == "/s/busy.jsonl" {
+                        return Ok(Some(json!({"busy":true})));
+                    }
                     if matches!(action["action"].as_str(), Some("inspect" | "close")) {
                         return Ok(None);
                     }
@@ -1296,6 +1309,22 @@ pub(super) mod tests {
         let mut ctx = ctx();
         ctx.user_data = Some(profile.into());
         ipc_sessions_delete(ctx, vec![payload])
+    }
+
+    #[tokio::test]
+    async fn delete_keeps_the_running_refusal_in_the_page_exception() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        install_test_pool();
+        for device in [Value::Null, json!("peer")] {
+            let refusal = ipc_sessions_delete(
+                ctx(),
+                vec![json!({"sessionPath":"/s/busy.jsonl","device":device})],
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(refusal.code, "session_running");
+            assert!(refusal.message.starts_with("[session_running] "));
+        }
     }
 
     #[tokio::test]

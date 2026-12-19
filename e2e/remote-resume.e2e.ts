@@ -133,6 +133,30 @@ async function remoteStatus(page: Page, deviceId: string): Promise<string | unde
 	return (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.device === deviceId)?.status;
 }
 
+/** The host owns the running session. Identify it by the file the device opened before losing the link. */
+async function startDelayedReply(page: Page, tabId: string): Promise<string> {
+	await send(page, "fixture later");
+	await expect(page.getByText("Working on it")).toBeVisible({ timeout: 30_000 });
+	const tab = (await page.evaluate(() => window.omp.tabs.list())).find(entry => entry.tabId === tabId);
+	if (!tab?.device || !tab.sessionPath) throw new Error("No host session for the streaming reply");
+	return tab.sessionPath;
+}
+
+async function expectHostReady(page: Page, sessionPath: string): Promise<void> {
+	await expect
+		.poll(
+			() =>
+				page.evaluate(async () => {
+					const all = await window.omp.sessions.summaries();
+					return all?.sessions
+						.filter(row => row.openFor !== undefined)
+						.map(({ sessionPath, status }) => ({ sessionPath, status }));
+				}),
+			{ timeout: 30_000 },
+		)
+		.toEqual([{ sessionPath, status: "ready" }]);
+}
+
 /** A profile survives restarts. The page, errors and teardown always follow its latest launch. */
 function remoteApp(profile: RemoteProfile) {
 	let current: RemoteInstance | undefined;
@@ -422,11 +446,10 @@ test("a host's tab back after a lost link keeps its page and catches up in place
 		const a = client.page;
 		const b = host.page;
 		const deviceId = await connect();
-		await openHostFolder(a, deviceId, host.profile.project);
+		const tabId = await openHostFolder(a, deviceId, host.profile.project);
 		const rows = a.locator("[data-transcript-kind]");
 		await expect(rows.filter({ hasText: "History answer 599." })).toHaveCount(1, { timeout: 30_000 });
-		await send(a, "fixture later");
-		await expect(a.getByText("Working on it")).toBeVisible({ timeout: 30_000 });
+		const sessionPath = await startDelayedReply(a, tabId);
 		const draft = "a draft typed before the link went";
 		await a.locator("textarea").first().fill(draft);
 		// 100 ms each way from here: a page that reads the whole transcript again pays for it in round trips.
@@ -518,21 +541,7 @@ test("a host's tab back after a lost link keeps its page and catches up in place
 		await proxy.drop();
 		await expect(a.locator(`[data-remote-reconnecting="${deviceId}"]`)).toBeVisible({ timeout: 30_000 });
 		// The host's omp finishes the reply while the device is away.
-		await expect
-			.poll(
-				async () =>
-					(
-						await b.evaluate(() =>
-							window.omp.sessions
-								.summaries()
-								.then(all => all?.sessions.filter(row => row.openFor !== undefined) ?? []),
-						)
-					).map(entry => entry.status),
-				{
-					timeout: 30_000,
-				},
-			)
-			.toEqual(["ready"]);
+		await expectHostReady(b, sessionPath);
 		const restoredAt = Date.now();
 		await proxy.restore();
 		await expect(rows.filter({ hasText: "Finished while you were away" })).toHaveCount(1, { timeout: 60_000 });
@@ -578,21 +587,26 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 	await withRemotePair({ name: "login", proxy: true, hostEnv }, async ({ host, client, connect, proxy }) => {
 		const a = client.page;
 		const deviceId = await connect();
-		await openHostFolder(a, deviceId, host.profile.project);
+		const tabId = await openHostFolder(a, deviceId, host.profile.project);
 		await expect.poll(() => remoteStatus(a, deviceId), { timeout: 30_000 }).toBe("ready");
 
 		// Settings follow the focused tab: B's models. The sign-in runs on B's omp, A only shows it.
 		const settings = a.locator("[data-settings-page]");
 		await a.keyboard.press("ControlOrMeta+Comma");
 		await settings.locator('[data-settings-section="accounts"]').click();
-		await settings.getByRole("button", { name: "Add a provider" }).click();
 		const anthropic = settings.locator("[data-login-panel]");
-		await settings.locator('button[data-provider-connect="anthropic"]').click();
-		await a
-			.getByRole("dialog")
-			.getByRole("button", { name: en["providers.featured.subscription"], exact: true })
-			.click();
-		await expect(anthropic.locator("[data-login-progress]")).toBeVisible({ timeout: 30_000 });
+		// Closing the Add Account wizard closes its temporary tab. Start on the persistent host tab
+		// so the sign-in outlives Settings. The original RPC can lose its reply when the link drops.
+		const login = a.evaluate(
+			id => window.omp.rpc.commandForTab(id, { type: "login", providerId: "anthropic" }),
+			tabId,
+		);
+		await Promise.race([
+			expect(anthropic.locator("[data-login-progress]")).toBeVisible({ timeout: 30_000 }),
+			login.then(() => {
+				throw new Error("The host login ended before requesting the authorization code");
+			}),
+		]);
 		await expect
 			.poll(async () => (await readRecords(host.profile.record)).some(frame => frame.type === "login"), {
 				timeout: 30_000,
@@ -624,7 +638,6 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 		// Settings open again: the panel shows the sign-in that survived the link, the paste open for B's callback.
 		await a.keyboard.press("ControlOrMeta+Comma");
 		await settings.locator('[data-settings-section="accounts"]').click();
-		await settings.getByRole("button", { name: "Add a provider" }).click();
 		await expect(anthropic.locator("[data-login-progress]")).toHaveText(en["providerList.login.inProgress"] ?? "", {
 			timeout: 30_000,
 		});
@@ -633,6 +646,8 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 			.fill("http://localhost:54545/callback?code=abc&state=xyz");
 		await anthropic.getByRole("button", { name: "Connect", exact: true }).click();
 		await expect(a.getByText("Signed in to Claude")).toBeVisible({ timeout: 30_000 });
+		expect((await readRecords(host.profile.record)).filter(frame => frame.type === "login")).toHaveLength(1);
+		expect((await readRecords(client.profile.record)).filter(frame => frame.type === "login")).toHaveLength(0);
 		await expect(anthropic.locator("[data-login-progress]")).toHaveCount(0);
 		await expect(prompt).toHaveCount(0);
 		expect(await a.evaluate(() => window.omp.ui.openRequests().then(list => list.map(o => o.request.id)))).toEqual(
@@ -946,9 +961,17 @@ test("the host deletes a session a device has open: the device's tab and saved l
 		await b.evaluate(path => window.omp.sessions.delete(path), sessionPath);
 		await expect.poll(exists, { timeout: 20_000 }).toBe(false);
 		await expect.poll(() => remoteStatus(a, deviceId)).toBeUndefined();
-		const log = await fs.readFile(path.join(host.profile.desktop, "logs", "gui-runtime.jsonl"), "utf8");
-		expect(log).toContain('"source":"session-delete"');
-		expect(log).toContain(`"session":"${path.basename(sessionPath)}"`);
+		// The desktop writes diagnostics off the event loop. Both fields must belong to this deletion.
+		const log = path.join(host.profile.desktop, "logs", "gui-runtime.jsonl");
+		await expect
+			.poll(() => readRecords(log))
+			.toContainEqual(
+				expect.objectContaining({
+					source: "session-delete",
+					message: "deleted",
+					details: expect.objectContaining({ device: "local", session: path.basename(sessionPath) }),
+				}),
+			);
 
 		// The device's relaunch restores no tab on it.
 		await client.stop();
@@ -971,27 +994,12 @@ test("a suggestion a host's tab made while the link was down shows once the link
 		const a = client.page;
 		const b = host.page;
 		const deviceId = await connect();
-		await openHostFolder(a, deviceId, host.profile.project);
-		await send(a, "fixture later");
-		await expect(a.getByText("Working on it")).toBeVisible({ timeout: 30_000 });
+		const tabId = await openHostFolder(a, deviceId, host.profile.project);
+		const sessionPath = await startDelayedReply(a, tabId);
 		await proxy.drop();
 		await expect(a.locator(`[data-remote-reconnecting="${deviceId}"]`)).toBeVisible({ timeout: 30_000 });
 		// The host's omp finishes the reply, and makes its suggestion, while the device is away.
-		await expect
-			.poll(
-				async () =>
-					(
-						await b.evaluate(() =>
-							window.omp.sessions
-								.summaries()
-								.then(all => all?.sessions.filter(row => row.openFor !== undefined) ?? []),
-						)
-					).map(entry => entry.status),
-				{
-					timeout: 30_000,
-				},
-			)
-			.toEqual(["ready"]);
+		await expectHostReady(b, sessionPath);
 		await b.waitForTimeout(1_000);
 		await proxy.restore();
 		await expect(a.getByText("Finished while you were away")).toHaveCount(1, { timeout: 60_000 });
