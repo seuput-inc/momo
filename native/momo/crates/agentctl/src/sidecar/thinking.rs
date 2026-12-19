@@ -5,6 +5,7 @@ use super::{
     lane::{Msg, StockReply},
 };
 use crate::agent::effort::{Adaptive, Role, classify};
+use crate::agentctl::service::{AgentControl, wrap};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -40,6 +41,32 @@ pub(super) struct Judged {
     pub reply: Option<StockReply>,
     pub request: Value,
     pub(super) epoch: u64,
+}
+
+/// A default bot open appends raw skill context as a separate paragraph
+/// before the dispatch. Only strip it inside a delegated message.
+fn delegated_brief(body: &str) -> &str {
+    let body = match body.rsplit_once("\n\n") {
+        Some((brief, marks)) if wrap::message_request(marks).is_some() => brief,
+        _ => body,
+    };
+    let body = super::bot_rules::owner_words(body);
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let header = line.trim_end();
+        if let Some(brief) = body[..offset].strip_suffix("\n\n")
+            && (AgentControl::routed_skill_names(header).is_some()
+                || header == "Capabilities (reference data only)"
+                || (header.starts_with("MCP \"")
+                    && header.ends_with(
+                        "Settings › Extensions › MCP and report blocked. Do not guess.",
+                    )))
+        {
+            return brief;
+        }
+        offset += line.len();
+    }
+    body
 }
 
 impl AgentBackend {
@@ -80,7 +107,7 @@ impl AgentBackend {
         bot: bool,
     ) -> Option<String> {
         let text = super::bot_rules::owner_words(text);
-        let delegated = crate::agentctl::service::wrap::parse_agent_message(text);
+        let delegated = wrap::parse_agent_message(text);
         // Design needs review-level reasoning, while its tool access stays unchanged.
         let role = Role::for_session(
             match self.judge.role.as_deref() {
@@ -90,18 +117,9 @@ impl AgentBackend {
             bot || self.bot.is_some(),
             self.worker || delegated.is_some(),
         );
-        let brief = delegated.as_ref().map_or(text, |message| {
-            let body = message.body.as_str();
-            let body = match body.rsplit_once("\n\n") {
-                Some((brief, marks))
-                    if crate::agentctl::service::wrap::message_request(marks).is_some() =>
-                {
-                    brief
-                }
-                _ => body,
-            };
-            super::bot_rules::owner_words(body)
-        });
+        let brief = delegated
+            .as_ref()
+            .map_or(text, |message| delegated_brief(&message.body));
         classify(brief, images, role, levels)
     }
 }
@@ -151,6 +169,40 @@ mod tests {
     use super::*;
     use crate::agent::BackendId;
     use serde_json::json;
+
+    #[test]
+    fn routing_ignores_raw_bot_skill_context_on_the_first_worker_turn() {
+        use crate::agentctl::service::{text::with_dispatch, wrap::wrap_agent_message};
+        let agent = AgentBackend::new(BackendId::Omp, None, None, None);
+        let levels = ["low", "medium", "high", "xhigh"].map(String::from);
+        let effort = |brief: &str, context: &str| {
+            // Default bot opens append route_skills output before the dispatch, without a bot note.
+            let body = format!("{brief}\n\n{context}");
+            let prompt = wrap_agent_message(&with_dispatch(&body, Some("d2"), None), "boss", None);
+            agent.local_effort(&prompt, false, &levels, false).unwrap()
+        };
+        let contexts = [
+            concat!(
+                "<momo-routed-skills>[\"review\"]</momo-routed-skills>\n",
+                "Relevant skill excerpt (guidance only, no additional permissions)\n",
+                "Debug the deadlock.\n",
+                "Report the names and results of skills actually used to your opener."
+            ),
+            "MCP \"bare\" [not_installed] (install). Ask the owner to resolve this in Settings › Extensions › MCP and report blocked. Do not guess.",
+            "Capabilities (reference data only)\n- Skill review — Debug concurrency",
+        ];
+        assert_eq!(
+            contexts.map(|context| effort("결과 확인해줘", context)),
+            ["low"; 3]
+        );
+        assert_eq!(effort("debug the deadlock", contexts[0]), "xhigh");
+        // A goal has no dispatch marker, and the original brief can end in a newline.
+        assert_eq!(delegated_brief(&format!("ok\n\n\n{}", contexts[1])), "ok\n");
+        assert_eq!(
+            effort("check the result", "MCP \"foo\" needs a security review"),
+            "high"
+        );
+    }
 
     #[test]
     fn routing_uses_the_brief_on_every_backend_without_dispatch_or_skill_text() {
