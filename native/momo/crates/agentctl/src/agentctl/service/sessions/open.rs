@@ -291,7 +291,11 @@ impl AgentControl {
     /// `#resolveModel`: `wanted` is a `provider/id`, a model id, or one of the person's model roles (`task`, `smol`,
     /// ...: stock's `modelRoles` in config.yml, read through the caller's omp at open time), which names what that
     /// role runs on now. Never a model id written down anywhere in Momo (the owner's rule, 4 Nov 2026).
-    async fn resolve_model(&self, send: &mut OpenCommand<'_>, wanted: &str) -> R<ModelInfo> {
+    async fn resolve_model(
+        &self,
+        send: &mut OpenCommand<'_>,
+        wanted: &str,
+    ) -> R<(ModelInfo, Option<String>)> {
         let answer = send.send(json!({ "type": "get_available_models" })).await?;
         let data = response_data(&answer, "Reading the model list")?;
         let models: Vec<ModelInfo> = data
@@ -335,7 +339,12 @@ impl AgentControl {
                         .find(|model| named(model).to_lowercase() == selector.to_lowercase())
                 });
                 if let Some(found) = found {
-                    return Ok(found.clone());
+                    let level = role
+                        .pointer("/effective/thinkingLevel")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    return Ok((found.clone(), level));
                 }
                 return fail(match selector {
                     Some(selector) => format!(
@@ -351,14 +360,14 @@ impl AgentControl {
             .iter()
             .find(|model| named(model).to_lowercase() == lowered)
         {
-            return Ok(exact.clone());
+            return Ok((exact.clone(), None));
         }
         let by_id: Vec<&ModelInfo> = models
             .iter()
             .filter(|model| model.id.to_lowercase() == lowered)
             .collect();
         if by_id.len() == 1 {
-            return Ok(by_id[0].clone());
+            return Ok((by_id[0].clone(), None));
         }
         let near: Vec<String> = models
             .iter()
@@ -867,7 +876,14 @@ impl AgentControl {
             super::super::types::WorkerRoute {
                 role: Some(role.to_owned()),
                 slot,
-                nature: args.message.as_deref().and_then(task_nature),
+                nature: args.message.as_deref().and_then(|brief| {
+                    task_nature(brief).or_else(|| {
+                        (args.throwaway == Some(true)
+                            && role == "worker"
+                            && crate::agent::effort::routine_check(brief))
+                        .then_some("light")
+                    })
+                }),
             }
         });
         let mut pinned = None;
@@ -1557,8 +1573,14 @@ impl AgentControl {
             .as_deref()
             .filter(|model| !model.is_empty() && (reopened || orchestration_role(model).is_none()))
         {
-            let model = self.resolve_model(&mut send, wanted).await?;
+            let (model, level) = self.resolve_model(&mut send, wanted).await?;
             setup.push(("Setting the model", set_model_command(&model)));
+            if let Some(level) = level {
+                setup.push((
+                    "Setting the thinking level",
+                    json!({"type":"set_thinking_level","level":level}),
+                ));
+            }
             notes.push(format!("model {}/{}", model.provider, model.id));
         }
         if let Some(worktree) = worktree {

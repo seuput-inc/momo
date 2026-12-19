@@ -54,9 +54,33 @@ fn sample(text: &str) -> String {
     sample
 }
 
+fn trimmed(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || "!.?~。".contains(c))
+}
+
+fn status_request(text: &str) -> bool {
+    matches!(
+        text,
+        "status update"
+            | "git status"
+            | "check the result"
+            | "결과 확인해줘"
+            | "상태 알려줘"
+            | "진행 상황 알려줘"
+            | "상태 확인"
+            | "결과 보고"
+    )
+}
+
+/// A disposable session can still be assigned complex work. Prefer a smaller
+/// model only when the whole request is a routine check.
+pub fn routine_check(prompt: &str) -> bool {
+    status_request(trimmed(&sample(prompt)))
+}
+
 pub fn classify(prompt: &str, images: bool, role: Role, levels: &[String]) -> Option<String> {
     let text = sample(prompt);
-    let text = text.trim_matches(|c: char| c.is_whitespace() || "!.?~。".contains(c));
+    let text = trimmed(&text);
     let words = || text.split(|c: char| !c.is_alphanumeric() && c != '_');
     if words().any(|w| w == "ultrathink") {
         return clamp("ultra", levels);
@@ -176,7 +200,7 @@ pub fn classify(prompt: &str, images: bool, role: Role, levels: &[String]) -> Op
         );
     // Count only up to the largest threshold, before byte sampling shortens multi-byte text.
     let size = prompt.chars().take(1200).count();
-    let hard = [architecture, debug, risk, multi]
+    let hard = [architecture, debug, risk]
         .into_iter()
         .filter(|x| *x)
         .count();
@@ -230,9 +254,17 @@ pub fn classify(prompt: &str, images: bool, role: Role, levels: &[String]) -> Op
             "코딩",
         ],
     );
-    let level = if hard >= 2 || (hard == 1 && (size >= 1200 || (code && images))) {
+    // Dispatch briefs often include long instructions and file lists. Neither
+    // alone supplies a second independent difficulty for a delegated task.
+    let delegated = matches!(role, Role::Worker | Role::FastHelper | Role::Review);
+    let difficult = hard > 0 || multi;
+    let evidence = hard + usize::from(multi && !delegated);
+    let level = if !images && status_request(text) {
+        "low"
+    } else if evidence >= 2 || (evidence == 1 && ((!delegated && size >= 1200) || (code && images)))
+    {
         "xhigh"
-    } else if hard > 0 || size >= 900 || (code && size > 300) || role == Role::Review {
+    } else if difficult || size >= 900 || (code && size > 300) || role == Role::Review {
         "high"
     } else if code || images || coding || size >= 220 {
         "medium"
@@ -360,6 +392,25 @@ mod tests {
         ["minimal", "low", "medium", "high", "xhigh"]
             .map(String::from)
             .into()
+    }
+
+    #[test]
+    fn routing_reserves_xhigh_for_independent_difficulties_on_delegated_work() {
+        let levels = levels();
+        let long = format!("debug the parser\n{}", "context ".repeat(180));
+        let cases = [
+            ("check the result", "low"),
+            ("상태 알려줘", "low"),
+            ("fix a.rs and b.rs after a failing test", "high"),
+            ("implement a concurrent queue in a.rs and b.rs", "high"),
+            (&long, "high"),
+            ("debug the deadlock", "xhigh"),
+            ("implement a parser", "medium"),
+            ("keep going", "medium"),
+            ("ultrathink check the result", "xhigh"),
+        ];
+        let actual = cases.map(|(body, _)| classify(body, false, Role::Worker, &levels).unwrap());
+        assert_eq!(actual, cases.map(|(_, expected)| expected));
     }
 
     #[test]

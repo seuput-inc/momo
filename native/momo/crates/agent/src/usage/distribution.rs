@@ -59,7 +59,11 @@ fn pro_word(id: &str) -> bool {
 pub fn model_tier(model_id: Option<&str>, effort: Option<&str>) -> Tier {
     let id = model_id.unwrap_or_default().to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| id.contains(word));
-    if has(&["haiku", "flash", "mini", "nano", "lite", "small", "fast"]) {
+    if has(&["haiku", "flash", "nano", "lite", "small", "fast"])
+        || id
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "mini")
+    {
         return Tier::Light;
     }
     if has(&["opus", "fable", "ultra", "-pro", "codex", "large"]) || pro_word(&id) {
@@ -72,9 +76,13 @@ pub fn model_tier(model_id: Option<&str>, effort: Option<&str>) -> Tier {
     }
 }
 
-/// The nature a route asks for: its own, else the Fast helper role's light default.
+/// The nature a route asks for: its own, else the default preference for its role.
 pub fn route_nature(role: Option<&str>, nature: Option<Nature>) -> Option<Nature> {
-    nature.or((role == Some("fastHelper")).then_some(Nature::Light))
+    nature.or(match role {
+        Some("fastHelper") => Some(Nature::Light),
+        Some("review" | "design") => Some(Nature::Complex),
+        _ => None,
+    })
 }
 
 /// The preference of `nature` for a model of `tier`, before the guard of [`candidate_score`].
@@ -351,8 +359,7 @@ mod tests {
             Tier::Standard
         );
         assert_eq!(model_tier(None, None), Tier::Standard);
-        // Light words win first, as in any id: `gemini` holds `mini`.
-        assert_eq!(model_tier(Some("gemini-ultra"), None), Tier::Light);
+        assert_eq!(model_tier(Some("gemini-ultra"), None), Tier::Strong);
     }
 
     #[test]
@@ -474,6 +481,26 @@ mod tests {
         ];
         assert_eq!(pick(Some("worker"), None, 0, &near), Some(0));
         assert_eq!(pick(Some("worker"), None, 1, &near), Some(1));
+    }
+
+    #[test]
+    fn routing_distinguishes_gemini_pro_from_a_mini_model() {
+        assert_eq!(model_tier(Some("google/gemini-pro"), None), Tier::Strong);
+        assert_eq!(model_tier(Some("gemini-mini"), None), Tier::Light);
+        assert_eq!(model_tier(Some("gemini-flash"), None), Tier::Light);
+    }
+
+    #[test]
+    fn routing_keeps_design_and_review_on_strong_candidates_when_roomy() {
+        let pool = [
+            model("small", Some(0.8), 0.0),
+            model("large", Some(0.8), 0.0),
+        ];
+        for role in ["review", "design"] {
+            assert_eq!(pick(Some(role), None, 0, &pool), Some(1));
+        }
+        assert_eq!(pick(Some("worker"), None, 0, &pool), Some(0));
+        assert_eq!(pick(Some("fastHelper"), None, 1, &pool), Some(0));
     }
 
     #[test]

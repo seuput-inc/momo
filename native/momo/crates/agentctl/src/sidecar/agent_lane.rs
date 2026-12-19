@@ -7658,6 +7658,54 @@ mod tests {
     }
 
     #[test]
+    fn routing_only_adjusts_auto_and_preserves_the_model_and_tool_role() {
+        use crate::agent::effort::Role;
+        let dir = tempfile::tempdir().unwrap();
+        let registry = registry_with_models(
+            dir.path(),
+            "fixture",
+            "codex",
+            json!([{"id":"chosen","name":"Chosen","provider":"openai",
+                "reasoningEfforts":["low","medium","high","xhigh","max","ultra"]}]),
+        );
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            Some("chosen".into()),
+            None,
+            None,
+        );
+        agent.accounts_override = Some(registry);
+        let mut agent = agent.with_account(Some("fixture".into()), None, BTreeMap::new());
+        agent.mark_worker();
+        for (role, tools, prompt, expected) in [
+            ("design", Role::Worker, "evaluate this layout", "high"),
+            ("worker", Role::Worker, "check the result", "low"),
+            (
+                "fastHelper",
+                Role::FastHelper,
+                "debug the deadlock",
+                "xhigh",
+            ),
+            ("review", Role::Review, "check this", "high"),
+        ] {
+            agent.judge.role = Some(role.into());
+            for level in ["auto", "low", "xhigh", "max", "ultra"] {
+                agent.set_effort(Some(level.into()));
+                let mut input = TurnInput::text(prompt);
+                agent.choose_turn_options(&Value::Null, &mut input);
+                assert_eq!(input.model_override.as_deref(), Some("chosen"));
+                assert_eq!(input.tool_role, tools);
+                assert_eq!(agent.thinking_configured.as_deref(), Some(level));
+                assert_eq!(input.auto_levels.is_empty(), level != "auto");
+                assert_eq!(
+                    input.effort.as_deref(),
+                    Some(if level == "auto" { expected } else { level })
+                );
+            }
+        }
+    }
+
+    #[test]
     fn thinking_selection_survives_restore_and_clamps_when_switching_models() {
         let dir = tempfile::tempdir().unwrap();
         let registry = registry_with_models(

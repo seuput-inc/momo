@@ -578,7 +578,7 @@ static PRESETS: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 // The opening brief may already include the output of the router. Never
 // treat that suffix (including untrusted skill prose) as the worker's request.
-pub(super) fn request_body(text: &str) -> &str {
+pub(crate) fn request_body(text: &str) -> &str {
     let mut end = 0;
     for line in text.split_inclusive('\n') {
         let trim = line.trim();
