@@ -37,6 +37,15 @@ const KEYWORDS: &[&str] = &[
     "private-key",
 ];
 
+/// Where the run of `class` characters from `start` on ends.
+fn run_end(chars: &[char], start: usize, class: impl Fn(char) -> bool) -> usize {
+    let mut end = start;
+    while end < chars.len() && class(chars[end]) {
+        end += 1;
+    }
+    end
+}
+
 /// `user:password@` of a URL becomes `[redacted-credential]@` (Orca's `CREDENTIAL_URL_PATTERN`), and so does the
 /// `:password@` of one with no user name (`redis://:pass@host`).
 fn credential_urls(text: &str) -> String {
@@ -44,6 +53,9 @@ fn credential_urls(text: &str) -> String {
     let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-');
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
+    // Where the name run and the password run under way end: every start inside one shares its end, so each run is
+    // read once however many starts it holds.
+    let (mut name_end, mut pass_end) = (0, 0);
     while at < chars.len() {
         // A match starts at a word boundary with `user:pass@` and a host after it, or right after `://` with
         // `:pass@`.
@@ -51,16 +63,20 @@ fn credential_urls(text: &str) -> String {
         let unnamed = chars[at] == ':' && at >= 2 && chars[at - 1] == '/' && chars[at - 2] == '/';
         if named || unnamed {
             let mut i = at;
-            while named && i < chars.len() && part(chars[i]) {
-                i += 1;
+            if named {
+                if name_end <= at {
+                    name_end = run_end(&chars, at, part);
+                }
+                i = name_end;
             }
             if i < chars.len() && chars[i] == ':' {
                 // The password is everything up to the `@` (`!`, `#`, `$`… included), never a space or a path.
-                let mut j = i + 1;
-                while j < chars.len() && !chars[j].is_whitespace() && !matches!(chars[j], '@' | '/')
-                {
-                    j += 1;
+                if pass_end < i + 1 {
+                    pass_end = run_end(&chars, i + 1, |c| {
+                        !c.is_whitespace() && !matches!(c, '@' | '/')
+                    });
                 }
+                let j = pass_end;
                 if j > i + 1
                     && j < chars.len()
                     && chars[j] == '@'
@@ -80,57 +96,44 @@ fn credential_urls(text: &str) -> String {
     out
 }
 
+/// Whether `key` (ASCII) is a keyword, or `<prefix>_<keyword>` with a plain prefix. Reads the keyword's length and the
+/// prefix up to its first `-`, never more.
+fn secret_key(key: &[char]) -> bool {
+    KEYWORDS.iter().any(|keyword| {
+        key.len().checked_sub(keyword.len()).is_some_and(|at| {
+            let (prefix, tail) = key.split_at(at);
+            tail.iter()
+                .zip(keyword.chars())
+                .all(|(c, k)| c.to_ascii_lowercase() == k)
+                && (prefix.is_empty()
+                    || (prefix.ends_with(&['_']) && prefix.iter().all(|c| word(*c))))
+        })
+    })
+}
+
 /// `<key> = <value>` with a secret-looking key becomes `<key>=[redacted]` (Orca's `SECRET_ASSIGNMENT_PATTERN`).
 fn assignments(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    'scan: while at < chars.len() {
+    // Where the run of word characters and `-` under way ends: every start inside it shares its end.
+    let mut end = 0;
+    while at < chars.len() {
         if word(chars[at]) && (at == 0 || !word(chars[at - 1])) {
-            let mut end = at;
-            while end < chars.len() && (word(chars[end]) || chars[end] == '-') {
-                end += 1;
+            if end <= at {
+                end = run_end(&chars, at, |c| word(c) || c == '-');
             }
-            // The key: a run that is a keyword, or `<prefix>_<keyword>` with a plain prefix; a shorter run when a
-            // `-` ends the key early (a quote, `:` or `=` must follow it).
-            for stop in (at + 1..=end).rev() {
-                let run: String = chars[at..stop].iter().collect();
-                let lower = run.to_ascii_lowercase();
-                let keyed = KEYWORDS.iter().any(|keyword| {
-                    lower.ends_with(keyword) && {
-                        let prefix = &lower[..lower.len() - keyword.len()];
-                        prefix.is_empty()
-                            || (prefix.ends_with('_')
-                                && prefix
-                                    .chars()
-                                    .all(|c| c.is_ascii_alphanumeric() || c == '_'))
-                    }
-                });
-                if !keyed {
-                    continue;
-                }
-                let mut i = stop;
-                if chars.get(i) == Some(&'\\') && matches!(chars.get(i + 1), Some('"' | '\'')) {
-                    i += 2;
-                } else if matches!(chars.get(i), Some('"' | '\'')) {
-                    i += 1;
-                }
-                while chars.get(i).is_some_and(|c| c.is_whitespace()) {
-                    i += 1;
-                }
-                if !matches!(chars.get(i), Some(':' | '=')) {
-                    continue;
-                }
-                i += 1;
-                while chars.get(i).is_some_and(|c| c.is_whitespace()) {
-                    i += 1;
-                }
-                let value_end = value_end(&chars, i);
-                if value_end > i {
-                    out.push_str(&run);
+            // A quote, white space, `:` or `=` must follow the key, and none of them is in the run, so only the
+            // whole rest of the run can be one.
+            if secret_key(&chars[at..end])
+                && let Some(value) = value_start(&chars, end)
+            {
+                let value_end = value_end(&chars, value);
+                if value_end > value {
+                    out.extend(&chars[at..end]);
                     out.push_str("=[redacted]");
                     at = value_end;
-                    continue 'scan;
+                    continue;
                 }
             }
         }
@@ -138,6 +141,19 @@ fn assignments(text: &str) -> String {
         at += 1;
     }
     out
+}
+
+/// Where the value of a key that ends at `end` starts: after its closing quote (`"`, `'`, `\"`), if any, and the `:`
+/// or `=`, white space around it skipped.
+fn value_start(chars: &[char], end: usize) -> Option<usize> {
+    let mut i = end;
+    if chars.get(i) == Some(&'\\') && matches!(chars.get(i + 1), Some('"' | '\'')) {
+        i += 2;
+    } else if matches!(chars.get(i), Some('"' | '\'')) {
+        i += 1;
+    }
+    i = run_end(chars, i, char::is_whitespace);
+    matches!(chars.get(i), Some(':' | '=')).then(|| run_end(chars, i + 1, char::is_whitespace))
 }
 
 /// Where a secret's value starting at `start` ends: a `\"…\"`, `"…"` or `'…'` string, else up to `&`, white space,
@@ -171,6 +187,15 @@ fn value_end(chars: &[char], start: usize) -> usize {
         i += 1;
     }
     i
+}
+
+/// Where `needle` first starts at or after `from`.
+fn find(chars: &[char], from: usize, needle: &str) -> Option<usize> {
+    let needle: Vec<char> = needle.chars().collect();
+    chars[from..]
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|i| from + i)
 }
 
 /// A token shape: prefix length, body class, minimum body length, needs a word boundary after.
@@ -258,23 +283,18 @@ fn tokens(text: &str) -> String {
         }
         // A PEM private key, to its end line (or the text's end).
         if rest.starts_with("-----BEGIN ") {
-            let tail: String = chars[at..].iter().collect();
-            if let Some(head_end) = tail.find("-----").and_then(|_| tail[11..].find("-----"))
-                && tail[11..11 + head_end].trim_end().ends_with("PRIVATE KEY")
+            // Searched in place: a copy of the rest for every BEGIN would make many of them quadratic.
+            let label = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
+            if let Some(head) = find(&chars, at + 11, "-----")
+                && label(at + 11, head).trim_end().ends_with("PRIVATE KEY")
             {
-                let body = &tail[11 + head_end + 5..];
-                let end = body
-                    .find("-----END ")
-                    .and_then(|i| {
-                        let after = &body[i + 9..];
-                        after
-                            .find("-----")
-                            .filter(|j| after[..*j].ends_with("PRIVATE KEY"))
-                            .map(|j| i + 9 + j + 5)
+                at = find(&chars, head + 5, "-----END ")
+                    .and_then(|foot| {
+                        find(&chars, foot + 9, "-----")
+                            .filter(|close| label(foot + 9, *close).ends_with("PRIVATE KEY"))
                     })
-                    .unwrap_or(body.len());
+                    .map_or(chars.len(), |close| close + 5);
                 out.push_str(REDACTED_SECRET);
-                at += tail[..11 + head_end + 5 + end].chars().count();
                 continue;
             }
         }
@@ -329,7 +349,190 @@ pub fn secret_lines(lines: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    mod before;
+
     use super::secret_like;
+
+    /// One unit each, repeated into a long text of many starts, where a pass that reads on from each is quadratic.
+    const LONG_SHAPES: &[&str] = &[
+        "a1B2c3D4",
+        "a-",
+        "a_-",
+        "a.",
+        "a:",
+        "//:a",
+        "-----BEGIN x",
+        "token-",
+        "my_token-",
+        "token  ",
+        "token=\\\"a' ",
+        "token=\"a\n",
+        "sk-a ",
+        "bearer ",
+    ];
+
+    /// `cargo test -p momo-base --lib redact::tests::cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn cost() {
+        for unit in LONG_SHAPES {
+            for size in [128 * 1024, 256 * 1024] {
+                let text = unit.repeat(size / unit.len());
+                let started = std::time::Instant::now();
+                let out = secret_like(&text).len();
+                let ms = started.elapsed().as_secs_f64() * 1e3;
+                println!("{unit:?} {size}: {ms:.1} ms, {out} out");
+            }
+        }
+    }
+
+    /// The quadratic shapes among them took 7 s or more each at this size and take about 0.1 s now; the ceiling is far
+    /// above that, so a busy machine does not fail it.
+    #[test]
+    fn a_long_run_is_read_once() {
+        for unit in LONG_SHAPES {
+            let text = unit.repeat(128 * 1024 / unit.len());
+            let started = std::time::Instant::now();
+            secret_like(&text);
+            let took = started.elapsed();
+            assert!(took.as_secs() < 5, "{unit:?}: {took:?}");
+        }
+        let run = "a1B2c3D4".repeat(16 * 1024);
+        assert_eq!(secret_like(&run), run);
+        assert_eq!(
+            secret_like(&format!("{run}_token=x {run}token=x")),
+            format!("{run}_token=[redacted] {run}token=x")
+        );
+    }
+
+    fn same_as_before(text: &str) {
+        assert_eq!(secret_like(text), before::secret_like(text), "{text:?}");
+    }
+
+    /// Every keyword in every place a key can stand, then every way a key can be closed and given a value.
+    #[test]
+    fn every_key_and_value_reads_as_before() {
+        let keys = super::KEYWORDS.iter().flat_map(|keyword| {
+            [
+                "", "my_", "MY_", "_", "a-", "a_-", "a-b_", "my", "1_", "é", "é_", "-", ".",
+            ]
+            .iter()
+            .flat_map(move |before| {
+                ["", "s", "_", "-", "-a"]
+                    .iter()
+                    .map(move |after| format!("{before}{keyword}{after}"))
+            })
+        });
+        for key in keys {
+            for text in [
+                format!("{key}=v"),
+                format!("x {} : \"v w\" y", key.to_uppercase()),
+            ] {
+                same_as_before(&text);
+            }
+        }
+        for key in ["token", "a-access-token", "DB_Password", "tokens"] {
+            for close in ["", "\"", "'", "\\\"", "\\'", "\\", "\"\"", "`"] {
+                for sign in ["=", ":", " = ", "\n:\u{a0}", "\t=\r\n", "==", "", " ", "=>"] {
+                    for value in [
+                        "",
+                        "v",
+                        "\"v w\" x",
+                        "'v w' x",
+                        "\"v w",
+                        "'v\nw' x",
+                        "\"v\\\"w\" x",
+                        "\\\"v w\\\" x",
+                        "\\\"v w",
+                        "&x",
+                        "v&x=y",
+                        "v,w",
+                        "v;w",
+                        "é\u{3000}w",
+                        "\"v\\",
+                    ] {
+                        same_as_before(&format!("{key}{close}{sign}{value}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Short texts put together from the pieces the passes look for (a fixed seed: the same texts every run).
+    #[test]
+    fn mixed_texts_read_as_before() {
+        const PIECES: &[&str] = &[
+            "token",
+            "Secret",
+            "api-key",
+            "ACCESS_TOKEN",
+            "password",
+            "a",
+            "Z9",
+            "_",
+            "-",
+            "--",
+            ".",
+            "/",
+            "://",
+            ":",
+            "=",
+            "@",
+            "&",
+            ",",
+            ";",
+            " ",
+            "  ",
+            "\n",
+            "\r\n",
+            "\t",
+            "\"",
+            "'",
+            "\\",
+            "\\\"",
+            "%",
+            "+",
+            "~",
+            "é",
+            "한글",
+            "😀",
+            "\u{a0}",
+            "\u{130}",
+            "https://bob:pa55@host",
+            "redis://:p@h",
+            "ghp_",
+            "github_pat_",
+            "glpat-",
+            "sk-",
+            "xoxb-",
+            "AKIA",
+            "ABCDEFGHIJKLMNOP",
+            "Bearer ",
+            "bearer\u{3000}",
+            "abcdefghij0123456789",
+            "-----BEGIN ",
+            "-----END ",
+            "PRIVATE KEY",
+            "RSA PRIVATE KEY ",
+            "-----",
+            "-----BEGIN PRIVATE KEY-----",
+            "-----END PRIVATE KEY-----",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed % below as u64).expect("below a usize")
+        };
+        let mut masked = 0;
+        for _ in 0..20_000 {
+            let text: String = (0..=next(12)).map(|_| PIECES[next(PIECES.len())]).collect();
+            same_as_before(&text);
+            masked += usize::from(secret_like(&text) != text);
+        }
+        assert!(masked > 2_000, "only {masked} of the texts held a secret");
+    }
 
     #[test]
     fn what_orcas_patterns_mask_and_what_they_leave() {
@@ -368,6 +571,7 @@ mod tests {
             ),
         ] {
             assert_eq!(secret_like(line), masked, "{line}");
+            same_as_before(line);
         }
         for plain in [
             "- The owner likes tea",
