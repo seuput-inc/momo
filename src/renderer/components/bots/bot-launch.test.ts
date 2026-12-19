@@ -49,7 +49,7 @@ describe("openBotHome", () => {
 		botsState.bots = [];
 	});
 
-	it("focuses a confirmed alias or matching native ID while a path is missing (#881)", async () => {
+	it("asks the host for home when only an alias is open and focuses an exact native ID without a path (#881)", async () => {
 		const bot = {
 			id: "b1",
 			folder: "/bot",
@@ -61,12 +61,17 @@ describe("openBotHome", () => {
 			{ id: "home", kind: "agent", cwd: bot.folder, sessionPath: "thread_new" },
 			{ id: "side", kind: "agent", cwd: bot.folder, sessionId: "thread_side" },
 		];
-		expect(await openBotHome(bot)).toBe("home");
+		expect(await openBotHome(bot)).toBe("opened");
+		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith({
+			cwd: bot.folder,
+			localBot: bot.id,
+			botHome: { id: bot.id, rotate: false },
+		});
 		expect(await openBotChat(bot, "thread_side")).toBe("side");
-		expect(tabsState.openTab).not.toHaveBeenCalled();
+		expect(focusSessionTab).toHaveBeenCalledExactlyOnceWith("side");
 	});
 
-	it("finds a stale tab or reopens only the registered replacement on its host (#881)", async () => {
+	it("keeps a directly selected earlier chat separate from its registered replacement (#881)", async () => {
 		const bot = {
 			id: "b1",
 			device: "far",
@@ -76,13 +81,20 @@ describe("openBotHome", () => {
 			sessionAliases: { thread_A: "thread_B" },
 		};
 		tabsState.tabs = [{ id: "held", device: "far", kind: "agent", cwd: bot.folder, sessionPath: "thread_A" }];
-		expect(await openBotChat(bot, "thread_B")).toBe("held");
-		expect(tabsState.openTab).not.toHaveBeenCalled();
-		tabsState.tabs = [];
-		await openBotChat(bot, "thread_A");
+		expect(await openBotChat(bot, "thread_B")).toBe("opened");
 		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith(
 			expect.objectContaining({ sessionPath: "thread_B", device: "far", botHome: { id: "b1", rotate: false } }),
 		);
+		expect(await openBotChat(bot, "thread_A")).toBe("held");
+		expect(focusSessionTab).toHaveBeenCalledExactlyOnceWith("held");
+		tabsState.tabs = [{ id: "current", device: "far", kind: "agent", cwd: bot.folder, sessionPath: "thread_B" }];
+		expect(await openBotChat(bot, "thread_A")).toBe("opened");
+		expect(tabsState.openTab).toHaveBeenLastCalledWith({
+			cwd: bot.folder,
+			kind: "agent",
+			device: "far",
+			sessionPath: "thread_A",
+		});
 	});
 
 	it("opens a paired worker under a bot chat as the worker itself (#881)", async () => {

@@ -5522,14 +5522,23 @@ describe("Sidebar device sections", () => {
 					const copy = stubClipboard();
 					const row = () => rowFor("Switching");
 					expect(row().hasAttribute("data-pickable")).toBe(false);
-					const original = useTabsStore.getState().switchTab;
+					const original = useTabsStore.getState();
 					const switchTab = vi.fn(async () => {});
-					useTabsStore.setState({ switchTab });
+					const openTab = vi.fn(async () => null);
+					act(() => useTabsStore.setState({ switchTab, openTab }));
 					try {
 						await fire(rowButton("Switching"), "onClick");
-						expect(switchTab).toHaveBeenCalledWith("handoff");
+						if (blocked) {
+							expect(switchTab).not.toHaveBeenCalled();
+							expect(openTab).toHaveBeenCalledExactlyOnceWith(
+								expect.objectContaining({ sessionPath: state.listed }),
+							);
+						} else {
+							expect(switchTab).toHaveBeenCalledWith("handoff");
+							expect(openTab).not.toHaveBeenCalled();
+						}
 					} finally {
-						useTabsStore.setState({ switchTab: original });
+						act(() => useTabsStore.setState({ switchTab: original.switchTab, openTab: original.openTab }));
 					}
 					expect(omp.tabs.spawn).not.toHaveBeenCalled();
 					await rightClick(row(), 55, 76);
@@ -5574,6 +5583,60 @@ describe("Sidebar device sections", () => {
 				},
 			);
 		}
+
+		it.each(["local", "web", "paired"].flatMap(view => [false, true].map(home => ({ view, home }))))(
+			"opens B when an agent separately reopened A ($view, home=$home, d14 #881)",
+			async ({ view, home }) => {
+				if (view === "web") setWebScreen("web");
+				const paired = view === "paired";
+				const { w } = await openAda(paired);
+				const ada = w.bots[0]!;
+				const old = w.botRows[1]!;
+				const current = w.botRows[2]!;
+				const bot = {
+					...ada,
+					home: home ? current.path : ada.home,
+					sessions: [current.path],
+					sessionAliases: { [old.path]: current.path },
+				};
+				const original = useTabsStore.getState();
+				const openTab = vi.fn(async () => null);
+				const switchTab = vi.fn(async () => {});
+				const runtime = vi.spyOn(web, "webRuntime");
+				onTestFinished(() => {
+					runtime.mockRestore();
+					useTabsStore.setState({ openTab: original.openTab, switchTab: original.switchTab });
+				});
+				if (view === "web") vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({ grants: () => [] });
+				act(() => {
+					useTabsStore.setState(({ tabs }) => ({
+						openTab,
+						switchTab,
+						tabs: [{ ...tabs[0]!, sessionPath: "/s/landing.jsonl" }],
+					}));
+					useBotsStore.setState({ state: { bots: [bot], items: [] } });
+					useTabsStore.getState().applyTabStatus({
+						tabId: "agent-reopened",
+						openedBy: "t0",
+						agentOpened: true,
+						sessionPath: old.path,
+						cwd: old.cwd,
+						device: bot.device,
+						kind: "agent",
+						status: "ready",
+					});
+				});
+				const button = home
+					? container.querySelector('[data-bot-chats="ada"] [data-bot-chat="home"] button')
+					: rowButton(current.title!);
+				await fire(button, "onClick");
+				expect.soft(switchTab).not.toHaveBeenCalled();
+				const target = paired && home ? { botHome: { id: bot.id, rotate: false } } : { sessionPath: current.path };
+				expect(openTab).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({ ...target, ...(paired ? { device: bot.device } : {}) }),
+				);
+			},
+		);
 
 		it("closes an unsaved bot tab without sending a tab id to session deletion", async () => {
 			const { omp } = await openAda(false);

@@ -221,14 +221,15 @@ describe("openQuestionInChat", () => {
 	});
 
 	it.each(
-		[undefined, "peer"].flatMap(device => [undefined, "/s/before.jsonl"].map(previous => ({ device, previous }))),
+		["local", "web", "paired"].flatMap(view => [undefined, "/s/before.jsonl"].map(previous => ({ view, previous }))),
 	)(
-		"opens the exact registered native chat for a web or paired ask on $device from $previous (#881)",
-		async ({ device, previous }) => {
-			if (!device) {
+		"opens the exact session of a $view question, including a previous file at $previous (d14 #881)",
+		async ({ view, previous }) => {
+			const device = view === "paired" ? "peer" : undefined;
+			if (view === "web") {
 				vi.spyOn(web, "webRuntime");
 				vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({});
-			} else {
+			} else if (device) {
 				vi.spyOn(useRemoteStore, "getState").mockReturnValue({
 					...useRemoteStore.getState(),
 					state: {
@@ -246,18 +247,54 @@ describe("openQuestionInChat", () => {
 				5000,
 				t,
 			);
-			const open = vi.fn(async () => null);
-			(globalThis as Record<string, unknown>).window = { omp: { tabs: { spawn: open } } };
+			const open = vi.fn(async (_args: unknown) => null);
+			const openBotChat = vi.fn(async () => null);
+			(globalThis as Record<string, unknown>).window = { omp: { tabs: { spawn: open, openBotChat } } };
 			await openQuestionInChat(ask!);
+			if (!previous && view === "local") {
+				expect(openBotChat).toHaveBeenCalledExactlyOnceWith(bot.id, path);
+				expect(open).not.toHaveBeenCalled();
+				return;
+			}
+			expect(openBotChat).not.toHaveBeenCalled();
 			expect(open).toHaveBeenCalledExactlyOnceWith(
 				expect.objectContaining({
-					sessionPath: path,
-					botHome: { id: bot.id, rotate: false },
+					sessionPath: previous ?? path,
+					...(!previous && { botHome: { id: bot.id, rotate: false } }),
 					...(device && { device }),
 				}),
 			);
+			if (previous) expect(open.mock.calls[0]?.[0]).not.toHaveProperty("botHome");
 		},
 	);
+
+	it.each(["ask", "item"])("opens B for its %s when an agent reopened only A (d14 #881)", async source => {
+		const previous = "/s/before.jsonl";
+		const home = "/s/current.jsonl";
+		const target = { ...bot, home, sessions: [home], sessionAliases: { [previous]: home } };
+		const state = { bots: [target], items: [{ ...item, session: home }] };
+		useBotsStore.setState({ state });
+		useTabsStore.getState().applyTabStatus({
+			tabId: "earlier",
+			openedBy: "agent",
+			cwd: bot.folder,
+			kind: "agent",
+			status: "ready",
+			sessionPath: previous,
+		});
+		const openBotChat = vi.fn(async () => null);
+		const setActive = vi.fn(async () => true);
+		(globalThis as Record<string, unknown>).window = {
+			omp: {
+				tabs: { openBotChat, setActive },
+				rpc: { commandForTab: vi.fn(async () => ({ type: "response", success: false })) },
+			},
+		};
+		const rows = questionRows(state, [{ summaries: [{ ...session, sessionPath: home }] }], empty, 5000, t);
+		await openQuestionInChat(rows.find(row => row.source === source)!);
+		expect.soft(setActive).not.toHaveBeenCalled();
+		expect(openBotChat).toHaveBeenCalledExactlyOnceWith(bot.id, home);
+	});
 
 	it.each(["peer", undefined])(
 		"does not focus an unrelated tab on %s for a stale web question (#881)",

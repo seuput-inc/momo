@@ -17,7 +17,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
 import type { AgentCloseAnswer, AgentControlViewEvent } from "../../shared/agent-control";
 import type {
 	IpcSignIn,
@@ -43,7 +43,7 @@ import {
 	splitLeaves,
 	splitTabIds,
 } from "../../shared/split-layout";
-import { openBotChat } from "../components/bots/bot-launch";
+import { openBotChat, openBotHome } from "../components/bots/bot-launch";
 import { attachTabSession, hydrateSession, hydrateTabSession, refreshSessionState } from "../hooks/use-rpc-events";
 import { translate } from "../lib/i18n";
 import { resetSnapshotsForTest } from "../lib/snapshot-cache";
@@ -61,6 +61,7 @@ import { useForkHandoffStore } from "./fork-handoff";
 import { type MessagesStore, transcriptRows, useMessagesStore } from "./messages";
 import { useModelStore } from "./model";
 import { type QueueStore, useQueueStore } from "./queue";
+import { useRemoteStore } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
 import { sessionRuntime, sessionRuntimeStore, setFocusedSessionRuntime } from "./session-runtime-context";
 import { useSidebarPrefs } from "./sidebar-prefs";
@@ -712,6 +713,70 @@ describe("tabs store switch", () => {
 		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("ipcError.needs_account"));
 		expect(omp.tabs.spawn).not.toHaveBeenCalled();
 	});
+
+	it.each([undefined, "peer"].flatMap(device => [false, true].map(home => ({ device, home }))))(
+		"reuses the host's B tab while its path still reads A ($device, home=$home, #881)",
+		async ({ device, home }) => {
+			seedTabs("t1");
+			const previous = "/s/A.jsonl";
+			const current = "/s/B.jsonl";
+			const bot = {
+				id: "bot",
+				folder: "/alpha",
+				device,
+				home: current,
+				sessions: [current],
+				sessionAliases: { [previous]: current },
+			};
+			useTabsStore.setState(({ tabs }) => ({
+				tabs: tabs.map(tab => (tab.id === "t0" ? { ...tab, device, sessionPath: previous } : tab)),
+			}));
+			const list = [
+				{ ...tabInfo("t0", bot.folder), device, sessionPath: current },
+				tabInfo("t1", "/beta"),
+				tabInfo("t2", "/gamma"),
+			];
+			omp.tabs.list.mockResolvedValue(list);
+			if (device) {
+				const remote = vi.spyOn(useRemoteStore, "getState").mockReturnValue({
+					...useRemoteStore.getState(),
+					state: {
+						...useRemoteStore.getState().state!,
+						hosts: [{ deviceId: device, name: "Desk", state: "online", platform: "darwin" }],
+					},
+				});
+				onTestFinished(() => remote.mockRestore());
+				omp.tabs.spawn.mockResolvedValueOnce({ tabId: "request" });
+			} else {
+				omp.tabs.openBotChat.mockResolvedValueOnce({ tabId: "t0", attached: true });
+			}
+			const opened = await (home ? openBotHome(bot) : openBotChat(bot, current));
+			if (device) {
+				expect(omp.tabs.spawn).toHaveBeenCalledExactlyOnceWith(
+					expect.objectContaining({
+						device,
+						...(home ? { botHome: { id: bot.id, rotate: false } } : { sessionPath: current }),
+					}),
+				);
+				// A second peer view of the same host session redirects to the existing viewer.
+				expect(opened).toBe("request");
+				expect(useTabsStore.getState().tabs.some(tab => tab.id === opened)).toBe(true);
+				await useTabsStore.getState().applyTabList(list, ["request"], { tabId: "t0" });
+				expect(useTabsStore.getState().activeTabId).toBe("t0");
+				// The delayed tab_status, not the viewer list, updates the session path.
+				useTabsStore.getState().applyTabStatus(list[0]!);
+			} else {
+				expect(omp.tabs.openBotChat).toHaveBeenCalledExactlyOnceWith(
+					bot.id,
+					...(home ? [null, "home"] : [current]),
+				);
+				expect(opened).toBe("t0");
+			}
+			expect(useTabsStore.getState().activeTabId).toBe("t0");
+			expect(useTabsStore.getState().tabs.map(tab => tab.id)).toEqual(["t0", "t1", "t2"]);
+			expect(useTabsStore.getState().tabs[0]?.sessionPath).toBe(current);
+		},
+	);
 
 	it("opens a local bot in the host-selected folder, focuses same-window live tabs without error, and never falls back to a regular open on external conflict", async () => {
 		seedTabs();

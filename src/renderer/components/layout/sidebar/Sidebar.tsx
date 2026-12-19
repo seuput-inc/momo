@@ -114,6 +114,7 @@ import {
 	currentBotChat,
 	editingBotChat,
 	ensureBots,
+	hasBotChatAlias,
 	listedBotItems,
 	useBotsStore,
 } from "../../../stores/bots";
@@ -1284,7 +1285,12 @@ export function Sidebar({
 		// The web host resolves a native bot ID through the bot service too. Ordinary spawn and
 		// switching an empty tab cannot claim a bot journal. Desktop also adjudicates shared/asleep tabs.
 		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
-		if (localBot && (webRuntime() ? !owner && isNativeSessionId(reopened.path) : !isOwnedLocalBotTab(owner))) {
+		// A grouped row may carry the previous chat's liveTabId. Let the launcher check the exact path.
+		if (
+			localBot &&
+			((owner && !sameSessionPath(owner.sessionPath, reopened.path) && hasBotChatAlias(localBot, reopened.path)) ||
+				(webRuntime() ? !owner && isNativeSessionId(reopened.path) : !isOwnedLocalBotTab(owner)))
+		) {
 			logSelection(
 				{
 					list: "local",
