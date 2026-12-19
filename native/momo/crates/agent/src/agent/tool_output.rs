@@ -54,12 +54,16 @@ pub fn permits(backend: BackendId, mode: ApprovalMode) -> bool {
 pub fn schema() -> ToolSchema {
     ToolSchema {
         name: TOOL.into(),
-        description: "Read stored command output or shorten a successful Codex code-mode result.\nPass command and the completed exec_command result directly in JS. Tests, builds and lint checks retain errors and warnings. For large rg, grep, cat, git diff, git log and diff results, keep the first in full and link only exact repeats. Send stats=true alone for counts and UTF-8 bytes saved on submitted successes, including small (<4096 bytes) and complex shell bypasses. Rereads count separately. Print result with output replaced by returned text. Keep original on error or empty text. Never paste output into a prompt. To read, send id and optional 1-based start_line and end_line.".into(),
+        description: "Read stored output or shorten a successful Codex code-mode result. Pass command and the completed exec_command result directly in JS. Print result with output replaced by returned text. Keep original on error or empty text. Never paste output into a prompt. Only exact repeats shorten diffs, patch logs, rg, grep and cat. Send stats=true alone for counts and UTF-8 bytes saved, including bypasses. Rereads count separately.\nRead by id with optional 1-based start_line and end_line. Add query to search literally within that range (case insensitive, 2 context lines on each side, numbered results capped at 8192 bytes).".into(),
         input_schema: json!({"type":"object","properties":{
             "stats":{"type":"boolean"},"command":{"type":"string"},"result":{"type":"object","properties":{
                 "exit_code":{"type":"integer"},"output":{"type":"string"}
             },"required":["exit_code","output"]},
-            "id":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1}
+            "id":{"type":"string"},"start_line":{"type":"integer","minimum":1},"end_line":{"type":"integer","minimum":1},
+            "query":{"type":"string","minLength":1,"maxLength":256},
+            "case_sensitive":{"type":"boolean","default":false},
+            "context_lines":{"type":"integer","minimum":0,"maximum":20,"default":2},
+            "max_bytes":{"type":"integer","minimum":32,"maximum":MAX_EXCERPT,"default":MAX_EXCERPT,"description":"Search result byte limit, including line numbers and truncation."}
         },"additionalProperties":false}),
     }
 }
@@ -69,7 +73,11 @@ pub fn schema() -> ToolSchema {
 #[serde(rename_all = "camelCase")]
 enum Kind {
     Check,
+    Listing,
+    History,
+    Chain,
     Review,
+    LogReview,
     Search,
     File,
     Small,
@@ -77,51 +85,139 @@ enum Kind {
     Other,
 }
 
+impl Kind {
+    fn excerpts(self) -> bool {
+        matches!(
+            self,
+            Self::Check | Self::Listing | Self::History | Self::Chain
+        )
+    }
+}
+
 fn classify(command: &str) -> Kind {
-    // Recognize the usual worktree/build invocations without interpreting
-    // pipelines, substitutions or arbitrary sequences as a single command.
-    use super::shell_commands::plain_words;
-    let command = command.trim_end();
-    let command = command.strip_suffix("2>&1").unwrap_or(command);
-    let command = match command.split_once("&&") {
-        Some((cd, rest)) if plain_words(cd).is_some_and(|w| w.len() == 2 && w[0] == "cd") => rest,
-        _ => command,
-    };
-    let Some(words) = plain_words(command) else {
+    let Some(commands) = super::shell_commands::output_commands(command) else {
         return Kind::ComplexShell;
     };
-    let mut words = words.iter().map(String::as_str);
-    match (words.next(), words.next()) {
-        (Some("git"), sub) => {
-            let sub = if sub == Some("-C") { words.nth(1) } else { sub };
-            match sub {
-                Some("diff") => Kind::Review,
-                Some("log") if !words.any(|w| w.starts_with("-L")) => Kind::Review,
+    // stdout has no reliable delimiter between steps. Only excerpt when
+    // every producer permits it. Never guess which bytes came from a diff.
+    let mut kind: Option<Kind> = None;
+    for command in &commands {
+        let words = command.iter().map(String::as_str).collect::<Vec<_>>();
+        if matches!(words.as_slice(), ["cd", dir] | ["cd", "--", dir] if !dir.is_empty() && *dir != "-")
+        {
+            continue;
+        }
+        let next = command_kind(&words);
+        kind = Some(match kind {
+            None if next == Kind::Other && commands.len() > 1 => return Kind::ComplexShell,
+            None => next,
+            Some(prev) if prev.excerpts() && next.excerpts() => Kind::Chain,
+            _ => return Kind::ComplexShell,
+        });
+    }
+    kind.unwrap_or(Kind::Other)
+}
+
+fn git_kind(mut args: &[&str]) -> Kind {
+    loop {
+        args = match args {
+            ["-C", _, tail @ ..] | ["--no-pager" | "--no-optional-locks", tail @ ..] => tail,
+            ["diff", ..] => return Kind::Review,
+            ["status", options @ ..] => {
+                // Verbose status embeds a staged (and possibly unstaged) diff.
+                if options.iter().any(|arg| {
+                    arg.starts_with("--verb")
+                        || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('v'))
+                }) {
+                    return Kind::Review;
+                }
+                return Kind::Listing;
+            }
+            ["log", options @ ..] => {
+                if options.iter().any(|s| s.starts_with("-L")) {
+                    return Kind::Other;
+                }
+                // Unknown formats and patch-producing flags stay review-only.
+                let listing = options.iter().all(|s| {
+                    matches!(
+                        *s,
+                        "--oneline"
+                            | "--no-color"
+                            | "--no-merges"
+                            | "--first-parent"
+                            | "--reverse"
+                            | "--decorate"
+                            | "--no-decorate"
+                            | "-n"
+                    ) || s.strip_prefix('-').unwrap_or(s).parse::<u32>().is_ok()
+                        || s.starts_with("--max-count=")
+                });
+                return if listing {
+                    Kind::History
+                } else {
+                    Kind::LogReview
+                };
+            }
+            _ => return Kind::Other,
+        };
+    }
+}
+
+fn command_kind(words: &[&str]) -> Kind {
+    match words {
+        ["git", rest @ ..] => git_kind(rest),
+        ["ls", ..] | ["pwd"] => Kind::Listing,
+        ["find", args @ ..] => {
+            if args.iter().any(|arg| {
+                matches!(
+                    *arg,
+                    "-delete"
+                        | "-exec"
+                        | "-execdir"
+                        | "-ok"
+                        | "-okdir"
+                        | "-fprint"
+                        | "-fprint0"
+                        | "-fprintf"
+                        | "-fls"
+                )
+            }) {
+                return Kind::Other;
+            }
+            Kind::Listing
+        }
+        ["diff", ..] => Kind::Review,
+        ["rg" | "grep", _, ..] => Kind::Search,
+        ["cat", _, ..] => Kind::File,
+        [
+            "cargo" | "go" | "dotnet",
+            "build" | "test" | "check" | "clippy",
+            ..,
+        ]
+        | ["cmake", "--build", ..]
+        | ["pytest" | "vitest", ..]
+        | ["python" | "python3", "-m", "pytest", ..]
+        | ["biome", "check" | "lint", ..] => Kind::Check,
+        ["bun" | "npm" | "yarn" | "pnpm" | "npx" | "bunx", args @ ..] => {
+            let args = match args {
+                ["run" | "run-script" | "exec", rest @ ..] => rest,
+                _ => args,
+            };
+            match args {
+                ["vitest", "run", ..] | ["biome", "check" | "lint", ..] => Kind::Check,
+                [script, ..] if check_script(script) => Kind::Check,
                 _ => Kind::Other,
             }
         }
-        (
-            Some("cargo" | "go" | "bun" | "npm" | "yarn" | "pnpm" | "dotnet"),
-            Some("build" | "test" | "check" | "clippy"),
-        ) => Kind::Check,
-        (Some("bun" | "npm" | "yarn" | "pnpm"), Some("run"))
-            if matches!(
-                words.next(),
-                Some("build" | "test" | "check" | "check:types" | "lint")
-            ) =>
-        {
-            Kind::Check
-        }
-        (Some("diff"), _) => Kind::Review,
-        (Some("rg" | "grep"), Some(_)) => Kind::Search,
-        (Some("cat"), Some(_)) => Kind::File,
-        (Some("bunx" | "npx"), Some("vitest")) if words.next() == Some("run") => Kind::Check,
-        (Some("bunx" | "npx"), Some("biome")) if matches!(words.next(), Some("check" | "lint")) => {
-            Kind::Check
-        }
-        (Some("pytest" | "vitest"), _) | (Some("cmake"), Some("--build")) => Kind::Check,
         _ => Kind::Other,
     }
+}
+
+fn check_script(script: &str) -> bool {
+    matches!(
+        script.split(':').next(),
+        Some("build" | "test" | "check" | "clippy" | "lint" | "typecheck" | "type-check")
+    )
 }
 
 #[derive(Default, serde::Serialize)]
@@ -158,8 +254,16 @@ impl Archive {
             return (args.as_object()?.len() == 1)
                 .then(|| json!(&*self.totals.relock()).to_string());
         }
+        if args.get("query").is_none()
+            && (args.get("case_sensitive").is_some() || args.get("context_lines").is_some())
+        {
+            return None;
+        }
         if let Some(id) = args.get("id") {
             return self.read(id.as_str()?, args).await;
+        }
+        if args.get("query").is_some() {
+            return None;
         }
         let result = &args["result"];
         if result["exit_code"].as_i64()? != 0 || !result["session_id"].is_null() {
@@ -173,7 +277,21 @@ impl Archive {
         let kind = if output.len() < MIN_BYTES {
             Kind::Small
         } else {
-            classify(command)
+            match classify(command) {
+                Kind::History
+                    if !output
+                        .strip_prefix("exit_code: 0\n")
+                        .unwrap_or(output)
+                        .lines()
+                        .next()
+                        .is_some_and(|line| {
+                            commit_line(&momo_base::vt::strip_vt_control_characters(line))
+                        }) =>
+                {
+                    Kind::LogReview
+                }
+                kind => kind,
+            }
         };
         let replacement = if matches!(kind, Kind::Small | Kind::ComplexShell | Kind::Other)
             || output.len() > MAX_BYTES
@@ -231,18 +349,21 @@ impl Archive {
             } else {
                 format!("{TOOL} id={id}")
             };
-            format!("[exit_code: 0, {count} lines. {read} (start_line, end_line)]")
+            let query = if direct { "" } else { ", query" };
+            format!("[exit_code: 0, {count} lines. {read} (start_line, end_line{query})]")
         };
         if let Some(old) = files
             .iter_mut()
             .find(|s| s.kind == kind && s.digest == digest)
         {
             let mut repeat = format!("Same output as before. {}", instruction(&old.id));
-            if kind != Kind::Review {
-                for line in output.lines().filter(|line| diagnostic(line)) {
-                    repeat.push('\n');
-                    repeat.push_str(line);
-                }
+            if kind.excerpts() {
+                repeat = excerpt(
+                    &momo_base::vt::strip_vt_control_characters(output),
+                    kind,
+                    repeat,
+                    true,
+                );
             }
             let short = with_receipt(repeat)?;
             old.issued = true;
@@ -255,7 +376,7 @@ impl Archive {
                 files
                     .iter()
                     .position(|s| !s.issued)
-                    .or_else(|| (kind == Kind::Check).then_some(0))?,
+                    .or_else(|| kind.excerpts().then_some(0))?,
             )
         } else {
             None
@@ -269,38 +390,31 @@ impl Archive {
             regex::Regex::new(r#"(?i)\b(?:MOMO_SESSION_LEASE(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?[0-9a-f]{64}\b|authorization(?:\\*["'])?\s*:\s*(?:\\*["'])?basic[ \t]+[a-z0-9+/])"#)
                 .expect("lease or Basic header")
         });
-        if PRIVATE.is_match(output) {
+        let private = |text: &str| {
+            let lines = text
+                .split(['\n', '\r'])
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            PRIVATE.is_match(text) || crate::redact::secret_lines(&lines) != lines
+        };
+        let clean = momo_base::vt::strip_vt_control_characters(output);
+        if private(output) || (clean != output && private(&clean)) {
             return None;
         }
-        let lines = output.split('\n').map(str::to_owned).collect::<Vec<_>>();
-        if crate::redact::secret_lines(&lines) != lines {
+        // Keep the entire diagnostic, including unmarked continuation lines
+        // and spacing. No saved copy means the same holds on exact repeats.
+        if clean.split(['\n', '\r']).any(|line| diagnostic(line, kind)) {
             return None;
         }
-        // None tells all three callers to keep the original. Still save it
-        // for exact repeats, even when the diff would exceed the excerpt cap.
-        let replacement = match kind {
-            Kind::Review | Kind::Search | Kind::File => None,
-            Kind::Small | Kind::ComplexShell | Kind::Other => return None,
-            Kind::Check => {
-                if ambiguous_diagnostic(&lines[..count]) {
-                    return None;
-                }
-                let mut excerpt = instruction(&id);
-                let mut gap = false;
-                for (index, line) in lines.iter().take(count).enumerate() {
-                    if index < 6 || index + 8 >= count || diagnostic(line) {
-                        if gap {
-                            excerpt.push_str("\n…");
-                        }
-                        gap = false;
-                        excerpt.push('\n');
-                        excerpt.push_str(line);
-                    } else {
-                        gap = true;
-                    }
-                }
-                Some(with_receipt(excerpt)?)
-            }
+        let replacement = if kind.excerpts() {
+            Some(with_receipt(excerpt(
+                &clean,
+                kind,
+                instruction(&id),
+                false,
+            ))?)
+        } else {
+            None
         };
         let mut file = open().ok()?;
         #[cfg(unix)]
@@ -357,50 +471,68 @@ impl Archive {
                 .iter_mut()
                 .find(|s| s.id == id && s.expires > Instant::now())?;
             saved.file.rewind().ok()?;
-            let result =
-                super::tools::local_executor::read_lines(&saved.file, &id, &args, MAX_BYTES);
-            if result.is_error {
-                return None;
-            }
+            let output = if args.get("query").is_some() {
+                let mut text = String::new();
+                saved.file.read_to_string(&mut text).ok()?;
+                search(&text, &args)?
+            } else {
+                let result =
+                    super::tools::local_executor::read_lines(&saved.file, &id, &args, MAX_BYTES);
+                if result.is_error {
+                    return None;
+                }
+                result.output
+            };
             let mut totals = archive.totals.relock();
             let row = totals.entry(saved.kind).or_default();
             row.reads += 1;
-            row.read_bytes += result.output.len() as u64;
-            Some(result.output)
+            row.read_bytes += output.len() as u64;
+            Some(output)
         })
         .await
         .ok()?
     }
 }
 
-// A location or explanation can be several paragraphs away from its
-// warning. Only treat a diagnostic run as self-contained when immediately
-// surrounded by repeated progress lines. Otherwise keep the whole log,
-// including on repeats (no archive entry). Keep successful summaries in
-// the excerpt without treating Cargo's "0 failed" as a diagnostic block.
-fn ambiguous_diagnostic(lines: &[String]) -> bool {
-    let boundary = |near: Option<&String>, far: Option<&String>| {
-        near.is_none_or(|line| diagnostic(line) || (!line.trim().is_empty() && far == Some(line)))
-    };
-    lines.iter().enumerate().any(|(i, line)| {
-        let line = line.trim();
-        let cargo_ok = line.starts_with("test result: ok.")
+// A listing may contain names like "handles_error" and one-line commit
+// subjects describing failures. Neither is itself a diagnostic.
+fn commit_line(line: &str) -> bool {
+    let hash = line
+        .strip_prefix("commit ")
+        .unwrap_or(line)
+        .split_ascii_whitespace()
+        .next()
+        .unwrap_or("");
+    (4..=64).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn passing_test(line: &str) -> bool {
+    line.starts_with("test ") && line.ends_with(" ... ok")
+}
+
+fn summary(line: &str) -> bool {
+    line.starts_with("test result: ok.")
+        || line.starts_with("Test Files ")
+        || line.starts_with("Tests ")
+        || line.starts_with("Checked ")
+        || line.starts_with("Finished ")
+        || line.starts_with("On branch ")
+        || line.starts_with("## ")
+        || line.starts_with("===") && line.contains(" passed")
+}
+
+fn diagnostic(line: &str, kind: Kind) -> bool {
+    let line = line.trim();
+    if passing_test(line)
+        || (line.starts_with("test result: ok.")
             && line
                 .split(';')
                 .nth(1)
-                .is_some_and(|field| field.trim() == "0 failed");
-        !line.starts_with("✓ ") && !cargo_ok && diagnostic(line) && {
-            let mut before = lines[..i].iter().rev();
-            !boundary(before.next(), before.next()) || !boundary(lines.get(i + 1), lines.get(i + 2))
-        }
-    })
-}
-
-fn diagnostic(line: &str) -> bool {
-    // Passing test names can contain diagnostic keywords. Keeping every
-    // such row would fill the excerpt even when the run was clean.
-    let line = line.trim();
-    if line.starts_with("test ") && line.ends_with(" ... ok") {
+                .is_some_and(|s| s.trim() == "0 failed"))
+        || (line.starts_with("✓ ") && line.contains(" tests)"))
+        || (matches!(kind, Kind::History | Kind::Chain) && commit_line(line))
+        || (kind == Kind::Listing && line.starts_with("-rw"))
+    {
         return false;
     }
     let lower = line.to_ascii_lowercase();
@@ -419,9 +551,147 @@ fn diagnostic(line: &str) -> bool {
         "traceback",
         "오류",
         "실패",
+        "✖",
+        "× ",
+        " ━━━",
+        "--> ",
     ]
     .iter()
     .any(|word| lower.contains(word))
+}
+
+// Only the preview drops progress and blank rows. Preserve spaces in
+// filenames and both git status columns, including in a mixed chain.
+fn excerpt(text: &str, kind: Kind, mut header: String, repeat: bool) -> String {
+    let mut rows = Vec::new();
+    let mut positions = 0;
+    let mut passed = 0;
+    for line in text.split(['\r', '\n']) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || (repeat && !summary(trimmed)) {
+            continue;
+        }
+        positions += 1;
+        if passing_test(trimmed) {
+            passed += 1;
+            continue;
+        }
+        let row =
+            if kind == Kind::Check || (kind == Kind::Chain && trimmed.starts_with("Checking ")) {
+                line.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
+            } else {
+                line.to_owned()
+            };
+        if let Some((_, last, previous)) = rows.last_mut()
+            && previous == &row
+        {
+            *last = positions;
+        } else {
+            rows.push((positions, positions, row));
+        }
+    }
+    let mut gap = false;
+    if passed > 0 {
+        header.push_str(&format!("\n… {passed} passing test rows"));
+    }
+    // Select the head and tail by original position, before collapsing runs.
+    for (first, last, row) in &rows {
+        if *first <= 6 || *last + 8 > positions || summary(row.trim()) {
+            if gap {
+                header.push_str("\n…");
+            }
+            gap = false;
+            header.push('\n');
+            header.push_str(row);
+        } else {
+            gap = true;
+        }
+    }
+    header
+}
+
+/// Search only the anonymous copy. Patterns are literal, even when they
+/// contain regexp syntax. Numbering refers to the unmodified archive.
+fn search(text: &str, args: &Value) -> Option<String> {
+    let query = args["query"].as_str()?;
+    if query.trim().is_empty() || query.contains(['\r', '\n']) || query.chars().count() > 256 {
+        return None;
+    }
+    let number = |key: &str, default| match args.get(key) {
+        None => Some(default),
+        Some(value) => usize::try_from(value.as_u64()?).ok(),
+    };
+    let start = number("start_line", 1)?;
+    let end = number("end_line", usize::MAX)?;
+    let context = number("context_lines", 2)?;
+    let limit = number("max_bytes", MAX_EXCERPT)?.min(MAX_EXCERPT);
+    if start == 0 || end < start || context > 20 || limit < 32 {
+        return None;
+    }
+    let sensitive = match args.get("case_sensitive") {
+        None => false,
+        Some(value) => value.as_bool()?,
+    };
+    let matcher = regex::RegexBuilder::new(&regex::escape(query))
+        .case_insensitive(!sensitive)
+        .build()
+        .ok()?;
+    let lines = text
+        .lines()
+        .skip(start - 1)
+        .take(end - start + 1)
+        .map(momo_base::vt::strip_vt_control_characters)
+        .collect::<Vec<_>>();
+    const CUT: &str = "\n[truncated]";
+    let mut result = String::new();
+    let mut next = 0;
+    for (index, line) in lines.iter().enumerate() {
+        let Some(hit) = matcher.find(line) else {
+            continue;
+        };
+        let first = next.max(index.saturating_sub(context));
+        let last = (index + context + 1).min(lines.len());
+        // Drop leading context when it would crowd the first hit out.
+        let first = if result.is_empty()
+            && lines[first..index]
+                .iter()
+                .map(|line| line.len() + 12)
+                .sum::<usize>()
+                + hit.end()
+                + 12
+                + CUT.len()
+                > limit
+        {
+            index
+        } else {
+            first
+        };
+        if next != 0 && first > next {
+            result.push_str("…\n");
+        }
+        for (offset, row) in lines[first..last].iter().enumerate() {
+            let n = start + first + offset;
+            let initial = result.is_empty() && first == index;
+            result.push_str(&format!("{n}: "));
+            if initial && hit.end() + result.len() + CUT.len() > limit {
+                result.push('…');
+                result.push_str(&row[hit.start()..]);
+            } else {
+                result.push_str(row);
+            }
+            result.push('\n');
+            if result.len() > limit {
+                result.truncate(result.floor_char_boundary(limit - CUT.len()));
+                result.push_str(CUT);
+                return Some(result);
+            }
+        }
+        next = last;
+    }
+    if result.is_empty() {
+        result.push_str("[no matches]");
+    }
+    Some(result)
 }
 
 #[cfg(test)]
@@ -564,23 +834,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logs_build_diagnostics_utf8_repeat_and_private_reread() {
+    async fn build_logs_utf8_repeat_and_private_reread() {
         let archive = Archive::default();
         for (command, row, middle) in [
-            (
-                "cargo test",
-                "test little_check ... ok",
-                "test halfway FAILED",
-            ),
+            ("cargo test", "test little_check ... ok", "halfway progress"),
             (
                 "cd native/momo && bun run build 2>&1",
                 "compiling component",
-                "error[E001]: 중간에만 있는 오류 🐾",
+                "중간에만 있는 내용 🐾",
             ),
             (
                 "cargo clippy",
                 "checking component",
-                "WARNING: unused variable",
+                "Checking another crate",
             ),
         ] {
             let raw = format!(
@@ -593,7 +859,7 @@ mod tests {
             let short = archive.call(&args).await.unwrap();
             assert!(short.contains("803 lines"));
             assert!(short.contains("head") && short.contains("tail"));
-            assert!(short.contains(middle));
+            assert!(!short.contains(middle));
             let id = archive.files.relock().back().unwrap().id.clone();
             assert!(short.contains(&id));
             let again = archive.call(&args).await.unwrap();
@@ -703,13 +969,13 @@ mod tests {
             "bunx vitest run src",
             "npx biome lint src",
             "bunx biome check src",
+            "cd src && cargo test && git log",
         ] {
             let archive = Archive::default();
             for _ in 0..2 {
-                let short = archive.shorten(command, &raw, false).await.unwrap();
-                assert!(short.contains("warning: inspect") && short.len() < raw.len());
-                assert!(short.starts_with(&format!("[saved {:6} B] ", raw.len() - short.len())));
+                assert!(archive.shorten(command, &raw, false).await.is_none());
             }
+            assert!(archive.files.relock().is_empty());
         }
         let archive = Archive::default();
         for command in [
@@ -718,7 +984,6 @@ mod tests {
             "cat a | grep b",
             "cat $(pwd)",
             "rg needle src\ncat file",
-            "cd src && cargo test && git log",
             "bunx biome format src",
         ] {
             assert!(archive.shorten(command, &raw, false).await.is_none());
@@ -770,11 +1035,12 @@ mod tests {
         );
         for manager in ["bun", "npm", "yarn", "pnpm"] {
             let command = format!("{manager} run lint");
-            let short = Archive::default()
-                .shorten(&command, &raw, false)
-                .await
-                .expect("lint excerpt");
-            assert!(short.contains("warning: synthetic") && short.len() < raw.len());
+            assert!(
+                Archive::default()
+                    .shorten(&command, &raw, false)
+                    .await
+                    .is_none()
+            );
         }
     }
 
@@ -785,11 +1051,12 @@ mod tests {
             "checking\n".repeat(400),
             "done\n".repeat(300)
         );
-        let short = Archive::default()
-            .shorten("cargo clippy", &raw, false)
-            .await
-            .unwrap();
-        assert!(short.contains("⚠  unused import"));
+        assert!(
+            Archive::default()
+                .shorten("cargo clippy", &raw, false)
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -801,8 +1068,7 @@ mod tests {
             "compile\n".repeat(500),
             "done\n".repeat(500)
         );
-        let short = archive.shorten("cargo build", &raw, false).await.unwrap();
-        assert!(short.contains(warnings));
+        assert!(archive.shorten("cargo build", &raw, false).await.is_none());
         assert!(archive.shorten("git diff", &raw, false).await.is_none());
         let many = "checking component\nwarning: see details\n".repeat(500);
         assert!(
@@ -812,13 +1078,7 @@ mod tests {
                 .is_none()
         );
         assert!(archive.shorten("git log", &many, false).await.is_none());
-        assert!(
-            archive
-                .shorten("git log", &many, false)
-                .await
-                .unwrap()
-                .contains("Same output")
-        );
+        assert!(archive.shorten("git log", &many, false).await.is_none());
     }
 
     #[tokio::test]
@@ -921,5 +1181,245 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(archive.read(&keys[MAX_FILES], &Value::Null).await.is_none());
         assert!(archive.files.relock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn chain_of_checks_and_listings_compacts_progress_without_changing_the_archive() {
+        let raw = format!(
+            "head\n{}tail\n",
+            "\x1b[32m Checking   crate\x1b[0m\r\n\n".repeat(300)
+        );
+        for command in [
+            "cd 'a b' && git status --short && cargo check 2>&1 && cargo clippy",
+            "git -C repo status -sb",
+            "ls -la && find src -type f",
+            "biome check src && pytest -q && vitest run",
+            "bun run test:unit && npm run lint:ci && pnpm check:types && yarn build",
+        ] {
+            let archive = Archive::default();
+            let short = archive.shorten(command, &raw, false).await.expect(command);
+            assert!(short.contains("head") && short.contains("tail"));
+            assert_eq!(short.matches("Checking").count(), 1);
+            if command.contains("cargo") {
+                assert!(short.contains("Checking crate"));
+            }
+            assert!(!short.contains(['\x1b', '\r']) && !short.contains("\n\n"));
+            assert!(short.starts_with(&format!("[saved {:6} B] ", raw.len() - short.len())));
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+        }
+    }
+
+    #[tokio::test]
+    async fn query_reads_literal_matches_once_with_context_and_counts_only_returned_bytes() {
+        let archive = Archive::default();
+        let raw = format!(
+            "{}before\n고양이.[A]\n고양이.[a]\nafter\n{}",
+            "first\n".repeat(500),
+            "end\n".repeat(500)
+        );
+        let short = archive.shorten("cargo test", &raw, false).await.unwrap();
+        let id = archive.files.relock().front().unwrap().id.clone();
+        let result = archive
+            .call(&json!({"id":id,"query":"고양이.[a]","context_lines":1}))
+            .await
+            .unwrap();
+        assert_eq!(
+            result.len(),
+            "501: before\n502: 고양이.[A]\n503: 고양이.[a]\n504: after\n".len()
+        );
+        assert_eq!(
+            result,
+            "501: before\n502: 고양이.[A]\n503: 고양이.[a]\n504: after\n"
+        );
+        let stats: Value =
+            serde_json::from_str(&archive.call(&json!({"stats":true})).await.unwrap()).unwrap();
+        assert_eq!(stats["check"]["reads"], 1);
+        assert_eq!(stats["check"]["readBytes"], result.len());
+        assert_eq!(stats["check"]["savedBytes"], raw.len() - short.len());
+    }
+
+    #[tokio::test]
+    async fn only_whitelisted_producers_may_share_an_excerpt() {
+        let archive = Archive::default();
+        let raw = "checking component\n".repeat(300);
+        for command in [
+            "cd repo && git status && git diff",
+            "git diff && cargo test",
+            "git status -vv && cargo check",
+            "git status && git log -p",
+            "git status && git log -L 2,10:lib.rs",
+            "cd 'a && b' && cargo check",
+            "cargo check &&",
+            "&& ls",
+            "ls && && pytest",
+            "cargo check || cargo test",
+            "git status; cargo test",
+            "ls | cat",
+            "cd $repo && ls",
+            "ls && echo hi",
+            "ls && find src -delete",
+            "find . -execdir helper +",
+            "git status && npm run deploy",
+            "ls > file",
+            "cargo check\ncargo test",
+            "ls && git status 2>&1 > file",
+            "pytest $(pwd)",
+        ] {
+            for _ in 0..2 {
+                assert!(
+                    archive.shorten(command, &raw, false).await.is_none(),
+                    "{command}"
+                );
+            }
+        }
+        assert!(archive.files.relock().is_empty());
+        assert!(super::super::shell_commands::plain_words("ls && ls").is_none());
+        assert!(!super::super::shell_commands::read_only_command("ls && ls"));
+    }
+
+    #[tokio::test]
+    async fn listings_and_chains_never_hide_the_first_patch_or_change_status_columns() {
+        let archive = Archive::default();
+        let raw = format!(
+            " M two  spaces.rs\n{}?? new file\n",
+            "A  another.rs\n".repeat(400)
+        );
+        let short = archive
+            .shorten("git status --short", &raw, false)
+            .await
+            .unwrap();
+        assert!(short.contains("\n M two  spaces.rs\n") && short.contains("?? new file"));
+        let history = "a1b2c3d fix: preserve messages\n".repeat(200);
+        for command in [
+            "git log --oneline -200",
+            "cd repo && git status && git log --oneline",
+        ] {
+            assert!(archive.shorten(command, &history, false).await.is_some());
+        }
+        for command in ["git log -p", "git diff"] {
+            assert!(archive.shorten(command, &history, false).await.is_none());
+            assert!(
+                archive
+                    .shorten(command, &history, false)
+                    .await
+                    .unwrap()
+                    .contains("Same output")
+            );
+        }
+        let log = "commit 1234abcd\nAuthor: Example\n\n    build components\n\n".repeat(160);
+        let preview = archive.shorten("git log", &log, false).await.unwrap();
+        assert!(preview.contains("commit 1234abcd") && preview.len() < log.len() / 5);
+    }
+
+    #[tokio::test]
+    async fn ansi_and_repeated_rows_cannot_hide_warnings_secrets_or_failures() {
+        let archive = Archive::default();
+        let progress = "    Checking   crate\r".repeat(300);
+        let command = "git status && cargo check && bunx vitest run";
+        for marker in [
+            "wa\x1b[33mrning:\x1b[0m remove this\n  --> src/lib.rs:32\n   |     ^",
+            "\x1b[33m⚠\x1b[0m unused variable",
+            "src/a.ts:5:6 lint/x ━━━\n   5 │ msg\n   │ ^^^",
+            "stde\x1b[0mrr | file.ts > test\nreason\n    at file.ts:50:3",
+            "pass\x1b[31mword=synthetic",
+            "Authorization: Ba\x1b[0msic Zm9vOmJhcg==",
+            "\x1b[32m0123456789abcdef0123456789abcdef01234567\x1b[0m",
+            "\x1b]8;;password=synthetic\x07link\x1b]8;;\x07",
+        ] {
+            let raw = format!("{progress}{marker}\n{progress}");
+            for _ in 0..2 {
+                assert!(
+                    archive.shorten(command, &raw, false).await.is_none(),
+                    "{marker}"
+                );
+            }
+        }
+        for code in [-1, 1, 128] {
+            assert!(
+                archive
+                    .call(&json!({"command":command,"result":{"exit_code":code,"output":progress}}))
+                    .await
+                    .is_none()
+            );
+        }
+        assert!(archive.files.relock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_options_bounds_and_receipts_also_apply_to_repeated_links() {
+        let properties = &schema().input_schema["properties"];
+        for key in ["query", "case_sensitive", "context_lines", "max_bytes"] {
+            assert!(!properties[key].is_null());
+        }
+        let archive = Archive::default();
+        let raw = format!(
+            "zero\r\nA\x1b[32m.b\x1b[0m\r\nsecond\r\nthird\r\nAxb\r\na.b\r\n{}",
+            "한글 🐈\n".repeat(5000)
+        );
+        assert!(archive.shorten("rg needle", &raw, false).await.is_none());
+        let repeat = archive.shorten("rg needle", &raw, false).await.unwrap();
+        assert!(repeat.contains("query"));
+        let id = archive.files.relock().front().unwrap().id.clone();
+        let mut bytes = 0;
+        for (args, expected) in [
+            (
+                json!({"id":id,"query":"a.b","context_lines":0}),
+                "2: A.b\n…\n6: a.b\n",
+            ),
+            (
+                json!({"id":id,"query":"a.b","case_sensitive":true,"context_lines":0}),
+                "6: a.b\n",
+            ),
+            (
+                json!({"id":id,"query":"a.b","start_line":2,"end_line":3}),
+                "2: A.b\n3: second\n",
+            ),
+            (json!({"id":id,"query":"a.*b"}), "[no matches]"),
+            (
+                json!({"id":id,"start_line":1,"end_line":2}),
+                "zero\r\nA\x1b[32m.b\x1b[0m\r\n",
+            ),
+        ] {
+            let response = archive.call(&args).await.unwrap();
+            assert_eq!(response, expected);
+            bytes += response.len();
+        }
+        for limit in [32, 109, MAX_EXCERPT, MAX_BYTES] {
+            let response = archive
+                .call(&json!({"id":id,"query":"🐈","max_bytes":limit}))
+                .await
+                .unwrap();
+            assert!(response.len() <= limit.min(MAX_EXCERPT));
+            assert!(response.ends_with("[truncated]"));
+            bytes += response.len();
+        }
+        for args in [
+            json!({"id":id,"query":""}),
+            json!({"id":id,"query":" "}),
+            json!({"id":id,"query":"a\nb"}),
+            json!({"id":id,"query":"x".repeat(257)}),
+            json!({"id":id,"query":"a","case_sensitive":"false"}),
+            json!({"id":id,"query":"a","start_line":4,"end_line":3}),
+            json!({"id":id,"query":"a","context_lines":21}),
+            json!({"id":id,"query":"a","max_bytes":0}),
+            json!({"id":id,"context_lines":1}),
+        ] {
+            assert!(archive.call(&args).await.is_none(), "{args}");
+        }
+        let stats: Value =
+            serde_json::from_str(&archive.call(&json!({"stats":true})).await.unwrap()).unwrap();
+        assert_eq!(stats["search"]["reads"], 9);
+        assert_eq!(stats["search"]["readBytes"], bytes);
+        assert_eq!(stats["search"]["savedBytes"], raw.len() - repeat.len());
+    }
+
+    #[test]
+    fn search_preserves_the_first_hit_on_very_long_utf8_rows() {
+        let long = "🐈".repeat(12_000);
+        let raw = format!("{long}\n{long}needle{long}\n");
+        let found = search(&raw, &json!({"query":"needle","max_bytes":64})).unwrap();
+        assert!(found.starts_with("2: …needle") && found.len() <= 64);
+        assert!(found.ends_with("[truncated]"));
     }
 }

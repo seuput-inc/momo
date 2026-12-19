@@ -81,6 +81,23 @@ pub(crate) fn plain_words(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
+/// Used only to classify completed output. Permission checks still accept a
+/// single command only. Splitting inside a quoted word leaves an unclosed
+/// quote in its first segment, so plain_words rejects the whole chain.
+pub(super) fn output_commands(command: &str) -> Option<Vec<Vec<String>>> {
+    command
+        .split("&&")
+        .map(|part| {
+            let part = part.trim_end_matches([' ', '\t']);
+            let part = part
+                .strip_suffix("2>&1")
+                .filter(|cmd| cmd.ends_with([' ', '\t']))
+                .unwrap_or(part);
+            plain_words(part).filter(|words| !words.is_empty())
+        })
+        .collect()
+}
+
 /// Whether `command` is one of the policy's read-only commands: plain words and a listed start (git's safe global
 /// options all before its subcommand); then only its own options before any `--`, each by its whole name, with every
 /// required one among them.
