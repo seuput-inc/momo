@@ -413,8 +413,25 @@ async fn owns_targets(ctl: &AgentControl, tab: &str, args: &Value) -> bool {
                 && !crate::remote::devices::tab::is_item_tab(&t.tab_id)
         };
         if let Some(child) = current {
-            if !direct(child) || !child.auto_closable {
+            if !direct(child) {
                 return false;
+            }
+            // send_target reopens a saved child without the fresh worker flag.
+            // An opener alone is insufficient for a manually opened session.
+            if !child.auto_closable {
+                let Some((path, _)) = child.saved_identity() else {
+                    return false;
+                };
+                let row = StoredSession {
+                    id: child.tab_id.clone(),
+                    path: path.into(),
+                    device: child.device.clone(),
+                    native_handle: child.native_handle.clone(),
+                    ..Default::default()
+                };
+                if !ctl.own_closed(&state, caller, &row) {
+                    return false;
+                }
             }
             continue;
         }
@@ -772,9 +789,15 @@ mod tests {
                 {"tabId":"parent","status":"ready","sessionPath":"/parent.jsonl","device":"host"},
                 {"tabId":"other","status":"ready","sessionPath":"/parent.jsonl","device":"other"},
                 {"tabId":"foreign","status":"ready","sessionPath":"/other.jsonl","device":"host"},
-                {"tabId":"again","status":"ready","sessionPath":"/again.jsonl"}
+                {"tabId":"again","status":"ready","sessionPath":"/again.jsonl"},
+                {"tabId":"twin","status":"ready","sessionPath":"/again.jsonl","device":"elsewhere"},
+                {"tabId":"manual","status":"ready","sessionPath":"/manual.jsonl"}
             ],
-            "parents":{"again":{"callerTabId":"parent"}},
+            "parents":{
+                "again":{"callerTabId":"parent"},
+                "twin":{"callerTabId":"parent"},
+                "manual":{"callerTabId":"parent"}
+            },
             "closedChildren":[{
                 "path":"/again.jsonl","openedBySession":"/parent.jsonl","openedByDevice":"host",
                 "tabIds":["reopened"],"closedAt":1
@@ -788,12 +811,19 @@ mod tests {
             json!({"session":"closed","message":"retry"}),
             json!({"session":"former","close":true}),
             json!({"session":"reopened","message":"after retry"}),
+            // send("reopened") opened "again" from disk, without autoClosable.
+            json!({"session":"again","message":"next"}),
+            json!({"sessions":["again"],"wait":false}),
+            json!({"session":"again","close":true}),
         ] {
             assert!(owns_targets(&ctl, "parent", &args).await, "{args}");
             assert!(!owns_targets(&ctl, "other", &args).await);
             assert!(!owns_targets(&ctl, "foreign", &args).await);
         }
         assert!(!owns_targets(&ctl, "parent", &json!({"sessions":["closed","foreign"]})).await);
+        for id in ["twin", "manual"] {
+            assert!(!owns_targets(&ctl, "parent", &json!({"session":id})).await);
+        }
         ctl.host.port().close();
     }
 
