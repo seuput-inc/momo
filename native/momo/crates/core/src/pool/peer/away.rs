@@ -6,7 +6,7 @@ use crate::hub::desktop::sessions_changed;
 use crate::pool::{desktop_control, desktop_paired};
 use serde_json::{Value, json};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     time::Duration,
 };
@@ -25,6 +25,7 @@ thread_local! {
 pub(in crate::pool) struct HostCall {
     key: (String, String),
     scope: Scope,
+    executing: Cell<bool>,
 }
 
 tokio::task_local! {
@@ -58,15 +59,30 @@ pub(in crate::pool) fn host_task<F: Future<Output = ()>>(
         };
         let scope = Scope::detached();
         entry.insert(scope.clone());
-        Some(Registration(HostCall { key, scope }))
+        Some(Registration(HostCall {
+            key,
+            scope,
+            executing: Cell::new(false),
+        }))
     });
     async move {
         let Some(guard) = guard else { return };
-        tokio::select! {
-            biased;
-            () = guard.0.scope.on_cancel() => {}
-            () = HOST_CALL.scope(guard.0.clone(), work) => {}
-        }
+        HOST_CALL
+            .scope(guard.0.clone(), async {
+                tokio::pin!(work);
+                tokio::select! {
+                    biased;
+                    () = guard.0.scope.on_cancel() => {
+                        // Stop can withdraw an unsent call. Once the local controller
+                        // starts it must finish the operation (e.g. prompt a new child).
+                        if HOST_CALL.with(|call| call.executing.get()) {
+                            work.await;
+                        }
+                    }
+                    () = &mut work => {}
+                }
+            })
+            .await;
     }
 }
 
@@ -88,10 +104,21 @@ struct Pending {
 
 impl Pending {
     fn hand(&mut self, view: &View, rtab: &str) {
-        if view.link.is_none() {
+        if view.link.is_none() || matches!(*self.state.borrow(), State::Answer(_)) {
             return;
         }
         self.waiting = false;
+        if self.payload["id"].is_string() && !view.host_tools {
+            // A previously handed request may already have run. Never
+            // turn a downgrade into a second execution on the host.
+            self.state.send_replace(State::Answer(ToolOutcome {
+                text:
+                    "The opening device cannot answer this call. Check its state before retrying."
+                        .into(),
+                is_error: true,
+            }));
+            return;
+        }
         let resent = matches!(*self.state.borrow(), State::Handed(_));
         self.state.send_replace(State::Handed(view.scope.clone()));
         let name = if self.payload["id"].is_number() {
@@ -171,25 +198,48 @@ pub(super) fn answer(key: &Key, frame: &Value) -> R<Value> {
         .ok_or_else(blocked)?;
     let ticket = (view, frame["id"].clone());
     let result = serde_json::from_value(frame["result"].clone()).map_err(|_| invalid())?;
-    CALLS.with_borrow_mut(|calls| {
+    let opened = CALLS.with_borrow_mut(|calls| {
         let call = calls.get(&ticket).ok_or_else(blocked)?;
         if !matches!(&*call.state.borrow(), State::Handed(s) if !s.cancelled()) {
             return Err(blocked());
         }
         let call = calls.remove(&ticket).unwrap();
         call.state.send_replace(State::Answer(result));
-        Ok(Value::Null)
-    })
+        Ok(call.payload["toolName"] == "momo_session_open")
+    })?;
+    if opened && let Some(ids) = frame["children"].as_array() {
+        // Only an accepted reply to this view's open supplies routes. Don't
+        // parse human-readable tool output or grant access from these ids.
+        TABS.with_borrow_mut(|book| {
+            if let Some(v) = book.views.get_mut(key) {
+                v.device_children = ids
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|id| (1..=128).contains(&id.len()))
+                    .map(str::to_owned)
+                    .collect();
+            }
+        });
+    }
+    Ok(Value::Null)
 }
 
 pub(super) fn requested_attachment(view: u64, item: &Value) -> bool {
     CALLS.with_borrow(|calls| {
         calls.iter().any(|((id, token), c)| {
-            *id == view
-                && token.is_number()
-                && c.payload["args"]["attachments"]
-                    .as_array()
-                    .is_some_and(|items| items.contains(item))
+            if *id != view || !matches!(&*c.state.borrow(), State::Handed(s) if !s.cancelled()) {
+                return false;
+            }
+            let args = if token.is_number() {
+                &c.payload["args"]
+            } else if c.payload["toolName"] == "momo_session_send" {
+                &c.payload["arguments"]
+            } else {
+                return false;
+            };
+            args["attachments"]
+                .as_array()
+                .is_some_and(|items| items.contains(item))
         })
     })
 }
@@ -306,6 +356,68 @@ fn forwarded(rtab: &str, name: &str) -> bool {
         && !crate::remote::devices::tab::is_item_tab(rtab)
 }
 
+fn followup(name: &str) -> bool {
+    matches!(
+        name,
+        "momo_session_result" | "momo_session_send" | "momo_session_stop"
+    )
+}
+
+// The agent-control service still parses the request and checks permissions.
+// This narrower wire path accepts only explicit child ids, never a selector,
+// bot address, managed item or a request to act on some other device.
+fn targets_children(args: &Value, owns: impl Fn(&str) -> bool) -> bool {
+    if args.get("item").is_some() || args.get("device").is_some() {
+        return false;
+    }
+    let known = |value: &Value| {
+        value.as_str().is_some_and(|id| {
+            !id.starts_with('@')
+                && !id.starts_with("bot:")
+                && !crate::remote::devices::tab::is_item_tab(id)
+                && owns(id)
+        })
+    };
+    match (args.get("session"), args.get("sessions")) {
+        (Some(id), None) => known(id),
+        (None, Some(Value::Array(ids))) => !ids.is_empty() && ids.iter().all(known),
+        _ => false,
+    }
+}
+
+fn children(state: &service::host::HostState, tab: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for child in &state.tabs {
+        if !child.viewing
+            && !child.hidden
+            && child.auto_closable
+            && state.parent_of(&child.tab_id) == Some(tab)
+            && !crate::remote::devices::tab::is_item_tab(&child.tab_id)
+        {
+            ids.insert(child.tab_id.clone());
+            // The controller resolves current ids before former ones.
+            ids.extend(
+                child
+                    .former_ids
+                    .iter()
+                    .filter(|old| !state.tabs.iter().any(|t| t.tab_id == **old))
+                    .cloned(),
+            );
+        }
+    }
+    ids
+}
+
+pub(in crate::pool) fn begin_execution() {
+    let _ = HOST_CALL.try_with(|call| call.executing.set(true));
+}
+
+pub(in crate::pool) fn cancelled() -> bool {
+    HOST_CALL
+        .try_with(|call| call.scope.cancelled())
+        .unwrap_or(false)
+}
+
 pub(in crate::pool) async fn run(
     ctx: &Ctx,
     ctl: &AgentControl,
@@ -319,7 +431,12 @@ pub(in crate::pool) async fn run(
         else {
             return Ok(None);
         };
-        if !forwarded(rtab, name) || call.local_session.is_some() {
+        let child = followup(name)
+            && !crate::remote::devices::tab::is_item_tab(rtab)
+            && targets_children(&args, |id| {
+                view.device_children.contains(id) && !ctx.with(|pool| pool.has(id))
+            });
+        if call.local_session.is_some() || (!forwarded(rtab, name) && !child) {
             return Ok(None);
         }
         if !ctx.with(|p| {
@@ -328,14 +445,27 @@ pub(in crate::pool) async fn run(
         }) {
             return Err(missing());
         }
+        // Preserve the pre-handoff local path for a connected legacy device.
+        if view.link.is_some() && !view.host_tools {
+            return if child { Err(blocked()) } else { Ok(None) };
+        }
         let payload = json!({"id":call.id,"toolName":name,"arguments":args});
         Ok(Some((device.clone(), start(view, rtab, payload)?)))
     })?;
     let Some((device, request)) = remote else {
+        begin_execution();
         return Ok(ctl.run(tab, name, args, Some(call)).await);
     };
     if let Some(reply) = request.wait(notice(ctx)).await? {
         return Ok(reply);
+    }
+    if followup(name) {
+        // A device child cannot be looked up by this host. In particular,
+        // never resolve the same string as an unrelated session here.
+        return Err(crate::server::Fault::new(
+            "remote_offline",
+            "The device holding the child session is offline.",
+        ));
     }
     let host = crate::remote::devices::naming::sole()?.name();
     let device = device_name(ctx, &device);
@@ -352,6 +482,7 @@ pub(in crate::pool) async fn run(
         .ok_or_else(missing)?;
     ctx.attach_viewer(win, tab).await?;
     desktop_control::refresh(ctx).await?;
+    begin_execution();
     let mut result = ctl.run(tab, name, args, Some(call)).await;
     if name == "momo_session_open" {
         // Keep the real opener. A child of the hidden host window also needs a
@@ -379,7 +510,9 @@ pub(in crate::pool) fn receive(ctx: &Ctx, tab: &str, payload: &Value) {
     let Some(id) = payload["id"].as_str().filter(|id| !id.is_empty()) else {
         return;
     };
-    let Some(name) = payload["toolName"].as_str().filter(|s| forwarded(tab, s)) else {
+    let Some(name) = payload["toolName"].as_str().filter(|s| {
+        forwarded(tab, s) || (followup(s) && !crate::remote::devices::tab::is_item_tab(tab))
+    }) else {
         return;
     };
     let Some((seq, peer)) = ctx.with(|p| {
@@ -426,15 +559,27 @@ pub(in crate::pool) fn receive(ctx: &Ctx, tab: &str, payload: &Value) {
             {
                 return Err(blocked());
             }
-            Ok(ctl.run(&tab, &name, args, Some(call)).await)
+            // The host's routing cache can be stale or untrusted. Recheck
+            // every target against this device's live opener relationship.
+            if followup(&name) {
+                let owned = children(&ctl.host.state(), &tab);
+                if !targets_children(&args, |id| owned.contains(id)) {
+                    return Err(blocked());
+                }
+            }
+            let outcome = ctl.run(&tab, &name, args, Some(call)).await;
+            let mut frame = json!({"type":"host_tool_result","id":key.1,"result":outcome});
+            if name == "momo_session_open" {
+                frame["children"] = json!(children(&ctl.host.state(), &tab));
+            }
+            Ok(frame)
         }
         .await
-        .unwrap_or_else(|err: crate::server::Fault| ToolOutcome {
-            text: err.message,
-            is_error: true,
+        .unwrap_or_else(|err: crate::server::Fault| {
+            json!({"type":"host_tool_result","id":key.1,
+            "result":{"text":err.message,"isError":true}})
         });
-        let frame = json!({"type":"host_tool_result","id":key.1,"result":result});
-        let _ = desktop_paired::answer(peer, frame).await;
+        let _ = desktop_paired::answer(peer, result).await;
         RUNNING.with_borrow_mut(|set| set.remove(&key));
     });
 }
@@ -444,7 +589,9 @@ mod tests {
     use super::*;
 
     fn view(link: Option<u64>) -> View {
-        View::new("hosted", crate::remote::next_id(), link, true)
+        let mut view = View::new("hosted", crate::remote::next_id(), link, true);
+        view.host_tools = true;
+        view
     }
 
     fn payload() -> Value {
@@ -465,6 +612,108 @@ mod tests {
             "other",
         ] {
             assert!(!forwarded("r2", tool));
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_after_local_execution_started_does_not_abandon_the_child() {
+        let mut prompted = false;
+        let work = host_task("local", "open", async {
+            begin_execution();
+            tokio::task::yield_now().await;
+            prompted = true;
+        });
+        tokio::join!(biased; work, async { cancel("local", Some("open")) });
+        assert!(prompted);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn legacy_link_never_waits_for_an_unsupported_tool() {
+        let v = View::new(
+            "legacy",
+            crate::remote::next_id(),
+            Some(crate::remote::next_id()),
+            true,
+        );
+        let request = start(&v, "r", payload()).unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(61),
+            request.wait(Duration::from_secs(60)),
+        )
+        .await;
+        assert!(
+            result.is_ok(),
+            "an old device ignores hostToolCall even on a live link"
+        );
+        assert!(!pending(v.id));
+    }
+
+    #[test]
+    fn child_send_can_only_read_its_own_pending_attachment() {
+        let mut v = view(Some(crate::remote::next_id()));
+        let item = json!({"path":"declared.txt"});
+        let call = json!({"id":"send","toolName":"momo_session_send",
+            "arguments":{"session":"child","attachments":[item]}});
+        let request = start(&v, "r", call).unwrap();
+        assert!(requested_attachment(v.id, &item));
+        assert!(!requested_attachment(v.id, &json!({"path":"other.txt"})));
+        v.detach();
+        assert!(!requested_attachment(v.id, &item));
+        drop(request);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn downgrade_after_handoff_never_executes_the_call_on_the_host() {
+        let mut v = view(Some(crate::remote::next_id()));
+        let request = start(&v, "r", payload()).unwrap();
+        v.detach();
+        v.link = Some(crate::remote::next_id());
+        v.scope = Scope::detached();
+        v.host_tools = false;
+        replay(&v, "r");
+        let outcome = tokio::time::timeout(Duration::from_secs(1), request.wait(Duration::ZERO))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(outcome.is_error);
+        assert!(!pending(v.id));
+    }
+
+    #[test]
+    fn followups_must_target_only_the_callers_real_children() {
+        let state = serde_json::from_value(json!({
+            "tabs":[
+                {"tabId":"child","status":"ready","autoClosable":true,"formerIds":["old","other"]},
+                {"tabId":"other","status":"ready","autoClosable":true},
+                {"tabId":"view","status":"ready","autoClosable":true,"viewing":true},
+                {"tabId":"manual","status":"ready"},
+                {"tabId":"hidden","status":"ready","autoClosable":true,"hidden":true}
+            ],
+            "parents":{
+                "child":{"callerTabId":"parent"},
+                "other":{"callerTabId":"elsewhere"},
+                "view":{"callerTabId":"parent"},
+                "manual":{"callerTabId":"parent"},
+                "hidden":{"callerTabId":"parent"}
+            }
+        }))
+        .unwrap();
+        let owned = children(&state, "parent");
+        assert_eq!(owned, HashSet::from(["child".into(), "old".into()]));
+        let owns = |id: &str| owned.contains(id);
+        assert!(targets_children(&json!({"session":"child"}), owns));
+        assert!(targets_children(&json!({"sessions":["old","child"]}), owns));
+        for args in [
+            json!({"session":"other"}),
+            json!({"session":"@children"}),
+            json!({"session":"child","device":"elsewhere"}),
+            json!({"session":"child","item":"a"}),
+            json!({"sessions":["child","other"]}),
+            json!({"sessions":[]}),
+            json!({"session":"child","sessions":["other"]}),
+        ] {
+            assert!(!targets_children(&args, owns), "{args}");
         }
     }
 
@@ -532,6 +781,7 @@ mod tests {
             e.win_id = super::super::HOST;
             e.device_views.push(v.id);
         });
+        v.host_tools = true;
         let held = |v: &View| super::super::held_open(&ctx, &v.tab, v.id);
         assert!(!held(&v));
         let request = start(&v, "r", payload()).unwrap();

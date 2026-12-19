@@ -379,7 +379,7 @@ async fn cancelled_during_lane_lookup_never_dispatches() {
             "held",
             "lane",
             &json!({}),
-            &json!({"type":"host_tool_cancel","id":"one"}),
+            &json!({"type":"host_tool_cancel","id":"cancel-request","targetId":"one"}),
         );
     };
     tokio::join!(biased; lookup, cancel);
@@ -428,6 +428,7 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
                 return Err(no_desktop());
             }
             if matches!(name, "gui_terminal_read" | "gui_visualize") {
+                away::begin_execution();
                 return match session.as_deref() {
                     Some(session) => {
                         Ok(ctl.gui_tool_call(&tab, session, name, args, Some(id)).await)
@@ -455,7 +456,8 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
             is_error: true,
         });
         let response = json!({"type":"host_tool_result","id":id,"result":{"content":[{"type":"text","text":result.text}]},"isError":result.is_error});
-        if sender.side_channel(response, spawn).await.is_ok()
+        if !away::cancelled()
+            && sender.side_channel(response, spawn).await.is_ok()
             && let Ok(rt) = runtime::runtime_of(PORT)
         {
             rt.acknowledge(id);

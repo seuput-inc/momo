@@ -45,6 +45,9 @@ struct View {
     id: u64,
     link: Option<u64>,
     owner: bool,
+    host_tools: bool,
+    // Routing hints from this owner's acknowledged opens, never authority.
+    device_children: HashSet<String>,
     // Only this peer's newly created session can accept the worker contract.
     fresh: bool,
     // The device is the authenticated peer in this view's Key, never a tool argument.
@@ -81,6 +84,8 @@ impl View {
             id,
             link,
             owner,
+            host_tools: false,
+            device_children: HashSet::new(),
             fresh: false,
             worker: None,
             kept_reports: Default::default(),
@@ -762,6 +767,7 @@ async fn open(
     if target.is_none() && !TABS.with_borrow(|b| b.views.contains_key(key)) {
         target = acquire_or_join(ctx, id, path, link, params, caller).await?;
     }
+    let host_tools = params["hostToolCalls"] == true;
     let existing = TABS.with_borrow_mut(|b| -> Result<_, LinkError> {
         if !b.views.contains_key(key)
             && let Some(tab) = &target
@@ -796,6 +802,7 @@ async fn open(
             v.scope = Scope::detached();
             v.link = Some(link);
         }
+        v.host_tools = host_tools;
         Ok(Some((v.tab.clone(), v.id, v.owner)))
     })?;
     let (tab, id, owner) = if let Some(existing) = existing {
@@ -810,6 +817,7 @@ async fn open(
             return Err(missing().into());
         }
         let mut view = View::new(&tab, id, Some(link), owner);
+        view.host_tools = host_tools;
         view.fresh = owner && path.is_none() && params["fresh"] == true;
         TABS.with_borrow_mut(|b| b.views.insert(key.clone(), view));
         ctx.device_view_added(&tab, id).await?;

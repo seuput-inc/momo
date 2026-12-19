@@ -386,7 +386,9 @@ async fn worker_reports(wire: &mut crate::remote::devices::routes::Loopback) {
             assert_eq!(denied["error"]["code"], "remote_blocked");
             if kind == "question" {
                 wire.reconnect().await;
-                let opened = wire.request("tab.open", json!({"rtab":"r2"})).await;
+                let opened = wire
+                    .request("tab.open", json!({"rtab":"r2","hostToolCalls":true}))
+                    .await;
                 assert_eq!(opened["ok"], true, "{opened}");
                 assert_eq!(wire.tab_event("r2", "workerReport").await, msg);
             }
@@ -436,12 +438,47 @@ async fn away_calls(
         Box::pin(wire.tab_event("r2", name))
     }
     fn attach(wire: &mut Loopback) -> impl Future<Output = Value> + '_ {
-        Box::pin(wire.request("tab.open", json!({"rtab":"r2"})))
+        Box::pin(wire.request("tab.open", json!({"rtab":"r2","hostToolCalls":true})))
     }
     fn answer(wire: &mut Loopback, args: Value) -> impl Future<Output = Value> + '_ {
         Box::pin(wire.request("tab.sideChannel", args))
     }
 
+    // v0.18.17 opens a real link but never advertises a host-tool executor.
+    Box::pin(wire.reconnect()).await;
+    assert_eq!(
+        Box::pin(wire.request("tab.open", json!({"rtab":"r2"}))).await["ok"],
+        true
+    );
+    let caller = hosted.clone();
+    let legacy = on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            let call = service::CallId {
+                id: "legacy".into(),
+                resent: false,
+                local_session: None,
+            };
+            tokio::time::timeout(
+                Duration::from_secs(3),
+                away::run(
+                    &ctx.unwrap(),
+                    &service::instance(PORT).unwrap(),
+                    &caller,
+                    "momo_sessions",
+                    json!({}),
+                    call,
+                ),
+            )
+            .await
+            .expect("a connected older device never answers hostToolCall")
+            .unwrap()
+        })
+    })
+    .await
+    .unwrap();
+    assert!(!legacy.is_error, "{}", legacy.text);
+    Box::pin(wire.reconnect()).await;
+    assert_eq!(attach(wire).await["ok"], true);
     let caller = hosted.clone();
     let session = on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move {
@@ -489,16 +526,35 @@ async fn away_calls(
         let report = event(wire, "workerReport").await;
         assert!(report["id"].is_number());
         let key = (wire.peer.clone(), "r2".to_owned());
-        on_pool(Some(DESKTOP), move |_| {
+        on_pool(Some(DESKTOP), move |ctx| {
             Box::pin(async move {
-                TABS.with_borrow(|book| {
+                let ctx = ctx.unwrap();
+                let (tab, view) = TABS.with_borrow(|book| {
                     let v = &book.views[&key];
-                    assert!(away::pending(v.id));
-                    away::cancel(&v.tab, Some("unrelated"));
-                    assert!(away::pending(v.id));
-                    away::cancel(&v.tab, Some("report-call"));
-                    assert!(!away::pending(v.id));
-                })
+                    (v.tab.clone(), v.id)
+                });
+                assert!(away::pending(view));
+                let prior = ctx.with(|p| {
+                    p.entry_mut(&tab)
+                        .unwrap()
+                        .page
+                        .lane
+                        .replace("worker".into())
+                });
+                for (id, target, pending) in [
+                    ("report-call", "unrelated", true),
+                    ("cancel", "report-call", false),
+                ] {
+                    crate::pool::desktop_events::frame(
+                        &ctx,
+                        &tab,
+                        "worker",
+                        &json!({}),
+                        &json!({"type":"host_tool_cancel","id":id,"targetId":target}),
+                    );
+                    assert_eq!(away::pending(view), pending);
+                }
+                ctx.with(|p| p.entry_mut(&tab).unwrap().page.lane = prior);
             })
         })
         .await
@@ -575,6 +631,8 @@ async fn away_calls(
     };
     let (result, ()) = tokio::join!(run, return_call);
     assert_eq!(result.unwrap().text, "on the device");
+
+    Box::pin(child_followups(wire, &hosted)).await;
 
     let key = (wire.peer.clone(), "r2".to_owned());
     let source = on_pool(Some(DESKTOP), move |_| {
@@ -687,4 +745,55 @@ async fn away_calls(
     Box::pin(wire.reconnect()).await;
     assert_eq!(attach(wire).await["ok"], true);
     assert!(received.try_recv().is_err());
+}
+
+#[cfg(test)]
+async fn child_followups(wire: &mut crate::remote::devices::routes::Loopback, hosted: &str) {
+    use crate::pool::{DESKTOP, on_pool};
+    for (name, args) in [
+        ("momo_session_open", json!({"message":"start"})),
+        (
+            "momo_session_result",
+            json!({"sessions":["child"],"wait":false}),
+        ),
+        (
+            "momo_session_send",
+            json!({"session":"child","message":"next"}),
+        ),
+        ("momo_session_stop", json!({"session":"child"})),
+    ] {
+        let caller = hosted.to_owned();
+        let given = args.clone();
+        let run = on_pool(Some(DESKTOP), move |ctx| {
+            Box::pin(async move {
+                let call = service::CallId {
+                    id: name.into(),
+                    resent: false,
+                    local_session: None,
+                };
+                away::run(
+                    &ctx.unwrap(),
+                    &service::instance(PORT).unwrap(),
+                    &caller,
+                    name,
+                    given,
+                    call,
+                )
+                .await
+            })
+        });
+        tokio::pin!(run);
+        let msg = tokio::select! {
+            early = &mut run => panic!("{name} stayed on the host: {early:?}"),
+            msg = Box::pin(wire.tab_event("r2", "hostToolCall")) => msg,
+        };
+        assert_eq!(msg["toolName"], name);
+        assert_eq!(msg["arguments"], args);
+        let frame = json!({"type":"host_tool_result","id":msg["id"],
+            "children":["child"],"result":{"text":"device response","isError":false}});
+        let reply =
+            Box::pin(wire.request("tab.sideChannel", json!({"rtab":"r2","frame":frame}))).await;
+        assert_eq!(reply["ok"], true);
+        assert_eq!(run.await.unwrap().unwrap().text, "device response");
+    }
 }
