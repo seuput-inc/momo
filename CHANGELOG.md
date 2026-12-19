@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.18.19] - 2026-12-19
+
+이미지가 많은 대화에서 다른 프로바이더의 모델로 바꿀 때 8초 뒤에 시간 초과 오류가 나던 문제를 고쳤습니다.
+
+- **세션 재시작** — 세션을 다시 시작한 뒤 ‘에이전트가 응답하지 않아요’ 배너가 잘못 뜨던 문제도 고쳤습니다. (#877)
+
+<!-- en -->
+
+Switching to another provider’s model in a conversation with many images no longer times out after eight seconds.
+
+- **Session restarts** — Momo no longer shows a false “The agent isn't responding” warning after you restart a session. (#877)
+
 ## [0.18.18] - 2026-12-19
 
 원격 기기의 연결이 끊기거나 호스트를 다시 시작해도 맡긴 작업이 이어지고, 휴대폰에서 모델을 바꿀 때 연결된 컴퓨터가 ‘오프라인’으로 잘못 표시되던 문제를 고쳤습니다.
