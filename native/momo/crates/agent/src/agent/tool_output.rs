@@ -170,7 +170,7 @@ impl Archive {
         // An archive must reproduce the original. Even a probable secret
         // (e.g. a bare commit hash matching the base64 heuristic) opts out.
         static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r#"(?i)\b(?:MOMO_SESSION_LEASE["']?\s*[:=]\s*["']?[0-9a-f]{64}\b|authorization["']?\s*:\s*["']?basic[ \t]+[a-z0-9+/])"#)
+            regex::Regex::new(r#"(?i)\b(?:MOMO_SESSION_LEASE(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?[0-9a-f]{64}\b|authorization(?:\\*["'])?\s*:\s*(?:\\*["'])?basic[ \t]+[a-z0-9+/])"#)
                 .expect("lease or Basic header")
         });
         if PRIVATE.is_match(output) {
@@ -362,7 +362,14 @@ mod tests {
     async fn secret_outputs_are_neither_excerpted_nor_saved() {
         let archive = Archive::default();
         let filler = "compiling synthetic fixture\n".repeat(180);
+        let log = |message: &str| serde_json::json!({"message": message}).to_string();
+        let lease = log(&serde_json::json!({"MOMO_SESSION_LEASE": "ab".repeat(32)}).to_string());
+        let basic = log(&serde_json::json!({"Authorization": "Basic Zm9vOmJhcg=="}).to_string());
         for secret in [
+            log(&lease),
+            lease,
+            log(&basic),
+            basic,
             format!("MOMO_SESSION_LEASE={}", "ab".repeat(32)),
             "Authorization: Basic Zm9vOmJhcg==".to_owned(),
             "proxy-authorization: basic dGVzdDp0ZXN0".to_owned(),
