@@ -92,6 +92,14 @@ pub(crate) async fn call_desktop(method: &str, params: Value) -> R<Value> {
     ))
 }
 
+fn timing(name: &str) -> Option<u64> {
+    std::env::var(name)
+        .ok()?
+        .parse::<u64>()
+        .ok()
+        .filter(|n| *n > 0 && *n <= i64::MAX as u64)
+}
+
 pub(crate) fn runtime_log(
     profile: &Path,
     opts: &Value,

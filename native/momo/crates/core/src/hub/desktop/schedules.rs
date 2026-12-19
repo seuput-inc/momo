@@ -103,14 +103,6 @@ pub(crate) async fn routine_activity(activity: Value, tab: Value) {
     }
 }
 
-fn timing(name: &str) -> Option<u64> {
-    std::env::var(name)
-        .ok()?
-        .parse::<u64>()
-        .ok()
-        .filter(|n| *n > 0 && *n <= i64::MAX as u64)
-}
-
 fn shell() -> Value {
     let (bin, args) = if cfg!(windows) {
         (
