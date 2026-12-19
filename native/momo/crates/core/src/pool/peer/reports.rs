@@ -606,7 +606,23 @@ async fn away_calls(
                 })
                 .await
                 .unwrap();
-                ctx.unwrap().summary_facts(&tab, None).await.unwrap()
+                let ctx = ctx.unwrap();
+                let prefs = ctx.with(|p| p.desktop.as_ref().unwrap().profile.join("prefs.json"));
+                let sharing = |enabled: bool| {
+                    crate::prefs::set(
+                        prefs.to_str().unwrap(),
+                        "remote.hostEnabled",
+                        json!(enabled),
+                    )
+                    .unwrap();
+                };
+                // A pending call cannot bring back a device name once sharing is off.
+                sharing(false);
+                let hidden = ctx.summary_facts(&tab, None).await.unwrap();
+                assert!(hidden.get("openFor").is_none());
+                assert!(hidden.get("waitsForDevice").is_none());
+                sharing(true);
+                ctx.summary_facts(&tab, None).await.unwrap()
             })
         })
         .await

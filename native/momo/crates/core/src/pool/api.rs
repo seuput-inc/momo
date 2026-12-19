@@ -1827,6 +1827,9 @@ impl Ctx {
                 .ok()
                 .and_then(|d| d.paired_name(&device))
         {
+            if super::waits_for_device(&entry.tab_id) {
+                facts.insert("waitsForDevice".into(), Value::String(name.clone()));
+            }
             facts.insert("openFor".into(), Value::String(name));
         }
         entry.page.summary_agents(&mut facts);
@@ -1835,16 +1838,6 @@ impl Ctx {
         facts.insert("cwd".into(), payload["cwd"].clone());
         facts.insert("kind".into(), Value::from(entry.kind.clone()));
         facts.insert("status".into(), payload["status"].clone());
-        if !entry.device_views.is_empty()
-            && let Some((device, _)) = super::peer::owner(&entry.tab_id)
-            && let Some(desktop) = &pool.desktop
-            && let Some(origin) = crate::hub::desktop::paired_origin(&desktop.profile, &device)
-        {
-            facts.insert("openFor".into(), origin["name"].clone());
-            if super::waits_for_device(&entry.tab_id) {
-                facts.insert("waitsForDevice".into(), origin["name"].clone());
-            }
-        }
         for key in ["settling", "compacting"] {
             if payload.get(key).and_then(Value::as_bool) == Some(true) {
                 facts.insert(key.into(), Value::from(true));
