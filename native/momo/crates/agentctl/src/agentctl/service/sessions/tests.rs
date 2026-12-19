@@ -2896,3 +2896,125 @@ async fn paired_answers_require_showing_the_owner_device_without_losing_the_tab(
     );
     control.host.port().close();
 }
+
+#[tokio::test(start_paused = true)]
+async fn paired_wait_retries_an_interrupted_owner_check_and_an_unlisted_first_turn() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for (index, mode) in ["blip", "indexing", "hidden"].into_iter().enumerate() {
+        let attempts = AtomicUsize::new(0);
+        let mut view = desk_tab("v", false);
+        view["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
+        let (control, asked) = rig_with(
+            82920 + index as u64,
+            desk_state(vec![view]),
+            move |method, args, _| match method {
+                "stored" if args["device"] == "d1" && args["forAgents"] == true => {
+                    if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        match mode {
+                            "blip" => return Err("[remote_offline] interrupted".into()),
+                            "indexing" => return Ok(json!([])),
+                            _ => {}
+                        }
+                    }
+                    Ok(json!([{"id":DESK_ID,"path":DESK_PATH,"hidden":mode=="hidden"}]))
+                }
+                "command" if args["command"]["forAgentsSession"] == DESK_PATH => Ok(json!({
+                    "success":true,"forAgentsVerified":DESK_PATH,
+                    "data":{"messages":[{"role":"assistant","content":"owner confirmed"}],"totalMessages":1}
+                })),
+                other => main_of(other, args),
+            },
+        );
+        let result = control
+            .run(
+                "a",
+                "momo_session_result",
+                json!({
+                    "session":"v", "wait":true, "timeout_seconds":10
+                }),
+                None,
+            )
+            .await;
+        assert_eq!(result.is_error, mode == "hidden", "{mode}: {}", result.text);
+        assert!(!result.text.contains("private cache"));
+        if mode == "hidden" {
+            assert!(result.text.contains("hid this session"));
+            assert!(names(&asked, "command").is_empty());
+        } else {
+            assert!(result.text.contains("owner confirmed"), "{}", result.text);
+        }
+        assert_eq!(
+            names(&asked, "stored").len(),
+            if mode == "hidden" { 1 } else { 2 }
+        );
+        assert_eq!(control.mem().collected.contains("v"), mode != "hidden");
+        control.host.port().close();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn paired_wait_does_not_collect_or_disclose_an_unsaved_turn_at_timeout() {
+    let mut view = desk_tab("v", false);
+    view["sessionPath"] = Value::Null;
+    view["status"] = json!("running");
+    view["busy"] = json!(true);
+    view["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
+    let (control, asked) = rig_with(82923, desk_state(vec![view]), |method, args, _| {
+        main_of(method, args)
+    });
+    let result = control
+        .run(
+            "a",
+            "momo_session_result",
+            json!({"session":"v","wait":true,"timeout_seconds":1}),
+            None,
+        )
+        .await;
+    assert!(
+        !result.is_error && result.text.contains("0/1 finished"),
+        "{}",
+        result.text
+    );
+    assert!(!result.text.contains("private cache") && !result.text.contains("Report gap"));
+    assert!(!control.mem().collected.contains("v"));
+    assert!(names(&asked, "command").is_empty());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn paired_wait_preserves_only_worker_liveness_before_indexing() {
+    let mut view = desk_tab("v", false);
+    view["autoClosable"] = json!(true);
+    view["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
+    let (control, asked) = rig_with(82924, desk_state(vec![view]), |method, args, _| {
+        if method == "command" && args["command"]["type"] == "get_state" {
+            return Ok(json!({"success":true,"data":{
+                "isStreaming":true,"isSettled":false,"queuedMessageCount":1,
+                "activeTool":{"name":"private tool","arguments":{"text":"private"}},
+                "model":{"id":"private","provider":"test"}
+            }}));
+        }
+        main_of(method, args)
+    });
+    let tab = control.host.state().tabs[1].clone();
+    let session = control.session_state(&tab).await;
+    let state = session.state.unwrap();
+    assert!(state.is_streaming && state.is_settled == Some(false));
+    assert_eq!(state.queued_message_count, Some(1.0));
+    assert!(state.active_tool.is_none() && state.model.is_none());
+    assert!(session.last.is_none() && session.step.is_none());
+    let result = control
+        .run("a", "momo_session_result", json!({"session":"v"}), None)
+        .await;
+    assert!(
+        result.is_error && !result.text.contains("private"),
+        "{}",
+        result.text
+    );
+    assert!(
+        names(&asked, "command")
+            .iter()
+            .all(|a| a["command"] == json!({"type":"get_state","brief":true}))
+    );
+    control.host.port().close();
+}

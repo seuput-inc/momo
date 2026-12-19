@@ -34,7 +34,7 @@ use super::host::Deadline;
 use super::js::{cut, number, one_line};
 use super::pace::{Pace, pace_short};
 use super::ptc::{self, OpStatus};
-use super::resolve::DeviceScope;
+use super::resolve::{DeviceScope, VisibilityFailure};
 use super::text::{
     LIST_DEFAULT_ROWS, SUMMARY_CHARS, current_step, label, open_elsewhere_text, open_in_text,
     render_page, response_data, saved_id_of_path, stale_cursor_note, stored_title, todo_progress,
@@ -699,9 +699,22 @@ impl AgentControl {
         caller: &ControlTab,
         tab: &ControlTab,
         per_answer: usize,
+        waiting: bool,
     ) -> R<Summary> {
         self.refuse_hidden(tab, caller)?;
-        let mut session = self.checked_session_state(tab).await?;
+        let mut session = match self.checked_session_state(tab).await {
+            Ok(session) => session,
+            Err(VisibilityFailure::Unconfirmed(_)) if waiting && tab.device.is_some() => {
+                return Ok(Summary {
+                    settled: false,
+                    text: format!(
+                        "[{}]: waiting for the host to confirm visibility.",
+                        tab.tab_id
+                    ),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
         let state = self.host.state();
         let line = self.state_line(&state, tab, &session);
         // An asleep tab here on a session its paired host runs: settled as that host's tab is.
@@ -855,6 +868,7 @@ impl AgentControl {
         deadline: Instant,
         per_answer: usize,
     ) -> R<String> {
+        let waiting = args.wait == Some(true);
         let arrived_before = self.arrivals(&caller.tab_id);
         loop {
             // Created before the state is read: an arrival from here on wakes the pause below.
@@ -883,7 +897,7 @@ impl AgentControl {
                         join::boxed(async move {
                             match target {
                                 Some(Target::Tab(tab)) => {
-                                    self.session_summary(caller, tab, per_answer).await
+                                    self.session_summary(caller, tab, per_answer, waiting).await
                                 }
                                 _ => Ok(saved.get(id).cloned().unwrap_or(Summary {
                                     settled: true,
@@ -904,7 +918,6 @@ impl AgentControl {
                 done == summaries.len()
             };
             let timed_out = Instant::now() >= deadline;
-            let waiting = args.wait == Some(true);
             // A steer or report reached the waiting session: the call ends so it is read at its next step.
             let woken =
                 waiting && !ready && !timed_out && self.arrivals(&caller.tab_id) > arrived_before;

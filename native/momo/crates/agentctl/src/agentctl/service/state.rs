@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use super::AgentControl;
 use super::host::{Deadline, HostState};
 use super::js::{one_line, trim};
+use super::resolve::VisibilityFailure;
 use super::text::{
     ask_title, current_step, elapsed_text, live_activity, open_in_text, tool_activity_label,
     transcript_ending, transcript_page,
@@ -171,10 +172,36 @@ impl AgentControl {
         response.success.then_some(response.data).flatten()
     }
 
-    /// `#state`: `get_state`, the last assistant text and, while a turn runs, the tail of its transcript, each with
-    /// `state_timeout_ms` and a failure read as nothing. A hidden session, or one whose omp is not up, says nothing.
+    async fn brief(&self, tab: &ControlTab) -> Option<SessionStateInfo> {
+        self.state_data(tab, json!({ "type": "get_state", "brief": true }))
+            .await
+            .and_then(|data| serde_json::from_value(data).ok())
+    }
+
+    /// Internal worker retirement needs the lane's busy flags even before
+    /// the owner's catalog catches up. No reply, task details or tool arguments
+    /// are supplied by this fallback. Agent-facing reads always use the check below.
     pub async fn session_state(&self, tab: &ControlTab) -> SessionState {
-        self.checked_session_state(tab).await.unwrap_or_default()
+        match self.checked_session_state(tab).await {
+            Ok(state) => state,
+            Err(VisibilityFailure::Unconfirmed(_))
+                if tab.auto_closable && tab.device.is_some() && tab.status.is_up() =>
+            {
+                let state = self.brief(tab).await.map(|s| SessionStateInfo {
+                    is_streaming: s.is_streaming,
+                    is_compacting: s.is_compacting,
+                    is_settled: s.is_settled,
+                    queued_message_count: s.queued_message_count,
+                    agent_messages_pending: s.agent_messages_pending,
+                    ..Default::default()
+                });
+                SessionState {
+                    state,
+                    ..Default::default()
+                }
+            }
+            Err(_) => SessionState::default(),
+        }
     }
 
     /// An ordinary viewer's last-text response or a local cache does not prove
@@ -182,20 +209,21 @@ impl AgentControl {
     pub(super) async fn checked_session_state(
         &self,
         tab: &ControlTab,
-    ) -> super::fail::R<SessionState> {
+    ) -> Result<SessionState, VisibilityFailure> {
         if tab.hidden {
             return Ok(SessionState::default());
         }
-        self.host_shows(tab).await?;
-        let brief = || async {
-            self.state_data(tab, json!({ "type": "get_state", "brief": true }))
-                .await
-                .and_then(|data| serde_json::from_value(data).ok())
-        };
+        self.check_owner(tab).await?;
+        self.visible_session_state(tab)
+            .await
+            .map_err(VisibilityFailure::Unconfirmed)
+    }
+
+    async fn visible_session_state(&self, tab: &ControlTab) -> super::fail::R<SessionState> {
         if tab.device.is_some() && tab.status.is_up() {
             // Retain the work/settlement flags. Release them only with the
             // owner's subsequent confirmation of this same session.
-            let state = brief().await;
+            let state = self.brief(tab).await;
             let response = self
                 .transcript_command(
                     tab,
@@ -245,7 +273,7 @@ impl AgentControl {
         }
         let call = |command| self.state_data(tab, command);
         let (state_info, last, page) = tokio::join!(
-            brief(),
+            self.brief(tab),
             call(json!({ "type": "get_last_assistant_text" })),
             async {
                 if tab.busy {

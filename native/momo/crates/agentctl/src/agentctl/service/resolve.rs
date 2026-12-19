@@ -27,6 +27,24 @@ use crate::agent::{AdapterRegistry, registry::DEFAULT_PREFERENCE_ORDER};
 use crate::agentctl::journal::send_outbox::receiver_key;
 use crate::agentctl::journal::session_fates::{FateState, FatedSession, SessionFate, fate_by};
 
+const HIDDEN_SESSION: &str = "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.";
+
+/// Only an explicit denial ends a paired result wait immediately. A missing
+/// first-turn file or an unavailable owner cannot authorize any content.
+pub(super) enum VisibilityFailure {
+    Hidden,
+    Unconfirmed(Fail),
+}
+
+impl From<VisibilityFailure> for Fail {
+    fn from(failure: VisibilityFailure) -> Self {
+        match failure {
+            VisibilityFailure::Hidden => Self::Tool(HIDDEN_SESSION.into()),
+            VisibilityFailure::Unconfirmed(error) => error,
+        }
+    }
+}
+
 /// Which computer a lookup is about: `None` any, `Some(None)` this one (`null`), `Some(Some(device))` that host.
 pub type DeviceScope = Option<Option<ControlDevice>>;
 
@@ -326,9 +344,7 @@ impl AgentControl {
     /// `#refuseHidden`.
     pub fn refuse_hidden(&self, target: &ControlTab, caller: &ControlTab) -> R<()> {
         if target.hidden && target.tab_id != caller.tab_id {
-            return fail(
-                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
-            );
+            return fail(HIDDEN_SESSION);
         }
         Ok(())
     }
@@ -337,32 +353,34 @@ impl AgentControl {
     /// anything of it is read, the host's agents' listing must list its session as one agents may see. A host that
     /// cannot say so now (offline, its index not read yet, an older host, a session it does not list) fails closed.
     pub async fn host_shows(&self, tab: &ControlTab) -> R<()> {
+        self.check_owner(tab).await.map_err(Into::into)
+    }
+
+    pub(super) async fn check_owner(&self, tab: &ControlTab) -> Result<(), VisibilityFailure> {
         let Some(device) = tab.device.as_deref() else {
             return Ok(());
         };
         let where_ = label_of_device(tab);
+        let unknown = |message| VisibilityFailure::Unconfirmed(Fail::Tool(message));
         let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) else {
-            return fail(format!(
+            return Err(unknown(format!(
                 "{where_} has not said which saved session this tab holds, so whether its user lets agents see it is not known; nothing was read."
-            ));
+            )));
         };
         let handle = super::work::effective_native_handle(tab, path);
         let journal = super::sessions::native_history_ref(path, handle.as_ref());
         let path = journal.as_deref().unwrap_or(path);
-        let rows = self.host.stored_rows(Some(device), None, true).await.map_err(|error| {
-            Fail::Tool(format!(
+        let rows = self.over_link(Some(device), || self.host.stored_rows(Some(device), None, true))
+            .await.map_err(|error| unknown(format!(
                 "{where_} could not say whether its user lets agents see this session ({}); nothing was read. Try again in a moment.",
                 error.message()
-            ))
-        })?;
+            )))?;
         match rows.iter().find(|row| row.path == path) {
             Some(row) if !row.hidden => Ok(()),
-            Some(_) => fail(
-                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
-            ),
-            None => fail(format!(
+            Some(_) => Err(VisibilityFailure::Hidden),
+            None => Err(unknown(format!(
                 "{where_} does not list this session among those agents may see; nothing was read."
-            )),
+            ))),
         }
     }
 
@@ -370,9 +388,9 @@ impl AgentControl {
     /// remembered row, whose `hidden` was true only when it closed. It must be listed now and not hidden from agents;
     /// an index that cannot say (not read yet, offline, an older host) fails closed.
     pub async fn stored_shows(&self, row: &StoredSession) -> R<()> {
+        let device = row.device.as_deref();
         let rows = self
-            .host
-            .stored_rows(row.device.as_deref(), None, true)
+            .over_link(device, || self.host.stored_rows(device, None, true))
             .await
             .map_err(|error| {
                 Fail::Tool(format!(
@@ -384,9 +402,7 @@ impl AgentControl {
         let path = journal.as_deref().unwrap_or(&row.path);
         match rows.iter().find(|entry| entry.path == path) {
             Some(entry) if !entry.hidden => Ok(()),
-            Some(_) => fail(
-                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
-            ),
+            Some(_) => fail(HIDDEN_SESSION),
             None => fail("This session is not among those agents may see now."),
         }
     }
