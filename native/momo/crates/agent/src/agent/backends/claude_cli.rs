@@ -29,7 +29,6 @@ use crate::agent::parsers::claude_stream::ClaudeStreamParser;
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalMode, BackendId, InstalledBackend,
     ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec, TurnFinishReason, TurnInput,
-    resumed_prompt,
 };
 
 fn claude_user_message(prompt: &str, attachments: &[crate::agent::TurnAttachment]) -> Value {
@@ -597,41 +596,6 @@ impl Drop for TurnEndGuard {
     }
 }
 
-/// The instructions a conversation holds and the ones the turn in flight carries (`ClaudeSessionRuntime::instructions`).
-#[derive(Default)]
-struct Instructions {
-    held: StdMutex<Option<String>>,
-    carried: StdMutex<Option<String>>,
-}
-
-impl Instructions {
-    /// Stage the full instructions even if only a changed note rides ahead of the prompt.
-    fn message(
-        &self,
-        text: Option<&str>,
-        resumed: bool,
-        memory_start: Option<usize>,
-        prompt: String,
-    ) -> String {
-        let Some(text) = text else {
-            return prompt;
-        };
-        *self.carried.relock() = Some(text.to_owned());
-        if resumed {
-            resumed_prompt(text, self.held.relock().as_deref(), memory_start, prompt)
-        } else {
-            prompt
-        }
-    }
-
-    fn settle(&self, delivered: bool) {
-        let carried = self.carried.relock().take();
-        if let Some(text) = carried.filter(|_| delivered) {
-            *self.held.relock() = Some(text);
-        }
-    }
-}
-
 /// Only the lane's generation-tagged turns have a live channel for additional input.
 struct ClaudeInput {
     turn_gen: u64,
@@ -654,10 +618,6 @@ struct ClaudeSessionRuntime {
     approval_mode: StdMutex<ApprovalMode>,
     /// R8 P1-6: Prior conversation history handed off on fresh thread after account switch.
     pending_handoff_history: StdMutex<Vec<crate::agent::types::HistoryMessage>>,
-    /// The standing instructions the conversation holds: the ones its first turn appended, or ones a delivered turn
-    /// carried ahead of its message. A `--resume`d conversation answers from its first ones, so changed ones (a bot's
-    /// edited rules, its MEMORY.md) ride the next turn's message, as on Codex (`bot_rules.rs`).
-    instructions: Instructions,
     stream_idle_timeout: Duration,
     tool_idle_timeout: Duration,
     background_idle_timeout: Duration,
@@ -696,9 +656,6 @@ impl ClaudeSessionRuntime {
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
-        if let AgentEvent::TurnFinished { reason, .. } = event {
-            self.instructions.settle(reason.delivered());
-        }
         self.journal.observe_event(event, turn_gen)
     }
 }
@@ -859,7 +816,6 @@ impl AgentAdapter for ClaudeCliAdapter {
                 active_turn_task: StdMutex::new(None),
                 approval_mode: StdMutex::new(initial_mode),
                 pending_handoff_history: StdMutex::new(handoff_history),
-                instructions: Instructions::default(),
                 stream_idle_timeout,
                 tool_idle_timeout,
                 background_idle_timeout,
@@ -905,6 +861,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 .filter(|id| !is_pending_native_id(id));
             let launch = async {
                 let instructions = claude_instructions(&runtime.spec, Some(&input))
+                    .filter(|_| resume_id.is_none())
                     .map(InstructionsFile::write)
                     .transpose()?;
                 let mut turn_spec = runtime.spec.clone();
@@ -980,10 +937,10 @@ impl AgentAdapter for ClaudeCliAdapter {
                 let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
                 let effective_prompt =
                     crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
-                let effective_prompt = runtime.instructions.message(
+                let effective_prompt = runtime.journal.instructions.relock().message(
                     claude_instructions(&runtime.spec, Some(&input)),
                     resume_id.is_some(),
-                    input.memory_start,
+                    &input,
                     effective_prompt,
                 );
                 let mut stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
@@ -1582,60 +1539,6 @@ mod tests {
         );
         assert!(!plain.iter().any(|arg| arg.starts_with("--disallowedTools")));
         assert!(!plain.iter().any(|arg| arg == "--strict-mcp-config"));
-    }
-
-    /// A resumed conversation answers from its first instructions: changed ones ride ahead of the next message until a
-    /// turn carrying them is delivered, and unchanged ones never repeat.
-    #[test]
-    fn changed_instructions_ride_the_next_message_of_a_resumed_conversation() {
-        let instructions = Instructions::default();
-        // A new conversation takes them through `--append-system-prompt-file` alone.
-        assert_eq!(
-            instructions.message(Some("rules v1"), false, None, "hi".into()),
-            "hi"
-        );
-        instructions.settle(true);
-        assert_eq!(
-            instructions.message(Some("rules v1"), true, None, "again".into()),
-            "again"
-        );
-        instructions.settle(true);
-        assert_eq!(
-            instructions.message(Some("rules v2"), true, None, "next".into()),
-            "rules v2\n\nnext"
-        );
-        // Not delivered: the next turn carries them again.
-        instructions.settle(false);
-        assert_eq!(
-            instructions.message(Some("rules v2"), true, None, "retry".into()),
-            "rules v2\n\nretry"
-        );
-        instructions.settle(true);
-        assert_eq!(
-            instructions.message(Some("rules v2"), true, None, "later".into()),
-            "later"
-        );
-        assert_eq!(
-            instructions.message(None, true, None, "plain".into()),
-            "plain"
-        );
-    }
-
-    #[test]
-    fn a_changed_memory_note_is_retried_without_repeating_the_bot_rules() {
-        let instructions = Instructions::default();
-        let send = |memory: &str| {
-            let prefix = "bot rules\n\n";
-            let full = format!("{prefix}[notes]\n{memory}");
-            instructions.message(Some(&full), true, Some(prefix.len()), "go".into())
-        };
-        assert_eq!(send("first"), "bot rules\n\n[notes]\nfirst\n\ngo");
-        instructions.settle(true);
-        assert_eq!(send("next"), "[notes]\nnext\n\ngo");
-        instructions.settle(false);
-        assert_eq!(send("next"), "[notes]\nnext\n\ngo");
-        instructions.settle(true);
-        assert_eq!(send("next"), "go");
     }
 
     #[test]
@@ -2688,7 +2591,6 @@ cat >/dev/null
             active_turn_task: StdMutex::new(None),
             approval_mode: StdMutex::new(ApprovalMode::Ask),
             pending_handoff_history: StdMutex::new(Vec::new()),
-            instructions: Instructions::default(),
             stream_idle_timeout: DEFAULT_STREAM_IDLE_TIMEOUT,
             tool_idle_timeout: DEFAULT_TOOL_IDLE_TIMEOUT,
             background_idle_timeout: DEFAULT_BACKGROUND_IDLE_TIMEOUT,

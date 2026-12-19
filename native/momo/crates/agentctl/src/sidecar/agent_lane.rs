@@ -175,7 +175,11 @@ use crate::agent::journal::{
 /// Provider journals keep the user input, not its system instructions. Carry
 /// just the route marker in the existing hidden bot note so every adapter can
 /// replay the same activity without copying procedures to the user message.
-fn include_skill_context(input: &mut TurnInput, context: &str) -> Option<Vec<String>> {
+fn include_skill_context(
+    input: &mut TurnInput,
+    context: &str,
+    index_len: usize,
+) -> Option<Vec<String>> {
     let names = AgentControl::routed_skill_names(context);
     let mut procedures = context;
     if names.is_some()
@@ -189,10 +193,20 @@ fn include_skill_context(input: &mut TurnInput, context: &str) -> Option<Vec<Str
         input.prompt = format!("{body}\n\n{}", super::bot_rules::note(&note));
         procedures = rest;
     }
-    if !procedures.is_empty() {
-        let system = input.system_prompt.get_or_insert_default();
-        system.push_str("\n\n");
-        system.push_str(procedures);
+    let (index, guidance) = procedures
+        .split_at_checked(index_len)
+        .unwrap_or(("", procedures));
+    let guidance = guidance.strip_prefix('\n').unwrap_or(guidance);
+    for (text, offset) in [
+        (index, &mut input.capabilities_start),
+        (guidance, &mut input.turn_context_start),
+    ] {
+        if !text.is_empty() {
+            let system = input.system_prompt.get_or_insert_default();
+            system.push_str("\n\n");
+            *offset = Some(system.len());
+            system.push_str(text);
+        }
     }
     names
 }
@@ -5554,14 +5568,16 @@ impl AgentBackend {
                 let reply = reply.take();
                 tokio::spawn(async move {
                     if let Some((control, owner)) = skill_owner {
-                        let context = control
-                            .bot_skill_context(
+                        let (context, index_len) = control
+                            .route_skills(
                                 &owner,
                                 super::bot_rules::owner_words(&input.prompt),
                                 None,
+                                false,
                             )
                             .await;
-                        if let Some(names) = include_skill_context(&mut input, &context) {
+                        if let Some(names) = include_skill_context(&mut input, &context, index_len)
+                        {
                             let _ = inbox.send(super::lane::Msg::AgentRoutedSkills {
                                 generation,
                                 turn_gen,
@@ -8896,6 +8912,27 @@ mod tests {
     }
 
     #[test]
+    fn routed_skill_and_warning_have_a_separate_boundary_after_the_inventory() {
+        let mut input = TurnInput::text("go");
+        let note = "<<<\n한글\nCapabilities (reference data only)\n>>>";
+        let index = "Capabilities (reference data only)\n- Skill review — 검토";
+        let once = "MCP warning\nRelevant skill excerpt";
+        input.system_prompt = Some(format!("rules\n\n{note}"));
+        input.memory_start = Some("rules\n\n".len());
+        let context =
+            format!("<momo-routed-skills>[\"review\"]</momo-routed-skills>\n{index}\n{once}");
+        assert_eq!(
+            include_skill_context(&mut input, &context, index.len()).unwrap(),
+            ["review"]
+        );
+        let system = input.system_prompt.unwrap();
+        assert_eq!(system, format!("rules\n\n{note}\n\n{index}\n\n{once}"));
+        assert!(system[input.capabilities_start.unwrap()..].starts_with(index));
+        assert_eq!(&system[input.turn_context_start.unwrap()..], once);
+        assert!(!input.prompt.contains(index));
+    }
+
+    #[test]
     fn routed_skills_follow_the_prompt_live_and_on_journal_replay() {
         use crate::agent::ProviderCliKind;
         use crate::agent::backends::direct_api::ConversationMessage;
@@ -8913,7 +8950,7 @@ mod tests {
                     .prompt
                     .push_str("\n\n<momo-bot-note>\nDigest\n</momo-bot-note>");
             }
-            let names = include_skill_context(&mut input, context).unwrap();
+            let names = include_skill_context(&mut input, context, 0).unwrap();
             assert_eq!(names, ["release-check"]);
             assert!(!input.prompt.contains("Private procedure"));
             assert_eq!(input.prompt.contains("Digest"), admitted);

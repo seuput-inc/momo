@@ -977,7 +977,12 @@ async fn capabilities_golden_l0_and_missing_server() {
     let response = control
         .bot_skill_context(owner, "Mobbin으로 찾아줘", None)
         .await;
-    assert!(response.contains("momo_session_open") && response.contains("momo-mobile-emulator"));
+    assert!(response.contains("momo_find") && response.contains("momo-mobile-emulator"));
+    assert!(!response.contains("- Tool "));
+    let (next, len) = control.route_skills(owner, "hello", None, false).await;
+    assert_eq!(next.len(), len);
+    assert!(response.starts_with(&next));
+    assert!(!next.contains("Settings › Extensions › MCP"));
     assert_eq!(
         response
             .lines()
@@ -2413,6 +2418,33 @@ async fn builtin_and_user_names_resolve_to_the_most_local_skill() {
         .await;
         assert_eq!(builtin["skills"][0]["name"], "ponytail");
     }
+}
+
+#[tokio::test]
+async fn slash_skill_keeps_the_same_inventory_between_ordinary_turns() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    control.set_builtin_packs(bundled_packs);
+    let owner = &control.host.state().tabs[1];
+    let (first, len) = control.route_skills(owner, "hello", None, false).await;
+    assert_eq!(first.len(), len);
+    assert!(first.contains("- Skill wizard ") && first.contains("- Skill ponytail-review "));
+    let (routed, routed_len) = control
+        .route_skills(owner, "/ponytail-review", None, false)
+        .await;
+    assert_eq!(
+        AgentControl::routed_skill_names(&routed).unwrap(),
+        ["ponytail-review"]
+    );
+    let (_, body) = routed.split_once('\n').unwrap();
+    assert_eq!(routed_len, len);
+    let (inventory, once) = body.split_at(routed_len);
+    assert_eq!(inventory, first);
+    assert!(once.contains("Relevant skill excerpt") && once.contains("ponytail-review"));
+    let (last, last_len) = control
+        .route_skills(owner, "hello again", None, false)
+        .await;
+    assert_eq!((last, last_len), (first, len));
 }
 
 #[tokio::test]

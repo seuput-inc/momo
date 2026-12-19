@@ -16,7 +16,7 @@ import { ompPackageRoot, systemOmp } from "./omp-runtime";
 
 const REPO = path.join(__dirname, "../..");
 const RULES = path.join(REPO, ".momo/rules");
-const AGENTS_MD_MAX_BYTES = 64 * 1024;
+const AGENTS_MD_MAX_BYTES = 32 * 1024;
 const agents = readFileSync(path.join(REPO, "AGENTS.md"), "utf8");
 const ruleNames = readdirSync(RULES)
 	.filter(file => file.endsWith(".md"))
@@ -24,8 +24,46 @@ const ruleNames = readdirSync(RULES)
 	.sort();
 
 describe("AGENTS.md and the area rules", () => {
-	it("keeps AGENTS.md under 64 KB", () => {
+	it("fits the full project instructions in the first 32 KiB", () => {
 		expect(Buffer.byteLength(agents)).toBeLessThan(AGENTS_MD_MAX_BYTES);
+	});
+
+	it("keeps safety, user data, Git, integration and verification rules in the initial instructions", () => {
+		const initial = Buffer.from(agents).subarray(0, AGENTS_MD_MAX_BYTES).toString();
+		for (const rule of [
+			"Before changing a file an area covers",
+			"Never commit a secret",
+			"Keep paired permissions explicit",
+			"A deleted session never comes back",
+			"Use the shared atomic writer",
+			"A full disk never throws",
+			"vitest-real-home-guard",
+			"Every push runs the pre-push gate",
+			"Heavy checks run on GitHub",
+			"withoutGitSelectors",
+			"Only the integration owner pushes",
+			"never bypass a required interactive safety control",
+			"Only the release owner promotes",
+			"merge back into `dev`",
+			"Never replace the certificate",
+			"never `dangerouslySetInnerHTML`",
+			"A new caller that opens a model-supplied path goes through it",
+		]) {
+			expect(initial).toContain(rule);
+		}
+	});
+
+	it("keeps area-specific requirements discoverable by file", () => {
+		for (const [name, glob, text] of [
+			["stock-integration", "resources/gui-bridge/**", "One omp layer"],
+			["brand-packaging", "resources/brand/**", "bun run gen:icons"],
+			["build-checks", "scripts/lint-*", "lint-unhandled"],
+			["renderer-conventions", "src/renderer/**", "controls-ok"],
+		]) {
+			const rule = readFileSync(path.join(RULES, `${name}.md`), "utf8");
+			expect(rule).toContain(`  - "${glob}"`);
+			expect(rule).toContain(text);
+		}
 	});
 
 	it("lists every area rule in AGENTS.md, and no rule that does not exist", () => {
