@@ -15,7 +15,8 @@
 # one (Linux, macOS arm64, Windows). This is the whole release gate (what
 # `bun run gate` runs locally), all of it starting right after `prepare`:
 # `build` builds the app bundle (`out/`) once and uploads it; `static` runs
-# types, Biome and the surface policy. Two renderer and two tooling shards run alongside
+# types, Biome and the surface policy. Two renderer shards and eight tooling jobs
+# (six stock and two shard jobs) run alongside
 # Momo's own Rust (fmt, clippy, `cargo test`, with three Windows unit groups
 # and momo-core's unit tests on the Windows and macOS integration legs)
 # on Linux, Windows and macOS arm64; single-producer `bins-linux`, `bins-mac` and
