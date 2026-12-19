@@ -644,7 +644,7 @@ describe("BotChats row context menu", () => {
 		const current = "thread_after";
 		const backend = { kind: "provider_cli", provider: "codex" } as const;
 		const resumeHandle = { backend, nativeId: current };
-		function setup(device: string | undefined, phase: "tab" | "feed" | "settled" | "before") {
+		function setup(device: string | undefined, phase: "tab" | "feed" | "settled" | "before", title = "Switching") {
 			const moved = phase === "tab" || phase === "settled";
 			const updated = phase === "feed" || phase === "settled";
 			const target = {
@@ -660,7 +660,7 @@ describe("BotChats row context menu", () => {
 				kind: "agent",
 				status: "ready",
 				unreadDone: false,
-				title: "Switching",
+				title,
 				...(moved
 					? { sessionPath: current, backend, resumeHandle }
 					: { sessionPath: old, backend: { kind: "omp" } }),
@@ -697,6 +697,34 @@ describe("BotChats row context menu", () => {
 			);
 		};
 
+		async function mountBeforeHandoff(device: string | undefined) {
+			setup(device, "before");
+			await act(async () =>
+				root.render(
+					<I18nProvider>
+						<ListedBotChats />
+					</I18nProvider>,
+				),
+			);
+		}
+
+		it.each([undefined, "studio"])(
+			"does not save an untouched title over the new chat title (device=%s, d6 #881)",
+			async device => {
+				await mountBeforeHandoff(device);
+				await rightClick(chat());
+				await choose(translate("bots.chats.rename"));
+				act(() => {
+					setup(device, "settled", "Current B");
+				});
+				expect(field()?.getAttribute("value")).toBe("Switching");
+				await save();
+				expect(window.omp.sessions.rename).not.toHaveBeenCalled();
+				expect(field()).toBeNull();
+				expect(rowOf("Current B")).toBeDefined();
+			},
+		);
+
 		it.each([undefined, "studio"])(
 			"retains a blocked draft for retry after the tab catches up (device=%s, d4 #881)",
 			async device => {
@@ -704,14 +732,7 @@ describe("BotChats row context menu", () => {
 				const prior = { ...sessions[1]!, path: old, device, cwd: "/project", title: "Switching" };
 				vi.mocked(window.omp.sessions.listShared).mockResolvedValue({ version: "1.2", sessions: [prior] });
 				vi.mocked(window.omp.sessions.list).mockResolvedValue([prior]);
-				setup(device, "before");
-				await act(async () =>
-					root.render(
-						<I18nProvider>
-							<ListedBotChats />
-						</I18nProvider>,
-					),
-				);
+				await mountBeforeHandoff(device);
 				await edit();
 				const input = field();
 				act(() => {

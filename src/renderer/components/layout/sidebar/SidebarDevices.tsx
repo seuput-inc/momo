@@ -580,7 +580,7 @@ function DeviceSessions({
 	// Where the open row menu stood: the Move to project… list opens in its place.
 	const menuAnchor = useRef({ x: 0, y: 0 });
 	const [moveMenu, setMoveMenu] = useState<{ session: DeviceSession; x: number; y: number } | null>(null);
-	const [renamingPath, setRenamingPath] = useState<string | null>(null);
+	const [renaming, setRenaming] = useState<{ path: string; initialName: string } | null>(null);
 	const [renameDraft, setRenameDraft] = useState("");
 	const allTabs = useTabsStore(state => state.tabs);
 	const activeTabId = useTabsStore(state => state.activeTabId);
@@ -1051,13 +1051,14 @@ function DeviceSessions({
 		if (store?.getState().sessionId === session.id) store.setState({ sessionName: name });
 	};
 	const startRename = (session: DeviceSession) => {
-		setRenameDraft(sessionDisplayTitle(session, ""));
-		setRenamingPath(session.path);
+		const initialName = sessionDisplayTitle(session, "");
+		setRenameDraft(initialName);
+		setRenaming({ path: session.path, initialName });
 	};
 	const commitRename = (session: DeviceSession, value: string) => {
-		setRenamingPath(null);
+		setRenaming(null);
 		const name = value.trim();
-		if (!name || name === session.title) return;
+		if (!renaming || !name || name === renaming.initialName.trim()) return;
 		renameSession(session.path, name).then(
 			() => showName(session, name),
 			error => toastError({ title: t("sidebar.renameFailed"), error }),
@@ -1279,10 +1280,10 @@ function DeviceSessions({
 			indexed ? t("sidebar.untitled") : t("sidebar.newSession"),
 		);
 		const title = combinedTitle(titleParts);
-		if (renamingPath === session.path) {
+		if (renaming?.path === session.path) {
 			const rovingKey = `device-session:${host.deviceId}:${session.path}`;
 			const stopRenaming = () => {
-				setRenamingPath(null);
+				setRenaming(null);
 				// The field unmounts: the row takes focus back.
 				requestAnimationFrame(() =>
 					document.querySelector<HTMLElement>(`[data-roving-item="${CSS.escape(rovingKey)}"]`)?.focus(),

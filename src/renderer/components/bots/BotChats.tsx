@@ -48,7 +48,13 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const tabs = useTabsStore(s => s.tabs);
 	const closedTabs = useTabsStore(s => s.closedTabs);
 	const [query, setQuery] = useState("");
-	const [renaming, setRenaming] = useState<{ bot: Bot; path: string; name: string; failedName?: string } | null>(null);
+	const [renaming, setRenaming] = useState<{
+		bot: Bot;
+		path: string;
+		initialName: string;
+		name: string;
+		failedName?: string;
+	} | null>(null);
 	const editing = editingBotChat(bot, renaming);
 	const { askDelete, deleteDialog } = useBotChatDelete();
 	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
@@ -72,7 +78,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const commitRename = (via: "enter" | "blur") => {
 		if (!renaming) return;
 		const name = renaming.name.trim();
-		if (!name) return setRenaming(null);
+		if (!name || name === renaming.initialName.trim()) return setRenaming(null);
 		const target = currentBotChat(renaming.bot, renaming.path);
 		if (!target || target.home) {
 			if (via === "enter" || renaming.failedName !== name) {
@@ -114,7 +120,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 				icon: Pencil,
 				onSelect: () => {
 					const session = all.find(row => row.path === path);
-					setRenaming({ bot, path, name: session ? sessionDisplayTitle(session, "") : "" });
+					const initialName = session ? sessionDisplayTitle(session, "") : "";
+					setRenaming({ bot, path, initialName, name: initialName });
 				},
 			},
 			{

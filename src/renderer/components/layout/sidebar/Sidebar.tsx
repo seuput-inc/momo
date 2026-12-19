@@ -560,6 +560,7 @@ export function Sidebar({
 	const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
 	const [rename, setRename] = useState<{
 		key: string;
+		initialName: string;
 		chat?: { bot: BotRecord; path: string };
 		failedName?: string;
 	} | null>(null);
@@ -1455,8 +1456,9 @@ export function Sidebar({
 
 	const startRename = (session: SessionInfo, bot?: BotRecord) => {
 		if (!session.device && botRows.isHome(session.path)) return;
-		setRenameDraft(sessionDisplayTitle(session, ""));
-		setRename({ key: sessionRowKey(session), chat: bot && { bot, path: session.path } });
+		const initialName = sessionDisplayTitle(session, "");
+		setRenameDraft(initialName);
+		setRename({ key: sessionRowKey(session), initialName, chat: bot && { bot, path: session.path } });
 	};
 	const chatMenu = useBotChatMenu(startRename);
 	const commitRename = (
@@ -1467,10 +1469,11 @@ export function Sidebar({
 		bot?: BotRecord,
 	) => {
 		const name = value.trim();
-		const changed = name && name !== session.title;
-		const target = bot && rename?.chat && currentBotChat(rename.chat.bot, rename.chat.path);
+		if (!rename) return;
+		const changed = name && name !== rename.initialName.trim();
+		const target = bot && rename.chat && currentBotChat(rename.chat.bot, rename.chat.path);
 		if (changed && bot && (!target || target.home)) {
-			if (rename && (via === "enter" || rename.failedName !== name)) {
+			if (via === "enter" || rename.failedName !== name) {
 				setRename({ ...rename, failedName: name });
 				toast({ variant: "error", message: t("sidebar.renameFailed") });
 			}

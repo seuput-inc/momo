@@ -4794,20 +4794,11 @@ describe("Sidebar device sections", () => {
 		});
 
 		const draftInput = () => container.querySelector('[data-bot-chats="ada"] input');
-		async function startDriftedRename(paired: boolean) {
+		async function startDriftedRename(paired: boolean, fromProject = false) {
 			const { w, omp } = await openAda(paired);
 			const ada = w.bots[0]!;
 			const old = w.botRows[1]!;
 			const current = "thread_current";
-			await rightClick(rowFor(old.title!), 55, 76);
-			await fire(menuItem(translate("sidebar.rename")), "onClick");
-			const input = draftInput()!;
-			expect(input).toBeTruthy();
-			act(() =>
-				reactProps<{ onChange: (event: { target: { value: string } }) => void }>(input).onChange({
-					target: { value: "Draft" },
-				}),
-			);
 			const moveFeed = () =>
 				useBotsStore.setState({
 					state: {
@@ -4817,15 +4808,90 @@ describe("Sidebar device sections", () => {
 				});
 			const moveTab = () =>
 				useTabsStore.setState(({ tabs }) => ({
-					tabs: tabs.map(tab => (tab.id === "t-bot-open" ? { ...tab, sessionPath: current } : tab)),
+					tabs: tabs.map(tab =>
+						tab.id === "t-bot-open" ? { ...tab, sessionPath: current, title: "Current B" } : tab,
+					),
 				}));
-			return { omp, ada, input, current, moveFeed, moveTab };
+			if (fromProject) {
+				act(() => {
+					useBotsStore.setState({ state: { bots: [{ ...ada, sessions: [ada.home!] }], items: [] } });
+					moveTab();
+				});
+				expect(ownList(paired).paths).toContain(old.path);
+			}
+			await rightClick(rowFor(old.title!), 55, 76);
+			await fire(menuItem(translate("sidebar.rename")), "onClick");
+			const input = container.querySelector(`input[value="${old.title}"]`)!;
+			expect(input).toBeTruthy();
+			const typeDraft = () =>
+				act(() =>
+					reactProps<{ onChange: (event: { target: { value: string } }) => void }>(input).onChange({
+						target: { value: "Draft" },
+					}),
+				);
+			return { omp, ada, input, old, current, moveFeed, moveTab, typeDraft };
 		}
+
+		async function blurRenameInput(input: TestElement) {
+			await act(async () =>
+				reactProps<{ onBlur: (event: { currentTarget: TestElement }) => void }>(input).onBlur({
+					currentTarget: input,
+				}),
+			);
+			await flush();
+		}
+
+		it.each([false, true])(
+			"leaves a changed bot title alone on untouched blur (paired=%s, d6 #881)",
+			async paired => {
+				const { omp, input, old, moveFeed, moveTab } = await startDriftedRename(paired);
+				act(() => {
+					moveTab();
+					moveFeed();
+				});
+				expect(draftInput()?.getAttribute("value")).toBe(old.title);
+				await blurRenameInput(input);
+				expect(omp.sessions.rename).not.toHaveBeenCalled();
+				expect(draftInput()).toBeNull();
+				expect(rowFor("Current B")).toBeTruthy();
+			},
+		);
+
+		it.each([false, true])(
+			"leaves a refreshed project title alone on untouched blur (paired=%s, d6 #881)",
+			async paired => {
+				const { omp, input, old } = await startDriftedRename(paired, true);
+				act(() =>
+					sessionListFeed("global", old.device).store.setState(({ sessions }) => ({
+						sessions: sessions.map(row => (row.path === old.path ? { ...row, title: "Updated" } : row)),
+					})),
+				);
+				expect(input.getAttribute("value")).toBe(old.title);
+				await blurRenameInput(input);
+				expect(omp.sessions.rename).not.toHaveBeenCalled();
+				expect(rowFor("Updated")).toBeTruthy();
+			},
+		);
+
+		it.each([false, true])(
+			"never submits a project draft when the alias removes the row (paired=%s, d6 #881)",
+			async paired => {
+				const { omp, old, moveFeed, typeDraft } = await startDriftedRename(paired, true);
+				typeDraft();
+				expect(container.querySelector('input[value="Draft"]')).toBeTruthy();
+				act(moveFeed);
+				await flush();
+				expect(ownList(paired).paths).not.toContain(old.path);
+				expect(rowFor("Current B")).toBeTruthy();
+				expect(omp.sessions.rename).not.toHaveBeenCalled();
+			},
+		);
 
 		it.each([false, true])(
 			"keeps the draft on the bot row through a confirmed handoff (paired=%s, review #881)",
 			async paired => {
-				const { omp, ada, input, current, moveFeed, moveTab } = await startDriftedRename(paired);
+				const { omp, ada, input, current, moveFeed, moveTab, typeDraft } = await startDriftedRename(paired);
+				typeDraft();
 				act(() => {
 					moveTab();
 					moveFeed();
@@ -4851,7 +4917,8 @@ describe("Sidebar device sections", () => {
 		it.each([false, true])(
 			"retains a blocked bot draft and allows retry after the tab catches up (paired=%s, d4 #881)",
 			async paired => {
-				const { omp, ada, input, current, moveFeed, moveTab } = await startDriftedRename(paired);
+				const { omp, ada, input, current, moveFeed, moveTab, typeDraft } = await startDriftedRename(paired);
+				typeDraft();
 				act(moveFeed);
 				await pressDraftKey("Enter");
 				expect(omp.sessions.rename).not.toHaveBeenCalled();
@@ -4859,11 +4926,7 @@ describe("Sidebar device sections", () => {
 				expect(draftInput() === input).toBe(true);
 				expect(input.getAttribute("value")).toBe("Draft");
 				useToastStore.setState({ toasts: [] });
-				act(() =>
-					reactProps<{ onBlur: (event: { currentTarget: typeof input }) => void }>(input).onBlur({
-						currentTarget: input,
-					}),
-				);
+				await blurRenameInput(input);
 				expect(useToastStore.getState().toasts).toEqual([]);
 				act(moveTab);
 				await pressDraftKey("Enter");
