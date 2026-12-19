@@ -921,8 +921,11 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 					// Every write below goes to this tab's runtime, or (no tab id) to whichever runtime has focus: write
 					// nothing once the tab's runtime was replaced or closed, or a tabless check's focus moved meanwhile.
 					const focusedAtStart = runtime ? null : focusedSessionRuntime();
+					// Nor once the process it asked was replaced: that one's late failure is no miss of the new one's (#877).
+					const sameProcess = currentSessionProcess(statusTabId);
 					const isCurrent = () =>
 						!disposed &&
+						sameProcess() &&
 						(runtime ? sessionRuntime(statusTabId) === runtime : focusedSessionRuntime() === focusedAtStart);
 					const sentAt = performance.now();
 					// A check that failed (a paired host's link dropped or answered late) still owes the tab its read: without
