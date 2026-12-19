@@ -3327,6 +3327,8 @@ export function Sidebar({
 						</div>
 						{/* How the lists sort and whether sleeping rows fold (Orca's Workspace options beside its search). */}
 						<SidebarOptions />
+						{/* A desktop window has no sidebar header of its own (docs/design/title-bar.md). */}
+						{desktopChrome && palette}
 						{/* Once a host is paired every device header ends in its own project button, so the search row's
 						    would be a second one for this device. */}
 						{sectionHosts.length > 0 ? null : (
