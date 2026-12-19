@@ -587,21 +587,26 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 	await withRemotePair({ name: "login", proxy: true, hostEnv }, async ({ host, client, connect, proxy }) => {
 		const a = client.page;
 		const deviceId = await connect();
-		await openHostFolder(a, deviceId, host.profile.project);
+		const tabId = await openHostFolder(a, deviceId, host.profile.project);
 		await expect.poll(() => remoteStatus(a, deviceId), { timeout: 30_000 }).toBe("ready");
 
 		// Settings follow the focused tab: B's models. The sign-in runs on B's omp, A only shows it.
 		const settings = a.locator("[data-settings-page]");
 		await a.keyboard.press("ControlOrMeta+Comma");
 		await settings.locator('[data-settings-section="accounts"]').click();
-		await settings.getByRole("button", { name: "Add a provider" }).click();
 		const anthropic = settings.locator("[data-login-panel]");
-		await settings.locator('button[data-provider-connect="anthropic"]').click();
-		await a
-			.getByRole("dialog")
-			.getByRole("button", { name: en["providers.featured.subscription"], exact: true })
-			.click();
-		await expect(anthropic.locator("[data-login-progress]")).toBeVisible({ timeout: 30_000 });
+		// Closing the Add Account wizard closes its temporary tab. Start on the persistent host tab
+		// so the sign-in outlives Settings. The original RPC can lose its reply when the link drops.
+		const login = a.evaluate(
+			id => window.omp.rpc.commandForTab(id, { type: "login", providerId: "anthropic" }),
+			tabId,
+		);
+		await Promise.race([
+			expect(anthropic.locator("[data-login-progress]")).toBeVisible({ timeout: 30_000 }),
+			login.then(() => {
+				throw new Error("The host login ended before requesting the authorization code");
+			}),
+		]);
 		await expect
 			.poll(async () => (await readRecords(host.profile.record)).some(frame => frame.type === "login"), {
 				timeout: 30_000,
@@ -633,7 +638,6 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 		// Settings open again: the panel shows the sign-in that survived the link, the paste open for B's callback.
 		await a.keyboard.press("ControlOrMeta+Comma");
 		await settings.locator('[data-settings-section="accounts"]').click();
-		await settings.getByRole("button", { name: "Add a provider" }).click();
 		await expect(anthropic.locator("[data-login-progress]")).toHaveText(en["providerList.login.inProgress"] ?? "", {
 			timeout: 30_000,
 		});
@@ -642,6 +646,8 @@ test("a sign-in open on a host's tab when the link drops and returns never becom
 			.fill("http://localhost:54545/callback?code=abc&state=xyz");
 		await anthropic.getByRole("button", { name: "Connect", exact: true }).click();
 		await expect(a.getByText("Signed in to Claude")).toBeVisible({ timeout: 30_000 });
+		expect((await readRecords(host.profile.record)).filter(frame => frame.type === "login")).toHaveLength(1);
+		expect((await readRecords(client.profile.record)).filter(frame => frame.type === "login")).toHaveLength(0);
 		await expect(anthropic.locator("[data-login-progress]")).toHaveCount(0);
 		await expect(prompt).toHaveCount(0);
 		expect(await a.evaluate(() => window.omp.ui.openRequests().then(list => list.map(o => o.request.id)))).toEqual(
