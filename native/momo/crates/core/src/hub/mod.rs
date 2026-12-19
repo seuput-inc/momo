@@ -95,6 +95,8 @@ pub(crate) fn open_desktop(
         &json!({}),
         owner,
     )?;
+    // Every write of a setting, whoever made it: the open sessions follow it (`pool::session_prefs`).
+    open_local(&crate::prefs::KIND, 9, &json!({}), owner)?;
     crate::tools::open_desktop(tools)?;
     crate::app_update::open_desktop(tools)?;
     desktop::open_disk(profile, tools)?;

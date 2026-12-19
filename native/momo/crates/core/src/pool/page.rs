@@ -422,9 +422,15 @@ pub(crate) fn lane_event(
                     super::bot_usage::record(ctx, tab, event);
                 }
             }
+            "sidecar.status" if data["payload"]["status"] == "ready" => {
+                super::session_prefs::connected(ctx, tab, false);
+            }
             "sidecar.session" => super::peer::emit(tab, "session", &data["identity"]),
             "sidecar.resumeHandle" => super::peer::emit(tab, "resumeHandle", &data["resumeHandle"]),
             "sidecar.bridgeState" => {
+                if data["connected"] == true {
+                    super::session_prefs::connected(ctx, tab, true);
+                }
                 let version = crate::tools::active_instance()
                     .and_then(|tools| {
                         crate::tools::omp::state(&tools)["installed"]

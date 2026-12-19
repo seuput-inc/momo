@@ -3,8 +3,11 @@
  * packaged bridge: how the agent addresses the user and how much development
  * background it assumes (Settings › General › Profile, prefs `userProfile`).
  * Stock omp has no such setting; modes/user-profile.ts appends the section
- * built here through `before_agent_start`, like the reply language.
+ * built here through `before_agent_start`, like the reply language. Its words are `person-sections.json`, which the
+ * core also renders for a chat on another backend (`sidecar/person_rules.rs`).
  */
+
+import SECTION from "./person-sections.json" with { type: "json" };
 
 /** prefs key (electron-store `prefs`). */
 export const USER_PROFILE_PREF = "userProfile";
@@ -49,43 +52,16 @@ export function normalizeUserProfile(raw: unknown): UserProfile {
 	};
 }
 
-/** What each level changes: vocabulary and assumed background, never answer length. */
-const EXPERIENCE_GUIDANCE: Record<ExperienceLevel, { label: string; guidance: string }> = {
-	beginner: {
-		label: "Beginner",
-		guidance:
-			"Assume no development background: explain, in a sentence or two, each term or prerequisite the answer depends on.",
-	},
-	"vibe-coder": {
-		label: "Vibe coder",
-		guidance:
-			"Start with what the result does and how to use it; explain implementation jargon only where understanding needs it.",
-	},
-	junior: {
-		label: "Junior developer",
-		guidance:
-			"Assume basic programming knowledge; spell out connections an experienced developer would take for granted.",
-	},
-	expert: {
-		label: "Expert",
-		guidance:
-			"Skip familiar basics and use standard technical terms freely, but keep the reasoning needed to judge the result.",
-	},
-};
-
 /** The system-prompt section for `profile`; undefined when nothing is set. */
 export function userProfileInstruction(profile: UserProfile): string | undefined {
 	const lines: string[] = [];
 	if (profile.name) {
-		lines.push(
-			`Address the user as ${JSON.stringify(profile.name)} when you speak to them directly; leave the name out of routine progress updates.`,
-		);
+		lines.push(SECTION.name.replace("{name}", () => JSON.stringify(profile.name)));
 	}
 	if (profile.experience) {
-		const { label, guidance } = EXPERIENCE_GUIDANCE[profile.experience];
-		lines.push(
-			`The user's development experience: ${label}. ${guidance} This sets vocabulary and assumed background, not the length of your answers.`,
-		);
+		// What each level changes: vocabulary and assumed background, never answer length.
+		const { label, guidance } = SECTION.levels[profile.experience];
+		lines.push(SECTION.experience.replace("{label}", label).replace("{guidance}", guidance));
 	}
 	return lines.length ? ["<user-profile>", ...lines, "</user-profile>"].join("\n") : undefined;
 }

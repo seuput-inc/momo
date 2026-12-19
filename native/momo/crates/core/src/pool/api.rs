@@ -2904,6 +2904,7 @@ impl Ctx {
             })
         });
         if known.is_some() {
+            super::session_prefs::shown_changed(self, tab);
             self.send_tab_lists(tab).await?;
         }
         Ok(())
@@ -2922,6 +2923,7 @@ impl Ctx {
         self.forget_subagent_level(tab, LevelKey::View(view))
             .await?;
         if live {
+            super::session_prefs::shown_changed(self, tab);
             self.send_tab_lists(tab).await?;
         }
         Ok(())

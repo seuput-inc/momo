@@ -806,6 +806,11 @@ mod peer_tests {
             wire.event("tab.event").await["arg"]["sessionFile"],
             "/test/held.jsonl"
         );
+        // The chat hears that somebody shows it now, before any command of the viewer.
+        assert_eq!(
+            seen.recv().await.unwrap(),
+            json!({"type":"next_prompt_shown","shown":true})
+        );
         // A viewer may read reply images before starting a command on this lane.
         let shot = check_paired_images(&mut wire, &bot, home.path()).await;
         peer_services::tests::check(&mut wire, &bot).await;

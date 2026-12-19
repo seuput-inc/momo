@@ -67,6 +67,7 @@ mod routes;
 pub mod rules;
 mod run;
 mod selection;
+mod session_prefs;
 pub(crate) use api::{begin_sign_in, credentials_changed, end_sign_in};
 pub(crate) use selection::{paired_worker_backend, set_selection, switch_backend};
 mod settle_watch;
@@ -959,6 +960,19 @@ fn desktop_push(id: u64, item: Value) {
                 .await;
         });
     }
+    if item["k"] == "changed"
+        && let (Some(file), Some(key)) = (item["file"].as_str(), item["key"].as_str())
+        && let Some(ctx) = ctx_of(DESKTOP)
+    {
+        session_prefs::changed(&ctx, file, key);
+    }
+    if (item["k"] == "shown" && item["first"] == true
+        || item["k"] == "unshown" && item["last"] == true)
+        && let Some(tab) = item["tab"].as_str()
+        && let Some(ctx) = ctx_of(id)
+    {
+        session_prefs::shown_changed(&ctx, tab);
+    }
     if item["k"] == "desktopWindowCwd"
         && let Some(ctx) = ctx_of(id)
     {
@@ -1005,6 +1019,13 @@ impl Ctx {
         let tag = momo_base::hex(&bytes);
         let selected = selection::launch_account(item)?;
         let saved = &item["restoredAccount"];
+        // A chat on another backend has its person's sections before its first turn; a change comes later.
+        let settings = prefs
+            .as_str()
+            .and_then(|file| crate::prefs::store(file).ok())
+            .map(Value::Object)
+            .unwrap_or_default();
+        let sections = crate::sidecar::person_sections(&settings);
         let mut params = json!({
             "tab":lane,"processTag":tag,"seq":1,"route":true,"bridge":true,
             "controlEnv":desktop_control::control_env(),
@@ -1020,6 +1041,8 @@ impl Ctx {
             "effortRole":saved["workerRoute"]["role"].as_str().or_else(|| saved["role"].as_str()),
             "resumeHandle":item["resumeHandle"],"sessionTitle":saved["sessionTitle"]["text"],
             "sessionTitleSource":saved["sessionTitle"]["source"],
+            "suggestions":settings["nextPromptSuggestions"] != false,
+            "replyLanguage":sections["replyLanguage"],"userProfile":sections["userProfile"],
         });
         if win == peer::HOST {
             peer::item::bind_lane(tab, &mut params);
