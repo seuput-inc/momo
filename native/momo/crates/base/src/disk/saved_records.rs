@@ -235,6 +235,7 @@ pub async fn saved_folder(
     folder: String,
     restore: bool,
 ) -> Result<Option<Value>, Fault> {
+    let recorded = PathBuf::from(&folder);
     let lookup = Find {
         dir: dir.clone(),
         cwd: std::env::current_dir().map_err(Fault::io)?,
@@ -243,6 +244,15 @@ pub async fn saved_folder(
     let Some(row) = blocking(move || find(lookup, &Scope::detached())).await?? else {
         return Ok(None);
     };
+    // The catalog's missing folder cannot be identified by realpath.
+    // A lexical fallback that erased a link followed by ".." is not a match.
+    if !recorded.is_absolute()
+        || row["path"]
+            .as_str()
+            .is_none_or(|p| Path::new(p) != recorded)
+    {
+        return Ok(None);
+    }
     if !restore {
         return Ok(Some(
             json!({"id":row["id"],"branch":row["branch"],"removedAt":row["removedAt"]}),
@@ -396,26 +406,32 @@ pub(super) fn register(registry: &mut Registry) {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn a_session_offers_only_its_own_folder_and_restores_on_request() {
-        let dir = crate::fs::disk::make_temp_dir("momo-session-restore-").unwrap();
-        let repo = dir.join("repo");
-        crate::git::repo_at(&repo);
-        let folder = dir.join("work");
-        let scope = Scope::detached();
+    fn save_session(dir: &Path, repo: &Path, folder: &Path, scope: &Scope) -> Record {
         let record = Record {
             id: "saved".into(),
-            path: folder.to_string_lossy().into_owned(),
-            repo: repo.to_string_lossy().into_owned(),
+            path: spelled(folder),
+            repo: spelled(repo),
             branch: None,
-            head: crate::git::sh(&repo, &["rev-parse", "HEAD"]),
+            head: crate::git::sh(repo, &["rev-parse", "HEAD"]),
             saved_branch: None,
             staged: None,
             removed_at: 10,
             archived_files: 0,
             archived_bytes: 0,
         };
-        change(&dir, Change::Add(&record), &scope).unwrap();
+        change(dir, Change::Add(&record), scope).unwrap();
+        record
+    }
+
+    #[tokio::test]
+    async fn a_session_offers_only_its_own_folder_and_restores_on_request() {
+        let dir = crate::fs::disk::make_temp_dir("momo-session-restore-").unwrap();
+        let dir = crate::disk::removal::tests::real(&dir);
+        let repo = dir.join("repo");
+        crate::git::repo_at(&repo);
+        let folder = dir.join("work");
+        let scope = Scope::detached();
+        let record = save_session(&dir, &repo, &folder, &scope);
         assert_eq!(
             saved_folder(dir.clone(), record.repo.clone(), true)
                 .await
@@ -427,6 +443,13 @@ mod tests {
                 .await
                 .unwrap(),
             Some(json!({"id":"saved","branch":null,"removedAt":10}))
+        );
+        let alias = spelled(&dir.join("missing/../work"));
+        assert!(
+            saved_folder(dir.clone(), alias, true)
+                .await
+                .unwrap()
+                .is_none()
         );
         assert!(!folder.exists());
         fs::write(repo.join(".worktreeinclude"), "config.local\n").unwrap();
@@ -444,6 +467,38 @@ mod tests {
             fs::read_to_string(folder.join("config.local")).unwrap(),
             "settings"
         );
+        assert!(records(&dir.join("saved.json")).unwrap().is_empty());
+        tree::remove(&dir, false, &scope).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_refuses_a_replaced_ancestor_even_when_the_checkout_is_missing() {
+        let dir = crate::fs::disk::make_temp_dir("momo-restore-parent-").unwrap();
+        let dir = crate::disk::removal::tests::real(&dir);
+        let repo = dir.join("repo");
+        crate::git::repo_at(&repo);
+        let parent = dir.join("trees");
+        let target = dir.join("elsewhere");
+        let folder = parent.join("nested/work");
+        fs::create_dir_all(&folder).unwrap();
+        let scope = Scope::detached();
+        let record = save_session(&dir, &repo, &folder, &scope);
+        tree::remove(&parent, false, &scope).unwrap();
+        fs::create_dir(&target).unwrap();
+        #[cfg(windows)]
+        crate::sys::junction(&target, &parent).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &parent).unwrap();
+        assert!(
+            saved_folder(dir.clone(), record.path.clone(), true)
+                .await
+                .is_err()
+        );
+        assert!(fs::read_dir(&target).unwrap().next().is_none());
+        assert_eq!(records(&dir.join("saved.json")).unwrap()[0]["id"], "saved");
+        tree::remove(&parent, false, &scope).unwrap();
+        saved_folder(dir.clone(), record.path, true).await.unwrap();
+        assert!(folder.join("README.md").is_file());
         assert!(records(&dir.join("saved.json")).unwrap().is_empty());
         tree::remove(&dir, false, &scope).unwrap();
     }

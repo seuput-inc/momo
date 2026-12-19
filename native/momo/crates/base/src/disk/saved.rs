@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::sizes;
-use super::tree::{self, fault, make_dirs, relative_entries, remove, under};
+#[cfg(test)]
+use super::tree::make_dirs;
+use super::tree::{self, fault, relative_entries, remove, under};
 use crate::fs::order::js_trim;
 use crate::git::read::blocking;
 use crate::git::run::Git;
@@ -337,6 +339,28 @@ pub struct CheckedOut {
     root: entry::RootId,
 }
 
+/// Saved paths name the physical worktree. A missing leaf cannot be
+/// canonicalized, so walk from the volume root without following links or
+/// junctions, including when recreating missing parents before git runs.
+fn destination(path: &Path, create_parents: bool) -> Result<Option<entry::Kind>, Fault> {
+    let root = path
+        .ancestors()
+        .last()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| keep("the saved checkout path is not absolute"))?;
+    let relative = path.strip_prefix(root).map_err(Fault::internal)?;
+    let dest = match entry::Entry::at(root, relative, create_parents) {
+        Ok(dest) => dest,
+        Err(e) if !create_parents && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(fault(&e, "open", path)),
+    };
+    match dest.kind() {
+        Ok(kind) => Ok(Some(kind)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(fault(&e, "open", path)),
+    }
+}
+
 /// `git worktree add` at the old path, on its branch when the branch still points where it did and no other worktree
 /// has it checked out, else detached at the saved HEAD; then the saved changes as uncommitted work and what was staged
 /// back in the index. The directory identity holds across main's seeding and setup hook. A folder already at the path
@@ -344,12 +368,7 @@ pub struct CheckedOut {
 /// since (`unfinished_checkout`); that one is taken up where it stopped.
 pub async fn checkout(git: &Git, record: Checkout) -> Result<CheckedOut, Fault> {
     let path = PathBuf::from(&record.path);
-    let found = blocking(move || match std::fs::symlink_metadata(&path) {
-        Ok(meta) => Ok(Some(meta.is_dir())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(fault(&e, "lstat", &path)),
-    })
-    .await??;
+    let found = blocking(move || destination(&path, false)).await??;
     let exists = || {
         Fault::new(
             "path_exists",
@@ -368,10 +387,10 @@ pub async fn checkout(git: &Git, record: Checkout) -> Result<CheckedOut, Fault> 
     };
     let (on_branch, stage) = match found {
         None => (add_checkout(git, &record).await?, Stage::Added),
-        Some(true) => unfinished_checkout(git, &record, saved_sha.as_deref())
+        Some(entry::Kind::Directory) => unfinished_checkout(git, &record, saved_sha.as_deref())
             .await?
             .ok_or_else(exists)?,
-        Some(false) => return Err(exists()),
+        Some(_) => return Err(exists()),
     };
     if let (Some(saved_sha), Stage::Added) = (&saved_sha, stage) {
         // Two-tree read-tree moves the working tree from HEAD to the saved commit (deletions too); the reset puts the
@@ -527,8 +546,9 @@ async fn add_checkout(git: &Git, record: &Checkout) -> Result<bool, Fault> {
         Some(branch) => branch_free_at_head(git, record, branch).await?,
         None => false,
     };
-    if let Some(parent) = Path::new(&record.path).parent().map(Path::to_owned) {
-        blocking(move || make_dirs(&parent, 0o777)).await??;
+    let path = PathBuf::from(&record.path);
+    if blocking(move || destination(&path, true)).await??.is_some() {
+        return Err(keep("the checkout path was taken during restore"));
     }
     let args: Vec<&str> = match (&record.branch, on_branch) {
         (Some(branch), true) => vec!["worktree", "add", &record.path, branch],
@@ -1027,6 +1047,7 @@ mod tests {
         // The W01 delta review's B2: the app quit while the restore waited for the setup question, and every later
         // Restore of the record stopped at `path_exists` on the checkout that restore had made.
         let dir = crate::fs::disk::make_temp_dir("momo-core-restore-again-").unwrap();
+        let dir = crate::disk::removal::tests::real(&dir);
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
         sh_git(&repo, &["init", "-q", "-b", "main"]);
@@ -1179,6 +1200,7 @@ mod tests {
         // whatever it held; the restore then reset its index, skipped the saved work and wrote the archive over the
         // person's edited `credentials.json`. Only a checkout still exactly as the restore left it is taken up again.
         let dir = crate::fs::disk::make_temp_dir("momo-core-restore-worked-").unwrap();
+        let dir = crate::disk::removal::tests::real(&dir);
         let repo = dir.join("repo");
         fs::create_dir_all(&repo).unwrap();
         sh_git(&repo, &["init", "-q", "-b", "main"]);

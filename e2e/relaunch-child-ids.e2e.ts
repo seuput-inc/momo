@@ -211,7 +211,7 @@ test("a message a busy child had not read survives a relaunch, its done report r
 		// The opener's next message waits in the child's omp, unread while its turn stands in a call.
 		const queued = await call(profile, first.page, opener, "momo_session_send", {
 			session: oldId,
-			message: "Also do C fixture:result-ok",
+			message: "Also do C fixture:result-problem",
 		});
 		expect(queued.text).toContain("delivered as steer");
 		expect(queued.text).toContain("Dispatch d2");
@@ -227,7 +227,8 @@ test("a message a busy child had not read survives a relaunch, its done report r
 			.toBe(2);
 		await expect.poll(async () => (await marked("[momo dispatch d2:")).length, { timeout: 60_000 }).toBe(1);
 
-		// It finishes with Result: ok: main's done report reaches the opener's new tab. Nothing holds the child's turn
+		// A problem verdict sends a done report and keeps the journal for the follow-up. A delivered success
+		// retires the journal (#624). Nothing holds the child's turn
 		// (interrupted turns stay stopped), so it runs the message, reports done and closes by itself (auto_close.rs)
 		// within seconds of its restore, often before this window's tab list is first read: its new id is read from the
 		// report's `from`, the tab it had, as send-outbox-remote.e2e.ts does.

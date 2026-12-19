@@ -73,7 +73,18 @@ pub(crate) async fn ipc_close_tab(
             };
             let current =
                 || ctx.out.open() && ctx.with(|p| p.entry(&tab).is_some_and(|e| e.seq == seq));
-            if let Some(lane) = lane
+            if ctx.out.id() == super::DESKTOP
+                && lane.is_some()
+                && only == Only::Any
+                && turn.is_none()
+                && guard.is_none()
+                && !reject_if_busy
+            {
+                super::desktop_worktree::close(&ctx, &tab, win, seq).await;
+                if !current() {
+                    return Ok(TabClose::Released);
+                }
+            } else if let Some(lane) = lane
                 && let Some(settings) = crate::sidecar::worktree_lifecycle_settings(&lane).await
                 && current()
             {

@@ -10,7 +10,7 @@ import { devices, expect, type Page, test, webkit } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
-import { closeBrowser, cssString, exitApp, fixtureOmp, launchBrowser } from "./harness";
+import { closeBrowser, exitApp, fixtureOmp, launchBrowser, sessionRow } from "./harness";
 
 async function activeTab(page: Page): Promise<string | undefined> {
 	return (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
@@ -21,16 +21,11 @@ async function activeTab(page: Page): Promise<string | undefined> {
  * the page owns what its window shows, and its own pending switch could put the other tab back.
  */
 async function pickTab(page: Page, tabId: string): Promise<void> {
-	const sessionPath = (await page.evaluate(() => window.omp.tabs.list())).find(
-		tab => tab.tabId === tabId,
-	)?.sessionPath;
 	await page.getByRole("button", { name: "Open menu" }).click();
 	const sidebar = page.locator("[data-drawer] .omp-session-sidebar");
 	for (const fold of await sidebar.locator('[data-workspace-group] button[aria-expanded="false"]').all())
 		await fold.click().catch(() => undefined);
-	await sidebar
-		.locator(`.omp-sidebar-session-row[data-session-path=${cssString(sessionPath ?? `tab:${tabId}`)}]`)
-		.click();
+	await (await sessionRow(page, tabId)).locator("button[data-roving-item]").click();
 	await expect.poll(() => activeTab(page)).toBe(tabId);
 }
 
@@ -64,7 +59,7 @@ async function stripWritten(page: Page, tabs: string[], active: string): Promise
 
 test("a link opens its tab on a cold start, and the link is spent once routed", async () => {
 	test.setTimeout(180_000);
-	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "omp-notify-open-")));
+	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-session-link-")));
 	const project = path.join(root, "project");
 	const desktop = path.join(root, "desktop");
 	const agent = path.join(root, "agent");
@@ -82,6 +77,7 @@ test("a link opens its tab on a cold start, and the link is spent once routed", 
 		OMP_PROFILE: "",
 		PI_PROFILE: "",
 		MOMO_OMP: await fixtureOmp(root),
+		MOMO_TEST_SESSION_FILES: "1",
 		...tailscale.env,
 	});
 	Reflect.deleteProperty(env, "ELECTRON_RUN_AS_NODE");
@@ -117,41 +113,51 @@ test("a link opens its tab on a cold start, and the link is spent once routed", 
 			await expect
 				.poll(() => phone.evaluate(async t => (await window.omp.tabs.list()).find(x => x.tabId === t)?.status, id))
 				.toBe("ready");
-			await phone.evaluate(
-				([tab, name]) => window.omp.rpc.commandForTab(tab, { type: "bash", command: `fixture:title:${name}` }),
+			const result = await phone.evaluate(
+				([tab, message]) => window.omp.rpc.commandForTab(tab, { type: "prompt", message }),
 				[id, title] as const,
 			);
+			expect(result.success).toBe(true);
 			return id;
 		};
 		const first = await spawnTyped("First tab");
-		const notified = await spawnTyped("Notified tab");
+		const linked = await spawnTyped("Linked tab");
 		await expect
 			.poll(() =>
 				phone.evaluate(
 					async ids => (await window.omp.tabs.list()).filter(t => ids.includes(t.tabId) && !t.unstarted).length,
-					[first, notified],
+					[first, linked],
 				),
 			)
 			.toBe(2);
-		await phone.evaluate(id => window.omp.tabs.setActive(id), first);
+		// The session link names the saved session. The live tab id must survive the handoff.
+		const linkedSession = () =>
+			phone.evaluate(async id => {
+				const tab = (await window.omp.tabs.list()).find(entry => entry.tabId === id);
+				return (await window.omp.sessions.list("global")).find(row => row.path === tab?.sessionPath)?.id;
+			}, linked);
+		await expect.poll(linkedSession).toBeTruthy();
+		const session = await linkedSession();
+		if (!session) throw new Error("Linked session disappeared");
+		await pickTab(phone, first);
 		await phone.reload();
 		await inUse(phone);
 		await expect.poll(() => activeTab(phone)).toBe(first);
 		// The strip is the next start's first frame (ghosts).
-		await stripWritten(phone, [first, notified], first);
+		await stripWritten(phone, [first, linked], first);
 		await phone.close();
 
 		// Open the tab link on a new page, the strip still last run's.
 		const opened = await context.newPage();
-		await opened.goto(`${proxy.url}/#/open?tab=${notified}`);
+		await opened.goto(`${proxy.url}/#/open?session=${encodeURIComponent(session)}`);
 		await expect(opened.locator("[data-composer-input]").first()).toBeEditable({ timeout: 60_000 });
-		await expect.poll(() => activeTab(opened), { timeout: 15_000 }).toBe(notified);
+		await expect.poll(() => activeTab(opened), { timeout: 15_000 }).toBe(linked);
 		await expect.poll(() => opened.evaluate(() => location.hash)).toBe("");
 
 		// The person goes back to the first tab; a reload keeps them there.
 		await inUse(opened);
 		await pickTab(opened, first);
-		await stripWritten(opened, [first, notified], first);
+		await stripWritten(opened, [first, linked], first);
 		await opened.reload();
 		await inUse(opened);
 		expect(await opened.evaluate(() => location.hash)).toBe("");

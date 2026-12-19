@@ -28,6 +28,7 @@ static PROBES: LazyLock<Registry> = LazyLock::new(|| {
     crate::omp::register(&mut registry);
     crate::stock::register(&mut registry);
     crate::git::register(&mut registry);
+    crate::worktree_prompts::register(&mut registry);
     crate::gh::register(&mut registry);
     crate::glab::register(&mut registry);
     crate::web_peek::register(&mut registry);

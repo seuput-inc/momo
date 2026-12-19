@@ -703,6 +703,10 @@ impl LocalLane {
         matches!(answer.await, Ok(Ok(_)))
     }
 
+    pub fn finish_worktree_gate(&self, ask: u64, cwd: Option<String>) {
+        let _ = self.inbox.send(Msg::Gated { ask, cwd });
+    }
+
     pub async fn local_spawn(&self) -> Option<u64> {
         let (reply, result) = oneshot::channel();
         self.inbox.send(Msg::LocalSpawn(reply)).ok()?;
@@ -1176,12 +1180,13 @@ pub fn register_test_command_lane_shared(
                 Msg::LocalCommand { command, reply, .. }
                     if matches!(
                         command.0["type"].as_str(),
-                        Some("get_transcript_page" | "get_settings_schema")
+                        Some("get_transcript_page" | "get_settings_schema" | "queue_clear")
                     ) =>
                 {
                     let gui = matches!(
                         (&command.1, command.0["type"].as_str()),
                         (Some(lane::PageGui::Transcript), Some("get_transcript_page"))
+                            | (Some(lane::PageGui::Queue), Some("queue_clear"))
                             | (
                                 Some(lane::PageGui::Bridge(GuiBridgeCommand::GetSettingsSchema)),
                                 Some("get_settings_schema")

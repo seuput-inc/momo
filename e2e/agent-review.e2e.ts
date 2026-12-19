@@ -159,7 +159,7 @@ test("fan out into worktrees, compare, merge two through the tool, close a third
 	const made = await children();
 	expect(made).toHaveLength(3);
 
-	for (const child of made) expect(child.branch).toMatch(/^omp\/agent\//);
+	for (const child of made) expect(child.branch).toBe(`momo/agent/agent-${child.tabId}`);
 	await call("momo_session_result", { sessions: made.map(child => child.tabId), wait: true, timeout_seconds: 90 });
 	for (const child of made) await untilAnswered(page, child.tabId);
 

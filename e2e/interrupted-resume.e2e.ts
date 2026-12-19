@@ -22,7 +22,7 @@ import { type ElectronApplication, expect, type Page, test } from "@playwright/t
 import { _electron as electron } from "playwright";
 import { desktopPid, shellPid } from "./fixture/shell-launch";
 import { capture, exitApp, fixtureOmp, quitApp, variants } from "./harness";
-import { corePids, survivors } from "./process-tree";
+import { corePids, processKey, survivors, windowsProcesses } from "./process-tree";
 
 type Language = "en" | "ko";
 type Theme = "light" | "dark";
@@ -529,36 +529,65 @@ async function resumeLines(profile: Profile): Promise<Array<Record<string, unkno
 	return lines.slice(lines.findIndex(line => line.message === "launch") + 1);
 }
 
+/** One fake RPC writer, excluding the Windows cmd shim and helper workers. */
+function runningWriters(profile: Profile): string[] {
+	if (process.platform !== "win32") return ompPids(profile).map(String);
+	const script = path.join(profile.root, "fake omp", "omp.ts").toLowerCase();
+	return windowsProcesses()
+		.filter(
+			p =>
+				/^bun\.exe$/i.test(p.name) &&
+				p.commandLine?.toLowerCase().includes(script) &&
+				p.commandLine.includes("rpc-ui"),
+		)
+		.map(processKey);
+}
+
 // 18 Nov 2026, the Mac mini: the core was lost under 14 running tabs; each lane opened again on the next core, but no
 // turn went on. A lost core takes every omp with it, and the turn it cut must continue on the omp the next core runs.
-test("a turn running when the app's core dies continues on the next core", async () => {
-	test.setTimeout(150_000);
-	const profile = await makeProfile("en", "light");
-	let current: ElectronApplication | undefined;
-	try {
-		const { app, page } = await launch(profile);
-		current = app;
-		const sessionPath = await startLongTurn(profile, page);
-		const hostPid = shellPid(app);
-		const [core, ...others] = corePids(hostPid);
-		expect(others).toEqual([]);
-		if (core === undefined) throw new Error("expected the app's core");
-		const omp = process.platform === "win32" ? undefined : ompPids(profile)[0];
-		process.kill(core, "SIGKILL");
+for (const holdExit of [false, true]) {
+	const title = "a turn running when the app's core dies continues on the next core";
+	test(holdExit ? `${title} when the old omp holds its exit` : title, async () => {
+		test.setTimeout(150_000);
+		const profile = await makeProfile("en", "light");
+		let current: ElectronApplication | undefined;
+		try {
+			const { app, page } = await launch(profile);
+			current = app;
+			const sessionPath = await startLongTurn(profile, page);
+			const hostPid = shellPid(app);
+			const [core, ...others] = corePids(hostPid);
+			expect(others).toEqual([]);
+			if (core === undefined) throw new Error("expected the app's core");
+			const before = runningWriters(profile);
+			expect(before).toHaveLength(1);
+			const tabId = (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.active)?.tabId;
+			expect(tabId).toBeTruthy();
+			if (holdExit) await fs.writeFile(path.join(profile.root, "start.json"), JSON.stringify({ holdExit }));
+			process.kill(core, "SIGKILL");
 
-		await expect(page.getByText("Continued after the interruption.")).toBeVisible({ timeout: 90_000 });
-		await expect(page.locator(".omp-user-bubble")).toHaveText([/^fixture running with job/]);
-		await expect.poll(() => markers(profile), { timeout: 15_000 }).toEqual([]);
-		expect(corePids(hostPid)).not.toContain(core);
-		if (omp !== undefined) expect(ompPids(profile)).not.toContain(omp);
-		await expectOneSession(profile, page, sessionPath);
-		// The new core's resume continued the marker the loss left, through its tab (the relaunch's own path).
-		expect(await resumeLines(profile)).toContainEqual(expect.objectContaining({ message: "marker", via: "layout" }));
-	} finally {
-		if (current) await exitApp(current);
-		await cleanup(profile);
-	}
-});
+			await expect(page.getByText("Continued after the interruption.")).toBeVisible({ timeout: 90_000 });
+			await expect(page.locator(".omp-user-bubble")).toHaveText([/^fixture running with job/]);
+			await expect.poll(() => markers(profile), { timeout: 15_000 }).toEqual([]);
+			expect(corePids(hostPid)).not.toContain(core);
+			const after = runningWriters(profile);
+			expect(after).toHaveLength(1);
+			expect(after).not.toEqual(before);
+			expect(
+				(await page.evaluate(() => window.omp.tabs.list())).filter(tab => tab.active).map(tab => tab.tabId),
+			).toEqual([tabId]);
+			await expectOneSession(profile, page, sessionPath);
+			// The new core's resume continued the marker the loss left, through its tab (the relaunch's own path).
+			expect(await resumeLines(profile)).toContainEqual(
+				expect.objectContaining({ message: "marker", via: "layout" }),
+			);
+		} finally {
+			if (holdExit) await fs.rm(path.join(profile.root, "start.json"), { force: true });
+			if (current) await exitApp(current);
+			await cleanup(profile);
+		}
+	});
+}
 
 for (const language of variants(["en", "ko"] as const))
 	for (const theme of variants(["light", "dark"] as const))

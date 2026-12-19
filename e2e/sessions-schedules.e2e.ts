@@ -151,10 +151,16 @@ for (const [language, theme] of variants([
 				.filter(Boolean)
 				.map(line => JSON.parse(line))
 				.filter(frame => frame.type === "print");
-			// A scheduled run is `omp -p` with the credit switch's extension (omp-launch.ts `creditSpendRun`).
+			// The seeded OMP account resolves @default to its Anthropic model for the scheduled run.
 			expect(printed).toEqual([
 				expect.objectContaining({
-					argv: ["-p", "-e", expect.stringMatching(/credit-spend-run\.ts$/)],
+					argv: [
+						"-p",
+						"-e",
+						expect.stringMatching(/credit-spend-run\.ts$/),
+						"--model",
+						"anthropic/claude-sonnet-4-6",
+					],
 					prompt: "fixture hello",
 				}),
 			]);

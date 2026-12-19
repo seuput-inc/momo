@@ -40,6 +40,7 @@ mod linux_groups;
 pub mod live_cli;
 mod port_scans;
 mod pressure_record;
+pub use pressure_record::desktop_pressure;
 pub mod workspaces;
 
 use std::collections::{BTreeSet, HashMap, HashSet};

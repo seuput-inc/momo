@@ -308,10 +308,21 @@ impl Ctx {
                 return Begin::Unknown;
             };
             let (seq, tab_id) = (entry.seq, entry.tab_id.clone());
-            if self.out.id() == super::DESKTOP {
-                if pool.request_owners.get(&id.to_owned()) != Some(&seq)
-                    || (proxy.is_none() && responder.is_some_and(|win| !entry.shown_in(win)))
-                {
+            let desktop = self.out.id() == super::DESKTOP;
+            if desktop && proxy.is_none() && responder.is_some_and(|win| !entry.shown_in(win)) {
+                return Begin::Unknown;
+            }
+            // Delivery removes the owner. A late viewer still gets the result
+            // for this same tab generation, without granting a second delivery.
+            if let Some(answered) = pool.answered.get(&id.to_string())
+                && answered.seq == seq
+                // A device's answer has no window (JavaScript's NaN): nobody's later answer is the same one.
+                && (answered.win_id.is_none() || answered.win_id != responder)
+            {
+                return Begin::Refused;
+            }
+            if desktop {
+                if pool.request_owners.get(&id.to_owned()) != Some(&seq) {
                     return Begin::Unknown;
                 }
                 if pool.answering.contains(id) {
@@ -333,13 +344,6 @@ impl Ctx {
                 }
             }
             let viewed = !entry.viewers.is_empty() || !entry.device_views.is_empty();
-            if let Some(answered) = pool.answered.get(&id.to_string())
-                && answered.seq == seq
-                // A device's answer has no window (JavaScript's NaN): nobody's later answer is the same one.
-                && (answered.win_id.is_none() || answered.win_id != responder)
-            {
-                return Begin::Refused;
-            }
             let shared = responder.is_some()
                 && viewed
                 && pool.request_owners.get(&id.to_string()) == Some(&seq);
@@ -671,6 +675,24 @@ impl Ctx {
         }
         let slept =
             if let (Some((id, lane)), Some(spawn)) = (bound, facts[tab]["stockSpawn"].as_u64()) {
+                if self.out.id() == super::DESKTOP {
+                    if !quiet() {
+                        return Ok(Err("in-use"));
+                    }
+                    let Some(order) = self.with(|pool| {
+                        let next = pool.desktop.as_mut()?.next.get_mut(tab)?;
+                        let order = *next;
+                        *next += 1;
+                        Some(order)
+                    }) else {
+                        return Ok(Err("gone"));
+                    };
+                    return Ok(if lane.sleep_stock(&id, order, Some(spawn)).await {
+                        Ok(())
+                    } else {
+                        Err("in-use")
+                    });
+                }
                 let mut ticket = json!({"tab": tab, "lane": id, "spawn": spawn});
                 let reservation = self.ask("reserveStockSleep", ticket.clone()).await?;
                 let Some(order) = reservation["seq"].as_u64() else {
@@ -763,5 +785,35 @@ impl Ctx {
             Some(Value::Object(facts))
         });
         Ok(facts.unwrap_or_else(|| json!({"gone": true})))
+    }
+}
+
+#[tokio::test]
+async fn late_desktop_answer_requires_the_same_live_tab_and_a_viewer() {
+    let (_dir, ctx) = super::desktop_resume::test_desktop();
+    ctx.with(|pool| pool.remember_answered("q", 1, Some(7)));
+    for (win, tab, refused) in [
+        (8, Some("held"), false),
+        (6, Some("other"), false),
+        (6, Some("held"), true),
+        (6, None, true),
+    ] {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        ctx.route_side_channel(
+            move |_, result| tx.send(result).unwrap(),
+            "q",
+            &json!({"id":"q"}),
+            tab,
+            Some(win),
+            None,
+            None,
+            false,
+        );
+        let answer = rx.await.unwrap();
+        if refused {
+            assert_eq!(answer.unwrap_err().code, "already_answered");
+        } else {
+            assert!(!answer.unwrap());
+        }
     }
 }

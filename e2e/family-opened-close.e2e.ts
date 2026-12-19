@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
-import { exitApp, launchApp, readRecords } from "./harness";
+import { controlToolCaller, exitApp, launchApp, openedSessions, untilAnswered } from "./harness";
 
 // Opened sessions fold and close like finished subagents (family-fold, auto-close): three children on the fake omp,
 // real git. Derived from agent-review.e2e.ts; fan-out into git worktrees, then compare and merge (src/main/agent-control, work board review queue): the fake
@@ -73,27 +73,6 @@ test.afterEach(async () => {
 
 const tabs = () => page.evaluate(() => window.omp.tabs.list());
 
-async function results(): Promise<{ text: string; isError: boolean }[]> {
-	return (await readRecords(record))
-		.filter(frame => frame.type === "host_tool_result")
-		.map(frame => {
-			const result = frame.result as { content?: { text?: string }[] } | undefined;
-			return { text: result?.content?.[0]?.text ?? "", isError: frame.isError === true };
-		});
-}
-
-async function call(name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean }> {
-	const before = (await results()).length;
-	const command = `fixture:host-tool:${name} ${JSON.stringify(args)}`;
-	const response = await page.evaluate(
-		([id, line]) => window.omp.rpc.commandForTab(id, { type: "bash", command: line }),
-		[main, command] as const,
-	);
-	expect(response).toMatchObject({ success: true });
-	await expect.poll(async () => (await results()).length, { timeout: 90_000 }).toBe(before + 1);
-	return (await results())[before] as { text: string; isError: boolean };
-}
-
 /** The worktree sessions the agent opened, with their checkouts. */
 async function children(): Promise<{ tabId: string; path: string; branch: string }[]> {
 	return (await tabs())
@@ -103,17 +82,18 @@ async function children(): Promise<{ tabId: string; path: string; branch: string
 
 test("finished opened sessions are not listed and their tabs close; unmerged work stays a visible row", async () => {
 	test.setTimeout(240_000);
+	const call = await controlToolCaller(page, record, main);
 	const opened = await call("momo_session_open", {
 		sessions: [
 			{ message: "Title: plain task\nread only fixture:result-ok" },
-			{ message: "attempt b fixture:result-ok", worktree: true },
-			{ message: "attempt c fixture:result-ok", worktree: true },
+			{ message: "attempt b", worktree: true },
+			{ message: "attempt c", worktree: true },
 		],
 	});
 	expect(opened.isError).toBe(false);
 	// The plain child can finish and close before the next read (the opener is idle, so nothing waits on it: a loaded
 	// runner listed only the two worktree children here), so its id comes from the open's own answer.
-	const ids = [...opened.text.matchAll(/Opened session (\w+)/g)].map(match => match[1] ?? "");
+	const ids = openedSessions(opened.text);
 	expect(ids).toHaveLength(3);
 	const [b, c] = (await children()) as [
 		{ tabId: string; path: string; branch: string },
@@ -121,10 +101,7 @@ test("finished opened sessions are not listed and their tabs close; unmerged wor
 	];
 	const plain = { tabId: ids.find(id => id !== b.tabId && id !== c.tabId) ?? "" };
 	expect(plain.tabId).not.toBe("");
-	// The opener reads every answer, so nothing waits on it.
-	await call("momo_session_result", { sessions: ids, wait: true, timeout_seconds: 90 });
-
-	// The plain session has no branch: its final answer is in, so its tab closes. The session files stay.
+	// The plain session has no branch, so its tab closes on delivery.
 	await expect
 		.poll(async () => (await tabs()).some(tab => tab.tabId === plain.tabId), { timeout: 60_000 })
 		.toBe(false);
@@ -133,10 +110,20 @@ test("finished opened sessions are not listed and their tabs close; unmerged wor
 		[b, "part-b.txt"],
 		[c, "part-c.txt"],
 	] as const) {
+		// A delivered success can retire even an untouched checkout. Commit before reporting success.
+		await untilAnswered(page, child.tabId);
 		await fs.writeFile(path.join(child.path, file), `work of ${file}\n`);
 		git(child.path, "add", file);
 		git(child.path, "commit", "-q", "-m", `add ${file}`);
+		const sent = await call("momo_session_send", { session: child.tabId, message: "Report fixture:result-ok" });
+		expect(sent.isError, sent.text).toBe(false);
+		await untilAnswered(page, child.tabId, {
+			after: "Report fixture:result-ok",
+			text: "Local fixture reply\nResult: ok",
+		});
 	}
+	const results = await call("momo_session_result", { sessions: [b.tabId, c.tabId], wait: true, timeout_seconds: 90 });
+	expect(results.isError, results.text).toBe(false);
 	expect((await tabs()).some(tab => tab.tabId === b.tabId)).toBe(true);
 	git(project, "merge", "-q", "--no-edit", b.branch);
 	await expect.poll(async () => (await tabs()).some(tab => tab.tabId === b.tabId), { timeout: 60_000 }).toBe(false);
@@ -159,7 +146,8 @@ test("finished opened sessions are not listed and their tabs close; unmerged wor
 
 	// The family: the two closed sessions (done, landed) are not listed at all; the unmerged one is a visible row with
 	// the ready-to-merge mark, never the failed one (29 Oct 2026: it finished cleanly).
-	await page.locator("[data-sidebar-subagents-toggle]").first().click();
+	const family = page.locator("[data-sidebar-subagents-toggle]").first();
+	if ((await family.getAttribute("aria-expanded")) !== "true") await family.click();
 	const row = page.locator('[data-sidebar-opened-session][data-child-status="unmerged"]');
 	await expect(row).toHaveCount(1, { timeout: 30_000 });
 	await expect(row.locator('[data-family-status="unmerged"]')).toHaveCount(1);
@@ -184,15 +172,17 @@ async function savedWith(marker: string): Promise<string[]> {
 
 test("a throwaway session is closed and deleted once its answer is in; a kept one stays reachable by its id", async () => {
 	test.setTimeout(180_000);
+	const call = await controlToolCaller(page, record, main);
 	const opened = await call("momo_session_open", {
 		sessions: [
 			{ message: "Title: throwaway lookup\nread only fixture:result-ok", throwaway: true },
-			{ message: "Title: kept lookup\nread only fixture:result-ok" },
+			// Successful one-off workers retire automatically. A problem leaves its evidence for follow-up.
+			{ message: "Title: kept lookup\nread only fixture:result-problem" },
 		],
 	});
 	expect(opened.isError).toBe(false);
 	expect(opened.text).toContain("throwaway");
-	const [throwaway, kept] = [...opened.text.matchAll(/Opened session (\w+)/g)].map(match => match[1] ?? "");
+	const [throwaway, kept] = openedSessions(opened.text);
 	expect(throwaway).toBeTruthy();
 	expect(kept).toBeTruthy();
 

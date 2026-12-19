@@ -291,6 +291,13 @@ pub(in crate::agentctl::service) fn parse(request: &Value) -> Value {
     }
     if check("", schema, &mut args) && refined(name, &args) {
         json!({"ok":true,"args":args})
+    } else if name == "momo_session_open"
+        && (args["mode"] == "plan"
+            || args["sessions"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["mode"] == "plan")))
+    {
+        json!({"ok":false,"error":r#"Plan mode was removed from Momo. Use mode "goal" with a message or no mode for a plain first message."#})
     } else if name == "momo_item" {
         // The caller supplies the tool name. Report the offending key without echoing its contents.
         if let Some(fields) = args.as_object_mut() {
@@ -310,6 +317,23 @@ pub(in crate::agentctl::service) fn parse(request: &Value) -> Value {
         json!({"ok":false,"error":"Expected an object with an action"})
     } else {
         json!({"ok":false,"error":format!("Invalid arguments for {name}")})
+    }
+}
+
+#[test]
+fn desktop_plan_open_stays_invalid_and_explains_both_supported_modes() {
+    for args in [
+        json!({"mode":"plan","message":"try"}),
+        json!({"sessions":[{"mode":"plan"}]}),
+    ] {
+        let reply = parse(&json!({"tool":"momo_session_open","args":args,"loose":true}));
+        assert_eq!(reply["ok"], false);
+        let message = reply["error"].as_str().unwrap();
+        assert!(
+            message.contains("Plan mode was removed from Momo"),
+            "{message}"
+        );
+        assert!(message.contains(r#"mode "goal""#) && message.contains("no mode"));
     }
 }
 

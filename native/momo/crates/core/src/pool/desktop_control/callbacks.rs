@@ -663,7 +663,19 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
             }
             let cwd = row["cwd"].as_str().ok_or_else(gone)?;
             if !tokio::fs::metadata(cwd).await.is_ok_and(|m| m.is_dir()) {
-                return Ok(json!({"folderMissing":{"folder":cwd}}));
+                // Only the visible catalog row can name the folder. The disk-care
+                // lookup offers its saved record even when restoration was not requested.
+                let mut info = json!({"folder":cwd,"missing":true});
+                crate::sessions::ipc::restore_folder(
+                    &stored::profile(ctx)?,
+                    path,
+                    &mut info,
+                    descriptor.restore_saved && row["kind"] != "chat",
+                )
+                .await?;
+                if info["missing"] == true {
+                    return Ok(json!({"folderMissing":info}));
+                }
             }
             descriptor.cwd = Some(cwd.into());
             descriptor.chat = row["kind"] == "chat";
@@ -880,6 +892,8 @@ pub(in crate::pool) async fn command(
                     | "agent_control_worker"
                     | "agent_control_attachment"
                     | "get_available_models"
+                    | "get_providers"
+                    | "get_usage"
                     | "get_model_roles"
                     | "set_model"
                     | "set_goal"
@@ -950,12 +964,17 @@ pub(in crate::pool) async fn command(
     // Keep the app action allowlist as narrow as agentctl/app/guard.rs.
     // Resolve the effective lane setting through the same bridge or native
     // adapter as the desktop. Only the approval path belongs to this request.
-    // Stock RPC has no usage or provider read: an omp answers them through its
-    // bridge, as for the page (`usage.read`, `models.list`); another runtime's
-    // lane answers them itself below.
+    // The desktop adapts these for stock. A paired item's first goal has
+    // its own admission and submission fence below.
+    let desktop_command = stock
+        && match kind.as_str() {
+            "set_goal" => pool::peer::item::current_lease().is_none(),
+            "get_usage" | "get_providers" | "project_ask_form" | "get_subagent_transcript" => true,
+            _ => false,
+        };
     if (kind == "get_settings" && request["paths"] == json!(["tools.approvalMode"]))
         || kind == "get_model_roles"
-        || (stock && matches!(kind.as_str(), "get_usage" | "get_providers"))
+        || desktop_command
         || pool::desktop_gui::repository_command(&kind)
         || matches!(kind.as_str(), "get_mcp_servers" | "mcp_add" | "mcp_reauth")
         || (kind == "mcp_action"
@@ -1018,11 +1037,10 @@ pub(in crate::pool) async fn command(
             .map_err(Fault::internal)?;
         return Ok(json!({"type":"response","command":kind,"success":true,"data":data}));
     }
-    // Stock omp has no transcript page RPC. Keep the same bridge route and
-    // argument checks as a page, including when a cursor is supplied.
-    let answer = if stock && kind == "get_transcript_page" {
+    // Queue operations and transcript reads belong to the lane's GUI dispatcher.
+    let answer = if stock && matches!(kind.as_str(), "get_transcript_page" | "queue_clear") {
         let local = LocalCommand::from_page(&request)
-            .ok_or_else(|| Fault::invalid_params("Invalid transcript page request"))?;
+            .ok_or_else(|| Fault::invalid_params(format!("Invalid {kind} request")))?;
         lane.command(local, timeout).await?
     } else if !stock && LocalCommand::is_page_abort(&kind) {
         // A Stop the desktop sends itself (a routine's stop, `momo_session_stop`, a bot's) reaches another runtime's
@@ -1189,6 +1207,12 @@ async fn live_omp_transcript_pages_use_the_gui_route_only_for_stock() {
     let answer = read(last.clone()).await.unwrap();
     assert_eq!(seen.try_recv().unwrap(), json!({"gui":true,"command":last}));
     assert_eq!(answer["data"], page);
+    let clear = json!({"type":"queue_clear"});
+    assert_eq!(read(clear.clone()).await.unwrap()["success"], true);
+    assert_eq!(
+        seen.try_recv().unwrap(),
+        json!({"gui":true,"command":clear})
+    );
     let older =
         json!({"type":"get_transcript_page","cursor":answer["data"]["prevCursor"],"limit":1});
     read(older.clone()).await.unwrap();
@@ -1202,6 +1226,13 @@ async fn live_omp_transcript_pages_use_the_gui_route_only_for_stock() {
     ] {
         assert_eq!(read(bad).await.unwrap_err().code, "invalid_params");
     }
+    assert_eq!(
+        read(json!({"type":"queue_clear","spawnId":1}))
+            .await
+            .unwrap_err()
+            .code,
+        "invalid_params"
+    );
     assert!(seen.try_recv().is_err());
     for backend in [
         BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
@@ -1412,6 +1443,21 @@ async fn app_usage_and_catalog_reads_of_an_omp_tab_reach_its_bridge() {
             json!({"refresh":true}),
         ),
         (json!({"type":"get_providers"}), "providers", json!({})),
+        (
+            json!({"type":"agent_control_judge","system":"rate","user":"evidence"}),
+            "agent_control.judge",
+            json!({"system":"rate","user":"evidence"}),
+        ),
+        (
+            json!({"type":"project_ask_form","html":"form"}),
+            "project_ask_form",
+            json!({"html":"form"}),
+        ),
+        (
+            json!({"type":"get_subagent_transcript","subagentId":"child"}),
+            "get_subagent_transcript",
+            json!({"subagentId":"child"}),
+        ),
     ] {
         let args = json!({"tabId":"held","command":command});
         let reply = dispatch(&ctx, "appPorts.rpc", &args).await.unwrap();
@@ -1562,6 +1608,28 @@ async fn hosted_chat_worker_closes_in_core(ctx: &Ctx) {
     ctx.with(|p| p.entry_mut(tab).unwrap().device_views.clear());
     assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), true);
     assert!(ctx.with(|p| p.entry(tab).is_none()));
+}
+
+#[tokio::test]
+async fn paired_app_catalog_and_usage_reads_reach_only_the_selected_device() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    ctx.with(|p| p.entry_mut("held").unwrap().device = Some("isolated".into()));
+    // rpc_on uses the regular command callback. Without a link, the paired
+    // transport must report offline rather than reading this computer's data.
+    for command in [
+        json!({"type":"get_providers"}),
+        json!({"type":"get_usage","refresh":false}),
+        json!({"type":"get_usage","refresh":true}),
+    ] {
+        let args = json!({"tabId":"held","command":command,"timeoutMs":60000});
+        let error = dispatch(&ctx, "command", &args).await.unwrap_err();
+        assert_eq!(error.code, "remote_offline", "{command}: {}", error.message);
+    }
+    for kind in ["get_provider_accounts", "login", "set_model_role"] {
+        let args = json!({"tabId":"held","command":{"type":kind}});
+        let error = dispatch(&ctx, "command", &args).await.unwrap_err();
+        assert_eq!(error.code, "unsupported", "{kind}: {}", error.message);
+    }
 }
 
 #[tokio::test]

@@ -298,10 +298,34 @@ pub(super) async fn set_selection_in(pool: Option<u64>, win: i64, payload: Value
     super::on_pool(pool, move |ctx| {
         Box::pin(async move {
             let ctx = ctx.ok_or_else(missing)?;
-            apply_selection(&ctx, win, &request, None).await
+            apply_selection(&ctx, win, &request, None)
+                .await
+                .map_err(Fault::from)
         })
     })
     .await
+}
+
+/// Only a continuation tries multiple candidates. Keep the reason to stop
+/// trying separate from the original fault that a prompt or a page receives.
+#[derive(Debug)]
+pub(super) enum SelectionError {
+    Source(Fault),
+    Other(Fault),
+}
+
+impl From<Fault> for SelectionError {
+    fn from(error: Fault) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<SelectionError> for Fault {
+    fn from(error: SelectionError) -> Self {
+        match error {
+            SelectionError::Source(fault) | SelectionError::Other(fault) => fault,
+        }
+    }
 }
 
 /// Desktop quota switches and manual picks use the same conversation snapshot
@@ -311,7 +335,7 @@ pub(super) async fn apply_selection(
     win: i64,
     request: &SetTabSelectionRequest,
     token: Option<u64>,
-) -> R<()> {
+) -> Result<(), SelectionError> {
     let tab = &request.tab_id;
     let _selection = queue(ctx, win, tab, token).await?;
     let registry = ctx
@@ -374,7 +398,7 @@ pub(crate) async fn switch_backend(win: i64, tab: String, backend: BackendId) ->
                 Err(err) if err.code == "tab_not_found" => return Ok(false),
                 Err(err) => return Err(err),
             };
-            match change.apply(&registry).await {
+            match change.apply(&registry).await.map_err(Fault::from) {
                 Ok(()) => Ok(true),
                 Err(err) if matches!(err.code.as_ref(), "account_disabled" | "busy") => Err(err),
                 Err(_) => Ok(false),
@@ -1068,7 +1092,7 @@ impl<'a> Change<'a> {
         }
     }
 
-    async fn apply(&self, registry: &AccountRegistry) -> R<()> {
+    async fn apply(&self, registry: &AccountRegistry) -> Result<(), SelectionError> {
         let same = self.previous.as_ref().is_some_and(|prev| {
             prev.account == self.target.account && prev.backend == self.target.backend
         });
@@ -1108,7 +1132,8 @@ impl<'a> Change<'a> {
                 Some(Vec::new())
             } else {
                 self.preparing(self.snapshot())
-                    .await?
+                    .await
+                    .map_err(SelectionError::Source)?
                     .map(|(history, held)| {
                         saved = held;
                         history
@@ -1118,7 +1143,7 @@ impl<'a> Change<'a> {
             let (win, cwd, lane) =
                 self.current(|entry| (entry.win_id, entry.cwd.clone(), entry.page.lane.clone()))?;
             if lane != self.lane {
-                return Err(missing());
+                return Err(missing().into());
             }
             if self.desktop {
                 let candidate = self
@@ -1149,7 +1174,8 @@ impl<'a> Change<'a> {
                         result["error"]
                             .as_str()
                             .unwrap_or("Sidecar rejected backend switch"),
-                    ));
+                    )
+                    .into());
                 }
                 let ready = self
                     .settle()
@@ -1166,7 +1192,7 @@ impl<'a> Change<'a> {
                         result.get("history").unwrap_or(&request["initialHistory"]),
                     )
                     .await;
-                    return Err(err);
+                    return Err(err.into());
                 }
             }
         }
@@ -1254,7 +1280,8 @@ impl<'a> Change<'a> {
             }
         }
         self.ctx.forward_status(self.tab).await?;
-        self.ctx.notify_window_tabs_changed(owner).await
+        self.ctx.notify_window_tabs_changed(owner).await?;
+        Ok(())
     }
 
     /// Rollback belongs to the same entry and generation as the failed launch.

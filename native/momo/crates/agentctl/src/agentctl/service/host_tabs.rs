@@ -19,6 +19,8 @@ struct PoolRow {
     #[serde(flatten)]
     tab: ControlTab,
     title: Option<String>,
+    #[serde(default)]
+    checkout_peers: Option<Vec<String>>,
     facts: Option<Facts>,
     // Like facts.runningSince, read scheduledRetry.at outside flatten. With the CLI's
     // serde_json/arbitrary_precision, flatten buffers even a timestamp ending in .0 as a map.
@@ -130,7 +132,7 @@ impl Observed {
             window: self.window,
             opener: self.opener,
             tag: self.tag,
-            peers: self.peers,
+            peers: row.checkout_peers.unwrap_or(self.peers),
             stopping: self.stopping,
         }
     }

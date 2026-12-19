@@ -963,7 +963,7 @@ impl Ctx {
                             "botChat": args.bot_chat,
                             "restoredBotId": restored.and_then(|r| r.get("botChatId")),
                             "wslTabTag": restored.and_then(|r| r.get("wslTabTag")),
-                            "placeholder": args.placeholder, "deferStart": args.defer_start,
+                            "placeholder": args.placeholder, "deferStart": args.defer_start, "agentOpened": args.agent_opened,
                             "backend": effective_backend,
                             "resumeHandle": effective_resume_handle,
                             "restoredAccount": restored_account,
@@ -1352,6 +1352,12 @@ impl Ctx {
                 let mut entry = pool.entries.remove(at);
                 entry.worker_setup = None;
                 super::windows_lifecycle::retiring(self.out.id(), &entry);
+                if self.out.id() == super::DESKTOP
+                    && !pool.quitting
+                    && let Some(desktop) = pool.desktop.as_ref()
+                {
+                    super::desktop_watch::released(&entry, desktop);
+                }
                 let removed = (entry.seq, entry.win_id);
                 pool.detached.push(entry);
                 Some(removed)
@@ -1365,6 +1371,10 @@ impl Ctx {
             return Ok(None);
         };
         // The tab is gone for everyone now (`byTabId.delete`): main stops handing out its sidecar.
+        if self.out.id() == super::DESKTOP {
+            crate::worktree_prompts::withdraw_tab(tab);
+            super::desktop_checkout::changed();
+        }
         self.push(&json!({"k": "gone", "tab": tab}));
         let result = self.release_detached(tab, seq).await;
         self.with(|pool| pool.detached.retain(|entry| entry.seq != seq));
