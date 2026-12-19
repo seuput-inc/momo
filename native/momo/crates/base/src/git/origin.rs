@@ -284,7 +284,6 @@ async fn apart(git: &Git, cwd: &str, timeout_ms: u64) -> Option<Facts> {
 /// A git that notes each run before it runs this machine's git, for tests that count the gits a read starts.
 #[cfg(all(test, unix))]
 pub(crate) mod test_support {
-    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     use crate::run::Runner;
@@ -298,12 +297,11 @@ pub(crate) mod test_support {
         pub(crate) fn new() -> Self {
             let dir = crate::fs::disk::make_temp_dir("momo-counted-git-").unwrap();
             let bin = dir.join("counted-git");
-            std::fs::write(
-                &bin,
+            crate::test_script::write_script(
+                &dir,
+                "counted-git",
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.log\"\nexec git \"$@\"\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             let mut runner = crate::git::run::test_support::runner();
             runner.bin = bin.to_string_lossy().into_owned();
             Self { dir, runner }

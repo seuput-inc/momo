@@ -57,94 +57,10 @@ jobs:
       workflow: flake-probe.yml
       dedupe: false
 
-  # Temporary branch-only check before the final release rehearsal.
-  tooling:
-    if: inputs.spec == 'measure-887'
-    needs: gate
-    permissions:
-      contents: read
-      actions: read
-    uses: ./.github/workflows/omp-vitest.yml
-
-  origin:
-    needs: tooling
-    if: "!cancelled() && inputs.spec == 'measure-887'"
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/native-toolchain
-        with:
-          shared-key: native-check-test-debug0
-      - name: Capture real Counted spawn errors with concurrent fork and compare the shared helper
-        working-directory: native/momo
-        run: |
-          cat >> crates/base/src/sys.rs <<'RS'
-          #[cfg(test)]
-          pub fn slow_fork_887() {
-              use std::os::unix::process::CommandExt;
-              let mut cmd = std::process::Command::new("/bin/true");
-              // SAFETY: a forked child only calls async-signal-safe nanosleep on stack data before exec.
-              unsafe {
-                  cmd.pre_exec(|| {
-                      libc::nanosleep(&libc::timespec { tv_sec: 0, tv_nsec: 12_000_000 }, std::ptr::null_mut());
-                      Ok(())
-                  });
-              }
-              cmd.status().unwrap();
-          }
-          RS
-          cat >> crates/base/src/git/origin.rs <<'RS'
-          #[cfg(test)]
-          #[tokio::test]
-          async fn probe_origin_887() {
-              use std::time::{Duration,Instant};
-              let home=crate::fs::disk::make_temp_dir("momo-887-").unwrap();
-              let root=home.join("r 한글");
-              crate::git::repo_at(&root);
-              let cwd=root.to_str().unwrap();
-              for safe in [false,true] {
-                  let stop=Instant::now()+Duration::from_secs(26);
-                  let forks:Vec<_>=(0..std::thread::available_parallelism().unwrap().get()).map(|_|
-                      std::thread::spawn(move || {
-                          while Instant::now()<stop {crate::sys::slow_fork_887();}
-                      })
-                  ).collect();
-                  let mut count=0;
-                  let mut errors=0;
-                  let mut both=0;
-                  while Instant::now()<stop {
-                      let counted=test_support::Counted::new();
-                      if safe {
-                          let bin=Path::new(&counted.runner.bin);
-                          crate::test_script::write_script(bin.parent().unwrap(),"counted-git",&std::fs::read_to_string(bin).unwrap());
-                      }
-                      let git=Git::new(counted.runner.clone(),crate::server::Scope::detached());
-                      count+=1;
-                      match read(&git,cwd,10000).await {
-                          Ok(Some(_)) => assert_eq!(counted.take().len(),1),
-                          Ok(None) => panic!("missing facts"),
-                          Err(error) => {
-                              let logs=counted.take().len();
-                              let missing=apart(&git,cwd,10000).await.is_none();
-                              if errors<8 {println!("OBSERVED safe={safe} {} logs={logs} apartMissing={missing}",error.message);}
-                              errors+=1;
-                              if missing {both+=1;}
-                          }
-                      }
-                  }
-                  for f in forks { f.join().unwrap(); }
-                  println!("MEASURED safe={safe} trials={count} errors={errors} both={both}");
-              }
-              std::fs::remove_dir_all(home).unwrap();
-          }
-          RS
-          cargo test --locked -p momo-base --lib probe_origin_887 -- --nocapture
-
   probe:
     name: probe (${{ matrix.os }})
     needs: gate
-    if: ${{ !cancelled() && inputs.spec != 'measure-887' }}
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}-latest
     timeout-minutes: 60
     permissions:
