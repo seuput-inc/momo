@@ -10,8 +10,8 @@ import type { BotAppearance } from "../../../shared/bot-avatar";
 import type { Bot, BotImportSource } from "../../../shared/bots";
 import { isNativeSessionId } from "../../../shared/native-session";
 import type { ScheduleDraft } from "../../../shared/schedules";
-import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { drawerModeNow } from "../../hooks/use-shell-mode";
+import { type BotIdentity, botChatTarget, findBotChatTab, replacementChat } from "../../lib/bot-session";
 import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
@@ -235,36 +235,13 @@ export function openBotHome(
 export const isOwnedLocalBotTab = (tab: Pick<SessionTab, "status" | "shared"> | undefined): boolean =>
 	tab !== undefined && tab.status !== "asleep" && !tab.shared;
 
-/** The bot's home chat as last known here (`bot` itself, else the listed bot of that id on that device). */
-function knownBotHome(bot: Pick<Bot, "id" | "device"> & Partial<Pick<Bot, "home">>): string | null {
-	if (bot.home) return bot.home;
-	return (
-		useBotsStore.getState().state.bots.find(entry => entry.id === bot.id && entry.device === bot.device)?.home ?? null
-	);
-}
-
-/** Resolves a path alias (case/separator/`/private` symlink) back to the exact registered path on `bot`. */
-function registeredBotSession(
-	bot: Pick<Bot, "id" | "device"> & Partial<Pick<Bot, "chatHome" | "home" | "sessions">>,
-	session: string,
-): string {
-	const known =
-		useBotsStore.getState().state.bots.find(entry => entry.id === bot.id && entry.device === bot.device) ?? bot;
-	const candidates = [known.chatHome, known.home, ...(known.sessions ?? [])].filter((path): path is string =>
-		Boolean(path),
-	);
-	return (
-		candidates.find(path => path === session) ?? candidates.find(path => sameSessionPath(path, session)) ?? session
-	);
-}
-
 /**
  * Opens one of the bot's chats, or a new one in its folder (`session` null); `draft` waits in its composer. A paired
  * host's bot chats on that host, as a tab of it (the way its sessions open); while the host is offline nothing opens and
  * a notice says so: the chat lives there.
  */
 export async function openBotChat(
-	bot: Pick<Bot, "id" | "folder" | "device"> & Partial<Pick<Bot, "chatHome" | "home" | "sessions">>,
+	bot: BotIdentity & Pick<Bot, "folder">,
 	session: string | null,
 	draft?: string,
 	cwd = bot.folder,
@@ -285,25 +262,32 @@ export async function openBotChat(
 	const localBot = !bot.device && !webRuntime();
 	const pathOptions = sessionPathOptionsForDevice(bot.device);
 	// The home chat already open in a tab is focused at once: no round trip to its host's `homeChat` first.
-	const home = session === null && !rotate ? knownBotHome(bot) : null;
-	const wanted = session ?? home;
-	const held = wanted ? findSessionTab(tabs.tabs, wanted, bot.device, pathOptions) : undefined;
+	const listed =
+		useBotsStore.getState().state.bots.find(entry => entry.id === bot.id && entry.device === bot.device) ?? bot;
+	const home = session === null && !rotate ? (listed.home ?? null) : null;
+	// A previous chat can be open independently. Only the host can tell that from a late tab status.
+	const direct = listed.sessionAliases ? { ...listed, sessionAliases: undefined } : listed;
+	const target = session ? botChatTarget(tabs.tabs, direct, session, pathOptions) : undefined;
+	const requested = target?.path;
+	const held = target?.tab ?? findBotChatTab(tabs.tabs, direct, home, pathOptions);
 	// Home must resolve the current account again after a failed launch or an account reset.
 	const retryHome = home !== null && (held?.needsAccount || held?.status === "error" || held?.status === "exited");
 	let tabId: string | null = held && !retryHome && (!localBot || isOwnedLocalBotTab(held)) ? held.id : null;
 	if (tabId) {
 		await focusSessionTab(tabId);
 	} else {
-		const registered = localBot && session ? registeredBotSession(bot, session) : session;
-		const where = bot.device ? { device: bot.device } : localBot ? { localBot: bot.id } : {};
+		const previous = requested && replacementChat(listed, requested, pathOptions);
+		const where = bot.device ? { device: bot.device } : localBot && !previous ? { localBot: bot.id } : {};
 		tabId = await tabs.openTab(
-			registered
+			requested
 				? {
 						cwd,
-						sessionPath: registered,
+						sessionPath: requested,
 						kind: "agent",
 						...where,
-						...(!localBot && isNativeSessionId(registered) ? { botHome: { id: bot.id, rotate: false } } : {}),
+						...(!localBot && target?.registered && isNativeSessionId(requested)
+							? { botHome: { id: bot.id, rotate: false } }
+							: {}),
 					}
 				: { cwd, botHome: { id: bot.id, rotate }, ...where },
 		);

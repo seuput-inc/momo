@@ -37,7 +37,7 @@ import {
 	listedItemByNumber,
 	useBotsStore,
 } from "../../../stores/bots";
-import { useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import { BotAvatar } from "../../bots/BotAvatar";
@@ -71,10 +71,13 @@ function useTabDevice(): string | undefined {
  */
 function useChatBot(): Bot | undefined {
 	const tabId = useRuntimeTabId();
+	const workspace = useWorkspaceAccess();
 	const tab = useTabsStore(s => s.tabs.find(entry => entry.id === tabId));
-	useEffect(() => ensureBots(), []);
+	useEffect(() => {
+		if (workspace) ensureBots();
+	}, [workspace]);
 	return useBotsStore(s =>
-		tab
+		workspace && tab
 			? (botOfSession(s.state.bots, tab.sessionPath ?? tab.pendingSessionPath, tab.device) ??
 				botOfFolder(s.state.bots, tab.cwd, tab.device))
 			: undefined,

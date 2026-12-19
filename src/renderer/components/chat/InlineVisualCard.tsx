@@ -10,8 +10,8 @@ import { FileCode2, Maximize2 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { openExternal } from "../../lib/open-external";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { isExternalWebUrl, openExternal } from "../../lib/open-external";
+import { useRuntimeTabId, useWorkspaceAccess } from "../../stores/session-runtime-context";
 import { useUiStore } from "../../stores/ui";
 import { Card, CopyButton, IconButton, Modal, Skeleton } from "../common";
 import { CodeBlock } from "./CodeBlock";
@@ -124,6 +124,7 @@ interface VisualFrameProps {
 
 /** Sandboxed iframe host (`sandbox="allow-scripts"`) with live theme sync and auto-height governor. */
 function SandboxedVisualFrame({ html, title, themeCss, fillModal = false }: VisualFrameProps) {
+	const workspace = useWorkspaceAccess();
 	const iframeRef = useRef<HTMLIFrameElement>(null);
 	const [channel] = useState(generateVisualChannel);
 	const [height, setHeight] = useState(VISUAL_DEFAULT_HEIGHT);
@@ -157,14 +158,14 @@ function SandboxedVisualFrame({ html, title, themeCss, fillModal = false }: Visu
 			} else if (
 				data.type === "omp-visual:open-link" &&
 				typeof data.href === "string" &&
-				/^https?:\/\//i.test(data.href)
+				(workspace ? /^https?:\/\//i.test(data.href) : isExternalWebUrl(data.href))
 			) {
 				openExternal(data.href);
 			}
 		};
 		window.addEventListener("message", onMessage);
 		return () => window.removeEventListener("message", onMessage);
-	}, [channel, fillModal]);
+	}, [channel, fillModal, workspace]);
 
 	const handleLoad = useCallback(() => {
 		const win = iframeRef.current?.contentWindow;
@@ -206,6 +207,7 @@ export interface InlineVisualCardProps {
 export const InlineVisualCard = memo(function InlineVisualCard({ spec, className }: InlineVisualCardProps) {
 	const t = useT();
 	const tabId = useRuntimeTabId();
+	const workspace = useWorkspaceAccess();
 	const themeCss = useVisualThemeCss();
 	const [mode, setMode] = useState<FigureMode>("preview");
 	const [expanded, setExpanded] = useState(false);
@@ -219,6 +221,7 @@ export const InlineVisualCard = memo(function InlineVisualCard({ spec, className
 			setLoaded({ status: "ready", html: spec.html });
 			return;
 		}
+		if (!workspace) return;
 		let cancelled = false;
 		setLoaded({ status: "loading", html: "" });
 
@@ -244,8 +247,9 @@ export const InlineVisualCard = memo(function InlineVisualCard({ spec, className
 		return () => {
 			cancelled = true;
 		};
-	}, [spec, tabId]);
+	}, [spec, tabId, workspace]);
 
+	if (!workspace && spec.kind === "file") return <span className="font-mono">{spec.file}</span>;
 	const title = spec.title ?? (spec.kind === "file" ? spec.file : "Visual");
 	const canOpenFile = spec.kind === "file" && spec.file;
 

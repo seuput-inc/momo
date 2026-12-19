@@ -93,6 +93,26 @@ afterEach(() => {
 	vi.resetModules();
 });
 
+it("restores a bot and its valid aliases even when one cached entry is malformed (#881)", async () => {
+	const f = fixture();
+	const registered = {
+		...bot,
+		sessions: ["thread_current"],
+		sessionAliases: { thread_old: "thread_current", broken: 7, other: null, blank: "" },
+	};
+	f.itemsV2.mockResolvedValueOnce({ ...seed([]), bots: [registered] });
+	const { ensureBots } = await import("./bots");
+	const { snapshots } = await import("../lib/snapshot-cache");
+	ensureBots();
+	await settleFeed();
+	snapshots().flush();
+	vi.resetModules();
+	const restored = (await import("./bots")).useBotsStore.getState().state.bots;
+	expect(restored.map(entry => [entry.id, entry.sessionAliases])).toEqual([
+		[bot.id, { thread_old: "thread_current" }],
+	]);
+});
+
 it("changes one scoped summary, without reading history, copying the list, or writing unrelated rows", async () => {
 	const f = fixture();
 	const all = Array.from({ length: 70 }, (_, i) => row(i + 1));

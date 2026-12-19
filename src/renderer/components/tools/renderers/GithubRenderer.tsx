@@ -9,10 +9,11 @@ import { cx, resultDetails, resultText } from "../../../lib/format";
 import { githubStateLabel } from "../../../lib/github-state";
 import { useT } from "../../../lib/i18n";
 import { githubPeekKey, peekGithubItem } from "../../../lib/link-peek";
-import { openExternal } from "../../../lib/open-external";
+import { isExternalWebUrl, openExternal } from "../../../lib/open-external";
 import { openPullRequest } from "../../../lib/open-pull-request";
 import { hidden, pollWhileVisible } from "../../../lib/visible-poll";
 import { showIssue } from "../../../stores/github-nav";
+import { useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { githubItemState, LinkPeek } from "../../chat/LinkPeek";
 import { IconButton } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
@@ -287,6 +288,7 @@ export function GithubRenderer(props: ToolRendererProps) {
 	const { args, isPartial } = props;
 	const t = useT();
 	const scope = useFocusedScope();
+	const workspace = useWorkspaceAccess();
 	const cardRef = useRef<HTMLDivElement>(null);
 	const effective = effectiveResult(props);
 	const details = resultDetails(effective);
@@ -294,21 +296,22 @@ export function GithubRenderer(props: ToolRendererProps) {
 	const opTitle = OP_TITLES[asString(args.op) ?? ""] ?? "GitHub";
 	const watch = extractWatch(details);
 	const entity = extractEntity(args, text, details);
-	const externalUrl =
+	const url =
 		entity.url ??
 		watch?.runs.find(r => r.url)?.url ??
 		(entity.repo && entity.number != null
 			? `https://github.com/${entity.repo}/${entity.kind === "pr" ? "pull" : "issues"}/${entity.number}`
 			: undefined);
+	const externalUrl = workspace || (url && isExternalWebUrl(url)) ? url : undefined;
 	const Icon = entity.kind === "pr" ? GitPullRequest : CircleDot;
 	const body = text
 		.split("\n")
 		.filter(line => !ENTITY_LINE_RE.test(line))
 		.join("\n")
 		.trim();
-	const prLink = entity.kind === "pr" ? entityLink(entity) : null;
+	const prLink = workspace && entity.kind === "pr" ? entityLink(entity) : null;
 	// An issue on this checkout's gh host opens in Agents › GitHub (an Enterprise one in the browser).
-	const issueLink = entity.kind === "issue" ? entityLink(entity) : null;
+	const issueLink = workspace && entity.kind === "issue" ? entityLink(entity) : null;
 	const live = useLivePullRequest(prLink, entity.state, cardRef);
 	const title = live?.title ?? entity.title;
 	const state = live ? githubItemState(live) : entity.state;

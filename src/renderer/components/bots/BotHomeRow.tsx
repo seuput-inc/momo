@@ -1,8 +1,12 @@
 import { House } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Bot } from "../../../shared/bots";
+import { sameSessionPath } from "../../../shared/session-path-match";
+import { replacementChat } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
+import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { anchorFromEvent, anchorFromMenuKey, type ContextMenuAnchor, ListRow, TimeAgo } from "../common";
+import { SessionRowMenuButton } from "../layout/sidebar/use-bot-chat-menu";
 import { openBotHome } from "./bot-launch";
 
 export function BotHomeIcon() {
@@ -27,8 +31,16 @@ export function BotHomeRow({
 	onMenu?: (anchor: ContextMenuAnchor) => void;
 }) {
 	const t = useT();
+	const options = sessionPathOptionsForDevice(bot.device);
+	const hasPrevious =
+		bot.sessionAliases &&
+		Object.keys(bot.sessionAliases).some(path =>
+			sameSessionPath(replacementChat(bot, path, options), bot.home, options),
+		);
 	return (
 		<ListRow
+			actions={onMenu && hasPrevious && <SessionRowMenuButton onOpen={onMenu} />}
+			actionsOnHover
 			buttonProps={{
 				...(sidebar ? { "data-roving-item": `bot-home:${bot.device ?? ""}:${bot.id}`, tabIndex: -1 } : {}),
 				...(onMenu

@@ -14,7 +14,7 @@ import { useTabRpc } from "../../lib/tab-rpc";
 import { useMessagesStore } from "../../stores/messages";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
-import { sessionRuntime, useRuntimeTabId } from "../../stores/session-runtime-context";
+import { sessionRuntime, useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
 import { useAwaitingConnection, useScheduledRetry } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
@@ -54,6 +54,7 @@ export function TurnErrorNotice({
 	const t = useT();
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
+	const readOnly = useSessionRuntime()?.readOnly;
 	const awaitingConnection = useAwaitingConnection();
 	const retrying = useSessionStore(state => state.retryInfo !== null);
 	const [pending, setPending] = useState<TurnErrorAction | null>(null);
@@ -73,7 +74,10 @@ export function TurnErrorNotice({
 	// A run's messages stay live (uncommitted) until its terminal end, and stock's retry saga is one run:
 	// its failed attempts are live messages, so both checks read the live tail before the committed one.
 	const latest = useMessagesStore(
-		state => timestamp !== undefined && (state.liveMessages.at(-1) ?? state.messages.at(-1))?.timestamp === timestamp,
+		state =>
+			!readOnly &&
+			timestamp !== undefined &&
+			(state.liveMessages.at(-1) ?? state.messages.at(-1))?.timestamp === timestamp,
 	);
 	// The turn went on after this failure without a new prompt (stock's auto-retry, Retry, the
 	// connection wait's retry, a restore): the failure is history, not the turn's outcome.
@@ -167,11 +171,13 @@ export function TurnErrorNotice({
 
 	const showReset = quota && !retryArmed && resetAt !== undefined && resetAt > now;
 	// "Retry now" stands in for "Try again" while main waits to retry on its own.
-	const actions: readonly TurnErrorAction[] = refusal
-		? ["changeModel"]
-		: retryArmed
-			? description.actions.filter(action => action !== "retry")
-			: description.actions;
+	const actions: readonly TurnErrorAction[] = readOnly
+		? []
+		: refusal
+			? ["changeModel"]
+			: retryArmed
+				? description.actions.filter(action => action !== "retry")
+				: description.actions;
 	// A card that stacks a countdown or the raw text under its sentence gives its actions a row of their own
 	// (components.css); a title and one sentence keep them beside the text.
 	const stacked = retryArmed || showReset || Boolean(description.detail);

@@ -13,16 +13,20 @@ import { basename, extractResultImages, resultDetails } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { pointerFocusMark } from "../../lib/pointer-focus";
 import { groupReadRows } from "../../lib/read-group";
+import { createExtensionUiStore } from "../../stores/extension-ui";
 import { createMessagesStore, type MessagesStore } from "../../stores/messages";
 import { createSessionStore, type SessionStore } from "../../stores/session";
 import {
+	addRuntimeStore,
 	type RuntimeStoreKey,
+	replacedSessionResponse,
 	type SessionRuntime,
 	SessionRuntimeProvider,
 	useRuntimeTabId,
 	useSessionRuntime,
 	useTabCommand,
 } from "../../stores/session-runtime-context";
+import { createSubagentsStore } from "../../stores/subagents";
 import { createToolsStore, type ToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { withoutBareNoReply } from "../chat/bots/quiet-turns";
@@ -61,8 +65,9 @@ function hydrate(stores: PrivateStores, messages: AgentMessage[], live: boolean)
 	stores.messages.setState({ messages });
 }
 
-function useSubagentRuntime(messages: AgentMessage[], live: boolean): SessionRuntime {
-	const parent = useSessionRuntime();
+function useSubagentRuntime({ messages, subagent }: SubagentTranscriptState, live: boolean): SessionRuntime {
+	const owner = useSessionRuntime();
+	const parent = subagent ? owner : null;
 	const fallbackTabId = useRuntimeTabId();
 	const command = useTabCommand();
 	const [stores] = useState<PrivateStores>(() => {
@@ -87,8 +92,20 @@ function useSubagentRuntime(messages: AgentMessage[], live: boolean): SessionRun
 		all.set("tools", stores.tools as StoreApi<unknown>);
 		all.set("messages", stores.messages as StoreApi<unknown>);
 		all.set("session", stores.session as StoreApi<unknown>);
-		return { tabId: parent?.tabId ?? fallbackTabId ?? "", command, stores: all, recovering: parent?.recovering };
-	}, [parent, fallbackTabId, command, stores]);
+		if (subagent)
+			return { tabId: parent?.tabId ?? fallbackTabId ?? "", command, stores: all, recovering: parent?.recovering };
+		// A journal has no owner tab. An empty ID also prevents pane hooks falling back to the active tab.
+		// Isolate pending forms and task replays even when tool IDs match the open conversation.
+		const runtime: SessionRuntime = {
+			readOnly: true,
+			tabId: "",
+			command: async request => replacedSessionResponse(request),
+			stores: all,
+		};
+		addRuntimeStore(runtime, "extensionUi", createExtensionUiStore());
+		addRuntimeStore(runtime, "subagents", createSubagentsStore(runtime.command));
+		return runtime;
+	}, [subagent, parent, fallbackTabId, command, stores]);
 }
 
 function SubagentToolMedia({
@@ -164,7 +181,7 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 }) {
 	const t = useT();
 	const { messages, loading, error } = transcript;
-	const runtime = useSubagentRuntime(messages, live);
+	const runtime = useSubagentRuntime(transcript, live);
 	const detail = useUiStore(s => s.transcriptDetail);
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(NO_KEYS);
 	const stick = useStickToBottom();

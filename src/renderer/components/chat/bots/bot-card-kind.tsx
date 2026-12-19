@@ -8,6 +8,7 @@ import type { AgentMessage } from "../../../../shared/rpc-types";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { resultDetails } from "../../../lib/format";
 import { botOfFolder, botOfSession, useBotsStore } from "../../../stores/bots";
+import { useSessionRuntime } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { selectToolEntry, toolEntryKey, useToolsStore } from "../../../stores/tools";
 import { type ChatCardKind, ensureHiddenCards, useHiddenCards } from "./hidden-cards";
@@ -106,6 +107,8 @@ export const BotCardsInRun = createContext(false);
 
 /** A finished run's bot cards, in call order, under the run, inside the turn's column like the run's own row. */
 export function RunBotCards({ messages }: { messages: readonly AgentMessage[] }) {
+	// Stored calls stay visible in the work steps without their live bot and MCP actions.
+	if (useSessionRuntime()?.readOnly) return null;
 	const calls = messages.flatMap(message =>
 		message.role === "assistant" && Array.isArray(message.content)
 			? message.content.flatMap(block =>

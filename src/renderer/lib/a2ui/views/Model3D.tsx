@@ -21,11 +21,12 @@ import {
 } from "../../../../../resources/gui-bridge/modes/a2ui-model3d-contracts";
 import { Skeleton } from "../../../components/common";
 import { useNearViewport } from "../../../hooks/use-near-viewport";
+import { useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { lazyChunk } from "../../chunk-load";
 import { basename } from "../../format";
 import { useT } from "../../i18n";
 import { classifyImageSrc } from "../../markdown";
-import { openExternal } from "../../open-external";
+import { isExternalWebUrl, openExternal } from "../../open-external";
 import { Model3DFallback } from "../model3d/Model3DFallback";
 import { readText, type ViewProps } from "./props";
 
@@ -115,10 +116,12 @@ function LocalModel({
 
 export function Model3DView({ props }: ViewProps) {
 	const t = useT();
+	const workspace = useWorkspaceAccess();
 	const description = readText(props.description);
 	// A literal only: the validators refuse a bound `url`, and a value that is not text names no file.
 	const source = classifyImageSrc(typeof props.url === "string" ? props.url : undefined);
 	if (source.kind === "remote") {
+		if (!workspace && !isExternalWebUrl(source.src)) return <span>{description || source.src}</span>;
 		return (
 			<span
 				className="inline-flex max-w-full items-center gap-1.5 rounded-(--sc-radius-md) border border-(--sc-line) px-2 py-1 text-sc-md text-(--sc-text-subtle)"
@@ -142,6 +145,7 @@ export function Model3DView({ props }: ViewProps) {
 	}
 	// Only a local path with a model's suffix is read; inline data and any other file are refused without a read.
 	const path = source.kind === "local" ? source.path : undefined;
+	if (!workspace && path) return <span className="font-mono">{path}</span>;
 	const format = path === undefined ? undefined : model3dFormat(path);
 	return (
 		<figure

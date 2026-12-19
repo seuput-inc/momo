@@ -120,6 +120,38 @@ afterEach(async () => {
 });
 
 describe("SessionPickerDialog content search", () => {
+	it("keeps a transcript-only hit for the previous chat and reads its journal (d7 #881)", async () => {
+		const state = useBotsStore.getState().state;
+		const bot = {
+			...quietBots("/s/b.jsonl", true)[0]!,
+			home: "/s/b.jsonl",
+			sessions: ["/s/b.jsonl"],
+			sessionAliases: { "/s/a.jsonl": "/s/b.jsonl" },
+		};
+		useBotsStore.setState({ state: { ...state, bots: [bot] } });
+		const messages = vi.fn(async () => [
+			{ role: "user", timestamp: 1, content: [{ type: "text", text: "The lost phrase in A" }] },
+		]);
+		Reflect.set(window.omp.sessions, "messages", messages);
+		try {
+			await mount();
+			await type("lost phrase");
+			await flush(250);
+			await act(async () => pendingSearch?.resolve([{ path: "/s/a.jsonl", snippet: "…lost phrase…" }]));
+			await flush();
+			expect(rows()).toHaveLength(1);
+			expect(rows()[0]).toContain("…lost phrase…");
+			await act(async () => document.querySelector<HTMLElement>('[role="option"]')!.click());
+			await act(() => vi.dynamicImportSettled());
+			expect(messages).toHaveBeenCalledExactlyOnceWith("/s/a.jsonl", undefined);
+			expect(document.querySelector("[data-board-peek-sheet]")?.textContent).toContain("The lost phrase in A");
+			expect(document.querySelector("[data-board-open], [data-board-send]")).toBeNull();
+		} finally {
+			act(() => useBotsStore.setState({ state }));
+			Reflect.deleteProperty(window.omp.sessions, "messages");
+		}
+	});
+
 	it("ignores a late transcript hit after the query shrinks below the search threshold", async () => {
 		await mount();
 		await type("retry");

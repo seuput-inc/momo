@@ -7,6 +7,7 @@ import { devServerUrl } from "../../../lib/panel-auto-open";
 import { PREVIEW_SCROLL_MD } from "../../../lib/preview";
 import { detectLocalPreviewUrls } from "../../../lib/preview-browser";
 import { devServerOrigin, useDevServerAnswers } from "../../../stores/dev-server-answers";
+import { useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { useUiStore } from "../../../stores/ui";
 import { LinkButton } from "../../common";
 import { ResultImages } from "../media/ResultImages";
@@ -17,6 +18,7 @@ import { asNumber, asRecord, asString, effectiveResult } from "./tool-frame";
 
 function BashOutput({ text }: { text: string }) {
 	const openPreview = useUiStore(s => s.openPreview);
+	if (!useWorkspaceAccess()) return hasAnsi(text) ? <AnsiText text={text} /> : text;
 	if (hasAnsi(text)) {
 		const urls = detectLocalPreviewUrls(text);
 		return (
@@ -382,9 +384,10 @@ export function BashRenderer(props: ToolRendererProps) {
 	const liveOutput = livePreview ? liveOutputOf(command, parsed.output) : parsed.output;
 	// A server the command started: offered as a quiet link once it ended, never opened by itself (panel-auto-open.ts
 	// is opt-in). Not looked for while the command streams: the link waits for its end anyway.
+	const workspace = useWorkspaceAccess();
 	const devServer = useMemo(
-		() => (isPartial ? null : devServerUrl({ toolName: "bash", command, text: parsed.output })),
-		[isPartial, command, parsed.output],
+		() => (!workspace || isPartial ? null : devServerUrl({ toolName: "bash", command, text: parsed.output })),
+		[workspace, isPartial, command, parsed.output],
 	);
 	const serverStopped = useDevServerAnswers(state => {
 		const origin = devServer ? devServerOrigin(devServer) : null;

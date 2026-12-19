@@ -26,10 +26,11 @@ import {
 import type { SessionSummary } from "../../../shared/session-summary";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
 import type { RowGroup, RowSession } from "../../../shared/sidebar-rows";
+import { botTabPath, indexBotChatTabs } from "../../lib/bot-session";
 import { reorderProjects } from "../../lib/project-order";
 import { sessionHasContent } from "../../lib/session-title";
 import { itemSessionRefs, sessionWork, type WorkRow } from "../../lib/session-work";
-import type { SessionTab } from "../../stores/tabs";
+import type { ClosedTab, SessionTab } from "../../stores/tabs";
 import type { HomeWork } from "./bot-home-order";
 import { botPageKey } from "./bot-page";
 import { botWorkersOf } from "./bot-workers";
@@ -438,12 +439,18 @@ export function botWorkerChildren<T extends SessionInfo>(
 	chats: readonly Pick<SessionInfo, "path">[],
 	sessions: ReadonlyMap<string, T>,
 	parents: Readonly<Record<string, string>> | undefined,
+	owners = botRowOwners([bot]),
 ): Map<string, T[]> {
 	const shown = new Set(chats.map(chat => chat.path));
 	const children = new Map<string, T[]>();
+	const placed = new Set<string>();
 	for (const worker of botWorkersOf(bot)) {
 		// The rows are the bot's computer's: the one at another computer's path is another session.
 		if (worker.device && worker.device !== bot.device) continue;
+		if (placed.has(worker.session) || worker.session === bot.home || bot.sessions.includes(worker.session)) continue;
+		// A stale worker link must not put a previous chat back under its opener.
+		if (owners.replacements.size && owners.replacements.has(normalizeSessionPathKey(worker.session, owners.options)))
+			continue;
 		const row = sessions.get(worker.session);
 		const opener = row?.openedBySession ?? worker.openedBySession;
 		if (
@@ -458,6 +465,7 @@ export function botWorkerChildren<T extends SessionInfo>(
 		if (worker.openedBySession && opener !== worker.openedBySession) continue;
 		if (opener !== bot.home && !bot.sessions.includes(opener)) continue;
 		if (parents?.[row.path] !== undefined && parents[row.path] !== opener) continue;
+		placed.add(worker.session);
 		const siblings = children.get(opener);
 		if (siblings) siblings.push(row);
 		else children.set(opener, [row]);
@@ -471,8 +479,9 @@ export function botWorkerChildren<T extends SessionInfo>(
  * or a paired host's, never a mix, so every viewer of one computer places the same rows the same way.
  */
 export interface BotTreeFacts {
-	/** The panel and paired sidebar receive raw catalog rows without this viewer's live tabs. */
+	/** This viewer's tabs, including the current identities of any live-only rows. */
 	tabs?: readonly SessionTab[];
+	closedTabs?: readonly ClosedTab[];
 	summaries?: ReadonlyMap<string, SessionSummary>;
 	archived?: readonly string[];
 	gone?: readonly string[];
@@ -570,6 +579,58 @@ function availableBotRows<T extends RowSession>(
 	return { available, chats: [...available.values()], archived };
 }
 
+/** Map live and stale rows to the bot's registered paths without changing any tab.
+ * A tab and the registry can each be one or more handoffs ahead of the other. */
+function botChatPaths(bot: Bot, owners: BotRowOwners, facts: BotTreeFacts) {
+	const options = owners.options;
+	const key = (path: string) => normalizeSessionPathKey(path, options);
+	const live = new Map<string, SessionTab>();
+	const byTab = new Map<string, string>();
+	const replaced = owners.replacements;
+	const tabs = facts.tabs ?? [];
+	let tabFor: ReturnType<typeof indexBotChatTabs> | undefined;
+	for (const tab of tabs) {
+		const path = botTabPath(bot, tab, options);
+		if (!path) continue;
+		const id = key(path);
+		if (!owners.chats.has(id) && (!bot.home || tab.agentOpened || !sameSessionPath(tab.cwd, bot.folder, options)))
+			continue;
+		if (path !== tab.sessionPath) byTab.set(tab.id, path);
+		// Only collisions need a second look. The same direct tab must win here and in the row's menu.
+		if (live.has(id)) {
+			tabFor ??= indexBotChatTabs(tabs, bot, options);
+			if (tabFor(path) !== tab) continue;
+		}
+		live.set(id, tab);
+	}
+	const closedTitles = new Map<string, string>();
+	for (const closed of facts.closedTabs ?? []) {
+		if (closed.device !== bot.device || !closed.title) continue;
+		const id = key(closed.sessionPath);
+		closedTitles.set(key(replaced.get(id) ?? id), closed.title);
+	}
+	return { live, byTab, replaced, closedTitles };
+}
+
+// A previous file can supply a label and dates until this chat is indexed.
+// Never copy its catalog identity, opening references or live owner into the new row.
+function unlistedChat(bot: Bot, path: string, previous?: SessionInfo): RowSession {
+	return {
+		id: path,
+		path,
+		cwd: bot.folder,
+		device: bot.device,
+		title: previous?.title ?? null,
+		autoTitle: previous?.autoTitle,
+		firstMessage: previous?.firstMessage ?? "",
+		messageCount: 0,
+		size: 0,
+		status: "unknown",
+		created: previous?.created ?? "",
+		modified: previous?.modified ?? "",
+	};
+}
+
 /** The ordinary owner catalog deliberately excludes native bot lanes and journals (sessions/catalog.rs).
  * The owning bot feed lists their actual reopen IDs, oldest first, including on a paired computer.
  * Use the tab while the feed catches up and prefer a listed row when one exists. Never infer a CLI ID
@@ -584,24 +645,35 @@ function buildBotTree<T extends RowSession>(
 ): BotTree<T> {
 	const owners = botRowOwners([bot], options);
 	const key = (path: string) => normalizeSessionPathKey(path, options);
+	const { live, byTab, replaced, closedTitles } = botChatPaths(bot, owners, facts);
 	const rows = new Map<string, RowSession>();
+	// The index can still list both files, in either order. A previous file is
+	// only a fallback until the current row arrives.
+	const previous = new Set<string>();
 	for (const row of listing.chats) {
-		const path = row.viewPath && owners.chats.has(key(row.viewPath)) ? row.viewPath : row.path;
-		const chat = path === row.path ? row : { ...row, path };
+		const view = row.viewPath && owners.chats.has(key(row.viewPath)) ? row.viewPath : row.path;
+		const replacement = replaced.get(key(view));
+		const path = replacement || (row.liveTabId && byTab.get(row.liveTabId)) || view;
+		const chat = replacement ? unlistedChat(bot, path, row) : path === row.path ? row : { ...row, path };
 		if (botFolderOf(owners, chat, facts.botsRoot) === undefined) continue;
-		if (!listing.archived.has(path) && (!rows.has(key(path)) || chat.catalogHistory)) rows.set(key(path), chat);
+		const id = key(path);
+		if (listing.archived.has(path)) continue;
+		if (rows.has(id) && (replacement || (!previous.has(id) && !chat.catalogHistory))) continue;
+		if (replacement) previous.add(id);
+		else previous.delete(id);
+		// A previous transcript can still be indexed. Its grouping key must
+		// not detach the live tab or replace its title with the old file's.
+		const tab = live.get(id);
+		if (tab && (byTab.has(tab.id) || replacement)) {
+			const newerFile = tab.sessionPath && replaced.has(key(tab.sessionPath)) && !replacement;
+			rows.set(id, {
+				...chat,
+				liveTabId: tab.id,
+				title: newerFile ? chat.title || tab.title || null : tab.title || chat.title,
+			});
+		} else rows.set(id, chat);
 	}
 	const { archived, available } = listing;
-	const live = new Map<string, SessionTab>();
-	for (const tab of facts.tabs ?? []) {
-		if (tab.device !== bot.device || tab.ghost || tab.placeholder || !tab.sessionPath) continue;
-		if (
-			!owners.chats.has(key(tab.sessionPath)) &&
-			(!bot.home || tab.agentOpened || !sameSessionPath(tab.cwd, bot.folder, options))
-		)
-			continue;
-		live.set(key(tab.sessionPath), tab);
-	}
 	const home = (row: RowSession) => sameSessionPath(row.path, bot.home, options);
 	const all = [...rows.values()].toSorted((a, b) => Number(home(b)) - Number(home(a)) || byCreated(a, b));
 	for (const path of [...bot.sessions, ...live.keys()]) {
@@ -609,31 +681,28 @@ function buildBotTree<T extends RowSession>(
 		const tab = live.get(id);
 		if (
 			rows.has(id) ||
+			replaced.has(id) ||
 			sameSessionPath(path, bot.home, options) ||
 			archived.has(path) ||
 			(tab?.sessionId && archived.has(tab.sessionId)) ||
 			(!tab && !isNativeSessionId(path))
 		)
 			continue;
-		const chat: RowSession = {
-			id: tab?.sessionId ?? path,
-			path: tab?.sessionPath ?? path,
-			cwd: bot.folder,
-			device: bot.device,
-			title: tab?.title || facts.summaries?.get(path)?.title || null,
-			firstMessage: "",
-			messageCount: 0,
-			size: 0,
-			status: "unknown",
-			created: "",
-			modified: "",
-			liveTabId: tab?.id,
-		};
+		const chat = unlistedChat(bot, (tab && byTab.get(tab.id)) ?? tab?.sessionPath ?? path);
+		chat.id = tab?.sessionId ?? path;
+		chat.title = tab?.title || facts.summaries?.get(path)?.title || closedTitles.get(id) || null;
+		chat.liveTabId = tab?.id;
 		rows.set(id, chat);
 		all.push(chat);
 	}
-	const chats = botMatches(bot, query) ? all : all.filter(row => rowMatches(row, query));
-	return { all, chats, children: botWorkerChildren(bot, chats, available, facts.sessionParents) };
+	// When the filter misses the bot by name the sidebar draws no nested rows.
+	if (!botMatches(bot, query)) return { all, chats: all.filter(row => rowMatches(row, query)), children: new Map() };
+	const children = botWorkerChildren(bot, all, available, facts.sessionParents, owners);
+	// A worker in its opener's folder can also qualify as a loose chat. Drop only
+	// the duplicate in the tree. The flat chat list still needs the row.
+	if (!children.size) return { all, chats: all, children };
+	const nested = new Set([...children.values()].flat().map(row => row.path));
+	return { all, chats: all.filter(row => !nested.has(row.path)), children };
 }
 
 /** How the person left the Bots section on this viewer: the whole section folded, and which bots are unfolded. */

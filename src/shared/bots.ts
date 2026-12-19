@@ -51,6 +51,8 @@ export interface Bot extends Partial<BotAppearance> {
 	chatHome?: string;
 	/** Session files of its chats on this computer, oldest first. */
 	sessions: string[];
+	/** Previous chat IDs mapped by the owning host to the currently registered ID after a handoff. */
+	sessionAliases?: Record<string, string>;
 	/** A paused bot is woken by nothing: its mail is held until it is resumed, sends to it are refused. */
 	paused: boolean;
 	/** `--model` selector its new chats and its routines use; null = omp's default. */

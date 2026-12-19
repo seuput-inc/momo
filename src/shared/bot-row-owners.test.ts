@@ -15,3 +15,19 @@ it.each([
 	expect(owner(`${managed}${sep}web`)).toBe(managed);
 	expect(owner(`${root}${sep}deleted`)).toBeUndefined();
 });
+
+it.each([
+	["C:\\Chats\\A.jsonl", "c:/chats/a.jsonl"],
+	["/private/tmp/A.jsonl", "/tmp/A.jsonl"],
+])("owns an indexed project file only for a confirmed host replacement of %s (d4 #881)", (prior, path) => {
+	const bot = {
+		folder: "/bots/ada",
+		home: "thread_home",
+		sessions: ["thread_B"],
+		sessionAliases: { [prior]: "thread_B" },
+	};
+	const row = { cwd: "/project", path };
+	expect(botFolderOf(botRowOwners([bot]), row)).toBe(bot.folder);
+	expect(botFolderOf(botRowOwners([{ ...bot, sessions: ["thread_b"] }]), row)).toBeUndefined();
+	expect(botFolderOf(botRowOwners([{ ...bot, sessionAliases: undefined }]), row)).toBeUndefined();
+});

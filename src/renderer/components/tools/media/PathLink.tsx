@@ -3,7 +3,7 @@ import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useLinkMenu } from "../../../lib/link-menu";
-import { useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { LinkButton, Tooltip } from "../../common";
@@ -25,7 +25,7 @@ export function PathLink({ path, children, className }: { path: string; children
 	const t = useT();
 	const tabId = useRuntimeTabId();
 	const linkMenu = useLinkMenu(tabId);
-	if (!path) return <span className={className}>{children}</span>;
+	if (!useWorkspaceAccess() || !path) return <span className={className}>{children ?? path}</span>;
 
 	const onFailure = (code: string | undefined, error: unknown) => {
 		if (code === "remote_path_native") useUiStore.getState().openFilePreview(path);

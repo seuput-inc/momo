@@ -7,7 +7,7 @@ import { useEffect } from "react";
 import { BOT_CONNECTOR_SERVICES } from "../../../../shared/bot-connectors";
 import { useT } from "../../../lib/i18n";
 import { botOfFolder, ensureBots, useBotsStore } from "../../../stores/bots";
-import { useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
 import { ConnectorOfferCard } from "../../bots/BotConnectors";
 import { Banner } from "../../common";
@@ -21,7 +21,7 @@ export function BotRenderer(props: ToolRendererProps) {
 	const tab = useTabsStore(s => s.tabs.find(tab => tab.id === tabId));
 	const bot = useBotsStore(s => botOfFolder(s.state.bots, tab?.cwd));
 	const service =
-		args.action === "offer_connector" && !isError && !isPartial
+		useWorkspaceAccess() && args.action === "offer_connector" && !isError && !isPartial
 			? BOT_CONNECTOR_SERVICES.find(known => known === args.service)
 			: undefined;
 	const localOffer = !!service && !tab?.device;
