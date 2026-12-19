@@ -31,13 +31,19 @@ impl Entry {
             .as_ref()
             .is_some_and(|file| !file.is_empty())
         {
-            let mut ids = vec![self.tab_id.clone()];
-            if let Some((file, prior)) = &self.former
-                && Some(file) == self.session_file.as_ref()
-            {
-                ids.extend(prior.iter().cloned());
-            }
-            ids.truncate(max_former);
+            // Core recovery reuses the live id, which can already be in the saved history.
+            let prior = self
+                .former
+                .as_ref()
+                .filter(|(file, _)| Some(file) == self.session_file.as_ref())
+                .into_iter()
+                .flat_map(|(_, ids)| ids);
+            let mut seen = HashSet::new();
+            let ids: Vec<_> = std::iter::once(&self.tab_id)
+                .chain(prior)
+                .filter(|id| seen.insert(*id))
+                .take(max_former)
+                .collect();
             descriptor.insert("formerIds".into(), json!(ids));
         }
     }
@@ -235,6 +241,28 @@ impl Ctx {
             self.push_opener(tab);
         }
         Ok(layout)
+    }
+}
+
+#[tokio::test]
+async fn repeated_core_recovery_keeps_eight_distinct_ids_in_order() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop_without_omp();
+    let path = "/work/synthetic.jsonl";
+    ctx.register_session_file("held", path).await.unwrap();
+    let mut prior = vec!["held", "b", "c", "b", "d", "e", "f", "g", "h", "i"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for _ in 0..3 {
+        ctx.with(|p| p.entries[0].former = Some((path.into(), prior)));
+        let layout = ctx.recovery_layout(6).await.unwrap();
+        let tab = &layout["tabs"][0];
+        assert_eq!(tab["liveId"], "held");
+        assert_eq!(
+            tab["formerIds"],
+            json!(["held", "b", "c", "d", "e", "f", "g", "h"])
+        );
+        prior = serde_json::from_value(tab["formerIds"].clone()).unwrap();
     }
 }
 

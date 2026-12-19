@@ -233,7 +233,8 @@ async fn sweep(ctx: &Ctx, known: &mut HashMap<u64, Known>) {
         pool.entries
             .iter()
             .filter(|e| {
-                e.win_id > 0
+                // A paired device's host tab edits this computer's checkout too.
+                (e.win_id > 0 || e.win_id == super::peer::HOST)
                     && e.device.is_none()
                     && !e.hosted_view
                     && e.backend
@@ -416,6 +417,66 @@ pub(super) fn start(ctx: &Ctx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn desktop_and_paired_host_receive_each_others_checkout_claims() {
+        use crate::pool::{desktop_resume, peer::HOST, state::Entry};
+        let (_profile, ctx) = desktop_resume::test_desktop_without_omp();
+        ctx.with(|p| {
+            let mut host = Entry::new(
+                p.next_seq(),
+                "hosted".into(),
+                HOST,
+                "agent".into(),
+                "ready".into(),
+            );
+            host.cwd = p.entries[0].cwd.clone();
+            p.entries.push(host);
+        });
+        let mut known = HashMap::new();
+        let mut lanes = Vec::new();
+        for (tab, file, other) in [("held", "local", "paired"), ("hosted", "paired", "local")] {
+            let id = format!("checkout-host-{tab}");
+            let (task, seen) = crate::sidecar::register_test_bridge_lane(&id);
+            ctx.name_lane(tab, Some(id.clone()));
+            crate::sidecar::unregister_test_lane(&id);
+            lanes.push((tab, other, task, seen));
+            // The test bridges return no fresh status. Keep the last confirmed claim.
+            ctx.with(|p| {
+                let e = p.entry(tab).unwrap();
+                let cwd = e.cwd.clone().unwrap();
+                let top = PathBuf::from(&cwd);
+                known.insert(
+                    e.seq,
+                    Known {
+                        cwd,
+                        status: Status {
+                            files: vec![top.join(file)],
+                            ..Default::default()
+                        },
+                        place: Some(Place {
+                            toplevel: top,
+                            common_dir: "common".into(),
+                        }),
+                        checked_until: u64::MAX,
+                        ..Default::default()
+                    },
+                );
+            });
+        }
+        sweep(&ctx, &mut known).await;
+        for (tab, other, task, mut seen) in lanes {
+            assert_eq!(seen.try_recv().unwrap().0, "checkout_status");
+            let (method, params) = seen.try_recv().unwrap();
+            assert_eq!(method, "checkout_peers_set");
+            assert_eq!(
+                params["worktree"][0]["files"],
+                json!([Path::new("/work").join(other)])
+            );
+            ctx.name_lane(tab, None);
+            task.await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn hidden_checkout_identity_is_withheld_without_losing_file_protection() {
         let id = "checkout-private";

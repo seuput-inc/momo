@@ -1963,7 +1963,7 @@ impl Ctx {
                 super::selection::apply_selection(self, win, &selection, Some(token)).await
             {
                 // Every candidate would read the same source conversation again.
-                if err.code == super::selection::QUOTA_SOURCE_UNREAD
+                if matches!(err, super::selection::SelectionError::Source(_))
                     || !self.with(|p| {
                         p.entry(tab).is_some_and(|e| {
                             ticket.owns(e)
@@ -1972,7 +1972,7 @@ impl Ctx {
                         })
                     })
                 {
-                    return Err(err);
+                    return Err(err.into());
                 }
                 let route = TriedRoute {
                     account_id: selection.account_id,
