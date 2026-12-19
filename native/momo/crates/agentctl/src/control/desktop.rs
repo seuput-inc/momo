@@ -47,7 +47,7 @@ impl PtcLease {
         let Some(session) = tab
             .session_path
             .as_ref()
-            .filter(|s| !s.is_empty() && lease.permits_ptc(tab))
+            .filter(|s| !s.is_empty() && lease.permits_local_tool(tab))
         else {
             return Err(super::router::Failure {
                 code: "unauthorized",
@@ -77,7 +77,7 @@ impl PtcLease {
     pub(crate) fn permits(&self, tab: &ControlTab) -> bool {
         self.tab == tab.tab_id
             && tab.session_path.as_ref() == Some(&self.session)
-            && self.lease.permits_ptc(tab)
+            && self.lease.permits_local_tool(tab)
     }
 
     fn call(&self) -> service::CallId {

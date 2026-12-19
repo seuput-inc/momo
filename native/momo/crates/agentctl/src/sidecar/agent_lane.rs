@@ -40,7 +40,7 @@ use crate::agent::{
     ResumeHandle, SessionSpec, TurnAttachment, TurnFinishReason, TurnInput,
 };
 use crate::agentctl::service::{AgentControl, a2ui};
-use crate::control::session::Binding;
+use crate::control::session::{Binding, OutputModeChange};
 use crate::server::Fault;
 
 /// Live non-OMP session running inside a tab lane.
@@ -3998,6 +3998,11 @@ impl AgentBackend {
 
     fn sync_shared_approval_policy(&self) {
         *self.approval_policy_shared.relock() = (self.approval_mode, self.allows_session_grants());
+        for binding in self.cli_binding.iter().chain(&self.switch_binding) {
+            binding
+                .lease
+                .update_output_mode(OutputModeChange::Commit, self.approval_mode);
+        }
     }
 
     /// Resolve every non-OMP chat before building its first spec, including opens without a
@@ -6388,6 +6393,7 @@ impl AgentBackend {
                     let adapter = Arc::clone(&active.adapter);
                     let session = Arc::clone(&active.session);
                     let update_lock = Arc::clone(&self.approval_update_lock);
+                    let lease = self.cli_binding.as_ref().map(|b| Arc::clone(&b.lease));
                     let policy_shared = Arc::clone(&self.approval_policy_shared);
                     let approval_prefs = self.approval_prefs.clone();
                     let canonical_bg = canonical.clone();
@@ -6399,6 +6405,9 @@ impl AgentBackend {
                         let (prev_mode, prev_allow_session) = *policy_shared.relock();
                         let mut guard = session.lock().await;
                         let mut drop_active_on_error = false;
+                        if let Some(lease) = &lease {
+                            lease.update_output_mode(OutputModeChange::Prepare, next_mode);
+                        }
                         let result = match adapter
                             .set_approval_policy(&guard, next_mode, next_allow_session)
                             .await
@@ -6428,6 +6437,18 @@ impl AgentBackend {
                             }
                             Err(error) => Err(Fault::new(error.code(), error.to_string())),
                         };
+                        if result.is_err()
+                            && let Some(lease) = lease
+                        {
+                            lease.update_output_mode(
+                                OutputModeChange::Rollback,
+                                if drop_active_on_error {
+                                    ApprovalMode::Ask
+                                } else {
+                                    prev_mode
+                                },
+                            );
+                        }
                         let _ = inbox.send(super::lane::Msg::AgentApprovalModeDone {
                             generation,
                             seq,
@@ -13637,6 +13658,60 @@ the task"
         assert_eq!(notice_level("antigravity_error"), "error");
         assert_eq!(notice_level("omp_notice"), "error");
         assert_eq!(notice_level("cli_exit_error"), "error");
+    }
+
+    #[tokio::test]
+    async fn tool_output_access_follows_mode_changes_and_forgets_revoked_results() {
+        use crate::agent::ProviderCliKind;
+        use crate::control::session::{ENV, Lease};
+        for (cli, allowed, denied) in [
+            (
+                ProviderCliKind::ClaudeCode,
+                ApprovalMode::FullAccess,
+                ApprovalMode::AutoApprove,
+            ),
+            (
+                ProviderCliKind::Codex,
+                ApprovalMode::AutoApprove,
+                ApprovalMode::Ask,
+            ),
+        ] {
+            for start in [allowed, denied] {
+                let mut lane = AgentBackend::new(BackendId::ProviderCli(cli), None, None, None);
+                lane.control_env
+                    .insert("MOMO_CLI_COMMAND".into(), "momo".into());
+                lane.set_open_approval_mode(start.default_setting_value())
+                    .unwrap();
+                let spec = lane.build_start_spec("local", "/repo").unwrap();
+                let lease = Lease::lookup(&spec.env[ENV]).unwrap();
+                assert_eq!(lease.has_outputs(), start == allowed);
+                lane.commit_approval_setting(allowed, allowed.default_setting_value());
+                assert!(lease.has_outputs());
+                let save = json!({"command":"cargo test","result":{"exit_code":0,"output":"ok line\n".repeat(800)}});
+                let first = lease.test_output(save.clone()).await.unwrap();
+                let id = first["text"]
+                    .as_str()
+                    .unwrap()
+                    .split_once("id=")
+                    .unwrap()
+                    .1
+                    .split_whitespace()
+                    .next()
+                    .unwrap();
+                let read = json!({"id":id,"start_line":1,"end_line":1});
+                assert_eq!(
+                    lease.test_output(read.clone()).await.unwrap()["text"],
+                    "ok line\n"
+                );
+                lane.commit_approval_setting(denied, denied.default_setting_value());
+                assert!(!lease.has_outputs());
+                assert!(lease.test_output(read.clone()).await.is_none());
+                assert!(lease.test_output(save).await.is_none());
+                lane.commit_approval_setting(allowed, allowed.default_setting_value());
+                assert!(lease.has_outputs());
+                assert_eq!(lease.test_output(read).await.unwrap()["isError"], true);
+            }
+        }
     }
 
     #[test]

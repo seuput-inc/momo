@@ -542,8 +542,14 @@ fn add_momo_mcp(args: &mut Vec<String>, spec: &SessionSpec) {
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
         let command = toml_basic_string(cli);
         let approval = momo_tool_approval(spec.approval_mode);
+        // The lease can outlive a change to Ask or Read Only.
+        let disabled = if approval == "prompt" && !spec.bot_coordinator {
+            format!(r#",disabled_tools=["{}"]"#, crate::agent::tool_output::TOOL)
+        } else {
+            String::new()
+        };
         let config = format!(
-            r#"mcp_servers.momo={{command={command},args=["mcp"],default_tools_approval_mode="{approval}",tool_timeout_sec=3600,startup_timeout_sec=30,env_vars=["MOMO_SESSION_LEASE","MOMO_CONTROL_DIR","MOMO_SOCKET"]}}"#
+            r#"mcp_servers.momo={{command={command},args=["mcp"],default_tools_approval_mode="{approval}"{disabled},tool_timeout_sec=3600,startup_timeout_sec=30,env_vars=["MOMO_SESSION_LEASE","MOMO_CONTROL_DIR","MOMO_SOCKET"]}}"#
         );
         args.extend(["-c".into(), config]);
     }
@@ -855,6 +861,10 @@ pub(crate) fn inject_momo_mcp_thread_config(
                 "env": Value::Object(env_obj),
             }),
         );
+        if momo_tool_approval(mode) == "prompt" && !spec.bot_coordinator {
+            servers.get_mut("momo").expect("just inserted")["disabled_tools"] =
+                json!([crate::agent::tool_output::TOOL]);
+        }
     }
     if servers.is_empty() {
         return fingerprint;
@@ -3615,6 +3625,31 @@ mod tests {
                 None,
             ),
         ))
+    }
+
+    #[test]
+    fn tool_output_cannot_add_a_prompt_on_a_policy_change() {
+        let mut spec = SessionSpec::new("code", "/repo");
+        spec.hosted = true;
+        spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
+        spec.env
+            .insert(crate::agent::lease::ENV.into(), "synthetic".into());
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::ReadOnly,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::FullAccess,
+        ] {
+            spec.approval_mode = mode;
+            let prompt = matches!(mode, ApprovalMode::Ask | ApprovalMode::ReadOnly);
+            let mut frame = json!({"params":{}});
+            inject_momo_mcp_thread_config(&mut frame, &spec, mode);
+            let server = &frame["params"]["config"]["mcp_servers"]["momo"];
+            assert_eq!(server["disabled_tools"] == json!(["momo_output"]), prompt);
+            let mut args = Vec::new();
+            add_momo_mcp(&mut args, &spec);
+            assert_eq!(args[1].contains("momo_output"), prompt);
+        }
     }
 
     fn exec_argv(mode: ApprovalMode, resume: Option<&str>) -> Result<Vec<String>, AgentError> {

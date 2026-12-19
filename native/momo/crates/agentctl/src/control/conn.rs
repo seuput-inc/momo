@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Waker};
 use std::time::Duration;
 
+use crate::agent::tool_output;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, watch};
@@ -395,16 +396,26 @@ impl Conn {
                         message: "This proof can only restart its own bot chat.".into(),
                     });
                 }
-                if method == "hostTools" && lease.as_ref().is_some_and(|scope| scope.may_discover())
+                if method == "hostTools"
+                    && let Some(scope) = lease.as_ref().filter(|scope| scope.may_discover())
                 {
-                    return Ok(serde_json::to_string(
-                        &crate::agentctl::service::available_host_tools(),
-                    )
-                    .expect("host tool definitions are JSON"));
+                    let mut tools = crate::agentctl::service::available_host_tools();
+                    if scope.has_outputs() {
+                        tools.push(tool_output::schema());
+                    }
+                    return Ok(
+                        serde_json::to_string(&tools).expect("host tool definitions are JSON")
+                    );
                 }
                 let mut ptc = None;
                 if let Some(lease) = lease {
                     let tab = lease.owner().await?;
+                    // A local transformation, never routed through the app, its call journal
+                    // or a paired device. The lease selects the cache, never the arguments.
+                    if method == "tool" && frame.text("tool").as_deref() == Some(tool_output::TOOL)
+                    {
+                        return lease.output_result(&tab, &frame).await;
+                    }
                     if method == "tool" && frame.text("tool").as_deref() == Some("momo_ptc") {
                         ptc = Some(super::desktop::PtcLease::new(
                             lease,

@@ -2099,6 +2099,7 @@ impl Drop for JournalGate {
 struct DirectSessionRuntime {
     spec: SessionSpec,
     loaded_tools: toolset::SessionTools,
+    outputs: crate::agent::tool_output::Archive,
     event_tx: DirectEvents,
     // A slow event consumer must still see TurnFinished before Stopped or Hibernated.
     turn_end: StdMutex<Option<mpsc::OwnedPermit<TaggedEvent>>>,
@@ -2249,6 +2250,7 @@ impl DirectSessionRuntime {
         Ok(Self {
             spec,
             loaded_tools: Default::default(),
+            outputs: Default::default(),
             session_end: StdMutex::new(event_tx.clone().try_reserve_owned().ok()),
             turn_end: StdMutex::default(),
             turn_task: Default::default(),
@@ -3625,6 +3627,17 @@ impl AgentAdapter for DirectApiAdapter {
                                 .await;
                             if toolset.is_loader(&call.name) {
                                 Some(toolset.load(&call.arguments, &mcp))
+                            } else if call.name == "read_file"
+                                && input.permission_scope.is_none()
+                                && let Some(id) = call.arguments["path"].as_str().and_then(|path| {
+                                    path.strip_prefix(crate::agent::tool_output::PREFIX)
+                                })
+                            {
+                                let text = runtime_bg.outputs.read(id, &call.arguments).await;
+                                Some(ToolExecutionResult {
+                                    is_error: text.is_none(),
+                                    output: text.unwrap_or_else(|| "Output unavailable.".into()),
+                                })
                             } else if read {
                                 batch.start(Arc::clone(&tool_executor), invocation);
                                 None
@@ -3754,6 +3767,22 @@ impl AgentAdapter for DirectApiAdapter {
                                     call.arguments["command"].as_str().unwrap_or_default();
                                 adaptive.observe(&call.name, command, &output, is_error);
                             }
+                            // The original still reaches the tool card and effort/budget
+                            // observations. Store the smaller model message for replay.
+                            let output = if !is_error
+                                && call.name == "run_command"
+                                && output.starts_with("exit_code: 0\n")
+                                && tools.iter().any(|t| t.name == "read_file")
+                                && let Some(command) = call.arguments["command"].as_str()
+                            {
+                                runtime_bg
+                                    .outputs
+                                    .shorten(command, &output, true)
+                                    .await
+                                    .unwrap_or(output)
+                            } else {
+                                output
+                            };
                             let confirmed = TurnCheckpoint::tool_result(
                                 &call.call_id,
                                 Some(&call.name),
@@ -4270,6 +4299,57 @@ pub mod tests {
         assert!(!format!("{requests:?}").contains("mcp-private"));
         assert!(events.iter().any(|ev|matches!(ev,AgentEvent::ToolCallFinished{output:Some(out),is_error:false,..} if out.contains("server answer"))));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tool_output_only_shortens_success_in_the_model_request() {
+        struct Log;
+        impl ToolExecutor for Log {
+            fn list_tools(&self) -> Vec<ToolSchema> {
+                LocalToolExecutor::new().list_tools()
+            }
+            fn execute(
+                &self,
+                call: ToolInvocation,
+            ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+                Box::pin(async move {
+                    let failed = call.call_id == "bad";
+                    let (status, marker) = if failed {
+                        (17, "failure-marker")
+                    } else {
+                        (0, "successful-marker")
+                    };
+                    Ok(ToolExecutionResult {
+                        output: format!(
+                            "exit_code: {status}\nstdout:\n{}{marker}\n{}",
+                            "log line\n".repeat(500),
+                            "done\n".repeat(400)
+                        ),
+                        is_error: failed,
+                    })
+                })
+            }
+        }
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            scripted_round(&[
+                ("good", "run_command", r#"{"command":"cargo test"}"#),
+                ("bad", "run_command", r#"{"command":"cargo build"}"#),
+            ]),
+            scripted_round(&[]),
+        ]));
+        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(Log))
+            .with_api_key("test")
+            .with_transport(transport.clone());
+        let mut spec = SessionSpec::new("outputs", "/repo");
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        send_text(&adapter, &session, "test").await;
+        let events = finished_turn(session.events_mut().unwrap()).await;
+        assert!(events.iter().any(|event| matches!(event,AgentEvent::ToolCallFinished{output:Some(out),..} if out.contains("successful-marker"))));
+        let body = transport.captured()[1].body.to_string();
+        assert!(!body.contains("successful-marker"));
+        assert!(body.contains("momo-output://"));
+        assert!(body.contains("exit_code: 17") && body.contains("failure-marker"));
     }
 
     #[tokio::test]

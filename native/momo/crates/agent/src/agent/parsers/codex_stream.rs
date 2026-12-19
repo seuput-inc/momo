@@ -839,6 +839,16 @@ fn codex_tool_name(item_type: &str, item: &Map<String, Value>) -> String {
 }
 
 fn codex_tool_arguments(item: &Map<String, Value>) -> Option<Box<Value>> {
+    // The nested call repeats the original command result. Do not echo its
+    // unmasked payload in a second tool card, journal entry or paired feed.
+    if non_empty_str(item, "server") == Some("momo")
+        && non_empty_str(item, "tool") == Some(crate::agent::tool_output::TOOL)
+        && item
+            .get("arguments")
+            .is_some_and(|args| args.get("result").is_some())
+    {
+        return None;
+    }
     if let Some(args) = item.get("arguments").or_else(|| item.get("input")) {
         return Some(Box::new(args.clone()));
     }
@@ -931,6 +941,20 @@ fn compute_suffix_delta(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tool_output_payload_is_omitted_only_from_the_local_archive_call() {
+        for ty in ["mcpToolCall", "mcp_tool_call"] {
+            let mut item = json!({"type":ty,"server":"momo","tool":"momo_output",
+                "arguments":{"result":{"output":"private"}}});
+            assert!(codex_tool_arguments(item.as_object().unwrap()).is_none());
+            item["arguments"] = json!({"id":"a"});
+            assert!(codex_tool_arguments(item.as_object().unwrap()).is_some());
+            item["arguments"] = json!({"result":"ordinary"});
+            item["server"] = json!("other");
+            assert!(codex_tool_arguments(item.as_object().unwrap()).is_some());
+        }
+    }
 
     #[test]
     fn codex_failed_turn_keeps_the_provider_reason_before_the_end() {

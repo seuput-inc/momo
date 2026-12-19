@@ -31,6 +31,7 @@ pub mod service;
 mod shell_commands;
 pub mod speed;
 pub mod stock_tail;
+pub mod tool_output;
 pub mod tools;
 pub mod turn_state;
 pub mod types;
