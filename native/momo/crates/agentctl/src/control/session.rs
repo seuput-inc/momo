@@ -299,6 +299,11 @@ mod tests {
             )
             .unwrap();
             if mode == crate::agent::ApprovalMode::AutoApprove {
+                let first = lease.output_result(&owner, &frame).await.unwrap();
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(&first).unwrap()["text"],
+                    ""
+                );
                 let response = lease.output_result(&owner, &frame).await.unwrap();
                 assert!(response.contains("800 lines") && response.contains("momo_output"));
             } else {

@@ -37,7 +37,7 @@ pub fn enabled(spec: &SessionSpec) -> bool {
 pub fn schema() -> ToolSchema {
     ToolSchema {
         name: TOOL.into(),
-        description: "Read stored command output or shorten a successful Codex code-mode result.\nFor test/build/diff/log only, pass command and the completed exec_command result directly in JS. Print result with output replaced by returned text. Keep original on error or empty text. Never paste output into a prompt. To read, send id and optional 1-based start_line and end_line.".into(),
+        description: "Read stored command output or shorten a successful Codex code-mode result.\nPass command and the completed exec_command result directly in JS. Tests, builds and lint checks retain errors and warnings. git diff, git log and diff keep the first result in full and link only exact repeats. Print result with output replaced by returned text. Keep original on error or empty text. Never paste output into a prompt. To read, send id and optional 1-based start_line and end_line.".into(),
         input_schema: json!({"type":"object","properties":{
             "command":{"type":"string"},"result":{"type":"object","properties":{
                 "exit_code":{"type":"integer"},"output":{"type":"string"}
@@ -47,13 +47,19 @@ pub fn schema() -> ToolSchema {
     }
 }
 
-fn eligible(command: &str, text: &str) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Excerpt,
+    RepeatsOnly,
+}
+
+fn mode(command: &str, text: &str) -> Option<Mode> {
     if !(MIN_BYTES..=MAX_BYTES).contains(&text.len())
         || text.contains('\0')
         || text.contains("tokens truncated")
         || text.contains("truncated at ")
     {
-        return false;
+        return None;
     }
     // Recognize the usual worktree/build invocations without interpreting
     // pipelines, substitutions or arbitrary sequences as a single command.
@@ -64,29 +70,31 @@ fn eligible(command: &str, text: &str) -> bool {
         Some((cd, rest)) if plain_words(cd).is_some_and(|w| w.len() == 2 && w[0] == "cd") => rest,
         _ => command,
     };
-    let Some(words) = plain_words(command) else {
-        return false;
-    };
+    let words = plain_words(command)?;
     let mut words = words.iter().map(String::as_str);
     match (words.next(), words.next()) {
         (Some("git"), sub) => {
             let sub = if sub == Some("-C") { words.nth(1) } else { sub };
-            sub == Some("diff") || (sub == Some("log") && !words.any(|w| w.starts_with("-L")))
+            (sub == Some("diff") || (sub == Some("log") && !words.any(|w| w.starts_with("-L"))))
+                .then_some(Mode::RepeatsOnly)
         }
         (
             Some("cargo" | "go" | "bun" | "npm" | "yarn" | "pnpm" | "dotnet"),
             Some("build" | "test" | "check" | "clippy"),
-        ) => true,
+        ) => Some(Mode::Excerpt),
         (Some("bun" | "npm" | "yarn" | "pnpm"), Some("run")) => matches!(
             words.next(),
             Some("build" | "test" | "check" | "check:types")
-        ),
-        (Some("pytest" | "vitest" | "diff"), _) | (Some("cmake"), Some("--build")) => true,
-        _ => false,
+        )
+        .then_some(Mode::Excerpt),
+        (Some("diff"), _) => Some(Mode::RepeatsOnly),
+        (Some("pytest" | "vitest"), _) | (Some("cmake"), Some("--build")) => Some(Mode::Excerpt),
+        _ => None,
     }
 }
 
 struct Saved {
+    mode: Mode,
     id: String,
     digest: String,
     file: File,
@@ -110,12 +118,10 @@ impl Archive {
     }
 
     pub async fn shorten(&self, command: &str, output: &str, direct: bool) -> Option<String> {
-        if !eligible(command, output) {
-            return None;
-        }
+        let mode = mode(command, output)?;
         let archive = self.clone();
         let output = output.to_owned();
-        tokio::task::spawn_blocking(move || archive.save(&output, direct, tempfile::tempfile))
+        tokio::task::spawn_blocking(move || archive.save(&output, direct, mode, tempfile::tempfile))
             .await
             .ok()?
     }
@@ -124,6 +130,7 @@ impl Archive {
         &self,
         output: &str,
         direct: bool,
+        mode: Mode,
         open: impl FnOnce() -> std::io::Result<File>,
     ) -> Option<String> {
         let digest = crate::sha256_hex(output.as_bytes());
@@ -138,7 +145,7 @@ impl Archive {
             };
             format!("[exit_code: 0, {count} lines. {read} (start_line, end_line)]")
         };
-        if let Some(old) = files.iter().find(|s| s.digest == digest) {
+        if let Some(old) = files.iter().find(|s| s.mode == mode && s.digest == digest) {
             return Some(format!("Same output as before. {}", instruction(&old.id)));
         }
         let mut random = [0u8; 12];
@@ -146,23 +153,31 @@ impl Archive {
         let id = crate::hex(&random);
         let lines =
             crate::redact::secret_lines(&output.split('\n').map(str::to_owned).collect::<Vec<_>>());
-        let mut excerpt = instruction(&id);
-        let mut gap = false;
-        for (index, line) in lines.iter().take(count).enumerate() {
-            if index < 6 || index + 8 >= count || diagnostic(line) {
-                if gap {
-                    excerpt.push_str("\n…");
+        // None tells all three callers to keep the original. Still save it
+        // for exact repeats, even when the diff would exceed the excerpt cap.
+        let replacement = match mode {
+            Mode::RepeatsOnly => None,
+            Mode::Excerpt => {
+                let mut excerpt = instruction(&id);
+                let mut gap = false;
+                for (index, line) in lines.iter().take(count).enumerate() {
+                    if index < 6 || index + 8 >= count || diagnostic(line) {
+                        if gap {
+                            excerpt.push_str("\n…");
+                        }
+                        gap = false;
+                        excerpt.push('\n');
+                        excerpt.push_str(line);
+                    } else {
+                        gap = true;
+                    }
                 }
-                gap = false;
-                excerpt.push('\n');
-                excerpt.push_str(line);
-            } else {
-                gap = true;
+                if excerpt.len() >= output.len() || excerpt.len() > 8192 {
+                    return None;
+                }
+                Some(excerpt)
             }
-        }
-        if excerpt.len() >= output.len() || excerpt.len() > 8192 {
-            return None;
-        }
+        };
         let body = lines.join("\n");
         if body.len() > MAX_BYTES {
             return None;
@@ -196,12 +211,13 @@ impl Archive {
             files.pop_front();
         }
         files.push_back(Saved {
+            mode,
             id,
             digest,
             file,
             expires,
         });
-        Some(excerpt)
+        replacement
     }
 
     pub async fn read(&self, id: &str, args: &Value) -> Option<String> {
@@ -227,6 +243,8 @@ fn diagnostic(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     [
         "error",
+        "warn",
+        "경고",
         "fail",
         "panic",
         "fatal",
@@ -245,7 +263,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn logs_build_diagnostics_diff_utf8_repeat_and_private_reread() {
+    async fn logs_build_diagnostics_utf8_repeat_and_private_reread() {
         let archive = Archive::default();
         for (command, row, middle) in [
             (
@@ -259,9 +277,9 @@ mod tests {
                 "error[E001]: 중간에만 있는 오류 🐾",
             ),
             (
-                "git -C repo diff -- src",
-                "+한국어와 🐈 multiline diff",
-                "-removed",
+                "cargo clippy",
+                "checking component",
+                "WARNING: unused variable",
             ),
         ] {
             let raw = format!(
@@ -274,9 +292,7 @@ mod tests {
             let short = archive.call(&args).await.unwrap();
             assert!(short.contains("803 lines"));
             assert!(short.contains("head") && short.contains("tail"));
-            if diagnostic(middle) {
-                assert!(short.contains(middle));
-            }
+            assert!(short.contains(middle));
             let id = archive.0.relock().back().unwrap().id.clone();
             assert!(short.contains(&id));
             let again = archive.call(&args).await.unwrap();
@@ -293,6 +309,58 @@ mod tests {
             assert_eq!(archive.call(&range).await.unwrap(), format!("{middle}\n"));
             assert!(Archive::default().call(&range).await.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn review_commands_keep_the_first_result_and_link_only_identical_repeats() {
+        let row = "+한국어와 🐈 multiline diff\n".repeat(400);
+        let raw = format!("head\n{row}-removed\n{row}tail\n");
+        for command in ["git diff", "git -C repo diff -- src", "git log", "diff a b"] {
+            let archive = Archive::default();
+            let args = json!({"command":command,"result":{"output":raw,"exit_code":0}});
+            assert!(archive.call(&args).await.is_none());
+            let changed = raw.replace("-removed", "-altered");
+            assert!(archive.shorten(command, &changed, false).await.is_none());
+            let repeated = archive.call(&args).await.unwrap();
+            let id = archive.0.relock().front().unwrap().id.clone();
+            assert!(repeated.contains("Same output") && repeated.contains(&id));
+            assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+            eprintln!(
+                "{command}: {} -> {} -> {} bytes",
+                raw.len(),
+                raw.len(),
+                repeated.len()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn warnings_survive_in_place_or_keep_the_entire_output() {
+        let archive = Archive::default();
+        let warnings = "warning: rust\n[WARN] details\n경고: 확인";
+        let raw = format!(
+            "{}{warnings}\n{}",
+            "compile\n".repeat(500),
+            "done\n".repeat(500)
+        );
+        let short = archive.shorten("cargo build", &raw, false).await.unwrap();
+        assert!(short.contains(warnings));
+        assert!(archive.shorten("git diff", &raw, false).await.is_none());
+        let many = "checking component\nwarning: see details\n".repeat(500);
+        assert!(
+            archive
+                .shorten("cargo clippy", &many, false)
+                .await
+                .is_none()
+        );
+        assert!(archive.shorten("git log", &many, false).await.is_none());
+        assert!(
+            archive
+                .shorten("git log", &many, false)
+                .await
+                .unwrap()
+                .contains("Same output")
+        );
     }
 
     #[tokio::test]
@@ -325,7 +393,7 @@ mod tests {
                 json!({"output":raw,"exit_code":0}),
             ),
             (
-                "git diff",
+                "cargo build",
                 json!({"output":"error: broken\n".repeat(1000),"exit_code":0}),
             ),
         ] {
@@ -338,7 +406,7 @@ mod tests {
         }
         assert!(archive.0.relock().is_empty());
         let fallback = archive
-            .save(&raw, false, || {
+            .save(&raw, false, Mode::Excerpt, || {
                 Err(std::io::ErrorKind::PermissionDenied.into())
             })
             .unwrap_or_else(|| raw.clone());
@@ -356,7 +424,7 @@ mod tests {
                 i,
                 "line\n".repeat(900)
             );
-            let short = archive.shorten("git log", &raw, false).await.unwrap();
+            let short = archive.shorten("cargo test", &raw, false).await.unwrap();
             assert!(!short.contains("fake-secret") && !short.contains("example body"));
             let id = archive.0.relock().back().unwrap().id.clone();
             let stored = archive.read(&id, &Value::Null).await.unwrap();
