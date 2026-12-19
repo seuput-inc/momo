@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use crate::agent::types::HistoryMessage;
 use crate::agent::{BackendId, ProviderCliKind};
+use crate::agentctl::service::a2ui::{A2UI_MCP_TOOL, A2UI_USE_HINT};
 
 const SECTION_JSON: &str =
     include_str!("../../../../../../resources/gui-bridge/modes/bot-section.json");
@@ -95,16 +96,14 @@ pub(super) fn plain_worker_contract() -> &'static str {
     })
 }
 
-/// When to draw an inline card instead of a markdown table, for chats on a backend other than omp (whose bridge says it
-/// in the `a2ui` tool's description, `modes/a2ui-core.ts` `A2UI_USE_HINT`): part of a chat's Tools section and of a
-/// bot's section, so every main and bot chat gets it.
-pub(super) const A2UI_HINT: &str = "Use momo_a2ui unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card), a 3D model file to look over (Model3D) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go in momo_a2ui.";
-
 pub(super) fn discovery_tools() -> &'static str {
     static TOOLS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TOOLS.get_or_init(|| {
         let words = section_text();
-        format!("{}\n{}\n{A2UI_HINT}", words.tools, words.extensions)
+        format!(
+            "{}\n{}\n{A2UI_MCP_TOOL} — {A2UI_USE_HINT}",
+            words.tools, words.extensions
+        )
     })
 }
 
@@ -526,7 +525,7 @@ pub(super) fn refusal(backend: &str) -> String {
 pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
     let words = section_text();
     format!(
-        "{}\n{}\n{A2UI_HINT}",
+        "{}\n{}\n{A2UI_MCP_TOOL} — {A2UI_USE_HINT}",
         section(bot, bot.soul().as_deref()),
         fill(
             &words.other_backend,
@@ -723,7 +722,8 @@ mod tests {
             discovery_tools().to_owned(),
             instructions(&ada("/x/ada", false), "Claude Code"),
         ] {
-            assert_eq!(text.matches(A2UI_HINT).count(), 1, "{text}");
+            assert_eq!(text.matches(A2UI_USE_HINT).count(), 1, "{text}");
+            assert!(text.contains(A2UI_MCP_TOOL));
         }
         for name in [
             "Progress",
@@ -734,9 +734,9 @@ mod tests {
             "Model3D",
             "ChoicePicker",
         ] {
-            assert!(A2UI_HINT.contains(&format!("({name}")), "{name}");
+            assert!(A2UI_USE_HINT.contains(&format!("({name}")), "{name}");
         }
-        assert!(A2UI_HINT.contains("momo_item"));
+        assert!(A2UI_USE_HINT.contains("momo_item"));
         assert!(discovery_tools().starts_with(&section_text().tools));
     }
 
