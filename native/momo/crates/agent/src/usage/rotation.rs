@@ -73,6 +73,25 @@ pub enum RotationPhase {
     Error,
 }
 
+/// A route a turn already tried. The providers of one omp profile have limits of their own, so there it names one
+/// provider; any other account is a single route.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriedRoute {
+    pub account_id: String,
+    pub provider: Option<String>,
+}
+
+impl TriedRoute {
+    fn covers(&self, entry: &UsageEntry) -> bool {
+        self.account_id == entry.account_id
+            && (entry.backend != BackendId::Omp
+                || self
+                    .provider
+                    .as_ref()
+                    .is_none_or(|provider| *provider == entry.provider))
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
@@ -89,9 +108,17 @@ pub struct Request {
     pub strategy: Option<RotationStrategy>,
     #[serde(default)]
     pub exclude_account_ids: Vec<String>,
+    /// What the turn tried already, kept by the core alone.
+    #[serde(skip)]
+    pub exclude_routes: Vec<TriedRoute>,
 }
 
 impl Request {
+    fn excludes(&self, entry: &UsageEntry) -> bool {
+        self.exclude_account_ids.contains(&entry.account_id)
+            || self.exclude_routes.iter().any(|route| route.covers(entry))
+    }
+
     /// A rotation without a concrete destination model keeps the original route as a unit.
     pub fn selected_model<'a>(&'a self, decision: &'a Value) -> Option<(&'a str, Option<&'a str>)> {
         use crate::agent::concrete_model;
@@ -510,7 +537,7 @@ impl<'a> Ranking<'a> {
         &self,
         current: &UsageEntry,
         model: Option<&str>,
-        exclude_account_ids: &[String],
+        excluded: impl Fn(&UsageEntry) -> bool,
         configured: Option<&RegisteredAccount>,
         accept: impl Fn(&UsageEntry) -> bool,
     ) -> Vec<&'a UsageEntry> {
@@ -525,7 +552,7 @@ impl<'a> Ranking<'a> {
             .iter()
             .filter(|e| {
                 accept(e)
-                    && !exclude_account_ids.contains(&e.account_id)
+                    && !excluded(e)
                     // A user-configured role member may be newer than its own
                     // cached catalog. Every sibling still needs a matching route.
                     && (configured.is_some_and(|a| a.enabled && a.status == AccountStatus::Ready && same_selection(e,current))
@@ -580,7 +607,7 @@ pub(super) fn next_account<'a>(
         current,
         model.map(|m| m.id.as_str()),
         // nextAccountId cannot represent a provider switch within one account.
-        std::slice::from_ref(&current.account_id),
+        |e| e.account_id == current.account_id,
         None,
         |_| true,
     )
@@ -1030,7 +1057,7 @@ impl WorkerPool {
             } else {
                 continue;
             };
-            let excluded = failed.map_or(&[][..], |(_, req)| req.exclude_account_ids.as_slice());
+            let excluded = |e: &UsageEntry| failed.is_some_and(|(_, req)| req.excludes(e));
             let siblings = ranking.siblings(anchor, Some(id), excluded, Some(source), |e| {
                 self.pinned.is_none_or(|backend| backend == e.backend)
                     && (same_selection(e, anchor) || self.implicit_sibling(e))
@@ -1143,24 +1170,30 @@ fn decide_scoped(
     };
     let pick_best = |include_current| {
         ranking
-            .siblings(current, model, &req.exclude_account_ids, None, |e| {
-                (include_current || !same_selection(e, current))
-                    && worker.is_none_or(|(pool, config)| {
-                        let implicit = pool.implicit_sibling(e);
-                        let explicit = || {
-                            config.role_models(&pool.role).any(|r| {
-                                r.account_id == e.account_id
-                                    && Some(r.model_id.as_str()) == model
-                                    && (e.backend != BackendId::Omp
-                                        || r.sub_provider.as_deref() == Some(&e.provider))
-                            })
-                        };
-                        pool.pinned.is_none_or(|backend| backend == e.backend)
-                            && (implicit || explicit())
-                            && (provider_of(e) == provider_of(current)
-                                || !pool.tried_providers.iter().any(|p| p == provider_of(e)))
-                    })
-            })
+            .siblings(
+                current,
+                model,
+                |e| req.excludes(e),
+                None,
+                |e| {
+                    (include_current || !same_selection(e, current))
+                        && worker.is_none_or(|(pool, config)| {
+                            let implicit = pool.implicit_sibling(e);
+                            let explicit = || {
+                                config.role_models(&pool.role).any(|r| {
+                                    r.account_id == e.account_id
+                                        && Some(r.model_id.as_str()) == model
+                                        && (e.backend != BackendId::Omp
+                                            || r.sub_provider.as_deref() == Some(&e.provider))
+                                })
+                            };
+                            pool.pinned.is_none_or(|backend| backend == e.backend)
+                                && (implicit || explicit())
+                                && (provider_of(e) == provider_of(current)
+                                    || !pool.tried_providers.iter().any(|p| p == provider_of(e)))
+                        })
+                },
+            )
             .into_iter()
             .next()
     };
@@ -1179,10 +1212,7 @@ fn decide_scoped(
         result
     };
     let current_exhausted = is_exhausted(current, model, &cooldowns, now);
-    let current_excluded = req
-        .exclude_account_ids
-        .iter()
-        .any(|id| id == &current.account_id);
+    let current_excluded = req.excludes(current);
 
     if current_exhausted
         || current_excluded

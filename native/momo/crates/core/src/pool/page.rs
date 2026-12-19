@@ -422,9 +422,18 @@ pub(crate) fn lane_event(
                     super::bot_usage::record(ctx, tab, event);
                 }
             }
+            "sidecar.status" if data["payload"]["status"] == "ready" => {
+                super::session_prefs::connected(ctx, tab, false);
+                if super::model_catalog::ready(ctx, tab) {
+                    crate::tools::omp_ready();
+                }
+            }
             "sidecar.session" => super::peer::emit(tab, "session", &data["identity"]),
             "sidecar.resumeHandle" => super::peer::emit(tab, "resumeHandle", &data["resumeHandle"]),
             "sidecar.bridgeState" => {
+                if data["connected"] == true {
+                    super::session_prefs::connected(ctx, tab, true);
+                }
                 let version = crate::tools::active_instance()
                     .and_then(|tools| {
                         crate::tools::omp::state(&tools)["installed"]
@@ -1707,7 +1716,10 @@ async fn quota_frames_belong_to_one_turn_even_across_a_failed_switch_or_exit() {
     ctx.with(|p| {
         let e = &mut p.entries[0];
         let token = e.begin_quota_retry();
-        e.quota_tried.push("spent".into());
+        e.quota_tried.push(crate::usage::rotation::TriedRoute {
+            account_id: "spent".into(),
+            provider: None,
+        });
         assert!(
             e.tracking
                 .run

@@ -97,7 +97,7 @@ impl Services {
             "noService":std::env::var("MOMO_AI_MEMORY_NO_SERVICE").as_deref()==Ok("1"),
             "home":std::env::home_dir().unwrap_or_default(),"rootDir":root.join("omp-ext"),"recallFile":root.join("recall.json"),
             "uid":uid,"unitAsks":false,"testUnitPidFile":std::env::var("MOMO_AI_MEMORY_UNIT_PIDFILE").ok().filter(|s|!s.is_empty()),"codeRequirementAsks":false,"bunCheck":false,"beforeStart":false,
-            "pollMs":60_000,"healthWaitMs":30_000,"retryDelaysMs":[30_000,120_000,600_000],"stepMaxMs":1_800_000,"manual":false,
+            "pollMs":60_000,"healthWaitMs":30_000,"retryDelaysMs":crate::pool::retry_delays_ms(),"stepMaxMs":1_800_000,"manual":false,
             "builds":{"binaries":{"darwin-arm64":"ai-memory","win32-x64":"ai-memory.exe"},"manifest":"ai-memory.build.json",
             "version":source["version"],"macStageKey":"current","requirement":requirement},
             "hubEntry":{"type":"http","url":"${MOMO_MCP_HUB}/memory","headers":{"Authorization":"${MOMO_MCP_AUTH}"}}});

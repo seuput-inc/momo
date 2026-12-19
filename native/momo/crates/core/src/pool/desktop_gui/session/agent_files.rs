@@ -58,6 +58,16 @@ async fn write(
     Ok(json!({"filePath":source}))
 }
 
+/// `read_agent_file`: the text with stock's reading of it, or why stock refuses it. A definition stock refuses still
+/// opens, so the person can repair it.
+fn read_answer(mut file: Value, parsed: R<Value>) -> Value {
+    match parsed {
+        Ok(parsed) => file["parsed"] = parsed,
+        Err(refused) => file["parseError"] = json!(refused.message),
+    }
+    file
+}
+
 pub(super) async fn dispatch(s: &Session<'_>, kind: &str, c: &Value) -> R<Value> {
     let info = s.ask("get_agent_authoring", json!({})).await?;
     let dirs = &info["dirs"];
@@ -83,7 +93,16 @@ pub(super) async fn dispatch(s: &Session<'_>, kind: &str, c: &Value) -> R<Value>
             ));
         }
         let content = tokio::fs::read_to_string(file).await.map_err(Fault::io)?;
-        return Ok(json!({"filePath":file,"scope":at["scope"],"content":content}));
+        let parsed = s
+            .ask(
+                "validate_agent_definition",
+                json!({"content":content,"source":file}),
+            )
+            .await;
+        return Ok(read_answer(
+            json!({"filePath":file,"scope":at["scope"],"content":content}),
+            parsed,
+        ));
     }
     let scope = c["scope"]
         .as_str()
@@ -143,4 +162,19 @@ pub(super) async fn dispatch(s: &Session<'_>, kind: &str, c: &Value) -> R<Value>
         }
     }
     Ok(json!({"dir":dir,"installed":installed,"skipped":skipped}))
+}
+
+#[cfg(test)]
+#[test]
+fn a_read_definition_carries_stocks_reading_or_its_refusal() {
+    let file = json!({"filePath":"/a/reviewer.md","scope":"user","content":"---"});
+    let parsed = json!({"fields":{"name":"reviewer"},"body":"Review."});
+    assert_eq!(
+        read_answer(file.clone(), Ok(parsed.clone())),
+        json!({"filePath":"/a/reviewer.md","scope":"user","content":"---","parsed":parsed})
+    );
+    assert_eq!(
+        read_answer(file, Err(Fault::new("invalid", "No description"))),
+        json!({"filePath":"/a/reviewer.md","scope":"user","content":"---","parseError":"No description"})
+    );
 }

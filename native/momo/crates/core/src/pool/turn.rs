@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::state::{Ctx, Entry};
 use crate::server::Fault;
-use crate::usage::rotation::{self, Request, RotationPhase};
+use crate::usage::rotation::{self, Request, RotationPhase, TriedRoute};
 
 /// Native boot has no SidecarPool to supply IPC_EVENTS and FRAME_TABLES.
 /// Extension requests still go through the pool's ownership and answer routing.
@@ -1857,7 +1857,10 @@ impl Ctx {
             let e = p.entry_mut(tab)?;
             let token = e.begin_quota_retry();
             let cancelled = e.quota_retry.as_ref()?.live.subscribe();
-            e.quota_tried.push(request.account_id.clone());
+            e.quota_tried.push(TriedRoute {
+                account_id: request.account_id.clone(),
+                provider: e.sub_provider.clone(),
+            });
             if let Some(pool) = &mut e.worker_pool {
                 let provider = rotation::route_provider(
                     e.backend.unwrap_or(crate::agent::BackendId::Omp),
@@ -1865,7 +1868,7 @@ impl Ctx {
                 );
                 pool.tried_providers.push(provider.to_owned());
             }
-            request.exclude_account_ids.clone_from(&e.quota_tried);
+            request.exclude_routes.clone_from(&e.quota_tried);
             Some((e.win_id, token, cancelled))
         }) else {
             return false;
@@ -1944,12 +1947,16 @@ impl Ctx {
                 }) {
                     return Err(err);
                 }
+                let route = TriedRoute {
+                    account_id: selection.account_id,
+                    provider: selection.sub_provider,
+                };
                 self.with(|p| {
                     if let Some(e) = p.entry_mut(tab) {
-                        e.quota_tried.push(account.into());
+                        e.quota_tried.push(route.clone());
                     }
                 });
-                request.exclude_account_ids.push(account.into());
+                request.exclude_routes.push(route);
                 continue;
             }
             let lane = self

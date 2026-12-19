@@ -59,12 +59,20 @@ fn open_with(profile: PathBuf, link: bool, owner: hub::Local) -> R<()> {
         &RESUME_KIND,
         RESUME,
         &json!({
-            "delays":waits("MOMO_RETRY_DELAYS_MS", &[30_000.0, 120_000.0, 600_000.0]),
+            "delays":retry_delays_ms(),
             "limitLookMs":waits("MOMO_LIMIT_LOOK_MS", &[600_000.0])[0],
             "quotaFallbackMs":900000,"commandTimeoutMs":120000,"launchAttempts":3
         }),
         owner,
     )
+}
+
+/// How long a cut-off turn or a failed memory start waits before each try.
+pub(crate) fn retry_delays_ms() -> Vec<u64> {
+    waits("MOMO_RETRY_DELAYS_MS", &[30_000.0, 120_000.0, 600_000.0])
+        .into_iter()
+        .map(|ms| ms.ceil() as u64)
+        .collect()
 }
 
 /// The waits e2e runs shorten (comma-separated milliseconds). Anything unusable keeps the default.

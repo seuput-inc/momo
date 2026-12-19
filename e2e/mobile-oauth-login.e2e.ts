@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { chromium, devices, expect, test } from "@playwright/test";
 import { en } from "../src/renderer/locales/en";
 import { ServeProxy, serveSites } from "./fixture/phone-serve";
-import { exitApp } from "./harness";
+import { exitApp, recordsOfType, startClaudeSubscription } from "./harness";
 import { launchRemote, makeRemoteProfile, REMOTE_LOGIN } from "./remote-harness";
 
 // Real phone WebSocket and renderer against an isolated host. ProviderLogin component tests cover submission races.
@@ -36,36 +36,54 @@ test("a phone signs in on its host through the provider URL and paste, including
 		phone.on("pageerror", error => errors.push(error.message));
 		await phone.goto(proxy.url);
 		await expect(phone.locator("[data-composer-input]").first()).toBeVisible({ timeout: 60_000 });
-		await phone.locator("header button:has(svg.lucide-menu)").click();
-		await phone.locator('[data-destination="settings"]').click();
-		await phone.locator('[data-settings-section="accounts"]').click();
-		await phone.getByRole("button", { name: "Add a provider" }).click();
-		const connect = phone.locator('button[data-provider-connect="anthropic"]');
-		await connect.click();
-		const subscription = phone.getByRole("button", { name: en["providers.featured.subscription"], exact: true });
-		await subscription.click();
-		const panel = phone.locator("[data-login-panel]");
-		const paste = panel.getByLabel("Authorization code or redirect address");
+		const openAccounts = async () => {
+			await phone.locator("header button:has(svg.lucide-menu)").click();
+			await phone.locator('[data-destination="settings"]').click();
+			await phone.locator('[data-settings-section="accounts"]').click();
+		};
+		await openAccounts();
+		const subscription = en["providers.featured.subscription"] ?? "";
+		const added = await startClaudeSubscription(phone, subscription);
+		const pasteLabel = "Authorization code or redirect address";
+		const paste = added.getByLabel(pasteLabel);
 		await expect(paste).toBeVisible();
 		await expect(paste).toHaveAttribute("type", "password");
 		const popupPromise = context.waitForEvent("page");
-		await panel.getByRole("button", { name: en["providerList.login.openBrowser"] }).click();
+		await added.getByRole("button", { name: en["providerList.login.openBrowser"] }).click();
 		const popup = await popupPromise;
 		await expect.poll(() => new URL(popup.url()).hostname).toBe("claude.ai");
 		await popup.close();
-		await panel.getByRole("button", { name: "Cancel", exact: true }).click();
+		await added.getByRole("button", { name: "Cancel", exact: true }).click();
+		const connect = phone.locator('[data-add-account-step="omp"] [data-provider-connect="anthropic"]');
 		await expect(connect).toBeEnabled();
 		await connect.click();
-		await subscription.click();
+		await phone.getByRole("button", { name: subscription, exact: true }).click();
 		await expect(paste).toBeVisible();
+		await paste.fill("abc");
+		await added.getByRole("button", { name: "Connect", exact: true }).click();
+		await expect(phone.getByText("Added OMP profile")).toBeVisible();
+		await expect(phone.locator("[data-add-account-step]")).toHaveCount(0);
+
+		// The dialog's sign-in ends with the dialog. One running on the session itself survives a reload of the page, and
+		// Settings shows it again.
+		const logins = async () => (await recordsOfType(profile.record, "login")).length;
+		const before = await logins();
+		await phone.evaluate(async () => {
+			const tab = (await window.omp.tabs.list()).find(row => row.active);
+			if (!tab) throw new Error("The phone shows no session");
+			void window.omp.rpc
+				.commandForTab(tab.tabId, { type: "login", providerId: "anthropic" })
+				.catch(() => undefined);
+		});
+		await expect.poll(logins).toBe(before + 1);
 		await phone.reload();
 		await expect(phone.locator("[data-composer-input]").first()).toBeVisible({ timeout: 60_000 });
-		await phone.locator("header button:has(svg.lucide-menu)").click();
-		await phone.locator('[data-destination="settings"]').click();
-		await phone.locator('[data-settings-section="accounts"]').click();
-		await expect(paste).toBeVisible();
+		await openAccounts();
+		const panel = phone.locator("[data-login-panel]");
+		const resumedPaste = panel.getByLabel(pasteLabel);
+		await expect(resumedPaste).toBeVisible();
 		await phone.screenshot({ path: test.info().outputPath("phone-login-paste.png") });
-		await paste.fill("abc");
+		await resumedPaste.fill("abc");
 		await panel.getByRole("button", { name: "Connect", exact: true }).click();
 		await expect(phone.getByText("Signed in to Claude")).toBeVisible();
 		await expect(panel.locator("[data-login-progress]")).toHaveCount(0);

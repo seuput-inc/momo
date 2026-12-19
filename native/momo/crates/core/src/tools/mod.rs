@@ -77,7 +77,9 @@
 mod cli;
 mod clock;
 mod desktop;
-pub(crate) use desktop::{close_desktop, desktop_log, open_desktop, run_pool};
+#[cfg(test)]
+pub(crate) use desktop::stats_off;
+pub(crate) use desktop::{close_desktop, desktop_log, omp_ready, open_desktop, run_pool};
 pub(crate) mod env;
 mod ext;
 pub(crate) mod ipc;

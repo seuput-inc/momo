@@ -12,6 +12,7 @@ use super::split::{
 };
 use super::state::{Ctx, Entry, LevelKey, Owner, Pool, R, fault, highest_subagent_level};
 use super::windows::FileEditGuard;
+use crate::server::Fault;
 
 fn opt(value: Option<String>) -> Value {
     value.map_or(Value::Null, Value::from)
@@ -2318,6 +2319,26 @@ impl Ctx {
         }
     }
 
+    /// Marks a window's or a phone page's `login` on its tab, so a page that reloads takes the sign-in's panel over.
+    /// None when the tab is gone; a tab signs in to one provider at a time.
+    fn begin_sign_in(
+        &self,
+        win: i64,
+        tab: Option<&str>,
+        provider: &str,
+    ) -> Option<Result<String, Fault>> {
+        let tab = self
+            .with(|pool| Ctx::entry_for_window(pool, win, tab).map(|entry| entry.tab_id.clone()))?;
+        if self.sign_in_active(&tab) {
+            return Some(Err(Fault::new(
+                "login_in_progress",
+                "A provider sign-in is already in progress in this tab",
+            )));
+        }
+        self.note_sign_in(&tab, true, Some((provider.to_owned(), None)));
+        Some(Ok(tab))
+    }
+
     pub(super) fn sign_in_active(&self, tab: &str) -> bool {
         self.with(|pool| pool.entry(tab).is_some_and(Entry::signin_active))
     }
@@ -2883,6 +2904,7 @@ impl Ctx {
             })
         });
         if known.is_some() {
+            super::session_prefs::shown_changed(self, tab);
             self.send_tab_lists(tab).await?;
         }
         Ok(())
@@ -2901,6 +2923,7 @@ impl Ctx {
         self.forget_subagent_level(tab, LevelKey::View(view))
             .await?;
         if live {
+            super::session_prefs::shown_changed(self, tab);
             self.send_tab_lists(tab).await?;
         }
         Ok(())
@@ -3389,4 +3412,96 @@ impl crate::ipc::tabs::WindowVisibility {
         })
         .await?
     }
+}
+
+/// [`Ctx::begin_sign_in`] on the desktop's pool, from a page command.
+pub(crate) async fn begin_sign_in(
+    win: i64,
+    tab: Option<String>,
+    provider: String,
+) -> Result<Option<Result<String, Fault>>, Fault> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move { ctx?.begin_sign_in(win, tab.as_deref(), &provider) })
+    })
+    .await
+}
+
+/// The sign-in [`begin_sign_in`] marked answered: `error` is null when it connected.
+pub(crate) async fn end_sign_in(
+    tab: String,
+    provider: String,
+    error: Option<String>,
+) -> Result<(), Fault> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            if let Some(ctx) = ctx {
+                ctx.note_sign_in(&tab, false, Some((provider, error)));
+            }
+        })
+    })
+    .await
+}
+
+/// A login or logout wrote the credential store every omp here shares: each reads it again, so a new account's image
+/// model turns on everywhere. An omp whose bridge is not connected yet reads it as it connects.
+pub(crate) async fn credentials_changed() -> Result<(), Fault> {
+    super::on_pool(None, move |ctx| {
+        Box::pin(async move {
+            if let Some(ctx) = ctx {
+                ctx.sync_image_generation();
+            }
+        })
+    })
+    .await
+}
+
+impl Ctx {
+    fn sync_image_generation(&self) {
+        for (_, lane) in self.local_lanes() {
+            super::spawn(async move {
+                let _ = lane
+                    .bridge(
+                        "image_generation_sync",
+                        &json!({}),
+                        crate::sidecar::COMMAND_TIMEOUT,
+                    )
+                    .await;
+            });
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_windows_sign_in_holds_its_tab_until_it_is_answered() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    let begin = |tab, provider| ctx.begin_sign_in(6, tab, provider);
+    assert!(begin(Some("gone"), "anthropic").is_none());
+    // With no tab named, the window's own tab signs in.
+    let tab = begin(None, "anthropic").unwrap().unwrap();
+    assert_eq!(tab, "held");
+    assert_eq!(
+        ctx.with(|pool| pool.entry("held").unwrap().sign_in_providers.clone()),
+        ["anthropic"]
+    );
+    let second = begin(Some("held"), "openai-codex").unwrap().unwrap_err();
+    assert_eq!(second.code, "login_in_progress");
+    assert_eq!(ctx.with(|pool| pool.entry("held").unwrap().sign_ins), 1);
+    ctx.note_sign_in(&tab, false, Some(("anthropic".into(), None)));
+    assert!(!ctx.sign_in_active("held"));
+    assert!(begin(Some("held"), "openai-codex").unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn new_credentials_reach_every_open_omp() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    let name = "credentials-changed";
+    let (_task, mut calls) = crate::sidecar::register_test_bridge_lane(name);
+    ctx.name_lane("held", Some(name.into()));
+    ctx.sync_image_generation();
+    crate::hub::run_here();
+    let sent = tokio::time::timeout(std::time::Duration::from_secs(5), calls.recv())
+        .await
+        .unwrap();
+    assert_eq!(sent, Some(("image_generation_sync".into(), json!({}))));
+    crate::sidecar::unregister_test_lane(name);
 }

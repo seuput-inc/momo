@@ -850,6 +850,19 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(omp.tabs.spawn).toHaveBeenCalled();
 	});
 
+	it("keeps the command palette button in the search row of a desktop window", async () => {
+		installMockOmp(LIST);
+		seedStores();
+		await mount(<Sidebar desktopChrome />);
+
+		expect(container.querySelectorAll('button[data-command-center-entry="true"]')).toHaveLength(1);
+		await fire(
+			container.querySelector('aside [data-sidebar-header-row] button[data-command-center-entry="true"]'),
+			"onClick",
+		);
+		expect(useUiStore.getState().commandPaletteOpen).toBe(true);
+	});
+
 	it("filters the session list inline by title or project", async () => {
 		installMockOmp(LIST);
 		seedStores();

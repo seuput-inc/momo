@@ -20,6 +20,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
+import { en } from "../src/renderer/locales/en";
 import { writeFakeOmp } from "./fixture/test-fake-omp";
 import { FIXTURE_MIN_OMP_VERSION as FLOOR, FIXTURE_NEWER_OMP_VERSION as NEWER } from "./fixture/version";
 import { exitApp, fixtureOmp, launchApp, pressShortcutUntilVisible } from "./harness";
@@ -51,6 +52,11 @@ if (item === "omp" && (method === "omp-update" || method === "bun-global")) {
 	console.log("fake " + item + " install");
 }
 `;
+
+/** The warning for one optional feature the newer omp no longer serves, as the toast words it. */
+const GOAL_BUDGET_WARNING = (en["bridgeHealth.unsupportedOptional"] ?? "")
+	.replace("{version}", NEWER)
+	.replace("{features}", en["bridgeHealth.feature.goalBudget"] ?? "");
 
 const DRAFT = "a draft that must survive the omp restart";
 
@@ -190,7 +196,7 @@ async function expectUpdated(launched: Launched): Promise<void> {
 	await expect.poll(() => sidecarStatus(page), { timeout: 30_000 }).toBe("ready");
 	await expect(page.locator(".omp-composer-input").first()).toHaveValue(DRAFT);
 	// The restarted bridge answered the capabilities probe for the newer omp; goalBudget is missing there.
-	await expect(page.getByText(/lacks internals Momo needs for: Goal token budget/)).toBeVisible({
+	await expect(page.getByText(GOAL_BUDGET_WARNING)).toBeVisible({
 		timeout: 30_000,
 	});
 	// Bun's root owns the fixture, so the unasked pass installed the version it picked, by name, never `omp update`.
@@ -317,7 +323,8 @@ test("under the hidden pref an untested major still waits: Settings says why, Up
 		await expect.poll(async () => (await state()).stockAutoTaken, { timeout: 30_000 }).toBe(true);
 		// Settings › Updates & about › This computer: omp's row says what is held and why, and keeps Update now.
 		const settings = await openUpdates(page);
-		const held = settings.getByTestId("omp-update-held");
+		// The CLI tools list repeats the held line on its own omp row (#292).
+		const held = settings.locator('[data-setup-item="omp"]').getByTestId("omp-update-held");
 		await expect(held).toContainText(`omp ${UNTESTED_MAJOR} is available`);
 		await expect(held).toContainText(`tested with omp ${TESTED}`);
 		await expect(settings.getByTestId("omp-update-status")).toHaveCount(0);

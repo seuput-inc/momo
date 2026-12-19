@@ -283,7 +283,24 @@ test("system omp persists settings and sessions and serves every stats route", a
 		const sectionIds = await settings
 			.locator("[data-settings-section]")
 			.evaluateAll(elements => elements.map(element => element.getAttribute("data-settings-section") ?? ""));
-		expect(sectionIds).toHaveLength(14);
+		// Every section of the catalog but "devicePermissions", which only macOS has.
+		expect(sectionIds).toEqual([
+			"general",
+			"appearance",
+			"keyboard",
+			"accounts",
+			"orchestration",
+			"agent",
+			"memory",
+			"tools",
+			"permissions",
+			"workspace",
+			"schedules",
+			"bots",
+			"connections",
+			"updates",
+			"advanced",
+		]);
 		const content = settings.locator(".settings-content");
 		const settingsPages: Array<{ page: string; text: string }> = [];
 		const capture = async (name: string) => {

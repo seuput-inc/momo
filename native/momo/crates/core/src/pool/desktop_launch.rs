@@ -324,37 +324,12 @@ fn session_env(profile: &Path, prefs: &Value, suppressed: bool) -> Env {
     {
         vars.insert("MOMO_DELEGATION".into(), mode.into());
     }
-    if let Some(
-        language @ ("Korean"
-        | "English"
-        | "Japanese"
-        | "Chinese (Simplified)"
-        | "Chinese (Traditional)"
-        | "Spanish"
-        | "French"
-        | "German"
-        | "Portuguese"
-        | "Vietnamese"),
-    ) = prefs["replyLanguage"].as_str()
-    {
+    if let Some(language) = crate::sidecar::reply_language(prefs) {
         vars.insert("MOMO_REPLY_LANGUAGE".into(), language.into());
     }
-    // As in normalizeUserProfile, only the two known profile fields can reach a child.
-    let person = &prefs["userProfile"];
-    let name = person["name"]
-        .as_str()
-        .filter(|name| !name.chars().any(char::is_control))
-        .map(str::trim)
-        .filter(|name| name.encode_utf16().count() <= 64)
-        .unwrap_or_default();
-    let experience = person["experience"]
-        .as_str()
-        .filter(|s| matches!(*s, "beginner" | "vibe-coder" | "junior" | "expert"));
-    if !name.is_empty() || experience.is_some() {
-        vars.insert(
-            "MOMO_USER_PROFILE".into(),
-            json!({"name":name,"experience":experience}).to_string(),
-        );
+    let person = crate::sidecar::user_profile(prefs);
+    if person["name"] != "" || !person["experience"].is_null() {
+        vars.insert("MOMO_USER_PROFILE".into(), person.to_string());
     }
     vars
 }

@@ -46,6 +46,7 @@ mod launch;
 mod messages;
 mod output_rate;
 use output_rate::OutputRate;
+mod person_rules;
 mod process;
 mod queue;
 mod queue_commands;
@@ -64,13 +65,14 @@ mod wsl_page;
 mod wsl_transport;
 
 pub use auto_title::{catalog_prompt_title, stamp_typed_title};
-pub use browser_rules::launch_browser;
+pub use browser_rules::{agent_browser, launch_browser};
 pub use frames::strip_vt_control_characters;
 pub use lane::{COMMAND_TIMEOUT, stock_session_tail};
 use lane::{Command, Msg, OpenParams};
 pub use lane::{DesktopProcessAction, Plan};
 pub use launch::{DesktopHost, LaunchInputs};
 pub use launch::{MAX_RESTART_ATTEMPTS, restart_delay};
+pub use person_rules::{person_sections, reply_language, user_profile};
 pub use process::omp_command;
 pub use tab_commands::typed_note;
 

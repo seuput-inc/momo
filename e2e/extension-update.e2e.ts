@@ -328,6 +328,9 @@ const MARKETPLACE = "marketplace-mkt";
 const MCP = "mcp-mcp-thing";
 const PINNED = "mcp-pinned-pkg";
 
+/** The rows of what the person configured; the skill packs Momo ships are listed in their own group. */
+const configuredRows = (settings: Locator) => settings.locator("[data-extension-row]:not([data-builtin-skill-pack])");
+
 const status = (settings: Locator, id: string) => settings.getByTestId(`extension-status-${id}`);
 
 for (const language of variants(["en", "ko"] as const)) {
@@ -355,7 +358,7 @@ for (const language of variants(["en", "ko"] as const)) {
 				"true",
 			);
 			// The default list contains exactly the configured marketplace, plugin and two MCP servers.
-			await expect(settings.locator("[data-extension-row]")).toHaveCount(4, { timeout: 30_000 });
+			await expect(configuredRows(settings)).toHaveCount(4, { timeout: 30_000 });
 			await expect(settings.getByTestId(`extension-meta-${MARKETPLACE}`)).toContainText(
 				tr("extensionUpdate.kind.marketplace"),
 			);
@@ -451,7 +454,7 @@ test("with the pref off nothing runs at launch; Update now runs that row's cycle
 			"aria-checked",
 			"false",
 		);
-		await expect(settings.locator("[data-extension-row]")).toHaveCount(4, { timeout: 30_000 });
+		await expect(configuredRows(settings)).toHaveCount(4, { timeout: 30_000 });
 		for (const id of [MARKETPLACE, PLUGIN, MCP]) {
 			await expect(status(settings, id)).toHaveText("Not checked yet.");
 		}

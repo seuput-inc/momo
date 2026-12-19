@@ -14,7 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { en } from "../src/renderer/locales/en";
-import { exitApp, readRecords, watchExternalOpens } from "./harness";
+import { exitApp, readRecords, startClaudeSubscription, watchExternalOpens } from "./harness";
 import {
 	connectHost,
 	freePort,
@@ -52,13 +52,7 @@ test("a host's browser sign-in comes back through this computer's loopback and c
 		const settings = a.locator("[data-settings-page]");
 		await a.keyboard.press("ControlOrMeta+Comma");
 		await settings.locator('[data-settings-section="accounts"]').click();
-		await settings.getByRole("button", { name: "Add a provider" }).click();
-		const panel = settings.locator("[data-login-panel]");
-		await settings.locator('button[data-provider-connect="anthropic"]').click();
-		await a
-			.getByRole("dialog")
-			.getByRole("button", { name: en["providers.featured.subscription"], exact: true })
-			.click();
+		const panel = await startClaudeSubscription(a, en["providers.featured.subscription"] ?? "");
 		await expect(panel.locator("[data-login-progress]")).toHaveText(en["providerList.login.waiting"] ?? "", {
 			timeout: 30_000,
 		});
@@ -92,7 +86,7 @@ test("a host's browser sign-in comes back through this computer's loopback and c
 		expect(callbacks).toEqual([
 			{ path: "/callback", query: { code: "abc", state: authorization.searchParams.get("state") } },
 		]);
-		await expect(a.getByText("Signed in to Claude")).toBeVisible({ timeout: 30_000 });
+		await expect(a.getByText("Added OMP profile")).toBeVisible({ timeout: 30_000 });
 		await expect(panel.locator("[data-login-progress]")).toHaveCount(0);
 		// The stand-in is gone once used.
 		await expect(fetch(callback)).rejects.toThrow();
