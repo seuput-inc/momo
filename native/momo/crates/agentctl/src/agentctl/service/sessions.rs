@@ -224,12 +224,17 @@ impl AgentControl {
                 .collect(),
         )
         .await;
+        // An unconfirmed tab must not confirm a guess about its title or folder.
+        if query.is_some() || folder.is_some() {
+            rows.retain(|row| row.id.is_some());
+        }
         // Sessions open in a tab no window of this app holds: one this computer runs for a paired device, and a
         // paired host's open in its own window or in another device's tab there. Their rows show them from the same
         // summaries; a saved id reaches each through a view of the tab that holds it (`join`).
         if app && !mine {
             let state = self.host.state();
-            for (summary, computer) in self.open_elsewhere(&state, &tabs, device.as_ref()) {
+            for (summary, computer) in self.visible_elsewhere(&state, &tabs, device.as_ref()).await
+            {
                 if folder.is_some_and(|folder| !worktrees::folder_matches(&summary.cwd, folder)) {
                     continue;
                 }
@@ -331,7 +336,9 @@ impl AgentControl {
         let away = if app {
             0
         } else {
-            self.open_elsewhere(&state, &tabs, device.as_ref()).len()
+            self.visible_elsewhere(&state, &tabs, device.as_ref())
+                .await
+                .len()
         };
         let others = if app {
             String::new()
@@ -401,12 +408,17 @@ impl AgentControl {
                 text: format!("- {} (hidden from agents by the user){marked}", tab.tab_id),
             };
         }
-        let (session, pace) = tokio::join!(self.session_state(tab), async {
-            match tab.session_path.as_deref().filter(|path| !path.is_empty()) {
-                Some(path) => self.pace_of(path, tab.device.as_deref()).await,
-                None => None,
-            }
-        });
+        let Ok(session) = self.checked_session_state(tab).await else {
+            return Row {
+                id: None,
+                kind: "idle",
+                text: format!("- {} (visibility not confirmed){marked}", tab.tab_id),
+            };
+        };
+        let pace = match tab.session_path.as_deref().filter(|path| !path.is_empty()) {
+            Some(path) => self.pace_of(path, tab.device.as_deref()).await,
+            None => None,
+        };
         let state = self.host.state();
         let line = self.state_line(&state, tab, &session);
         let mut parts = vec![
@@ -577,14 +589,10 @@ impl AgentControl {
                             return format!("- {} (hidden from agents by the user)", row.id);
                         }
                         let title = stored_title(row);
-                        let elsewhere = if row.tab_id.is_some() {
-                            String::new()
-                        } else {
-                            open_elsewhere_text(row, self.stored_step(row).await.as_deref())
-                        };
+                        let elsewhere = open_elsewhere_text(row, self.stored_step(row).await.as_deref());
                         let open = match (&row.tab_id, elsewhere.is_empty()) {
-                            (Some(tab_id), _) => format!("; open in tab {tab_id}"),
-                            (None, false) => format!("; {elsewhere}"),
+                            (_, false) => format!("; {elsewhere}"),
+                            (Some(tab_id), true) => format!("; open in tab {tab_id}"),
                             (None, true) => String::new(),
                         };
                         let hit = row
@@ -673,6 +681,18 @@ impl AgentControl {
         now
     }
 
+    pub(super) fn needs_confirmation(tab: &ControlTab) -> bool {
+        tab.device.is_some()
+            || tab.native_handle.is_some()
+            || tab
+                .backend
+                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+            || tab
+                .session_path
+                .as_deref()
+                .is_some_and(|path| path.starts_with("momo-journal:"))
+    }
+
     /// `#sessionSummary`.
     async fn session_summary(
         &self,
@@ -681,7 +701,7 @@ impl AgentControl {
         per_answer: usize,
     ) -> R<Summary> {
         self.refuse_hidden(tab, caller)?;
-        let mut session = self.session_state(tab).await;
+        let mut session = self.checked_session_state(tab).await?;
         let state = self.host.state();
         let line = self.state_line(&state, tab, &session);
         // An asleep tab here on a session its paired host runs: settled as that host's tab is.
@@ -702,37 +722,20 @@ impl AgentControl {
             ""
         };
         let mut last = session.last.clone().filter(|last| !last.is_empty());
-        // A cached lastRun reply predates the owner's current visibility decision.
-        // Require the same successful read before returning it or marking it collected.
         let path = tab.session_path.as_deref().filter(|path| !path.is_empty());
-        let needs_confirmation = tab.device.is_some()
-            || tab.native_handle.is_some()
-            || tab
-                .backend
-                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
-            || path.is_some_and(|path| path.starts_with("momo-journal:"));
-        let read_history = match last {
-            Some(_) => needs_confirmation,
-            None => settled && (needs_confirmation || path.is_some()),
-        };
-        if !tab.status.is_up() && read_history {
+        if !tab.status.is_up()
+            && settled
+            && last.is_none()
+            && (path.is_some() || Self::needs_confirmation(tab))
+        {
             let Some(path) = path else {
                 return fail("The owner could not confirm visibility without a saved session.");
             };
-            let row = self.tab_row(tab, path);
-            if last.is_some()
-                && tab.device.is_some()
-                && native_history_ref(path, row.native_handle.as_ref()).is_none()
-            {
-                self.host_shows(tab).await?;
-            }
-            let (messages, _, _) = self.stored_read(&row).await?;
-            if last.is_none() {
-                last = transcript_ending(&messages)
-                    .last
-                    .filter(|last| !last.is_empty());
-                session.last.clone_from(&last);
-            }
+            let (messages, _, _) = self.stored_read(&self.tab_row(tab, path)).await?;
+            last = transcript_ending(&messages)
+                .last
+                .filter(|last| !last.is_empty());
+            session.last.clone_from(&last);
         }
         let body = match last.as_deref() {
             Some(last) => cut(last, per_answer),
@@ -906,6 +909,13 @@ impl AgentControl {
             let woken =
                 waiting && !ready && !timed_out && self.arrivals(&caller.tab_id) > arrived_before;
             if !waiting || ready || timed_out || woken {
+                // A saved answer can have waited behind another tab. Its original
+                // visibility is not permission to release it or mark its siblings collected.
+                for target in targets {
+                    if let Target::Stored(row) = target {
+                        self.stored_shows(row).await?;
+                    }
+                }
                 // The opener has the answer now: the session may close once its work landed.
                 {
                     let mut mem = self.mem();
@@ -1140,13 +1150,10 @@ impl AgentControl {
         // never handed on (fail closed).
         let mut command = command;
         let mut expected = None;
-        if target.device.is_some()
-            && command["type"] == "get_transcript_page"
-            && let Some(path) = target
-                .session_path
-                .as_deref()
-                .filter(|path| !path.is_empty())
-        {
+        if target.device.is_some() && command["type"] == "get_transcript_page" {
+            let Some(path) = target.session_path.as_deref().filter(|p| !p.is_empty()) else {
+                return fail("The owner could not confirm visibility without a saved session.");
+            };
             command["forAgentsSession"] = serde_json::Value::String(path.to_owned());
             expected = Some(path.to_owned());
         }

@@ -2025,9 +2025,7 @@ async fn an_asleep_tab_on_a_session_its_host_runs_reads_as_the_host_runs_it() {
     // 20 Nov 2026 (C12): after a relaunch the MacBook's list and result read SeuOffice's main tab, which the Mac mini's
     // window ran (its turn resumed there), as "not started (it starts when shown or messaged)" for 26 minutes: the
     // MacBook's own tab on it was restored asleep, and the line read that tab, never the host's summary every row reads.
-    let (control, _) = rig_with(7_316, asleep_on_desk("running"), |method, args, _| {
-        main_of(method, args)
-    });
+    let (control, _) = rig_with(7_316, asleep_on_desk("running"), desk_main(None, false));
     let list = control
         .run("a", "momo_sessions", json!({ "status": "running" }), None)
         .await;
@@ -2056,17 +2054,16 @@ async fn an_asleep_tab_on_a_session_its_host_runs_reads_as_the_host_runs_it() {
 
 #[tokio::test]
 async fn an_asleep_tab_whose_host_finished_answers_from_the_saved_file() {
-    let (control, asked) = rig_with(
-        7_315,
-        asleep_on_desk("ready"),
-        |method, args, _| match method {
+    let desk = desk_main(None, false);
+    let (control, asked) = rig_with(7_315, asleep_on_desk("ready"), move |method, args, port| {
+        match method {
             "storedMessages" => Ok(json!([
                 { "role": "user", "content": "go", "timestamp": 1 },
                 { "role": "assistant", "content": [{ "type": "text", "text": "done there" }], "stopReason": "stop", "timestamp": 2 }
             ])),
-            other => main_of(other, args),
-        },
-    );
+            other => desk(other, args, port),
+        }
+    });
     let result = control
         .run(
             "a",
@@ -2659,5 +2656,243 @@ async fn a_bot_workers_spawn_does_not_hold_the_bot_lock_other_homes_wait_on() {
     assert!(home.is_ok(), "open_home_chat waited behind a bot's spawn");
     assert!(!opening.is_finished());
     opening.abort();
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn paired_answers_require_the_owner_to_verify_the_page_and_ignore_cached_replies() {
+    for (index, mode) in ["hidden", "unknown", "legacy", "switched", "visible"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut view = desk_tab("v", false);
+        view["lastRun"] = json!({"stopReason":"stop", "reply":"private cache"});
+        let (control, asked) = rig_with(
+            82900 + index as u64,
+            desk_state(vec![view]),
+            move |method, args, _| match method {
+                "stored" if args["device"] == "d1" => {
+                    if mode == "unknown" {
+                        return Ok(json!([]));
+                    }
+                    Ok(
+                        json!([{"id":DESK_ID, "path":DESK_PATH, "title":"Report gap", "cwd":"/w", "modified":"2026-11-19", "messageCount":1, "status":"idle", "hidden":mode=="hidden"}]),
+                    )
+                }
+                "command" if args["tabId"] != "v" => main_of(method, args),
+                "command" if args["command"]["type"] == "get_last_assistant_text" => {
+                    Ok(json!({"success":true,"data":{"text":"private unchecked"}}))
+                }
+                "command" if args["command"]["type"] == "get_transcript_page" => {
+                    let mut page = json!({"success":true,"data":{"messages":[{"role":"assistant","content":"verified answer"}],"totalMessages":1,"startIndex":0}});
+                    if mode != "legacy" {
+                        page["forAgentsVerified"] = if mode == "switched" {
+                            json!("/other")
+                        } else {
+                            args["command"]["forAgentsSession"].clone()
+                        };
+                    }
+                    Ok(page)
+                }
+                other => main_of(other, args),
+            },
+        );
+        let list = control.run("a", "momo_sessions", json!({}), None).await;
+        let result = control
+            .run("a", "momo_session_result", json!({"session":"v"}), None)
+            .await;
+        assert_eq!(
+            result.is_error,
+            mode != "visible",
+            "{mode}: {}",
+            result.text
+        );
+        for text in [&list.text, &result.text] {
+            assert!(!text.contains("private"), "{mode}: {text}");
+            assert_eq!(
+                text.contains("verified answer"),
+                mode == "visible",
+                "{mode}: {text}"
+            );
+        }
+        assert_eq!(control.mem().collected.contains("v"), mode == "visible");
+        assert!(
+            names(&asked, "command")
+                .iter()
+                .filter(|ask| ask["tabId"] == "v")
+                .all(|ask| !matches!(mode, "hidden" | "unknown")
+                    && (ask["command"]["forAgentsSession"] == DESK_PATH
+                        || ask["command"] == json!({"type":"get_state","brief":true})))
+        );
+        control.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn a_paired_sleeping_tabs_cached_answer_is_not_in_a_hidden_list_row() {
+    let mut state = asleep_on_desk("ready");
+    state["tabs"][1]["lastRun"] = json!({"stopReason":"stop","reply":"cached private answer"});
+    let (control, _) = rig_with(82910, state, |method, args, _| main_of(method, args));
+    let list = control.run("a", "momo_sessions", json!({}), None).await;
+    assert!(
+        !list.text.contains("cached private answer"),
+        "{}",
+        list.text
+    );
+    let query = control
+        .run("a", "momo_sessions", json!({"query":"Report gap"}), None)
+        .await;
+    assert!(!query.text.contains("- v "), "{}", query.text);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_paired_sleeping_tab_needs_the_owner_even_without_a_cached_reply() {
+    let (control, asked) = rig_with(
+        82914,
+        asleep_on_desk("ready"),
+        |method, args, _| match method {
+            "storedMessages" => {
+                Ok(json!([{"role":"assistant","content":"unchecked saved answer"}]))
+            }
+            other => main_of(other, args),
+        },
+    );
+    let result = control
+        .run("a", "momo_session_result", json!({"session":"v"}), None)
+        .await;
+    assert!(
+        result.is_error && !result.text.contains("unchecked saved answer"),
+        "{}",
+        result.text
+    );
+    assert!(names(&asked, "storedMessages").is_empty());
+    assert!(!control.mem().collected.contains("v"));
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_saved_answer_hidden_while_another_result_is_pending_is_never_returned() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let hidden = AtomicBool::new(false);
+    let (control, _) = rig(
+        82911,
+        vec![tab("a", "/a"), tab("b", "/b")],
+        json!({}),
+        move |method, args| match method {
+            "stored" => Ok(
+                json!([{"id":"saved","path":"/s/s_saved.jsonl","title":"Saved","cwd":"/w","modified":"2026-11-19","messageCount":1,"status":"idle","hidden":hidden.load(Ordering::SeqCst)}]),
+            ),
+            "storedMessages" => Ok(json!([{"role":"assistant","content":"previously shown"}])),
+            "command" => {
+                hidden.store(true, Ordering::SeqCst);
+                main_of(method, args)
+            }
+            other => main_of(other, args),
+        },
+    );
+    let result = control
+        .run(
+            "a",
+            "momo_session_result",
+            json!({"sessions":["saved","b"],"wait":true}),
+            None,
+        )
+        .await;
+    assert!(
+        result.is_error && !result.text.contains("previously shown"),
+        "{}",
+        result.text
+    );
+    assert!(!control.mem().collected.contains("b"));
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn paired_answers_require_visible_rows_for_remote_summaries() {
+    let mut state = desk_state(Vec::new());
+    state["summaries"] = json!({"d1":[
+        {"sessionPath":DESK_PATH,"status":"ready","title":"private summary"},
+        {"sessionPath":"/unknown","status":"ready","title":"unlisted summary"},
+        {"sessionPath":"/ok","status":"running","title":"visible summary"}
+    ]});
+    let (control, _) = rig_with(82912, state, |method, args, _| match method {
+        "stored" if args["forAgents"] == true && args["device"] == "d1" => Ok(json!([
+            {"id":DESK_ID,"path":DESK_PATH,"hidden":true},
+            {"id":"ok","path":"/ok","title":"visible summary"}
+        ])),
+        other => main_of(other, args),
+    });
+    let list = control
+        .run("a", "momo_sessions", json!({"scope":"app"}), None)
+        .await;
+    assert!(list.text.contains("visible summary"), "{}", list.text);
+    assert!(
+        !list.text.contains("private summary") && !list.text.contains("unlisted summary"),
+        "{}",
+        list.text
+    );
+    let here = control.run("a", "momo_sessions", json!({}), None).await;
+    assert!(here.text.contains("1 more open in tabs"), "{}", here.text);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn paired_answers_require_background_work_to_finish_before_collection() {
+    let desk = desk_main(None, false);
+    let (control, _) = rig_with(
+        82915,
+        desk_state(vec![desk_tab("v", false)]),
+        move |method, args, port| match args["command"]["type"].as_str() {
+            Some("get_state") => Ok(json!({"success":true,"data":{"isSettled":false}})),
+            Some("get_transcript_page") => Ok(json!({
+                "success":true,"forAgentsVerified":args["command"]["forAgentsSession"],
+                "data":{"messages":[],"totalMessages":0,"startIndex":0}
+            })),
+            _ => desk(method, args, port),
+        },
+    );
+    let result = control
+        .run("a", "momo_session_result", json!({"session":"v"}), None)
+        .await;
+    assert!(
+        !result.is_error && result.text.contains("background work still going"),
+        "{}",
+        result.text
+    );
+    assert!(!control.mem().collected.contains("v"));
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn paired_answers_require_showing_the_owner_device_without_losing_the_tab() {
+    let extra = json!({"summaries":{"":[
+        {"tabId":"old","sessionPath":"/w/s.jsonl","status":"ready","openFor":"Old device"},
+        {"tabId":"hosted-9","sessionPath":"/w/s.jsonl","status":"ready","openFor":"Laptop"}
+    ]}});
+    let (control, _) = rig(
+        82913,
+        vec![tab("a", "/a"), tab("hosted-9", "/w/s.jsonl")],
+        extra,
+        |method, args| match method {
+            "stored" => {
+                Ok(json!([{"id":"saved","path":"/w/s.jsonl","title":"Study","tabId":"hosted-9"}]))
+            }
+            other => main_of(other, args),
+        },
+    );
+    let list = control
+        .run("a", "momo_sessions", json!({"scope":"stored"}), None)
+        .await;
+    assert!(
+        list.text
+            .contains("open in a tab this computer runs for Laptop: idle"),
+        "{}",
+        list.text
+    );
+    assert_eq!(
+        control.mem().stored.get("saved").unwrap().tab_id.as_deref(),
+        Some("hosted-9")
+    );
     control.host.port().close();
 }

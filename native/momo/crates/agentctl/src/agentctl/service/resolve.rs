@@ -346,7 +346,10 @@ impl AgentControl {
                 "{where_} has not said which saved session this tab holds, so whether its user lets agents see it is not known; nothing was read."
             ));
         };
-        let rows = self.host.stored(Some(device), None).await.map_err(|error| {
+        let handle = super::work::effective_native_handle(tab, path);
+        let journal = super::sessions::native_history_ref(path, handle.as_ref());
+        let path = journal.as_deref().unwrap_or(path);
+        let rows = self.host.stored_rows(Some(device), None, true).await.map_err(|error| {
             Fail::Tool(format!(
                 "{where_} could not say whether its user lets agents see this session ({}); nothing was read. Try again in a moment.",
                 error.message()
@@ -369,7 +372,7 @@ impl AgentControl {
     pub async fn stored_shows(&self, row: &StoredSession) -> R<()> {
         let rows = self
             .host
-            .stored(row.device.as_deref(), None)
+            .stored_rows(row.device.as_deref(), None, true)
             .await
             .map_err(|error| {
                 Fail::Tool(format!(
@@ -377,7 +380,9 @@ impl AgentControl {
                     error.message()
                 ))
             })?;
-        match rows.iter().find(|entry| entry.path == row.path) {
+        let journal = super::sessions::native_history_ref(&row.path, row.native_handle.as_ref());
+        let path = journal.as_deref().unwrap_or(&row.path);
+        match rows.iter().find(|entry| entry.path == path) {
             Some(entry) if !entry.hidden => Ok(()),
             Some(_) => fail(
                 "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
@@ -506,6 +511,48 @@ impl AgentControl {
             }
         }
         rows
+    }
+
+    /// Summaries are for the person's sidebar. Only display or resolve their
+    /// titles against the owner's current agent list, keyed by host and path.
+    pub(super) async fn visible_elsewhere(
+        &self,
+        state: &HostState,
+        tabs: &[ControlTab],
+        device: Option<&Option<ControlDevice>>,
+    ) -> Vec<(SessionSummary, String)> {
+        let computers: Vec<_> = match device {
+            Some(one) => vec![one.clone()],
+            None => std::iter::once(None)
+                .chain(state.devices.iter().cloned().map(Some))
+                .collect(),
+        };
+        let mut shown = Vec::new();
+        for computer in computers {
+            if computer
+                .as_ref()
+                .is_some_and(|c| c.state != DeviceState::Online)
+            {
+                continue;
+            }
+            let rows = self.open_elsewhere(state, tabs, Some(&computer));
+            if rows.is_empty() {
+                continue;
+            }
+            let id = computer.as_ref().map(|c| c.id.as_str());
+            if let Ok(list) = self.host.stored_rows(id, None, true).await {
+                let visible: HashSet<_> = list
+                    .into_iter()
+                    .filter(|row| !row.hidden)
+                    .map(|row| row.path)
+                    .collect();
+                shown.extend(
+                    rows.into_iter()
+                        .filter(|(s, _)| visible.contains(&s.session_path)),
+                );
+            }
+        }
+        shown
     }
 
     /// `#find`: every way an agent names a session, the first match wins: a tab id; an id the tab had before a
@@ -654,7 +701,8 @@ impl AgentControl {
         // A session open in a tab no window of this app holds owns its title as much as a tab here does: a title both
         // hold is ambiguous, and a tab whose title only starts with a name that session holds whole is not the one meant.
         let away: Vec<(String, String)> = self
-            .open_elsewhere(&state, tabs, None)
+            .visible_elsewhere(&state, tabs, None)
+            .await
             .into_iter()
             .map(|(summary, computer)| {
                 let title = summary

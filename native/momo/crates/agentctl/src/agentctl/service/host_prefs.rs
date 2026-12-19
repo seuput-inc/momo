@@ -14,20 +14,20 @@ pub(super) fn apply(state: &mut HostState, file: &str) -> Result<(), Fault> {
     state.full_enabled = state.app.full;
     state.manage_enabled = state.full_enabled || state.app.manage;
     state.approve_enabled = state.full_enabled || on("agentControlApprove")?;
-    let hidden = crate::prefs::get(file, "sidebar.agentHidden")?;
-    let paths: std::collections::HashSet<&str> = hidden
-        .as_ref()
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let hidden = crate::sessions::ipc::peer::hidden_paths(file)?;
+    let profile = std::path::Path::new(file).parent();
     for tab in &mut state.tabs {
-        tab.hidden = tab.device.is_none()
-            && tab
-                .session_path
-                .as_deref()
-                .is_some_and(|p| paths.contains(p));
+        if tab.device.is_some() || hidden.is_empty() {
+            continue;
+        }
+        if let Some(path) = tab.session_path.as_deref() {
+            tab.hidden |= hidden.iter().any(|key| key == path)
+                || super::super::work::effective_native_handle(tab, path).is_some_and(|handle| {
+                    profile.is_none_or(|dir| {
+                        crate::sessions::agent_journal_hidden(dir, &hidden, &handle)
+                    })
+                });
+        }
     }
     Ok(())
 }
@@ -36,6 +36,29 @@ pub(super) fn apply(state: &mut HostState, file: &str) -> Result<(), Fault> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_provider_tab_hidden_by_its_journal_reference_is_private() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile.path().join("prefs.json");
+        let backend =
+            serde_json::from_value(json!({"kind":"provider_cli","provider":"codex"})).unwrap();
+        let handle = crate::agent::ResumeHandle::new(backend, "thread-829");
+        let journal = crate::sessions::journal_ref(backend, &handle.journal_id().unwrap());
+        crate::prefs::set(
+            file.to_str().unwrap(),
+            "sidebar.agentHidden",
+            json!([journal]),
+        )
+        .unwrap();
+        let state: HostState = serde_json::from_value(json!({"prefsFile":file,"tabs":[
+            {"tabId":"v","status":"ready","backend":backend,"sessionPath":"thread-829"},
+            {"tabId":"other","status":"ready","backend":backend,"sessionPath":"another-thread"}
+        ]}))
+        .unwrap();
+        assert!(state.tabs[0].hidden);
+        assert!(!state.tabs[1].hidden);
+    }
 
     #[test]
     fn profile_switches_are_read_on_every_snapshot() {

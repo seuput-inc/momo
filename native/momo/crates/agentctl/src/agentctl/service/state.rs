@@ -174,8 +174,51 @@ impl AgentControl {
     /// `#state`: `get_state`, the last assistant text and, while a turn runs, the tail of its transcript, each with
     /// `state_timeout_ms` and a failure read as nothing. A hidden session, or one whose omp is not up, says nothing.
     pub async fn session_state(&self, tab: &ControlTab) -> SessionState {
+        self.checked_session_state(tab).await.unwrap_or_default()
+    }
+
+    /// An ordinary viewer's last-text response or a local cache does not prove
+    /// that the paired owner still permits an agent to see this conversation.
+    pub(super) async fn checked_session_state(
+        &self,
+        tab: &ControlTab,
+    ) -> super::fail::R<SessionState> {
         if tab.hidden {
-            return SessionState::default();
+            return Ok(SessionState::default());
+        }
+        self.host_shows(tab).await?;
+        let brief = || async {
+            self.state_data(tab, json!({ "type": "get_state", "brief": true }))
+                .await
+                .and_then(|data| serde_json::from_value(data).ok())
+        };
+        if tab.device.is_some() && tab.status.is_up() {
+            // Retain the work/settlement flags. Release them only with the
+            // owner's subsequent confirmation of this same session.
+            let state = brief().await;
+            let response = self
+                .transcript_command(
+                    tab,
+                    json!({
+                        "type":"get_transcript_page","fromEnd":true,"limit":20
+                    }),
+                )
+                .await?;
+            let Some(page) = response
+                .success
+                .then_some(response.data)
+                .flatten()
+                .as_ref()
+                .and_then(transcript_page)
+            else {
+                return super::fail::fail("The host could not confirm this session's transcript.");
+            };
+            return Ok(SessionState {
+                state,
+                last: transcript_ending(&page.messages).last,
+                step: current_step(&page.messages),
+                subagents: running_agent_count(self.host.state().summary_of(tab)),
+            });
         }
         let run_reply = || {
             tab.last_run
@@ -186,14 +229,23 @@ impl AgentControl {
                 .map(str::to_owned)
         };
         if !tab.status.is_up() {
-            return SessionState {
-                last: run_reply(),
+            let last = run_reply();
+            if last.is_some() && Self::needs_confirmation(tab) {
+                let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) else {
+                    return super::fail::fail(
+                        "The owner could not confirm visibility without a saved session.",
+                    );
+                };
+                self.stored_read(&self.tab_row(tab, path)).await?;
+            }
+            return Ok(SessionState {
+                last,
                 ..SessionState::default()
-            };
+            });
         }
         let call = |command| self.state_data(tab, command);
-        let (state, last, page) = tokio::join!(
-            call(json!({ "type": "get_state", "brief": true })),
+        let (state_info, last, page) = tokio::join!(
+            brief(),
             call(json!({ "type": "get_last_assistant_text" })),
             async {
                 if tab.busy {
@@ -204,13 +256,6 @@ impl AgentControl {
                 }
             }
         );
-        let state_info = state.and_then(|data| {
-            if data.is_null() {
-                None
-            } else {
-                serde_json::from_value(data).ok()
-            }
-        });
         let page_parsed = page.and_then(|data| transcript_page(&data));
         let step = page_parsed
             .as_ref()
@@ -230,12 +275,12 @@ impl AgentControl {
             };
             last = transcript_last.filter(|text| !trim(text).is_empty());
         }
-        SessionState {
+        Ok(SessionState {
             state: state_info,
             last,
             step,
             subagents: running_agent_count(self.host.state().summary_of(tab)),
-        }
+        })
     }
 
     /// Read the same counter as the live board when a report or closure commits.

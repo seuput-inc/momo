@@ -501,10 +501,15 @@ impl HostState {
             self.device(id)
                 .map_or_else(|| id.to_owned(), |link| link.name.clone())
         });
-        let elsewhere = |row: &ListedSession| -> Option<OpenElsewhere> {
-            let summary = summaries
-                .iter()
-                .find(|summary| summary.session_path == row.path);
+        let elsewhere = |row: &ListedSession, tab: Option<&str>| -> Option<OpenElsewhere> {
+            // A local view of a paired session is already identified by its tab here.
+            if device.is_some() && tab.is_some() {
+                return None;
+            }
+            let summary = summaries.iter().find(|summary| {
+                summary.session_path == row.path
+                    && tab.is_none_or(|id| summary.tab_id == id && summary.is_hosted())
+            });
             if device.is_some() {
                 if !row.held_on_host && summary.is_none() {
                     return None;
@@ -541,11 +546,9 @@ impl HostState {
                     }
                 }
                 let tab_id = row.tab_id.clone().filter(|tab| !tab.is_empty());
-                let open = if tab_id.is_some() {
-                    None
-                } else {
-                    elsewhere(&row)
-                };
+                // Keep the internal owner id for routing. A device's hosted tab
+                // is presented by its current holder, never by a synthetic tab id.
+                let open = elsewhere(&row, tab_id.as_deref());
                 Some(StoredSession {
                     native_handle: None,
                     id: row.id,
