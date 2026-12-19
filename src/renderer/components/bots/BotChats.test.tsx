@@ -712,6 +712,78 @@ describe("BotChats row context menu", () => {
 			);
 		}
 
+		it.each([undefined, "studio"])("uses registered titles after restart on %s (#882)", async device => {
+			useTabsStore.setState({ tabs: [], closedTabs: [] });
+			listOnDevice(device, []);
+			const target = {
+				...bot,
+				device,
+				sessions: [bot.home!, current, empty],
+				sessionTitles: { [current]: "계획 검토" },
+			};
+			await mount(target);
+			expect(rowOf("계획 검토")).toBeDefined();
+			expect(rowOf(translate("bots.chats.untitled"))).toBeDefined();
+			act(() => listOnDevice(device, [{ ...sessions[1]!, path: old, title: "Previous title" }]));
+			await mount({ ...target, sessionAliases: { [old]: current } });
+			expect(rowOf("계획 검토")).toBeDefined();
+			expect(rowOf("Previous title")).toBeUndefined();
+		});
+
+		it.each([undefined, "studio"])("keeps a rejected draft for retry on %s (#882)", async device => {
+			await mountBeforeHandoff(device);
+			await edit();
+			const input = field();
+			vi.mocked(window.omp.sessions.rename).mockRejectedValueOnce(new Error("offline"));
+			await pressRenameKey("Enter");
+			expect(field() === input).toBe(true);
+			expect(field()?.getAttribute("value")).toBe("Renamed");
+			await pressRenameKey("Enter");
+			expect(window.omp.sessions.rename).toHaveBeenCalledTimes(2);
+			expect(field()).toBeNull();
+		});
+
+		it.each(["menu", "confirmation"])("clears a %s when switching host (#882)", async phase => {
+			await mountBeforeHandoff(undefined);
+			await rightClick(chat());
+			if (phase === "confirmation") await choose(translate("bots.chats.delete"));
+			const selector = phase === "menu" ? "[role=menu]" : "[role=dialog]";
+			expect(document.querySelector(selector)).toBeTruthy();
+			act(() => {
+				setup("studio", "before");
+			});
+			expect(document.querySelector(selector)).toBeNull();
+			expect(deleteRpc).not.toHaveBeenCalled();
+		});
+
+		it.each(["rename", "delete", "setHome", "confirm"] as const)(
+			"refuses a stale %s when the host replaces the registration before the tab updates (#882)",
+			async action => {
+				const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
+				onTestFinished(() => command.mockRestore());
+				await mountBeforeHandoff(undefined);
+				await rightClick(chat());
+				const select =
+					action === "confirm"
+						? undefined
+						: reactProps<{ onClick(event: { altKey: boolean }): void }>(
+								item(translate(`bots.chats.${action}`)) ?? null,
+							).onClick;
+				if (!select) await choose(translate("bots.chats.delete"));
+				act(() =>
+					useBotsStore.setState({ state: { bots: [{ ...bot, sessions: [bot.home!, current] }], items: [] } }),
+				);
+				// A click may have been dispatched before the menu was redrawn.
+				if (select) await act(async () => select({ altKey: false }));
+				else await confirmDelete();
+				expect.soft(field()).toBeNull();
+				expect.soft(document.querySelector("[role=dialog]")).toBeNull();
+				expect(command).not.toHaveBeenCalled();
+				expect(closeDeletedSession).not.toHaveBeenCalled();
+				expect(deleteRpc).not.toHaveBeenCalled();
+			},
+		);
+
 		it.each([undefined, "studio"])(
 			"does not save an untouched title over the new chat title (device=%s, d6 #881)",
 			async device => {
@@ -1411,9 +1483,13 @@ describe("BotChats row context menu", () => {
 			}
 			const hit = document.querySelector<HTMLElement>("[data-previous-chat] button");
 			expect(hit?.textContent).toContain("Older notes");
+			expect(hit?.closest("[data-previous-chat]")?.textContent).toContain(translate("bots.chats.previous"));
 			await act(async () => hit!.click());
 			await act(() => vi.dynamicImportSettled());
 			expect(messages).toHaveBeenCalledExactlyOnceWith(prior.path, device);
+			expect(document.querySelector("[data-board-peek-sheet]")?.textContent).toContain(
+				translate("bots.chats.noHistory"),
+			);
 		},
 	);
 

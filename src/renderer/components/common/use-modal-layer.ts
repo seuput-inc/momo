@@ -3,9 +3,7 @@ import { useBackLayer } from "../../hooks/use-back-layer";
 import { isImeKeyEvent } from "../../lib/ime";
 import { isTopmostDialog, registerDialogLayer } from "./dialog-layer";
 import { focusNear, type Place, placeOf } from "./focus-place";
-
-const FOCUSABLE =
-	'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+import { POPOVER_FOCUSABLE, popoverTabStops } from "./popover-focus";
 
 /**
  * Where typing goes: a text field or a text area. Not a select (its arrow keys change the value), a checkbox, a radio,
@@ -36,7 +34,7 @@ function firstFocus(panel: HTMLElement): HTMLElement {
 	const field = [...panel.querySelectorAll<HTMLElement>(FIELD)].find(element => !element.closest(NEVER_FIRST));
 	if (field) return field;
 	const body = panel.querySelector<HTMLElement>("[data-dialog-body]") ?? panel;
-	const control = [...body.querySelectorAll<HTMLElement>(FOCUSABLE)].find(
+	const control = [...body.querySelectorAll<HTMLElement>(POPOVER_FOCUSABLE)].find(
 		element => !element.closest(NEVER_FIRST) && !element.matches(STATEFUL),
 	);
 	return control ?? panel;
@@ -94,7 +92,11 @@ export function useModalLayer(open: boolean, panelRef: RefObject<HTMLElement | n
 				return;
 			}
 			if (event.key !== "Tab" || !panel) return;
-			const items = [...panel.querySelectorAll<HTMLElement>(FOCUSABLE)];
+			const items = popoverTabStops(panel).filter(
+				element =>
+					!element.matches('input[type="hidden"], :disabled') &&
+					(element.checkVisibility?.({ checkVisibilityCSS: true }) ?? true),
+			);
 			if (items.length === 0) {
 				event.preventDefault();
 				panel.focus();

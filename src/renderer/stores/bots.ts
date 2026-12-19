@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import type { Bot, BotsRequest, BotsState, ItemChangeRequest } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
+import { isNativeSessionId } from "../../shared/native-session";
 import { findSessionTab, type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
 import { botChatTarget, registeredBotPath, replacementChat } from "../lib/bot-session";
 import { translate } from "../lib/i18n";
@@ -456,6 +457,35 @@ export function botChatReplaced(displayed: Bot, path: string) {
 	return replacementChat(botInFeed(displayed) ?? displayed, path, sessionPathOptionsForDevice(displayed.device));
 }
 
+/** A menu opened on a registered row must not act on a tab left behind by a
+ * registry update. Older hosts can drop the ID without publishing an alias. */
+export function botChatRetired(displayed: Bot, path: string) {
+	const latest = botInFeed(displayed);
+	const options = sessionPathOptionsForDevice(displayed.device);
+	return (
+		!!replacementChat(latest ?? displayed, path, options) ||
+		!!(
+			latest &&
+			latest !== displayed &&
+			registeredBotPath(displayed, path, options) &&
+			!registeredBotPath(latest, path, options)
+		)
+	);
+}
+
+/** A provider switch may reach the tab before the registry. Saved files can still
+ * be managed independently when their former tab opens another file. */
+export function botChatSwitched(bot: Bot, path: string, tabId?: string) {
+	if (botChatRetired(bot, path)) return true;
+	if (!tabId) return false;
+	const tab = useTabsStore.getState().tabs.find(row => row.id === tabId && row.device === bot.device);
+	return (
+		!!tab &&
+		(isNativeSessionId(path) || (tab.sessionPath && isNativeSessionId(tab.sessionPath))) &&
+		!sameSessionPath(path, tab.sessionPath, sessionPathOptionsForDevice(bot.device))
+	);
+}
+
 /** Only a confirmed link involving this row changes how its actions resolve. */
 export function hasBotChatAlias(bot: Bot, path: string | null) {
 	if (!path || !bot.sessionAliases) return false;
@@ -485,14 +515,7 @@ export function currentBotChat(
 	if (!aliased) {
 		if (!sameSessionPath(rowPath, editingPath, options)) return;
 		const tab = findSessionTab(tabs, rowPath, bot.device, options);
-		// A vanished registration and tab together are different from just closing the tab.
-		if (
-			!tab &&
-			bot !== displayed &&
-			registeredBotPath(displayed, rowPath, options) &&
-			!registeredBotPath(bot, rowPath, options)
-		)
-			return;
+		if (bot !== displayed && botChatRetired(displayed, rowPath)) return;
 		return { ...state, path: rowPath, tab };
 	}
 	const { tab, path, registered } = botChatTarget(tabs, bot, rowPath, options);

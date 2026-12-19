@@ -9,13 +9,14 @@ import { House, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Trash2
 import { type KeyboardEvent, useMemo, useState } from "react";
 import type { Bot } from "../../../shared/bots";
 import { indexBySessionPath, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
+import { useRenameDraft } from "../../hooks/use-rename-draft";
 import { useSessionList } from "../../hooks/use-session-list";
 import { indexBotChatTabs } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { onEscape } from "../../lib/keymap";
 import { sessionDisplayTitle } from "../../lib/session-title";
-import { botChatReplaced, currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
+import { botChatRetired, botChatSwitched, currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
 import { useHostView } from "../../stores/remote";
 import { useTabsStore } from "../../stores/tabs";
@@ -38,24 +39,24 @@ import {
 import { BotHomeRow } from "./BotHomeRow";
 import { toastFailure } from "./bot-kit";
 import { openBotChat, openBotHome } from "./bot-launch";
+import { botPageKey } from "./bot-page";
 import { botChatHome, botTree } from "./bot-view";
 import { isBotRowBusy, isChatBusy, useBotChatDelete } from "./use-bot-chat-delete";
 import { previousChats, usePreviousChats } from "./use-previous-chats";
 
 export function BotChats({ bot }: { bot: Bot }) {
+	return <ChatList key={botPageKey(bot.id, bot.device)} bot={bot} />;
+}
+
+function ChatList({ bot }: { bot: Bot }) {
 	const t = useT();
 	// A paired host's bot chats there: its chats are that host's sessions.
 	const { sessions, renameSession } = useSessionList("global", bot.device);
 	const tabs = useTabsStore(s => s.tabs);
 	const closedTabs = useTabsStore(s => s.closedTabs);
 	const [query, setQuery] = useState("");
-	const [renaming, setRenaming] = useState<{
-		bot: Bot;
-		path: string;
-		initialName: string;
-		name: string;
-		failedName?: string;
-	} | null>(null);
+	const editor = useRenameDraft<{ bot: Bot; path: string }>(t("rename.failed"));
+	const renaming = editor.draft?.target;
 	const editing = editingBotChat(bot, renaming);
 	const previous = usePreviousChats();
 	const platform = useHostView(bot.device)?.platform;
@@ -64,7 +65,13 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const previousItems = previous.menusFor(bot, history);
 	const { askDelete, deleteDialog } = useBotChatDelete();
 	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
-	const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; path: string | null; title: string } | null>(null);
+	const [menu, setMenu] = useState<{
+		anchor: ContextMenuAnchor;
+		path: string | null;
+		title: string;
+		bot: Bot;
+		tabId?: string;
+	} | null>(null);
 	const homePath = botChatHome(bot);
 	const isHome = (path: string) => sameSessionPath(path, homePath, pathOptions);
 	const needle = query.trim().toLocaleLowerCase();
@@ -76,6 +83,16 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const tabFor = indexBotChatTabs(tabs, bot, pathOptions);
 	const listedPath = indexBySessionPath(bot.sessions, path => path, pathOptions);
 	const homeTab = tabFor(homePath);
+	const showMenu = (anchor: ContextMenuAnchor, path: string | null, title: string) => {
+		const tab = tabFor(path);
+		setMenu({
+			anchor,
+			path,
+			title,
+			bot,
+			tabId: sameSessionPath(tab?.sessionPath, path, pathOptions) ? tab?.id : undefined,
+		});
+	};
 	const status = (tab: typeof homeTab) =>
 		tab && (
 			<Badge size="xs" variant={tab.status === "running" ? "accent" : "default"}>
@@ -84,19 +101,13 @@ export function BotChats({ bot }: { bot: Bot }) {
 		);
 	const openChat = (path: string) => void openBotChat(bot, path).catch(() => {});
 	const commitRename = (via: "enter" | "blur") => {
-		if (!renaming) return;
-		const name = renaming.name.trim();
-		if (!name || name === renaming.initialName.trim()) return setRenaming(null);
+		if (!renaming || !editor.draft) return;
 		const target = currentBotChat(renaming.bot, renaming.path, { editingPath: editing });
-		if (!target || target.home) {
-			if (via === "enter" || renaming.failedName !== name) {
-				setRenaming({ ...renaming, failedName: name });
-				toast({ variant: "error", message: t("rename.failed") });
-			}
-			return;
-		}
-		setRenaming(null);
-		void renameSession(target.path, name).catch(toastFailure(t("rename.failed")));
+		void editor.commit(
+			editor.draft.name,
+			via,
+			target && !target.home ? name => renameSession(target.path, name) : undefined,
+		);
 	};
 	/** One menu for a chat's ⋯ and its right click. */
 	const chatItems = (path: string, title: string, busy = isChatBusy(path, bot.device)): ContextMenuItem[] => {
@@ -129,10 +140,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 				icon: Pencil,
 				onSelect: () => {
 					const session = all.find(row => row.path === path);
-					if (!session || botChatReplaced(bot, path))
+					if (!session || botChatRetired(bot, path))
 						return toast({ variant: "error", message: t("rename.failed") });
-					const initialName = sessionDisplayTitle(session, "");
-					setRenaming({ bot, path, initialName, name: initialName });
+					editor.start({ bot, path }, sessionDisplayTitle(session, ""));
 				},
 			},
 			{
@@ -176,7 +186,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 	/** The context-menu key and Shift+F10 open a focused row's menu under it. */
 	const menuKey = (path: string, title: string) => (event: KeyboardEvent<HTMLButtonElement>) => {
 		const anchor = anchorFromMenuKey(event);
-		if (anchor) setMenu({ anchor, path, title });
+		if (anchor) showMenu(anchor, path, title);
 	};
 	// Registry-only rows have no timestamps. Keep their newest-first order ahead of dated history.
 	const chats = all
@@ -216,7 +226,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 				<BotHomeRow
 					bot={bot}
 					modified={home?.modified}
-					onMenu={anchor => setMenu({ anchor, path: null, title: "" })}
+					onMenu={anchor => showMenu(anchor, null, "")}
 					secondary={status(homeTab)}
 				/>
 			)}
@@ -235,22 +245,24 @@ export function BotChats({ bot }: { bot: Bot }) {
 								controlSize="sm"
 								key={renaming.path}
 								onBlur={() => commitRename("blur")}
-								onChange={event => setRenaming({ ...renaming, name: event.target.value })}
+								onChange={event => editor.change(event.target.value)}
 								onKeyDown={event => {
 									if (isImeKeyEvent(event)) return;
 									if (event.key === "Enter") {
 										event.preventDefault();
 										commitRename("enter");
 									}
-									onEscape(event, () => setRenaming(null));
+									onEscape(event, () => editor.close());
 								}}
-								value={renaming.name}
+								readOnly={editor.draft?.saving}
+								value={editor.draft?.name ?? ""}
 							/>
 						);
 					return (
 						<ListRow
 							actions={
 								<MenuButton
+									key={JSON.stringify([tab?.id, tab?.sessionPath, listedPath(session.path)])}
 									icon={<MoreHorizontal />}
 									items={chatItems(session.path, title, isBotRowBusy(session.path, bot.device, tab))}
 									label={t("bots.chats.menu")}
@@ -261,7 +273,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 							buttonProps={{ onKeyDown: menuKey(session.path, title) }}
 							rowProps={{
 								"data-bot-chat": "side",
-								onContextMenu: event => setMenu({ anchor: anchorFromEvent(event), path: session.path, title }),
+								onContextMenu: event => showMenu(anchorFromEvent(event), session.path, title),
 							}}
 							key={session.path}
 							meta={session.modified && <TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />}
@@ -281,6 +293,18 @@ export function BotChats({ bot }: { bot: Bot }) {
 						// Every choice closes the menu first.
 						onSelect: modifiers => {
 							setMenu(null);
+							if (menu.path && botChatSwitched(menu.bot, menu.path, menu.tabId)) {
+								const message =
+									each.id === "delete"
+										? t("bots.chats.deleteFailed")
+										: each.id === "set-home"
+											? t("bots.chats.setHomeFailed")
+											: each.id === "rename"
+												? t("rename.failed")
+												: null;
+								if (message) toast({ variant: "error", message });
+								return;
+							}
 							each.onSelect(modifiers);
 						},
 					}))}

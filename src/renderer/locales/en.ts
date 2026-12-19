@@ -8899,6 +8899,7 @@ export const en: Record<string, string> = {
 	"bots.chats.untitled": "New chat",
 	"bots.chats.noMatch": "No chats match.",
 	"bots.chats.menu": "Chat actions",
+	"bots.chats.noHistory": "The previous chat is empty or its file is missing.",
 	"bots.chats.previous": "View previous chats",
 	"bots.chats.openChat": "Open",
 	"bots.chats.rename": "Rename",

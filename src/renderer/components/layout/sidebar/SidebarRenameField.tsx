@@ -5,7 +5,7 @@
  * (automatic or typed) lives in that omp, and a short-lived `omp` spawned for one click could neither keep the
  * origin nor be cancelled.
  */
-import { useCallback, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import type { RpcResponse } from "../../../../shared/rpc-types";
 import { useAutoTitle } from "../../../hooks/use-auto-title";
 import { useT } from "../../../lib/i18n";
@@ -15,6 +15,7 @@ import { AutoTitleButton, Input } from "../../common";
 
 interface SidebarRenameFieldProps {
 	value: string;
+	saving?: boolean;
 	onChange(value: string): void;
 	/** Enter or blur with the field's current text. */
 	onCommit(value: string, via: "enter" | "blur"): void;
@@ -27,6 +28,7 @@ interface SidebarRenameFieldProps {
 
 export function SidebarRenameField({
 	value,
+	saving,
 	onChange,
 	onCommit,
 	onCancel,
@@ -44,9 +46,19 @@ export function SidebarRenameField({
 	const autoTitle = useAutoTitle(regenerate);
 	// Once the omp saved a title the field is done: a blur on its way out must not save the draft over it.
 	const generated = useRef(false);
+	// The field may stay mounted while a handoff changes the tab that can answer.
+	const owner = useRef<{ tabId?: string } | null>(null);
+	useLayoutEffect(() => {
+		owner.current = { tabId };
+		return () => {
+			owner.current = null;
+		};
+	}, [tabId]);
 	const generate = async () => {
+		if (saving) return;
+		const mine = owner.current;
 		const title = await autoTitle.run();
-		if (!title) return;
+		if (!title || mine !== owner.current) return;
 		generated.current = true;
 		onGenerated(title);
 	};
@@ -74,11 +86,11 @@ export function SidebarRenameField({
 				}
 				onEscape(event, onCancel);
 			}}
-			readOnly={autoTitle.pending}
+			readOnly={saving || autoTitle.pending}
 			trailing={
 				<AutoTitleButton
 					onClick={() => void generate()}
-					pending={autoTitle.pending}
+					pending={!!saving || autoTitle.pending}
 					unavailableReason={tabId === undefined ? t("titleAuto.needsTab") : undefined}
 				/>
 			}

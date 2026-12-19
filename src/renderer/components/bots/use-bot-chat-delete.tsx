@@ -4,7 +4,14 @@ import { nativeDeleteTargetOf } from "../../../shared/native-session";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { botChatTarget, replacementChat } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
-import { botOfSession, currentBotChat, hasBotChatAlias, syncBotFeed, useBotsStore } from "../../stores/bots";
+import {
+	botChatSwitched,
+	botOfSession,
+	currentBotChat,
+	hasBotChatAlias,
+	syncBotFeed,
+	useBotsStore,
+} from "../../stores/bots";
 import { summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
@@ -59,7 +66,8 @@ export function useBotChatDelete() {
 	};
 	const remove = async (asked: NonNullable<typeof target>) => {
 		const current = currentBotChat(asked.bot, asked.path);
-		if (!current || (current.aliased && asked.inFeed && !current.inFeed)) return failed();
+		if (!current || (asked.inFeed && !current.inFeed) || botChatSwitched(asked.bot, asked.path, asked.tabId))
+			return failed();
 		const { bot, path, tab } = current;
 		const { device } = bot;
 		const options = sessionPathOptionsForDevice(device);
@@ -101,9 +109,8 @@ export function useBotChatDelete() {
 			? tabs.filter(other => !sameSessionPath(previous.get(other.id), other.sessionPath, options))
 			: tabs;
 		const after = currentBotChat(bot, path, { tabs: remaining });
-		if (!after) return failed();
-		if (after.aliased && ((current.inFeed && !after.inFeed) || (after.tab && after.tab.id !== tab?.id)))
-			return failed();
+		if (!after || (current.inFeed && !after.inFeed) || botChatSwitched(bot, path, tab?.id)) return failed();
+		if (after.aliased && after.tab && after.tab.id !== tab?.id) return failed();
 		if (after.home) return warnHome();
 		if (after.aliased && isBotRowBusy(path, device, after.tab)) return warnBusy();
 		await sessionListFeed("global", device).deleteSession(path, owner);

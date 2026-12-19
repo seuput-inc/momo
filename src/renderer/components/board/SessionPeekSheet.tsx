@@ -17,7 +17,7 @@ import type { MessagesStore } from "../../stores/messages";
 import { sessionRuntimeStore } from "../../stores/session-runtime-context";
 import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { toast, toastError } from "../../stores/toast";
-import { Button, Input, PanelErrorBoundary, Sheet } from "../common";
+import { Button, EmptyState, Input, PanelErrorBoundary, Sheet } from "../common";
 import { SubagentTranscript } from "../panels/SubagentTranscript";
 import { useStoredTranscript } from "../panels/use-stored-transcript";
 import type { BoardCard } from "./board-cards";
@@ -118,7 +118,19 @@ export function SessionPeekSheet({
 		>
 			<div className="flex min-h-0 flex-1 flex-col" data-board-peek-sheet={card.sessionPath}>
 				<PanelErrorBoundary>
-					<SubagentTranscript live={false} transcript={transcript} />
+					{!onOpen && !transcript.loading && !transcript.error && !transcript.messages.length ? (
+						<EmptyState
+							size="sm"
+							title={t("bots.chats.noHistory")}
+							actions={
+								<Button size="sm" variant="secondary" onClick={transcript.reload}>
+									{t("common.retry")}
+								</Button>
+							}
+						/>
+					) : (
+						<SubagentTranscript live={false} transcript={transcript} />
+					)}
 				</PanelErrorBoundary>
 			</div>
 		</Sheet>

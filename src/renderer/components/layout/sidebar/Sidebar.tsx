@@ -69,6 +69,7 @@ import {
 } from "../../../../shared/sidebar-rows";
 import { splitTabIds } from "../../../../shared/split-layout";
 import { useHostSessionLists } from "../../../hooks/use-host-session-lists";
+import { useRenameDraft } from "../../../hooks/use-rename-draft";
 import { useSessionList } from "../../../hooks/use-session-list";
 import { requestSessionSwitch, useSwitchingTabs } from "../../../hooks/use-session-switch";
 import { useShellInput } from "../../../hooks/use-shell-mode";
@@ -560,14 +561,9 @@ export function Sidebar({
 	// clicks only queue it: the dialog names the target and states the
 	// consequence before anything is removed.
 	const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
-	const [rename, setRename] = useState<{
-		key: string;
-		initialName: string;
-		chat?: { bot: BotRecord; path: string };
-		failedName?: string;
-	} | null>(null);
+	const editor = useRenameDraft<{ key: string; chat?: { bot: BotRecord; path: string } }>(t("sidebar.renameFailed"));
+	const rename = editor.draft?.target;
 	const renamingSessionKey = rename?.chat ? null : (rename?.key ?? null);
-	const [renameDraft, setRenameDraft] = useState("");
 	const [groupMenu, setGroupMenu] = useState<{ anchor: ContextMenuAnchor; group: WorkspaceGroup } | null>(null);
 	const [sessionMenu, setSessionMenu] = useState<{ anchor: ContextMenuAnchor; session: SidebarSession } | null>(null);
 	// The menu of a family row for a session another computer runs (`remoteFamilyChildFor`): that computer's session.
@@ -1466,9 +1462,10 @@ export function Sidebar({
 		const owner = bot ?? session.workerBot;
 		if (owner && botChatReplaced(owner, session.path))
 			return toast({ variant: "error", message: t("sidebar.renameFailed") });
-		const initialName = sessionDisplayTitle(session, "");
-		setRenameDraft(initialName);
-		setRename({ key: sessionRowKey(session), initialName, chat: bot && { bot, path: session.path } });
+		editor.start(
+			{ key: sessionRowKey(session), chat: bot && { bot, path: session.path } },
+			sessionDisplayTitle(session, ""),
+		);
 	};
 	const chatMenu = useBotChatMenu(startRename);
 	const commitRename = (
@@ -1478,34 +1475,21 @@ export function Sidebar({
 		via: "enter" | "blur",
 		bot?: BotRecord,
 	) => {
-		const name = value.trim();
 		if (!rename) return;
-		const changed = name && name !== rename.initialName.trim();
 		const target =
 			bot && rename.chat && currentBotChat(rename.chat.bot, rename.chat.path, { editingPath: session.path });
-		if (
-			changed &&
-			((bot && (!target || target.home)) || (session.workerBot && botChatReplaced(session.workerBot, session.path)))
-		) {
-			if (via === "enter" || rename.failedName !== name) {
-				setRename({ ...rename, failedName: name });
-				toast({ variant: "error", message: t("sidebar.renameFailed") });
-			}
-			return;
-		}
-		if (via === "enter") refocusRow.current = { key: sessionRowKey(session) };
-		setRename(null);
-		if (!changed) return;
-		void sessionListFeed("global", session.device)
-			.renameSession(target?.path ?? session.path, name)
-			.then(() => {
-				// The owning tab's store — a split pane or the focused one — so a
-				// running session's own title bar follows without waiting for a refresh.
-				const store = sessionRuntimeStore<SessionStore>((target ? target.tab?.id : tabId) ?? null, "session");
-				if (store?.getState().sessionId === (target?.tab?.sessionId ?? session.id))
-					store.setState({ sessionName: name });
-			})
-			.catch(error => toastError({ title: t("sidebar.renameFailed"), error }));
+		const blocked =
+			(bot && (!target || target.home)) || (session.workerBot && botChatReplaced(session.workerBot, session.path));
+		const save = async (name: string) => {
+			await sessionListFeed("global", session.device).renameSession(target?.path ?? session.path, name);
+			// Keep the owning pane's title bar in sync, including in a split.
+			const store = sessionRuntimeStore<SessionStore>((target ? target.tab?.id : tabId) ?? null, "session");
+			if (store?.getState().sessionId === (target?.tab?.sessionId ?? session.id))
+				store.setState({ sessionName: name });
+		};
+		void editor.commit(value, via, blocked ? undefined : save, () => {
+			if (via === "enter") refocusRow.current = { key: sessionRowKey(session) };
+		});
 	};
 
 	// A local worker uses the ordinary session dialog, including its Stop and delete action.
@@ -1866,7 +1850,7 @@ export function Sidebar({
 	// neighbor; the confirm dialog hands focus back to the row it is removing).
 	useEffect(() => {
 		const pending = refocusRow.current;
-		if (!pending || rename !== null || renamingGroupCwd !== null || pendingDelete !== null) return;
+		if (!pending || rename != null || renamingGroupCwd !== null || pendingDelete !== null) return;
 		refocusRow.current = null;
 		const active = document.activeElement;
 		const leaving = active instanceof HTMLElement && active.dataset.rovingItem === pending.leaving;
@@ -1944,20 +1928,23 @@ export function Sidebar({
 		>
 			<SidebarRenameField
 				onCancel={() => {
-					refocusRow.current = { key };
-					setRename(null);
+					editor.close(() => {
+						refocusRow.current = { key };
+					});
 				}}
-				onChange={setRenameDraft}
+				onChange={editor.change}
 				onCommit={(value, via) => commitRename(session, tabId, value, via, bot)}
 				onGenerated={title => {
 					// The omp saved it: show it in the owning tab's title bar and close the field.
 					const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");
 					if (store?.getState().sessionId === session.id) store.setState({ sessionName: title });
-					setRename(null);
-					refocusRow.current = { key };
+					editor.close(() => {
+						refocusRow.current = { key };
+					});
 				}}
 				tabId={bot ? currentBotChat(bot, session.path)?.tab?.id : tabId}
-				value={renameDraft}
+				saving={editor.draft?.saving}
+				value={editor.draft?.name ?? ""}
 			/>
 		</div>
 	);
