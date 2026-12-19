@@ -1663,12 +1663,10 @@ async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
         }],
         ..Default::default()
     });
-    let previous = dir.path().join("previous.json");
-    let mut unavailable = order.contains(&"fail");
-    if unavailable {
-        std::fs::rename(&file, &previous).unwrap();
-        std::fs::create_dir(&file).unwrap();
-    }
+    // Keep the last saved snapshot on disk. Replacing bots.json with a directory
+    // would spend 5.1 s in Windows rename retries on every attempted save.
+    let previous = std::fs::read(&file).unwrap();
+    host.bots().fail_writes = order.contains(&"fail");
     if saved {
         header(&b, cwd, "replacement");
     }
@@ -1680,7 +1678,7 @@ async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
     let switched = host.bot_named(ADA).unwrap();
     assert_eq!(switched.sessions, std::slice::from_ref(&b));
     assert_eq!(switched.superseded_sessions[&a], b);
-    if !unavailable {
+    if !host.bots().fail_writes {
         assert!(host.set_home_chat(ADA, &a).await.is_err());
     }
     let open = json!({"tabs":[{"tabId":"current","cwd":cwd,"sessionPath":b,"status":"ready"}]});
@@ -1697,10 +1695,9 @@ async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
         match *event {
             "fail" => continue,
             "restart" | "recover" => {
-                if unavailable {
-                    std::fs::remove_dir(&file).unwrap();
-                    std::fs::rename(&previous, &file).unwrap();
-                    unavailable = false;
+                if host.bots().fail_writes {
+                    assert_eq!(std::fs::read(&file).unwrap(), previous);
+                    host.bots().fail_writes = false;
                 }
                 if *event == "restart" {
                     *host.bots() = Bots::new(Some(file.clone()));
@@ -1719,7 +1716,7 @@ async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
             "open" => {
                 let result = host.open_home_chat(ADA, false).await;
                 // An unavailable registry may refuse a change of Home.
-                if result.is_err() && unavailable {
+                if result.is_err() && host.bots().fail_writes {
                     continue;
                 }
                 let path = result.unwrap()["path"].clone();

@@ -534,6 +534,8 @@ pub(crate) fn legacy_schedule_ids(rows: &[serde_json::Value]) -> impl Iterator<I
 
 pub struct Bots {
     dirty: bool,
+    #[cfg(test)]
+    pub(in crate::agentctl) fail_writes: bool,
     legacy_schedule_ids: Vec<String>,
     home_gates: std::collections::HashMap<String, HomeGate>,
     file: Option<PathBuf>,
@@ -571,6 +573,8 @@ impl Bots {
             .collect();
         Bots {
             dirty: false,
+            #[cfg(test)]
+            fail_writes: false,
             file,
             bots,
             legacy_schedule_ids,
@@ -971,6 +975,10 @@ impl Bots {
         let Some(file) = &self.file else {
             return Ok(());
         };
+        #[cfg(test)]
+        if self.fail_writes {
+            return Err("injected bot registry write failure".into());
+        }
         let text = serde_json::to_string(&self.bots).map_err(|error| error.to_string())?;
         write_text(file, &text, Some(0o600))
     }

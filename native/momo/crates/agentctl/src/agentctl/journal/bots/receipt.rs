@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 
 use serde::{Deserialize, Serialize};
 
-use super::{BotRecord, Bots, write_text};
+use super::{BotRecord, Bots};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CreationReceipt {
@@ -14,12 +14,10 @@ pub struct CreationReceipt {
 
 impl Bots {
     pub(super) fn save_peer(&self) -> Result<(), String> {
-        let file = self
-            .file
-            .as_deref()
-            .ok_or("The bot registry is not available.")?;
-        let text = serde_json::to_string(&self.bots).map_err(|error| error.to_string())?;
-        write_text(file, &text, Some(0o600))
+        if self.file.is_none() {
+            return Err("The bot registry is not available.".into());
+        }
+        self.save_checked()
     }
 
     pub fn add_peer(&mut self, bot: BotRecord) -> Result<(), String> {
