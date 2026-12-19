@@ -1108,6 +1108,102 @@ describe("BotChats row context menu", () => {
 		},
 	);
 
+	function listOnDevice(device: string | undefined, listing: SessionInfo[]) {
+		vi.mocked(window.omp.sessions.listShared).mockResolvedValue({ version: "2.1", sessions: listing });
+		vi.mocked(window.omp.sessions.list).mockResolvedValue(listing);
+		sessionListFeed("global", device).store.setState({ sessions: listing });
+	}
+
+	it.each([undefined, "studio"])("keeps the previous chat searchable by title on %s (d7 #881)", async device => {
+		const prior = { ...sessions[1]!, device, path: "/s/earlier.jsonl", title: "Older notes" };
+		const listing = [prior, ...sessions.map(row => ({ ...row, device }))];
+		listOnDevice(device, listing);
+		const messages = vi.fn(async () => []);
+		Reflect.set(window.omp.sessions, "messages", messages);
+		useTabsStore.setState({ tabs: [] });
+		await mount({ ...bot, device, sessionAliases: { [prior.path]: sessions[1]!.path } });
+		expect(rowOf("Side chat")).toBeDefined();
+		expect(rowOf("Older notes")).toBeUndefined();
+		const input = document.querySelector("input")!;
+		await act(async () =>
+			reactProps<{ onChange: (event: unknown) => void }>(input).onChange({
+				target: { value: "Older" },
+				currentTarget: { value: "Older" },
+			}),
+		);
+		const hit = document.querySelector<HTMLElement>("[data-previous-chat] button");
+		expect(hit?.textContent).toContain("Older notes");
+		await act(async () => hit!.click());
+		await act(() => vi.dynamicImportSettled());
+		expect(messages).toHaveBeenCalledExactlyOnceWith(prior.path, device);
+	});
+
+	it.each([undefined, "studio"])(
+		"reads each previous Home chat without opening a tab on %s (d7 #881)",
+		async device => {
+			const messages = vi.fn(async () => []);
+			Reflect.set(window.omp.sessions, "messages", messages);
+			const target = {
+				...bot,
+				device,
+				sessionAliases: { "/s/earlier.jsonl": bot.home!, "momo-journal:codex:old": bot.home! },
+			};
+			const history = [
+				{ ...sessions[1]!, device, path: "/s/earlier.jsonl", title: "Older notes" },
+				{ ...sessions[1]!, device, path: "momo-journal:codex:old", title: "Notes in May", catalogHistory: true },
+			];
+			const listing = [...sessions.map(row => ({ ...row, device })), ...history];
+			listOnDevice(device, listing);
+			const tabs = useTabsStore.getState().tabs;
+			document.documentElement.dataset.platform = "web";
+			Reflect.set(window, "history", {
+				pushState: vi.fn(),
+				back: () => window.dispatchEvent(new Event("popstate")),
+			});
+			await mount(target);
+			const menu = document.querySelector<HTMLElement>('[data-bot-chat="home"] [data-sidebar-row-menu]');
+			expect(menu).toBeTruthy();
+			Object.assign(menu!, { getBoundingClientRect: () => ({ left: 30, bottom: 50 }) });
+			await act(async () => menu!.click());
+			await choose(translate("bots.chats.previous"));
+			expect(messages).not.toHaveBeenCalled();
+			const choices = [...document.querySelectorAll<HTMLElement>('[role="dialog"] .omp-list-row')];
+			expect(choices).toHaveLength(2);
+			await act(async () =>
+				choices
+					.find(row => row.textContent?.includes("Notes in May"))!
+					.querySelector("button")!
+					.click(),
+			);
+			await act(() => vi.dynamicImportSettled());
+			expect(messages).toHaveBeenCalledExactlyOnceWith(history[1]!.path, device);
+			expect(document.querySelector("[data-board-open], [data-board-send]")).toBeNull();
+			expect(useTabsStore.getState().tabs).toBe(tabs);
+		},
+	);
+
+	it.each([undefined, "studio"])(
+		"deletes only B and shows A after the host removes the alias on %s (d7 #881)",
+		async device => {
+			const prior = { ...sessions[1]!, device, path: "/s/earlier.jsonl", title: "Older notes" };
+			const listing = [...sessions.map(row => ({ ...row, device })), prior];
+			listOnDevice(device, listing);
+			const target = { ...bot, device, sessionAliases: { [prior.path]: sessions[1]!.path } };
+			useTabsStore.setState({ tabs: [] });
+			useBotsStore.setState({ state: { bots: [target], items: [] } });
+			await mount(target);
+			expect(rowOf("Older notes")).toBeUndefined();
+			await rightClick(rowOf("Side chat"));
+			expect(item(translate("bots.chats.previous"))).toBeDefined();
+			await choose(translate("bots.chats.delete"));
+			await confirmDelete();
+			expect(deleteRpc.mock.calls).toEqual([device ? [sessions[1]!.path, device] : [sessions[1]!.path]]);
+			await mount({ ...bot, device, sessions: [bot.home!] });
+			await rightClick(rowOf("Older notes"));
+			expect(item(translate("bots.chats.previous"))).toBeUndefined();
+		},
+	);
+
 	it("keeps the Home: its menu opens it but cannot rename or delete it", async () => {
 		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("home-tab");
 		try {

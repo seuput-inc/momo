@@ -3010,7 +3010,9 @@ export function Sidebar({
 				const showHome = byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase());
 				const shown = tree?.chats ?? [];
 				const homeMissing = showHome && !shown.some(session => botRows.isHome(session.path));
-				if (!showHome && (bot.device || shown.length === 0)) return [];
+				const remote = bot.device && showHome;
+				const previous = chatMenu.matches(bot, bot.device ? (botHostLists.get(bot.device) ?? []) : sessions, query);
+				if (!showHome && !previous.length && (bot.device || shown.length === 0)) return [];
 				const chats: BotChatFacts[] = all.map(session => {
 					const state = sessionRowState(session);
 					return {
@@ -3041,8 +3043,9 @@ export function Sidebar({
 					{
 						bot,
 						facts: botFacts(bot, chats, needing, busyElsewhere),
-						chats: bot.device ? (
-							<Suspense fallback={null}>
+						chats: remote ? (
+							<Suspense fallback={previous}>
+								{previous}
 								<RemoteBotChats
 									editingPath={editingPath}
 									onMenu={chatMenu.open}
@@ -3058,6 +3061,7 @@ export function Sidebar({
 							</Suspense>
 						) : (
 							<>
+								{previous}
 								{homeMissing && (
 									<BotHomeRow
 										bot={bot}
@@ -3074,7 +3078,8 @@ export function Sidebar({
 								/>
 							</>
 						),
-						chatCount: bot.device ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing),
+						chatCount:
+							previous.length + (remote ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing)),
 						current: currentBot === bot,
 					},
 				];

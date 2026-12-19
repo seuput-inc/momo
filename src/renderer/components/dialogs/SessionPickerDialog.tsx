@@ -10,6 +10,7 @@ import type { SessionInfo } from "../../../shared/ipc-types";
 import { indexSessionTabs } from "../../../shared/session-path-match";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { opensInOwnTab, requestSessionSwitch, switchSessionNow } from "../../hooks/use-session-switch";
+import { replacementChat } from "../../lib/bot-session";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { formatTimeAgo, shortenPath } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -28,11 +29,13 @@ import { sessionDisplayParts, sessionHasContent } from "../../lib/session-title"
 import { LOCAL_DEVICE } from "../../lib/sidebar-memory";
 import { useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
+import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { sessionListFeed } from "../../stores/session-list";
 import { useSidebarProjects } from "../../stores/sidebar-projects";
 import { focusSessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
+import { PreviousChatPeek } from "../bots/use-previous-chats";
 import {
 	Badge,
 	Chip,
@@ -71,6 +74,7 @@ function SessionPicker({ open }: { open: boolean }) {
 	const close = useUiStore(s => s.closeSessionPicker);
 	const sessionId = useSessionStore(s => s.sessionId);
 
+	const [preview, setPreview] = useState<SessionInfo | null>(null);
 	const [query, setQuery] = useState("");
 	const [candidates, setSessions] = useState<SessionInfo[]>([]);
 	const bots = useBotsStore(s => s.state.bots);
@@ -237,6 +241,18 @@ function SessionPicker({ open }: { open: boolean }) {
 
 	const select = async (session: SessionInfo) => {
 		if (switching !== null) return;
+		const options = sessionPathOptionsForDevice(session.device);
+		if (
+			bots.some(
+				bot =>
+					bot.device === session.device &&
+					(replacementChat(bot, session.path, options) ||
+						(session.viewPath && replacementChat(bot, session.viewPath, options))),
+			)
+		) {
+			setPreview(session);
+			return;
+		}
 		const existing = tabFor(session.path);
 		if (existing) {
 			close();
@@ -352,6 +368,13 @@ function SessionPicker({ open }: { open: boolean }) {
 		/>
 	);
 
+	if (preview)
+		return (
+			<PreviousChatPeek
+				chat={{ ...preview, title: sessionDisplayParts(preview, t("sessionPicker.untitled")).title }}
+				onClose={() => setPreview(null)}
+			/>
+		);
 	return (
 		<PickerModal
 			ariaLabel={t("sessionPicker.searchLabel")}

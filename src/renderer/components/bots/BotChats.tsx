@@ -40,6 +40,7 @@ import { toastFailure } from "./bot-kit";
 import { openBotChat, openBotHome } from "./bot-launch";
 import { botChatHome, botTree } from "./bot-view";
 import { isChatBusy, useBotChatDelete } from "./use-bot-chat-delete";
+import { previousChats, usePreviousChats } from "./use-previous-chats";
 
 export function BotChats({ bot }: { bot: Bot }) {
 	const t = useT();
@@ -56,6 +57,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 		failedName?: string;
 	} | null>(null);
 	const editing = editingBotChat(bot, renaming);
+	const previous = usePreviousChats();
+	const history = previousChats(bot, sessions);
 	const { askDelete, deleteDialog } = useBotChatDelete();
 	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
 	const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; path: string | null; title: string } | null>(null);
@@ -63,6 +66,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const pathOptions = sessionPathOptionsForDevice(bot.device);
 	const isHome = (path: string) => sameSessionPath(path, homePath, pathOptions);
 	const needle = query.trim().toLocaleLowerCase();
+	const matches = previous.matches(history, needle);
 	const showHome = t("bots.chats.home").toLocaleLowerCase().includes(needle);
 	const summaries = useSummaryMap(bot.device, pathOptions);
 	const { all } = botTree(bot, sessions, { tabs, closedTabs, summaries }, pathOptions);
@@ -96,6 +100,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 		const listed = bot.sessions.find(known => sameSessionPath(known, path, pathOptions));
 		return [
 			{ id: "open", label: t("bots.chats.openChat"), icon: MessageSquare, onSelect: () => openChat(path) },
+			...previous.menuItems(bot, path, history),
 			...(listed
 				? [
 						{
@@ -143,6 +148,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 			icon: MessageSquare,
 			onSelect: () => void openBotHome(bot).catch(() => {}),
 		},
+		...previous.menuItems(bot, homePath, history),
 		{
 			id: "rename",
 			label: t("bots.chats.rename"),
@@ -208,7 +214,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 					secondary={status(homeTab)}
 				/>
 			)}
-			{chats.length === 0 && !showHome ? (
+			{matches}
+			{chats.length === 0 && !showHome && !matches.length ? (
 				<EmptyState size="sm" title={t("bots.chats.noMatch")} />
 			) : (
 				chats.map(session => {
@@ -276,6 +283,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 					y={menu.anchor.y}
 				/>
 			)}
+			{previous.overlay}
 			{deleteDialog}
 		</div>
 	);

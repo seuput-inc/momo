@@ -14,6 +14,7 @@ import { useBotsStore } from "../../../stores/bots";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { useTabsStore } from "../../../stores/tabs";
 import { isChatBusy, useBotChatDelete } from "../../bots/use-bot-chat-delete";
+import { previousChats, usePreviousChats } from "../../bots/use-previous-chats";
 import { ContextMenu, type ContextMenuAnchor, IconButton } from "../../common";
 import { sessionMenuItems } from "./session-menu";
 
@@ -56,6 +57,7 @@ export interface ChatMenu {
 export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => void) {
 	const t = useT();
 	const [menu, setMenu] = useState<ChatMenu | null>(null);
+	const previous = usePreviousChats();
 	const { askDelete, deleteDialog } = useBotChatDelete();
 
 	const renderMenu = ({ anchor, bot: clicked, session }: ChatMenu) => {
@@ -107,7 +109,7 @@ export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => 
 		return (
 			<ContextMenu
 				ariaLabel={title}
-				items={items.map(item => ({
+				items={[...previous.menuItems(bot, path), ...items].map(item => ({
 					...item,
 					onSelect: modifiers => {
 						setMenu(null);
@@ -122,10 +124,13 @@ export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => 
 	};
 	return {
 		open: setMenu,
+		matches: (bot: Bot, rows: readonly SessionInfo[], query: string) =>
+			query ? previous.matches(previousChats(bot, rows), query) : [],
 		askDelete,
 		overlays: (
 			<>
 				{menu && renderMenu(menu)}
+				{previous.overlay}
 				{deleteDialog}
 			</>
 		),

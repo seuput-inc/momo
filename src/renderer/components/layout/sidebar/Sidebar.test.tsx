@@ -4793,6 +4793,61 @@ describe("Sidebar device sections", () => {
 			]);
 		});
 
+		it.each([
+			[false, "menu"],
+			[true, "menu"],
+			[false, "search"],
+			[true, "search"],
+			[false, "home"],
+			[true, "home"],
+		] as const)("reads the previous file in the sidebar (paired=%s, via=%s, d7 #881)", async (paired, via) => {
+			const { w, omp } = await openAda(paired);
+			const ada = w.bots[0]!;
+			const old = w.botRows[1]!;
+			const current = via === "home" ? ada.home! : "thread_current";
+			const messages = vi.fn(async () => []);
+			Reflect.set(omp.sessions, "messages", messages);
+			act(() => {
+				useBotsStore.setState({
+					state: {
+						bots: [
+							{
+								...ada,
+								sessions: via === "home" ? [current] : [ada.home!, current],
+								sessionAliases: { [old.path]: current },
+							},
+						],
+						items: [],
+					},
+				});
+				useTabsStore.setState(({ tabs }) => ({
+					tabs: tabs.map(tab =>
+						tab.id === "t-bot-open" ? { ...tab, sessionPath: current, title: "Current B" } : tab,
+					),
+				}));
+			});
+			const tabs = useTabsStore.getState().tabs;
+			if (via === "search") {
+				const filter = container.querySelector("[data-sidebar-filter]")!;
+				const target = { value: "drifted" };
+				await act(async () =>
+					reactProps<{ onChange: (event: unknown) => void }>(filter).onChange({ target, currentTarget: target }),
+				);
+				await flush();
+				await fire(container.querySelector("[data-previous-chat] button"), "onClick");
+			} else {
+				if (via === "home") {
+					const home = container.querySelector('[data-bot-chats="ada"] [data-sidebar-row-menu]')!;
+					await fire(home, "onClick");
+				} else await rightClick(rowFor("Current B"), 55, 76);
+				await fire(menuItem(translate("bots.chats.previous")), "onClick");
+			}
+			await act(() => vi.dynamicImportSettled());
+			expect(messages).toHaveBeenCalledExactlyOnceWith(old.path, ada.device);
+			expect(document.querySelector("[data-board-open], [data-board-send]")).toBeNull();
+			expect(useTabsStore.getState().tabs).toBe(tabs);
+		});
+
 		const draftInput = () => container.querySelector('[data-bot-chats="ada"] input');
 		async function startDriftedRename(paired: boolean, fromProject = false) {
 			const { w, omp } = await openAda(paired);

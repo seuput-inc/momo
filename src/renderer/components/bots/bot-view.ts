@@ -619,13 +619,20 @@ function buildBotTree<T extends RowSession>(
 	const key = (path: string) => normalizeSessionPathKey(path, options);
 	const { live, byTab, replaced, closedTitles } = botChatPaths(bot, owners, facts);
 	const rows = new Map<string, RowSession>();
+	// The index can still list both files, in either order. A previous file is
+	// only a fallback until the current row arrives.
+	const previous = new Set<string>();
 	for (const row of listing.chats) {
 		const view = row.viewPath && owners.chats.has(key(row.viewPath)) ? row.viewPath : row.path;
 		const path = (row.liveTabId && byTab.get(row.liveTabId)) || replaced.get(key(view)) || view;
 		const chat = path === row.path ? row : { ...row, path };
 		if (botFolderOf(owners, chat, facts.botsRoot) === undefined) continue;
 		const id = key(path);
-		if (listing.archived.has(path) || (rows.has(id) && !chat.catalogHistory)) continue;
+		const prior = replaced.has(key(view));
+		if (listing.archived.has(path)) continue;
+		if (rows.has(id) && (prior || (!previous.has(id) && !chat.catalogHistory))) continue;
+		if (prior) previous.add(id);
+		else previous.delete(id);
 		// A previous transcript can still be indexed. Its grouping key must
 		// not detach the live tab or replace its title with the old file's.
 		const tab = live.get(id);
