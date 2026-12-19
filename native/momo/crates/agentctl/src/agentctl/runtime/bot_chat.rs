@@ -204,14 +204,17 @@ pub fn bot_chat_launch(
     bot_id: String,
     session_path: Option<String>,
 ) -> Result<Value, Fault> {
-    launch(Launch {
-        port,
-        bot_id,
-        session_path: json!(session_path),
-    })
+    launch(
+        Launch {
+            port,
+            bot_id,
+            session_path: json!(session_path),
+        },
+        true,
+    )
 }
 
-fn launch(params: Launch) -> Result<Value, Fault> {
+fn launch(params: Launch, desktop: bool) -> Result<Value, Fault> {
     let path = match &params.session_path {
         Value::Null => None,
         Value::String(path) => Some(path.as_str()),
@@ -228,7 +231,26 @@ fn launch(params: Launch) -> Result<Value, Fault> {
     let identity = match reopen_target(&bots, &state, bot, path).ok_or_else(denied)? {
         Target::New | Target::Pinned(_) => Some(&bot.id),
         Target::Legacy => {
-            path.and_then(journal).ok_or_else(denied)?;
+            let path = path.ok_or_else(denied)?;
+            if journal(path).is_none() {
+                // Only the in-process Home opener may join this exact live tab.
+                // No selector, file lease or authority to start a lane.
+                if desktop
+                    && std::fs::symlink_metadata(path)
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                    && bot.home.as_deref() == Some(path)
+                    && bot
+                        .superseded_sessions
+                        .values()
+                        .any(|target| target == path)
+                    && let Some(tab) = bot.held_chat(&state, path)
+                {
+                    return Ok(
+                        json!({"cwd":bot.folder,"sessionPath":path,"botId":bot.id,"heldTabId":tab}),
+                    );
+                }
+                return Err(denied());
+            }
             None
         }
     };
@@ -237,7 +259,7 @@ fn launch(params: Launch) -> Result<Value, Fault> {
 
 pub(super) fn register(registry: &mut Registry) {
     fn open(call: &Call) -> Result<Reply, Fault> {
-        Reply::json(&launch(call.params()?)?)
+        Reply::json(&launch(call.params()?, false)?)
     }
     registry.add("agentRuntime.botChatLaunch", |call| at_once(open(&call)));
 }

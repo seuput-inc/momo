@@ -483,13 +483,21 @@ impl AgentControl {
         view: BotView,
         worker_items: &HashMap<String, WorkerItems>,
     ) -> Value {
+        let profile = self.bots().profile().map(Path::to_owned);
+        // No old id may shadow a current chat of another bot.
+        let registered: HashSet<_> = bots
+            .iter()
+            .flat_map(|b| b.home.iter().chain(&b.sessions))
+            .cloned()
+            .collect();
         let bots_json: Vec<Value> = bots
             .into_iter()
             .map(|mut bot| {
                 // Consume the read snapshot. Never encode the entire worker history only
                 // to replace it with the visible tail, or encode private receipts and pins.
                 let workers = std::mem::take(&mut bot.workers);
-                let pins = std::mem::take(&mut bot.chat_pins);
+                let mut pins = std::mem::take(&mut bot.chat_pins);
+                let mut aliases = std::mem::take(&mut bot.superseded_sessions);
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;
@@ -503,12 +511,39 @@ impl AgentControl {
                         .filter(|pin| state.deleted_local_id(&pin.id).is_some())
                         .map(|pin| super::super::host::canonical_local_path_key(&pin.path))
                         .collect();
+                    // Even a replaced pin can identify a deletion by saved id.
                     let deleted = |path: &str| {
                         state.deleted_at_path(path, None).is_some()
                             || (!pruned_keys.is_empty()
                                 && pruned_keys
                                     .contains(&super::super::host::canonical_local_path_key(path)))
                     };
+                    if !aliases.is_empty() {
+                        // Only publish links to listed sessions. Check each distinct target once.
+                        let mut targets: HashMap<_, Option<bool>> =
+                            bot.sessions.iter().map(|id| (id.as_str(), None)).collect();
+                        aliases.retain(|old, current| {
+                            let Some(ready) = targets.get_mut(current.as_str()) else {
+                                return false;
+                            };
+                            !old.is_empty()
+                                && !current.is_empty()
+                                && !registered.contains(old)
+                                && !deleted(old)
+                                && *ready.get_or_insert_with(|| {
+                                    !deleted(current)
+                                        && bot.live_alias_target(
+                                            profile.as_deref(),
+                                            Some(state),
+                                            current,
+                                        )
+                                })
+                        });
+                        if !aliases.is_empty() {
+                            pins.retain(|pin| !aliases.contains_key(&pin.path));
+                            fields.insert("sessionAliases".into(), json!(aliases));
+                        }
+                    }
                     let live_pin = pins
                         .iter()
                         .filter(|pin| bot.home.as_ref() == Some(&pin.path))
@@ -1125,6 +1160,20 @@ impl AgentControl {
         }
     }
 
+    pub fn reopen_bot_chat(&self, cwd: &str, path: &str) {
+        let mut bots = self.bots();
+        if bots
+            .of_folder(cwd)
+            .is_some_and(|bot| bot.superseded_sessions.contains_key(path))
+            && self.host.state().deleted_at_path(path, None).is_none()
+            && !crate::sessions::deleted::has(path, None)
+            && bots.observe_chat(cwd, path, true)
+        {
+            drop(bots);
+            self.bots_changed();
+        }
+    }
+
     /// A tab on this computer whose folder is a bot's, seen with its session file, is that bot's chat (the first one its
     /// home); a tab a bot's chat opened (or was handed: its opener is the bot's home chat) is that bot's worker; an
     /// item's session link that names a tab names its session file once the tab has one.
@@ -1133,6 +1182,7 @@ impl AgentControl {
         let mut changed = false;
         let state = {
             let mut bots = self.bots();
+            bots.retry_save();
             // Re-read the host snapshot under the bots lock so a concurrent delete/forget_deleted
             // cannot be overwritten by a stale pre-lock tab snapshot.
             let state = self.host.state();
@@ -1151,6 +1201,8 @@ impl AgentControl {
                     && state.deleted_at_path(path, None).is_none()
                     && !crate::sessions::deleted::has(path, None)
                 {
+                    // Even a running snapshot may predate a switch. The pool
+                    // reports actual starts and explicit opens via reopen_bot_chat.
                     changed |= bots.observe(&tab.cwd, path);
                 }
             }

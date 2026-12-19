@@ -61,6 +61,16 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
             }
         }
         "sidecar.session" if data["identity"].is_object() => {
+            if let Some(file) = data["identity"]["sessionFile"]
+                .as_str()
+                .filter(|f| !f.is_empty())
+            {
+                ctx.with(|pool| {
+                    if let Some(entry) = pool.entry_mut(tab) {
+                        confirm_stock_resume(entry, file);
+                    }
+                });
+            }
             ctx.feed(tab, "session", &data["identity"], false).await?;
         }
         "sidecar.tabSession" => {
@@ -113,26 +123,9 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
         // A CLI may issue its first id at start or only on the first turn. Check
         // the lane again after the await above. A discarded candidate cannot
         // redirect Home or overwrite a later choice by the owner.
-        if let Some((worker, (cwd, previous, path, handle))) = ctx.with(|pool| {
-            let entry = pool.entry_mut(tab)?;
-            let worker = Pool::is_worker(entry);
-            let identity = switched_identity(entry, lane)?;
-            rebind_children(pool, tab, &identity.1, &identity.2);
-            Some((worker, identity))
+        if record_switch(ctx, tab, lane, || {
+            crate::agentctl::service::instance(super::desktop_control::PORT).ok()
         }) {
-            if let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT) {
-                if worker {
-                    control.promote_local_session(&previous, &path);
-                } else {
-                    match control.switched_home(&cwd, &previous, &path, handle) {
-                        Ok(true) => {}
-                        Ok(false) => control.promote_local_session(&previous, &path),
-                        Err(error) => {
-                            eprintln!("momo-core: could not record switched bot Home: {error}")
-                        }
-                    }
-                }
-            }
             // The session observation may already have saved this layout before
             // the restored children's opener and the former ids moved.
             ctx.notify_window_tabs_changed(win).await?;
@@ -142,8 +135,78 @@ pub(super) async fn feed_desktop(ctx: &Ctx, tab: &str, lane: &str, event: &LaneE
     Ok(())
 }
 
-/// The sessions `tab` opened under its conversation `previous`, now named `current`: their saved opener follows. The
-/// tabs that moved.
+fn leave_previous_session(entry: &mut Entry, backend: BackendId) {
+    if let Some(previous) = &entry.previous_session {
+        entry.catalog_identity.continue_from(backend, previous);
+        // A dedicated stock lease belongs to the old process.
+        entry.bot_chat_port = None;
+    }
+}
+
+/// A replacement can ask to resume an unwritten file. Only stock's first
+/// get_state confirms whether it reopened the file or started a fresh one.
+fn confirm_stock_resume(entry: &mut Entry, file: &str) {
+    if entry.backend.unwrap_or(BackendId::Omp) == BackendId::Omp
+        && let Some(previous) = entry.previous_session.as_deref()
+        && entry.session_file.as_deref() == Some(previous)
+    {
+        if previous == file {
+            // Do not attach a later New chat to a successful resume.
+            entry.previous_session = None;
+        } else {
+            leave_previous_session(entry, BackendId::Omp);
+        }
+    }
+}
+
+/// Leave the old identity on the entry until the service exists. Once it
+/// accepts a switch, only the registry owns persistence, even on tab close.
+fn record_switch(
+    ctx: &Ctx,
+    tab: &str,
+    lane: &str,
+    control: impl FnOnce() -> Option<crate::agentctl::service::AgentControl>,
+) -> bool {
+    let Some((worker, (cwd, previous, mut path, handle))) = ctx.with(|pool| {
+        let entry = pool.entry(tab)?;
+        Some((Pool::is_worker(entry), switched_identity(entry, lane)?))
+    }) else {
+        return false;
+    };
+    let Some(control) = control() else {
+        return false;
+    };
+    let stock = handle.is_none();
+    if !worker && let Some(current) = control.switched_home(&cwd, &previous, &path, handle) {
+        path = current;
+        if std::path::Path::new(&previous).is_absolute() || stock {
+            // A switch back to a saved file need not have changed it on disk.
+            control
+                .host
+                .port()
+                .connection()
+                .send("sessions.changed", &json!({"index":"desktop"}));
+        } else {
+            crate::hub::desktop::sessions_changed();
+        }
+    } else {
+        control.promote_local_session(&previous, &path);
+    }
+    ctx.with(|pool| {
+        if let Some(entry) = pool.entry_mut(tab) {
+            entry.previous_session = None;
+            if let Some((file, _)) = &mut entry.former
+                && *file == previous
+            {
+                file.clone_from(&path);
+            }
+            rebind_children(pool, tab, &previous, &path);
+        }
+    });
+    true
+}
+
+/// The sessions opened under this conversation follow its new id.
 pub(super) fn rebind_children(
     pool: &mut Pool,
     tab: &str,
@@ -199,7 +262,7 @@ async fn move_children(ctx: &Ctx, tab: &str, old: &str, new: &str) -> R<()> {
 }
 
 fn switched_identity(
-    entry: &mut Entry,
+    entry: &Entry,
     lane: &str,
 ) -> Option<(String, String, String, Option<ResumeHandle>)> {
     if entry.previous_session.is_none() || entry.page.lane.as_deref() != Some(lane) {
@@ -231,13 +294,7 @@ fn switched_identity(
             Some(handle)
         }
     };
-    let previous = entry.previous_session.take()?;
-    if let Some((file, _)) = &mut entry.former
-        && *file == previous
-    {
-        file.clone_from(&path);
-    }
-    Some((cwd, previous, path, handle))
+    Some((cwd, entry.previous_session.clone()?, path, handle))
 }
 
 /// Keep successive page requests ordered without holding a pool borrow. A tab
@@ -1212,23 +1269,7 @@ impl<'a> Change<'a> {
                 entry.resume_handle = None;
             }
             if let Some(candidate) = &next_lane {
-                if !preserve
-                    && entry.device.is_none()
-                    && !entry.hosted_view
-                    && entry.session_file == self.file
-                    && let Some(previous) = self.file.as_deref()
-                {
-                    entry
-                        .catalog_identity
-                        .continue_from(self.previous_backend.unwrap_or(BackendId::Omp), previous);
-                    entry.previous_session = self.file.clone();
-                    // A dedicated stock lease belongs to the old process.
-                    entry.bot_chat_port = None;
-                }
-                entry.local_status = Some(candidate.status.clone());
-                entry.status = "ready".into();
-                entry.starting = None;
-                entry.failure = None;
+                self.install_candidate(entry, preserve, &candidate.status);
             }
             let release = !preserve && self.file.is_some() && entry.session_file == self.file;
             Ok::<_, Fault>((entry.win_id, release))
@@ -1277,6 +1318,24 @@ impl<'a> Change<'a> {
         self.ctx.forward_status(self.tab).await?;
         self.ctx.notify_window_tabs_changed(owner).await?;
         Ok(())
+    }
+
+    fn install_candidate(&self, entry: &mut Entry, preserve: bool, status: &Value) {
+        if entry.device.is_none()
+            && !entry.hosted_view
+            && entry.session_file == self.file
+            && self.file.is_some()
+            && (!preserve || self.target.backend == BackendId::Omp)
+        {
+            entry.previous_session = self.file.clone();
+            if !preserve {
+                leave_previous_session(entry, self.previous_backend.unwrap_or(BackendId::Omp));
+            }
+        }
+        entry.local_status = Some(status.clone());
+        entry.status = "ready".into();
+        entry.starting = None;
+        entry.failure = None;
     }
 
     /// Rollback belongs to the same entry and generation as the failed launch.
@@ -1712,7 +1771,7 @@ impl Pool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -2351,14 +2410,369 @@ mod tests {
         entry.previous_session = Some("old.jsonl".into());
         entry.session_file = entry.previous_session.clone();
         entry.former = Some(("old.jsonl".into(), vec!["first".into()]));
-        assert!(switched_identity(&mut entry, "stock").is_none());
+        assert!(switched_identity(&entry, "stock").is_none());
         entry.session_file = Some("new.jsonl".into());
-        let (_, previous, current, _) = switched_identity(&mut entry, "stock").unwrap();
+        let (_, previous, current, _) = switched_identity(&entry, "stock").unwrap();
         assert_eq!(
             (previous.as_str(), current.as_str()),
             ("old.jsonl", "new.jsonl")
         );
-        assert_eq!(entry.former.unwrap().0, current);
+        assert_eq!(entry.former.unwrap().0, previous);
+    }
+
+    pub(in crate::pool) fn bot_control(
+        events: &crate::server::Events,
+        port: u64,
+        dir: &std::path::Path,
+        home: &str,
+    ) -> crate::agentctl::service::AgentControl {
+        use crate::agentctl::{
+            journal::{bots::BotRecord, system_clock},
+            service::{AgentControl, Files},
+        };
+        let control = AgentControl::new(
+            crate::ports::Port::open(events, port, Default::default()).unwrap(),
+            Default::default(),
+            &Files {
+                bots: Some(dir.join("bots.json")),
+                momo_home: Some(dir.into()),
+                ..Default::default()
+            },
+            Default::default(),
+            system_clock(),
+        )
+        .unwrap();
+        control.bots().add(BotRecord {
+            id: "ada".into(),
+            name: "Ada".into(),
+            folder: dir.display().to_string(),
+            home: Some(home.into()),
+            sessions: vec![home.into()],
+            ..Default::default()
+        });
+        control
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Sender {
+        Agent,
+        Schedule,
+        Person,
+        Paired,
+    }
+
+    async fn switched_turn(sender: Sender, reopened: bool, worker: bool) {
+        use crate::agentctl::service::{self, desktop::PORT, wrap::wrap_agent_message};
+        use crate::pool::{DESKTOP, desktop_control, on_pool, peer, turn};
+        const TAB: &str = "paired-holder";
+        // The desktop hub holds instance zero for the process lifetime.
+        let dir = tempfile::tempdir().unwrap();
+        const CHILD: &str = "MOMO_TEST_SWITCHED_TURN";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", dir.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        crate::server::registry();
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        if sender == Sender::Paired {
+            std::fs::write(dir.path().join("remote-peers.json"), json!({"v":1,"peers":[{
+                "deviceId":"paired","name":"Laptop","staticPub":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "nodeId":"node","login":null,"pairedAt":1
+            }]}).to_string()).unwrap();
+        }
+        let mut seen = peer::test_owner(events.clone(), dir.path().into()).await;
+        let a = "/test/held.jsonl";
+        let replacement = dir.path().join("replacement.jsonl");
+        let b = replacement.to_str().unwrap();
+        let ctl = bot_control(&events, PORT, dir.path(), a);
+        ctl.switched_home(dir.path().to_str().unwrap(), a, b, None)
+            .unwrap();
+        service::test_register(PORT, ctl.clone());
+        let profile = dir.path().to_owned();
+        let (answer, origin) = on_pool(Some(DESKTOP), move |ctx| {
+            Box::pin(async move {
+                let ctx = ctx.unwrap();
+                ctx.with(|pool| {
+                    let e = pool.entry_mut(TAB).unwrap();
+                    e.opened_by = reopened.then(|| "parent".into());
+                    e.agent_opened = worker;
+                });
+                let text = if sender == Sender::Agent {
+                    wrap_agent_message("task", "parent", Some("chat"))
+                } else {
+                    "hello".to_owned()
+                };
+                let command = json!({"type":"prompt","message":text});
+                let answer = match sender {
+                    Sender::Agent => {
+                        desktop_control::command(&ctx, TAB, command, sidecar::COMMAND_TIMEOUT).await
+                    }
+                    Sender::Paired => {
+                        let host = crate::ipc::IpcContext {
+                            caller: serde_json::from_value(
+                                json!({"key":"peer","deviceId":"paired"}),
+                            )
+                            .unwrap(),
+                            user_data: Some(profile),
+                        };
+                        crate::ipc::rpc::from_peer(
+                            host,
+                            7,
+                            json!({"tabId":TAB,"command":command}),
+                            "test-turn".into(),
+                        )
+                        .await
+                    }
+                    Sender::Person | Sender::Schedule => {
+                        let ticket = turn::reserve_turn(Some(DESKTOP), 7, Some(TAB.into()))
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        let ticket = if sender == Sender::Person {
+                            ticket.with_page_input()
+                        } else {
+                            ticket
+                        };
+                        ticket
+                            .send(command, sidecar::COMMAND_TIMEOUT, Some(profile), None)
+                            .await
+                    }
+                };
+                for frame in [
+                    json!({"type":"agent_start"}),
+                    json!({"type":"message_end","message":{"role":"user","content":text}}),
+                ] {
+                    let projected = ctx.page_batch(TAB, vec![frame], None);
+                    ctx.feed_events(TAB, &Value::Array(projected))
+                        .await
+                        .unwrap();
+                }
+                (
+                    answer,
+                    ctx.with(|p| p.entry(TAB).unwrap().run_origin.clone()),
+                )
+            })
+        })
+        .await
+        .unwrap();
+        let bot = ctl.bot_named("ada").unwrap();
+        service::test_unregister(PORT);
+        ctl.host.port().close();
+        peer::test_close().await;
+        let reply = answer.unwrap();
+        assert_eq!(reply["success"], true, "{reply}");
+        assert_eq!(seen.try_recv().unwrap()["type"], "prompt");
+        assert_eq!(
+            origin.as_ref().map(|o| o.session.as_str()),
+            (sender == Sender::Agent).then_some("chat")
+        );
+        if matches!(sender, Sender::Person | Sender::Paired) && !worker {
+            assert!(bot.superseded_sessions.is_empty());
+            assert_eq!(bot.sessions, [b, a]);
+        } else {
+            assert_eq!(bot.sessions, [b]);
+            assert_eq!(bot.superseded_sessions[a], b);
+        }
+    }
+
+    #[tokio::test]
+    async fn switched_bot_external_agent_turn_keeps_alias_without_an_opener() {
+        switched_turn(Sender::Agent, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_user_turn_in_agent_reopened_tab_detaches() {
+        switched_turn(Sender::Person, true, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_paired_user_turn_in_agent_reopened_tab_detaches() {
+        switched_turn(Sender::Paired, true, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_schedule_keeps_alias() {
+        switched_turn(Sender::Schedule, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_true_worker_keeps_alias() {
+        switched_turn(Sender::Person, true, true).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_original_turn_detaches_even_before_the_next_host_snapshot() {
+        switched_turn(Sender::Person, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_deleted_after_close_stays_deleted() {
+        failed_switch(92881, "delete").await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_next_move_after_close_wins() {
+        failed_switch(92882, "move").await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_consecutive_failed_moves_keep_the_confirmed_id() {
+        failed_switch(92883, "confirm").await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_recovers_after_close_without_another_change() {
+        failed_switch(92884, "recover").await;
+    }
+
+    async fn failed_switch(port: u64, action: &str) {
+        use crate::agent::ProviderCliKind;
+        use crate::agentctl::journal::bots::Bots;
+        let (dir, ctx) = super::super::desktop_resume::test_desktop();
+        let file = dir.path().join("bots.json");
+        let cwd = dir.path().to_str().unwrap();
+        let (events, _tx, mut frames) = crate::server::Events::capture();
+        let [a, b, c] = ["a", "b", "c"].map(|name| {
+            dir.path()
+                .join(format!("{name}.jsonl"))
+                .display()
+                .to_string()
+        });
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let native = action == "confirm";
+        let b = if native {
+            "momo-pending-0123456789abcdef0123456789abcdef".to_owned()
+        } else {
+            b
+        };
+        let c = if native { "confirmed".to_owned() } else { c };
+        let control = bot_control(&events, port, dir.path(), &a);
+        ctx.with(|pool| {
+            let entry = pool.entry_mut("held").unwrap();
+            entry.cwd = Some(cwd.into());
+            entry.backend = native.then_some(backend);
+            entry.page.lane = Some("installed".into());
+            entry.previous_session = Some(a.clone());
+            entry.session_file = Some(b.clone());
+            entry.former = Some((a.clone(), vec!["first".into()]));
+            entry.resume_handle = native.then(|| ResumeHandle::new(backend, &b));
+        });
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(!record_switch(&ctx, "held", "discarded", || Some(
+            control.clone()
+        )));
+        assert!(!record_switch(&ctx, "held", "installed", || None));
+        assert!(record_switch(&ctx, "held", "installed", || Some(
+            control.clone()
+        )));
+        ctx.with(|pool| {
+            let entry = pool.entry_mut("held").unwrap();
+            assert!(entry.previous_session.is_none());
+            assert_eq!(entry.former.as_ref().unwrap().0, b);
+            if action == "recover" {
+                entry.session_file = Some("independent".into());
+            }
+        });
+        assert!(!record_switch(&ctx, "held", "installed", || Some(
+            control.clone()
+        )));
+        control.bots().observe(cwd, &b);
+        if native {
+            assert!(
+                control
+                    .switched_home(cwd, &b, &c, Some(ResumeHandle::new(backend, &c)))
+                    .is_some()
+            );
+            control.bots().observe(cwd, &c);
+        }
+        let _ = ctx.release("held").await;
+        assert!(ctx.with(|pool| pool.entry("held").is_none()));
+        std::fs::remove_dir(&file).unwrap();
+        match action {
+            "delete" => {
+                assert!(control.bots().forget_sessions(|path, _| path == b));
+            }
+            "move" => {
+                assert!(control.switched_home(cwd, &b, &c, None).is_some());
+            }
+            _ => {}
+        }
+        control.observe_bots();
+        let saved = Bots::new(Some(file));
+        let bot = saved.find("ada").unwrap();
+        if action == "delete" {
+            assert!(!bot.has_session(&b), "{:?}", bot.sessions);
+            assert!(bot.superseded_sessions.is_empty());
+        } else {
+            let target = if action == "recover" { &b } else { &c };
+            assert_eq!(bot.sessions, [target.as_str()]);
+            assert_eq!(bot.home.as_ref(), Some(target));
+            assert_eq!(bot.superseded_sessions[&a], *target);
+            if target == &c {
+                assert_eq!(bot.superseded_sessions[&b], c);
+            }
+        }
+        assert!(std::iter::from_fn(|| frames.try_recv().ok()).any(|frame| {
+            let value: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            value["event"] == "sessions.changed" && value["data"]["index"] == "desktop"
+        }));
+        control.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn switched_bot_tracks_a_new_file_after_same_account_recovery_on_the_host() {
+        let (dir, ctx) = super::super::desktop_resume::test_desktop();
+        let host = super::super::peer::HOST;
+        let old = dir
+            .path()
+            .join("unwritten.jsonl")
+            .to_string_lossy()
+            .into_owned();
+        let new = dir
+            .path()
+            .join("replacement.jsonl")
+            .to_string_lossy()
+            .into_owned();
+        ctx.with(|pool| {
+            let entry = pool.entry_mut("held").unwrap();
+            entry.win_id = host;
+            entry.account_id = Some("same".into());
+            entry.backend = Some(BackendId::Omp);
+            entry.status = "exited".into();
+            entry.session_file = Some(old.clone());
+        });
+        let target = Choice::new(BackendId::Omp, "same".into(), Some("next".into()), None);
+        let change = Change::reserve(&ctx, host, "held", target, None).unwrap();
+        ctx.with(|pool| {
+            let entry = pool.entry_mut("held").unwrap();
+            change.install_candidate(entry, true, &json!({"status":"ready"}));
+            confirm_stock_resume(entry, &old);
+            assert!(
+                entry.previous_session.is_none(),
+                "a successful resume must not swallow New chat"
+            );
+            change.install_candidate(entry, true, &json!({"status":"ready"}));
+            entry.page.lane = Some("replacement".into());
+            assert!(switched_identity(entry, "replacement").is_none());
+            // session_open starts a new session for an unwritten file. Only
+            // get_state identifies the actual file after ready.
+            confirm_stock_resume(entry, &new);
+            entry.session_file = Some(new.clone());
+            let (_, from, to, _) = switched_identity(entry, "replacement").unwrap();
+            assert_eq!((from, to), (old, new));
+        });
     }
 
     #[test]
@@ -2371,18 +2785,18 @@ mod tests {
         entry.previous_session = Some("first".into());
         entry.account_id = Some("new".into());
         entry.session_file = Some("second".into());
-        assert!(switched_identity(&mut entry, "current").is_none());
+        assert!(switched_identity(&entry, "current").is_none());
         let mut handle = ResumeHandle::new(backend, "second");
         handle.set_account_id("old");
         entry.resume_handle = Some(handle.clone());
-        assert!(switched_identity(&mut entry, "current").is_none());
+        assert!(switched_identity(&entry, "current").is_none());
         handle.set_account_id("new");
         entry.resume_handle = Some(handle);
-        assert!(switched_identity(&mut entry, "retired").is_none());
-        let (_, previous, current, handle) = switched_identity(&mut entry, "current").unwrap();
+        assert!(switched_identity(&entry, "retired").is_none());
+        let (_, previous, current, handle) = switched_identity(&entry, "current").unwrap();
         assert_eq!((previous.as_str(), current.as_str()), ("first", "second"));
         assert_eq!(handle.unwrap().account_id(), Some("new"));
-        assert!(switched_identity(&mut entry, "current").is_none());
+        assert_eq!(entry.previous_session.as_deref(), Some("first"));
     }
 
     #[tokio::test]
