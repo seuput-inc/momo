@@ -2523,6 +2523,12 @@ mod tests {
             assert_eq!(entry.former.as_ref().unwrap().0, old);
         });
         std::fs::remove_dir(&file).unwrap();
+        // The host may observe the installed tab before the handoff is retried.
+        assert!(control.bots().observe(cwd, &new));
+        assert_eq!(
+            Bots::new(Some(file.clone())).find("ada").unwrap().sessions,
+            [old.as_str(), new.as_str()]
+        );
         // A retry must remember the installed target, even if the person
         // started a separate conversation before storage recovered.
         let independent = dir
@@ -2538,14 +2544,11 @@ mod tests {
         )));
         assert!(retry());
         assert!(!retry());
-        assert_eq!(
-            Bots::new(Some(file.clone()))
-                .find("ada")
-                .unwrap()
-                .home
-                .as_ref(),
-            Some(&new)
-        );
+        let saved = Bots::new(Some(file.clone()));
+        let bot = saved.find("ada").unwrap();
+        assert_eq!(bot.home.as_ref(), Some(&new));
+        assert_eq!(bot.sessions, [new.as_str()]);
+        assert_eq!(bot.superseded_sessions.get(&old), Some(&new));
         assert!(std::iter::from_fn(|| frames.try_recv().ok()).any(|frame| {
             let value: Value = serde_json::from_slice(frame.parts().0).unwrap();
             value["event"] == "sessions.changed" && value["data"]["index"] == "desktop"

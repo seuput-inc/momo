@@ -490,8 +490,7 @@ impl AgentControl {
                 // to replace it with the visible tail, or encode private receipts and pins.
                 let workers = std::mem::take(&mut bot.workers);
                 let mut pins = std::mem::take(&mut bot.chat_pins);
-                pins.retain(|pin| !bot.superseded(&pin.path));
-                bot.superseded_sessions.clear();
+                let mut aliases = std::mem::take(&mut bot.superseded_sessions);
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;
@@ -505,6 +504,8 @@ impl AgentControl {
                         .filter(|pin| state.deleted_local_id(&pin.id).is_some())
                         .map(|pin| super::super::host::canonical_local_path_key(&pin.path))
                         .collect();
+                    // Even a replaced pin can identify a deletion by saved id.
+                    pins.retain(|pin| !aliases.contains_key(&pin.path));
                     let deleted = |path: &str| {
                         state.deleted_at_path(path, None).is_some()
                             || (!pruned_keys.is_empty()
@@ -525,6 +526,22 @@ impl AgentControl {
                         bot.sessions.iter().filter(|path| !deleted(path)).collect();
                     if live_sessions.len() != bot.sessions.len() {
                         fields.insert("sessions".into(), json!(live_sessions));
+                    }
+                    // The feed can arrive before its tab changes id. Expose only
+                    // links to listed chats, never the registry's full history.
+                    if !aliases.is_empty() {
+                        let live: HashSet<_> = live_sessions.iter().map(|s| s.as_str()).collect();
+                        aliases.retain(|old, current| {
+                            !old.is_empty()
+                                && !current.is_empty()
+                                && live.contains(current.as_str())
+                                && !live.contains(old.as_str())
+                                && bot.home.as_ref() != Some(old)
+                                && !deleted(old)
+                        });
+                        if !aliases.is_empty() {
+                            fields.insert("sessionAliases".into(), json!(aliases));
+                        }
                     }
                     if bot.home.as_deref().is_some_and(deleted) {
                         let replacement = live_pin

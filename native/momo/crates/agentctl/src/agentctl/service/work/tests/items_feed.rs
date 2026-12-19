@@ -154,6 +154,80 @@ async fn a_paired_worker_finishes_after_receipt_and_wakes_its_sleeping_bot_once(
 }
 
 #[tokio::test]
+async fn switched_bot_feeds_link_restored_tabs_only_to_live_chats() {
+    let root = Scratch::new();
+    let cwd = root.0.to_str().unwrap();
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..bot_files(&root)
+    };
+    let [a, b, c, other, new_chat] = ["a", "b", "c", "other", "new-chat"].map(|id| {
+        root.0
+            .join(format!("{id}.jsonl"))
+            .to_string_lossy()
+            .into_owned()
+    });
+    let make = || {
+        let mut state = bot_world(cwd);
+        state["tabs"][1]["sessionPath"] = json!(a);
+        rig_files(state, Caps::default(), &files, main_of(|_, _| None)).0
+    };
+    let host = make();
+    host.bots().add(BotRecord {
+        id: "b".into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some(a.clone()),
+        sessions: vec![a.clone(), other.clone(), new_chat.clone()],
+        ..Default::default()
+    });
+    let before = peer_feed(&host, None);
+    assert!(before["bots"][0].get("sessionAliases").is_none());
+    for (old, current) in [(&a, &b), (&b, &c)] {
+        assert!(host.switched_home(cwd, old, current, None).unwrap());
+    }
+    let switched = peer_feed(&host, Some(&before["version"]));
+    assert_eq!(switched["kind"], "seed");
+    let mut paired = super::super::bots_share::Copies::default();
+    assert!(paired.feed("host", "Host", true, &before));
+    assert!(paired.feed("host", "Host", true, &switched));
+    host.host.port().close();
+    drop(host);
+
+    // The restored tab still names the first file when the feed gets ahead of it.
+    let host = make();
+    host.observe_bots();
+    assert_eq!(host.host.state().tabs[1].session_path.as_ref(), Some(&a));
+    let local = host
+        .items_query(json!({"protocol":2,"device":null,"action":"itemsFeed"}))
+        .await
+        .unwrap();
+    for snapshot in [paired.json().remove(0), local, peer_feed(&host, None)] {
+        let bot = &snapshot["bots"][0];
+        assert_eq!(bot["sessions"], json!([c, other, new_chat]));
+        assert_eq!(bot["sessionAliases"], json!({(a.clone()):c, (b.clone()):c}));
+        assert!(bot.get("supersededSessions").is_none());
+        // A reader without the optional feed field still reads the whole list.
+        let records: Vec<BotRecord> = serde_json::from_value(snapshot["bots"].clone()).unwrap();
+        assert_eq!(records[0].home.as_ref(), Some(&c));
+        assert!(records[0].superseded_sessions.is_empty());
+    }
+    assert!(host.switched_home(cwd, &c, &a, None).unwrap());
+    assert_eq!(
+        peer_feed(&host, None)["bots"][0]["sessionAliases"],
+        json!({(b.clone()):a, (c.clone()):a})
+    );
+    assert!(host.switched_home(cwd, &other, &b, None).unwrap());
+    let returned = peer_feed(&host, None);
+    assert_eq!(returned["bots"][0]["sessions"], json!([a, b, new_chat]));
+    assert_eq!(
+        returned["bots"][0]["sessionAliases"],
+        json!({(other):b, (c):a})
+    );
+    host.host.port().close();
+}
+
+#[tokio::test]
 async fn seeds_prune_local_chat_aliases_and_keep_the_complete_worker_history_private() {
     use crate::agentctl::journal::bots::{BotWorker, ChatPin, WORKERS_KEPT};
     let root = Scratch::new();
@@ -178,6 +252,13 @@ async fn seeds_prune_local_chat_aliases_and_keep_the_complete_worker_history_pri
         folder: path(""),
         home: Some(home.clone()),
         sessions: vec![home.clone(), path("sub/../chat_other.jsonl"), live.clone()],
+        superseded_sessions: [
+            (path("old.jsonl"), home.clone()),
+            (path("chat_other.jsonl"), live.clone()),
+            (path("unregistered.jsonl"), path("gone.jsonl")),
+            (live.clone(), live.clone()),
+        ]
+        .into(),
         chat_pins: pins
             .into_iter()
             .map(|(id, path)| ChatPin {
@@ -201,6 +282,7 @@ async fn seeds_prune_local_chat_aliases_and_keep_the_complete_worker_history_pri
         let bot = &snapshot["bots"][0];
         assert_eq!(bot["home"], live);
         assert_eq!(bot["sessions"], json!([live]));
+        assert!(bot.get("sessionAliases").is_none());
         assert!(bot.get("chatPins").is_none());
         assert_eq!(bot["workers"].as_array().unwrap().len(), WORKERS_KEPT);
         assert_eq!(bot["workers"][0]["session"], "w-2");
