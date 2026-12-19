@@ -137,6 +137,7 @@ struct Totals {
 
 struct Saved {
     kind: Kind,
+    issued: bool,
     id: String,
     digest: String,
     file: File,
@@ -232,7 +233,10 @@ impl Archive {
             };
             format!("[exit_code: 0, {count} lines. {read} (start_line, end_line)]")
         };
-        if let Some(old) = files.iter().find(|s| s.kind == kind && s.digest == digest) {
+        if let Some(old) = files
+            .iter_mut()
+            .find(|s| s.kind == kind && s.digest == digest)
+        {
             let mut repeat = format!("Same output as before. {}", instruction(&old.id));
             if kind != Kind::Review {
                 for line in output.lines().filter(|line| diagnostic(line)) {
@@ -240,8 +244,22 @@ impl Archive {
                     repeat.push_str(line);
                 }
             }
-            return with_receipt(repeat);
+            let short = with_receipt(repeat)?;
+            old.issued = true;
+            return Some(short);
         }
+        // Keep expiry order. A speculative copy may only replace another
+        // speculative copy. Commit the eviction after the new file verifies.
+        let victim = if files.len() == MAX_FILES {
+            Some(
+                files
+                    .iter()
+                    .position(|s| !s.issued)
+                    .or_else(|| (kind == Kind::Check).then_some(0))?,
+            )
+        } else {
+            None
+        };
         let mut random = [0u8; 12];
         crate::sys::random(&mut random).ok()?;
         let id = crate::hex(&random);
@@ -264,6 +282,9 @@ impl Archive {
             Kind::Review | Kind::Search | Kind::File => None,
             Kind::Small | Kind::ComplexShell | Kind::Other => return None,
             Kind::Check => {
+                if ambiguous_diagnostic(&lines[..count]) {
+                    return None;
+                }
                 let mut excerpt = instruction(&id);
                 let mut gap = false;
                 for (index, line) in lines.iter().take(count).enumerate() {
@@ -312,11 +333,12 @@ impl Archive {
                 }
             });
         }
-        if files.len() == MAX_FILES {
-            files.pop_front();
+        if let Some(index) = victim {
+            files.remove(index);
         }
         files.push_back(Saved {
             kind,
+            issued: replacement.is_some(),
             id,
             digest,
             file,
@@ -351,11 +373,30 @@ impl Archive {
     }
 }
 
+// A location or explanation can be several paragraphs away from its
+// warning. Only treat a diagnostic run as self-contained when immediately
+// surrounded by repeated progress lines. Otherwise keep the whole log,
+// including on repeats (no archive entry). A passing Vitest row may name
+// the error it tests without reporting a diagnostic.
+fn ambiguous_diagnostic(lines: &[String]) -> bool {
+    let boundary = |near: Option<&String>, far: Option<&String>| {
+        near.is_none_or(|line| diagnostic(line) || (!line.trim().is_empty() && far == Some(line)))
+    };
+    lines.iter().enumerate().any(|(i, line)| {
+        !line.trim_start().starts_with("✓ ") && diagnostic(line) && {
+            let mut before = lines[..i].iter().rev();
+            !boundary(before.next(), before.next()) || !boundary(lines.get(i + 1), lines.get(i + 2))
+        }
+    })
+}
+
 fn diagnostic(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     [
         "error",
         "warn",
+        "stderr",
+        "deprecat",
         "경고",
         "⚠",
         "fail",
@@ -374,6 +415,104 @@ fn diagnostic(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn regression_multiline_diagnostics_survive_first_and_repeat() {
+        let archive = Archive::default();
+        let mut missing = Vec::new();
+        for (command, block) in [
+            (
+                "bunx biome check src",
+                "src/index.ts:37:5 lint/correctness/noUnusedImports ━━━\n\n  ⚠ This import is unused.\n\n    37 │ import { foo } from './foo';\n       │          ^^^\n\n  Remove this import.",
+            ),
+            (
+                "npx vitest run",
+                "stderr | src/use.test.ts > loads\nDeprecated option oldName\nUse newName instead.\n    at setup:17",
+            ),
+            (
+                "cargo build",
+                "warning: unused variable\n  --> src/lib.rs:5:7\n   |\n 5 | let x = 1;\n   |     ^",
+            ),
+        ] {
+            let raw = format!(
+                "{}{block}\n{}",
+                "checking\n".repeat(500),
+                "done\n".repeat(400)
+            );
+            let args = json!({"command":command,"result":{"exit_code":0,"output":raw}});
+            for attempt in 1..=2 {
+                if !archive
+                    .call(&args)
+                    .await
+                    .as_deref()
+                    .unwrap_or(&raw)
+                    .contains(block)
+                {
+                    missing.push((command, attempt));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "{missing:?}");
+        let stats: Value =
+            serde_json::from_str(&archive.call(&json!({"stats":true})).await.unwrap()).unwrap();
+        assert_eq!(stats["check"]["calls"], 6);
+        assert_eq!(stats["check"]["shortened"], 0);
+        assert_eq!(stats["check"]["savedBytes"], 0);
+    }
+
+    #[tokio::test]
+    async fn regression_unissued_reads_cannot_evict_issued_links() {
+        let archive = Archive::default();
+        let mut links = Vec::new();
+        for i in 0..MAX_FILES {
+            let command = if i == 1 {
+                "rg needle src"
+            } else {
+                "cargo test"
+            };
+            let raw = format!("log {i}\n{}", "some output\n".repeat(500));
+            let args = json!({"command":command,"result":{"exit_code":0,"output":raw}});
+            if i == 1 {
+                assert!(archive.call(&args).await.is_none());
+            }
+            let short = archive.call(&args).await.unwrap();
+            let id = short
+                .split_once("id=")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap();
+            links.push((id.to_owned(), raw));
+            if i <= 1 || i == MAX_FILES - 1 {
+                for j in 0..MAX_FILES {
+                    let command = if i == 0 {
+                        "cat file"
+                    } else {
+                        ["cat file", "rg term src", "grep word file"][j % 3]
+                    };
+                    let output = format!("file {i} {j}\n{}", "source line\n".repeat(400));
+                    assert!(
+                        archive
+                            .call(
+                                &json!({"command":command,"result":{"exit_code":0,"output":output}})
+                            )
+                            .await
+                            .is_none()
+                    );
+                }
+                assert_eq!(archive.files.relock().len(), MAX_FILES);
+                for (id, raw) in &links {
+                    let read = archive.call(&json!({"id":id})).await;
+                    assert!(
+                        read.as_ref() == Some(raw),
+                        "lost issued link at capacity with {} links",
+                        links.len()
+                    );
+                }
+            }
+        }
+    }
 
     #[tokio::test]
     async fn logs_build_diagnostics_utf8_repeat_and_private_reread() {
