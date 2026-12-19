@@ -4,7 +4,7 @@
 //! A request is one of `get {registeredOnly?}`, `add {path}`, `remove {path}` and `layout {change}`; a layout change is
 //! checked by its op as the host's core checks it again as it applies it (`crates/agent/src/prefs/sidebar.rs`). A
 //! paired host's reply is projected to the state's fields, as zod's parse did: unknown members leave, `worktrees`
-//! defaults to `{}`, and any other mismatch refuses the reply.
+//! defaults to `{}`, and unknown worktree kinds become `other`. Other mismatches refuse the reply.
 //!
 //! Paired commands use the host link. The local service serializes all changes to one stored list.
 
@@ -204,6 +204,14 @@ fn entries(value: &Value) -> Checked {
     record(value, |entry| text(entry, 0, ENTRY_MAX))
 }
 
+/// Hosts on another version may send different kinds. Only agent worktrees fold into their project.
+fn worktree_kind(value: &Value) -> Checked {
+    Some(match value.as_str()? {
+        "agent" => json!("agent"),
+        _ => json!("other"),
+    })
+}
+
 fn layout(value: &Value) -> Checked {
     let mut object = Object::of(value)?
         .required("pinnedGroups", paths)?
@@ -225,9 +233,7 @@ pub fn state(value: &Value) -> Result<Value, Fault> {
             .required("projects", |list| array(list, project))?
             .required("removed", paths)?
             .optional("worktrees", |map| record(map, path))?
-            .optional("worktreeKinds", |map| {
-                record(map, |kind| choice(kind, &["agent", "other"]))
-            })?
+            .optional("worktreeKinds", |map| record(map, worktree_kind))?
             .optional("gone", paths)?
             .optional("foreign", paths)?
             .optional("layout", layout)?;
@@ -300,12 +306,28 @@ mod tests {
         assert!(checked.get("unknown").is_none());
         assert_eq!(checked["layout"]["projectEmoji"], json!({"/p":"x"}));
         for bad in [
-            json!({"projects":[],"removed":[],"worktreeKinds":{"/w":"robot"}}),
+            json!({"projects":[],"removed":[],"worktreeKinds":{"/w":42}}),
+            json!({"projects":[],"removed":[],"worktreeKinds":{"":"agent"}}),
             json!({"projects":[{"path":"/p","addedAt":1,"missing":false}],"removed":[]}),
             json!({"projects":[],"removed":[""]}),
             json!({"removed":[]}),
         ] {
             assert_eq!(state(&bad).unwrap_err().code, "remote_bad_reply", "{bad}");
+        }
+    }
+
+    #[test]
+    fn unknown_worktree_kinds_keep_the_paired_hosts_projects_and_other_worktrees() {
+        for unknown in ["robot", "autopilot"] {
+            let mut reply = json!({
+                "projects":[{"path":"/p","addedAt":1}],
+                "removed":["/r"],
+                "worktrees":{"/a":"/p","/w":"/p","/o":"/p"},
+                "worktreeKinds":{"/a":"agent","/w":unknown,"/o":"other"}
+            });
+            let checked = state(&reply).unwrap();
+            reply["worktreeKinds"]["/w"] = json!("other");
+            assert_eq!(checked, reply, "{unknown}");
         }
     }
 }
