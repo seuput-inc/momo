@@ -1624,10 +1624,11 @@ pub(crate) async fn ipc_answer_close(
 }
 
 /// Resolve once on the hub thread. A viewer can only address tabs shown in that window.
-/// A hosted view or an unattached peer still needs the mirror dispatcher.
+/// Preserve a paired tab's preflight refusal separately from an absent target.
 pub(crate) enum CommandTarget {
     Local(String, crate::sidecar::LocalLane),
     Peer(std::sync::Arc<crate::remote::devices::tab::RemoteTab>),
+    PeerUnavailable(Fault),
 }
 
 pub(crate) async fn ipc_command_target(
@@ -1645,11 +1646,13 @@ pub(crate) async fn ipc_command_target(
                 }
                 if entry.device.is_some() {
                     let remote = entry.remote_tab()?;
-                    return (entry.status == "ready"
-                        && remote.takes_commands()
-                        && !remote.offline()
-                        && remote.status() == "ready")
-                        .then_some((CommandTarget::Peer(remote), None));
+                    let target = match remote.command_refusal(&entry.status) {
+                        Some(error) => {
+                            CommandTarget::PeerUnavailable(Fault::new(error.code, error.message))
+                        }
+                        None => CommandTarget::Peer(remote),
+                    };
+                    return Some((target, None));
                 }
                 let tab = entry.tab_id.clone();
                 let lane = entry.local_lane.clone()?;

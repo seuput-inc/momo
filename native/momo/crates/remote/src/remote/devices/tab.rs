@@ -887,8 +887,34 @@ impl RemoteTab {
 
     /// A closed host tab takes no commands while a local guard still keeps its row (`rpcClient` null).
     pub fn takes_commands(&self) -> bool {
-        let st = self.lock();
+        Self::accepts(&self.lock())
+    }
+
+    fn accepts(st: &State) -> bool {
         !(st.status == "asleep" || (st.accepted_close.is_some() && !st.wanted))
+    }
+
+    /// Preflight only. Once a request has left this computer a lost reply is ambiguous.
+    pub fn command_refusal(&self, pool_status: &str) -> Option<LinkError> {
+        let st = self.lock();
+        let link = st.link.state();
+        if link == LinkState::Offline {
+            return Some(LinkError::offline());
+        }
+        let ended = |status: &str| matches!(status, "error" | "exited" | "asleep");
+        if st.disposed || !Self::accepts(&st) || ended(&st.status) || ended(pool_status) {
+            return Some(LinkError::new(
+                "sidecar_not_connected",
+                "The remote session is not connected",
+            ));
+        }
+        if link != LinkState::Online || pool_status != "ready" || st.status != "ready" {
+            return Some(LinkError::new(
+                "sidecar_not_ready",
+                "The remote session is not ready",
+            ));
+        }
+        None
     }
 
     pub fn process_alive(&self) -> bool {
@@ -916,20 +942,31 @@ impl RemoteTab {
         if st.disposed {
             return;
         }
-        if let Some(cwd) = &cwd {
-            st.cwd = cwd.clone();
-        }
-        // Never brought up (the pool starts a restored tab this way): a start on that session.
+        // A viewer can refresh its own attachment, never restart or retarget
+        // the owner's process. Reopen the same rtab to replay the host status.
         let first_start = st.status == "asleep";
-        st.wanted = true;
-        st.resume = resume_session_path.clone();
-        self.set_status(&mut st, "starting", Map::new(), true, Turn::Absent);
-        drop(st);
-        self.spawn_bring_up(if first_start {
+        let restart = if st.viewing {
+            let opening = match &st.opened {
+                None => st.status == "starting",
+                Some((_, rx)) => rx.borrow().is_none(),
+            };
+            if !st.wanted || opening {
+                return;
+            }
+            st.opened = None;
             None
         } else {
-            Some((cwd, resume_session_path))
-        });
+            if let Some(cwd) = &cwd {
+                st.cwd = cwd.clone();
+            }
+            st.resume = resume_session_path.clone();
+            // A restored tab starts on that session without restarting its owner.
+            (!first_start).then_some((cwd, resume_session_path))
+        };
+        st.wanted = true;
+        self.set_status(&mut st, "starting", Map::new(), true, Turn::Absent);
+        drop(st);
+        self.spawn_bring_up(restart);
     }
 
     pub fn adopt_cwd(self: &Arc<Self>, cwd: &str) -> bool {
