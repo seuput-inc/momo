@@ -42,6 +42,7 @@ mod desktop_launch;
 mod desktop_paired;
 pub(crate) use desktop_paired::connect_restored_tabs;
 mod desktop_resume;
+pub(crate) use desktop_resume::retry_delays_ms;
 mod desktop_slot;
 pub(crate) use close_tab::{Only, TabClose, ipc_close_tab};
 pub mod drain;

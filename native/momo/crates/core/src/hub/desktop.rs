@@ -337,9 +337,9 @@ impl Services {
                 {
                     log_lines(&data["batch"]);
                 }
-                "remote.tab.log" => {
+                "remote.tab.log" | "aimemory.service.log" | "upkeep.log" | "memsync.log" => {
                     let (file, context) = runtime_log(&self.profile, &self.opts);
-                    let report = json!({"source":"remote-tab","message":data["step"],"details":data["details"]});
+                    let report = service_line(name, &data);
                     pending.spawn_blocking(move || {
                         crate::logs::runtime::append(&file, &report, &context);
                     });
@@ -412,6 +412,42 @@ impl Services {
             }
         }
     }
+}
+
+/// A service's own line for `gui-runtime.jsonl`, under the source the diagnostics group it by.
+fn service_line(event: &str, data: &Value) -> Value {
+    let (source, message) = match event {
+        "remote.tab.log" => ("remote-tab", data["step"].clone()),
+        "memsync.log" => ("memory-sync", data["message"].clone()),
+        "upkeep.log" => (
+            "ai-memory",
+            json!(format!(
+                "upkeep-{}",
+                data["message"].as_str().unwrap_or_default()
+            )),
+        ),
+        _ => ("ai-memory", data["message"].clone()),
+    };
+    json!({"source":source,"message":message,"details":data["details"]})
+}
+
+#[test]
+fn memory_services_write_their_lines_to_the_runtime_log() {
+    let data = json!({"service":"desktop","message":"failed","details":{"step":"setup"}});
+    for (event, source, message) in [
+        ("aimemory.service.log", "ai-memory", "failed"),
+        ("upkeep.log", "ai-memory", "upkeep-failed"),
+        ("memsync.log", "memory-sync", "failed"),
+    ] {
+        assert_eq!(
+            service_line(event, &data),
+            json!({"source":source,"message":message,"details":{"step":"setup"}})
+        );
+    }
+    assert_eq!(
+        service_line("remote.tab.log", &json!({"step":"open","details":{}})),
+        json!({"source":"remote-tab","message":"open","details":{}})
+    );
 }
 
 /// A batch of the live omp log lines (`log:line`) only to the windows whose Logs panel follows them
