@@ -2299,14 +2299,11 @@ async fn a_rename_is_delivered_as_a_session_info_update_frame() {
     )
     .await
     .unwrap();
-    rig.until("the frame", |e| {
-        e.name == "sidecar.frame" && e.bin.starts_with(b"{\"type\":\"session_info_update\"")
-    })
-    .await;
-    let frame = frames(&rig)
-        .into_iter()
-        .find(|f| f["type"] == "session_info_update")
-        .unwrap();
+    let is_title = |e: &Event| {
+        e.name == "sidecar.frame" && e.bin.starts_with(br#"{"type":"session_info_update""#)
+    };
+    let update = rig.until("the frame", is_title).await;
+    let frame: Value = serde_json::from_slice(&update.bin).unwrap();
     assert_eq!(frame["title"], "My title");
     // The identity was unknown from then on.
     rig.drain();
@@ -2315,6 +2312,15 @@ async fn a_rename_is_delivered_as_a_session_info_update_frame() {
             .iter()
             .any(|e| e.name == "sidecar.session" && e.data["identity"].is_null())
     );
+    // The desktop and a paired device reach stock through LocalCommand,
+    // which builds its pending command separately from sidecar.command.
+    let lane = super::local_lane(&rig.tab).unwrap();
+    lane.rename_session("work.jsonl", "  Desktop title  ")
+        .await
+        .unwrap();
+    let update = rig.until("desktop rename", is_title).await;
+    let frame: Value = serde_json::from_slice(&update.bin).unwrap();
+    assert_eq!(frame["title"], "Desktop title");
     finish(rig).await;
 }
 

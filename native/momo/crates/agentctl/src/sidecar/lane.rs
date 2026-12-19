@@ -5411,7 +5411,9 @@ impl Lane {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
-            name: None,
+            // Desktop and paired renames use this path. Stock acknowledges
+            // set_session_name without echoing the title that observe needs.
+            name: map.get("name").and_then(Value::as_str).map(str::to_owned),
             session_path: None,
             session_dir: None,
         };
