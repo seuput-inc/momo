@@ -58,16 +58,6 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             // AgentControl deletes the journal and records the backend-specific tombstone.
             pool::windows_lifecycle::exited(DESKTOP, id, None).await?;
         }
-        "bots.cleanupSession" if args["onlyIfClosed"] == true => {
-            // A former segment may have reopened since the owner's preview.
-            // Never stop its new holder to make the deletion succeed.
-            let mut target = json!({"sessionPath":session()?,"onlyIfClosed":true});
-            if !args["backend"].is_null() {
-                target["backend"] = args["backend"].clone();
-                target["resumeHandle"] = json!({"nativeId":session()?,"backend":args["backend"]});
-            }
-            ipc::delete_bot_session(stored::profile(ctx)?, target).await?
-        }
         "bots.cleanupSession" => {
             cleanup(
                 ctx,

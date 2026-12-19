@@ -53,9 +53,6 @@ pub struct BotRecord {
     /// A stale tab or a stock scan can still report an old file after relaunch.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub superseded_sessions: BTreeMap<String, String>,
-    /// The flattened aliases alone do not preserve the order of a handoff chain.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub prior_session_order: Vec<String>,
     pub paused: bool,
     #[serde(default, deserialize_with = "crate::agent::journal::read_model")]
     pub model: Option<String>,
@@ -232,9 +229,6 @@ impl BotRecord {
         if old == current {
             return;
         }
-        self.prior_session_order
-            .retain(|id| id != current && id != old);
-        self.prior_session_order.push(old.into());
         // A → B → A makes A live again. Keep every predecessor pointing
         // directly at the current id, even across repeated switches.
         self.superseded_sessions.remove(current);
@@ -276,17 +270,6 @@ impl BotRecord {
         self.superseded_sessions.contains_key(path)
     }
 
-    pub(crate) fn predecessors(&self, current: &str) -> Vec<String> {
-        let mut paths: Vec<_> = self
-            .superseded_sessions
-            .iter()
-            .filter(|(old, target)| target.as_str() == current && !self.has_session(old))
-            .map(|(old, _)| old.clone())
-            .collect();
-        paths.sort_by_key(|old| self.prior_session_order.iter().position(|p| p == old));
-        paths
-    }
-
     /// A confirmed provider id wins over a delayed write targeting its
     /// provisional id. A real switch back to a saved file remains possible.
     pub fn confirmed_target(&self, path: &str) -> Option<String> {
@@ -321,7 +304,6 @@ pub struct BotFolders {
     roots: Vec<String>,
     folders: std::collections::HashMap<String, String>,
     chats: std::collections::HashMap<String, String>,
-    superseded_files: BTreeMap<String, String>,
     homes: std::collections::HashMap<String, NativeHome>,
 }
 
@@ -351,7 +333,6 @@ impl BotStorage {
             roots: managed_bot_root_keys(&self.root),
             folders: Default::default(),
             chats: Default::default(),
-            superseded_files: Default::default(),
             homes: Default::default(),
         };
         // A bot folder in a managed bots folder reached through a link (`paths::bot_folder_through_link`) owns no row
@@ -369,19 +350,7 @@ impl BotStorage {
                 own_folder(&moving.to, &bot.id);
             }
         }
-        for source in &bots {
-            let mut bot = source.clone();
-            bot.superseded_sessions.retain(|old, current| {
-                !source.has_session(old)
-                    && source.has_session(current)
-                    && crate::sessions::bot_history::exclusive(&bots, source, old)
-            });
-            bot.project_saved(self.file.parent());
-            known.superseded_files.extend(
-                bot.superseded_sessions
-                    .into_iter()
-                    .filter(|(path, _)| Path::new(path).is_absolute()),
-            );
+        for bot in bots {
             for path in bot
                 .home
                 .iter()
@@ -426,16 +395,6 @@ pub fn below_bots_root(key: &str, root: &str) -> bool {
 }
 
 impl BotFolders {
-    /// Only listing omits these transcripts. A replacement is not a deletion
-    /// and does not change the original file's ownership or restore policy.
-    pub(crate) fn superseded_file(&self, path: &str) -> bool {
-        self.superseded_files.contains_key(path)
-    }
-
-    pub(crate) fn successor(&self, path: &str) -> Option<&str> {
-        self.superseded_files.get(path).map(String::as_str)
-    }
-
     /// Membership of a bot folder alone never identifies its Home. The registry
     /// can name the journal itself, or the provider id that derives that journal.
     pub(crate) fn native_home(
@@ -744,13 +703,7 @@ impl Bots {
             let mut pruned_keys: HashSet<String> = HashSet::new();
             let pins_before = bot.chat_pins.len();
             bot.chat_pins.retain(|pin| {
-                // A pin on a former segment belongs to the deleted chat.
-                // It must not become the new home when its link is pruned.
-                let gone = deleted(&pin.path, Some(&pin.id))
-                    || bot
-                        .superseded_sessions
-                        .get(&pin.path)
-                        .is_some_and(|current| deleted(current, None));
+                let gone = deleted(&pin.path, Some(&pin.id));
                 if gone {
                     pruned_keys.insert(canonical_local_path_key(&pin.path));
                 }
@@ -758,31 +711,20 @@ impl Bots {
             });
             changed |= bot.chat_pins.len() != pins_before;
 
+            let mut gone = |path: &str| {
+                (!pruned_keys.is_empty() && pruned_keys.contains(&canonical_local_path_key(path)))
+                    || deleted(path, None)
+            };
             let sessions_before = bot.sessions.len();
-            bot.sessions.retain(|path| {
-                !pruned_keys.contains(&canonical_local_path_key(path)) && !deleted(path, None)
-            });
+            bot.sessions.retain(|path| !gone(path));
             changed |= bot.sessions.len() != sessions_before;
-            let before = bot.superseded_sessions.len();
-            bot.superseded_sessions
-                .retain(|old, current| !deleted(old, None) && !deleted(current, None));
-            if before != bot.superseded_sessions.len() {
-                bot.prior_session_order
-                    .retain(|id| bot.superseded_sessions.contains_key(id));
-                changed = true;
-            }
 
             let workers_before = bot.workers.len();
-            bot.workers.retain(|worker| {
-                worker.device.is_some()
-                    || (!pruned_keys.contains(&canonical_local_path_key(&worker.session))
-                        && !deleted(&worker.session, None))
-            });
+            bot.workers
+                .retain(|worker| worker.device.is_some() || !gone(&worker.session));
             changed |= bot.workers.len() != workers_before;
 
-            if bot.home.as_deref().is_some_and(|home| {
-                pruned_keys.contains(&canonical_local_path_key(home)) || deleted(home, None)
-            }) {
+            if bot.home.as_deref().is_some_and(&mut gone) {
                 bot.home_handle = None;
                 bot.home = bot
                     .chat_pins
@@ -792,6 +734,12 @@ impl Bots {
                     .or_else(|| bot.sessions.first().cloned());
                 changed = true;
             }
+            // Keep the old pin, but don't pick it as a replacement Home
+            // during this deletion. Neither endpoint owns the other file.
+            let before = bot.superseded_sessions.len();
+            bot.superseded_sessions
+                .retain(|old, current| !gone(old) && !gone(current));
+            changed |= before != bot.superseded_sessions.len();
         }
         if changed {
             self.save();

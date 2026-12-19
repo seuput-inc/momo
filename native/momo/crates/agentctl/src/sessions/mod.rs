@@ -14,7 +14,6 @@
 //! named, or every journal after what could not be named.
 
 mod activity;
-pub(crate) mod bot_history;
 mod catalog;
 mod catalog_watch;
 mod command;
@@ -77,8 +76,6 @@ struct Index {
     search: Arc<search::ContentCache>,
     /// Only paths in stock's last deduplicated list are eligible; the caller can narrow, never widen, that list.
     searchable: Option<(PathBuf, HashSet<String>)>,
-    /// Only stock rows actually seen in this edition may supply a snippet.
-    bot_history: HashMap<String, String>,
     watch: Option<Watch>,
     /// The watch of the native journal folder, and its registration with what the owner catalog keeps of it.
     native: Option<(Watch, catalog_watch::Registered)>,
@@ -424,16 +421,11 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
             .legacy,
     );
     let mut listed: Vec<ListedRow> = Vec::with_capacity(kept.len());
-    let mut history = HashMap::new();
     let mut unread = Vec::new();
     {
         let known = flags.relock();
         for row in kept {
             let entry = &rows[row];
-            if let Some(current) = bots.as_ref().and_then(|b| b.successor(&entry.path)) {
-                history.insert(entry.path.clone(), current.to_owned());
-                continue;
-            }
             let owner = bots
                 .as_ref()
                 .and_then(|b| b.owner(&entry.cwd, Some(&entry.path), entry.bot_chat_id.as_deref()));
@@ -496,7 +488,6 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
         && Arc::ptr_eq(&index.legacy, &flags)
     {
         index.searchable = Some((params.root, paths));
-        index.bot_history = history;
     }
     Reply::json(&Listed { listed })
 }
@@ -511,9 +502,6 @@ fn forget_text(change: ChangedPaths) {
     if let Some(index) = INDEXES.relock().get_mut(&change.index) {
         for path in change.paths {
             index.search.invalidate(Path::new(&path));
-            index
-                .bot_history
-                .retain(|old, current| old != &path && current != &path);
             if let Some((_, listed)) = &mut index.searchable {
                 listed.remove(&path);
             }
@@ -526,8 +514,6 @@ struct SearchParams {
     index: String,
     paths: Vec<String>,
     query: snippet::Query,
-    #[serde(skip)]
-    hidden: Vec<String>,
 }
 
 async fn search(call: Call) -> Result<Reply, Fault> {
@@ -539,46 +525,23 @@ async fn search_listed(
     mut params: SearchParams,
     scope: crate::server::Scope,
 ) -> Result<Vec<search::Hit>, Fault> {
-    let (cache, root, history) = {
+    let (cache, root) = {
         let indexes = INDEXES.relock();
         let Some(Index {
             search,
             searchable: Some((root, allowed)),
-            bot_history,
             ..
         }) = indexes.get(&params.index)
         else {
             return Ok(Vec::new());
         };
-        let wanted: HashSet<_> = params.paths.iter().collect();
-        let mut history = HashMap::new();
-        for (old, current) in bot_history {
-            if (wanted.contains(current) || wanted.contains(old))
-                && !params.hidden.contains(old)
-                && !params.hidden.contains(current)
-                && !deleted::has(old, None)
-                && !deleted::has(current, None)
-            {
-                history.insert(old.clone(), current.clone());
-            }
-        }
         params.paths.retain(|path| allowed.contains(path));
-        params.paths.extend(history.keys().cloned());
-        (Arc::clone(search), root.clone(), history)
+        (Arc::clone(search), root.clone())
     };
     // A caller that gives up (a paired device past its deadline) cancels it: the batch in flight is dropped
     // unanswered and no further file is read.
     tokio::select! {
-        mut hits = cache.search(&root, params.paths, &params.query) => {
-            let mut seen=HashSet::new();
-            hits.retain_mut(|hit| {
-                if let Some(current)=history.get(&hit.path) {
-                    hit.path.clone_from(current);
-                }
-                seen.insert(hit.path.clone())
-            });
-            Ok(hits)
-        },
+        hits = cache.search(&root, params.paths, &params.query) => Ok(hits),
         () = scope.on_cancel() => Err(Fault::cancelled()),
     }
 }

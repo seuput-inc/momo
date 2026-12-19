@@ -82,7 +82,7 @@ fn target<'a>(
         return (!pin.id.is_empty() && state.deleted_local_id(&pin.id).is_none())
             .then_some(Target::Pinned(&pin.id));
     }
-    (bot.has_session(path) || bot.saved_fallback(bots.profile(), path)).then_some(Target::Legacy)
+    bot.has_session(path).then_some(Target::Legacy)
 }
 
 fn valid_path(path: &str) -> bool {
@@ -137,10 +137,6 @@ fn journal(path: &str) -> Option<File> {
 
 // Stock writes its session header first or after its fixed-width title slot. Never scan the transcript.
 fn saved_pair(file: File, id: &str, cwd: &str) -> bool {
-    saved_header(file, Some(id), cwd)
-}
-
-fn saved_header(file: File, id: Option<&str>, cwd: &str) -> bool {
     let mut reader = BufReader::new(file.take(32 * 1024));
     let mut line = String::new();
     for _ in 0..2 {
@@ -151,9 +147,7 @@ fn saved_header(file: File, id: Option<&str>, cwd: &str) -> bool {
         if let Ok(row) = serde_json::from_str::<Value>(&line)
             && row["type"] == "session"
         {
-            return row["id"]
-                .as_str()
-                .is_some_and(|actual| !actual.is_empty() && id.is_none_or(|id| actual == id))
+            return row["id"] == id
                 && row["cwd"]
                     .as_str()
                     .is_some_and(|folder| same_bot_cwd(folder, cwd));
@@ -164,13 +158,6 @@ fn saved_header(file: File, id: Option<&str>, cwd: &str) -> bool {
 
 pub fn saved_stock_identity(path: &str, id: &str, cwd: &str) -> bool {
     valid_path(path) && journal(path).is_some_and(|file| saved_pair(file, id, cwd))
-}
-
-pub(crate) fn owned_stock_chat(bot: &BotRecord, path: &str) -> bool {
-    let pin = bot.chat_pins.iter().find(|pin| pin.path == path);
-    valid_path(path)
-        && journal(path)
-            .is_some_and(|file| saved_header(file, pin.map(|pin| pin.id.as_str()), &bot.folder))
 }
 
 /// Existing stock Home candidate, including its registered folder and id when it carries a bot grant.

@@ -5756,6 +5756,34 @@ async fn retrying_the_saved_name_finishes_its_pending_soul_rename() {
     assert_eq!(control.bot_named(&id).unwrap().renamed_from, None);
 }
 
+#[tokio::test]
+async fn switched_bot_rename_maps_both_ends_of_unpinned_links() {
+    let root = Scratch::new();
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..bot_files(&root)
+    };
+    let (host, _, id) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
+    let old = "/s/unpinned.jsonl";
+    let current = "/s/current.jsonl";
+    host.bots().change(&id, |bot| {
+        bot.sessions.push(old.into());
+        bot.continue_session(old, current);
+    });
+    host.bots_command(json!({"action":"update","id":id,"name":"Bea"}))
+        .await
+        .unwrap();
+    let folder = root.0.join("bea").display().to_string();
+    let reopened = crate::agentctl::journal::bots::Bots::new(files.bots);
+    let bot = reopened.find(&id).unwrap();
+    assert_eq!(bot.folder, folder);
+    assert_eq!(
+        bot.superseded_sessions,
+        [(moved_to(&folder, old), moved_to(&folder, current))].into()
+    );
+    host.host.port().close();
+}
+
 /// The owner renames a bot: its folder in the bots folder moves to the new name's slug with its files, its chats'
 /// sessions and its routines (their titles too), and its home chat is notified.
 #[tokio::test]

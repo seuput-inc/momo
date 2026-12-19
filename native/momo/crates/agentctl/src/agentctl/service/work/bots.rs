@@ -47,6 +47,27 @@ pub(super) enum BotView {
     Peer,
 }
 
+/// A feed link is only a display hint. Never open a transcript to decide
+/// whether to publish it, or infer that the caller may read the file.
+pub(super) fn saved_alias_target(profile: Option<&Path>, path: &str) -> bool {
+    use crate::agent::{AdapterRegistry, BackendId, journal, registry::DEFAULT_PREFERENCE_ORDER};
+    if Path::new(path).is_absolute() {
+        return Path::new(path).is_file();
+    }
+    let Some(profile) = profile else { return false };
+    let store = journal::JournalStore::new(profile.join("agent-journals"));
+    if path.starts_with("direct:") {
+        return store
+            .exists(journal::parse_direct_journal_id(path))
+            .unwrap_or(false);
+    }
+    DEFAULT_PREFERENCE_ORDER.iter().any(|&backend| {
+        matches!(backend, BackendId::ProviderCli(_))
+            && AdapterRegistry::journal_id(backend, path)
+                .is_some_and(|id| store.exists(&id).unwrap_or(false))
+    })
+}
+
 /// The longest bot name.
 const NAME_MAX: usize = 80;
 /// What a bot chat's omp is given to take its context.
@@ -471,12 +492,13 @@ impl AgentControl {
                 })
                 .collect(),
         );
-        let mut bots = bots;
-        let profile = self.bots().profile().map(Path::to_owned);
-        for bot in &mut bots {
-            bot.project_saved(profile.as_deref());
-        }
-        let mut snapshot = self.bot_metadata(bots, &state, BotView::Legacy, &worker_items);
+        let mut snapshot = self.bot_metadata(
+            bots,
+            &state,
+            BotView::Legacy,
+            &worker_items,
+            &mut Vec::new(),
+        );
         snapshot["items"] = rows;
         snapshot
     }
@@ -487,14 +509,15 @@ impl AgentControl {
         state: &super::super::host::HostState,
         view: BotView,
         worker_items: &HashMap<String, WorkerItems>,
+        waiting: &mut Vec<String>,
     ) -> Value {
+        let profile = self.bots().profile().map(Path::to_owned);
         let bots_json: Vec<Value> = bots
             .into_iter()
             .map(|mut bot| {
                 // Consume the read snapshot. Never encode the entire worker history only
                 // to replace it with the visible tail, or encode private receipts and pins.
                 let workers = std::mem::take(&mut bot.workers);
-                bot.prior_session_order.clear();
                 let mut pins = std::mem::take(&mut bot.chat_pins);
                 let mut aliases = std::mem::take(&mut bot.superseded_sessions);
                 let native_home = bot.home_handle.take().is_some();
@@ -536,14 +559,31 @@ impl AgentControl {
                     // The feed can arrive before its tab changes id. Expose only
                     // links to listed chats, never the registry's full history.
                     if !aliases.is_empty() {
-                        let live: HashSet<_> = live_sessions.iter().map(|s| s.as_str()).collect();
+                        let mut live: HashMap<_, Option<bool>> =
+                            live_sessions.iter().map(|s| (s.as_str(), None)).collect();
                         aliases.retain(|old, current| {
-                            !old.is_empty()
-                                && !current.is_empty()
-                                && live.contains(current.as_str())
-                                && !live.contains(old.as_str())
-                                && bot.home.as_ref() != Some(old)
-                                && !deleted(old)
+                            if old.is_empty()
+                                || current.is_empty()
+                                || live.contains_key(old.as_str())
+                                || bot.home.as_ref() == Some(old)
+                                || deleted(old)
+                            {
+                                return false;
+                            }
+                            let Some(available) = live.get_mut(current.as_str()) else {
+                                return false;
+                            };
+                            // A → B → C checks C once, even for a long chain.
+                            *available.get_or_insert_with(|| {
+                                let ready = state.tabs.iter().any(|tab| {
+                                    tab.device.is_none()
+                                        && tab.session_path.as_ref() == Some(current)
+                                }) || saved_alias_target(profile.as_deref(), current);
+                                if !ready {
+                                    waiting.push(current.clone());
+                                }
+                                ready
+                            })
                         });
                         if !aliases.is_empty() {
                             fields.insert("sessionAliases".into(), json!(aliases));

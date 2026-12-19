@@ -154,47 +154,75 @@ async fn a_paired_worker_finishes_after_receipt_and_wakes_its_sleeping_bot_once(
 }
 
 #[tokio::test]
-async fn switched_bot_empty_closed_successor_keeps_the_last_readable_chat() {
+async fn switched_bot_only_publishes_an_open_or_saved_target() {
+    use crate::agent::{BackendId, DirectApiProvider, journal::JournalStore};
     let root = Scratch::new();
     let cwd = root.0.to_str().unwrap();
-    let [a, b] = ["old", "empty"].map(|id| {
-        root.0
-            .join(format!("{id}.jsonl"))
-            .to_string_lossy()
-            .into_owned()
-    });
-    let header = json!({"type":"session","id":"original","cwd":cwd});
-    let message = json!({"type":"message","message":{"role":"user","content":"keep me"}});
-    std::fs::write(&a, format!("{header}\n{message}\n")).unwrap();
-    std::fs::write(&b, format!("{header}\n")).unwrap();
+    let [a, b] =
+        ["old", "empty"].map(|id| root.0.join(format!("{id}.jsonl")).display().to_string());
     let files = Files {
         bots: Some(root.0.join("bots.json")),
         ..bot_files(&root)
     };
     let make = || rig_files(json!({}), Caps::default(), &files, main_of(|_, _| None)).0;
     let host = make();
-    host.bots().add(BotRecord {
+    let header = json!({"type":"session","id":"old","cwd":cwd});
+    let message = json!({"type":"message","message":{"role":"user","content":"old"}});
+    std::fs::write(&a, format!("{header}\n{message}\n")).unwrap();
+    let journal = "a39c920c-1d09-4789-a681-e44c2d110880";
+    let native = format!("direct:{journal}");
+    let mut bot = BotRecord {
         id: "ada".into(),
         name: "Ada".into(),
         folder: cwd.into(),
         home: Some("independent".into()),
-        sessions: vec!["independent".into(), a.clone()],
+        sessions: vec!["independent".into(), a.clone(), "other".into()],
         ..Default::default()
-    });
+    };
+    bot.continue_session("other", &native);
+    host.bots().add(bot);
     assert!(host.switched_home(cwd, &a, &b, None).unwrap());
     host.host.port().close();
     drop(host);
     let host = make();
     let closed = peer_feed(&host, None);
-    assert_eq!(closed["bots"][0]["sessions"], json!(["independent", a]));
-    assert_eq!(closed["bots"][0]["home"], "independent");
-    assert_eq!(closed["bots"][0]["sessionAliases"], json!({(b.clone()):a}));
-    assert!(closed["bots"][0].get("priorSessionOrder").is_none());
-    std::fs::write(&b, format!("{header}\n{message}\n")).unwrap();
+    let bot = &closed["bots"][0];
+    assert_eq!(bot["home"], "independent");
+    assert_eq!(bot["sessions"], json!(["independent", b, native]));
+    assert!(bot.get("sessionAliases").is_none());
+    // A remote tab with the same id is not a holder on this host.
+    let state = |device: Value| {
+        json!({"tabs":[tab("holder",json!({"cwd":cwd,"sessionPath":b,"device":device}))]})
+            .to_string()
+    };
+    crate::ports::apply_state(host.host.port(), 1, &state(json!("elsewhere"))).unwrap();
+    assert!(
+        peer_feed(&host, None)["bots"][0]
+            .get("sessionAliases")
+            .is_none()
+    );
+    crate::ports::apply_state(host.host.port(), 2, &state(Value::Null)).unwrap();
+    assert_eq!(
+        peer_feed(&host, None)["bots"][0]["sessionAliases"],
+        json!({(a.clone()):b})
+    );
+    crate::ports::apply_state(host.host.port(), 3, "{}").unwrap();
+    let closed = peer_feed(&host, None);
+    assert!(closed["bots"][0].get("sessionAliases").is_none());
+    // Contents, including malformed or very large messages, never select the representative.
+    std::fs::write(&b, vec![b'x'; 2 * 1024 * 1024]).unwrap();
+    let store = JournalStore::new(root.0.join("agent-journals"));
+    store
+        .create_new(&crate::agent::journal::JournalHeader::new(
+            journal,
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+        ))
+        .unwrap();
     let saved = peer_feed(&host, Some(&closed["version"]));
-    assert_eq!(saved["bots"][0]["sessions"], json!(["independent", b]));
-    assert_eq!(saved["bots"][0]["home"], "independent");
-    assert_eq!(saved["bots"][0]["sessionAliases"], json!({(a):b}));
+    assert_eq!(
+        saved["bots"][0]["sessionAliases"],
+        json!({(a):b,"other":native})
+    );
     host.host.port().close();
 }
 
@@ -209,18 +237,9 @@ async fn switched_bot_publishes_one_saved_home_to_both_feeds_on_switch_and_retur
     let (host, asked) = rig_files(json!({}), Caps::default(), &files, main_of(|_, _| None));
     let [a, b, new_chat] =
         ["a", "b", "new-chat"].map(|id| root.0.join(format!("{id}.jsonl")).display().to_string());
-    let save = |path: &str, content: bool| {
-        let header = json!({"type":"session","id":path,"cwd":cwd});
-        let message = json!({"type":"message","message":{"role":"user","content":"saved"}});
-        let mut rows = format!("{header}\n");
-        if content {
-            rows.push_str(&format!("{message}\n"));
-        }
-        std::fs::write(path, rows).unwrap();
-    };
-    save(&a, true);
-    save(&b, false);
-    save(&new_chat, true);
+    for file in [&a, &b, &new_chat] {
+        std::fs::write(file, "").unwrap();
+    }
     host.bots().add(BotRecord {
         id: "ada".into(),
         name: "Ada".into(),
@@ -241,28 +260,20 @@ async fn switched_bot_publishes_one_saved_home_to_both_feeds_on_switch_and_retur
     let mut peer = peer_feed(&host, None);
     // Both readers already have a version. A recorded switch must wake
     // them before either asks again, even when the tab has not refreshed.
-    for (step, current, old) in [(0, &a, &b), (1, &b, &a), (2, &a, &b)] {
-        if step == 1 {
-            save(&b, true);
-        } else {
-            // The legacy peer sends only differences from its last snapshot.
-            // Give it the same saved representative as the two feed readers.
-            host.bots_share();
-            host.host.port().fresh().await.unwrap();
-            let offset = asked.lock().unwrap().len();
-            let (from, to) = if step == 0 { (&a, &b) } else { (&b, &a) };
-            assert!(host.switched_home(cwd, from, to, None).unwrap());
-            host.host.port().fresh().await.unwrap();
+    for (old, current) in [(&a, &b), (&b, &a)] {
+        host.bots_share();
+        host.host.port().fresh().await.unwrap();
+        let offset = asked.lock().unwrap().len();
+        assert!(host.switched_home(cwd, old, current, None).unwrap());
+        host.host.port().fresh().await.unwrap();
+        {
             let calls = asked.lock().unwrap();
             let sent = &calls[offset..];
             assert!(sent.iter().any(|(m, v)| m == "itemsV2Changed"
                 && v["botHomes"] == true
                 && v["localOnly"] != true));
             for method in ["botsChanged", "botsShared"] {
-                assert!(
-                    sent.iter().any(|(m, _)| m == method),
-                    "{method} missing: {sent:?}"
-                );
+                assert!(sent.iter().any(|(m, _)| m == method), "{method} missing");
             }
         }
         desktop = local(Some(&desktop["version"])).await.unwrap();
@@ -292,6 +303,9 @@ async fn switched_bot_feeds_link_restored_tabs_only_to_live_chats() {
             .to_string_lossy()
             .into_owned()
     });
+    for file in [&a, &b, &c] {
+        std::fs::write(file, "").unwrap();
+    }
     let make = || {
         let mut state = bot_world(cwd);
         state["tabs"][1]["sessionPath"] = json!(a);

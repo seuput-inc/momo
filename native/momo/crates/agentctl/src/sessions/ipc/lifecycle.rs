@@ -410,13 +410,7 @@ fn peer_delete(path: &str, payload: &Value, bot: bool) -> (&'static str, Value) 
     (method, params)
 }
 
-async fn remove(
-    ctx: IpcContext,
-    path: &str,
-    payload: &Value,
-    bot: bool,
-    linked: bool,
-) -> Result<(), Fault> {
+async fn remove(ctx: IpcContext, path: &str, payload: &Value, bot: bool) -> Result<(), Fault> {
     require_file(path)?;
     let device = device(payload);
     let _lock = Mutation::begin(path, device)?;
@@ -451,34 +445,6 @@ async fn remove(
     };
 
     let (target, mut closed) = close(ctx.clone(), path, device, payload).await?;
-    // The owning host consumes a verified chain, oldest first. A refusal
-    // leaves the current row and its links in place for another attempt.
-    if device.is_none()
-        && !bot
-        && !linked
-        && let (Some(profile), Some(storage)) = (ctx.user_data.as_deref(), binding().bots)
-        && let Some(owner) = sessions::bot_history::chain(profile, &storage, path, None)
-    {
-        for old in owner.predecessors(path) {
-            if deleted::has(&old, None) {
-                continue;
-            }
-            let mut request = json!({"sessionPath":old,"onlyIfClosed":true});
-            if opening::stock_file(&old) {
-                if !crate::agentctl::runtime::owned_stock_chat(&owner, &old) {
-                    continue;
-                }
-            } else if let Some(handle) =
-                sessions::bot_history::prior_native_for_delete(profile, &owner, &old)?
-            {
-                request["backend"] = json!(handle.backend);
-                request["resumeHandle"] = json!(handle);
-            } else {
-                continue;
-            }
-            Box::pin(remove(ctx.clone(), &old, &request, false, true)).await?;
-        }
-    }
     let backend = if let Some(host) = device {
         let (method, params) = peer_delete(path, payload, bot);
         request(host, method, params, None).await?;
@@ -559,7 +525,7 @@ pub(super) async fn delete(
     payload: &Value,
     bot: bool,
 ) -> Result<(), Fault> {
-    let result = remove(ctx, path, payload, bot, false).await;
+    let result = remove(ctx, path, payload, bot).await;
     let (outcome, reason) = match &result {
         Ok(()) => ("deleted", None),
         Err(f) if matches!(f.code.as_ref(), "io" | "port_error" | "internal") => {

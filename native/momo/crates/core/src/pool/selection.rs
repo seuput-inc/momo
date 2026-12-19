@@ -189,8 +189,7 @@ impl SessionSwitch {
         {
             control.promote_local_session(&self.previous, &self.path);
         } else if std::path::Path::new(&self.previous).is_absolute() || self.handle.is_none() {
-            // Rebuild the stock index as well as the owner catalog: a switch
-            // back to a hidden file need not have changed the file on disk.
+            // A switch back to a saved file need not have changed it on disk.
             control
                 .host
                 .port()

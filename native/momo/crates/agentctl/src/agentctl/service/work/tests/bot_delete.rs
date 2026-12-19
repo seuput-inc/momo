@@ -2,37 +2,30 @@ use super::*;
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 
 #[tokio::test]
-async fn switched_bot_delete_includes_its_unpinned_predecessor_outside_managed_folders() {
+async fn switched_bot_delete_includes_both_listed_files_in_a_custom_folder() {
     let root = Scratch::new();
     let cwd = root.0.join("custom");
     std::fs::create_dir_all(&cwd).unwrap();
-    let [a, b, foreign] = ["a", "b", "foreign"].map(|s| {
-        root.0
-            .join(format!("{s}.jsonl"))
-            .to_string_lossy()
-            .into_owned()
-    });
-    for (path, folder) in [(&a, &cwd), (&b, &cwd), (&foreign, &root.0)] {
+    let [a, b] = ["old", "current"].map(|id| {
+        let file = root.0.join(format!("{id}.jsonl"));
         std::fs::write(
-            path,
-            format!("{}\n", json!({"type":"session","id":path,"cwd":folder})),
+            &file,
+            format!("{}\n", json!({"type":"session","cwd":cwd,"id":id})),
         )
         .unwrap();
-    }
+        file.display().to_string()
+    });
     let files = Files {
-        bots: Some(root.0.join("bots.json")),
         bots_root: Some(root.0.join("managed")),
         ..bot_files(&root)
     };
-    let (host, _) = rig_files(json!({}), Caps::default(), &files, |method, args| {
+    let rows = json!([{"id":"old","cwd":cwd,"path":a},{"id":"current","cwd":cwd,"path":b}]);
+    let (host, _) = rig_files(json!({}), Caps::default(), &files, move |method, args| {
         Ok(match method {
-            "stored" => json!([]),
+            "stored" => rows.clone(),
             "bots.cleanupSession" => {
-                let file = std::path::Path::new(args["session"].as_str().unwrap());
-                if file.with_extension("blocked").exists() {
-                    return Err("[bot_session_file] synthetic refusal".into());
-                }
-                std::fs::remove_file(file).unwrap();
+                std::fs::remove_file(args["session"].as_str().unwrap())
+                    .map_err(|e| e.to_string())?;
                 Value::Null
             }
             _ => Value::Null,
@@ -46,47 +39,18 @@ async fn switched_bot_delete_includes_its_unpinned_predecessor_outside_managed_f
         ..Default::default()
     };
     bot.continue_session(&a, &b);
-    bot.superseded_sessions
-        .insert("prior-native".into(), b.clone());
-    bot.superseded_sessions.insert(foreign.clone(), b.clone());
     host.bots().add(bot.clone());
     let plan = host.bot_delete_plan(&bot).await.unwrap();
-    assert!(plan.chats().any(|s| s == &a));
-    assert!(plan.chats().any(|s| s == &b));
-    assert!(!plan.chats().any(|s| s == &foreign));
-    let block = std::path::Path::new(&a).with_extension("blocked");
-    std::fs::write(&block, "").unwrap();
-    assert!(plan.apply(&host, "ada").await.is_err());
-    assert!(std::path::Path::new(&b).exists());
-    std::fs::remove_file(&block).unwrap();
-    let active = json!({"tabs":[tab("busy",json!({"cwd":cwd,"sessionPath":a,"busy":true}))]});
-    crate::ports::apply_state(host.host.port(), 1, &active.to_string()).unwrap();
-    assert!(host.bot_delete_plan(&bot).await.is_err());
-    let active = json!({"tabs":[tab("busy",json!({"cwd":cwd,"sessionPath":"prior-native",
-        "backend":{"kind":"provider_cli","provider":"codex"},"busy":true}))]});
-    crate::ports::apply_state(host.host.port(), 2, &active.to_string()).unwrap();
-    assert!(host.bot_delete_plan(&bot).await.is_err());
-    crate::ports::apply_state(host.host.port(), 3, "{}").unwrap();
-    host.bots().add(BotRecord {
-        id: "other".into(),
-        name: "Other".into(),
-        folder: root.0.display().to_string(),
-        sessions: vec![a.clone()],
-        ..Default::default()
-    });
-    assert!(
-        !host
-            .bot_delete_plan(&bot)
-            .await
-            .unwrap()
-            .chats()
-            .any(|s| s == &a)
+    assert_eq!(plan.chats().count(), 2);
+    // The same stored rows must produce the same deletion plan with or
+    // without a switch record, including the unpinned original.
+    bot.superseded_sessions.clear();
+    assert_eq!(
+        plan.preview("ada"),
+        host.bot_delete_plan(&bot).await.unwrap().preview("ada")
     );
-    host.bots().change("other", |b| b.sessions.clear());
-    let retry = host.bot_delete_plan(&bot).await.unwrap();
-    retry.apply(&host, "ada").await.unwrap();
+    plan.apply(&host, "ada").await.unwrap();
     assert!([a, b].iter().all(|p| !std::path::Path::new(p).exists()));
-    assert!(std::path::Path::new(&foreign).exists());
     host.host.port().close();
 }
 

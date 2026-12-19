@@ -231,7 +231,7 @@ struct JournalSearch {
     paths: HashSet<String>,
 }
 
-pub(super) fn journal_match(
+fn journal_match(
     store: &JournalStore,
     header: &JournalHeader,
     tokens: &[super::snippet::Token],
@@ -291,7 +291,7 @@ pub(crate) fn previous_pending_id(
     pending_alias(&header).map(|(old, _, _)| old.to_owned())
 }
 
-pub(super) fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool {
+fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool {
     let previous = pending_alias(header);
     hidden.iter().any(|key| {
         key == path
@@ -480,8 +480,7 @@ pub(super) fn list(input: List) -> Result<Reply, Fault> {
         let Some(path) = item["path"].as_str().map(str::to_owned) else {
             continue;
         };
-        if audience.bots.superseded_file(&path)
-            || audience.managed.contains(&path)
+        if audience.managed.contains(&path)
             || !audience.visible(item["cwd"].as_str().unwrap_or_default())
         {
             continue;
@@ -819,9 +818,7 @@ pub(super) fn bot_chat_owner(
         .ok()
         .and_then(|storage| storage.records())
         .ok_or_else(refused)?;
-    let mut owners = records
-        .iter()
-        .filter(|bot| bot.has_session(id) || bot.saved_fallback(Some(profile), id));
+    let mut owners = records.iter().filter(|bot| bot.has_session(id));
     let (Some(bot), None) = (owners.next(), owners.next()) else {
         return Err(refused());
     };
@@ -872,15 +869,8 @@ fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fa
 }
 
 pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
-    let (_, store, header) = verified(input)?;
-    read_history(&store, &header)
-}
-
-pub(super) fn read_history(
-    store: &JournalStore,
-    header: &JournalHeader,
-) -> Result<Vec<Value>, Fault> {
     let missing = || unavailable("Saved conversation unavailable");
+    let (_, store, header) = verified(input)?;
     let snapshot = store
         .catalog_history(&header.journal_id)
         .map_err(|_| missing())?;
@@ -1278,80 +1268,6 @@ mod tests {
                 .get(),
         )
         .unwrap()
-    }
-
-    #[test]
-    fn switched_bot_chats_hide_only_proven_predecessors_in_stock_and_cached_lists() {
-        use crate::agentctl::journal::bots::Bots;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let cwd = root.join("bots").join("Ada");
-        std::fs::create_dir_all(&cwd).unwrap();
-        let file = root.join("bots.json");
-        let paths = ["home", "next", "sibling", "new-chat", "legacy"].map(|id| {
-            root.join(format!("{id}.jsonl"))
-                .to_string_lossy()
-                .into_owned()
-        });
-        let [home, next, sibling, new_chat, _] = &paths;
-        let rows: Vec<_> = paths
-            .iter()
-            .enumerate()
-            .map(|(i, path)| {
-                let id = format!("chat-{i}");
-                let header = json!({"type":"session","id":id,"cwd":cwd});
-                std::fs::write(path, format!("{header}\n")).unwrap();
-                json!({"id":id,"cwd":cwd,"path":path})
-            })
-            .collect();
-        // A legacy registry, a pinned Home, a second chat and an explicit New chat.
-        // The last file has no link beyond its folder, even after the switches.
-        std::fs::write(
-            &file,
-            json!([{"id":"ada","name":"Ada","folder":cwd,"home":home,
-            "sessions":[home,sibling,new_chat],"chatPins":[{"path":home,"id":"chat-0"}]}])
-            .to_string(),
-        )
-        .unwrap();
-        let mut bots = Bots::new(Some(file));
-        let check = |expected: &[usize]| {
-            let params =
-                json!({"bots":scope(root)["bots"],"index":"bot-switch","root":root,"rows":rows});
-            let reply = super::super::listed(serde_json::from_value(params).unwrap()).unwrap();
-            let result: Value = serde_json::from_str(reply.result.get()).unwrap();
-            let actual: Vec<_> = result["listed"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| {
-                    assert_eq!(row["botChatId"], "ada");
-                    row["row"].as_u64().unwrap() as usize
-                })
-                .collect();
-            assert_eq!(actual, expected);
-            // A failed stock read can supply a snapshot from before the switch.
-            let cached = read(root, json!(rows), json!([]));
-            let cached = cached["sessions"].as_array().unwrap();
-            assert_eq!(cached.len(), expected.len());
-            for &i in expected {
-                assert!(cached.iter().any(|row| row["path"] == paths[i]));
-            }
-        };
-        check(&[0, 1, 2, 3, 4]);
-        bots.change_peer("ada", |bot| {
-            bot.continue_session(home, next);
-            bot.home = Some(next.clone());
-            bot.continue_session(sibling, "native-sibling");
-        })
-        .unwrap();
-        check(&[1, 3, 4]);
-        bots.change_peer("ada", |bot| {
-            bot.continue_session(next, home);
-            bot.home = Some(home.clone());
-        })
-        .unwrap();
-        check(&[0, 3, 4]);
-        assert!(paths.iter().all(|path| Path::new(path).is_file()));
     }
 
     fn journal(root: &Path, backend: BackendId, id: &str) -> JournalStore {

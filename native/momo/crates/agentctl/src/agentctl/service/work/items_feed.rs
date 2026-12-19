@@ -289,9 +289,8 @@ pub fn validate_change(r: &Value) -> R<()> {
 }
 
 struct View {
-    /// A first durable message can change the reopen target without a
-    /// registry write. Recheck only chats still showing a predecessor.
-    waiting: Vec<(String, String)>,
+    /// A closed target can first appear on disk without a registry write.
+    waiting: Vec<String>,
     epoch: String,
     offset: u64,
     floor: u64,
@@ -324,12 +323,11 @@ pub struct Views {
 // to the wire counter and raises the oldest usable base; the two audiences never share bases.
 impl View {
     fn saved(&self, bots: &crate::agentctl::journal::bots::Bots) -> bool {
-        self.waiting.iter().any(|(id, current)| {
-            bots.find(id).is_some_and(|bot| {
-                crate::sessions::bot_history::readable(bot, bots.profile(), current)
-            })
-        })
+        self.waiting
+            .iter()
+            .any(|path| super::bots::saved_alias_target(bots.profile(), path))
     }
+
     fn current(&self, stamp: u64, now: f64) -> bool {
         self.stamp == Some(stamp) && (self.read_at..self.expires).contains(&now)
     }
@@ -1128,15 +1126,9 @@ impl AgentControl {
         drop(items);
         if seed {
             view.expires = expiry;
-            let mut records = bots.all().to_owned();
-            let profile = bots.profile().map(Path::to_owned);
+            let records = bots.all().to_owned();
             drop(bots);
             view.waiting.clear();
-            for bot in &mut records {
-                for current in bot.project_saved(profile.as_deref()) {
-                    view.waiting.push((bot.id.clone(), current));
-                }
-            }
             // Rooms have their own lock, never taken with the bots or items locks.
             for bot in &records {
                 if answer["counts"].get(&bot.id).is_none() {
@@ -1149,6 +1141,7 @@ impl AgentControl {
                 state,
                 if peer { BotView::Peer } else { BotView::Local },
                 &worker_items,
+                &mut view.waiting,
             );
             if !peer {
                 answer["remote"] = Value::Array(self.across().copies.sources());
