@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.18.20] - 2026-12-20
+
+이번 버전에서 Autopilot이 제거되므로 업데이트하기 전에 실행 중인 Autopilot을 모두 멈춰 주세요.
+
+- **봇 대화** — 모델, 계정 또는 백엔드를 바꾸면 이전 대화가 새 대화처럼 따로 표시되던 문제를 고쳤습니다. ‘이전 대화 보기’ 메뉴나 검색에서 전환 전 기록을 읽기 전용으로 열 수 있습니다. (#880, #881)
+- **명령 출력** — 지원하는 테스트·빌드·린트 명령이 성공했을 때만 긴 출력을 줄여 모델에 전달합니다. 원문은 같은 세션에서 다시 읽을 수 있도록 최대 1시간 보관합니다. (#883)
+- **메모와 기능 목록** — Codex와 Claude Code에서 봇 대화를 이어 갈 때 이미 전달한 메모와 기능 목록은 내용이 바뀔 때만 다시 보냅니다. (#884)
+- **페어링한 기기** — 인식할 수 없는 워크트리 유형이 있어도 연결된 컴퓨터의 프로젝트 목록이 표시됩니다. (#879)
+- **내장 스킬** — Matt Pocock의 스킬 모음을 1.3.2로 업데이트했습니다.
+
+<!-- en -->
+
+This release removes Autopilot, so please stop all running Autopilot tasks before updating.
+
+- **Bot chats** — Switching models, accounts, or backends no longer makes an earlier chat appear as a separate new chat. Open the earlier history in read-only mode from “View previous chats” or search. (#880, #881)
+- **Command output** — Momo shortens long output only when a supported test, build, or lint command succeeds. The model can reread the full output in the same session for up to an hour. (#883)
+- **Notes and capabilities** — When you continue a bot chat in Codex or Claude Code, Momo resends previously delivered notes and lists of available tools and skills only when they change. (#884)
+- **Paired devices** — A connected computer’s projects stay visible even when Momo encounters an unfamiliar worktree type. (#879)
+- **Built-in skills** — Updated Matt Pocock’s skill pack to 1.3.2.
+
 ## [0.18.19] - 2026-12-19
 
 이미지가 많은 대화에서 다른 프로바이더의 모델로 바꿀 때 8초 뒤에 시간 초과 오류가 나던 문제를 고쳤습니다.
