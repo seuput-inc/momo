@@ -57,10 +57,148 @@ jobs:
       workflow: flake-probe.yml
       dedupe: false
 
+  # Temporary branch-only measurements for #887. Each sample has its own Ubuntu VM.
+  sample:
+    if: inputs.spec == 'measure-887'
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [agent-mail-restart, restore-subagents, todo-wait, agent-send, restore-card, restore-request, turn-stages, combined]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+        with:
+          native: "true"
+          policy: "true"
+      - uses: ./.github/actions/install-omp
+      - name: Sample only the stock test run
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          python3 -u - <<'PY'
+          import os, subprocess, time, pathlib, resource, json
+          P = pathlib.Path
+          def read(p):
+              try: return P(p).read_text().strip()
+              except OSError: return ""
+          def cg(key): return read("/sys/fs/cgroup/"+key)
+          def cpustat(): return list(map(int,read("/proc/stat").splitlines()[0].split()[1:9]))
+          def psi(key): return int(read("/proc/pressure/"+key).splitlines()[0].split("total=")[1])
+          def stats(): return cpustat(),[psi(k) for k in ("cpu","memory","io")],time.monotonic()
+          files="agent-mail-restart restore-subagents todo-wait agent-send restore-card restore-request turn-stages".split()
+          suite=os.environ["SUITE"]
+          if suite!="combined": files=[suite]
+          print("LIMIT",os.cpu_count(),cg("cpu.max"),cg("memory.max"),cg("pids.max"),resource.getrlimit(resource.RLIMIT_NPROC),read("/proc/sys/kernel/pid_max"))
+          old,p,t=stats()
+          start=t
+          report=os.environ["RUNNER_TEMP"]+"/vitest.json"
+          child=subprocess.Popen(["bun","run","test:platform","--reporter=default","--reporter=json","--outputFile.json="+report]+["scripts/tooling/bridge-"+s+"-stock.test.ts" for s in files])
+          while child.poll() is None:
+              try: child.wait(timeout=2)
+              except subprocess.TimeoutExpired: pass
+              nxt,q,u=stats()
+              mem={v[0].rstrip(":"):int(v[1]) for v in (s.split() for s in read("/proc/meminfo").splitlines())}
+              tasks=[read(f) for f in P("/proc").glob("[0-9]*/comm")]
+              diff=[a-b for a,b in zip(nxt,old)]
+              print("POINT",round(u-start,2),round(100*(1-(diff[3]+diff[4])/max(1,sum(diff))),1),*[round((a-b)/max(1,(u-t)*10000),1) for a,b in zip(q,p)],mem["MemAvailable"]//1024,mem["MemTotal"]//1024,len(tasks),sum(s.startswith(("omp","bun")) for s in tasks),cg("pids.current"),read("/proc/loadavg").split()[3])
+              old,p,t=nxt,q,u
+          print("END",child.returncode,cg("memory.events").replace("\n"," "),cg("pids.events").replace("\n"," "),cg("cpu.stat").replace("\n"," "))
+          if os.path.exists(report):
+              for file in json.load(open(report))["testResults"]:
+                  for test in file["assertionResults"]:
+                      if test["status"]=="failed": print("FAILURE",file["name"].split("/")[-1],test.get("duration"),test["title"][:60]," ".join(test["failureMessages"])[:190].replace("\n"," "))
+          raise SystemExit(child.returncode)
+          PY
+
+  origin:
+    needs: sample
+    if: "!cancelled() && inputs.spec == 'measure-887'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/native-toolchain
+        with:
+          shared-key: native-check-test-debug0
+      - name: Capture real Counted spawn errors with concurrent fork and compare the shared helper
+        working-directory: native/momo
+        run: |
+          cat >> crates/base/src/git/origin.rs <<'RS'
+          #[cfg(test)]
+          #[tokio::test]
+          async fn probe_origin_887() {
+              use std::{process::Command, time::{Duration,Instant}};
+              let home=crate::fs::disk::make_temp_dir("momo-887-").unwrap();
+              let root=home.join("r 한글");
+              crate::git::repo_at(&root);
+              let cwd=root.to_str().unwrap();
+              // Control: let a child retain a writable descriptor to the original inode.
+              for safe in [false,true] {
+                  let counted=test_support::Counted::new();
+                  let bin=Path::new(&counted.runner.bin);
+                  let mut child=Command::new("/bin/cat")
+                      .stdin(std::process::Stdio::piped())
+                      .stdout(std::fs::OpenOptions::new().append(true).open(bin).unwrap())
+                      .spawn().unwrap();
+                  if safe {
+                      crate::test_script::write_script(bin.parent().unwrap(),"counted-git",&std::fs::read_to_string(bin).unwrap());
+                  }
+                  let git=Git::new(counted.runner.clone(),crate::server::Scope::detached());
+                  let err=read(&git,cwd,10000).await.err();
+                  let logs=counted.take().len();
+                  let missing=apart(&git,cwd,10000).await.is_none();
+                  child.wait().unwrap();
+                  println!("CONTROL safe={safe} err={err:?} logs={logs} apartMissing={missing}");
+              }
+              for safe in [false,true] {
+                  let stop=Instant::now()+Duration::from_secs(26);
+                  let forking=std::thread::spawn(move || {
+                      use std::os::unix::process::CommandExt;
+                      while Instant::now()<stop {
+                          let _ = Command::new("/bin/true").uid(std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(".").unwrap())).status();
+                      }
+                  });
+                  let mut count=0;
+                  let mut errors=0;
+                  let mut both=0;
+                  while Instant::now()<stop {
+                      let counted=test_support::Counted::new();
+                      if safe {
+                          let bin=Path::new(&counted.runner.bin);
+                          crate::test_script::write_script(bin.parent().unwrap(),"counted-git",&std::fs::read_to_string(bin).unwrap());
+                      }
+                      let git=Git::new(counted.runner.clone(),crate::server::Scope::detached());
+                      count+=1;
+                      match read(&git,cwd,10000).await {
+                          Ok(Some(_)) => assert_eq!(counted.take().len(),1),
+                          Ok(None) => panic!("missing facts"),
+                          Err(error) => {
+                              let logs=counted.take().len();
+                              let missing=apart(&git,cwd,10000).await.is_none();
+                              if errors<8 {println!("OBSERVED safe={safe} {} logs={logs} apartMissing={missing}",error.message);}
+                              errors+=1;
+                              if missing {both+=1;}
+                          }
+                      }
+                  }
+                  forking.join().unwrap();
+                  println!("MEASURED safe={safe} trials={count} errors={errors} both={both}");
+              }
+              std::fs::remove_dir_all(home).unwrap();
+          }
+          RS
+          cargo test --locked -p momo-base --lib probe_origin_887 -- --nocapture
+
   probe:
     name: probe (${{ matrix.os }})
     needs: gate
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.spec != 'measure-887' }}
     runs-on: ${{ matrix.os }}-latest
     timeout-minutes: 60
     permissions:
