@@ -1,4 +1,3 @@
-import { isNativeSessionId } from "../../shared/native-session";
 import { findSessionTab, sameSessionPath } from "../../shared/session-path-match";
 import { isUnsavedSession, unsavedSessionKey } from "../../shared/session-summary";
 import { isOwnedLocalBotTab, openBotChat } from "../components/bots/bot-launch";
@@ -66,12 +65,11 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 	const authoritativeFallback = tab?.botChatId
 		? { id: tab.botChatId, folder: tab.cwd || session.cwd, device }
 		: undefined;
-	const registeredBot =
-		!unsaved && (localDesktop || isNativeSessionId(session.sessionPath))
-			? row.bot && row.bot.device === device && isRegisteredBotSession(row.bot, session.sessionPath, pathOptions)
-				? row.bot
-				: (botOfSession(bots, session.sessionPath, device, pathOptions) ?? authoritativeFallback)
-			: undefined;
+	const registeredBot = !unsaved
+		? row.bot && row.bot.device === device && isRegisteredBotSession(row.bot, session.sessionPath, pathOptions)
+			? row.bot
+			: (botOfSession(bots, session.sessionPath, device, pathOptions) ?? authoritativeFallback)
+		: undefined;
 	const unsavedLocalBot =
 		localDesktop && unsaved && tab?.botChatId
 			? row.bot?.id === tab.botChatId

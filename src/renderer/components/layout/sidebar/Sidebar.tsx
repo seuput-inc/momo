@@ -107,7 +107,14 @@ import { isTabFailed, tabSignalPresentation } from "../../../lib/tab-signal";
 import { chromePlatform } from "../../../lib/window-chrome";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
 import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
-import { botOfFolder, botOfSession, ensureBots, listedBotItems, useBotsStore } from "../../../stores/bots";
+import {
+	botOfFolder,
+	botOfSession,
+	currentBotChat,
+	ensureBots,
+	listedBotItems,
+	useBotsStore,
+} from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { ensureClosedChildren, useClosedChildrenStore } from "../../../stores/closed-children";
@@ -1444,17 +1451,21 @@ export function Sidebar({
 		setRenamingSessionKey(sessionRowKey(session));
 	};
 	const chatMenu = useBotChatMenu(startRename);
-	const commitRename = (session: SessionInfo, tabId: string | undefined, value: string) => {
+	const commitRename = (session: SessionInfo, tabId: string | undefined, value: string, bot?: BotRecord) => {
 		setRenamingSessionKey(null);
 		const name = value.trim();
 		if (!name || name === session.title) return;
+		const target = bot && currentBotChat(bot, session.path);
+		if (bot && (!target || target.home)) return;
 		void sessionListFeed("global", session.device)
-			.renameSession(session.path, name)
+			.renameSession(target?.path ?? session.path, name)
 			.then(() => {
 				// The owning tab's store — a split pane or the focused one — so a
 				// running session's own title bar follows without waiting for a refresh.
-				const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");
-				if (store?.getState().sessionId === session.id) store.setState({ sessionName: name });
+				if (target && !target.ownsPath) return;
+				const store = sessionRuntimeStore<SessionStore>(target?.tab?.id ?? tabId ?? null, "session");
+				if (store?.getState().sessionId === (target?.tab?.sessionId ?? session.id))
+					store.setState({ sessionName: name });
 			})
 			.catch(error => toastError({ title: t("sidebar.renameFailed"), error }));
 	};
@@ -1869,7 +1880,13 @@ export function Sidebar({
 			statusLabel,
 		};
 	};
-	const renderRenameField = (session: SidebarSession, key: string, tabId: string | undefined, indent: string) => (
+	const renderRenameField = (
+		session: SidebarSession,
+		key: string,
+		tabId: string | undefined,
+		indent: string,
+		bot?: BotRecord,
+	) => (
 		<div
 			className={cx("omp-sidebar-session-rename grid content-center py-0.5 pr-1", indent)}
 			data-flip-key={`session:${session.path}`}
@@ -1883,7 +1900,7 @@ export function Sidebar({
 				onChange={setRenameDraft}
 				onCommit={(value, via) => {
 					if (via === "enter") refocusRow.current = { key };
-					commitRename(session, tabId, value);
+					commitRename(session, tabId, value, bot);
 				}}
 				onGenerated={title => {
 					// The omp saved it: show it in the owning tab's title bar and close the field.
@@ -2517,7 +2534,7 @@ export function Sidebar({
 		const deletable = !homeChat && (indexed || canDeleteSessionRow(session.path, tab)) && !busy;
 		const tabIndex = -1;
 		if (!homeChat && renamingSessionKey === key)
-			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1");
+			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1", bot);
 		// What a session in a linked worktree is for (parallel work, a branch): its tooltip and
 		// screen-reader text say it. git's answer, else (a worktree being made) the tab's binding.
 		const chat = session.kind === "chat";
@@ -3010,7 +3027,7 @@ export function Sidebar({
 										const row = { ...session, device: bot.device };
 										const key = sessionRowKey(row);
 										return renamingSessionKey === key
-											? renderRenameField(row, key, tabId, "omp-sidebar-session-rename-nested")
+											? renderRenameField(row, key, tabId, "omp-sidebar-session-rename-nested", bot)
 											: null;
 									}}
 								/>

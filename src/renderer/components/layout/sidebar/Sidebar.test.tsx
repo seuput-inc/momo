@@ -4792,6 +4792,122 @@ describe("Sidebar device sections", () => {
 			]);
 		});
 
+		for (const paired of [false, true]) {
+			it.each(["tab", "feed", "settled"])(
+				`closes the live tab with the old file still listed (%s, ${paired ? "paired" : "local"}) (#881)`,
+				async phase => {
+					const { w, omp } = await openAda(paired);
+					const ada = w.bots[0]!;
+					const prev = w.botRows[1]!;
+					const path = "thread_live";
+					act(() => {
+						if (phase !== "tab")
+							useBotsStore.setState({
+								state: {
+									bots: [{ ...ada, sessions: [ada.home!, path], sessionAliases: { [prev.path]: path } }],
+									items: [],
+								},
+							});
+						if (phase !== "feed")
+							useTabsStore.setState(({ tabs }) => ({
+								tabs: tabs.map(tab =>
+									tab.id === "t-bot-open"
+										? { ...tab, sessionPath: path, title: prev.title!, previousChatPaths: [prev.path] }
+										: tab,
+								),
+							}));
+					});
+					await rightClick(rowFor(prev.title!), 55, 76);
+					expect(menuItemLabels()).toContain(translate("sidebar.menu.closeSession"));
+					await fire(menuItem(translate("sidebar.menu.closeSession")), "onClick");
+					expect(omp.tabs.close).toHaveBeenCalledWith("t-bot-open", undefined, { rejectIfBusy: true });
+					expect(omp.sessions.delete).not.toHaveBeenCalled();
+				},
+			);
+
+			it.each(["tab", "feed", "settled"])(
+				`routes the %s-first bot row menu on ${paired ? "the peer" : "this computer"} (#881)`,
+				async phase => {
+					const { w, omp } = await openAda(paired);
+					const ada = w.bots[0]!;
+					const device = ada.device;
+					const old = "/s/prior.jsonl",
+						current = "thread_current";
+					const backend = { kind: "provider_cli", provider: "codex" } as const;
+					const resumeHandle = { backend, nativeId: current };
+					const target = {
+						...ada,
+						sessions: [...ada.sessions, phase === "tab" ? old : current],
+						...(phase !== "tab" && { sessionAliases: { [old]: current } }),
+					};
+					act(() => {
+						useBotsStore.setState({ state: { bots: [target], items: [] } });
+						useTabsStore.setState(({ tabs }) => ({
+							tabs: [
+								...tabs,
+								{
+									id: "handoff",
+									device,
+									kind: "agent",
+									status: "ready",
+									unreadDone: false,
+									title: "Switching",
+									cwd: ada.folder,
+									...(phase === "feed"
+										? { sessionPath: old }
+										: { sessionPath: current, previousChatPaths: [old], backend, resumeHandle }),
+								},
+							],
+						}));
+					});
+					const copy = stubClipboard();
+					const row = () => rowFor("Switching");
+					expect(row().hasAttribute("data-pickable")).toBe(false);
+					const original = useTabsStore.getState().switchTab;
+					const switchTab = vi.fn(async () => {});
+					useTabsStore.setState({ switchTab });
+					try {
+						await fire(rowButton("Switching"), "onClick");
+						expect(switchTab).toHaveBeenCalledWith("handoff");
+					} finally {
+						useTabsStore.setState({ switchTab: original });
+					}
+					expect(omp.tabs.spawn).not.toHaveBeenCalled();
+					await rightClick(row(), 55, 76);
+					expect
+						.soft(menuItemLabels())
+						.toEqual([
+							translate("sidebar.menu.closeSession"),
+							translate("sidebar.rename"),
+							translate("sidebar.menu.copyTitle"),
+							translate("common.delete"),
+						]);
+					await fire(menuItem(translate("sidebar.menu.copyTitle")), "onClick");
+					expect(copy).toHaveBeenCalledWith("Switching");
+					await rightClick(row(), 55, 76);
+					await fire(menuItem(translate("sidebar.rename")), "onClick");
+					await commitRenameInput("Switching", "Renamed");
+					expect
+						.soft(omp.sessions.rename.mock.calls)
+						.toEqual([paired ? [current, "Renamed", device] : [current, "Renamed"]]);
+					await rightClick(row(), 55, 76);
+					await fire(menuItem(translate("common.delete")), "onClick");
+					await fire(
+						[...document.body.querySelectorAll('[role="dialog"] button')].find(
+							button => button.textContent === translate("bots.chats.delete"),
+						) ?? null,
+						"onClick",
+					);
+					expect.soft(omp.tabs.close).toHaveBeenCalledWith("handoff", undefined, { rejectIfBusy: true });
+					expect(omp.sessions.delete.mock.calls).toEqual([
+						phase === "feed"
+							? [current, ...(device ? [device] : [])]
+							: [current, device, { backend, resumeHandle }],
+					]);
+				},
+			);
+		}
+
 		it("closes an unsaved bot tab without sending a tab id to session deletion", async () => {
 			const { omp } = await openAda(false);
 			await rightClick(rowFor("Ada new chat tab"), 55, 76);

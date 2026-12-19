@@ -2,9 +2,9 @@ import { useState } from "react";
 import type { Bot } from "../../../shared/bots";
 import { nativeDeleteTargetOf } from "../../../shared/native-session";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
-import { findBotChatTab, replacementChat } from "../../lib/bot-session";
+import { botChatTarget, replacementChat } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
-import { botOfSession, syncBotFeed, useBotsStore } from "../../stores/bots";
+import { botOfSession, currentBotChat, syncBotFeed, useBotsStore } from "../../stores/bots";
 import { summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
@@ -19,17 +19,20 @@ export function isChatBusy(sessionPath: string, device: string | undefined): boo
 	const pathOptions = sessionPathOptionsForDevice(device);
 	const { tabs } = useTabsStore.getState();
 	const bot = botOfSession(useBotsStore.getState().state.bots, sessionPath, device, pathOptions);
-	const path = (bot && replacementChat(bot, sessionPath)) ?? sessionPath;
-	const tab = bot ? findBotChatTab(tabs, bot, path, pathOptions) : findSessionTab(tabs, path, device, pathOptions);
+	const target = bot && botChatTarget(tabs, bot, sessionPath, pathOptions);
+	const path = target?.path ?? sessionPath;
+	const tab = target?.tab ?? findSessionTab(tabs, path, device, pathOptions);
 	if (tab) {
 		if (tab.status === "running" || tab.compacting === true) return true;
 		const runtime = sessionRuntimeStore<SessionStore>(tab.id, "session")?.getState();
 		if (runtime?.isStreaming || runtime?.isCompacting) return true;
 	}
-	const summary = summariesOf(useHostedSessionsStore.getState(), device).find(entry =>
-		sameSessionPath(entry.sessionPath, path, pathOptions),
+	return summariesOf(useHostedSessionsStore.getState(), device).some(
+		entry =>
+			(entry.status === "running" || !!entry.ask) &&
+			(sameSessionPath(entry.sessionPath, path, pathOptions) ||
+				sameSessionPath(entry.sessionPath, tab?.sessionPath, pathOptions)),
 	);
-	return summary?.status === "running" || !!summary?.ask;
 }
 
 interface Target {
@@ -41,25 +44,41 @@ interface Target {
 /** Both menus confirm the same chat, even if the user switches bot or the tab closes meanwhile. */
 export function useBotChatDelete() {
 	const t = useT();
-	const [target, askDelete] = useState<Target | null>(null);
-	const remove = async ({ bot, path }: Target) => {
+	const [target, setTarget] = useState<(Target & { tabId?: string; inFeed: boolean }) | null>(null);
+	const askDelete = (row: Target) => {
+		const current = currentBotChat(row.bot, row.path);
+		if (current)
+			setTarget({ ...row, bot: current.bot, path: current.path, tabId: current.tab?.id, inFeed: current.inFeed });
+	};
+	const remove = async (asked: NonNullable<typeof target>) => {
+		const current = currentBotChat(asked.bot, asked.path);
+		if (!current || (asked.inFeed && !current.inFeed)) return;
+		const { bot, path, tab, ownsPath, groupPath } = current;
 		const { device } = bot;
 		const options = sessionPathOptionsForDevice(device);
-		const isHome = () => {
-			const current = useBotsStore.getState().state.bots.find(row => row.device === device && row.id === bot.id);
-			return sameSessionPath(path, (current ?? bot).home, options);
-		};
-		if (isHome()) return toast({ variant: "warning", message: t("bots.chats.homeStays") });
-		if (isChatBusy(path, device)) return toast({ variant: "warning", message: t("bots.chats.running") });
-
-		const tabs = useTabsStore.getState();
-		const tab = findSessionTab(tabs.tabs, path, device, options);
-		const owner = nativeDeleteTargetOf(path, tab);
-		if (!(await tabs.closeDeletedSession(path, tab?.id, { rejectIfBusy: true }))) {
-			if (isChatBusy(path, device)) toast({ variant: "warning", message: t("bots.chats.running") });
+		if (asked.tabId && tab?.id !== asked.tabId) {
+			const replacement = replacementChat(bot, asked.path, options);
+			if (!ownsPath || !sameSessionPath(path, replacement, options)) return;
+		}
+		const warnHome = () => toast({ variant: "warning", message: t("bots.chats.homeStays") });
+		const warnBusy = () => toast({ variant: "warning", message: t("bots.chats.running") });
+		if (current.home) return warnHome();
+		if (isChatBusy(path, device)) return warnBusy();
+		// The handle may still describe the previous provider ID even after the path changed.
+		const handle = tab?.resumeHandle;
+		const staleHandle = handle && typeof handle === "object" && "nativeId" in handle && handle.nativeId !== path;
+		const owner = nativeDeleteTargetOf(path, ownsPath && !staleHandle ? tab : undefined);
+		if (!(await useTabsStore.getState().closeDeletedSession(path, tab?.id, { rejectIfBusy: true }))) {
+			if (isChatBusy(path, device)) warnBusy();
 			return;
 		}
-		if (isHome()) return toast({ variant: "warning", message: t("bots.chats.homeStays") });
+		// Releasing the tab can yield to a new feed or a new owner. Never
+		// redirect a confirmed delete to an ID that changed during that wait.
+		const after = currentBotChat(bot, path);
+		if (!after || (current.inFeed && !after.inFeed) || after.path !== path || (after.tab && after.tab.id !== tab?.id))
+			return;
+		if (after.home || sameSessionPath(after.bot.home, groupPath, options)) return warnHome();
+		if (isChatBusy(path, device)) return warnBusy();
 		await sessionListFeed("global", device).deleteSession(path, owner);
 		// Unwritten and closed chats can exist only in the bot feed. Refresh this owner even if its push was lost.
 		syncBotFeed(device ?? null, true);
@@ -68,9 +87,9 @@ export function useBotChatDelete() {
 		<ConfirmDialog
 			confirmLabel={t("bots.chats.delete")}
 			consequence={t("bots.chats.deleteMessage", { title: target?.title ?? "" })}
-			onCancel={() => askDelete(null)}
+			onCancel={() => setTarget(null)}
 			onConfirm={() => {
-				askDelete(null);
+				setTarget(null);
 				if (target) void remove(target).catch(toastFailure(t("bots.chats.deleteFailed")));
 			}}
 			open={target !== null}

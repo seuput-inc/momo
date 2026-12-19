@@ -3,11 +3,11 @@ import { create } from "zustand";
 import type { Bot, BotsRequest, BotsState, ItemChangeRequest } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
 import { type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
-import { registeredBotPath } from "../lib/bot-session";
+import { botChatTarget, botTabPath, registeredBotPath } from "../lib/bot-session";
 import { translate } from "../lib/i18n";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
-import { useRemoteStore } from "./remote";
+import { sessionPathOptionsForDevice, useRemoteStore } from "./remote";
 import { useSidebarPrefs } from "./sidebar-prefs";
 import { useTabsStore } from "./tabs";
 
@@ -437,4 +437,27 @@ export function botOfSession(
 	return session
 		? bots.find(bot => bot.device === device && isRegisteredBotSession(bot, session, options))
 		: undefined;
+}
+
+/** Re-read both sources at the time of an action. A registered row that
+ * disappeared without a replacement or a witnessed handoff is no longer safe. */
+export function currentBotChat(displayed: Bot, rowPath: string) {
+	const options = sessionPathOptionsForDevice(displayed.device);
+	const known = useBotsStore
+		.getState()
+		.state.bots.find(entry => entry.device === displayed.device && entry.id === displayed.id);
+	const bot = known ?? displayed;
+	const target = botChatTarget(useTabsStore.getState().tabs, bot, rowPath, options);
+	const { tab, path, registered } = target;
+	if (tab && (!tab.sessionPath || tab.unstarted || tab.placeholder || (tab.botChatId && tab.botChatId !== bot.id)))
+		return;
+	if (
+		!registered &&
+		registeredBotPath(displayed, rowPath, options) &&
+		!tab?.previousChatPaths?.some(previous => sameSessionPath(previous, rowPath, options))
+	)
+		return;
+	const groupPath = (tab && botTabPath(bot, tab, options)) ?? registered ?? rowPath;
+	const home = sameSessionPath(bot.home, path, options) || sameSessionPath(bot.home, groupPath, options);
+	return { ...target, bot, home, groupPath, inFeed: !!known };
 }

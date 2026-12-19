@@ -11,7 +11,7 @@ import type { Bot, BotImportSource } from "../../../shared/bots";
 import { isNativeSessionId } from "../../../shared/native-session";
 import type { ScheduleDraft } from "../../../shared/schedules";
 import { drawerModeNow } from "../../hooks/use-shell-mode";
-import { type BotIdentity, findBotChatTab, registeredBotPath } from "../../lib/bot-session";
+import { type BotIdentity, botChatTarget, findBotChatTab } from "../../lib/bot-session";
 import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
@@ -265,9 +265,9 @@ export async function openBotChat(
 	const listed =
 		useBotsStore.getState().state.bots.find(entry => entry.id === bot.id && entry.device === bot.device) ?? bot;
 	const home = session === null && !rotate ? (listed.home ?? null) : null;
-	const registered = session && registeredBotPath(listed, session, pathOptions);
-	const requested = registered ?? session;
-	const held = findBotChatTab(tabs.tabs, listed, requested ?? home, pathOptions);
+	const target = session ? botChatTarget(tabs.tabs, listed, session, pathOptions) : undefined;
+	const requested = target?.path;
+	const held = target?.tab ?? findBotChatTab(tabs.tabs, listed, home, pathOptions);
 	// Home must resolve the current account again after a failed launch or an account reset.
 	const retryHome = home !== null && (held?.needsAccount || held?.status === "error" || held?.status === "exited");
 	let tabId: string | null = held && !retryHome && (!localBot || isOwnedLocalBotTab(held)) ? held.id : null;
@@ -282,7 +282,7 @@ export async function openBotChat(
 						sessionPath: requested,
 						kind: "agent",
 						...where,
-						...(!localBot && registered && isNativeSessionId(registered)
+						...(!localBot && target?.registered && isNativeSessionId(requested)
 							? { botHome: { id: bot.id, rotate: false } }
 							: {}),
 					}

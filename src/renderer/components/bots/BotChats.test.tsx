@@ -628,6 +628,195 @@ describe("BotChats row context menu", () => {
 		await act(async () => confirm?.click());
 	}
 
+	describe("chat actions during handoff (#881)", () => {
+		const old = "/s/before.jsonl";
+		const current = "thread_after";
+		const backend = { kind: "provider_cli", provider: "codex" } as const;
+		const resumeHandle = { backend, nativeId: current };
+		function setup(device: string | undefined, phase: "tab" | "feed" | "settled" | "before") {
+			const moved = phase === "tab" || phase === "settled";
+			const updated = phase === "feed" || phase === "settled";
+			const target = {
+				...bot,
+				device,
+				sessions: [bot.home!, updated ? current : old],
+				...(updated && { sessionAliases: { [old]: current } }),
+			};
+			const tab: SessionTab = {
+				id: "switch",
+				cwd: bot.folder,
+				device,
+				kind: "agent",
+				status: "ready",
+				unreadDone: false,
+				title: "Changing",
+				...(moved
+					? { sessionPath: current, previousChatPaths: [old], backend, resumeHandle }
+					: { sessionPath: old, backend: { kind: "omp" } }),
+			};
+			useTabsStore.setState({ tabs: [tab] });
+			useBotsStore.setState({ state: { bots: [target], items: [] } });
+			return target;
+		}
+		const chat = () => rowOf("Changing");
+		async function ask() {
+			await rightClick(chat());
+			await choose(translate("bots.chats.delete"));
+		}
+		for (const device of [undefined, "studio"]) {
+			it(`uses a replacement tab only when the host confirms the handoff on ${device ?? "local"}`, async () => {
+				await mount(setup(device, "before"));
+				await ask();
+				act(() => {
+					setup(device, "settled");
+					useTabsStore.setState(({ tabs }) => ({
+						tabs: tabs.map(tab => ({ ...tab, id: "replacement", previousChatPaths: undefined })),
+					}));
+				});
+				await confirmDelete();
+				expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(current, "replacement", { rejectIfBusy: true });
+				expect(deleteRpc).toHaveBeenCalledExactlyOnceWith(current, device, { backend, resumeHandle });
+			});
+
+			it(`protects the grouped Home if the tab disappears during release on ${device ?? "local"}`, async () => {
+				const target = setup(device, "tab");
+				await mount(target);
+				await ask();
+				closeDeletedSession.mockImplementation(async () => {
+					useTabsStore.setState({ tabs: [] });
+					useBotsStore.setState({ state: { bots: [{ ...target, home: old }], items: [] } });
+					return true;
+				});
+				await confirmDelete();
+				expect(deleteRpc).not.toHaveBeenCalled();
+			});
+
+			it.each(["home", "busy", "redirected"] as const)(
+				`does not delete when the conversation becomes %s during release on ${device ?? "local"}`,
+				async phase => {
+					await mount(setup(device, "settled"));
+					await ask();
+					closeDeletedSession.mockImplementation(async () => {
+						const target = setup(device, "settled");
+						if (phase === "busy")
+							useTabsStore.setState(({ tabs }) => ({ tabs: tabs.map(tab => ({ ...tab, status: "running" })) }));
+						else {
+							useTabsStore.setState({ tabs: [] });
+							useBotsStore.setState({
+								state: {
+									bots: [
+										phase === "home"
+											? { ...target, home: current }
+											: {
+													...target,
+													sessions: ["thread_other"],
+													sessionAliases: { [current]: "thread_other" },
+												},
+									],
+									items: [],
+								},
+							});
+						}
+						return true;
+					});
+					await confirmDelete();
+					expect(closeDeletedSession).toHaveBeenCalledWith(current, "switch", { rejectIfBusy: true });
+					expect(deleteRpc).not.toHaveBeenCalled();
+				},
+			);
+
+			it(`does not send a previous native handle with a new ID on ${device ?? "local"}`, async () => {
+				const target = setup(device, "tab");
+				useTabsStore.setState(({ tabs }) => ({
+					tabs: tabs.map(tab => ({ ...tab, resumeHandle: { backend, nativeId: "thread_previous" } })),
+				}));
+				await mount(target);
+				await ask();
+				await confirmDelete();
+				expect(deleteRpc.mock.calls).toEqual([[current, ...(device ? [device] : [])]]);
+			});
+
+			it.each(["tab", "feed", "settled"] as const)(
+				`targets the current chat for rename, home and delete (%s first, ${device ?? "local"})`,
+				async phase => {
+					const target = setup(device, phase);
+					const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
+					try {
+						await mount(target);
+						await rightClick(chat());
+						await choose(translate("bots.chats.setHome"));
+						expect.soft(command).toHaveBeenCalledExactlyOnceWith({ action: "update", id: bot.id, home: current });
+						await rightClick(chat());
+						await choose(translate("bots.chats.rename"));
+						const field = () => document.querySelector(`input[aria-label="${translate("bots.chats.rename")}"]`);
+						act(() =>
+							reactProps<{ onChange: (e: { target: { value: string } }) => void }>(field()).onChange({
+								target: { value: "Renamed" },
+							}),
+						);
+						await act(async () => reactProps<{ onBlur: () => void }>(field()).onBlur());
+						expect
+							.soft(window.omp.sessions.rename)
+							.toHaveBeenCalledExactlyOnceWith(current, "Renamed", ...(device ? [device] : []));
+						await ask();
+						await confirmDelete();
+						expect
+							.soft(closeDeletedSession)
+							.toHaveBeenCalledExactlyOnceWith(current, "switch", { rejectIfBusy: true });
+						expect(deleteRpc.mock.calls).toEqual([
+							phase === "feed"
+								? [current, ...(device ? [device] : [])]
+								: [current, device, { backend, resumeHandle }],
+						]);
+					} finally {
+						command.mockRestore();
+					}
+				},
+			);
+			it.each(["tab", "feed", "settled", "busy", "unknown", "unrelated", "home", "blank"] as const)(
+				`rechecks %s at confirmation on ${device ?? "local"}`,
+				async phase => {
+					await mount(setup(device, "before"));
+					await ask();
+					act(() => {
+						const target = setup(device, phase === "feed" ? "feed" : phase === "tab" ? "tab" : "settled");
+						if (phase === "unknown" || phase === "unrelated") {
+							useBotsStore.setState({ state: { bots: [{ ...target, sessionAliases: undefined }], items: [] } });
+							useTabsStore.setState({
+								tabs:
+									phase === "unknown"
+										? []
+										: useTabsStore.getState().tabs.map(tab => ({ ...tab, previousChatPaths: undefined })),
+							});
+						}
+						if (phase === "busy")
+							useTabsStore.setState(({ tabs }) => ({ tabs: tabs.map(tab => ({ ...tab, status: "running" })) }));
+						if (phase === "home")
+							useBotsStore.setState({ state: { bots: [{ ...target, home: current }], items: [] } });
+						if (phase === "blank")
+							useTabsStore.setState(({ tabs }) => ({
+								tabs: tabs.map(tab => ({ ...tab, sessionPath: undefined })),
+							}));
+					});
+					await confirmDelete();
+					if (phase === "tab" || phase === "settled" || phase === "feed") {
+						expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(current, "switch", {
+							rejectIfBusy: true,
+						});
+						expect(deleteRpc.mock.calls).toEqual([
+							phase === "feed"
+								? [current, ...(device ? [device] : [])]
+								: [current, device, { backend, resumeHandle }],
+						]);
+					} else {
+						expect(closeDeletedSession).not.toHaveBeenCalled();
+						expect(deleteRpc).not.toHaveBeenCalled();
+					}
+				},
+			);
+		}
+	});
+
 	it("protects a chat made Home while the deletion dialog was open", async () => {
 		await mount(withEmpty);
 		await rightClick(rowOf(translate("bots.chats.untitled")));

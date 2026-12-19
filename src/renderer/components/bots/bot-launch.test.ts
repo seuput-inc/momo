@@ -10,6 +10,7 @@ const tabsState = vi.hoisted(() => ({
 		device?: string;
 		status?: string;
 		needsAccount?: boolean;
+		shared?: boolean;
 	}[],
 	openTab: vi.fn(async (_args: unknown) => "opened" as string | null),
 }));
@@ -86,6 +87,27 @@ describe("openBotHome", () => {
 			kind: "agent",
 			sessionPath: "thread_worker",
 			device: "far",
+		});
+	});
+
+	it("requests the new live ID when Main must adjudicate a shared chat before its feed updates (#881)", async () => {
+		const bot = { id: "b1", folder: "/bot", home: "thread_home", sessions: ["thread_home", "/s/old.jsonl"] };
+		tabsState.tabs = [
+			{
+				id: "moving",
+				kind: "agent",
+				cwd: bot.folder,
+				shared: true,
+				sessionPath: "thread_B",
+				previousChatPaths: ["/s/old.jsonl"],
+			},
+		];
+		await openBotChat(bot, "/s/old.jsonl");
+		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith({
+			localBot: bot.id,
+			cwd: bot.folder,
+			kind: "agent",
+			sessionPath: "thread_B",
 		});
 	});
 

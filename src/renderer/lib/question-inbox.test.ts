@@ -220,9 +220,11 @@ describe("openQuestionInChat", () => {
 		vi.restoreAllMocks();
 	});
 
-	it.each([undefined, "peer"])(
-		"opens the exact registered native chat for a web or paired ask on %s (#881)",
-		async device => {
+	it.each(
+		[undefined, "peer"].flatMap(device => [undefined, "/s/before.jsonl"].map(previous => ({ device, previous }))),
+	)(
+		"opens the exact registered native chat for a web or paired ask on $device from $previous (#881)",
+		async ({ device, previous }) => {
 			if (!device) {
 				vi.spyOn(web, "webRuntime");
 				vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({});
@@ -236,10 +238,10 @@ describe("openQuestionInChat", () => {
 				});
 			}
 			const path = "thread_side";
-			const target = { ...bot, device, sessions: [path] };
+			const target = { ...bot, device, sessions: [path], ...(previous && { sessionAliases: { [previous]: path } }) };
 			const [ask] = questionRows(
 				{ bots: [target], items: [] },
-				[{ device, summaries: [{ ...session, sessionPath: path }] }],
+				[{ device, summaries: [{ ...session, sessionPath: previous ?? path }] }],
 				empty,
 				5000,
 				t,

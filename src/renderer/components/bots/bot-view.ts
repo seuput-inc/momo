@@ -584,7 +584,7 @@ function botChatPaths(bot: Bot, owners: BotRowOwners, facts: BotTreeFacts) {
 	const byTab = new Map<string, string>();
 	const replaced = new Map<string, string>();
 	for (const old of Object.keys(bot.sessionAliases ?? {})) {
-		const current = replacementChat(bot, old);
+		const current = replacementChat(bot, old, options);
 		if (current) replaced.set(key(old), current);
 	}
 	for (const tab of facts.tabs ?? []) {
@@ -644,7 +644,20 @@ function buildBotTree<T extends RowSession>(
 		const path = (row.liveTabId && byTab.get(row.liveTabId)) || replaced.get(key(view)) || view;
 		const chat = path === row.path ? row : { ...row, path };
 		if (botFolderOf(owners, chat, facts.botsRoot) === undefined) continue;
-		if (!listing.archived.has(path) && (!rows.has(key(path)) || chat.catalogHistory)) rows.set(key(path), chat);
+		const id = key(path);
+		if (listing.archived.has(path) || (rows.has(id) && !chat.catalogHistory)) continue;
+		// A previous transcript can still be indexed. Its grouping key must
+		// not detach the live tab or replace its title with the old file's.
+		const tab = live.get(id);
+		if (tab && (byTab.has(tab.id) || replaced.has(key(view)))) {
+			const newerFile =
+				tab.sessionPath && replacementChat(bot, tab.sessionPath, options) && !replaced.has(key(view));
+			rows.set(id, {
+				...chat,
+				liveTabId: tab.id,
+				title: newerFile ? chat.title || tab.title || null : tab.title || chat.title,
+			});
+		} else rows.set(id, chat);
 	}
 	const { archived, available } = listing;
 	const home = (row: RowSession) => sameSessionPath(row.path, bot.home, options);

@@ -14,7 +14,7 @@ import { findBotChatTab } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { sessionDisplayTitle } from "../../lib/session-title";
-import { useBotsStore } from "../../stores/bots";
+import { currentBotChat, useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { useTabsStore } from "../../stores/tabs";
@@ -78,11 +78,14 @@ export function BotChats({ bot }: { bot: Bot }) {
 							id: "set-home",
 							label: t("bots.chats.setHome"),
 							icon: House,
-							onSelect: () =>
+							onSelect: () => {
+								const target = currentBotChat(bot, listed);
+								if (!target || target.home) return;
 								void useBotsStore
 									.getState()
-									.command({ action: "update", id: bot.id, home: listed })
-									.catch(toastFailure(t("bots.chats.setHomeFailed"))),
+									.command({ action: "update", id: bot.id, home: target.path })
+									.catch(toastFailure(t("bots.chats.setHomeFailed")));
+							},
 						},
 					]
 				: []),
@@ -193,7 +196,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 								onBlur={() => {
 									const name = renaming.name.trim();
 									setRenaming(null);
-									if (name) void renameSession(session.path, name).catch(toastFailure(t("rename.failed")));
+									const target = currentBotChat(bot, session.path);
+									if (name && target && !target.home)
+										void renameSession(target.path, name).catch(toastFailure(t("rename.failed")));
 								}}
 								onChange={event => setRenaming({ path: session.path, name: event.target.value })}
 								onKeyDown={event => {
