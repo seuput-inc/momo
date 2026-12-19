@@ -597,6 +597,11 @@ async fn link_online() -> bool {
 }
 
 async fn probe(host: &str) -> R<Value> {
+    if std::env::var_os("MOMO_TEST_MOMO_HOME").is_some_and(|home| !home.is_empty())
+        && std::env::var("MOMO_TEST_UNREACHABLE").as_deref() == Ok("1")
+    {
+        return Ok(json!(false));
+    }
     let proxy = if let Some(tools) = crate::tools::active_instance() {
         tools
             .proxy()

@@ -5,13 +5,10 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import { exitApp, launchApp, readRecords } from "./harness";
 
-// Disk care over folders that hold an Electron app archive (every Electron project's
-// node_modules/electron/dist/resources/default_app.asar). Electron's own `fs` opens any `*.asar` it stats, copies or
-// removes and keeps the archive open for the life of the process, and Windows cannot delete a file another process
-// holds open. So the landed sweep's size measurement made git fail to remove the worktree, its archive of ignored
-// files could not remove its own copy, and the worktree root's and the Bun cache's measurement kept every other
-// folder's archive undeletable until Momo quit. A real app, a real archive, real git; on macOS nothing locks and it
-// passes anyway. The Bun cache is a private one: the user's would be walked in full (3 GB here).
+// A Windows process that holds an app archive open prevents git from deleting the
+// worktree that contains it. Exercise disk care's measurement over private roots,
+// then remove the fixtures while Momo is still running. Disk care itself keeps
+// worktrees, including clean ones whose branches are already on main.
 
 /** Where the planted archives sit, as in a Windows project's checkout. */
 const ARCHIVE = path.join("node_modules", "electron", "dist", "resources", "default_app.asar");
@@ -49,7 +46,7 @@ async function plantArchive(folder: string, relative: string): Promise<void> {
 	await fs.writeFile(target, asarArchive());
 }
 
-test("disk care removes landed worktrees holding an .asar and leaves other folders' archives deletable", async () => {
+test("disk care measures .asar files without holding worktrees or the Bun cache open", async () => {
 	test.setTimeout(120_000);
 	const profile = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "momo-disk-asar-")));
 	const project = path.join(profile, "project");
@@ -66,9 +63,7 @@ test("disk care removes landed worktrees holding an .asar and leaves other folde
 	await fs.writeFile(path.join(project, "package-lock.json"), '{"lockfileVersion":3}\n');
 	git(project, "add", ".");
 	git(project, "commit", "-q", "-m", "init");
-	// Landed (its branch starts at main's tip with nothing of its own) and clean (the archives are ignored).
-	// `node_modules` has a tracked lockfile, so it is regenerable: measured, never copied. `vendor` is no one's
-	// output: its files are archived (copied) before the worktree goes.
+	// Two clean linked worktrees with ignored archives in different directories.
 	const installed = path.join(worktreeRoot, "gui-installed-abcdef1");
 	const vendored = path.join(worktreeRoot, "gui-vendored-abcdef1");
 	git(project, "worktree", "add", "-q", "-b", "omp/gui/installed", installed);
@@ -99,6 +94,18 @@ test("disk care removes landed worktrees holding an .asar and leaves other folde
 			.map(record => `${record.message} ${JSON.stringify(record.details)}`)
 			.join("\n");
 		expect(state.lastRun?.failed, log).toBe(0);
+		const parts = state.usage?.parts ?? [];
+		const measured = parts.find(part => part.id === "worktrees")?.children ?? [];
+		for (const root of [installed, vendored, stray]) {
+			expect(measured.find(child => path.basename(child.path) === path.basename(root))?.bytes, log).toBeGreaterThan(
+				0,
+			);
+		}
+		expect(parts.find(part => part.id === "bunCache")?.bytes, log).toBeGreaterThan(0);
+		expect(await exists(path.join(installed, ARCHIVE)), log).toBe(true);
+		expect(await exists(path.join(vendored, "vendor", "app.asar")), log).toBe(true);
+		git(project, "worktree", "remove", installed);
+		git(project, "worktree", "remove", vendored);
 		expect(await exists(installed), log).toBe(false);
 		expect(await exists(vendored), log).toBe(false);
 		expect(git(project, "worktree", "list", "--porcelain")).not.toMatch(/gui-(installed|vendored)-/);

@@ -30,12 +30,15 @@ mod claims;
 mod close_tab;
 mod desktop_autopilot;
 pub(crate) use desktop_autopilot::create_agent;
+mod desktop_checkout;
 mod desktop_control;
 pub(crate) use desktop_control::discard_item_tree;
 #[cfg(test)]
 pub(crate) use desktop_control::test_invoke;
 mod desktop_events;
 mod desktop_gui;
+mod desktop_watch;
+mod desktop_worktree;
 pub(crate) mod peer;
 pub(crate) use desktop_gui::repository::sweep_cargo;
 mod desktop_launch;
@@ -867,7 +870,9 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                             continue;
                         }
                         let folder = entry.cwd.clone().map(Value::from).or_else(|| pool.desktop.as_ref()?.paired.folder(tab));
-                        rows.insert(tab.to_owned(),json!({"cwd":folder, "status":entry.status, "botChatId":entry.bot_chat_id,
+                        let process = entry.page.lane.as_deref().and_then(page::stock_process);
+                        rows.insert(tab.to_owned(),json!({"cwd":folder,"pid":process.map(|p|p.0),
+                            "stockSpawn":process.map(|p|p.1),"sleep":process.is_some(),"processAlive":process.is_some(), "status":entry.status, "botChatId":entry.bot_chat_id,
                             "statusPayload":entry.local_status,"laneTab":entry.page.lane,
                             "rpc":entry.local_lane.is_some() && entry.status=="ready",
                             "controlPort":desktop_control::PORT}));
@@ -1087,6 +1092,8 @@ impl Ctx {
         if params["backend"].is_object() && params["backend"]["kind"] != "omp" {
             params["agentDir"] = json!(crate::fs::path::omp_agent_dir());
         }
+        let gate = desktop_worktree::candidate(item, &params["backend"]);
+        params["gateOnOpen"] = gate.into();
         let call = crate::server::Call {
             params: serde_json::value::to_raw_value(&params).map_err(Fault::internal)?,
             bin: None,
@@ -1112,7 +1119,7 @@ impl Ctx {
             if lane == tab
                 && let Some(desktop) = &mut pool.desktop
             {
-                desktop.next.insert(tab.into(), 2);
+                desktop.next.insert(tab.into(), 2 + u64::from(gate));
             }
         });
         Ok(
@@ -1166,7 +1173,7 @@ impl Ctx {
         }
         for win in wins {
             if let Some(cwd) = self.window_cwd(win) {
-                let layout = self.tab_layout_for_window(win).await?;
+                let layout = self.recovery_layout(win).await?;
                 // Include visibility in the first snapshot too: the document may have
                 // reported its state before the shell published this window.
                 let paused =
@@ -1247,7 +1254,7 @@ async fn open_desktop_pool(
             .ok_or_else(|| Fault::invalid_params("Missing desktop resources"))?,
     );
     let bridge = builtin.with_file_name("gui-bridge");
-    if !recovering && let Err(error) = crate::omp::reap_desktop(&profile, &bridge).await {
+    if let Err(error) = crate::omp::reap_desktop(&profile, &bridge).await {
         eprintln!(
             "momo-core: could not reconcile the previous session ledger ({})",
             error.code
@@ -1285,6 +1292,8 @@ async fn open_desktop_pool(
             paired: Default::default(),
         });
     });
+    desktop_watch::start(&ctx);
+    desktop_checkout::start(&ctx);
     desktop_autopilot::open()?;
     desktop_resume::open(profile, tools["online"].as_bool().unwrap_or(true))?;
     let mut requests = Vec::new();
@@ -1325,7 +1334,9 @@ async fn open_desktop_pool(
         }
         let mut restored = 0;
         if window["layout"].is_object() {
-            restored = ctx.restore_layout(win, &window["layout"]).await?;
+            restored = ctx
+                .restore_window(win, &window["layout"], recovering)
+                .await?;
         }
         if restored == 0 {
             ctx.with(|pool| {

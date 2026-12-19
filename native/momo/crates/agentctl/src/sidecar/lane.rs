@@ -6697,7 +6697,7 @@ impl Lane {
             .running
             .as_ref()
             .is_some_and(|running| running.bridge.connected());
-        if gate && connected && self.desktop.is_none() {
+        if gate && connected {
             let ask = self.ask(Ask::Gate {
                 generation,
                 model_fallback,
@@ -6717,16 +6717,13 @@ impl Lane {
         else {
             return;
         };
-        if self.disposed {
+        if self.disposed || !self.is_live(generation) {
             return;
         }
         if let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) {
             // The tab's session begins in `cwd`: a fresh one, never an autoResume.
             self.set_tab_session(self.session_path.clone(), true);
             self.restart(Some(cwd), None);
-            return;
-        }
-        if !self.is_live(generation) {
             return;
         }
         self.finish_ready(model_fallback);

@@ -118,7 +118,7 @@ pub(super) async fn desktop(
         };
         root.map(|root| root.join("momo/scratch"))
     };
-    let params = Params {
+    let mut params = Params {
         reading: Some(reading),
         cwd,
         worktrees: text(crate::paths::workspaces_root(&home)),
@@ -139,6 +139,38 @@ pub(super) async fn desktop(
             })
             .collect(),
     };
+    // Only the isolated size probe may opt into fixture roots. A test must
+    // never enroll these paths in cache cleanup or workspace removal.
+    if isolated
+        && std::env::var("MOMO_TEST_DISK_CARE_WORKTREES").as_deref() == Ok("1")
+        && let Some(parent) = crate::fs::disk::real(profile)
+            .await
+            .and_then(|p| p.parent().map(Path::to_owned))
+        && let Some(temp) = crate::fs::disk::real(std::env::temp_dir()).await
+        && parent.parent() == Some(temp.as_path())
+        && parent
+            .file_name()
+            .is_some_and(|s| s.to_string_lossy().starts_with("momo-disk-asar-"))
+    {
+        for (name, folder, id) in [
+            ("OMP_WORKTREE_DIR", "wt", Part::Worktrees),
+            ("BUN_INSTALL_CACHE_DIR", "bun-cache", Part::BunCache),
+        ] {
+            if let Some(path) = std::env::var_os(name)
+                && let Some(real) = crate::fs::disk::real(&path).await
+                && real == parent.join(folder)
+            {
+                if matches!(id, Part::Worktrees) {
+                    params.worktrees = text(real)
+                } else {
+                    params.caches.push(Target {
+                        id,
+                        path: text(real),
+                    })
+                }
+            }
+        }
+    }
     serde_json::to_value(measure(params, scope).await?.usage).map_err(Fault::internal)
 }
 

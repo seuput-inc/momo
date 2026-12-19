@@ -45,6 +45,30 @@ pub(super) fn register(registry: &mut Registry) {
     registry.add("procs.pressureRecord", |call| Box::pin(sample(call)));
 }
 
+/// Read the owners on the pool after scanning, just as the port client does.
+pub async fn desktop_pressure(
+    owners: impl FnOnce() -> serde_json::Value,
+    locale: &str,
+) -> Result<serde_json::Value, Fault> {
+    let rows = scan(
+        super::SESSION_TAG_ENV,
+        4000,
+        crate::server::Scope::detached(),
+        HashSet::new(),
+        false,
+    )
+    .await?;
+    let owners = serde_json::from_value(owners()).map_err(Fault::internal)?;
+    serde_json::to_value(record(
+        &rows,
+        &owners,
+        std::process::id(),
+        crate::clock::wall_ms(),
+        locale,
+    ))
+    .map_err(Fault::internal)
+}
+
 async fn sample(call: Call) -> Result<Reply, Fault> {
     let params: Sample = call.params()?;
     let rows = scan(

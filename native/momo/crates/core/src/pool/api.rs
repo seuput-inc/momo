@@ -2051,6 +2051,15 @@ impl Ctx {
                 {
                     row["resuming"] = Value::Bool(true);
                 }
+                if self.out.id() == super::DESKTOP
+                    && let Some(peers) = self.with(|p| {
+                        p.entry(&tab)
+                            .filter(|e| !e.checkout_peers.is_empty())
+                            .map(|e| json!(e.checkout_peers))
+                    })
+                {
+                    row["checkoutPeers"] = peers;
+                }
                 row["control"] = json!({
                     "facts": self.tab_facts(&tab),
                     "formerIds": self.former_tab_ids(&tab),
@@ -3066,15 +3075,29 @@ impl Ctx {
 
     /// The initial facts of a layout restore are read here from the saved descriptor (`restoreLayout`).
     pub(super) async fn restore_layout(&self, win: i64, layout: &Value) -> R<usize> {
+        self.restore_window(win, layout, false).await
+    }
+
+    pub(super) async fn restore_window(
+        &self,
+        win: i64,
+        layout: &Value,
+        recovering: bool,
+    ) -> R<usize> {
         self.with(|pool| pool.restoring.insert(win));
-        let result = self.restore_tabs(win, layout).await;
+        let result = self.restore_tabs(win, layout, recovering).await;
         self.with(|pool| pool.restoring.remove(&win));
         let restored = result?;
         self.notify_window_tabs_changed(win).await?;
         Ok(restored)
     }
 
-    async fn restore_tabs(&self, win: i64, layout: &Value) -> R<usize> {
+    pub(super) async fn restore_tabs(
+        &self,
+        win: i64,
+        layout: &Value,
+        recovering: bool,
+    ) -> R<usize> {
         let tabs = layout["tabs"].as_array().cloned().unwrap_or_default();
         let active_index = layout["activeIndex"].as_i64();
         let mut restored_count = 0;
@@ -3099,7 +3122,13 @@ impl Ctx {
                     tab_id = Some(owner.tab_id.clone());
                 }
             } else {
-                let fresh = self.with(Pool::mint_tab_id);
+                let live = tab["liveId"]
+                    .as_str()
+                    .filter(|id| recovering && device.is_none() && !id.is_empty());
+                let fresh = self.with(|pool| match live {
+                    Some(id) if !pool.has(id) => id.to_owned(),
+                    _ => pool.mint_tab_id(),
+                });
                 let (created, _) = self
                     .acquire(
                         super::windows::Acquire {
@@ -3111,11 +3140,13 @@ impl Ctx {
                             worktree: None,
                             fresh: path.is_none(),
                             placeholder: tab["placeholder"].as_bool() == Some(true),
-                            defer_start: true,
+                            defer_start: live.is_none() || tab["started"] != true,
                             title: tab["title"].as_str().map(str::to_string),
                             device: device.map(str::to_string),
                             task: None,
-                            opener: None,
+                            opener: live
+                                .and_then(|_| tab["liveOpener"].as_str())
+                                .map(str::to_owned),
                             agent_opened: tab["agentOpened"].as_bool() == Some(true),
                             former_ids: None,
                             backend_preflight: false,

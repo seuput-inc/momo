@@ -904,16 +904,27 @@ async fn worker_pool_turn_start_and_error_handoff_only_after_the_last_sibling() 
 #[tokio::test]
 async fn quota_worker_continues_until_success_or_all_accounts_reject() {
     use crate::sidecar;
-    for (mid_turn, exhausted, new_input) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (false, false, true),
+    for (id, mid_turn, exhausted, new_input, unreadable) in [
+        (777, false, false, false, false),
+        (778, true, false, false, false),
+        (779, true, true, false, false),
+        (780, false, false, true, false),
+        (8720, false, false, false, true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let reg = crate::accounts::registry_for_dir(dir.path());
         let [first, second] = quota_accounts(&reg);
-        let id = 777 + u64::from(mid_turn) + u64::from(exhausted) + 3 * u64::from(new_input);
+        if unreadable {
+            // Two viable candidates. Neither can change a failed read of the same source.
+            reg.add_api(crate::accounts::AddApiRequest {
+                backend: first.backend,
+                label: "third".into(),
+                api_key: "test-third".into(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap();
+        }
         let local = crate::hub::Local {
             ask: |id, q, item| {
                 if q == "switchBackend" {
@@ -948,7 +959,12 @@ async fn quota_worker_continues_until_success_or_all_accounts_reject() {
                 .push(json!({"role":"toolResult","toolName":"write","content":"private output"}));
         }
         let state = Some(json!({"messages":messages}));
-        let mut old = sidecar::register_test_command_lane_with_state(&first.id, state.clone());
+        let source = std::sync::Arc::new(std::sync::Mutex::new(if unreadable {
+            Some(json!({"messages":[],"readLimit":0}))
+        } else {
+            state.clone()
+        }));
+        let mut old = sidecar::register_test_command_lane_shared(&first.id, source.clone());
         let mut next = sidecar::register_test_command_lane_with_state(&second.id, state);
         let mut entry = Entry::new(1, "child".into(), 6, "agent".into(), "ready".into());
         entry.backend = Some(first.backend);
@@ -995,6 +1011,14 @@ async fn quota_worker_continues_until_success_or_all_accounts_reject() {
             ctx.feed("child", "events", &Value::Array(events), false)
                 .await
                 .unwrap();
+        }
+        if unreadable {
+            assert_eq!(source.lock().unwrap().as_ref().unwrap()["reads"], 1);
+            assert!(old.try_recv().is_err() && next.try_recv().is_err());
+            ctx.with(|p| assert_eq!(p.entries[0].account_id.as_ref(), Some(&first.id)));
+            sidecar::unregister_test_lane(&first.id);
+            sidecar::unregister_test_lane(&second.id);
+            continue;
         }
         let retry = next
             .try_recv()
@@ -1938,13 +1962,16 @@ impl Ctx {
             if let Err(err) =
                 super::selection::apply_selection(self, win, &selection, Some(token)).await
             {
-                if !self.with(|p| {
-                    p.entry(tab).is_some_and(|e| {
-                        ticket.owns(e)
-                            && !p.selection_busy_except(e, Some(token))
-                            && e.account_id.as_ref() == Some(&request.account_id)
+                // Every candidate would read the same source conversation again.
+                if err.code == super::selection::QUOTA_SOURCE_UNREAD
+                    || !self.with(|p| {
+                        p.entry(tab).is_some_and(|e| {
+                            ticket.owns(e)
+                                && !p.selection_busy_except(e, Some(token))
+                                && e.account_id.as_ref() == Some(&request.account_id)
+                        })
                     })
-                }) {
+                {
                     return Err(err);
                 }
                 let route = TriedRoute {

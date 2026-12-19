@@ -933,7 +933,7 @@ pub async fn can_give_back(tab: &TabInput, timeout_ms: u64, scope: Scope) -> Res
     Ok(sample.idle_footprint_for_backend(tab.pid, kind).is_some())
 }
 
-async fn process_sample(
+pub async fn process_sample(
     snapshot: Option<ProcessSample>,
     tabs: &[TabInput],
     timeout_ms: u64,

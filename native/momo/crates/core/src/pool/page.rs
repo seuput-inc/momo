@@ -282,6 +282,7 @@ static ROUTED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 struct LaneStream {
     /// Only a local omp process has a bridge the desktop can probe.
     omp_pid: Option<u32>,
+    stock_spawn: Option<u64>,
     drain: EventDrain,
     /// Do not send a terminal account failure to viewers until rotation decides.
     quota_frames: Vec<Value>,
@@ -338,6 +339,14 @@ pub(crate) fn lane_ended(lane: &str) {
 
 fn with_stream<T>(lane: &str, work: impl FnOnce(&mut LaneStream) -> T) -> T {
     STREAMS.with(|streams| work(streams.borrow_mut().entry(lane.to_owned()).or_default()))
+}
+
+pub(super) fn stock_process(lane: &str) -> Option<(u32, u64)> {
+    STREAMS.with(|streams| {
+        let streams = streams.borrow();
+        let stream = streams.get(lane)?;
+        Some((stream.omp_pid?, stream.stock_spawn?))
+    })
 }
 
 pub(super) fn forget_lane(pool: u64, tab: &str, lane: &str) {
@@ -411,6 +420,11 @@ pub(crate) fn lane_event(
     if let Some((ctx, tab)) = desktop {
         ctx.with(|pool| pool.now = momo_base::clock::now_ms() as i64);
         match name {
+            "sidecar.gateAsk" => {
+                if let Some(ask) = data["ask"].as_u64() {
+                    super::desktop_worktree::begin(ctx, tab, lane, ask);
+                }
+            }
             "sidecar.agentEvent" if data["event"]["type"] == "turn_started" => {
                 super::bot_usage::record(ctx, tab, crate::stats::bot::Event::Start);
             }
@@ -521,6 +535,10 @@ pub(crate) fn lane_event(
                     return;
                 }
                 let ty = frame["type"].as_str().unwrap_or_default();
+                if desktop.is_some() && ty == "checkout_files" {
+                    super::desktop_checkout::changed();
+                    return;
+                }
                 // A response nobody waits for (its caller timed out) still closes the batch before it, and a fast
                 // ask must see the user message that started its turn before the pool decides who answers it.
                 if matches!(ty, "response" | "prompt_result" | "session_settled")
@@ -549,6 +567,9 @@ pub(crate) fn lane_event(
             if let Some((ctx, tab)) = &owner {
                 ctx.page_status(tab, &data["payload"]);
                 if desktop.is_some() {
+                    if data["payload"]["status"] == "ready" {
+                        super::desktop_checkout::changed();
+                    }
                     super::peer::status(ctx, tab, &data["payload"]);
                 }
             }
@@ -579,6 +600,7 @@ pub(crate) fn lane_event(
                 stream.drain.whole_outputs(
                     name == "sidecar.spawned" && data["executionHost"].as_str() != Some("agent"),
                 );
+                stream.stock_spawn = data["spawnId"].as_u64();
                 stream.omp_pid = if name == "sidecar.spawned" && data["executionHost"].is_null() {
                     data["pid"].as_u64().and_then(|pid| pid.try_into().ok())
                 } else {

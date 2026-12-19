@@ -21,6 +21,7 @@ const READ_WAIT: Duration = Duration::from_secs(5);
 // A ready lane gets one retry including any outstanding delivery. With
 // adapter receipts and candidate startup this budgets 5 + 8 + 5 + 15 s.
 const RETRY_WAIT: Duration = Duration::from_secs(8);
+pub(super) const QUOTA_SOURCE_UNREAD: &str = "quota_source_unread";
 const UNREAD: &str =
     "Could not read the tab's conversation before switching; restart the tab and try again";
 
@@ -1108,7 +1109,14 @@ impl<'a> Change<'a> {
                 Some(Vec::new())
             } else {
                 self.preparing(self.snapshot())
-                    .await?
+                    .await
+                    .map_err(|error| {
+                        if self.token.is_some() {
+                            fault(QUOTA_SOURCE_UNREAD, error.message)
+                        } else {
+                            error
+                        }
+                    })?
                     .map(|(history, held)| {
                         saved = held;
                         history

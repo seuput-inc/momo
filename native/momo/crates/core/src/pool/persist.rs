@@ -62,7 +62,7 @@ impl Ctx {
         let mut live = Vec::new();
         for win in p.windows {
             if self.with(|pool| pool.windows.get(&win).is_some_and(|w| w.cwd.is_some())) {
-                let layout = self.tab_layout(win, false).await?;
+                let layout = self.tab_layout(win, false, false).await?;
                 if !layout.is_null() {
                     live.push(layout);
                 }
@@ -75,10 +75,15 @@ impl Ctx {
     /// names the stored sessions it views (another window owns them): after a relaunch it views them again.
     pub(super) async fn tab_layout_for_window(&self, win: i64) -> R<Value> {
         let (_, web) = self.window_facts(win).await?;
-        self.tab_layout(win, web).await
+        self.tab_layout(win, web, false).await
     }
 
-    async fn tab_layout(&self, win: i64, web: bool) -> R<Value> {
+    /// Only the shell's in-memory snapshot can keep the ids of a still mounted page.
+    pub(super) async fn recovery_layout(&self, win: i64) -> R<Value> {
+        self.tab_layout(win, false, true).await
+    }
+
+    async fn tab_layout(&self, win: i64, web: bool, recovering: bool) -> R<Value> {
         let tabs: Vec<String> = self.with(|pool| {
             pool.entries
                 .iter()
@@ -199,6 +204,11 @@ impl Ctx {
                     descriptor.insert("agentOpened".into(), Value::Bool(true));
                 }
                 entry.save_bindings(&mut descriptor, max_former);
+                if recovering && entry.device.is_none() {
+                    descriptor.insert("liveId".into(), json!(entry.tab_id));
+                    descriptor.insert("liveOpener".into(), json!(entry.opened_by));
+                    descriptor.insert("started".into(), json!(entry.status != "asleep"));
+                }
                 descriptors.push(Value::Object(descriptor));
             }
             let mut layout = Map::new();
@@ -226,4 +236,23 @@ impl Ctx {
         }
         Ok(layout)
     }
+}
+
+#[tokio::test]
+async fn desktop_recovery_keeps_a_mounted_id_and_one_owner_across_windows() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop_without_omp();
+    let path = "/work/synthetic.jsonl";
+    ctx.register_session_file("held", path).await.unwrap();
+    ctx.with(|p| p.entries[0].opened_by = Some("parent".into()));
+    let transient = ctx.recovery_layout(6).await.unwrap();
+    let stored = ctx.tab_layout(6, false, false).await.unwrap();
+    assert_eq!(transient["tabs"][0]["liveId"], "held");
+    assert_eq!(transient["tabs"][0]["liveOpener"], "parent");
+    assert_eq!(transient["tabs"][0]["started"], true);
+    assert_eq!(stored["tabs"][0]["sessionPath"], path);
+    for key in ["liveId", "liveOpener", "started"] {
+        assert!(stored["tabs"][0].get(key).is_none());
+    }
+    assert_eq!(ctx.restore_tabs(7, &transient, true).await.unwrap(), 0);
+    assert_eq!(ctx.with(|p| p.entries.len()), 1);
 }

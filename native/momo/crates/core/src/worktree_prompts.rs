@@ -175,6 +175,13 @@ impl Drop for Pending {
     }
 }
 
+pub(crate) fn withdraw_tab(tab: &str) {
+    let wins = PROMPTS
+        .relock()
+        .settle(false, |open| open.tab.as_deref() == Some(tab));
+    push(&wins);
+}
+
 pub fn register(registry: &mut Registry) {
     // Both open or settle in the call's synchronous part, which the server runs in the order main sent them: a
     // withdrawal sent right after an ask always finds its question.

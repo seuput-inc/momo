@@ -123,6 +123,7 @@ pub(super) struct Entry {
     /// The inbox of this exact local lane, from its open until replacement or disposal.
     pub local_lane: Option<crate::sidecar::LocalLane>,
     pub process_tag: Option<String>,
+    pub checkout_peers: Vec<String>,
     /// The owner window: it spawned the tab, persists it in its layout, and closing it releases the tab.
     pub win_id: i64,
     /// Paired host deviceId the tab runs on; none = this machine.
@@ -265,6 +266,7 @@ impl Entry {
             local_status: None,
             local_lane: None,
             process_tag: None,
+            checkout_peers: Vec::new(),
             win_id,
             device: None,
             viewers: Vec::new(),
