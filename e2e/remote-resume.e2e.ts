@@ -955,9 +955,17 @@ test("the host deletes a session a device has open: the device's tab and saved l
 		await b.evaluate(path => window.omp.sessions.delete(path), sessionPath);
 		await expect.poll(exists, { timeout: 20_000 }).toBe(false);
 		await expect.poll(() => remoteStatus(a, deviceId)).toBeUndefined();
-		const log = await fs.readFile(path.join(host.profile.desktop, "logs", "gui-runtime.jsonl"), "utf8");
-		expect(log).toContain('"source":"session-delete"');
-		expect(log).toContain(`"session":"${path.basename(sessionPath)}"`);
+		// The desktop writes diagnostics off the event loop. Both fields must belong to this deletion.
+		const log = path.join(host.profile.desktop, "logs", "gui-runtime.jsonl");
+		await expect
+			.poll(() => readRecords(log))
+			.toContainEqual(
+				expect.objectContaining({
+					source: "session-delete",
+					message: "deleted",
+					details: expect.objectContaining({ device: "local", session: path.basename(sessionPath) }),
+				}),
+			);
 
 		// The device's relaunch restores no tab on it.
 		await client.stop();

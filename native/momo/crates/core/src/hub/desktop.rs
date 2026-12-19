@@ -337,9 +337,17 @@ impl Services {
                 {
                     log_lines(&data["batch"]);
                 }
-                "remote.tab.log" | "aimemory.service.log" | "upkeep.log" | "memsync.log" => {
+                "remote.tab.log"
+                | "aimemory.service.log"
+                | "upkeep.log"
+                | "memsync.log"
+                | "sessions.mutationLog" => {
                     let (file, context) = runtime_log(&self.profile, &self.opts);
-                    let report = service_line(name, &data);
+                    let report = if name == "sessions.mutationLog" {
+                        data
+                    } else {
+                        service_line(name, &data)
+                    };
                     pending.spawn_blocking(move || {
                         crate::logs::runtime::append(&file, &report, &context);
                     });
