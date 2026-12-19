@@ -527,24 +527,35 @@ const WARNING_END: &str =
     "the owner to resolve this in Settings › Extensions › MCP and report blocked. Do not guess.";
 
 pub(super) fn render(entries: &[Capability]) -> String {
-    let mut out = format!("{HEADER}\n");
+    // Tool schemas (or the loader's enum) already carry every callable name.
+    // Keep the complete metadata in inventory() for search and routing.
+    let mut out = format!(
+        "{HEADER}\nSearch tools and skills with momo_find. Use load_tools only if offered.\n"
+    );
     const MAX_ROWS: usize = 128;
-    for entry in entries.iter().take(MAX_ROWS) {
+    let mut visible = entries
+        .iter()
+        .filter(|e| !matches!(e.kind, CapabilityKind::MomoTool));
+    for entry in visible.by_ref().take(MAX_ROWS) {
         if let CapabilityKind::Mcp { server } = &entry.kind
             && (!valid_server(server) || !valid_server(&entry.name))
         {
             out.push_str("- MCP [invalid] <invalid-mcp>\n");
             continue;
         }
-        let kind = match &entry.kind {
-            CapabilityKind::Skill => "Skill".to_owned(),
-            CapabilityKind::MomoTool => "Tool".to_owned(),
-            CapabilityKind::Mcp { .. } => format!("MCP [{}]", status_code(&entry.status)),
+        let row = match &entry.kind {
+            CapabilityKind::Skill => {
+                let hint: String = entry.when.chars().take(48).collect();
+                format!("- Skill {} — {hint}", entry.name)
+            }
+            CapabilityKind::Mcp { .. } => {
+                format!("- MCP [{}] {}", status_code(&entry.status), entry.name)
+            }
+            CapabilityKind::MomoTool => continue,
         };
-        let row = format!("- {kind} {} — {}", entry.name, entry.when);
         let _ = writeln!(out, "{}", Capability::summary(&row));
     }
-    if entries.len() > MAX_ROWS {
+    if visible.next().is_some() {
         out.push_str("List truncated. Search capabilities for other entries.\n");
     }
     out
@@ -804,7 +815,12 @@ mod tests {
         assert_eq!(entries.len(), Tool::ALL.len() + 1);
         let text = render(&entries);
         assert!(text.lines().all(|s| s.chars().count() <= 96));
-        assert_eq!(text.lines().nth(1).unwrap().chars().count(), 96);
+        assert!(text.contains("- Skill 한글") && text.contains("momo_find"));
+        assert!(!text.contains("momo_session_read"));
+        assert!(text.lines().last().unwrap().chars().count() <= 64);
+        for tool in Tool::ALL {
+            assert_eq!(rank(&entries, tool.name())[0].name, tool.name());
+        }
         entries.reverse();
         assert_eq!(text, render(&rank(&entries, "")));
         assert_eq!(
@@ -863,7 +879,7 @@ mod tests {
                 .unwrap_or_default()
                 .contains("fake_only")
         );
-        let huge = render(&vec![TOOLS[0].clone(); 10000]);
+        let huge = render(&vec![caps[0].clone(); 10000]);
         assert!(huge.lines().count() < 200 && huge.contains("truncated"));
     }
 }

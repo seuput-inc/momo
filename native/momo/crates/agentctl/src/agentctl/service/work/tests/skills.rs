@@ -977,7 +977,12 @@ async fn capabilities_golden_l0_and_missing_server() {
     let response = control
         .bot_skill_context(owner, "Mobbin으로 찾아줘", None)
         .await;
-    assert!(response.contains("momo_session_open") && response.contains("momo-mobile-emulator"));
+    assert!(response.contains("momo_find") && response.contains("momo-mobile-emulator"));
+    assert!(!response.contains("- Tool "));
+    let (next, len) = control.route_skills(owner, "hello", None, false).await;
+    assert_eq!(next.len(), len);
+    assert!(response.starts_with(&next));
+    assert!(!next.contains("Settings › Extensions › MCP"));
     assert_eq!(
         response
             .lines()

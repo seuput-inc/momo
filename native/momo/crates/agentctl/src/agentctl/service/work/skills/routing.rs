@@ -688,6 +688,13 @@ fn choose<'a>(
     Some((candidate, detail))
 }
 
+fn escape(text: &str) -> String {
+    text.trim_end()
+        .replace("<momo-", "‹momo-")
+        .replace("</momo-", "‹/momo-")
+        .replace("[momo dispatch", "［momo dispatch")
+}
+
 fn render(mut out: String, selected: Option<(String, String)>, worker: bool) -> String {
     if let Some((_, detail)) = &selected {
         let _ = writeln!(
@@ -701,11 +708,7 @@ fn render(mut out: String, selected: Option<(String, String)>, worker: bool) -> 
         });
     }
     // Only trusted code may introduce dispatch or skill activity markers.
-    let text = out
-        .trim_end()
-        .replace("<momo-", "‹momo-")
-        .replace("</momo-", "‹/momo-")
-        .replace("[momo dispatch", "［momo dispatch");
+    let text = escape(&out);
     match selected {
         None => text,
         Some((name, _)) => format!("{OPEN}{}{CLOSE}\n{text}", serde_json::json!([name])),
@@ -756,7 +759,7 @@ impl AgentControl {
             .tabs
             .iter()
             .find(|t| t.tab_id == tab && t.cwd == cwd && t.session_path.as_deref() == session)?;
-        let note = self.route_skills(owner, message, None, true).await;
+        let (note, _) = self.route_skills(owner, message, None, true).await;
         (!note.is_empty())
             .then(|| format!("{message}\n\n<momo-bot-note>\n{note}\n</momo-bot-note>"))
     }
@@ -767,16 +770,18 @@ impl AgentControl {
         message: &str,
         worker: Option<&ControlTab>,
     ) -> String {
-        self.route_skills(caller, message, worker, false).await
+        self.route_skills(caller, message, worker, false).await.0
     }
 
-    async fn route_skills(
+    /// Returns the trusted byte length of the inventory after the optional activity
+    /// marker. Warnings and excerpts are per-turn and never part of that inventory.
+    pub(crate) async fn route_skills(
         &self,
         caller: &ControlTab,
         message: &str,
         worker: Option<&ControlTab>,
         stock: bool,
-    ) -> String {
+    ) -> (String, usize) {
         if message.trim().is_empty()
             || ponytail_control(message)
             || caller.device.is_some()
@@ -784,7 +789,7 @@ impl AgentControl {
             || worker.is_some_and(|tab| tab.device.is_some() || !tab.still_new_worker())
             || (worker.is_some() && self.skill_bot(caller).is_none())
         {
-            return String::new();
+            return Default::default();
         }
         let control = self.clone();
         let caller = caller.clone();
@@ -795,7 +800,7 @@ impl AgentControl {
             let _lifecycle = control.bot_moves.blocking_read();
             let child = child.as_ref();
             let Some(mut candidates) = control.skill_candidates(&caller, child) else {
-                return String::new();
+                return Default::default();
             };
             // Candidates arrive in bot, project, global, then built-in order.
             let mut names = BTreeSet::new();
@@ -808,7 +813,7 @@ impl AgentControl {
                     c.hint.named_only && !c.hint.manual && c.name.eq_ignore_ascii_case(name)
                 });
                 if candidates.is_empty() {
-                    return String::new();
+                    return Default::default();
                 }
             }
             let target = child.unwrap_or(&caller);
@@ -823,17 +828,22 @@ impl AgentControl {
                     .session(&key)
                     .warn(server, code)
             });
-            let mut out = if !stock && child.is_none() {
-                capabilities::render(&capabilities::inventory(
+            let index = if !stock && child.is_none() {
+                escape(&capabilities::render(&capabilities::inventory(
                     candidates
                         .iter()
                         .filter(|c| !c.hint.manual)
                         .map(Candidate::capability),
                     servers,
-                ))
+                )))
             } else {
                 String::new()
             };
+            let index_len = index.len();
+            let mut out = index;
+            if !out.is_empty() {
+                out.push('\n');
+            }
             if let Some(line) = warning {
                 let _ = writeln!(out, "{line}");
             }
@@ -861,7 +871,7 @@ impl AgentControl {
             } else {
                 None
             };
-            render(out, selected, child.is_some())
+            (render(out, selected, child.is_some()), index_len)
         })
         .await
         .unwrap_or_default()

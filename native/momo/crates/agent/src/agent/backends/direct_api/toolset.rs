@@ -48,10 +48,11 @@ impl Profile {
             "gui_terminal_read" => matches!(role, Worker | Review) && (full || working),
             "gui_visualize" => role == Chat && full,
             "momo_report" => matches!(role, Worker | Review | FastHelper),
-            "momo_find" | "momo_recall" | "momo_generate_image" => true,
+            "momo_find" | "momo_generate_image" => true,
+            "momo_recall" => self.stage == Stage::Recovery,
             "momo_a2ui" => matches!(role, Coordinator | Chat),
             "momo_skill" => role != FastHelper,
-            "momo_memory" => role == Coordinator || (matches!(role, Chat | Worker) && full),
+            "momo_memory" => role == Coordinator,
             "momo_item" => matches!(role, Coordinator | Worker | Review),
             "momo_ptc" => role == Coordinator,
             "momo_sessions" | "momo_session_open" => role == Coordinator || (role == Chat && full),
@@ -62,7 +63,7 @@ impl Profile {
             "momo_merge" | "momo_session_answer" | "momo_session_stop" => {
                 role == Coordinator && delegating
             }
-            "momo_bot" | "momo_room" => role == Coordinator && full,
+            "momo_bot" => role == Coordinator && delegating,
             _ if name.starts_with("momo_") || name.starts_with("mcp__") => false,
             // A custom executor's tools have no Momo-specific role.
             _ => true,
@@ -140,6 +141,7 @@ impl Toolset {
         self.deferred.clear();
         // Don't shadow a custom tool. A lone schema is cheaper than a round trip.
         let defer = catalog.len() > 1 && !catalog.iter().any(|t| t.name == LOAD);
+        let searchable = catalog.iter().any(|t| t.name == "momo_find");
         let mut descriptions = String::new();
         for tool in catalog {
             let name = tool.name.as_str();
@@ -163,11 +165,19 @@ impl Toolset {
             } else {
                 use std::fmt::Write as _;
                 self.deferred.insert(name.to_owned());
+                // Momo names already appear in the enum. Keep hints when there is
+                // no index (e.g. a custom executor) and for external tools.
+                if searchable && name.starts_with("momo_") {
+                    continue;
+                }
                 let summary = Capability::summary(&tool.description);
                 let _ = write!(descriptions, "\n{name} — {summary}");
             }
         }
         if !self.deferred.is_empty() {
+            if searchable {
+                descriptions.insert_str(0, " Search Momo tools with momo_find.");
+            }
             self.schemas.push(ToolSchema {
                 name: LOAD.into(),
                 description: format!("Load tools for this session without running them.{descriptions}"),
@@ -300,6 +310,13 @@ mod tests {
                 let mut tools = Toolset::default();
                 tools.refresh(&catalog, &spec, &turn, stage);
                 assert!(has(&tools.schemas, "momo_ptc"));
+                assert!(has(&tools.schemas, "momo_find"));
+                if stage == Stage::Start {
+                    assert!(!has(&tools.schemas, "momo_room"));
+                    let loader = tools.schemas.iter().find(|t| t.name == LOAD).unwrap();
+                    assert!(!loader.description.contains("momo_room"));
+                    assert!(loader.input_schema.to_string().contains("momo_room"));
+                }
                 let deferred = control
                     .iter()
                     .filter(|name| !has(&tools.schemas, name))
