@@ -187,12 +187,94 @@ async fn switched_bot_empty_closed_successor_keeps_the_last_readable_chat() {
     let host = make();
     let closed = peer_feed(&host, None);
     assert_eq!(closed["bots"][0]["sessions"], json!(["independent", a]));
-    assert_eq!(closed["bots"][0]["sessionAliases"][&b], a);
+    assert_eq!(closed["bots"][0]["home"], "independent");
+    assert_eq!(closed["bots"][0]["sessionAliases"], json!({(b.clone()):a}));
     assert!(closed["bots"][0].get("priorSessionOrder").is_none());
     std::fs::write(&b, format!("{header}\n{message}\n")).unwrap();
     let saved = peer_feed(&host, Some(&closed["version"]));
     assert_eq!(saved["bots"][0]["sessions"], json!(["independent", b]));
-    assert_eq!(saved["bots"][0]["sessionAliases"][&a], b);
+    assert_eq!(saved["bots"][0]["home"], "independent");
+    assert_eq!(saved["bots"][0]["sessionAliases"], json!({(a):b}));
+    host.host.port().close();
+}
+
+#[tokio::test]
+async fn switched_bot_publishes_one_saved_home_to_both_feeds_on_switch_and_return() {
+    let root = Scratch::new();
+    let cwd = root.0.to_str().unwrap();
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..bot_files(&root)
+    };
+    let (host, asked) = rig_files(json!({}), Caps::default(), &files, main_of(|_, _| None));
+    let [a, b, new_chat] =
+        ["a", "b", "new-chat"].map(|id| root.0.join(format!("{id}.jsonl")).display().to_string());
+    let save = |path: &str, content: bool| {
+        let header = json!({"type":"session","id":path,"cwd":cwd});
+        let message = json!({"type":"message","message":{"role":"user","content":"saved"}});
+        let mut rows = format!("{header}\n");
+        if content {
+            rows.push_str(&format!("{message}\n"));
+        }
+        std::fs::write(path, rows).unwrap();
+    };
+    save(&a, true);
+    save(&b, false);
+    save(&new_chat, true);
+    host.bots().add(BotRecord {
+        id: "ada".into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some(a.clone()),
+        sessions: vec![a.clone(), new_chat.clone()],
+        ..Default::default()
+    });
+    host.items_legacy_audience(true, true);
+    let local = |since: Option<&Value>| {
+        let mut request = json!({"protocol":2,"action":"itemsFeed","device":null});
+        if let Some(version) = since {
+            request["since"] = version.clone();
+        }
+        host.items_query(request)
+    };
+    let mut desktop = local(None).await.unwrap();
+    let mut peer = peer_feed(&host, None);
+    // Both readers already have a version. A recorded switch must wake
+    // them before either asks again, even when the tab has not refreshed.
+    for (step, current, old) in [(0, &a, &b), (1, &b, &a), (2, &a, &b)] {
+        if step == 1 {
+            save(&b, true);
+        } else {
+            // The legacy peer sends only differences from its last snapshot.
+            // Give it the same saved representative as the two feed readers.
+            host.bots_share();
+            host.host.port().fresh().await.unwrap();
+            let offset = asked.lock().unwrap().len();
+            let (from, to) = if step == 0 { (&a, &b) } else { (&b, &a) };
+            assert!(host.switched_home(cwd, from, to, None).unwrap());
+            host.host.port().fresh().await.unwrap();
+            let calls = asked.lock().unwrap();
+            let sent = &calls[offset..];
+            assert!(sent.iter().any(|(m, v)| m == "itemsV2Changed"
+                && v["botHomes"] == true
+                && v["localOnly"] != true));
+            for method in ["botsChanged", "botsShared"] {
+                assert!(
+                    sent.iter().any(|(m, _)| m == method),
+                    "{method} missing: {sent:?}"
+                );
+            }
+        }
+        desktop = local(Some(&desktop["version"])).await.unwrap();
+        peer = peer_feed(&host, Some(&peer["version"]));
+        for feed in [&desktop, &peer] {
+            assert_eq!(feed["kind"], "seed");
+            let bot = &feed["bots"][0];
+            assert_eq!(bot["home"], *current);
+            assert_eq!(bot["sessions"], json!([current, new_chat]));
+            assert_eq!(bot["sessionAliases"], json!({(old.clone()):current}));
+        }
+    }
     host.host.port().close();
 }
 
