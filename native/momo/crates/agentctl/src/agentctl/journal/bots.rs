@@ -9,7 +9,7 @@ pub(crate) mod avatar;
 pub mod peer;
 pub mod receipt;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -49,10 +49,10 @@ pub struct BotRecord {
     pub chat_pins: Vec<ChatPin>,
     /// Session files of its chats on this computer, oldest first.
     pub sessions: Vec<String>,
-    /// The lane can commit a handoff before the pool publishes its next snapshot.
-    /// Old observations from this launch must not register a second chat.
-    #[serde(skip)]
-    pub superseded_sessions: HashSet<String>,
+    /// Host-only links from replaced files or ids to the current conversation.
+    /// A stale tab or a stock scan can still report an old file after relaunch.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub superseded_sessions: BTreeMap<String, String>,
     pub paused: bool,
     #[serde(default, deserialize_with = "crate::agent::journal::read_model")]
     pub model: Option<String>,
@@ -226,8 +226,16 @@ impl BotRecord {
     /// The provider changed the id of this conversation. Keep its position and
     /// children, including workers that are not open on this launch.
     pub(crate) fn continue_session(&mut self, old: &str, current: &str) {
-        self.superseded_sessions.insert(old.to_owned());
+        // A → B → A makes A live again. Keep every predecessor pointing
+        // directly at the current id, even across repeated switches.
         self.superseded_sessions.remove(current);
+        for target in self.superseded_sessions.values_mut() {
+            if target == old {
+                current.clone_into(target);
+            }
+        }
+        self.superseded_sessions
+            .insert(old.to_owned(), current.to_owned());
         let mut found = false;
         self.sessions.retain_mut(|path| {
             if path != old && path != current {
@@ -255,6 +263,10 @@ impl BotRecord {
         self.home.as_deref() == Some(session) || self.sessions.iter().any(|known| known == session)
     }
 
+    pub(crate) fn superseded(&self, path: &str) -> bool {
+        self.superseded_sessions.contains_key(path)
+    }
+
     /// Whether its chats may use the host MCP server `server` (a name as this computer's MCP config holds it).
     pub fn host_mcp_allows(&self, server: &str) -> bool {
         self.host_mcp
@@ -279,6 +291,7 @@ pub struct BotFolders {
     roots: Vec<String>,
     folders: std::collections::HashMap<String, String>,
     chats: std::collections::HashMap<String, String>,
+    superseded_files: HashSet<String>,
     homes: std::collections::HashMap<String, NativeHome>,
 }
 
@@ -308,6 +321,7 @@ impl BotStorage {
             roots: managed_bot_root_keys(&self.root),
             folders: Default::default(),
             chats: Default::default(),
+            superseded_files: Default::default(),
             homes: Default::default(),
         };
         // A bot folder in a managed bots folder reached through a link (`paths::bot_folder_through_link`) owns no row
@@ -326,6 +340,11 @@ impl BotStorage {
             }
         }
         for bot in bots {
+            known.superseded_files.extend(
+                bot.superseded_sessions
+                    .into_keys()
+                    .filter(|path| Path::new(path).is_absolute()),
+            );
             for path in bot
                 .home
                 .iter()
@@ -370,6 +389,12 @@ pub fn below_bots_root(key: &str, root: &str) -> bool {
 }
 
 impl BotFolders {
+    /// Only listing omits these transcripts. A replacement is not a deletion
+    /// and does not change the original file's ownership or restore policy.
+    pub(crate) fn superseded_file(&self, path: &str) -> bool {
+        self.superseded_files.contains(path)
+    }
+
     /// Membership of a bot folder alone never identifies its Home. The registry
     /// can name the journal itself, or the provider id that derives that journal.
     pub(crate) fn native_home(
@@ -650,7 +675,7 @@ impl Bots {
         let Some(bot) = self.bots.iter_mut().find(|bot| bot.folder == cwd) else {
             return false;
         };
-        if bot.moving.is_some() || bot.superseded_sessions.contains(session) {
+        if bot.moving.is_some() || bot.superseded(session) {
             return false;
         }
         let mut changed = false;
@@ -706,7 +731,8 @@ impl Bots {
                 bot.home_handle = None;
                 bot.home = bot
                     .chat_pins
-                    .first()
+                    .iter()
+                    .find(|pin| !bot.superseded(&pin.path))
                     .map(|pin| pin.path.clone())
                     .or_else(|| bot.sessions.first().cloned());
                 changed = true;

@@ -251,7 +251,9 @@ impl AgentControl {
         if bot.home.as_deref() == Some(path) {
             return Ok(());
         }
-        if !bot.has_session(path) && !bot.chat_pins.iter().any(|pin| pin.path == path) {
+        if bot.superseded(path)
+            || (!bot.has_session(path) && !bot.chat_pins.iter().any(|pin| pin.path == path))
+        {
             return fail("That chat is not one of this bot's chats.");
         }
         {
@@ -373,7 +375,8 @@ impl AgentControl {
                 .chain(bot.sessions.iter().rev())
                 .chain(bot.chat_pins.iter().rev().map(|p| &p.path))
             {
-                if state.deleted_at_path(path, None).is_some()
+                if bot.superseded(path)
+                    || state.deleted_at_path(path, None).is_some()
                     || crate::sessions::deleted::has(path, None)
                 {
                     continue;
@@ -469,7 +472,8 @@ impl AgentControl {
                     BackendId::Omp => continue,
                 };
                 let path = handle.native_id.clone();
-                if state.deleted_at_path(&path, None).is_some()
+                if bot.superseded(&path)
+                    || state.deleted_at_path(&path, None).is_some()
                     || crate::sessions::deleted::has(&path, None)
                     || self
                         .bots()
@@ -573,6 +577,7 @@ impl AgentControl {
                         rows.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
                         rows.into_iter().find(|row| {
                             row.device.is_none()
+                                && !bot.superseded(&row.path)
                                 && same_bot_cwd(&row.cwd, &bot.folder)
                                 && row.bot_chat_id.as_ref().is_none_or(|owner| owner == id)
                                 && !self

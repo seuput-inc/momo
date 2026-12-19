@@ -193,8 +193,10 @@ pub(super) struct Entry {
     pub sub_provider: Option<String>,
     /// Backend-neutral resume handle persisted across hibernation and restarts.
     pub resume_handle: Option<ResumeHandle>,
-    /// The last owned session until a replacement lane supplies its first new identity.
+    /// The last owned session until a replacement is confirmed and recorded.
     pub previous_session: Option<String>,
+    /// Confirmed moves that still need a durable registry write, in selection order.
+    pub(super) pending_switches: std::collections::VecDeque<super::selection::SessionSwitch>,
     /// Report ids this chat took outside its current session's journal (#781 review).
     pub mail: TabMail,
     /// Page selections wait in order on this entry, even across a replacement lane.
@@ -310,6 +312,7 @@ impl Entry {
             sub_provider: None,
             resume_handle: None,
             previous_session: None,
+            pending_switches: Default::default(),
             mail: TabMail::default(),
             selection_queue: Default::default(),
             switching_backend: false,

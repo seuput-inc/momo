@@ -489,7 +489,9 @@ impl AgentControl {
                 // Consume the read snapshot. Never encode the entire worker history only
                 // to replace it with the visible tail, or encode private receipts and pins.
                 let workers = std::mem::take(&mut bot.workers);
-                let pins = std::mem::take(&mut bot.chat_pins);
+                let mut pins = std::mem::take(&mut bot.chat_pins);
+                pins.retain(|pin| !bot.superseded(&pin.path));
+                bot.superseded_sessions.clear();
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;

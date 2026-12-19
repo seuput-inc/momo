@@ -426,6 +426,12 @@ fn listed(params: ListedParams) -> Result<Reply, Fault> {
         let known = flags.relock();
         for row in kept {
             let entry = &rows[row];
+            if bots
+                .as_ref()
+                .is_some_and(|b| b.superseded_file(&entry.path))
+            {
+                continue;
+            }
             let owner = bots
                 .as_ref()
                 .and_then(|b| b.owner(&entry.cwd, Some(&entry.path), entry.bot_chat_id.as_deref()));

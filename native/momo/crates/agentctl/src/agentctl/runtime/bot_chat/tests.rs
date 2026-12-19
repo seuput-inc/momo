@@ -857,6 +857,64 @@ async fn a_switched_home_keeps_its_new_owner_across_reopen_and_late_events() {
     assert_eq!(home["path"], "current");
     assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "owner");
     assert_eq!(host.bots().find(ADA).unwrap().sessions, ["current"]);
+    let mut reopened = Bots::new(Some(file));
+    assert!(
+        !reopened.observe(cwd, "old"),
+        "a restored tab is still the old chat"
+    );
+    assert_eq!(reopened.find(ADA).unwrap().sessions, ["current"]);
+    host.host.port().close();
+}
+
+#[tokio::test]
+async fn switched_stock_home_does_not_publish_its_old_pin_or_reuse_it_on_delete() {
+    use crate::agentctl::journal::bots::ChatPin;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let (host, _, _) = rig(
+        98880,
+        json!({}),
+        Files {
+            bots: Some(dir.path().join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected launch".into()),
+    );
+    let [a, b, c, other] = ["a", "b", "c", "other"].map(|name| {
+        dir.path()
+            .join(format!("{name}.jsonl"))
+            .to_string_lossy()
+            .into_owned()
+    });
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some(a.clone()),
+        sessions: vec![a.clone(), other.clone()],
+        chat_pins: vec![ChatPin {
+            path: a.clone(),
+            id: "original".into(),
+        }],
+        ..Default::default()
+    });
+    for (old, new) in [(&a, &b), (&b, &c)] {
+        assert!(host.switched_home(cwd, old, new, None).unwrap());
+    }
+    let published = &host.bots_state()["bots"][0];
+    assert_eq!(published["home"], c);
+    assert_ne!(published["chatHome"], a);
+    assert!(published.get("supersededSessions").is_none());
+    let mut reopened = Bots::new(Some(dir.path().join("bots.json")));
+    for path in [&a, &b] {
+        assert_eq!(
+            reopened.find(ADA).unwrap().superseded_sessions.get(path),
+            Some(&c)
+        );
+        assert!(!reopened.observe(cwd, path));
+    }
+    assert!(reopened.forget_sessions(|path, _| path == c));
+    assert_eq!(reopened.find(ADA).unwrap().home.as_ref(), Some(&other));
     host.host.port().close();
 }
 
