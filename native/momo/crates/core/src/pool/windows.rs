@@ -537,15 +537,21 @@ impl Ctx {
         Ok(self.acquire(args, None).await?.0.then_some(id))
     }
 
-    /// Explicit opens and real turn starts are independent uses. Merely
-    /// restoring a layout or replaying lane metadata does not come here.
-    pub(super) fn use_bot_chat(&self, tab: &str) {
+    /// Opening a chat and typing in it are separate actions. Keep the
+    /// existing restrictions on opens, including tabs with an opener.
+    fn use_bot_chat(&self, tab: &str) {
+        self.use_bot_chat_if(tab, |e| !Pool::is_worker(e));
+    }
+
+    /// A saved chat an agent reopened can have an opener. Only the original
+    /// creation flag proves that it is a worker (see host_tabs).
+    pub(super) fn use_bot_chat_if(&self, tab: &str, eligible: impl FnOnce(&Entry) -> bool) {
         if self.out.id() != super::DESKTOP {
             return;
         }
         if let Some((cwd, path)) = self.with(|pool| {
             let e = pool.entry(tab)?;
-            if e.device.is_some() || e.hosted_view || e.agent_opened || Pool::is_worker(e) {
+            if e.device.is_some() || e.hosted_view || e.agent_opened || !eligible(e) {
                 return None;
             }
             Some((e.cwd.clone()?, e.session_file.clone()?))
@@ -2464,6 +2470,14 @@ mod switched_bot_tests {
             "before",
             "sidecar.frame",
             json!({"frame":{"type":"agent_start"}}),
+            None,
+            true,
+            &events,
+        );
+        page::lane_event(
+            "before",
+            "sidecar.frame",
+            json!({"frame":{"type":"message_end","message":{"role":"user","content":"old input"}}}),
             None,
             true,
             &events,

@@ -2453,41 +2453,167 @@ pub(super) mod tests {
         control
     }
 
-    #[tokio::test]
-    async fn switched_bot_original_turn_detaches_even_before_the_next_host_snapshot() {
-        use crate::agentctl::service::{self, desktop::PORT};
-        let _guard = crate::ipc::TEST_LOCK.lock().await;
-        let (dir, ctx) = super::super::desktop_resume::test_desktop();
-        let cwd = dir.path().to_str().unwrap();
-        let [a, b] =
-            ["a", "b"].map(|s| dir.path().join(format!("{s}.jsonl")).display().to_string());
-        std::fs::write(&b, "").unwrap();
+    #[derive(Clone, Copy, PartialEq)]
+    enum Sender {
+        Agent,
+        Schedule,
+        Person,
+        Paired,
+    }
+
+    async fn switched_turn(sender: Sender, reopened: bool, worker: bool) {
+        use crate::agentctl::service::{self, desktop::PORT, wrap::wrap_agent_message};
+        use crate::pool::{DESKTOP, desktop_control, on_pool, peer, turn};
+        const TAB: &str = "paired-holder";
+        // The desktop hub holds instance zero for the process lifetime.
+        let dir = tempfile::tempdir().unwrap();
+        const CHILD: &str = "MOMO_TEST_SWITCHED_TURN";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", dir.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        crate::server::registry();
         let (events, _tx, _rx) = crate::server::Events::capture();
-        let ctl = bot_control(&events, PORT, dir.path(), &a);
-        assert!(ctl.switched_home(cwd, &a, &b, None).is_some());
-        ctx.with(|pool| {
-            pool.desktop.as_mut().unwrap().inputs = json!({"prefs":dir.path().join("prefs.json")});
-            let entry = pool.entry_mut("held").unwrap();
-            entry.cwd = Some(cwd.into());
-            entry.session_file = Some(a.clone());
-        });
+        if sender == Sender::Paired {
+            std::fs::write(dir.path().join("remote-peers.json"), json!({"v":1,"peers":[{
+                "deviceId":"paired","name":"Laptop","staticPub":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "nodeId":"node","login":null,"pairedAt":1
+            }]}).to_string()).unwrap();
+        }
+        let mut seen = peer::test_owner(events.clone(), dir.path().into()).await;
+        let a = "/test/held.jsonl";
+        let replacement = dir.path().join("replacement.jsonl");
+        let b = replacement.to_str().unwrap();
+        let ctl = bot_control(&events, PORT, dir.path(), a);
+        ctl.switched_home(dir.path().to_str().unwrap(), a, b, None)
+            .unwrap();
         service::test_register(PORT, ctl.clone());
-        ctx.name_lane("held", Some("live".into()));
-        super::super::page::lane_event(
-            "live",
-            "sidecar.frame",
-            json!({"frame":{"type":"agent_start"}}),
-            None,
-            true,
-            &events,
-        );
-        super::super::page::flush_lane("live");
-        ctx.name_lane("held", None);
+        let profile = dir.path().to_owned();
+        let (answer, origin) = on_pool(Some(DESKTOP), move |ctx| {
+            Box::pin(async move {
+                let ctx = ctx.unwrap();
+                ctx.with(|pool| {
+                    let e = pool.entry_mut(TAB).unwrap();
+                    e.opened_by = reopened.then(|| "parent".into());
+                    e.agent_opened = worker;
+                });
+                let text = if sender == Sender::Agent {
+                    wrap_agent_message("task", "parent", Some("chat"))
+                } else {
+                    "hello".to_owned()
+                };
+                let command = json!({"type":"prompt","message":text});
+                let answer = match sender {
+                    Sender::Agent => {
+                        desktop_control::command(&ctx, TAB, command, sidecar::COMMAND_TIMEOUT).await
+                    }
+                    Sender::Paired => {
+                        let host = crate::ipc::IpcContext {
+                            caller: serde_json::from_value(
+                                json!({"key":"peer","deviceId":"paired"}),
+                            )
+                            .unwrap(),
+                            user_data: Some(profile),
+                        };
+                        crate::ipc::rpc::from_peer(
+                            host,
+                            7,
+                            json!({"tabId":TAB,"command":command}),
+                            "test-turn".into(),
+                        )
+                        .await
+                    }
+                    Sender::Person | Sender::Schedule => {
+                        let ticket = turn::reserve_turn(Some(DESKTOP), 7, Some(TAB.into()))
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        let ticket = if sender == Sender::Person {
+                            ticket.with_page_input()
+                        } else {
+                            ticket
+                        };
+                        ticket
+                            .send(command, sidecar::COMMAND_TIMEOUT, Some(profile), None)
+                            .await
+                    }
+                };
+                for frame in [
+                    json!({"type":"agent_start"}),
+                    json!({"type":"message_end","message":{"role":"user","content":text}}),
+                ] {
+                    let projected = ctx.page_batch(TAB, vec![frame], None);
+                    ctx.feed_events(TAB, &Value::Array(projected))
+                        .await
+                        .unwrap();
+                }
+                (
+                    answer,
+                    ctx.with(|p| p.entry(TAB).unwrap().run_origin.clone()),
+                )
+            })
+        })
+        .await
+        .unwrap();
+        let bot = ctl.bot_named("ada").unwrap();
         service::test_unregister(PORT);
         ctl.host.port().close();
-        let bot = ctl.bot_named("ada").unwrap();
-        assert!(bot.superseded_sessions.is_empty());
-        assert_eq!(bot.sessions, [b, a]);
+        peer::test_close().await;
+        let reply = answer.unwrap();
+        assert_eq!(reply["success"], true, "{reply}");
+        assert_eq!(seen.try_recv().unwrap()["type"], "prompt");
+        assert_eq!(
+            origin.as_ref().map(|o| o.session.as_str()),
+            (sender == Sender::Agent).then_some("chat")
+        );
+        if matches!(sender, Sender::Person | Sender::Paired) && !worker {
+            assert!(bot.superseded_sessions.is_empty());
+            assert_eq!(bot.sessions, [b, a]);
+        } else {
+            assert_eq!(bot.sessions, [b]);
+            assert_eq!(bot.superseded_sessions[a], b);
+        }
+    }
+
+    #[tokio::test]
+    async fn switched_bot_external_agent_turn_keeps_alias_without_an_opener() {
+        switched_turn(Sender::Agent, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_user_turn_in_agent_reopened_tab_detaches() {
+        switched_turn(Sender::Person, true, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_paired_user_turn_in_agent_reopened_tab_detaches() {
+        switched_turn(Sender::Paired, true, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_schedule_keeps_alias() {
+        switched_turn(Sender::Schedule, false, false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_true_worker_keeps_alias() {
+        switched_turn(Sender::Person, true, true).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_original_turn_detaches_even_before_the_next_host_snapshot() {
+        switched_turn(Sender::Person, false, false).await;
     }
 
     #[tokio::test]

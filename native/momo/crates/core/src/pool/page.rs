@@ -1034,9 +1034,6 @@ impl Ctx {
         // Fence old asynchronous releases before viewers can see a new start,
         // even if the new turn is on exactly the same lane.
         if events.iter().any(|e| e["type"] == "agent_start") {
-            // emit_batch just checked the lane owner. The deferred projection can run
-            // after a handoff and must never reopen the replacement lane's session.
-            self.use_bot_chat(tab);
             self.with(|pool| {
                 if let Some(entry) = pool.entry_mut(tab) {
                     entry.page.next_turn();
