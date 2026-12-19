@@ -3085,3 +3085,129 @@ async fn paired_wait_collects_the_verified_answer_when_the_running_worker_finish
         control.host.port().close();
     }
 }
+
+fn disconnected_child(id: u64, link: &str) -> (AgentControl, Asked) {
+    let mut child = desk_tab("v", false);
+    child["status"] = json!("starting");
+    child["busySince"] = json!(1_700_000_000_000u64);
+    if link == "connecting" {
+        child["title"] = json!("");
+    }
+    child["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
+    let mut state = desk_state(vec![child]);
+    state["devices"][0]["state"] = json!(link);
+    state["parents"] = json!({"v":{"callerTabId":"a"}});
+    rig_with(id, state, |method, args, _| match method {
+        "stored" if args["device"] == "d1" => Err("[remote_offline] link down".into()),
+        other => main_of(other, args),
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_list_reports_a_down_link_without_waiting_or_showing_private_content() {
+    for (id, link, args) in [
+        (82930, "offline", json!({})),
+        (82931, "connecting", json!({"device":"Desk"})),
+    ] {
+        let (control, asked) = disconnected_child(id, link);
+        let start = tokio::time::Instant::now();
+        let list = control.run("a", "momo_sessions", args, None).await;
+        control.host.port().close();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "waited {:?}: {}",
+            start.elapsed(),
+            list.text
+        );
+        assert!(
+            !list.is_error
+                && list
+                    .text
+                    .contains(&format!("Desk is {link} (its link is down")),
+            "{}",
+            list.text
+        );
+        assert!(!list.text.contains("Report gap") && !list.text.contains("private cache"));
+        assert!(names(&asked, "stored").is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn board_reports_a_down_link_without_waiting_or_showing_private_content() {
+    let (control, asked) = disconnected_child(82932, "offline");
+    let start = tokio::time::Instant::now();
+    let board = control.review("a").await.unwrap();
+    control.host.port().close();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(1),
+        "waited {:?}: {board}",
+        start.elapsed()
+    );
+    let item = &board["items"][0];
+    assert_eq!(item["tabId"], "v");
+    assert_eq!(item["state"], "running");
+    assert_eq!(item["runningSince"], 1_700_000_000_000u64);
+    assert!(
+        item["step"]
+            .as_str()
+            .unwrap()
+            .contains("Desk is offline (its link is down"),
+        "{board}"
+    );
+    assert!(!item.to_string().contains("Report gap"));
+    assert_eq!(item["answer"], "");
+    assert!(names(&asked, "stored").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_list_checks_a_dropped_link_only_once() {
+    let (control, asked) = disconnected_child(82933, "online");
+    let list = control.run("a", "momo_sessions", json!({}), None).await;
+    control.host.port().close();
+    assert!(
+        !list.is_error && list.text.contains("visibility not confirmed"),
+        "{}",
+        list.text
+    );
+    assert!(!list.text.contains("Report gap") && !list.text.contains("private cache"));
+    assert_eq!(names(&asked, "stored").len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn open_list_checks_a_dropped_link_only_once_even_after_owner_confirmation() {
+    for (id, status) in [(82934, "ready"), (82935, "asleep")] {
+        let mut child = desk_tab("v", false);
+        child["status"] = json!(status);
+        child["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
+        let state = desk_state(vec![child]);
+        let (control, asked) = rig_with(id, state.clone(), move |method, args, port| {
+            match method {
+                "stored" if args["device"] == "d1" => {
+                    return Ok(json!([{"id":DESK_ID,"path":DESK_PATH}]));
+                }
+                "command" if args["command"]["forAgentsSession"] == DESK_PATH => {}
+                "storedMessages" if args["session"]["device"] == "d1" => {}
+                other => return main_of(other, args),
+            }
+            let mut state = state.clone();
+            state["devices"][0]["state"] = json!("connecting");
+            crate::ports::apply_state(port, 40, &state.to_string()).unwrap();
+            Err("[remote_offline] link down".into())
+        });
+        let start = tokio::time::Instant::now();
+        let list = control.run("a", "momo_sessions", json!({}), None).await;
+        control.host.port().close();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "{status}: waited {:?}",
+            start.elapsed()
+        );
+        assert!(
+            !list.is_error && list.text.contains("Desk is connecting (its link is down"),
+            "{}",
+            list.text
+        );
+        assert!(!list.text.contains("Report gap") && !list.text.contains("private cache"));
+        assert_eq!(names(&asked, "stored").len(), 1);
+    }
+}

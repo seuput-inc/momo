@@ -298,6 +298,25 @@ impl AgentControl {
         });
     }
 
+    fn review_row(&self, tab: &ControlTab, running: bool) -> Map<String, Value> {
+        let mut item = Map::new();
+        item.insert("tabId".into(), json!(tab.tab_id));
+        if let Some(device) = tab.device.as_deref().filter(|device| !device.is_empty()) {
+            item.insert("device".into(), json!(device));
+        }
+        for key in ["commitsAhead", "files", "added", "removed", "uncommitted"] {
+            item.insert(key.into(), json!(0));
+        }
+        if running && let Some(since) = tab.busy_since.filter(|since| *since != 0.0) {
+            item.insert("runningSince".into(), js_num(since));
+        }
+        // A stop, close or delete of it is in flight (`momo_session_stop` waits up to `stop_wait_ms`).
+        if self.mem().closing.contains(&tab.tab_id) {
+            item.insert("stopping".into(), json!(true));
+        }
+        item
+    }
+
     /// `#reviewItem`: a child's review item, or None when nothing is left to review: an idle child whose branch
     /// landed (its tip is in the parent's branch or the upstream it tracks) with no uncommitted or untracked file,
     /// which ended well and waits on no answer. A landed child with files left over lists only those files.
@@ -312,13 +331,9 @@ impl AgentControl {
             || waits(tab)
             || !(tab.status.is_up() || tab.status == super::super::types::TabStatus::Asleep);
         let conflict = self.mem().conflicts.get(&tab.tab_id).cloned();
-        let mut item = Map::new();
-        item.insert("tabId".into(), json!(tab.tab_id));
+        let mut item = self.review_row(tab, running);
         if let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) {
             item.insert("sessionPath".into(), json!(path));
-        }
-        if let Some(device) = tab.device.as_deref().filter(|device| !device.is_empty()) {
-            item.insert("device".into(), json!(device));
         }
         item.insert("title".into(), json!(tab.name()));
         item.insert(
@@ -331,9 +346,6 @@ impl AgentControl {
                 "needs-review"
             }),
         );
-        for key in ["commitsAhead", "files", "added", "removed", "uncommitted"] {
-            item.insert(key.into(), json!(0));
-        }
         item.insert(
             "answer".into(),
             json!(
@@ -345,13 +357,6 @@ impl AgentControl {
         );
         if running && let Some(step) = session.step.as_deref().filter(|step| !step.is_empty()) {
             item.insert("step".into(), json!(step));
-        }
-        if running && let Some(since) = tab.busy_since.filter(|since| *since != 0.0) {
-            item.insert("runningSince".into(), js_num(since));
-        }
-        // A stop, close or delete of it is in flight (`momo_session_stop` waits up to `stop_wait_ms`).
-        if self.mem().closing.contains(&tab.tab_id) {
-            item.insert("stopping".into(), json!(true));
         }
         let failed = !running
             && (matches!(
@@ -436,6 +441,16 @@ impl AgentControl {
             .unwrap_or_else(|| json!([])))
     }
 
+    fn cached_usage(&self, tab: &ControlTab) -> Value {
+        let mem = self.mem();
+        let spend = mem.last_spend.get(&tab.tab_id);
+        let mut usage = json!({"cost":js_num(spend.map_or(0.0, |s| s.cost))});
+        if let Some(split) = spend.and_then(|s| s.split) {
+            usage["split"] = json!(split);
+        }
+        usage
+    }
+
     /// What a session runs on and has cost so far (`usageOf`): its model, whole-journal cost and the cost's split.
     async fn usage_of(&self, tab: &ControlTab, session: Option<SessionState>) -> Value {
         let (state, cost, split) = tokio::join!(
@@ -484,8 +499,26 @@ impl AgentControl {
         let rows: Vec<_> = children
             .map(|tab| {
                 join::boxed(async move {
-                    let session = self.session_state(tab).await;
+                    let session = self.session_snapshot(tab).await;
                     let reviewed = self.mem().reviewed.contains_key(&tab.tab_id);
+                    let Some(session) = session else {
+                        // No title, transcript, questions or checkout facts until the owner confirms.
+                        let item = (!reviewed).then(|| {
+                            let mut item = self.review_row(tab, true);
+                            let line = self
+                                .host
+                                .state()
+                                .down_link(tab)
+                                .map(|link| link.down_line())
+                                .unwrap_or_else(|| "visibility not confirmed".to_owned());
+                            item.insert("title".into(), json!(tab.tab_id));
+                            item.insert("state".into(), json!("running"));
+                            item.insert("step".into(), json!(line));
+                            item.insert("answer".into(), json!(""));
+                            Value::Object(item)
+                        });
+                        return (item, self.cached_usage(tab), tab.tab_id.clone());
+                    };
                     let (item, usage) = tokio::join!(
                         async {
                             if reviewed {
@@ -512,6 +545,9 @@ impl AgentControl {
             .collect::<Vec<_>>();
         let caller_usage = async {
             match caller {
+                Some(caller) if self.host.state().down_link(caller).is_some() => {
+                    Some(self.cached_usage(caller))
+                }
                 Some(caller) => {
                     let mut shown = caller.clone();
                     shown.hidden = false;

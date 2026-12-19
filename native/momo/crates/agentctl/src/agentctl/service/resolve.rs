@@ -29,6 +29,13 @@ use crate::agentctl::journal::session_fates::{FateState, FatedSession, SessionFa
 
 const HIDDEN_SESSION: &str = "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.";
 
+/// A listing samples the current link. A read or wait can resume after a blip.
+#[derive(Clone, Copy)]
+pub(super) enum LinkRead {
+    Once,
+    Retry,
+}
+
 /// Only an explicit denial ends a paired result wait immediately. A missing
 /// first-turn file or an unavailable owner cannot authorize any content.
 pub(super) enum VisibilityFailure {
@@ -251,13 +258,19 @@ impl AgentControl {
 
     /// `#overLink`: a read from a paired device that a link drop cut short is made once more when the link is back
     /// (reads only: a prompt or an answer may have arrived before the drop, so those are never repeated).
-    pub async fn over_link<T, F, Fut>(&self, device_id: Option<&str>, mut read: F) -> R<T>
+    pub(super) async fn over_link<T, F, Fut>(
+        &self,
+        mode: LinkRead,
+        device_id: Option<&str>,
+        mut read: F,
+    ) -> R<T>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = R<T>>,
     {
         match read().await {
             Ok(value) => Ok(value),
+            Err(error) if matches!(mode, LinkRead::Once) => Err(error),
             Err(error) => {
                 let device = device_id.and_then(|id| self.host.state().device(id).cloned());
                 let Some(device) = device.filter(|_| error.has_code("remote_offline")) else {
@@ -353,10 +366,16 @@ impl AgentControl {
     /// anything of it is read, the host's agents' listing must list its session as one agents may see. A host that
     /// cannot say so now (offline, its index not read yet, an older host, a session it does not list) fails closed.
     pub async fn host_shows(&self, tab: &ControlTab) -> R<()> {
-        self.check_owner(tab).await.map_err(Into::into)
+        self.check_owner(tab, LinkRead::Retry)
+            .await
+            .map_err(Into::into)
     }
 
-    pub(super) async fn check_owner(&self, tab: &ControlTab) -> Result<(), VisibilityFailure> {
+    pub(super) async fn check_owner(
+        &self,
+        tab: &ControlTab,
+        mode: LinkRead,
+    ) -> Result<(), VisibilityFailure> {
         let Some(device) = tab.device.as_deref() else {
             return Ok(());
         };
@@ -370,7 +389,7 @@ impl AgentControl {
         let handle = super::work::effective_native_handle(tab, path);
         let journal = super::sessions::native_history_ref(path, handle.as_ref());
         let path = journal.as_deref().unwrap_or(path);
-        let rows = self.over_link(Some(device), || self.host.stored_rows(Some(device), None, true))
+        let rows = self.over_link(mode, Some(device), || self.host.stored_rows(Some(device), None, true))
             .await.map_err(|error| unknown(format!(
                 "{where_} could not say whether its user lets agents see this session ({}); nothing was read. Try again in a moment.",
                 error.message()
@@ -390,7 +409,9 @@ impl AgentControl {
     pub async fn stored_shows(&self, row: &StoredSession) -> R<()> {
         let device = row.device.as_deref();
         let rows = self
-            .over_link(device, || self.host.stored_rows(device, None, true))
+            .over_link(LinkRead::Retry, device, || {
+                self.host.stored_rows(device, None, true)
+            })
             .await
             .map_err(|error| {
                 Fail::Tool(format!(
@@ -891,7 +912,7 @@ impl AgentControl {
         }
         let load = |device_id: Option<String>| async move {
             let rows = self
-                .over_link(device_id.as_deref(), || {
+                .over_link(LinkRead::Retry, device_id.as_deref(), || {
                     self.host.stored(device_id.as_deref(), None)
                 })
                 .await;
@@ -1090,7 +1111,7 @@ impl AgentControl {
                 self.reach(home.clone()).await?;
             }
             let rows = self
-                .over_link(row.device.as_deref(), || {
+                .over_link(LinkRead::Retry, row.device.as_deref(), || {
                     self.host.stored(row.device.as_deref(), None)
                 })
                 .await?;

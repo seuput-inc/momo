@@ -19,7 +19,7 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::READ_DEFAULT_MESSAGES;
+use super::{LinkRead, READ_DEFAULT_MESSAGES};
 use crate::agentctl::service::AgentControl;
 use crate::agentctl::service::fail::{R, fail};
 use crate::agentctl::service::js::{cut, len16};
@@ -430,6 +430,7 @@ impl AgentControl {
         let limit = args.limit.unwrap_or(READ_DEFAULT_MESSAGES);
         let asked = self
             .transcript_command(
+                LinkRead::Retry,
                 target,
                 json!({ "type": "get_transcript_page", "fromEnd": true, "limit": LIVE_PAGE }),
             )
@@ -484,6 +485,7 @@ impl AgentControl {
             };
             let response = self
                 .transcript_command(
+                    LinkRead::Retry,
                     target,
                     json!({ "type": "get_transcript_page", "cursor": back, "limit": LIVE_PAGE }),
                 )
@@ -544,7 +546,7 @@ impl AgentControl {
         cursor: &Cursor,
         tab: Option<&ControlTab>,
     ) -> R<String> {
-        let (messages, now, open) = self.stored_read(row).await?;
+        let (messages, now, open) = self.stored_read(LinkRead::Retry, row).await?;
         let limit = args.limit.unwrap_or(READ_DEFAULT_MESSAGES);
         let known = Known {
             source: Source::Saved,
