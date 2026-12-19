@@ -1,5 +1,5 @@
 //! Records as they cross after the last one of the same kind (was `link-events.ts`'s `FieldDelta`, `ItemsDelta`, the
-//! status, read and progress encoders and decoders): only the top-level fields that changed (`set`) and the keys that
+//! read and progress encoders and decoders): only the top-level fields that changed (`set`) and the keys that
 //! went (`unset`), a list among them as its length and the items that differ, at an offset when it moved on (`shift`).
 //! Encoder and decoder each keep the last record and mirror each other because the link is ordered.
 
@@ -13,8 +13,7 @@ pub const DELTA: &str = "~delta";
 const ITEMS: &str = "~items";
 const ITEM_FIELDS: &str = "~fields";
 const READ: &str = "~read";
-/// The `~delta` id of an Autopilot status, and of a read's delta, as the first devices read it.
-const STATUS: &str = "autopilot";
+const RECORD: &str = "record";
 
 /// What the decoder gives for a delta against a record it never held.
 #[derive(Debug, PartialEq)]
@@ -153,7 +152,7 @@ fn items_at(base: &[Value], next: &[Value], shift: usize, fields: bool) -> Map<S
         // A roster's running agent changes its progress each poll and keeps its long assignment: only the fields.
         let value = match (fields, prior, item) {
             (true, Some(Value::Object(prior)), Value::Object(item)) => {
-                json!({ ITEM_FIELDS: Value::Object(diff(STATUS, prior, item)) })
+                json!({ ITEM_FIELDS: Value::Object(diff(RECORD, prior, item)) })
             }
             _ => item.clone(),
         };
@@ -248,7 +247,7 @@ fn record_delta(
     shifts: bool,
     fields: bool,
 ) -> Map<String, Value> {
-    let mut delta = diff(STATUS, base, status);
+    let mut delta = diff(RECORD, base, status);
     if let Some(Value::Object(set)) = delta.get_mut("set") {
         for (key, value) in set.iter_mut() {
             if let (Value::Array(next), Some(Value::Array(before))) = (&*value, base.get(key)) {
@@ -273,49 +272,6 @@ fn patch_record(
         js::set(&mut set, key.clone(), next);
     }
     Ok(patch(base, Some(&set), delta.unset.as_deref()))
-}
-
-/// An Autopilot status after the last one: whole once, then as what changed.
-#[derive(Debug, Default)]
-pub struct StatusEncoder {
-    last: Option<Map<String, Value>>,
-}
-
-impl StatusEncoder {
-    /// The status as it crosses; `None` when it crosses as it is.
-    pub fn encode(&mut self, status: Option<&Value>) -> Option<Value> {
-        let Some(Value::Object(status)) = status else {
-            self.last = None;
-            return None;
-        };
-        let base = self.last.replace(status.clone());
-        base.map(|base| Value::Object(record_delta(&base, status, false, false)))
-    }
-}
-
-/// The inverse of [`StatusEncoder`].
-#[derive(Debug, Default)]
-pub struct StatusDecoder {
-    last: Option<Map<String, Value>>,
-}
-
-impl StatusDecoder {
-    /// The status the host's pool delivered; `Ok(None)` when the wire carries it as it is.
-    pub fn decode(&mut self, wire: Option<&Value>) -> Result<Option<Value>, Unrebuilt> {
-        let delta = as_delta(wire).filter(|delta| delta.id == STATUS);
-        let Some(delta) = delta else {
-            if let Some(Value::Object(status)) = wire {
-                self.last = Some(status.clone());
-            }
-            return Ok(None);
-        };
-        let Some(last) = &self.last else {
-            return Err(Unrebuilt);
-        };
-        let status = patch_record(last, &delta)?;
-        self.last = Some(status.clone());
-        Ok(Some(Value::Object(status)))
-    }
 }
 
 /// A read's answers on one connection: whole once (or when `fresh`), then as a delta of the last one this encoder
@@ -429,14 +385,6 @@ pub fn encoded_read_key(command: &Value) -> Option<(String, &'static str)> {
     let kind = command.get("type").and_then(Value::as_str)?;
     let field = |key| command.get(key);
     match kind {
-        "get_autopilot" => {
-            let key = if field("allCycles") == Some(&Value::Bool(true)) {
-                format!("{kind}:all")
-            } else {
-                kind.into()
-            };
-            Some((key, "autopilotReads"))
-        }
         "get_available_commands" => Some((kind.into(), "listReads")),
         "get_transcript_page"
             if field("fromEnd") == Some(&Value::Bool(true)) && field("cursor").is_none() =>

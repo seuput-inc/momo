@@ -30,8 +30,7 @@ fn note(id: &str, from: &str, from_title: &str, text: &str) -> Value {
 
 impl AgentControl {
     /// One pass's look at a child `caller` opened: tells the opener (and, for an unanswered question, the child)
-    /// what `ChildWatch::step` says is new. Never a session the person typed into, one hidden from agents,
-    /// or an Autopilot run's (those are not `auto_closable`).
+    /// what `ChildWatch::step` says is new. Never a session the person typed into or one hidden from agents.
     pub(super) async fn watch_child(
         &self,
         caller: &ControlTab,

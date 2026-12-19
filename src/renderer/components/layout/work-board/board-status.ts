@@ -7,24 +7,20 @@ import { useT } from "../../../lib/i18n";
 import { useModelWait } from "../../../lib/model-wait";
 import { questionAttentionKind } from "../../../lib/question-inbox";
 import { useReviewOnMount } from "../../../stores/agent-review";
-import { isAutopilotTab, isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
 import { useTabsStore } from "../../../stores/tabs";
 import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
-import { useAutopilotStateText } from "../../autopilot/use-autopilot-state-text";
 import { useTodoFreshness } from "../../chat/dock/TodoFreshness";
 import { boardCounts, liveSubagents, todoBoard, workingSubagents } from "./work-board";
 
-/** What the board's disclosure says while collapsed: the one line a screen reader hears, its pulse and a run's mark. */
-export interface BoardStatus {
-	/** Null while the board has nothing to say (no question, run, plan or running work). */
+/** What the board's disclosure says while collapsed: the one line a screen reader hears and its pulse. */
+interface BoardStatus {
+	/** Null while the board has nothing to say (no question, plan or running work). */
 	label: string | null;
-	/** The label as announced: a run's own words, or a plan with how fresh its list is. */
+	/** The label as announced: a plan with how fresh its list is. */
 	spoken: string | null;
 	state: "waiting" | "working" | "idle";
-	/** An Autopilot run with no question waiting: its rocket stands for it. */
-	run: boolean;
 }
 
 /**
@@ -54,12 +50,6 @@ export function useBoardStatus(): BoardStatus {
 		if (hasOpened) void import("./WorkBoardOpened").catch(() => {});
 	}, [hasOpened]);
 	const questions = useSessionQuestions(runtimeTabId ?? activeTabId);
-	// A run's own words (cycle and area, a pause reason, a quota wait, its end): in an Autopilot tab the board is where
-	// the run is reached.
-	const runText = useAutopilotStateText();
-	const ended = useAutopilotStore(state => isAutopilotTab(state) && state.status.state === "ended");
-	const autopilotState = runText ?? (ended ? t("autopilot.state.ended") : null);
-	const autopilotRunning = useAutopilotStore(state => isLiveAutopilot(state) && state.status.state === "running");
 	const counts = boardCounts({
 		asks: questions.map(questionAttentionKind),
 		childrenWaiting: opened.counts.waiting,
@@ -67,28 +57,20 @@ export function useBoardStatus(): BoardStatus {
 		agents: agents.length,
 		agentsWorking: workingSubagents(agents).length,
 		jobs: jobs.length,
-		turnWorking: turnActive || autopilotRunning,
+		turnWorking: turnActive,
 	});
 	const running = counts.running + counts.childrenRunning;
 	const baseLabel = counts.attention
 		? attentionClause(counts.attention, t)
-		: autopilotState
-			? `${t("autopilot.name")} · ${autopilotState}`
-			: plan
-				? t("workBoard.planProgress", { done: plan.done, total: plan.total })
-				: turnActive
-					? // A request the model has not answered for a while is said as that wait, not "Working…".
-						(modelWait ?? t("workBoard.step.working"))
-					: running > 0
-						? `${t("workBoard.running")} · ${running}`
-						: null;
+		: plan
+			? t("workBoard.planProgress", { done: plan.done, total: plan.total })
+			: turnActive
+				? // A request the model has not answered for a while is said as that wait, not "Working…".
+					(modelWait ?? t("workBoard.step.working"))
+				: running > 0
+					? `${t("workBoard.running")} · ${running}`
+					: null;
 	const spoken =
-		baseLabel === null
-			? null
-			: autopilotState && counts.needs === 0
-				? `${t("autopilot.name")} · ${autopilotState}`
-				: plan && freshness?.summary
-					? `${baseLabel} · ${freshness.summary}`
-					: baseLabel;
-	return { label: baseLabel, spoken, state: counts.pulse, run: autopilotState !== null && counts.needs === 0 };
+		baseLabel === null ? null : plan && freshness?.summary ? `${baseLabel} · ${freshness.summary}` : baseLabel;
+	return { label: baseLabel, spoken, state: counts.pulse };
 }

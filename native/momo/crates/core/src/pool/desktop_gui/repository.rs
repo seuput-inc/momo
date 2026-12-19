@@ -1,8 +1,8 @@
 //! Keep command names, checkout roots, process arguments and credentials on the host.
 use super::{Fault, R, Value, desktop_launch, json};
 use crate::{
-    autopilot::checkout,
     git::{branches, project::default_git_runner, read, run::Git, worktree},
+    pool::checkout,
     server::{Events, Scope},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -375,13 +375,7 @@ pub(super) async fn checkout(ctx: &super::Ctx, tab: &str, cwd: &str, cmd: &Value
     let step = if creating { "create" } else { "prepare" };
     let work = async {
         if creating {
-            create(
-                &events,
-                cwd,
-                cmd,
-                super::super::desktop_autopilot::recorded_folders().await?,
-            )
-            .await
+            create(&events, cwd, cmd, checkout::recorded_folders().await?).await
         } else {
             prepare(&events, cwd, cmd).await
         }

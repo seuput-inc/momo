@@ -4,7 +4,7 @@ use super::{
     Ctx, DESKTOP, IPC, PORT, R, ToolOutcome, desktop, no_desktop, on_pool, refresh, runtime,
     service, stored,
 };
-use crate::pool::{self, PageTarget, desktop_autopilot, windows::Acquire};
+use crate::pool::{self, PageTarget, windows::Acquire};
 use crate::remote::devices::{host_call, tab::is_item_tab};
 use crate::server::{Call, Fault, Scope};
 use crate::sidecar::LocalCommand;
@@ -451,37 +451,6 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
                 .await?,
             );
         }
-        "beforeFirstPrompt" => {
-            desktop_autopilot::before_first_prompt(args["child"].clone()).await?
-        }
-        "autopilot.start" | "autopilot.stop" | "autopilot.status" | "autopilot.plan" => {
-            let source = args["sourceTabId"].as_str().unwrap_or(tab);
-            let request = match method {
-                "autopilot.start" => {
-                    let mut options = args["options"].clone();
-                    options["type"] = json!("set_autopilot");
-                    options["action"] = json!("start");
-                    options
-                }
-                "autopilot.stop" => {
-                    json!({"type":"set_autopilot","action":if args["now"]==true{"abort"}else{"stop"}})
-                }
-                _ => json!({"type":"get_autopilot"}),
-            };
-            let data = success(
-                desktop_autopilot::command(window(ctx, source)?, source.into(), request).await?,
-            )?;
-            if method == "autopilot.plan" {
-                return Ok(json!({"defaultBranch":data["branches"]["defaultBranch"]}));
-            }
-            if method == "autopilot.start"
-                && !runtime::is_outside(caller)
-                && let Some(child) = data["tabId"].as_str()
-            {
-                ctx.set_tab_opener(child, Some(caller)).await?;
-            }
-            return Ok(data);
-        }
         "mergeBranch" | "removeSafeWorktree" if args["device"].is_null() => {
             if let Some(path) = args["session"].as_str() {
                 pool::windows_lifecycle::exited(DESKTOP, path, None).await?;
@@ -651,8 +620,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         .get("workerRoute")
         .map(|r| r["role"].as_str().unwrap_or("worker").to_owned());
     let opener =
-        (!runtime::is_outside(caller) && request["join"] != true && request.get("tag").is_none())
-            .then(|| caller.to_owned());
+        (!runtime::is_outside(caller) && request["join"] != true).then(|| caller.to_owned());
     if request["sessionPath"].is_string() || device.is_some() && effect.is_none() {
         if request["itemOpen"].is_object() || request["worktree"].is_object() {
             return Err(unsupported("a worktree without a new managed worker"));
@@ -802,7 +770,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
             )
             .await?
         } else {
-            desktop_autopilot::create_agent(&input).await?
+            pool::create_agent(&input).await?
         };
         let binding: crate::git::branches::WorktreeRef =
             serde_json::from_value(made.clone()).map_err(Fault::invalid_params)?;
@@ -878,7 +846,7 @@ pub(in crate::pool) async fn discard(ctx: &Ctx, worktree: &Value) -> R<Value> {
         .await
         .ok_or_else(|| unsupported("git"))?;
     let git = Git::new(runner, Scope::detached());
-    let _lock = crate::autopilot::checkout::lock(&tree.base_cwd).await;
+    let _lock = pool::checkout::lock(&tree.base_cwd).await;
     let Some(checked) = branches::discard_check(&git, &tree).await? else {
         return Ok(Value::Null);
     };

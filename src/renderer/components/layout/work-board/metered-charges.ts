@@ -1,12 +1,10 @@
 /**
- * What each metered provider charged a session, read from the bridge's `session_spend`: the rows of the work board's
- * money items (SessionSpendLine.tsx) and of the Autopilot head's tooltip (AutopilotBoard.tsx). Apart from
- * `lib/spend.ts` because both users load after the first screen.
+ * What each metered provider charged a session, read from the bridge's `session_spend`.
  */
 import type { SessionSpend } from "../../../../../resources/gui-bridge/model-setup-contracts";
 import { formatCost } from "../../../lib/format";
 
-export interface ProviderCharge {
+interface ProviderCharge {
 	provider: string;
 	/** Stock's display name ("OpenRouter"); an older host sent none, so the id stands in. */
 	name: string;
@@ -15,10 +13,10 @@ export interface ProviderCharge {
 }
 
 /** The metered providers' charges, the largest first, and the subscriptions' estimate summed apart: never one sum. */
-export function splitSpend(spend: SessionSpend | null): { charged: ProviderCharge[]; estimated: number } {
+export function splitSpend(spend: SessionSpend): { charged: ProviderCharge[]; estimated: number } {
 	const charged: ProviderCharge[] = [];
 	let estimated = 0;
-	for (const [provider, row] of Object.entries(spend?.providers ?? {})) {
+	for (const [provider, row] of Object.entries(spend.providers ?? {})) {
 		if (row.billing === "metered" && row.cost > 0)
 			charged.push({ provider, name: row.name || provider, cost: row.cost, today: row.today });
 		else if (row.billing === "subscription" && row.cost > 0) estimated += row.cost;

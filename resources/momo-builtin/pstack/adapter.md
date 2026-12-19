@@ -11,7 +11,7 @@ Translate Cursor playbooks as follows:
 - `AskQuestion` → `ask`. If unavailable, decide, record the assumption and continue.
 - todolist → `todo` (see Routing gate). `/skill-name` → read `skill://<name>`; tell the user `/skill:<name>`. Report a missing skill and continue without it.
 - Model roles: `@task` for code delegates, `@slow` for judgment, prose and the hardest change, `@smol` for light research. Use a different model family for judges and cross-checks (`advisor` or another configured provider).
-- `/loop` is TUI-only. Goal mode or Autopilot wakes the session; wait for events with `wait` or `gh_run_watch`.
+- `/loop` is TUI-only. Goal mode wakes the session; wait for events with `wait` or `gh_run_watch`.
 - Work through Momo update/relaunch countdowns: the turn, commands and subagents resume automatically. Pause safely only for an explicit pause, going offline, an omp restart you initiate, or compaction.
 - Transcripts: `momo_sessions` and `momo_session_read` read `~/.omp/agent/sessions/<cwd-slug>/<timestamp>_<id>.jsonl`.
 - PRs: `gh` or `github`. For repos that push straight to main, use small ordered conventional commits, no PR.
@@ -72,15 +72,3 @@ Delegation is off: there is no `task` tool. Do all steps yourself in order, read
 - Give consumer and maintainer impact before implementation details.
 - Link or cite only what you produced or read this session, including transcripts.
 - Give evidence or a label (measured, inferred, guess) in the same sentence as the claim. Run checks yourself when you can.
-
-## Autopilot
-
-Momo Autopilot protocol and its HARD LIMITS outrank every playbook. No `ask` or human mid-cycle: decide and record assumptions in the cycle summary.
-- Bug → skill://poteto-mode/playbooks/bug-fix.md: reproduce at runtime; land the failing test before the fix.
-- Race, ordering, retry, lease or state-machine bug, or "can this never happen?" → read skill://momo-formal-verify before fixing or answering.
-- Improve a metric → skill://poteto-mode/playbooks/hillclimb.md: one metric, one hypothesis per loop, one commit per accepted win.
-- Long item → skill://poteto-mode/playbooks/autonomous-run.md: make the checkable end condition the cycle's `verify`.
-- Resume or hand over → skill://poteto-mode/playbooks/session-pickup.md; stop cleanly → skill://poteto-mode/playbooks/pause-safely.md.
-- Before `end`, check the real artifact, not a proxy: skill://principle-prove-it-works. For long runs keep a decision trail: skill://show-me-your-work.
-- Do not use babysit, shipping, autopilot-full, autopilot-stack, opening-a-pr or worktree-cleanup: pushing, PRs, merging and cleanup belong to the Autopilot runtime and its limits.
-- Style: small boring diffs (skill://principle-laziness-protocol), no narration comments (skill://no-comments).

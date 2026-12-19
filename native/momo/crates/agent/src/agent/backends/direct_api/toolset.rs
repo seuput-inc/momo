@@ -29,7 +29,6 @@ struct Profile {
     disabled: bool,
     bot: bool,
     scoped: Option<crate::agent::types::TurnPermissionScope>,
-    autopilot: bool,
 }
 
 impl Profile {
@@ -117,7 +116,6 @@ impl Toolset {
             disabled: spec.disable_tools,
             bot: spec.bot_coordinator,
             scoped: input.permission_scope,
-            autopilot: input.autopilot_guard.is_some(),
         };
         if self.profile == Some(profile)
             && self
@@ -131,7 +129,7 @@ impl Toolset {
         let mut loaded = self.loaded.relock();
         // The local budget has no MCP schemas yet. Stop or a restricted turn can
         // skip discovery entirely, so only a completed listing may prune those names.
-        if !profile.read_only && profile.scoped.is_none() && !profile.autopilot {
+        if !profile.read_only && profile.scoped.is_none() {
             loaded.retain(|name, _| {
                 (spec.user_mcp.is_some() && name.starts_with("mcp__"))
                     || self.catalog_names.contains(name)
@@ -151,9 +149,6 @@ impl Toolset {
                 || input
                     .permission_scope
                     .is_some_and(|scope| !permission_scope::offers(scope, name))
-                || input.autopilot_guard.as_ref().is_some_and(|g| {
-                    permission_scope::autopilot_refusal(g, name, &Value::Null).is_some()
-                })
                 || (name == "momo_a2ui"
                     && matches!(profile.role, Role::Worker | Role::Review | Role::FastHelper))
             {
@@ -328,7 +323,6 @@ mod tests {
 
     #[test]
     fn ptc_is_primary_for_coordinators_deferred_for_chat_and_unavailable_under_restrictions() {
-        use crate::autopilot::guard::{AutopilotShipLevel, AutopilotToolGuard};
         let mut catalog = builtin_tool_schemas(true);
         let mut plan = catalog[0].clone();
         plan.name = "momo_ptc".into();
@@ -360,16 +354,6 @@ mod tests {
         restricted(&spec, &turn);
         spec.approval_mode = ApprovalMode::FullAccess;
         turn.permission_scope = Some(TurnPermissionScope::MemoryUpkeep);
-        restricted(&spec, &turn);
-        turn.permission_scope = None;
-        turn.autopilot_guard = Some(AutopilotToolGuard {
-            root: "/repo".into(),
-            role: "parent".into(),
-            ship_level: AutopilotShipLevel::Local,
-            release_open: false,
-            remote: "origin".into(),
-            default_branch: "main".into(),
-        });
         restricted(&spec, &turn);
     }
 

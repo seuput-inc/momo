@@ -109,7 +109,6 @@ it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
 			workspace: null,
 			titleOf: session => session.title ?? "",
 			hasContent: () => true,
-			runOf: () => null,
 			archived: new Set(),
 			nested: new Set(),
 			order: { pinnedSessions: [], pinnedGroups: [], groupOrder: [], sessionOrder: () => undefined },

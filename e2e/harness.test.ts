@@ -4,7 +4,7 @@ import { openSessionMode } from "./harness";
 
 vi.mock("@playwright/test", () => ({ expect: () => ({ toBeVisible: vi.fn() }) }));
 
-it.each([true, false])("counts every tap to open Autopilot with drawer=%s", async drawer => {
+it.each([true, false])("counts every tap to open Goal with drawer=%s", async drawer => {
 	const button = (visible: boolean) => ({
 		first() {
 			return this;
@@ -24,6 +24,6 @@ it.each([true, false])("counts every tap to open Autopilot with drawer=%s", asyn
 		locator: (selector: string) => (selector.includes("data-command-center-entry") ? entry : palette),
 	} as unknown as Page;
 	const tap = vi.fn(async (_target: Locator) => {});
-	await openSessionMode(page, "autopilot", tap);
+	await openSessionMode(page, "goal", tap);
 	expect(tap.mock.calls.map(([target]) => target)).toEqual(drawer ? [menu, entry, command] : [entry, command]);
 });

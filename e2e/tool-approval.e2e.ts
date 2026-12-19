@@ -7,8 +7,8 @@ import { exitApp, launchApp, recordsOfType } from "./harness";
 
 // Stock's tool approval for a prompt the approval mode raised (`requestApproval` over RPC: Approve, "Approve <tool>
 // for this session", Deny) reaches the app from the omp as the approval card, the title bar says the session needs
-// approval, and the session option reaches the omp verbatim. The card's choices, digits and the agent/Autopilot
-// answers are component- and unit-tested (ExtensionDialog.test.tsx, service.test.ts, autopilot-approver.test.ts);
+// approval, and the session option reaches the omp verbatim. The card's choices, digits and the agent
+// answers are component- and unit-tested (ExtensionDialog.test.tsx, service.test.ts);
 // the shape itself is pinned to the installed omp by src/main/tool-approval-stock.test.ts.
 
 let app: ElectronApplication;

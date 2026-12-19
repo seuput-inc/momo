@@ -571,8 +571,8 @@ The review found that the new removal path re-derived its own checks and dropped
 rebuilt on nine principles, and every row is closed by that structure (the table is in the worker report):
 
 1. **One strict removal** (`disk/removal.rs`): every path that deletes a worktree goes through it; it reuses
-   `git/worktree.rs` (`registered_linked`, `removal_risk`, `hidden_changes`) and lets git remove the folder
-   (`git worktree remove`). An unknown fact keeps the workspace.
+   `git/worktree.rs` (`registered_linked`, `holds_submodules`, `hidden_changes`) and, with `Protect::All`,
+   `disk::local_files::unsaved`. Git removes the folder (`git worktree remove`). An unknown fact keeps the workspace.
 2. **Orca's evaluator, ported** (`disk/cleanup.rs` `merge_evidence`, `default_base`): merged and unchanged against the
    repository's default branch. Differences that remain are listed below.
 3. **Identity pinned between check and act** (`Identity`, `Approval`): the decision carries path, git dir, HEAD,
@@ -637,8 +637,8 @@ Each blocker has a test that failed at `fb676b0` and passes after its fix (Rust:
   work their decision read. An exit approves only what its prompt accepted, a forced close only the uncommitted changes
   and own commits it read; ignored files, submodules, a saved branch and a checkout switched off the tab's branch keep
   it. A session branch goes with `update-ref -d` at its base commit, only while another ref holds that commit. Any
-  gitlink in the index (initialized or not) counts as a submodule. Autopilot's child cleanup goes through it too
-  (`remove_clean`). Still outside: the sparse checkout's rollback of a worktree the same request made moments before
+  gitlink in the index (initialized or not) counts as a submodule.
+  Still outside: the sparse checkout's rollback of a worktree the same request made moments before
   with `--no-checkout` (`add_worktree`), which holds nothing anyone wrote.
 - **B2**: content evidence compares patches with `patch-id --verbatim` (white space counts), per commit and as a
   squash; `git cherry` is no longer used.

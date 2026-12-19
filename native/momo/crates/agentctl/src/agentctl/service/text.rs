@@ -4,14 +4,14 @@
 
 use std::collections::HashSet;
 
-use serde_json::{Map, Value, json};
+use serde_json::Value;
 
 use super::fail::{Fail, R, fail};
-use super::js::{cut, len16, number, one_line, slice16, tail16, trim, trim_end};
+use super::js::{cut, len16, number, one_line, tail16, trim, trim_end};
 use super::types::{
-    AgentMessage, AutopilotArgs, AutopilotStart, Block, Content, ControlAsk, ControlTab,
-    MergePrediction, MessagesPage, OpenElsewhere, RunStatus, ScheduleRow, ScheduleRun,
-    StoredSession, StoredWork, TabStatus, Tool, UiRequest, WorktreeSetupReport,
+    AgentMessage, Block, Content, ControlAsk, ControlTab, MergePrediction, MessagesPage,
+    OpenElsewhere, ScheduleRow, ScheduleRun, StoredSession, StoredWork, TabStatus, Tool, UiRequest,
+    WorktreeSetupReport,
 };
 use super::wrap::{
     AGENT_CARD_PREFIX, AGENT_SCHEDULE_PREFIX, agent_task_title, dispatch_mark, parse_agent_message,
@@ -281,7 +281,6 @@ pub fn mutates(tool: Tool, args: &Value) -> bool {
         | Tool::App
         | Tool::GenerateImage => true,
         Tool::Schedule => action != Some("list"),
-        Tool::Autopilot => action != Some("status"),
         Tool::Bot => !matches!(
             action,
             Some("list" | "offer" | "connectors" | "offer_connector")
@@ -457,7 +456,7 @@ pub fn in_use_refusal(tab: &ControlTab, flags: StopFlags) -> String {
         "it is in the user's view and you did not open it"
     };
     format!(
-        "{}: {why}, and your current turn was not started by the user's own message (another agent's message, a report, a schedule or Autopilot started it): {outcome}. Only a turn the user's own message starts may stop, close or delete it; ask the user.",
+        "{}: {why}, and your current turn was not started by the user's own message (another agent's message, a report or a schedule started it): {outcome}. Only a turn the user's own message starts may stop, close or delete it; ask the user.",
         label(tab)
     )
 }
@@ -560,258 +559,6 @@ pub fn schedule_runs_text(row: &ScheduleRow, runs: &[ScheduleRun]) -> String {
         lines.push(format!(
             "- {} {} ({trigger}){ended}{error}{detail}",
             run.started_at, run.status
-        ));
-    }
-    lines.join("\n")
-}
-
-/// A path without trailing separators (a root stays as it is).
-pub fn trim_separators(path: &str) -> String {
-    let trimmed = path.trim_end_matches(['/', '\\']);
-    let drive = trimmed.len() == 2
-        && trimmed.as_bytes()[0].is_ascii_alphabetic()
-        && trimmed.as_bytes()[1] == b':';
-    if trimmed.is_empty() || drive {
-        path.to_owned()
-    } else {
-        trimmed.to_owned()
-    }
-}
-
-/// `momo_autopilot`'s ship levels as the start sheet's presets.
-fn ship_preset(ship: &str) -> &'static str {
-    match ship {
-        "push" => "push",
-        "release" => "release",
-        _ => "local",
-    }
-}
-
-/// `momo_autopilot start` arguments as the start sheet's options, with the level always named (never Automatic).
-pub fn start_options(args: &AutopilotArgs, ship: &str) -> Map<String, Value> {
-    let AutopilotArgs::Start(start) = args else {
-        return Map::new();
-    };
-    let AutopilotStart {
-        guide,
-        branch,
-        advanced,
-        ..
-    } = &**start;
-    let advanced = advanced.clone().unwrap_or_default();
-    let mut policy = Map::new();
-    if let Some(remote) = advanced.remote.as_ref().filter(|remote| !remote.is_empty()) {
-        policy.insert("remote".into(), json!(remote));
-    }
-    if let Some(cadence) = advanced.cadence {
-        policy.insert(
-            "autoRelease".into(),
-            json!({ "on": true, "cadence": { "kind": "every", "n": cadence } }),
-        );
-    }
-    let mut options = Map::new();
-    options.insert("preset".into(), json!(ship_preset(ship)));
-    if !policy.is_empty() {
-        options.insert("ship".into(), Value::Object(policy));
-    }
-    if let Some(guide) = guide.as_ref().filter(|guide| !guide.is_empty()) {
-        options.insert("guide".into(), json!(guide));
-    }
-    if let Some(branch) = branch {
-        options.insert(
-            "branch".into(),
-            match branch {
-                super::types::AutopilotBranch::New { name } => match name {
-                    Some(name) => json!({ "kind": "new", "name": name }),
-                    None => json!({ "kind": "new" }),
-                },
-                super::types::AutopilotBranch::Existing { name } => {
-                    json!({ "kind": "existing", "name": name })
-                }
-            },
-        );
-    }
-    if let Some(focus) = &advanced.focus {
-        options.insert("focus".into(), json!(focus));
-    }
-    if let Some(limits) = &advanced.limits {
-        let mut map = Map::new();
-        for (key, value) in [
-            ("tokens", limits.tokens),
-            ("minutes", limits.minutes),
-            ("cycles", limits.cycles),
-            ("usd", limits.usd),
-        ] {
-            if let Some(value) = value {
-                map.insert(key.into(), json!(value));
-            }
-        }
-        options.insert("limits".into(), Value::Object(map));
-    }
-    options
-}
-
-fn verify_text(verify: &Value) -> String {
-    match verify {
-        Value::String(text) => text.clone(),
-        Value::Null => "undefined".to_owned(),
-        other => other.to_string(),
-    }
-}
-
-/// A run's state as a short report for the agent.
-pub fn describe_run(tab_id: &str, title: &str, status: &RunStatus) -> String {
-    let reason = match status.reason.as_deref().filter(|reason| !reason.is_empty()) {
-        Some(reason) => format!(
-            " ({reason}{})",
-            status
-                .detail
-                .as_deref()
-                .filter(|detail| !detail.is_empty())
-                .map_or_else(String::new, |detail| format!(": {}", one_line(detail, 160)))
-        ),
-        None => String::new(),
-    };
-    let title_part = if title.is_empty() {
-        String::new()
-    } else {
-        format!(" \"{}\"", one_line(title, 80))
-    };
-    let mut lines = vec![format!(
-        "Autopilot run {tab_id}{title_part}: {}{reason}; cycle {}.",
-        status.state.as_deref().unwrap_or("unknown"),
-        number(status.cycle.unwrap_or(0.0))
-    )];
-    if let Some(branch) = status.branch.as_deref().filter(|branch| !branch.is_empty()) {
-        let target = status
-            .target
-            .as_deref()
-            .filter(|target| !target.is_empty())
-            .map_or_else(String::new, |target| format!(", pushes to {target}"));
-        lines.push(format!(
-            "branch {branch}, base {}{target}, worktree {}",
-            status.base_branch.as_deref().unwrap_or("?"),
-            status.root.as_deref().unwrap_or("?")
-        ));
-    }
-    let policy = status
-        .ship
-        .as_ref()
-        .and_then(|ship| ship.policy.as_ref())
-        .or_else(|| {
-            status
-                .settings
-                .as_ref()
-                .and_then(|settings| settings.ship.as_ref())
-        });
-    if let Some(policy) = policy {
-        let level = if policy.auto_release.on {
-            "release"
-        } else if policy.auto_push {
-            "push"
-        } else {
-            "commit"
-        };
-        lines.push(format!("ship level {level}, remote {}", policy.remote));
-    }
-    lines.push(match &status.now {
-        Some(now) => format!(
-            "now: cycle {}{}{}",
-            number(now.n),
-            now.area
-                .as_deref()
-                .filter(|area| !area.is_empty())
-                .map_or_else(String::new, |area| format!(" [{area}]")),
-            now.title
-                .as_deref()
-                .filter(|title| !title.is_empty())
-                .map_or_else(String::new, |title| format!(
-                    " \"{}\"",
-                    one_line(title, 100)
-                ))
-        ),
-        None => "now: between cycles".to_owned(),
-    });
-    lines.push(format!(
-        "red streak {}",
-        number(status.red_streak.unwrap_or(0.0))
-    ));
-    let commit = status.cycles.iter().rev().find(|cycle| {
-        cycle
-            .commit
-            .as_deref()
-            .is_some_and(|commit| !commit.is_empty())
-            && !cycle.reverted
-    });
-    lines.push(match commit {
-        Some(cycle) => format!(
-            "last commit {} (cycle {}, \"{}\", verify {})",
-            slice16(cycle.commit.as_deref().unwrap_or(""), 0, 9),
-            number(cycle.n),
-            one_line(&cycle.title, 80),
-            verify_text(&cycle.verify)
-        ),
-        None => "last commit: none yet".to_owned(),
-    });
-    let push = status
-        .ship
-        .as_ref()
-        .and_then(|ship| ship.queue.iter().rev().find(|item| item.kind == "push"));
-    lines.push(match push {
-        Some(item) => format!(
-            "last push {}{}{}",
-            item.state,
-            item.sha
-                .as_deref()
-                .filter(|sha| !sha.is_empty())
-                .map_or_else(String::new, |sha| format!(" {}", slice16(sha, 0, 9))),
-            item.detail
-                .as_deref()
-                .filter(|detail| !detail.is_empty())
-                .map_or_else(String::new, |detail| format!(
-                    " ({})",
-                    one_line(detail, 100)
-                ))
-        ),
-        None => "last push: none yet".to_owned(),
-    });
-    lines.push(
-        match status.ship.as_ref().and_then(|ship| ship.release.as_ref()) {
-            Some(release) => format!(
-                "last release {} {}{}",
-                release.version,
-                release.state,
-                release
-                    .run_url
-                    .as_deref()
-                    .filter(|url| !url.is_empty())
-                    .map_or_else(String::new, |url| format!(" {url}"))
-            ),
-            None => "last release: none yet".to_owned(),
-        },
-    );
-    let children = status
-        .children
-        .iter()
-        .filter(|child| child.status == "running")
-        .count();
-    if children > 0 {
-        lines.push(format!("{children} child session(s) running"));
-    }
-    if status.state.as_deref() == Some("paused") {
-        lines.push(
-            "It does not continue by itself: the user resumes it on the Autopilot screen.".into(),
-        );
-    }
-    if status.state.as_deref() == Some("waiting_quota") {
-        let at = status
-            .quota_reset_at
-            .filter(|at| *at != 0.0)
-            .map_or_else(String::new, |at| {
-                format!(" at {}", crate::aimemory::value::iso(at.max(0.0) as u64))
-            });
-        lines.push(format!(
-            "It waits for the account's usage limit and goes on by itself{at}."
         ));
     }
     lines.join("\n")
@@ -1860,6 +1607,7 @@ pub fn elsewhere(holder: Option<String>, work: Option<StoredWork>) -> OpenElsewh
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn tool_activity_label_shortens_traversal_and_home_paths() {

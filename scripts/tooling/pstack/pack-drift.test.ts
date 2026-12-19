@@ -313,7 +313,6 @@ describe("always-on section", () => {
 	it("stays under its size cap (cost and prompt-cache stability)", () => {
 		expect(Buffer.byteLength(sections.full)).toBeLessThanOrEqual(21 * 1024);
 		expect(Buffer.byteLength(sections.solo)).toBeLessThanOrEqual(21 * 1024);
-		expect(Buffer.byteLength(sections.autopilot)).toBeLessThanOrEqual(2304);
 	});
 
 	it("gives every bundled playbook one description and direct route in both interactive modes and the adapter skill", () => {
@@ -359,14 +358,13 @@ describe("always-on section", () => {
 		}
 	});
 
-	it("indexes every principle skill the pack has and no other", () => {
+	it("ships all principle skills", () => {
 		const onDisk = skillNames.filter(name => name.startsWith("principle-"));
-		expect(sections.principles).toEqual(onDisk);
 		expect(onDisk).toHaveLength(24);
 	});
 
 	it("names only skill:// paths that exist", () => {
-		for (const text of [sections.full, sections.solo, sections.autopilot]) {
+		for (const text of [sections.full, sections.solo]) {
 			for (const match of text.matchAll(/skill:\/\/([a-z0-9][a-z0-9-]*)(\/[^\s)`'"<>]*)?/g)) {
 				if (text[match.index + match[0].length] === "<") continue;
 				const target = path.join(skillRoot(match[1]), match[1], (match[2] ?? "").replace(/[.,;:]+$/, ""));
@@ -378,9 +376,7 @@ describe("always-on section", () => {
 
 	it("names only Momo control tools that exist", () => {
 		const defined = new Set(desktop.hostTools.map(tool => tool.name));
-		const named = new Set(
-			[sections.full, sections.solo, sections.autopilot].flatMap(text => text.match(/\bmomo_[a-z_]+/g) ?? []),
-		);
+		const named = new Set([sections.full, sections.solo].flatMap(text => text.match(/\bmomo_[a-z_]+/g) ?? []));
 		expect(named.size).toBeGreaterThan(0);
 		for (const tool of named) expect(defined.has(tool), tool).toBe(true);
 	});

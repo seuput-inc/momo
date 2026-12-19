@@ -15,20 +15,6 @@ use serde_json::Value;
 
 pub use super::shell_commands::read_only_command;
 use super::types::TurnPermissionScope;
-use crate::autopilot::guard::AutopilotToolGuard;
-
-/// A plan can launch sessions or merge outside the guarded worktree. Keep it out of both
-/// the Direct API catalog and actual calls for a turn with an Autopilot guard.
-pub(crate) fn autopilot_refusal(
-    guard: &AutopilotToolGuard,
-    tool: &str,
-    input: &Value,
-) -> Option<String> {
-    if tool == "momo_ptc" {
-        return Some("Blocked by autopilot: momo_ptc can act outside the worktree.".into());
-    }
-    guard.tool_refusal(tool, input)
-}
 
 const POLICY_JSON: &str =
     include_str!("../../../../../../resources/gui-bridge/turn-scope-policy.json");

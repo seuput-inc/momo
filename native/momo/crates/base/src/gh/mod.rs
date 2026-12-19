@@ -2,7 +2,7 @@
 //! `parsePrUnifiedDiff`, `rollupChecks`, `rollupCounts`), the GitHub center (`center.rs`, was `github.ts`'s
 //! operations), the GitHub sign-in's gh and git runs (`auth.rs`, was `src/main/github-auth/cli.ts`) and a routine's
 //! GitHub reads (`routines/github.rs`) run their whole sequence of gh and git runs here, each one request. Desktop
-//! sessions and autopilot use the native runners. Main can still reach gh through the two contracts `exec.ts` had:
+//! sessions use the native runners. Main can still reach gh through the two contracts `exec.ts` had:
 //! `gh.run` (`gh()`: stdout as text, a failure on a non-zero exit or a cut output) and `gh.text` (`ghText()`: 30 s,
 //! every exit code answered).
 //!
@@ -382,24 +382,6 @@ impl Tools {
 pub async fn session_pull_request(cwd: &str, branch: &str) -> Result<serde_json::Value, Fault> {
     let tools = Tools::desktop(Scope::detached(), true).await;
     let result = pr::for_branch(&tools, cwd, branch).await.and_then(to_value);
-    tools.gh.answer(result)
-}
-
-/// Autopilot's ship step through `gh.prCreate`, with the same repository guard,
-/// request budget and cancellation scope as the step's other Git operations.
-pub async fn create_pull_request(
-    cwd: &str,
-    input: serde_json::Value,
-    scope: Scope,
-) -> Result<serde_json::Value, Fault> {
-    let input = serde_json::from_value(input).map_err(Fault::invalid_params)?;
-    let tools = Tools::desktop(scope, false).await;
-    let result = match github_only(&tools, cwd).await {
-        Ok(()) => pr::create(&tools, cwd, &input, 110_000)
-            .await
-            .and_then(to_value),
-        Err(fault) => Err(fault),
-    };
     tools.gh.answer(result)
 }
 

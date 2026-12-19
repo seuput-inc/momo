@@ -11,7 +11,7 @@
  * Every control in it is at least 40 px tall (`[data-sheet-kind="work-rail"]`, composer.css). It opens with the focus
  * on the sheet itself, never on its first control. Loaded on the rail's first tap.
  */
-import { type MouseEvent, useCallback, useEffect, useState } from "react";
+import { type MouseEvent, useCallback, useState } from "react";
 import type { Bot } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
 import { useWorkBoardStore } from "../../../stores/work-board";
@@ -25,24 +25,10 @@ import { BoardMeters, type BoardSheet, WorkBoard } from "../work-board/WorkBoard
  * The board's part of the sheet, on its summary: Needs you listed, every other zone one line. The zones opened are
  * this open's alone (the sheet unmounts when it closes); the docked folds are read, never written, as in the strip.
  */
-function SheetBoard({
-	kind,
-	pane,
-	reveal,
-	onAct,
-}: {
-	kind: BoardSheet;
-	pane: HTMLElement;
-	reveal: number;
-	onAct: () => void;
-}) {
-	// A sheet a reveal opened ("show the run") starts on the run's zone.
-	const [zones, setZones] = useState<ZoneOpen>(() => (reveal > 0 ? { autopilot: true } : {}));
+function SheetBoard({ kind, pane, onAct }: { kind: BoardSheet; pane: HTMLElement; onAct: () => void }) {
+	const [zones, setZones] = useState<ZoneOpen>({});
 	// The docked board's folds as the rail read them before this open (`SummaryLine` hydrates them).
 	const [folded] = useState(() => useWorkBoardStore.getState().collapsed);
-	useEffect(() => {
-		if (reveal > 0) setZones(previous => ({ ...previous, autopilot: true }));
-	}, [reveal]);
 	const setZone = useCallback((id: keyof ZoneOpen, value: boolean) => {
 		setZones(previous => ({ ...previous, [id]: value }));
 	}, []);
@@ -66,19 +52,16 @@ export default function WorkRailSheet({
 	open,
 	onClose,
 	pane,
-	reveal = 0,
 }: {
 	bot: Bot | undefined;
 	open: boolean;
 	onClose: () => void;
 	/** The session pane the rail sits in: where a board row finds the card it leads to. */
 	pane: HTMLElement;
-	/** Moves once per "show the run" meant for this pane. */
-	reveal?: number;
 }) {
 	const t = useT();
 	const meters = <BoardMeters sheet />;
-	const board = <SheetBoard kind={bot ? "bot" : "session"} onAct={onClose} pane={pane} reveal={reveal} />;
+	const board = <SheetBoard kind={bot ? "bot" : "session"} onAct={onClose} pane={pane} />;
 	return (
 		<Sheet
 			bodyClassName="flex min-h-0 flex-col overflow-auto"

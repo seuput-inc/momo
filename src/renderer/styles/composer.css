@@ -1406,18 +1406,17 @@ button.omp-work-rail-part:focus-visible,
 }
 
 /* The line's end says it opens: a chevron (the one way into the work sheet, #121), tinted while something waits on
-   the person, a run's rocket before it. It keeps its place whatever the facts before it clip to. */
+   the person. It keeps its place whatever the facts before it clip to. */
 .omp-work-rail-open {
 	display: flex;
 	flex: none;
 	align-items: center;
-	gap: var(--sc-space-1-5);
 	margin-inline-start: auto;
 	padding-inline: var(--sc-space-2) var(--sc-space-3);
 	color: var(--sc-text-muted);
 }
 
-.omp-work-rail-line[data-state="waiting"] .omp-work-rail-open > :last-child {
+.omp-work-rail-line[data-state="waiting"] .omp-work-rail-open {
 	color: var(--sc-attention);
 }
 

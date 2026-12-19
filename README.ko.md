@@ -43,7 +43,7 @@ Momo의 Rust 코어(`trait AgentAdapter`)는 세 가지 런타임 계열을 한 
 <td width="50%" valign="top"><b>리치 네이티브 채팅 UI &amp; 워크스페이스 패널</b><br>인라인 HTML 비주얼, 접이식 도구·diff 카드, 승인 카드, 뷰포트 점프 레일, 읽지 않음 표시기, 링크 미리보기 카드를 지원하며, 대화 옆에서 파일·변경 사항·미리보기·터미널을 바로 엽니다.<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/files-dark.webp"><img src="docs/media/files.webp" alt="접이식 도구·diff 카드와 오른쪽 파일 패널이 함께 열린 Momo 채팅 화면" width="100%"></picture></td>
 </tr>
 <tr>
-<td width="50%" valign="top"><b>오토파일럿 &amp; 리빙 페이스 봇</b><br>오토파일럿은 프로젝트의 <code>AUTOPILOT.md</code>를 기준으로 전용 Git 워크트리에서 감사 → 구현 → 검증 → 커밋을 반복합니다(<a href="docs/autopilot.ko.md">작동 방식</a>). 내장 리빙 페이스(Living-Face) 봇은 예약·백그라운드 어시스턴트에 애니메이션 표정을 제공합니다(<a href="LICENSES/MIT-momobot.txt"><code>momobot</code></a> MIT 라이선스 적용).<br><a href="docs/media/autopilot.webp"><img src="docs/media/autopilot.webp" alt="작업 보드의 오토파일럿 사이클과 리빙 페이스 봇 카드가 표시된 Momo 화면" width="100%"></a></td>
+<td width="50%" valign="top"><b>리빙 페이스 봇</b><br>내장 리빙 페이스(Living-Face) 봇은 예약·백그라운드 어시스턴트에 애니메이션 표정을 제공합니다(<a href="LICENSES/MIT-momobot.txt"><code>momobot</code></a> MIT 라이선스 적용).</td>
 <td width="50%" valign="top"><b>모델, 런타임 및 계정</b><br>프로바이더 CLI, 직접 LLM API 키, 여러 구독 계정의 실시간 사용량 한도를 한곳에서 관리하고 용도별 모델 역할을 빠르게 구성합니다.<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/models-dark.webp"><img src="docs/media/models.webp" alt="에이전트 런타임, 프로바이더 계정 및 사용량 한도를 관리하는 Momo 설정 화면" width="100%"></picture></td>
 </tr>
 <tr>
@@ -92,7 +92,7 @@ bun run dev
 
 ## 문서
 
-- [오토파일럿](docs/autopilot.ko.md) · [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
+- [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
 - 아키텍처 및 설계: [AGENTS.md](AGENTS.md) · [작업 보드 설계](docs/work-board-design.md) · [작업 카드 설계](docs/work-card-design.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## 기여 · 보안 · 라이선스

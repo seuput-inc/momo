@@ -45,11 +45,6 @@ describe("AGENTS.md and the area rules", () => {
 		}
 	});
 
-	it("keeps the sections Autopilot's release detection reads in AGENTS.md", () => {
-		expect(agents).toMatch(/^## Change workflow$/m);
-		expect(agents).toMatch(/^## Release$/m);
-	});
-
 	// Release › Steps once gave `--release --sha` as an aside to `<run-id>`; read as one call, the script refused it
 	// (run 49679378404). Every watch command the rules give is a whole call the script takes.
 	it("gives scripts/watch-run.ts only whole command lines it accepts", () => {

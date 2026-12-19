@@ -7,7 +7,7 @@
  *   once across windows and reaches a paired device exactly like every other approval.
  * - When an agent answers another session's question, the answered session journals it (`momo.agent-answer`
  *   custom entry, so the answer is auditable there) and says so (`ctx.ui.notify`, a toast in its window).
- * - A session another session's agent opened (`momo_session_open`, Autopilot children included) journals
+ * - A session another session's agent opened (`momo_session_open`) journals
  *   `momo.worker` before its first prompt; while that entry is on its branch its main agent gets the short worker
  *   contract (`WORKER_CONTRACT`) as a registered prompt section. The journal, not process state, carries it, so a
  *   relaunched child keeps it and a session the user opened never gets it.
@@ -28,7 +28,6 @@ import {
 } from "./agent-control-contracts";
 import { crossFamily, JUDGE_ROLES, modelFamily } from "./agent-control-judge-core";
 import { ITEM_WORK, type ItemToolFence, managedWorkerEntry, WORKER_ENTRY } from "./item-work";
-import { autopilotRunning } from "./modes/autopilot-core";
 import SECTION from "./modes/bot-section.json" with { type: "json" };
 import { BOT_HOME_OBSERVATION, type BotHomeManager, botHomeOf, requireBotHome } from "./modes/bots-contracts";
 import { latestBot } from "./modes/bots-core";
@@ -239,8 +238,7 @@ export function install(pi: ControlHost & Partial<MailHost> & RegistryHost, full
 		const data = worker?.data;
 		if (worker && !(data && typeof data === "object" && "worktree" in data && data.worktree === false))
 			return WORKER_CONTRACT;
-		if (fullAccess() && !latestBot(branch) && !autopilotRunning(branch))
-			return worker ? PLAIN_CONTRACT : WORKER.cleanup;
+		if (fullAccess() && !latestBot(branch)) return worker ? PLAIN_CONTRACT : WORKER.cleanup;
 		return worker ? WORKER_CONTRACT : undefined;
 	});
 	pi.on("before_agent_start", (_event, ctx) => {

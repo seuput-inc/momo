@@ -14,8 +14,7 @@
 (*                                                                            *)
 (* The launch continuation is two commands (`restore_interrupted`, then      *)
 (* `retry`), a move (`TOUCH_COMMANDS`) is a command in flight before it is    *)
-(* counted (`MovesInFlight`), and Autopilot waits on the launch continuation  *)
-(* (`goalSettled`): `mv`, `restoring`, `rg` and `apWait` model those.         *)
+(* counted (`MovesInFlight`). The model tracks `mv`, `restoring` and `rg`.    *)
 (*                                                                            *)
 (* Out of scope (SCOPE.md): an online launch's own `#run` past its commands,  *)
 (* stock's auto-retry takeover, wake window (shouldWait after resume), hosted *)
@@ -46,8 +45,8 @@ VARIABLES
     attempts, own, judged, runWait, runFor, fireId, nCancels, nUnready,
     \* a move command in flight per tab ("moves": its answer will count, "stays": cancelled or failed), the continuations
     \* that resume in this macrotask (microtask queue), the launch continuation's restore in flight (its generation and
-    \* the session/branch it is for) and Autopilot's wait on it (`#awaitingResume`)
-    mv, rg, restoring, restGen, rsg, apWait, runSg, pk, rk,
+    \* the session/branch it is for)
+    mv, rg, restoring, restGen, rsg, runSg, pk, rk,
     \* ConnectivityMonitor and the world it probes
     online, recovering, probingM, timer, vN, vLink0, vW, vRes, link, defOK, hostOK, aLink, flaps,
     \* control: the synchronous region currently running
@@ -61,7 +60,7 @@ resV == <<awaiting, waiting, waitFor, wsg, probing, psg, armO, armSg, armAtt, ar
 monV == <<online, recovering, probingM, timer, vN, vLink0, vW, vRes, link, defOK, hostOK, aLink, flaps>>
 ctlV == <<pc, ct, rp>>
 histV == <<bad1, bad2, bad2h, bad6, bad7, bad8, sentFor, calledOff, calledOffH, launched>>
-mvV == <<mv, rg, restoring, restGen, rsg, apWait>>
+mvV == <<mv, rg, restoring, restGen, rsg>>
 vars == <<poolV, resV, mvV, runSg, pk, rk, monV, ctlV, histV>>
 
 \* No synchronous region runs and no continuation is about to resume: a pool event, a timer or a reply may happen.
@@ -129,7 +128,7 @@ TypeOK ==
     /\ launched \in BOOLEAN
     /\ mv \in [Tabs -> {"none", "moves", "stays"}] /\ rg \subseteq Tabs
     /\ restoring \in [Tabs -> BOOLEAN] /\ restGen \in [Tabs -> Gens] /\ rsg \in [Tabs -> 0..MaxSess]
-    /\ apWait \in [Tabs -> BOOLEAN] /\ runSg \in [Tabs -> 0..MaxSess]
+    /\ runSg \in [Tabs -> 0..MaxSess]
     /\ pk \in [Tabs -> BOOLEAN] /\ rk \in [Tabs -> BOOLEAN]
 
 Init ==
@@ -149,7 +148,7 @@ Init ==
     /\ link = TRUE /\ defOK = TRUE /\ hostOK = TRUE /\ aLink = TRUE /\ flaps = 0
     /\ Idle /\ ct = (CHOOSE t \in Tabs : TRUE) /\ rp = "idle"
     /\ mv = [t \in Tabs |-> "none"] /\ rg = {} /\ restoring = [t \in Tabs |-> FALSE] /\ restGen = [t \in Tabs |-> 0]
-    /\ rsg = [t \in Tabs |-> 0] /\ apWait = [t \in Tabs |-> FALSE] /\ runSg = [t \in Tabs |-> 0]
+    /\ rsg = [t \in Tabs |-> 0] /\ runSg = [t \in Tabs |-> 0]
     /\ pk = [t \in Tabs |-> FALSE] /\ rk = [t \in Tabs |-> FALSE]
     /\ bad1 = FALSE /\ bad2 = FALSE /\ bad2h = FALSE /\ bad6 = FALSE /\ bad7 = FALSE /\ bad8 = FALSE
     /\ sentFor = {} /\ calledOff = {} /\ calledOffH = {} /\ launched = FALSE
@@ -157,9 +156,8 @@ Init ==
 ----------------------------------------------------------------------------
 \* ===== the relaunch =====
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:2517-2667 Inst::launch: launch(): the marker finds its tab (layout, unwritten, opened) and is kept as a launch marker (#pending)
-\* @code native/momo/crates/agent/src/resume/machine.rs:2639-2665 Inst::launch[hold-or-run]: each marker's continuation holds (offline) or runs (online) with the tab's session file and `touched` (HeldWait.since / #run's `since`)
-\* @code native/momo/crates/autopilot/src/autopilot/cycle.rs:1182-1188 Coordinator::on_ready: a launch marker means the run waits for the continuation's goalSettled (`apWait`)
+\* @code native/momo/crates/agent/src/resume/machine.rs:2791-2962 Inst::launch: launch(): the marker finds its tab (layout, unwritten, opened) and is kept as a launch marker (#pending)
+\* @code native/momo/crates/agent/src/resume/machine.rs:2931-2960 Inst::launch[hold-or-run]: each marker's continuation holds (offline) or runs (online) with the tab's session file and `touched` (HeldWait.since / #run's `since`)
 Launch(t) ==
     /\ Idle /\ ~launched /\ ~online /\ nStarts = 0 /\ run[t] = "idle" /\ ~awaiting[t]
     /\ launched' = TRUE
@@ -167,7 +165,6 @@ Launch(t) ==
     /\ waitFor' = [waitFor EXCEPT ![t] = LaunchO]
     /\ wsg' = [wsg EXCEPT ![t] = sg[t]]                \* launch(): HeldWait.since
     /\ awaiting' = [awaiting EXCEPT ![t] = TRUE]
-    /\ apWait' = [apWait EXCEPT ![t] = TRUE]
     /\ store' = [store EXCEPT ![t] = "network"]         \* the launch marker stays in the file (CORRESPONDENCE A9)
     /\ UNCHANGED <<run, last, kindOf, stopped, sg, userRun, ready, nStarts, nO, retryIn,
                    probing, psg, armO, armSg, armAtt, armId, planning, cancels, attempts, own, judged, runWait, runFor,
@@ -178,8 +175,8 @@ Launch(t) ==
 \* ===== pool events: each is followed by the `sync()` the pool triggers =====
 
 \* @code src/main/ipc.ts:881-884 the person's prompt: personsPrompt -> SidecarPool.notePrompted (host-services.ts:2866-2872 a device's, a view's through its window tab), before the command is sent
-\* @code native/momo/crates/core/src/pool/run.rs:361-368 Tracking::track[agent_start]: agent_start: a new run clears lastRun, stopped, retry
-\* @code native/momo/crates/agent/src/resume/machine.rs:575-577 Inst::sync_inner[judge-all]: sync() starts: judge every fact
+\* @code native/momo/crates/core/src/pool/run.rs:473-481 Tracking::track[agent_start]: agent_start: a new run clears lastRun, stopped, retry
+\* @code native/momo/crates/agent/src/resume/machine.rs:634-636 Inst::sync_inner[judge-all]: sync() starts: judge every fact
 UserPrompt(t) ==
     /\ Idle /\ run[t] = "idle" /\ ready /\ nStarts < MaxStarts       \* a prompt reaches an omp that is up (also while a continuation is on its way: A11 closed)
     /\ pk' = [pk EXCEPT ![t] = pk[t] \/ runWait[t] >= 0]               \* a continuation on its way (`#run`'s `prompted`) sees the count move
@@ -193,8 +190,8 @@ UserPrompt(t) ==
     /\ pc' = "s_watch" /\ ct' = t
     /\ UNCHANGED <<kindOf, sg, awaiting, ready, nO, retryIn, store, resV, monV, rp, bad1, bad2, bad2h, bad6, sentFor, calledOffH, launched, mvV, runSg, bad7, bad8>>
 
-\* @code native/momo/crates/core/src/pool/run.rs:379-388 Tracking::track[agent_end]: agent_end sets lastRun to the run's outcome (the run may still be settling)
-\* @code native/momo/crates/agent/src/resume/machine.rs:575-577 Inst::sync_inner[judge-all]: sync() starts
+\* @code native/momo/crates/core/src/pool/run.rs:508-517 Tracking::track[agent_end]: agent_end sets lastRun to the run's outcome (the run may still be settling)
+\* @code native/momo/crates/agent/src/resume/machine.rs:634-636 Inst::sync_inner[judge-all]: sync() starts
 EndRun(t, k) ==
     /\ Idle /\ run[t] = "running" /\ last[t] = 0
     /\ runWait[t] < 0 /\ ~restoring[t]     \* A13 (not modeled): a run's end, and so a second `#run` of the tab, waits for the continuation on its way
@@ -204,16 +201,16 @@ EndRun(t, k) ==
     /\ pc' = "s_watch" /\ ct' = t
     /\ UNCHANGED <<run, stopped, sg, awaiting, userRun, ready, nStarts, retryIn, store, resV, monV, rp, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/core/src/pool/run.rs:116-125 RunState::settle: the run settles (background work done)
-\* @code native/momo/crates/agent/src/resume/machine.rs:575-577 Inst::sync_inner[judge-all]: sync() starts
+\* @code native/momo/crates/core/src/pool/run.rs:217-226 RunState::settle: the run settles (background work done)
+\* @code native/momo/crates/agent/src/resume/machine.rs:634-636 Inst::sync_inner[judge-all]: sync() starts
 Settle(t) ==
     /\ Idle /\ run[t] = "running" /\ last[t] # 0
     /\ run' = [run EXCEPT ![t] = "idle"]
     /\ pc' = "s_watch" /\ ct' = t
     /\ UNCHANGED <<last, kindOf, stopped, sg, awaiting, userRun, ready, nStarts, nO, retryIn, store, resV, monV, rp, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/core/src/pool/api.rs:1095-1105 Ctx::note_stopped: noteStopped: Stop pressed (a run or the probe row)
-\* @code native/momo/crates/agent/src/resume/machine.rs:575-577 Inst::sync_inner[judge-all]: sync() starts
+\* @code native/momo/crates/core/src/pool/api.rs:2256-2270 Ctx::note_stopped: noteStopped: Stop pressed (a run or the probe row)
+\* @code native/momo/crates/agent/src/resume/machine.rs:634-636 Inst::sync_inner[judge-all]: sync() starts
 UserStop(t) ==
     /\ Idle /\ ~stopped[t] /\ (run[t] = "running" \/ probing[t] # 0)
     /\ stopped' = [stopped EXCEPT ![t] = TRUE]
@@ -226,9 +223,9 @@ UserStop(t) ==
 MoveSend(t, k) ==
     /\ Idle /\ mv[t] = "none" /\ sg[t] < MaxSess
     /\ mv' = [mv EXCEPT ![t] = k]          \* k = "moves": the answer will count (or it times out); "stays": cancelled or failed
-    /\ UNCHANGED <<poolV, resV, rg, restoring, restGen, rsg, apWait, runSg, pk, rk, monV, ctlV, histV>>
+    /\ UNCHANGED <<poolV, resV, rg, restoring, restGen, rsg, runSg, pk, rk, monV, ctlV, histV>>
 
-\* @code native/momo/crates/core/src/pool/api.rs:1128-1142 Ctx::note_counter: noteTouched (called by trackMove at the answer, a timed-out command included: movesTabUnknown), then onRunningChange -> sync()
+\* @code native/momo/crates/core/src/pool/api.rs:2293-2311 Ctx::note_counter: noteTouched (called by trackMove at the answer, a timed-out command included: movesTabUnknown), then onRunningChange -> sync()
 \* @code src/main/turn-resume.ts:255-272 trackMove: `end()` runs after `touched` counted, so every continuation waiting in movesSettled resumes then (RunGo)
 MoveReply(t) ==
     /\ Idle /\ mv[t] # "none"
@@ -242,11 +239,11 @@ MoveReply(t) ==
                /\ pc' = "s_watch" /\ ct' = t
           ELSE /\ UNCHANGED <<sg, calledOff, calledOffH, pc, ct>>
     /\ UNCHANGED <<run, last, kindOf, stopped, userRun, ready, nStarts, nO, retryIn, store, resV, restoring, restGen, rsg,
-                   apWait, runSg, pk, rk, monV, rp, bad1, bad2, bad2h, bad6, bad7, bad8, sentFor, launched>>
+                   runSg, pk, rk, monV, rp, bad1, bad2, bad2h, bad6, bad7, bad8, sentFor, launched>>
 
 \* Environment: the tab's session moves and no sync() follows (a path that does not tell the resume rules: the model
 \* drops the sync() a held wait's file move now triggers, so the continuations' own re-check must hold without it).
-\* @code native/momo/crates/core/src/pool/routes.rs:98-136 Ctx::register_session_file_of: #registerSessionFile: a window tab's file moves (a paired device's switch through a view)
+\* @code native/momo/crates/core/src/pool/routes.rs:99-155 Ctx::register_session_file_of: #registerSessionFile: a window tab's file moves (a paired device's switch through a view)
 \* @code src/main/remote/host-services.ts:2472-2480 a device's own hosted tab reports another session file
 FileMoved(t) ==
     /\ Idle /\ sg[t] + (IF mv[t] = "moves" THEN 1 ELSE 0) < MaxSess
@@ -256,15 +253,14 @@ FileMoved(t) ==
     /\ UNCHANGED <<run, last, kindOf, stopped, awaiting, userRun, ready, nStarts, nO, retryIn, store, resV, monV, ctlV,
                    bad1, bad2, bad2h, bad6, sentFor, launched, mvV, runSg, pk, rk, bad7, bad8>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:2359-2362 Inst::cancel_wait: cancelWait / #dropWait: a held launch continuation tells Autopilot `cancelled` (goalSettled); a restore in flight is called off by the generation
-\* @code native/momo/crates/agent/src/resume/machine.rs:2327-2356 Inst::drop_wait
+\* @code native/momo/crates/agent/src/resume/machine.rs:2583-2586 Inst::cancel_wait: cancelWait / #dropWait: a restore in flight is called off by the generation
+\* @code native/momo/crates/agent/src/resume/machine.rs:2556-2580 Inst::drop_wait
 Cancel(t) ==
     /\ Idle /\ nCancels < MaxCancels
     /\ (waiting[t] \/ probing[t] # 0 \/ armO[t] # 0 \/ restoring[t])
     /\ nCancels' = nCancels + 1
     /\ calledOff' = calledOff \cup Pending(t)
     /\ cancels' = [cancels EXCEPT ![t] = cancels[t] + 1]
-    /\ apWait' = [apWait EXCEPT ![t] = IF waiting[t] /\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]]
     /\ waiting' = [waiting EXCEPT ![t] = FALSE]
     /\ probing' = [probing EXCEPT ![t] = 0]
     /\ own' = [own EXCEPT ![t] = FALSE]
@@ -275,7 +271,7 @@ Cancel(t) ==
                    waitFor, wsg, psg, armSg, armAtt, armId, planning, attempts, judged, runWait, runFor, fireId, nUnready,
                    mv, rg, restoring, restGen, rsg, runSg, pk, rk, monV, rp, bad1, bad2, bad2h, bad6, bad7, bad8, sentFor, calledOffH, launched>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:1735-1778 Inst::send: the `retry` command lands: stock starts the retried run (agent_start), or has nothing to retry
+\* @code native/momo/crates/agent/src/resume/machine.rs:1957-2000 Inst::send: the `retry` command lands: stock starts the retried run (agent_start), or has nothing to retry
 RetryTaken(t) ==
     /\ Idle /\ retryIn[t]
     /\ retryIn' = [retryIn EXCEPT ![t] = FALSE]
@@ -301,23 +297,23 @@ Unready ==
                    waiting, waitFor, wsg, probing, psg, armO, armSg, armAtt, armId, planning, cancels, attempts, own,
                    judged, runWait, runFor, fireId, nCancels, monV, ctlV, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:1319-1348 Inst::when_ready: whenReady: the sidecar's status becomes ready; its resolution is a microtask, so every #run waiting on it continues in this same macrotask (RunGo)
-\* @code native/momo/crates/agent/src/resume/machine.rs:1350-1372 Inst::finish_wait
-\* @code native/momo/crates/agent/src/resume/machine.rs:1260-1277 Inst::stale: #run: a continuation also waits in movesSettled while a move is on its way; it resumes with MoveReply instead
-\* @code native/momo/crates/agent/src/resume/machine.rs:412-417 Inst::settled
+\* @code native/momo/crates/agent/src/resume/machine.rs:1433-1464 Inst::when_ready: whenReady: the sidecar's status becomes ready; its resolution is a microtask, so every #run waiting on it continues in this same macrotask (RunGo)
+\* @code native/momo/crates/agent/src/resume/machine.rs:1466-1488 Inst::finish_wait
+\* @code native/momo/crates/agent/src/resume/machine.rs:1359-1376 Inst::stale: #run: a continuation also waits in movesSettled while a move is on its way; it resumes with MoveReply instead
+\* @code native/momo/crates/agent/src/resume/machine.rs:475-480 Inst::settled
 Boot ==
     /\ Idle /\ ~ready
     /\ ready' = TRUE
     /\ rg' = {t \in Tabs : runWait[t] >= 0 /\ ~Moving(t)}
     /\ UNCHANGED <<run, last, kindOf, stopped, sg, userRun, nStarts, nO, retryIn, store, resV, mv, restoring, restGen, rsg,
-                   apWait, runSg, pk, rk, monV, ctlV, histV>>
+                   runSg, pk, rk, monV, ctlV, histV>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:1411-1611 Inst::run: #run after whenReady and movesSettled: the session, branch and the person's prompts are checked again (holdEnd "continuing") and the cancel generation; a moved or cancelled continuation sends nothing
-\* @code native/momo/crates/agent/src/resume/machine.rs:1260-1277 Inst::stale
+\* @code native/momo/crates/agent/src/resume/machine.rs:1529-1759 Inst::run: #run after whenReady and movesSettled: the session, branch and the person's prompts are checked again (holdEnd "continuing") and the cancel generation; a moved or cancelled continuation sends nothing
+\* @code native/momo/crates/agent/src/resume/machine.rs:1359-1376 Inst::stale
 \* @code native/momo/crates/agent/src/resume/ends.rs:109-121 ends::hold_end: holdEnd("continuing"): moved ends every hold of the tab (dropWait), personsPrompt ends this continuation
 \* @code native/momo/crates/agent/src/resume/ends.rs:50-77 ends::applies
-\* @code native/momo/crates/agent/src/resume/machine.rs:1735-1778 Inst::send: send(): the launch's `restore_interrupted`, or stock `retry` for a failed turn
-\* @code native/momo/crates/agent/src/resume/machine.rs:1614-1659 Inst::not_continued: a call-off ends the run: goalSettled `cancelled` reaches Autopilot (apWait)
+\* @code native/momo/crates/agent/src/resume/machine.rs:1957-2000 Inst::send: send(): the launch's `restore_interrupted`, or stock `retry` for a failed turn
+\* @code native/momo/crates/agent/src/resume/machine.rs:1763-1821 Inst::not_continued: a call-off ends the continuation
 RunGo(t) ==
     /\ pc = "idle" /\ t \in rg
     /\ rg' = rg \ {t}
@@ -336,24 +332,22 @@ RunGo(t) ==
                              /\ restGen' = [restGen EXCEPT ![t] = cancels[t]]
                              /\ rsg' = [rsg EXCEPT ![t] = runSg[t]]
                              /\ rk' = [rk EXCEPT ![t] = pk[t]]                 \* the restore keeps the continuation's baseline
-                             /\ UNCHANGED <<retryIn, own, attempts, apWait>>
+                             /\ UNCHANGED <<retryIn, own, attempts>>
                         ELSE /\ retryIn' = [retryIn EXCEPT ![t] = TRUE]
-                             /\ UNCHANGED <<restoring, restGen, rsg, rk, own, attempts, apWait>>
+                             /\ UNCHANGED <<restoring, restGen, rsg, rk, own, attempts>>
              ELSE /\ own' = [own EXCEPT ![t] = FALSE]
                   /\ attempts' = [attempts EXCEPT ![t] = 0]
-                  /\ apWait' = [apWait EXCEPT ![t] = IF o = LaunchO THEN FALSE ELSE apWait[t]]
                   /\ UNCHANGED <<retryIn, sentFor, bad1, bad2, bad2h, bad7, bad8, restoring, restGen, rsg, rk>>
     /\ pk' = [pk EXCEPT ![t] = FALSE]
     /\ UNCHANGED <<run, last, kindOf, stopped, sg, userRun, ready, nStarts, nO, store,
                    awaiting, waiting, waitFor, wsg, probing, psg, armO, armSg, armAtt, armId, planning, cancels, judged, runFor,
                    fireId, nCancels, nUnready, mv, runSg, monV, ctlV, bad6, calledOff, calledOffH, launched>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:1735-1778 Inst::send: send("retry") after the restore answered (`run` also waits so before the unwritten prompt and the goal resume): `await stale()` waits for a move in flight, then a moved or called-off tab sends nothing
-\* @code native/momo/crates/agent/src/resume/machine.rs:1535-1610 Inst::run[end]: the run ends (continues = the restore went on with the turn, no retry is sent): goalSettled
+\* @code native/momo/crates/agent/src/resume/machine.rs:1957-2000 Inst::send: send("retry") after the restore answered (`run` also waits so before the unwritten prompt and the goal resume): `await stale()` waits for a move in flight, then a moved or called-off tab sends nothing
+\* @code native/momo/crates/agent/src/resume/machine.rs:1671-1758 Inst::run[end]: the run ends (continues = the restore went on with the turn, no retry is sent)
 RestoreDone(t, c) ==
     /\ Idle /\ restoring[t] /\ ~Moving(t)
     /\ restoring' = [restoring EXCEPT ![t] = FALSE]
-    /\ apWait' = [apWait EXCEPT ![t] = FALSE]
     /\ IF c
           THEN UNCHANGED <<retryIn, sentFor, bad1, bad2, bad2h, bad7, bad8, own, attempts>>
           ELSE IF cancels[t] = restGen[t] /\ ~Ends_continuing(t, rsg[t], rk[t])
@@ -375,7 +369,7 @@ RestoreDone(t, c) ==
 ----------------------------------------------------------------------------
 \* ===== sync(): the synchronous judge chain for the tab `ct` =====
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:1061-1073 Inst::watch_scheduled_retry: #watchScheduledRetry: a user run ends the chain; an armed retry that no longer holds is dropped
+\* @code native/momo/crates/agent/src/resume/machine.rs:1133-1145 Inst::watch_scheduled_retry: #watchScheduledRetry: a user run ends the chain; an armed retry that no longer holds is dropped
 \* @code native/momo/crates/agent/src/resume/ends.rs:109-121 ends::hold_end: holdEnd("armed"): personsRun, stopped, moved, otherOutcome, notRetryable (S_Watch's `newUser \/ ~HoldsArm`)
 \* @code native/momo/crates/agent/src/resume/ends.rs:50-77 ends::applies
 S_Watch ==
@@ -390,11 +384,11 @@ S_Watch ==
     /\ UNCHANGED <<poolV, awaiting, waiting, waitFor, wsg, probing, psg, armSg, armAtt, armId, planning, own, judged, runWait, runFor,
                    fireId, nCancels, nUnready, monV, ct, rp, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:912-930 Inst::judge[ends]: #judge: the person's new run or Stop on a probe, a move on a held wait: #ends("wait" | "probe") ends it (dropWait)
+\* @code native/momo/crates/agent/src/resume/machine.rs:984-1002 Inst::judge[ends]: #judge: the person's new run or Stop on a probe, a move on a held wait: #ends("wait" | "probe") ends it (dropWait)
 \* @code native/momo/crates/agent/src/resume/ends.rs:54-55 ends::applies[personsRun..stopped]: HOLD_ENDS personsRun (wait, probe), stopped (probe)
 \* @code native/momo/crates/agent/src/resume/ends.rs:56-56 ends::applies[moved]: HOLD_ENDS moved (wait)
 \* @code native/momo/crates/agent/src/resume/ends.rs:37-42 ends::moved_since: movedSince: `touched` or the session file the hold was taken on changed
-\* @code native/momo/crates/agent/src/resume/machine.rs:2327-2356 Inst::drop_wait: #dropWait
+\* @code native/momo/crates/agent/src/resume/machine.rs:2556-2580 Inst::drop_wait: #dropWait
 S_NewRun ==
     /\ pc = "s_newrun"
     /\ LET t == ct
@@ -405,16 +399,15 @@ S_NewRun ==
           /\ own' = [own EXCEPT ![t] = IF drop THEN FALSE ELSE own[t]]
           /\ armO' = [armO EXCEPT ![t] = IF drop THEN 0 ELSE armO[t]]
           /\ awaiting' = [awaiting EXCEPT ![t] = IF drop THEN FALSE ELSE awaiting[t]]
-          /\ apWait' = [apWait EXCEPT ![t] = IF drop /\ waiting[t] /\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]]
     /\ pc' = "s_judge"
     /\ UNCHANGED <<run, last, kindOf, stopped, sg, userRun, ready, nStarts, nO, retryIn, store, waitFor, wsg, psg, armSg, armAtt,
                    armId, planning, attempts, judged, runWait, runFor, fireId, nCancels, nUnready, mv, rg, restoring, restGen, rsg, runSg, pk, rk, monV, ct, rp, histV>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:906-980 Inst::judge: #judge: the run's final outcome decides: hold, probe the lookup, or plan a scheduled retry
-\* @code native/momo/crates/agent/src/resume/machine.rs:985-1007 Inst::verify_network: #verifyNetwork: show the wait, ask ConnectivityMonitor.verify (one probe per host, shared)
-\* @code native/momo/crates/agent/src/resume/machine.rs:1920-1940 Inst::plan_retry: #planRetry: a transient failure awaits stock `retry.enabled`, a limit (kind `limit`) `#readLimit`, before arming
-\* @code native/momo/crates/agent/src/resume/machine.rs:1942-2024 Inst::planned
-\* @code native/momo/crates/agent/src/resume/machine.rs:1134-1143 Inst::hold: #hold: the wait records the session and branch it holds for
+\* @code native/momo/crates/agent/src/resume/machine.rs:978-1052 Inst::judge: #judge: the run's final outcome decides: hold, probe the lookup, or plan a scheduled retry
+\* @code native/momo/crates/agent/src/resume/machine.rs:1057-1079 Inst::verify_network: #verifyNetwork: show the wait, ask ConnectivityMonitor.verify (one probe per host, shared)
+\* @code native/momo/crates/agent/src/resume/machine.rs:2142-2162 Inst::plan_retry: #planRetry: a transient failure awaits stock `retry.enabled`, a limit (kind `limit`) `#readLimit`, before arming
+\* @code native/momo/crates/agent/src/resume/machine.rs:2164-2246 Inst::planned
+\* @code native/momo/crates/agent/src/resume/machine.rs:1206-1215 Inst::hold: #hold: the wait records the session and branch it holds for
 S_Judge ==
     /\ pc = "s_judge"
     /\ LET t == ct
@@ -455,7 +448,7 @@ S_Judge ==
                                     /\ UNCHANGED attempts
     /\ UNCHANGED <<poolV, armO, armSg, armAtt, armId, cancels, runWait, runFor, fireId, nCancels, nUnready, ct, rp, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/facts.rs:137-190 facts::derive_markers: sync(): deriveMarkers writes the marker file (awaitingConnection wins, then Stop, then running)
+\* @code native/momo/crates/agent/src/resume/facts.rs:151-212 facts::derive_markers: sync(): deriveMarkers writes the marker file (awaitingConnection wins, then Stop, then running)
 S_Marker ==
     /\ pc = "s_marker"
     /\ store' = [store EXCEPT ![ct] =
@@ -467,7 +460,7 @@ S_Marker ==
 ----------------------------------------------------------------------------
 \* ===== TurnResume continuations =====
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:1009-1049 Inst::verified: the probe answered: Stop/Cancel/new run/session change ended it, else hold (unreachable) or plan a retry
+\* @code native/momo/crates/agent/src/resume/machine.rs:1081-1121 Inst::verified: the probe answered: Stop/Cancel/new run/session change ended it, else hold (unreachable) or plan a retry
 \* @code native/momo/crates/agent/src/resume/ends.rs:109-121 ends::hold_end: holdEnd("probeAnswer"): gone, frozen, stopped, moved, fileWritten, otherOutcome
 \* @code native/momo/crates/agent/src/resume/ends.rs:50-77 ends::applies
 VerifyThen(t, o, reachable) ==
@@ -496,8 +489,8 @@ VerifyThen(t, o, reachable) ==
                                runWait, runFor, fireId, nCancels, nUnready, rp, histV, mvV, runSg, pk, rk>>
     /\ UNCHANGED <<poolV, vN, vLink0, vW, online, recovering, probingM, timer, link, defOK, hostOK, aLink, flaps, mvV, runSg, pk, rk, bad7, bad8>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:1942-2024 Inst::planned: #planRetry's continuation after `await #stockRetryOn` (a limit: `await #readLimit`); #arm shows the row and starts the timer
-\* @code native/momo/crates/agent/src/resume/machine.rs:2028-2081 Inst::arm: #arm
+\* @code native/momo/crates/agent/src/resume/machine.rs:2164-2246 Inst::planned: #planRetry's continuation after `await #stockRetryOn` (a limit: `await #readLimit`); #arm shows the row and starts the timer
+\* @code native/momo/crates/agent/src/resume/machine.rs:2250-2303 Inst::arm: #arm
 PlanResume(t, o, gen, used) ==
     /\ Idle /\ <<t, o, gen, used>> \in planning
     /\ planning' = planning \ {<<t, o, gen, used>>}
@@ -510,11 +503,11 @@ PlanResume(t, o, gen, used) ==
     /\ UNCHANGED <<poolV, awaiting, waiting, waitFor, wsg, probing, psg, cancels, attempts, own, judged, runWait, runFor, fireId,
                    nCancels, nUnready, monV, ctlV, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:2205-2262 Inst::fire: #fire: the timer ran; re-check everything before asking stock's retry setting
+\* @code native/momo/crates/agent/src/resume/machine.rs:2430-2487 Inst::fire: #fire: the timer ran; re-check everything before asking stock's retry setting
 \* @code native/momo/crates/agent/src/resume/ends.rs:109-121 ends::hold_end: holdEnd("firing"): the armed rows and busy (`run[t] = "idle" /\ HoldsArm(t)`)
 \* @code native/momo/crates/agent/src/resume/ends.rs:50-77 ends::applies
-\* @code native/momo/crates/agent/src/resume/machine.rs:2107-2190 Inst::look_task: #look: a limit wait's timer syncs, then holds the wait while the tab runs (`#awaitLook` again) and reaches #fire only on an idle tab
-\* @code native/momo/crates/agent/src/resume/machine.rs:2085-2101 Inst::await_look
+\* @code native/momo/crates/agent/src/resume/machine.rs:2329-2405 Inst::look_task: #look: a limit wait's timer syncs, then holds the wait while the tab runs (`#awaitLook` again) and reaches #fire only on an idle tab
+\* @code native/momo/crates/agent/src/resume/machine.rs:2307-2323 Inst::await_look
 FireStart(t) ==
     /\ Idle /\ armO[t] # 0 /\ fireId[t] < 0 /\ ~Moving(t)     \* #fire: `await movesSettled` before it looks
     /\ ~(kindOf[armO[t]] \in Limits /\ run[t] = "running")    \* #look: a limit wait outlasts the failed turn's background work
@@ -528,8 +521,8 @@ FireStart(t) ==
     /\ UNCHANGED <<poolV, awaiting, waiting, waitFor, wsg, probing, psg, armSg, armAtt, armId, planning, own, judged, runWait, runFor,
                    nCancels, nUnready, monV, ctlV, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:2205-2262 Inst::fire: #fire after `await #stockRetryOn`: re-check, release the row, then hold and sync() (offline) or #run for the armed session (online)
-\* @code native/momo/crates/agent/src/resume/machine.rs:1134-1143 Inst::hold: #hold: the wait records the armed retry's session and branch
+\* @code native/momo/crates/agent/src/resume/machine.rs:2430-2487 Inst::fire: #fire after `await #stockRetryOn`: re-check, release the row, then hold and sync() (offline) or #run for the armed session (online)
+\* @code native/momo/crates/agent/src/resume/machine.rs:1206-1215 Inst::hold: #hold: the wait records the armed retry's session and branch
 FireResume(t) ==
     /\ Idle /\ fireId[t] >= 0
     /\ fireId' = [fireId EXCEPT ![t] = -1]
@@ -569,16 +562,16 @@ FireResume(t) ==
     /\ UNCHANGED <<run, last, kindOf, stopped, sg, userRun, ready, nStarts, nO, store, probing, psg, armSg, armAtt, armId,
                    planning, judged, nCancels, nUnready, mvV, monV, bad6, calledOff, calledOffH, launched>>
 
-\* @code native/momo/crates/agent/src/resume/machine.rs:1147-1157 Inst::flush_prefix: flush(): every held tab leaves the wait and runs its continuation with the wait's `since`
-\* @code native/momo/crates/agent/src/resume/machine.rs:1184-1200 Inst::flush
-\* @code native/momo/crates/agent/src/resume/machine.rs:1411-1611 Inst::run: #run: capture the cancel generation; a wait whose tab moved since is dropped (holdEnd "continuing": moved); with a ready sidecar and no move in flight the first command goes out in the same macrotask, else the continuation waits (runWait; Boot / MoveReply resume it)
-\* @code native/momo/crates/agent/src/resume/machine.rs:1260-1277 Inst::stale
+\* @code native/momo/crates/agent/src/resume/machine.rs:1219-1229 Inst::flush_prefix: flush(): every held tab leaves the wait and runs its continuation with the wait's `since`
+\* @code native/momo/crates/agent/src/resume/machine.rs:1256-1272 Inst::flush
+\* @code native/momo/crates/agent/src/resume/machine.rs:1529-1759 Inst::run: #run: capture the cancel generation; a wait whose tab moved since is dropped (holdEnd "continuing": moved); with a ready sidecar and no move in flight the first command goes out in the same macrotask, else the continuation waits (runWait; Boot / MoveReply resume it)
+\* @code native/momo/crates/agent/src/resume/machine.rs:1359-1376 Inst::stale
 FlushStep ==
     /\ pc = "flush"
     /\ pc' = rp /\ rp' = "idle"
     /\ IF ~online
           THEN UNCHANGED <<waiting, awaiting, cancels, runWait, runFor, retryIn, sentFor, bad1, bad2, bad2h, bad7, bad8,
-                           restoring, restGen, rsg, apWait, runSg, pk, rk>>
+                           restoring, restGen, rsg, runSg, pk, rk>>
           ELSE LET moved == {t \in Tabs : waiting[t] /\ Ends_continuing(t, wsg[t], FALSE)}                \* the re-check when the wait lets go
                    go == {t \in Tabs : waiting[t] /\ t \notin moved}
                    direct == {t \in go : ready /\ mv[t] = "none"}               \* the omp is up and no move is on its way
@@ -595,7 +588,6 @@ FlushStep ==
                   /\ restoring' = [t \in Tabs |-> IF t \in launch THEN TRUE ELSE restoring[t]]
                   /\ restGen' = [t \in Tabs |-> IF t \in launch THEN cancels[t] ELSE restGen[t]]
                   /\ rsg' = [t \in Tabs |-> IF t \in launch THEN wsg[t] ELSE rsg[t]]
-                  /\ apWait' = [t \in Tabs |-> IF t \in moved /\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]]
                   /\ sentFor' = sentFor \cup {waitFor[t] : t \in direct}
                   /\ bad1' = (bad1 \/ \E t \in direct : UserLive(t))
                   /\ bad2' = (bad2 \/ \E t \in direct : waitFor[t] \in calledOff)
@@ -609,9 +601,9 @@ FlushStep ==
 \* ===== ConnectivityMonitor =====
 
 \* @code native/momo/crates/agent/src/resume/probe.rs:19-34 probe: the transport result underlying defOK and hostOK; the model abstracts DNS, sockets and their deadline
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:281-307 Monitor::check: #check: the probe answered; unreachable takes the state offline and starts the recovery loop
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:310-312 Monitor::reachable: #reachable: the default way out or the host answers
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:315-326 Monitor::answers
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:325-351 Monitor::check: #check: the probe answered; unreachable takes the state offline and starts the recovery loop
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:354-356 Monitor::reachable: #reachable: the default way out or the host answers
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:359-370 Monitor::answers
 MProbeDone ==
     /\ Idle /\ vN > 0
     /\ LET reach == vLink0 /\ (defOK \/ hostOK)
@@ -625,15 +617,15 @@ MProbeDone ==
     /\ vW' = {} /\ vN' = 0
     /\ UNCHANGED <<poolV, resV, probingM, vLink0, link, defOK, hostOK, aLink, flaps, ctlV, bad1, bad2, bad2h, sentFor, calledOff, calledOffH, launched, mvV, runSg, pk, rk, bad7, bad8>>
 
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:414-417 Monitor::start_attempt: #attempt starts: one recovery probe at a time
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:419-440 Monitor::attempt
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:458-461 Monitor::start_attempt: #attempt starts: one recovery probe at a time
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:463-484 Monitor::attempt
 TimerFire ==
     /\ Idle /\ timer /\ ~probingM
     /\ timer' = FALSE /\ probingM' = TRUE /\ aLink' = link
     /\ UNCHANGED <<poolV, resV, online, recovering, vN, vLink0, vW, vRes, link, defOK, hostOK, flaps, ctlV, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:419-440 Monitor::attempt: #attempt resolves: reachable ends the recovery and the state goes online; else try again in 2 s
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:339-353 Monitor::set: #set(online): `changed` runs turnResume.connectivityChanged() = flush()
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:463-484 Monitor::attempt: #attempt resolves: reachable ends the recovery and the state goes online; else try again in 2 s
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:383-397 Monitor::set: #set(online): `changed` runs turnResume.connectivityChanged() = flush()
 AttemptDone ==
     /\ Idle /\ probingM
     /\ probingM' = FALSE
@@ -646,7 +638,7 @@ AttemptDone ==
                        /\ UNCHANGED <<online, recovering, pc, rp, mvV, runSg, pk, rk, bad7, bad8>>
     /\ UNCHANGED <<poolV, resV, vN, vLink0, vW, vRes, link, defOK, hostOK, aLink, flaps, ct, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:188-199 Monitor::report: report(true): while recovering the probe decides, else the state goes online at once
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:211-222 Monitor::report: report(true): while recovering the probe decides, else the state goes online at once
 ReportOnline ==
     /\ Idle /\ ~link
     /\ link' = TRUE
@@ -659,7 +651,7 @@ ReportOnline ==
                /\ UNCHANGED <<probingM, timer, aLink, mvV, runSg, pk, rk, bad7, bad8>>
     /\ UNCHANGED <<poolV, resV, recovering, vN, vLink0, vW, vRes, defOK, hostOK, flaps, ct, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:188-199 Monitor::report: report(false): the state goes offline (net.isOnline() poll or a window's `offline` event)
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:211-222 Monitor::report: report(false): the state goes offline (net.isOnline() poll or a window's `offline` event)
 LinkDown ==
     /\ Idle /\ link /\ flaps < MaxFlaps
     /\ link' = FALSE /\ online' = FALSE /\ flaps' = flaps + 1
@@ -672,8 +664,8 @@ LinkUpMissed ==
     /\ link' = TRUE
     /\ UNCHANGED <<poolV, resV, online, recovering, probingM, timer, vN, vLink0, vW, vRes, defOK, hostOK, aLink, flaps, ctlV, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:356-365 Monitor::arm_reprobe: #armReprobe/#reprobe: an offline state no probe loop is recovering asks the resolver again every
-\* @code native/momo/crates/agent/src/resume/connectivity.rs:390-412 Monitor::reprobe
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:400-409 Monitor::arm_reprobe: #armReprobe/#reprobe: an offline state no probe loop is recovering asks the resolver again every
+\* @code native/momo/crates/agent/src/resume/connectivity.rs:434-456 Monitor::reprobe
 \* REPROBE_INTERVAL_MS (15 s, so a held continuation is released within 17.5 s of the network answering); an answer goes online
 \* and `changed` runs flush(). One atomic step: the probe's answer is the world as it is when the step runs (CORRESPONDENCE A14).
 Reprobe ==
@@ -700,7 +692,7 @@ EnvStep == Unready \/ Boot \/ LinkDown \/ LinkUpMissed \/ DefDown \/ HostDown \/
 Quiescent ==
     /\ Idle /\ planning = {} /\ vRes = {} /\ vN = 0
     /\ \A t \in Tabs : ~awaiting[t] /\ ~waiting[t] /\ probing[t] = 0 /\ runWait[t] < 0 /\ fireId[t] < 0 /\ ~retryIn[t]
-                       /\ mv[t] = "none" /\ ~restoring[t] /\ ~apWait[t]
+                       /\ mv[t] = "none" /\ ~restoring[t]
 Terminated == Quiescent /\ UNCHANGED vars
 
 Next == \/ \E t \in Tabs : Launch(t)
@@ -775,11 +767,6 @@ NoRetryAfterSessionChangeWhileHeld == ~bad2h
 \* P9 (review of v0.82.0, finding 3): no continuation sends a command to a tab while a move command that will move it is
 \* on its way (`touched` counts it only at its answer; `movesSettled`).
 NoSendWhileMoveInFlight == ~bad7
-
-\* P10 (review of v0.82.0, finding 1): Autopilot waits on the launch continuation only while something will still tell it:
-\* the held wait, a continuation on its way, or the restore in flight (goalSettled).
-GoalHeard == \A t \in Tabs : apWait[t] =>
-    ((waiting[t] /\ waitFor[t] = LaunchO) \/ (runWait[t] >= 0 /\ runFor[t] = LaunchO) \/ restoring[t] \/ t \in rg)
 
 \* P11 (A11, closed 29 Oct 2026): a continuation (a flush, a fired scheduled retry, a launch's restore and its second
 \* command) sends no command after the person sent the tab a prompt since it started: that run is theirs, not its own.

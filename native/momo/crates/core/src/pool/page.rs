@@ -566,7 +566,6 @@ pub(crate) fn lane_event(
                 if agent {
                     if let Some((ctx, tab)) = desktop {
                         super::bot_usage::frame(ctx, tab, &frame);
-                        super::desktop_autopilot::frame(tab, &frame);
                     }
                     let cmd = data.get("cmd").cloned().unwrap_or(Value::Null);
                     with_stream(lane, |stream| {
@@ -1042,17 +1041,6 @@ impl Ctx {
             });
         }
         let mut batches = self.subagent_batches(tab);
-        // The overlay only touches autopilot_update, which project_events ignores.
-        let events = events
-            .into_iter()
-            .map(|event| {
-                if event["type"] == "autopilot_update" {
-                    self.autopilot_overlay(tab, event)
-                } else {
-                    event
-                }
-            })
-            .collect();
         batches.push(Batch::Events(events));
         self.page_out(tab, batches, host)
     }
@@ -1352,18 +1340,6 @@ impl Ctx {
         if !wins.is_empty() {
             self.send(wins, key, tab_payload(tab, payload));
         }
-    }
-
-    /// The bridge's `autopilot_update` with what only the run's coordinator knows (main's `Autopilot.overlay`).
-    fn autopilot_overlay(&self, tab: &str, mut frame: Value) -> Value {
-        let busy =
-            |child: &str| self.with(|pool| pool.entry(child).is_some_and(|entry| entry.busy()));
-        if let Some(status) =
-            crate::autopilot::page_status(tab, frame.get("status").unwrap_or(&Value::Null), &busy)
-        {
-            frame["status"] = status;
-        }
-        frame
     }
 }
 
@@ -1717,7 +1693,6 @@ mod tests {
         let events = vec![
             json!({"type": "message_update", "message": {"role": "assistant"}}),
             json!({"type": "agent_start", "extra": 1}),
-            json!({"type": "autopilot_update", "status": {"busy": true}}),
             json!({"type": "message_end", "message": {"role": "user", "content": [{"type": "text", "text": "hi"}, {"type": "image"}]}}),
             json!({"type": "agent_end", "isTerminal": false, "messages": [
                 {"role": "user", "content": "q"},

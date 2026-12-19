@@ -7,9 +7,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::{
-    DESKTOP, Desktop,
-    desktop_autopilot::LABELS,
-    no_desktop, on_pool,
+    DESKTOP, Desktop, LABELS, no_desktop, on_pool,
     state::{Ctx, Entry, R},
 };
 use crate::remote::devices::{self, tab::RemoteTab};

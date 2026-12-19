@@ -676,7 +676,7 @@ mod tests {
 
     #[test]
     fn every_backend_counts_cached_and_reasoning_tokens_once() {
-        // #250: the session's and an autopilot run's token totals added `cacheRead` to an `input` that already held
+        // #250: the session's token totals added `cacheRead` to an `input` that already held
         // it (Codex, OpenAI, OpenRouter, Gemini), and the reasoning to an output that already held it.
         let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
         let codex = BackendId::ProviderCli(ProviderCliKind::Codex);

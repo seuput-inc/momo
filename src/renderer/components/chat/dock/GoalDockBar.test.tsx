@@ -67,7 +67,7 @@ afterEach(async () => {
 	useTabsStore.getState().reset();
 	resetTabRoute();
 	useSettingsStore.getState().reset();
-	useUiStore.setState({ modesOpen: false, modesTab: null, displayPreferences: {} });
+	useUiStore.setState({ modesOpen: false, displayPreferences: {} });
 });
 
 describe("GoalDockBar", () => {
@@ -93,7 +93,7 @@ describe("GoalDockBar", () => {
 		expect(container.textContent).toContain("Active goal");
 		expect(container.textContent).toContain("Ship the compact renderer");
 		await act(async () => button("Edit goal").click());
-		expect(useUiStore.getState()).toMatchObject({ modesOpen: true, modesTab: "goal" });
+		expect(useUiStore.getState()).toMatchObject({ modesOpen: true });
 	});
 
 	it("pauses the live goal in place and sends the native goal action", async () => {

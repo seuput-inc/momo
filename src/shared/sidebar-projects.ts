@@ -10,7 +10,7 @@
  * names the project it was cut from (main resolves it before a path is stored).
  */
 
-import { type AutopilotRun, isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
+import { isMomoWorktreeFolder, type WorktreeKind } from "./project-origin";
 import { isPathWithin, normalizeSessionPathKey } from "./session-path-match";
 import { readSidebarPrefs, type SidebarChange, type SidebarEntryField, type SidebarPrefs } from "./sidebar-prefs";
 
@@ -81,18 +81,12 @@ export interface SidebarProjectsState {
 	 */
 	worktrees: Record<string, string>;
 	/**
-	 * What each linked worktree folder in `worktrees` is (an agent's, an Autopilot run's, any other), as git on that
+	 * What each linked worktree folder in `worktrees` is (an agent's or any other), as git on that
 	 * computer says while the folder is there: a paired device cannot ask the host's git, and an agent worktree's
 	 * sessions fold into their project as they do in the host's own sidebar (`sidebarRows`). Absent from an older
 	 * host.
 	 */
 	worktreeKinds?: Record<string, WorktreeKind>;
-	/**
-	 * Which Autopilot run each live worktree folder in `worktrees` belongs to (the run's own folder or one of its
-	 * children's, by the branch git on that computer reads): a paired device groups a run's children under the run's
-	 * row as this computer's sidebar does (`sidebarRows`' `runOf`). Absent from an older host.
-	 */
-	autopilotRuns?: Record<string, AutopilotRun>;
 	/**
 	 * Session folders that are gone from disk (a removed worktree, a deleted folder), as that computer sees it: a paired
 	 * device places their sessions by `sidebarRows`, as this computer's own sidebar does (a gone worktree's
@@ -166,15 +160,7 @@ export function parseSidebarProjects(value: unknown): SidebarProjectsState {
 	const rawKinds = record.worktreeKinds;
 	if (rawKinds && typeof rawKinds === "object" && !Array.isArray(rawKinds))
 		for (const [cwd, kind] of Object.entries(rawKinds))
-			if (cwd && (kind === "autopilot" || kind === "agent" || kind === "other")) worktreeKinds[cwd] = kind;
-	const autopilotRuns: Record<string, AutopilotRun> = {};
-	const rawRuns = record.autopilotRuns;
-	if (rawRuns && typeof rawRuns === "object" && !Array.isArray(rawRuns))
-		for (const [cwd, value] of Object.entries(rawRuns)) {
-			const run = value as Partial<AutopilotRun> | null;
-			if (cwd && typeof run?.run === "string" && run.run && typeof run.child === "boolean")
-				autopilotRuns[cwd] = { run: run.run, child: run.child };
-		}
+			if (cwd && (kind === "agent" || kind === "other")) worktreeKinds[cwd] = kind;
 	const foreign = Array.isArray(record.foreign)
 		? [...new Set(record.foreign.filter((path): path is string => typeof path === "string" && path.length > 0))]
 		: [];
@@ -201,7 +187,6 @@ export function parseSidebarProjects(value: unknown): SidebarProjectsState {
 				}
 			: {}),
 		...(Object.keys(worktreeKinds).length > 0 ? { worktreeKinds } : {}),
-		...(Object.keys(autopilotRuns).length > 0 ? { autopilotRuns } : {}),
 		...(gone.length > 0 ? { gone } : {}),
 		...(foreign.length > 0 ? { foreign } : {}),
 	};

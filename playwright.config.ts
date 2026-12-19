@@ -34,8 +34,7 @@ export default defineConfig({
 	expect: { timeout: 10_000 },
 	reporter: [["list"], ["html", { open: "never" }]],
 	// Every click, fill and press is bounded (Playwright's default is none): one that waits for an element that never
-	// becomes actionable fails here naming it, instead of holding the test to its own timeout (nightly 39539556435:
-	// mobile-autopilot-rows clicked a button the page no longer showed and waited 5 min).
+	// becomes actionable fails here naming it, instead of holding the test to its own timeout.
 	use: { screenshot: "only-on-failure", trace: "retain-on-failure", actionTimeout: 30_000 },
 	globalSetup: "./e2e/global-setup.ts",
 	// A spec's `import { _electron } from "playwright"` is the shell's launcher (`e2e/fixture/playwright-shell.ts`):

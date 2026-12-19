@@ -4,7 +4,6 @@ import type { IpcTabStatusPayload } from "../../shared/ipc-types";
 import { restartCutsOf } from "../../shared/restart-cuts";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { sameSessionPath } from "../../shared/session-path-match";
-import { createAutopilotStore } from "./autopilot";
 import { type ComposerStore, createComposerStore } from "./composer";
 import { createExtensionUiStore } from "./extension-ui";
 import { createMessagesStore, type MessagesStore, transcriptRows } from "./messages";
@@ -231,7 +230,6 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 	};
 
 	const runtime: SessionRuntime = { tabId, command, stores: new Map() };
-	addRuntimeStore(runtime, "autopilot", createAutopilotStore());
 	addRuntimeStore(runtime, "composer", createComposerStore(tabId));
 	addRuntimeStore(runtime, "extensionUi", createExtensionUiStore());
 	const messages = createMessagesStore();

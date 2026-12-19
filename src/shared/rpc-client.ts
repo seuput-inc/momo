@@ -1,5 +1,4 @@
 import { expandModelRoles } from "../../resources/gui-bridge/model-role-contracts";
-import type { AutopilotAction } from "../../resources/gui-bridge/modes/autopilot-contracts";
 import type { DelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
 import type { SessionModelOverride } from "./model-restore";
 import type {
@@ -260,10 +259,6 @@ export interface SessionRpcClient {
 	getGoal(): Promise<RpcResponse>;
 	guidedGoal(initial?: string): Promise<RpcResponse>;
 	setAgentsPaused(enabled: boolean): Promise<RpcResponse>;
-	/** A run's status; `allCycles`: with every cycle record, not only the newest (`STATUS_CYCLES`). */
-	getAutopilot(options?: { allCycles?: boolean }): Promise<RpcResponse>;
-	setAutopilot(action: AutopilotAction): Promise<RpcResponse>;
-	autopilotBranchStatus(root: string, base: string, branch: string): Promise<RpcResponse>;
 	/** The desktop slot (who drives this computer's screen, who waits): `data` is a `DesktopSlotState`. */
 	getDesktopSlot(): Promise<RpcResponse>;
 	/** Stop the session using the screen: its run is aborted and the slot goes to the next waiter. */
@@ -656,11 +651,6 @@ export function createSessionRpcClient(transport: RpcTransport): SessionRpcClien
 		getTranscript: () => fetchTranscript(rpcCommand),
 		getTranscriptPage: (cursor, limit, fromEnd) =>
 			rpcCommand({ type: "get_transcript_page", cursor, limit, fromEnd }),
-		getAutopilot: options =>
-			rpcCommand(options?.allCycles ? { type: "get_autopilot", allCycles: true } : { type: "get_autopilot" }),
-		setAutopilot: action => rpcCommand({ type: "set_autopilot", ...action }),
-		autopilotBranchStatus: (root, base, branch) =>
-			rpcCommand({ type: "autopilot_branch_status", root, base, branch }),
 		getDesktopSlot: () => rpcCommand({ type: "get_desktop_slot" }),
 		stopDesktopSlot: () => rpcCommand({ type: "desktop_slot_stop" }),
 		retryDesktopSlot: () => rpcCommand({ type: "desktop_slot_retry" }),

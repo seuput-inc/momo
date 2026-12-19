@@ -20,7 +20,7 @@ afterAll(runCleanups, CLEANUP_MS);
  * closes or deletes a session the person typed into, or one it did not open that the person looks at (the owner's
  * report, 8 Nov 2026: "PDF target smoke test 닫아" typed to the agent was refused). Main's `typed_prompt` word, sent
  * just before the message as ipc.ts does, makes the run the person's; a report mail that wakes the session, or a
- * prompt main never noted as typed (Autopilot's nudge, a relaunch's continuation), does not.
+ * prompt main never noted as typed (a relaunch's continuation), does not.
  */
 const ended = (frames: readonly Frame[]) => frames.filter(frame => frame.type === "agent_end").length;
 
@@ -47,7 +47,7 @@ describe.skipIf(!existsSync(omp))("who started the run, on stock omp", () => {
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
 		expect(await person()).toBe(false);
 
-		// A prompt main did not note as typed (an Autopilot nudge, a continuation) is not the person's either.
+		// A prompt main did not note as typed (a continuation) is not the person's either.
 		await session.send({ type: "prompt", message: "close that tab" });
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(3);
 		expect(await person()).toBe(false);

@@ -510,7 +510,8 @@ async fn rebuilds_a_delta_read_and_asks_again_whole_for_one_it_holds_no_copy_of(
     r.tab.start();
     settle().await;
     status(&r.tab, "ready", json!({}));
-    let state = |cycles: usize| json!({"active": true, "cycles": (0..cycles).map(|n| json!({"n": n})).collect::<Vec<_>>()});
+    let state =
+        |count: usize| json!({"commands": (0..count).map(|n| json!({"n": n})).collect::<Vec<_>>()});
     let host = Arc::new(Mutex::new((
         ReadEncoder::new("epoch".into(), true, true),
         3usize,
@@ -524,15 +525,15 @@ async fn rebuilds_a_delta_read_and_asks_again_whole_for_one_it_holds_no_copy_of(
         Arc::new(move |params| {
             let fresh = params.get("fresh") == Some(&Value::Bool(true));
             let mut held = encoder.lock().unwrap();
-            let cycles = held.1;
+            let count = held.1;
             held.1 += 1;
-            let data = held.0.encode(Some(&state(cycles)), fresh);
-            Box::pin(async move { Ok(json!({"type": "response", "command": "get_autopilot", "success": true, "data": data})) })
+            let data = held.0.encode(Some(&state(count)), fresh);
+            Box::pin(async move { Ok(json!({"type": "response", "command": "get_available_commands", "success": true, "data": data})) })
         }),
     );
     let answer = r
         .tab
-        .command(json!({"type": "get_autopilot"}), None)
+        .command(json!({"type": "get_available_commands"}), None)
         .await
         .unwrap();
     assert_eq!(answer["data"], state(4));
@@ -546,7 +547,7 @@ async fn rebuilds_a_delta_read_and_asks_again_whole_for_one_it_holds_no_copy_of(
     assert_eq!(fresh, vec![Value::Null, json!(true)]);
     let answer = r
         .tab
-        .command(json!({"type": "get_autopilot"}), None)
+        .command(json!({"type": "get_available_commands"}), None)
         .await
         .unwrap();
     assert_eq!(answer["data"], state(5));

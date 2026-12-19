@@ -4,7 +4,6 @@ import desktop from "../../native/momo/crates/agentctl/src/agentctl/service/desk
 import cases from "../../native/momo/crates/agentctl/src/sidecar/bot_rules_cases.json";
 import { methods, WORKER_CONTRACT } from "../../resources/gui-bridge/agent-control";
 import { install } from "../../resources/gui-bridge/agent-control-install";
-import { AUTOPILOT_STATE_ENTRY } from "../../resources/gui-bridge/modes/autopilot-contracts";
 import { botWriteRefusal } from "../../resources/gui-bridge/modes/bot-write-guard";
 import { BOT_ENTRY } from "../../resources/gui-bridge/modes/bots-contracts";
 import { botNote, botSection, latestBot, parseBotContext } from "../../resources/gui-bridge/modes/bots-core";
@@ -112,13 +111,6 @@ describe("worker system maintenance", () => {
 			expect(restored.prompt()).toContain(WORKER_CONTRACT);
 			expect(restored.prompt()).not.toContain("msiexec");
 		}
-	});
-
-	it("never treats Autopilot's approval override as an owner grant", async () => {
-		const worker = chat([{ type: "custom", customType: AUTOPILOT_STATE_ENTRY, data: { state: "running" } }]);
-		await worker.mark({ worktree: false });
-		expect(worker.prompt()).toContain(WORKER_CONTRACT);
-		expect(worker.prompt()).not.toContain("msiexec");
 	});
 
 	it("keeps legacy, implicit and worktree opens confined even on duplicate setup", async () => {

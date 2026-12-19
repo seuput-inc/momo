@@ -236,7 +236,7 @@ mod tests {
             assert_eq!(desktop_slot_method(Some(&json!(method))).unwrap(), method);
         }
         for (method, shown) in [
-            (Some(json!("modes.autopilot_arm")), "modes.autopilot_arm"),
+            (Some(json!("modes.unknown")), "modes.unknown"),
             (Some(json!("desktop_slot.grant ")), "desktop_slot.grant "),
             (Some(json!(7)), "7"),
             (Some(Value::Null), "null"),

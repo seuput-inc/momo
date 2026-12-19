@@ -6,7 +6,7 @@
  * - `secondary`: alternative actions next to a primary, toolbar actions.
  * - `ghost`: low-emphasis actions inside dense UI (rows, headers, cancel).
  * - `danger`: the confirming action of a destructive flow only (ConfirmDialog).
- * - `danger-soft`: a destructive action that asks its own confirmation next (Autopilot's Stop now): it says danger
+ * - `danger-soft`: a destructive action that asks its own confirmation next: it says danger
  *   without the confirming fill.
  * Sizes map to the control scale: sm 24px, md 28px (default), lg 32px.
  * Icon-only actions use IconButton, never a Button without text.

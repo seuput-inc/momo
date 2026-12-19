@@ -2,7 +2,7 @@
  * Momo's session-control tools (`momo_session_result`, `momo_session_open`, …), called directly or as stock's
  * `xd://` device write. They coordinate the sessions this one opened: their arguments are plumbing (a JSON string of
  * ids and flags), never something the work card draws. The card says what the step does in words instead, here.
- * Only the session tools count: `momo_app`, `momo_schedule`, `momo_autopilot`,
+ * Only the session tools count: `momo_app`, `momo_schedule`,
  * `momo_report`, `momo_compare` and `momo_merge` do real work and keep the normal stage.
  */
 import { AGENT_CONTROL_TOOLS } from "../../../../shared/agent-control";

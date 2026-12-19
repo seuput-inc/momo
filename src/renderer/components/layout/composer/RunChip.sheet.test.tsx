@@ -12,7 +12,6 @@ import type { Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcResponse } from "../../../../shared/rpc-types";
 import { I18nProvider, translate } from "../../../lib/i18n";
-import { useAutopilotStore } from "../../../stores/autopilot";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
 import { useSettingsStore } from "../../../stores/settings";
@@ -62,7 +61,6 @@ const rpc = {
 		}),
 	),
 	compactionLimits: vi.fn(async () => ok("compaction_limits", { models: [], roles: [] })),
-	getGitStatus: vi.fn(async () => ok("get_git_status", { isRepo: true })),
 };
 const events = new Proxy({}, { get: () => vi.fn(() => () => {}) });
 Object.assign(window as unknown as Record<string, unknown>, {
@@ -110,7 +108,6 @@ afterEach(async () => {
 	useModelStore.getState().reset();
 	useSettingsStore.getState().reset();
 	useSessionStore.getState().reset();
-	useAutopilotStore.getState().reset();
 	rpc.getSettings.mockReset();
 	vi.clearAllMocks();
 	useUiStore.getState().closeRunSettings();
@@ -339,27 +336,20 @@ describe("Run settings stay separate from session modes", () => {
 		expect(trigger?.getAttribute("aria-label")).toContain(translate("input.approval.yolo"));
 	});
 
-	it("never adds a mode tab or form, even when a goal or live run arrives after opening", async () => {
+	it("never adds a goal form, even when a goal arrives after opening", async () => {
 		const sheet = await openSheet();
 		const trigger = container.querySelector("[data-run-settings-trigger]");
 		const check = () => {
 			expect(trigger?.textContent).toBe("");
-			expect(trigger?.getAttribute("aria-label")).not.toMatch(/Goal|Autopilot|목표|오토파일럿/);
-			expect(
-				sheet.querySelector(
-					"[data-composer-modes-section], [data-tab-id=goal], [data-tab-id=autopilot], [data-autopilot-sheet], [data-autopilot-run]",
-				),
-			).toBeNull();
-			expect(sheet.textContent).not.toMatch(/Goal|Autopilot|목표|오토파일럿/);
+			expect(trigger?.getAttribute("aria-label")).not.toMatch(/Goal|목표/);
+			expect(sheet.querySelector("[data-composer-modes-section]")).toBeNull();
+			expect(sheet.textContent).not.toMatch(/Goal|목표/);
 			expect(sheet.querySelector("[data-approval-mode]")).not.toBeNull();
 		};
 		check();
 		await act(async () =>
 			useSessionStore.setState({ goal: { objective: "Ship it" }, goalState: { status: "active" } }),
 		);
-		await act(() => vi.dynamicImportSettled());
-		check();
-		await act(async () => useAutopilotStore.getState().apply({ active: true, state: "running", cycle: 1 }));
 		await act(() => vi.dynamicImportSettled());
 		check();
 	});

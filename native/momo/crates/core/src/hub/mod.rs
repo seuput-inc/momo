@@ -56,7 +56,6 @@ pub fn kinds() -> &'static [Kind] {
         crate::sessions::kinds::KIND,
         crate::web::store::BLOCKS_KIND,
         crate::remote::quota::KIND,
-        crate::remote::host_runs::KIND,
         crate::usage::distribution::KIND,
     ]
 }

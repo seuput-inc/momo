@@ -1675,7 +1675,6 @@ fn page_gui_routes_are_closed_to_extra_fields_and_host_commands() {
         }
     }
     for kind in [
-        "get_autopilot",
         "regenerate_session_title",
         "item_work.start",
         "standing_sections_set",

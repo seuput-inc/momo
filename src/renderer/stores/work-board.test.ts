@@ -3,12 +3,11 @@ import { migrateCollapsed, useWorkBoardStore } from "./work-board";
 
 describe("migrateCollapsed", () => {
 	it("keeps today's section ids", () => {
-		expect(migrateCollapsed({ needs: true, now: true, plan: true, current: true, autopilot: true })).toEqual({
+		expect(migrateCollapsed({ needs: true, now: true, plan: true, current: true })).toEqual({
 			needs: true,
 			now: true,
 			plan: true,
 			current: true,
-			autopilot: true,
 		});
 	});
 
@@ -16,6 +15,10 @@ describe("migrateCollapsed", () => {
 		expect(
 			migrateCollapsed({
 				waiting: true,
+				cycles: true,
+				ship: true,
+				followups: true,
+				review: true,
 				check: true,
 				turn: true,
 				running: true,

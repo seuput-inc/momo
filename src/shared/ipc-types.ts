@@ -705,11 +705,6 @@ export type RuntimeErrorSource =
 	 */
 	| "tab-layout"
 	/**
-	 * An Autopilot run's summary when it ends or pauses (src/main/autopilot.ts `runLog`): `message` is ended or paused,
-	 * `details.summary` the summary of the run (cycles, commits, landed or pushed, why it stopped).
-	 */
-	| "autopilot"
-	/**
 	 * An app update's decisions (src/main/updater.ts, `AutoInstallScheduler`; info level, `details.level: "info"`):
 	 * `message` is check, download, scheduler or swap and `details.event` the step (never a token or a URL).
 	 */
@@ -755,7 +750,7 @@ export type RuntimeErrorSource =
 	| "session-handoff"
 	/**
 	 * One Stop that reached an omp (src/main/turn-stop-log.ts): `message` is who asked (`window`, `web-device`,
-	 * `desktop-device`, `agent-control`, `autopilot`, `desktop-slot`, `quit`, `turn-resume`); `details` the command,
+	 * `desktop-device`, `agent-control`, `desktop-slot`, `quit`, `turn-resume`); `details` the command,
 	 * `tab`, the session file's name and whatever names the asker (`surface`, `window`, `device`, `caller`, `host`,
 	 * `channel`). No message text.
 	 */

@@ -16,7 +16,6 @@ export interface DockFacts {
 	failure?: string;
 	step?: string;
 	startedAt?: number;
-	runState?: string;
 	finished?: string;
 	nextLabel?: (task: string) => string;
 }
@@ -108,7 +107,6 @@ export function buildDockModel(source: readonly UiTodoPhase[], facts: DockFacts 
 			id: `active:${active.id}`,
 			text: [active.content, facts.step].filter(Boolean).join(" · "),
 		});
-	if (facts.runState) lines.push({ kind: "running", id: "autopilot", text: facts.runState });
 	for (const runner of runners) {
 		lines.push({
 			kind: "running",

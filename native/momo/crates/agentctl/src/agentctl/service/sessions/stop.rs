@@ -296,7 +296,7 @@ impl AgentControl {
             return Ok(TabClose::Kept);
         }
         // A close a tool makes is no close by the person: `released` keeps its "closed by the user" note to the opener
-        // for those (a failed open's cleanup and Autopilot's source tab come here without a stop of their own).
+        // for those (a failed open's cleanup comes here without a stop of their own).
         let marked = self.mem().tool_closing.insert(tab_id.to_owned());
         let closed = self.close_tab_now(caller_tab_id, tab, how).await;
         if marked {
@@ -413,7 +413,7 @@ impl AgentControl {
 
     /// `#personTurn`: whether the person's own typed message started the caller's current run, as its omp's bridge
     /// says (gui-bridge turn-origin.ts, from main's `typed_prompt` word, never the text). Another agent's message, a
-    /// report, a schedule, Autopilot or a relaunch's continuation did not; an outside process has no omp to ask, and
+    /// report, a schedule or a relaunch's continuation did not; an outside process has no omp to ask, and
     /// an omp that cannot say counts as not.
     async fn person_turn(&self, caller: &ControlTab) -> bool {
         let response = self

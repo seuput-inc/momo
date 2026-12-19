@@ -1,6 +1,5 @@
 import type { StoreApi } from "zustand";
 import { readClaudeApiRoute } from "../../../resources/gui-bridge/claude-api-route-core";
-import type { AutopilotStatus } from "../../../resources/gui-bridge/modes/autopilot-contracts";
 import type { CheckoutPeers } from "../../../resources/gui-bridge/modes/checkout-peers-contracts";
 import type { NextPromptState } from "../../../resources/gui-bridge/modes/next-prompt-contracts";
 import { findAccountModel } from "../../shared/accounts";
@@ -25,7 +24,6 @@ import {
 	writeTranscriptSnapshot,
 } from "../lib/transcript-snapshot";
 import { useAccountsStore } from "../stores/accounts";
-import { useAutopilotStore } from "../stores/autopilot";
 import { type MessagesStore, mergeFetchedTranscript, useMessagesStore } from "../stores/messages";
 import {
 	chosenModelOf,
@@ -335,25 +333,6 @@ export async function syncGoal(tabId: string, command: TabCommand, isCurrent: Hy
 		return true;
 	} catch {
 		// Transient — the next goal_updated event or hydration retries.
-		return false;
-	}
-}
-
-/**
- * Fetch the tab's Autopilot run (`get_autopilot`) into its store; a session that is no run answers `{active: false}`.
- * `autopilot_update` frames keep it current afterwards, and one that lands while this read is in flight wins.
- */
-export async function syncAutopilot(tabId: string, command: TabCommand, isCurrent: HydrationGuard): Promise<boolean> {
-	const startedAt = withSessionRuntime(tabId, () => useAutopilotStore.getState().version);
-	try {
-		const res = await command({ type: "get_autopilot" });
-		if (!isCurrent() || !res.success) return false;
-		const status = res.data as AutopilotStatus | undefined;
-		if (!status || typeof status.active !== "boolean") return false;
-		withSessionRuntime(tabId, () => useAutopilotStore.getState().hydrateIfCurrent(startedAt, status));
-		return true;
-	} catch {
-		// Transient — the next autopilot_update frame or hydration retries.
 		return false;
 	}
 }
@@ -782,7 +761,6 @@ export async function hydrateLegacySession(fallbackName?: string, initialState?:
 	const subagents = useSubagentsStore.getState().refresh({ expect: isCurrent });
 	const secondary = Promise.allSettled([
 		syncGoal("", activeTabCommand, isCurrent),
-		syncAutopilot("", activeTabCommand, isCurrent),
 		syncCheckoutPeers("", activeTabCommand, isCurrent),
 		syncNextPrompt("", activeTabCommand, isCurrent),
 		useQueueStore.getState().refresh(),
@@ -1027,7 +1005,6 @@ async function loadTabSession(
 		// composer chip reflects an active goal after boot/session switches,
 		// not only on goal_updated events.
 		syncGoal(tabId, runtime.command, isCurrent),
-		syncAutopilot(tabId, runtime.command, isCurrent),
 		syncCheckoutPeers(tabId, runtime.command, isCurrent),
 		syncNextPrompt(tabId, runtime.command, isCurrent, required === "all"),
 		// Queue snapshot: queue_update frames keep it fresh afterwards;

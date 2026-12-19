@@ -73,7 +73,7 @@ it("copies the kept skills' Markdown at the commit and refuses what the curation
 	write("skills/afk/run.sh", "echo excluded skills are never read\n");
 	gitSync(source, "add", "-A");
 	gitSync(source, "commit", "-qm", "upstream release");
-	const curation = { kept: ["better-ui"], excluded: { afk: "Autopilot" } };
+	const curation = { kept: ["better-ui"], excluded: { afk: "pstack autonomous-run" } };
 	const sync = () =>
 		syncInterfaces(source, output, { commit: gitSync(source, "rev-parse", "HEAD"), version: "2.0.0", curation });
 	mkdirSync(join(output, "LICENSES"), { recursive: true });

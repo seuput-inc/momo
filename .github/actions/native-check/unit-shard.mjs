@@ -41,7 +41,7 @@ export const MAX_BATCH_CHARS = 18_000;
 export const DEFAULT_PARALLEL_BINARIES = 2;
 
 /** Slowest workspace lib crates launched first (LPT scheduling) so they overlap with every other crate instead of
- * starting after smaller crates finish (e.g. `momo_base` starting 4th alphabetically behind `momo_agent` + `momo_autopilot`). */
+ * starting after smaller crates finish (e.g. `momo_base` starting third alphabetically behind `momo_agent` and `momo_agentctl`). */
 export const HEAVY_FIRST_CRATES = ["momo_agentctl", "momo_base"];
 
 export function parseShardSpec(spec) {

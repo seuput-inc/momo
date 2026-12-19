@@ -1,6 +1,5 @@
 //! `momo-core --supervise`: the process main starts beside every command that must neither outlive the app nor
-//! leave anything behind when stopped (an installer, a scheduled omp run, ai-memory's `setup`, Autopilot's land
-//! check, a worktree hook; `spawnSupervised` in `src/main/setup/supervisor.ts`). Installers neither watch stdin nor die
+//! leave anything behind when stopped (an installer, a scheduled omp run, ai-memory's `setup`, a worktree hook; `spawnSupervised` in `src/main/setup/supervisor.ts`). Installers neither watch stdin nor die
 //! with the app, so this process holds the command, passes its output through, and ends the command's whole tree when
 //! its own stdin closes: a cancel (main ends stdin), an app quit, or a crash of the app that skips every quit handler.
 //! It then exits `STOPPED`; otherwise with the command's exit code.

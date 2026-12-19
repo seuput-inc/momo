@@ -1413,7 +1413,6 @@ dependencies = [
  "icu_normalizer",
  "ignore",
  "image",
- "momo-autopilot",
  "momo-base",
  "momo-checks",
  "momo-remote",
@@ -1445,7 +1444,6 @@ dependencies = [
  "libc",
  "memchr",
  "momo-agent",
- "momo-autopilot",
  "momo-base",
  "momo-checks",
  "momo-remote",
@@ -1463,19 +1461,6 @@ dependencies = [
  "tokio-rustls",
  "url",
  "yawc",
-]
-
-[[package]]
-name = "momo-autopilot"
-version = "0.1.0"
-dependencies = [
- "momo-base",
- "regex",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
@@ -1553,7 +1538,6 @@ dependencies = [
  "libc",
  "momo-agent",
  "momo-agentctl",
- "momo-autopilot",
  "momo-base",
  "momo-checks",
  "momo-remote",

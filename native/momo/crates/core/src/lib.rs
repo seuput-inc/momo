@@ -37,7 +37,7 @@ pub use momo_base::{
 #[cfg(windows)]
 pub use momo_base::{user_app, windows_executable};
 
-// The remote devices and the web edge (`crates/remote`), Autopilot (`crates/autopilot`) and the subsystems that stand
+// The remote devices and the web edge (`crates/remote`) and the subsystems that stand
 // on those alone (`crates/services`), under the same names.
 // The agents, their accounts, processes, preferences and memory (`crates/agent`), under the same names; the hooks
 // they ask for are set in `server::registry`.
@@ -45,7 +45,6 @@ pub use momo_agent::{accounts, agent, memory, prefs, procs, resume, usage};
 // Agent control, the sidecar lanes, the control socket, the session catalog, schedules and routines
 // (`crates/agentctl`), under the same names; the hooks they ask for are set in `server::registry` and `hub::install`.
 pub use momo_agentctl::{agentctl, control, routines, schedules, sessions, sidecar, wsl_copy};
-pub use momo_autopilot::autopilot;
 pub use momo_remote::{pages, remote, remotebytes, web};
 pub use momo_services::{
     aimemory, archive, browsers, browsing, care, logs, memsync, ssh, stock, supervise, terminal,

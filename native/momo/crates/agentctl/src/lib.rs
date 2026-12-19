@@ -17,12 +17,11 @@ pub mod sidecar;
 pub mod turn_edits;
 pub mod wsl_copy;
 
-// The lower layers (`crates/base`, `crates/remote`, `crates/services`, `crates/autopilot`, `crates/agent`), under the
+// The lower layers (`crates/base`, `crates/remote`, `crates/services`, `crates/agent`), under the
 // names these modules used when they were part of `momo-core`.
 #[cfg(test)]
 use momo_agent::TEST_LOCK;
 use momo_agent::{accounts, agent, prefs, procs, relock, usage};
-use momo_autopilot::autopilot;
 #[cfg(test)]
 use momo_base::wire;
 use momo_base::{

@@ -21,7 +21,6 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// A file larger than this is not read: it counts as unchecked.
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Paths a refusal names.
-const NAMED: usize = 3;
 /// Cap on collapsed `git status --ignored=traditional` output.
 const STATUS_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Cache Directory Tagging Specification signature (`CACHEDIR.TAG`).
@@ -112,38 +111,6 @@ pub struct LocalFiles {
     pub paths: Vec<String>,
     /// Every file was listed and judged.
     pub complete: bool,
-}
-
-impl LocalFiles {
-    /// Nothing would be lost, as far as the check could tell.
-    pub fn safe(&self) -> bool {
-        self.paths.is_empty() && self.complete
-    }
-
-    /// One sentence for a refusal: how many files and the first few names.
-    pub fn describe(&self) -> String {
-        let mut sentence = String::new();
-        if !self.paths.is_empty() {
-            let named: Vec<&str> = self.paths.iter().take(NAMED).map(String::as_str).collect();
-            let more = if self.paths.len() > NAMED {
-                ", …"
-            } else {
-                ""
-            };
-            sentence = format!(
-                "{} local file(s) git ignores exist nowhere else and would be deleted ({}{more})",
-                self.paths.len(),
-                named.join(", ")
-            );
-        }
-        if !self.complete {
-            if !sentence.is_empty() {
-                sentence.push_str("; ");
-            }
-            sentence.push_str("some files git ignores could not be checked for a copy");
-        }
-        sentence
-    }
 }
 
 enum Verdict {
@@ -335,11 +302,6 @@ mod tests {
                 complete: true,
             }
         );
-        assert!(!judged.safe());
-        assert_eq!(
-            judged.describe(),
-            "3 local file(s) git ignores exist nowhere else and would be deleted (.env.local, changed.txt, data/dev.db)"
-        );
     }
 
     #[test]
@@ -350,7 +312,6 @@ mod tests {
         let judged = judge(worktree.path(), main.path(), names);
         assert!(judged.paths.is_empty());
         assert!(!judged.complete);
-        assert!(!judged.safe());
     }
 
     #[test]
@@ -363,11 +324,6 @@ mod tests {
         let judged = judge(worktree.path(), main.path(), vec!["nested/".into()]);
         assert!(judged.paths.is_empty());
         assert!(!judged.complete);
-        assert!(!judged.safe());
-        assert_eq!(
-            judged.describe(),
-            "some files git ignores could not be checked for a copy"
-        );
     }
 
     #[cfg(unix)]
@@ -436,7 +392,6 @@ mod tests {
                 complete: true,
             }
         );
-        assert!(!judged.safe());
         assert!(is_regenerable_cache_path("node_modules/"));
         assert!(is_regenerable_cache_path("native/momo/target/"));
         assert!(is_regenerable_cache_path(".cache/"));

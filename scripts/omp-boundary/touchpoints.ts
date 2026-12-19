@@ -762,24 +762,6 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		tests: ["native/momo/crates/agentctl/src/sidecar/launch.rs"],
 	},
 	{
-		id: "B17",
-		area: "bridge",
-		contract: "internal",
-		summary:
-			"Autopilot: the root zod export, registry, setting overrides, active and mounted tool presentation, and goal, plan, todo, stats and journal reads.",
-		files: [
-			"resources/gui-bridge/modes/autopilot.ts",
-			"resources/gui-bridge/capabilities.ts",
-			"resources/gui-bridge/health.ts",
-		],
-		stock: ["@oh-my-pi/pi-coding-agent/config/registry", "zod via @oh-my-pi/pi-coding-agent root"],
-		tests: ["scripts/tooling/bridge-autopilot-stock.test.ts"],
-		changes: [
-			"b24a69e1 omp 18.21.0 probes thinking on a fake model that does not declare reasoning; the fixture sets reasoning:false (fixture only)",
-			"46242a08 same 18.21.0 fake-model fixture fix (fixture only)",
-		],
-	},
-	{
 		id: "B18",
 		area: "bridge",
 		contract: "internal",
@@ -807,7 +789,6 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"resources/gui-bridge/thinking-default.ts",
 			"resources/gui-bridge/thinking-default-core.ts",
 			"resources/gui-bridge/settings-override.ts",
-			"resources/gui-bridge/modes/autopilot.ts",
 			"resources/gui-bridge/capabilities.ts",
 			"resources/gui-bridge/health.ts",
 		],
@@ -822,7 +803,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"tools.approvalMode",
 			"Setting.prototype.provenance",
 		],
-		tests: ["scripts/tooling/bridge-agent-worker-stock.test.ts", "scripts/tooling/bridge-autopilot-stock.test.ts"],
+		tests: ["scripts/tooling/bridge-agent-worker-stock.test.ts"],
 		changes: [
 			"725ca8af omp 18.18.9 turns launch.persist on in a non-interactive host, so the service outlived the app; the stock runtime override is now recognised and held off",
 		],

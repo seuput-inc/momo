@@ -1,4 +1,4 @@
-import { ChevronUp, Rocket } from "lucide-react";
+import { ChevronUp } from "lucide-react";
 import {
 	type CSSProperties,
 	type ReactNode,
@@ -95,16 +95,14 @@ function useStripRoom(root: RefObject<HTMLDivElement | null>, open: boolean, sho
  * an inline panel over the transcript (no scrim, nothing dimmed, nothing pushed), on its summary (`SummaryBoard`:
  * Needs you listed, every other zone one line until a tap opens it). It collapses on a second tap, a swipe up on the
  * chevron or the panel's grip, the back gesture, a tap outside, or a tap on a row (which also acts). Nothing is
- * remembered: every mount starts collapsed. A bump of `reveal` (the pane's "show the run", WorkBoardHost) expands it.
- * With nothing to say (no question, run, plan or running work) it draws nothing.
+ * remembered: every mount starts collapsed.
+ * With nothing to say (no question, plan or running work) it draws nothing.
  */
-export { type BoardStatus, useBoardStatus } from "./board-status";
-
-export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; reveal?: number }) {
+export function WorkBoardChip({ children }: { children: ReactNode }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
 	// The zones opened or closed in this open of the panel: a fresh open, also one while the last still leaves, starts
-	// on the summary; a reveal ("show the run") opens the run's zone, also in a panel already open.
+	// on the summary.
 	const [zones, setZones] = useState<ZoneOpen>({});
 	// The docked board's folds, read once per open: a zone with no summary line starts as they leave it.
 	const [folded, setFolded] = useState(() => useWorkBoardStore.getState().collapsed);
@@ -115,31 +113,19 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 	const setZone = useCallback((id: keyof ZoneOpen, value: boolean) => {
 		setZones(previous => ({ ...previous, [id]: value }));
 	}, []);
-	const expand = useCallback(
-		(revealed = false) => {
-			if (!open) {
-				setZones(revealed ? { autopilot: true } : {});
-				setFolded(useWorkBoardStore.getState().collapsed);
-			} else if (revealed) setZone("autopilot", true);
-			setOpen(true);
-		},
-		[open, setZone],
-	);
-	// A reveal handed in at mount (one taken by a host mounting after the panel closed) expands it too.
-	const seenReveal = useRef(0);
-	useEffect(() => {
-		if (reveal === seenReveal.current) return;
-		seenReveal.current = reveal;
-		expand(true);
-	}, [reveal, expand]);
+	const expand = () => {
+		setZones({});
+		setFolded(useWorkBoardStore.getState().collapsed);
+		setOpen(true);
+	};
 	/** The panel stays mounted for its exit (`.omp-pop-out`, `instant`); never under reduced motion. */
 	const panel = useOverlayPresence(open, "instant");
 	const root = useRef<HTMLDivElement>(null);
 	const swipe = useRef<number | null>(null);
 	const close = useCallback(() => setOpen(false), []);
 	useBackLayer(open, close);
-	const { label, spoken, state, run } = useBoardStatus();
-	// What the strip says is gone (the run ended and the board emptied): nothing to expand either.
+	const { label, spoken, state } = useBoardStatus();
+	// What the strip says is gone: nothing to expand either.
 	useEffect(() => {
 		if (label === null && open) close();
 	}, [label, open, close]);
@@ -184,8 +170,6 @@ export function WorkBoardChip({ children, reveal = 0 }: { children: ReactNode; r
 				<span aria-live="polite" className="sr-only" role="status">
 					{spoken}
 				</span>
-				{/* A run is its rocket (the user's call, 23 Oct 2026); its state is the status line's words. */}
-				{run && <Rocket aria-hidden className="size-(--sc-icon-sm) shrink-0" data-work-chip-run />}
 				<ChevronUp
 					aria-hidden
 					className="omp-disclosure-chevron omp-work-chip-chevron size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)"

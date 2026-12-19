@@ -41,7 +41,7 @@ const diagnostics = new WeakMap<ChildProcess, { userData: string; output: string
  * What a failed test keeps of a launch: the host's native log (`<userData>/tauri-shell.jsonl`), the app's runtime log
  * (`<userData>/logs/gui-runtime.jsonl`), Chromium's log of the app's WebView2 on Windows (test builds pass
  * `--enable-logging`, automation.rs) and what the host and its Node main wrote (`host-output.txt`: main's own
- * `console.warn` lines, the Autopilot cycle's "ban violation in …" among them).
+ * `console.warn` lines).
  */
 export function copyShellDiagnostics(userData: string, output: string, hostOutput = ""): string[] {
 	const copied: string[] = [];

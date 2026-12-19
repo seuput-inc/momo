@@ -4,12 +4,10 @@ import { useTabGuard } from "../../../hooks/use-tab-guard";
 import { useDisplayPreference } from "../../../lib/display-preferences";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
 import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
-import { AutopilotDockRow } from "../../autopilot/AutopilotDockRow";
 import { IconButton, Spinner } from "../../common";
 
 type GoalAction = "pause" | "resume" | "drop";
@@ -25,12 +23,9 @@ export function GoalDockBar() {
 	const openModes = useUiStore(state => state.openModes);
 	const [busy, setBusy] = useState<GoalAction | null>(null);
 	const { capture, isActive } = useTabGuard();
-	const autopilot = useAutopilotStore(isLiveAutopilot);
 	const showGoal = useDisplayPreference("goalStatusInFooter");
 
 	if (!goal) return null;
-	// An Autopilot run is a Goal underneath; its own strip replaces this one (pausing or dropping here would fight it).
-	if (autopilot) return <AutopilotDockRow />;
 	if (!showGoal) return null;
 
 	const paused = goalState?.status === "paused";
@@ -90,7 +85,7 @@ export function GoalDockBar() {
 				disabled={busy !== null}
 				icon={<Pencil />}
 				label={t("dock.goal.edit")}
-				onClick={() => openModes("goal")}
+				onClick={() => openModes()}
 				size="sm"
 			/>
 			<IconButton

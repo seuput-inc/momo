@@ -62,7 +62,7 @@
 	white-space: nowrap;
 }
 
-/* A linked worktree's project and what it is for (`acme-web · Autopilot`); the full path is its tooltip. */
+/* A linked worktree's project and what it is for (`acme-web · Parallel work`); the full path is its tooltip. */
 .omp-work-board-project {
 	grid-column: 1 / -1;
 	min-width: 0;
@@ -283,20 +283,7 @@ button.omp-work-board-row:hover {
 	color: var(--sc-text-subtle);
 }
 
-/* A row's buttons sit under it, aligned with its text (an Autopilot run's controls and its two text fields). */
-.omp-work-board-actions {
-	display: flex;
-	flex-wrap: wrap;
-	gap: var(--sc-space-1);
-	padding: 0 var(--sc-space-1-5) var(--sc-space-1-5) 26px;
-}
-
-/* A row of controls that takes the board's whole width (an Autopilot run's three), not indented under a lead mark. */
-.omp-work-board-actions-full {
-	padding-left: var(--sc-space-1-5);
-}
-
-/* What a row opens in place under it (an Autopilot cycle's commit, time, change and revert), aligned with its text. */
+/* What a row opens in place under it, aligned with its text. */
 .omp-work-board-detail {
 	display: flex;
 	min-width: 0;
@@ -306,26 +293,6 @@ button.omp-work-board-row:hover {
 	font-size: var(--sc-font-xs);
 	line-height: 16px;
 	color: var(--sc-text-muted);
-}
-
-/* An Autopilot tab's head: the run's state and active time on one line, its totals on the next. */
-.omp-work-board-run {
-	grid-column: 1 / -1;
-	display: flex;
-	min-width: 0;
-	flex-direction: column;
-	gap: 2px;
-	font-size: var(--sc-font-xs);
-	color: var(--sc-text-muted);
-}
-
-.omp-work-board-run-state {
-	display: flex;
-	min-width: 0;
-	align-items: center;
-	gap: var(--sc-space-1-5);
-	font-size: var(--sc-font-sm);
-	color: var(--sc-text);
 }
 
 .omp-work-board-provider {
@@ -678,11 +645,6 @@ html[data-input="touch"] .omp-work-board-title {
 	margin-block-end: var(--sc-space-1);
 }
 
-html[data-input="touch"] .omp-work-board-row > button {
-	--hit-gap-x: 12px;
-	--hit-gap-y: 10px;
-}
-
 html[data-input="touch"] [data-goal-dock] {
 	gap: 10px;
 	--hit-gap-x: 10px;
@@ -691,14 +653,6 @@ html[data-input="touch"] [data-goal-dock] {
 
 html[data-shell="phone"][data-input="touch"] [data-goal-dock] {
 	gap: 14px;
-	--hit-gap-x: 14px;
-	--hit-gap-y: 14px;
-}
-
-html[data-input="touch"] [data-autopilot-controls] {
-	column-gap: 14px;
-	row-gap: 14px;
-	padding-bottom: 8px;
 	--hit-gap-x: 14px;
 	--hit-gap-y: 14px;
 }

@@ -742,7 +742,7 @@ impl Services {
             "root":momo_base::paths::workspaces_root(&home),"slug":slug,"branchPrefix":"momo/","startPoint":plan["startPoint"],
             "taken":taken,"seedBudgetMs":60_000,"addTimeoutMs":300_000})).await?;
         let made = {
-            let _add = crate::autopilot::checkout::lock(primary).await;
+            let _add = crate::pool::checkout::lock(primary).await;
             if self.scope.cancelled() {
                 let _ = self.call("git.worktreeRelease", json!({"id":id})).await;
                 return Err(Fault::cancelled());

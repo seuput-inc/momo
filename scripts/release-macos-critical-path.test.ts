@@ -193,7 +193,6 @@ describe("native-check parallel unit binary execution (#202)", () => {
 		});
 		const input = [
 			makePlan("momo_agent", 615),
-			makePlan("momo_autopilot", 40),
 			makePlan("momo_base", 564),
 			makePlan("momo_core", 585),
 			makePlan("momo_agentctl", 1138),
@@ -211,7 +210,6 @@ describe("native-check parallel unit binary execution (#202)", () => {
 			"momo_agent",
 			"momo_core",
 			"momo_checks",
-			"momo_autopilot",
 			"momo_shellenv",
 		]);
 	});

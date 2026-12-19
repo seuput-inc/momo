@@ -160,7 +160,7 @@ mod tests {
             }
             found
         };
-        for key in ["menu.settings", "stats.notReady", "autopilot.summary"] {
+        for key in ["menu.settings", "stats.notReady"] {
             assert!(LABELS.contains_key(key), "missing native label {key}");
         }
         for (key, words) in LABELS.iter() {

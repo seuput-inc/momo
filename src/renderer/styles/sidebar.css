@@ -287,11 +287,6 @@ html:not([data-shell]) .omp-session-sidebar {
 	padding-left: var(--sc-space-3);
 }
 
-/* An Autopilot run's child session, under the run's row: one icon step further in. */
-.omp-session-sidebar .omp-sidebar-session-row.omp-sidebar-session-run-child {
-	padding-left: calc(var(--sc-space-2) + var(--sc-icon-md));
-}
-
 /* A project header, this computer's and a paired computer's alike: `--sc-sidebar-head-h` for a mouse (24 px at the
    slim density). Under a finger mobile.css makes this computer's a `--sc-row-touch` row; a paired computer's keeps
    `--sc-control-lg`, as before. */

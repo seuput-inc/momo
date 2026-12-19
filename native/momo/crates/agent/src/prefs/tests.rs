@@ -108,6 +108,7 @@ fn retired_preferences_do_not_interfere_with_loading_current_settings() {
         "notificationSoundFile": "custom.wav",
         "webPush": true,
         "notifyOnCompletion": "old",
+        "unknownFeature": {"level":"old","options":[true,2,null]},
         "localEngineDetect": false,
         "localEngines": {"registered": ["old"], "removed": []},
         "accountRotation": "drain",
@@ -118,6 +119,7 @@ fn retired_preferences_do_not_interfere_with_loading_current_settings() {
         Some(json!("drain"))
     );
     let current = store(file.to_str().unwrap()).unwrap();
+    assert_eq!(current.get("unknownFeature"), saved.get("unknownFeature"));
     for key in saved.as_object().unwrap().keys() {
         if key.starts_with("notif") || key == "webPush" {
             assert!(!current.contains_key(key), "{key}");

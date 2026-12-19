@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::delta::{ProgressEncoder, StatusEncoder};
+use super::delta::ProgressEncoder;
 use super::js;
 use super::refs::{
     ArgsEncoder, EndsEncoder, OutputEncoder, ToolResultEncoder, UsageDropper, key_of,
@@ -24,7 +24,6 @@ pub const BATCH_INTERVAL: Duration = Duration::from_millis(32);
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     pub progress: bool,
-    pub autopilot: bool,
     pub ends: bool,
     pub read_groups: bool,
     pub end_fields: bool,
@@ -41,7 +40,6 @@ impl Options {
         let exactly = |key| slim.get(key) == Some(&Value::Bool(true));
         Options {
             progress: truthy("progress"),
-            autopilot: truthy("autopilot"),
             ends: truthy("ends"),
             read_groups: exactly("readGroups"),
             end_fields: exactly("endFields"),
@@ -59,7 +57,6 @@ pub struct Encoder {
     slim: Slimmer,
     usage: UsageDropper,
     progress: Option<ProgressEncoder>,
-    status: Option<StatusEncoder>,
     ends: Option<EndsEncoder>,
     tools: Option<ToolResultEncoder>,
     outputs: Option<OutputEncoder>,
@@ -83,7 +80,6 @@ impl Encoder {
             slim: Slimmer::new(),
             usage: UsageDropper::default(),
             progress: options.progress.then(ProgressEncoder::default),
-            status: options.autopilot.then(StatusEncoder::default),
             tools: (ends.is_some() && options.tool_results).then(ToolResultEncoder::default),
             ends,
             outputs: options.tool_outputs.then(OutputEncoder::default),
@@ -136,12 +132,6 @@ impl Encoder {
             "tool_execution_end" => self.tools.as_mut()?.encode(event),
             "tool_execution_update" => self.update("", event),
             "tool_execution_start" => self.args.as_mut()?.encode("", event),
-            "autopilot_update" => {
-                let status = self.status.as_mut()?.encode(event.get("status"))?;
-                event
-                    .as_object()
-                    .map(|event| Value::Object(js::with(event, "status", status)))
-            }
             _ => None,
         }
     }
@@ -249,7 +239,6 @@ impl Sender {
         self.encoder = Encoder {
             ends: self.encoder.ends.take(),
             tools: self.encoder.tools.take(),
-            status: self.encoder.status.take(),
             ..Encoder::new(self.options)
         };
     }

@@ -1,30 +1,10 @@
 import { create } from "zustand";
 
-/** The work board's sections, in the order it lists them. */
-export type WorkBoardSectionId =
-	| "needs"
-	| "autopilot"
-	| "cycles"
-	| "ship"
-	| "followups"
-	| "review"
-	| "now"
-	| "plan"
-	| "current";
-
 const PREF = "workBoardCollapsed";
 
-const SECTION_IDS: readonly WorkBoardSectionId[] = [
-	"needs",
-	"autopilot",
-	"cycles",
-	"ship",
-	"followups",
-	"review",
-	"now",
-	"plan",
-	"current",
-];
+/** The work board's sections, in the order it lists them. */
+const SECTION_IDS = ["needs", "now", "plan", "current"] as const;
+export type WorkBoardSectionId = (typeof SECTION_IDS)[number];
 
 /**
  * The folds a saved pref holds that today's board still has. An id of the board before the four zones (23 Oct 2026:

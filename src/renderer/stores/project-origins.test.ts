@@ -10,7 +10,7 @@ const WORKTREE = "/wt/2026-10-21-c1-tests";
 const ORIGIN: ProjectOrigin = {
 	project: "app",
 	root: "/repo/app",
-	worktree: { kind: "autopilot", branch: "autopilot/2026-10-21-c1-tests", slug: "2026-10-21-c1-tests" },
+	worktree: { kind: "agent", branch: "momo/agent/tests", slug: "tests" },
 };
 
 const get = vi.fn<(cwds: readonly string[]) => Promise<Record<string, ProjectOrigin | null>>>();

@@ -1,6 +1,6 @@
 /**
  * A provider's limit and when it lets a turn run again: one rule for the resume of a failed turn (`TurnResume`,
- * src/main/turn-resume.ts), Autopilot's quota wait (src/main/autopilot.ts) and the error card's reset line.
+ * src/main/turn-resume.ts) and the error card's reset line.
  * Dependency-free, so main and the renderer read the same copy.
  */
 import { anthropicSpendRefusal } from "../../resources/gui-bridge/claude-api-route-core";

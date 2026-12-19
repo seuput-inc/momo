@@ -141,7 +141,6 @@ fn ids_names_and_paths() {
     });
     replay("unquoted", |a| text(unquoted(s(&a[0]))));
     replay("folderKey", |a| text(folder_key(s(&a[0]))));
-    replay("trimSeparators", |a| text(trim_separators(s(&a[0]))));
     replay("label", |a| text(label(&tab(&a[0]))));
     replay("named", |a| text(named(&tab(&a[0]))));
     replay("idsOf", |a| Ok(json!(ids_of(&tab(&a[0])))));
@@ -253,7 +252,7 @@ fn host_route_in_a_transcript_is_descriptive_and_answer_followups_are_not_bot_se
 }
 
 #[test]
-fn schedules_and_autopilot() {
+fn schedules() {
     replay("describeFrequency", |a| {
         text(describe_frequency(&from(&a[0])))
     });
@@ -263,16 +262,6 @@ fn schedules_and_autopilot() {
         text(schedule_runs_text(
             &from(&a[0]),
             &from::<Vec<ScheduleRun>>(&a[1]),
-        ))
-    });
-    replay("startOptions", |a| {
-        Ok(Value::Object(start_options(&from(&a[0]), s(&a[1]))))
-    });
-    replay("describeRun", |a| {
-        text(describe_run(
-            s(&a[0]["tabId"]),
-            s(&a[0]["title"]),
-            &from(&a[1]),
         ))
     });
 }
@@ -461,12 +450,11 @@ fn state_json(tabs: &[(&str, &str)]) -> Value {
         "windowOf": windows.into_iter().collect::<Map<String, Value>>(),
         "outsideCallers": { "outside:cli#1": { "tabId": "outside:cli#1", "title": "cli", "cwd": "/", "status": "ready", "busy": false, "asks": [], "hidden": false } },
         "outsideWindow": "w2",
-        "parents": { "b": { "callerTabId": "a", "tag": "autopilot-child" } },
+        "parents": { "b": { "callerTabId": "a" } },
         "summaries": { "": [{ "sessionPath": "/s/x_1.jsonl", "tabId": "a", "status": "running", "agents": [{ "status": "running" }, { "status": "done" }] }, { "sessionPath": "tab:b", "tabId": "b", "status": "ready" }],
                        "dev1": [{ "sessionPath": "/s/y_2.jsonl", "status": "ready" }] },
         "deleted": { "byPath": [{ "path": super::host::node_resolve("/s/z_3.jsonl"), "at": 5.0 }, { "path": "/s/z_3.jsonl", "device": "dev1", "at": 6.0 }], "byId": { "z3": 7.0 } },
         "scheduleDevices": ["", "dev1"],
-        "stopping": ["a"],
         "texts": { "stopTitle": "Stop {count} session{plural}?" },
     })
 }
@@ -503,7 +491,6 @@ fn every_synchronous_read_is_a_lookup_in_one_snapshot() {
     assert_eq!(state.outside_caller("outside:cli#1").unwrap().title, "cli");
     assert_eq!(state.parent_of("b"), Some("a"));
     assert_eq!(state.parent_of("a"), None);
-    assert!(state.is_stopping("a") && !state.is_stopping("b"));
     // `summaryOf`: the tab's session file, else `tab:<id>`, on the computer that runs it.
     let a = &tabs[0];
     assert_eq!(running_agent_count(state.summary_of(a)), 1);

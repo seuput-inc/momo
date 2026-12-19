@@ -32,7 +32,6 @@ pub(super) const AGENT_EVENTS: &[&str] = &[
     "thinking_level_changed",
     "goal_updated",
     "goal_time_limit_reached",
-    "autopilot_update",
     "next_prompt_update",
     "next_prompt_config",
     "checkout_peers",
@@ -67,7 +66,6 @@ pub(super) fn answer_target(
 /// The same hub job that batches page frames delivers the local callbacks.
 /// Never put a blocking question or a ready receipt on a lossy event tap.
 pub(super) fn frame(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &Value) {
-    super::desktop_autopilot::frame(tab, frame);
     if frame["type"] == "session_info_update" {
         crate::hub::desktop::sessions_changed();
     }
@@ -117,15 +115,6 @@ async fn feed_frame(ctx: &Ctx, tab: &str, lane: &str, spawn: Option<u64>, frame:
             // The pool releases ask/form to device views only after bot routing.
             if !matches!(frame["method"].as_str(), Some("ask" | "form")) {
                 super::peer::emit(tab, "extensionUi", &frame);
-            }
-            if kinds["blocking"] == true
-                && let Some(id) = frame["id"].as_str()
-                && ctx.with(|pool| {
-                    !pool.sign_in_requests.contains(id) && !pool.routed.contains_key(id)
-                })
-                && let Some(answer) = super::desktop_autopilot::answer(tab, &frame)
-            {
-                ctx.route_side_channel(|_, _| {}, id, &answer, Some(tab), None, None, None, false);
             }
         }
         Some("prompt_result") => {
@@ -184,7 +173,6 @@ fn agent_events_preserve_the_desktop_contract() {
             "thinking_level_changed",
             "goal_updated",
             "goal_time_limit_reached",
-            "autopilot_update",
             "next_prompt_update",
             "next_prompt_config",
             "checkout_peers",

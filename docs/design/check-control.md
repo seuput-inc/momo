@@ -86,8 +86,8 @@ type Answer = { verdict: "green" | "red" | "unknown"; asOf: Timestamp; counts: {
 | GitHub limits (5 macOS, 40 total) | Plan documentation `[O4]`, cross-checked by the highest concurrency actually observed | The pool's `limit`. A repo variable can override it |
 | Device slots and disk | `momo heavy status --json` (`heavy.rs` pool and `Volumes`, `scripts/lock-slots.ts` reads it) on each computer, read over the paired link `[O17]` | One `Pool` per computer. A link loss shows `offline` and counts as zero capacity |
 | Local runs, results, flaky state | `momo check` journals in `<cache>/momo/checks/runs/<id>/` and `flaky.rs` `[O2, O17]` | Read by the hub, not re-run |
-| Who started a run | AgentControl provenance (`openedBy`), Autopilot run and goal, the control-socket caller | Written into `Run.origin` at `start`. A run no session started is `person` or `foreign` and is shown, never governed |
-| Release gates | The repo's release facts (AUTOPILOT.md) and the gate names in the workflow | `Gate` list per release |
+| Who started a run | AgentControl provenance (`openedBy`), goal, the control-socket caller | Written into `Run.origin` at `start`. A run no session started is `person` or `foreign` and is shown, never governed |
+| Release gates | The release workflow and its gate names | `Gate` list per release |
 | Runner minutes and cost | GitHub billing usage report (REST, `docs.github.com/en/rest/billing/usage`, seen as a search result only) | `[I]` the per-OS Actions SKU is in it. Verify before P4. Monthly, cached |
 
 ## 5. Policies

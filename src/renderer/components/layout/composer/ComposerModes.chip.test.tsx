@@ -5,7 +5,6 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RpcResponse } from "../../../../shared/rpc-types";
-import { useAutopilotStore } from "../../../stores/autopilot";
 import { useSessionStore } from "../../../stores/session";
 import { setSidebarDrawerMode, useUiStore } from "../../../stores/ui";
 import { createDomRoot, mountWithI18n } from "../../../test-support/dom-fixture";
@@ -36,7 +35,7 @@ function installMockOmp(): void {
 	(window as unknown as { omp: unknown }).omp = {
 		rpc: {
 			getSettings: vi.fn(async () => success({ values: {} })),
-			getGitStatus: vi.fn(async () => success({ isRepo: true })),
+			getGoal: vi.fn(async () => success({ enabled: true, status: "paused", objective: "Upload files" })),
 		},
 		prefs: { get: vi.fn(async () => undefined), set: vi.fn(async () => {}) },
 		events,
@@ -60,19 +59,13 @@ afterEach(async () => {
 	container?.remove();
 	document.body.innerHTML = "";
 	useSessionStore.getState().reset();
-	useAutopilotStore.getState().reset();
-	useUiStore.setState({ modesOpen: false, modesTab: null, runSettingsOpen: false });
+	useUiStore.setState({ modesOpen: false, runSettingsOpen: false });
 });
 
 function trigger(): HTMLElement {
 	const button = document.querySelector("button[data-run-settings-trigger]") as HTMLElement | null;
 	if (!button) throw new Error("Run chip missing");
 	return button;
-}
-
-function tab(name: string): HTMLElement | undefined {
-	const tabs = Array.from(document.querySelectorAll('[role="tab"]')) as HTMLElement[];
-	return tabs.find(element => element.textContent?.startsWith(name));
 }
 
 describe("Session modes", () => {
@@ -97,33 +90,20 @@ describe("Session modes", () => {
 		},
 	);
 
-	it("focuses the selected Autopilot tab when opened from the keyboard", async () => {
+	it("opens the paused goal directly and closes it separately from Run settings", async () => {
 		installMockOmp();
-		await mount(<ComposerModes />);
-		const focus = vi.spyOn(HTMLElement.prototype, "focus");
-		try {
-			await act(async () => useUiStore.getState().openModes("autopilot"));
-			await act(() => vi.dynamicImportSettled());
-			const selected = tab("Autopilot");
-			expect(selected?.getAttribute("aria-selected")).toBe("true");
-			expect(focus.mock.contexts.at(-1)).toBe(selected);
-		} finally {
-			focus.mockRestore();
-		}
-	});
-
-	it("opens the requested mode without expanding Run settings and closes it separately", async () => {
-		installMockOmp();
+		useSessionStore.setState({ status: "ready" });
 		await mount(
 			<>
 				<RunChip />
 				<ComposerModes />
 			</>,
 		);
-		await act(async () => useUiStore.getState().openModes("goal"));
+		await act(async () => useUiStore.getState().openModes());
 		await act(() => vi.dynamicImportSettled());
 		expect(trigger().getAttribute("aria-expanded")).toBe("false");
-		expect(tab("Goal")?.getAttribute("aria-selected")).toBe("true");
+		expect(document.querySelector("[data-composer-modes-section]")?.textContent).toContain("paused");
+		expect(document.querySelector('[role="tab"]')).toBeNull();
 		expect(document.querySelector("[data-approval-mode]")).toBeNull();
 		await act(async () => (document.querySelector("[data-dialog-close]") as HTMLElement).click());
 		expect(useUiStore.getState().modesOpen).toBe(false);
@@ -137,31 +117,5 @@ describe("Session modes", () => {
 				?.closest('[role="dialog"]')
 				?.querySelector("[data-composer-modes-section]"),
 		).toBeNull();
-	});
-
-	it("marks a paused goal as active, then follows the owning run when it arrives", async () => {
-		installMockOmp();
-		useSessionStore.setState({ goalState: { status: "paused" } });
-		await mount(<ComposerModes />);
-		await act(async () => useUiStore.getState().openModes());
-		await act(() => vi.dynamicImportSettled());
-		expect(tab("Goal")?.textContent).toBe("Goalon");
-		expect(tab("Goal")?.getAttribute("aria-selected")).toBe("true");
-		await act(async () => useAutopilotStore.getState().apply({ active: true, state: "running", cycle: 1 }));
-		await act(() => vi.dynamicImportSettled());
-		expect(tab("Goal")?.textContent).toBe("Goal");
-		expect(tab("Autopilot")?.getAttribute("aria-selected")).toBe("true");
-		expect(document.querySelector("[data-autopilot-open-screen]")).not.toBeNull();
-	});
-
-	it("keeps a manual choice when the run arrives", async () => {
-		installMockOmp();
-		await mount(<ComposerModes />);
-		await act(async () => useUiStore.getState().openModes());
-		expect(document.querySelector('[role="tab"][aria-selected="true"]')).toBeNull();
-		await act(async () => tab("Goal")?.click());
-		await act(async () => useAutopilotStore.getState().apply({ active: true, state: "running", cycle: 1 }));
-		await act(() => vi.dynamicImportSettled());
-		expect(tab("Goal")?.getAttribute("aria-selected")).toBe("true");
 	});
 });

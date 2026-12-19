@@ -23,15 +23,6 @@
 2026-10-18-f55a6766f7fd#3/0 complete RED | 1 file changed +1 −1 · 2 tests failed · 6s | error=2 tests failed: × momo skill matches the host tools > names only defined tools, and the kernel names every one 3ms ; changes=1 file changed | board: failed test 2 toolu_016VWuZuKQYKjShY7DQdhP3w
 2026-10-18-f55a6766f7fd#3/1 complete ok | 1 error along the way · 1 file changed +2 −0 · 6 commands · 2m 42s | intermediate=1 error along the way ; unknown=Status unknown ; changes=1 file changed | board: failed test 2 toolu_016VWuZuKQYKjShY7DQdhP3w
 2026-10-18-f55a6766f7fd#4/0 complete ok | 1 error along the way · 8 commands · 24m 0s | intermediate=1 error along the way | board: -
-2026-10-19-1852d6c5e4a9#0/0 complete ok | 1 file changed · 1 command · 1 skill · 1m 18s | changes=1 file changed ; skills=Skills used: poteto-mode | board: -
-2026-10-19-1852d6c5e4a9#0/1 complete ok | 4 steps · 38s |  | board: -
-2026-10-19-1852d6c5e4a9#1/0 complete ok | 14 steps · 3m 19s |  | board: -
-2026-10-19-1852d6c5e4a9#2/0 complete ok | 1 file changed +1 −0 · 13 tests passed · 3 commands · 7m 58s | unknown=Status unknown ; changes=1 file changed ; tests=13 tests passed | board: running test toolu_01GyF7mnDczoz53CBFoKa8x6
-2026-10-19-1852d6c5e4a9#3/0 complete ok | tests passed · 4 commands · 3m 24s | tests=tests passed | board: passed test toolu_01A6YJG9E2gMnGJBMSbT5g5y
-2026-10-19-1852d6c5e4a9#4/0 failed ok | 1 failed · 1 error along the way · 1 test failed · 5 commands · 4m 42s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=1 error along the way | board: failed test 1 toolu_01HXVEj2cFqtoWsDNk2wEnm1
-2026-10-19-1852d6c5e4a9#5/0 complete ok | 3 steps · 13s |  | board: -
-2026-10-19-1852d6c5e4a9#5/1 complete ok | 2 commands · 10s |  | board: passed lint toolu_01GD5FU2u6bhNFNQfRz2BZaK
-2026-10-19-1852d6c5e4a9#5/2 complete ok | 27 tests passed · lint clean · 1 command · 20s | tests=27 tests passed ; check-lint=lint clean | board: passed lint toolu_01GD5FU2u6bhNFNQfRz2BZaK
 2026-10-19-4639a7a1ccae#0/0 failed ok | 1 failed · 1 error along the way · 1 file changed +13 −3 · 4 commands · 1 skill · 1m 7s | error=Error: This edit anchors to lines 6 of scripts/build-lock.test.ts that [scripts/build-lock.test.ts#A471] never displayed (it showed a partial rang…: This edit anchors to lines 6 of scripts/build-lock.test.ts that [scripts/build-lock.test.ts#A471] never displayed (it showed a partial rang… ; intermediate=1 error along the way ; changes=1 file changed ; skills=Skills used: figure-it-out | board: -
 2026-10-19-4639a7a1ccae#1/0 complete ok | 3 files changed +13 −1 · 12 tests passed · lint clean · 6 commands · 4m 52s | changes=3 files changed ; tests=12 tests passed ; check-lint=lint clean | board: passed lint toolu_01Qu7sfYixyQkfjwuJdKCcSg
 2026-10-19-4639a7a1ccae#2/0 complete ok | 1 error along the way · 2 files changed +10 −0 · 8 commands · 3m 44s | intermediate=1 error along the way ; changes=2 files changed | board: -
@@ -88,7 +79,7 @@
 2026-10-19-67c3e8c90895#20/0 complete ok | 1 error along the way · Read 1 file · 1 search · 25s | intermediate=1 error along the way | board: -
 2026-10-19-67c3e8c90895#20/1 failed ok | 1 failed · 3 errors along the way · 1 file changed +6 −65 · 2 commands · 39s | intermediate=3 errors along the way ; changes=1 file changed | board: -
 2026-10-19-67c3e8c90895#21/0 complete ok | 1 error along the way · 6 files changed +16 −57 · 56s | intermediate=1 error along the way ; changes=6 files changed | board: -
-2026-10-19-67c3e8c90895#22/0 complete RED | 3 errors along the way · 2 files changed +17 −67 · type check failed · 2 commands · 1m 27s | error=type check failed: src/main/agent-control/service.test.ts(5,2): error TS2305: Module '"../../shared/agent-control"' has no exported member 'MAX_AGENT_AUTOPILO… ; intermediate=3 errors along the way ; changes=2 files changed | board: failed typecheck toolu_01PSxLz4nrbjwxF7ohHq9Pn3
+2026-10-19-67c3e8c90895#22/0 complete RED | 3 errors along the way · 2 files changed +17 −67 · type check failed · 2 commands · 1m 27s | error=type check failed: src/main/agent-control/service.test.ts(5,2): error TS2305: Module '"../../shared/agent-control"' has no exported member 'MAX_AGENT_redacted… ; intermediate=3 errors along the way ; changes=2 files changed | board: failed typecheck toolu_01PSxLz4nrbjwxF7ohHq9Pn3
 2026-10-19-67c3e8c90895#23/0 complete ok | 3 files changed +4 −9 · 254 tests passed · 2 commands · 1 skill · 36s | changes=3 files changed ; tests=254 tests passed ; skills=Skills used: momo | board: passed test 254 toolu_019uU8mQaG5jd1G3tv8jThXg
 2026-10-19-67c3e8c90895#23/1 complete ok | 4 files changed +6 −6 · 2 commands · 27s | changes=4 files changed | board: passed test 254 toolu_019uU8mQaG5jd1G3tv8jThXg
 2026-10-19-67c3e8c90895#24/0 complete ok | 1 error along the way · 1 file changed +1 −1 · 4 commands · 1m 19s | intermediate=1 error along the way ; changes=1 file changed | board: -
@@ -141,63 +132,13 @@
 2026-10-19-6e66725509ba#2/0 complete ok | 2 steps · 12m 22s |  | board: -
 2026-10-19-6e66725509ba#2/1 complete ok | 2 steps · 2m 18s |  | board: -
 2026-10-19-6e66725509ba#2/2 complete ok | 1 command · 16s |  | board: -
-2026-10-19-a96c123092ad#0/0 complete ok | 7 commands · 50s |  | board: passed test toolu_016bGP25yWBfwkhzx6aNfGvs
-2026-10-19-a96c123092ad#0/1 complete ok | 2 files changed +6 −9 · tests passed · 46s | changes=2 files changed ; tests=tests passed | board: passed test toolu_016bGP25yWBfwkhzx6aNfGvs
-2026-10-19-a96c123092ad#1/0 complete ok | 1 error along the way · 1 command · 14s | intermediate=1 error along the way | board: -
-2026-10-19-a96c123092ad#1/1 complete ok | 6 commands · 26s |  | board: -
-2026-10-19-a96c123092ad#2/0 complete ok | 4 commands · 2m 5s |  | board: -
-2026-10-19-a96c123092ad#2/1 complete ok | 6 commands · 34s |  | board: -
 2026-10-19-a96c123092ad#3/0 complete ok | 2 errors along the way · 2 files changed +15 −6 · 2 commands · 30s | intermediate=2 errors along the way ; changes=2 files changed | board: failed test toolu_01RWdKqcRfsobGNUd22BDrbE
 2026-10-19-a96c123092ad#3/1 complete RED | 1 file changed +0 −1 · tests failed · 2 commands · 1m 34s | error=tests failed: [check:changed] ✗ vitest (exit 1) ; changes=1 file changed | board: failed test toolu_01RWdKqcRfsobGNUd22BDrbE
-2026-10-19-a96c123092ad#4/0 complete ok | tests passed · 2 commands · 2m 53s | tests=tests passed | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
-2026-10-19-a96c123092ad#4/1 complete ok | 1 command · 12s |  | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
-2026-10-19-a96c123092ad#4/2 complete ok | 2 steps · 1m 15s |  | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
-2026-10-19-a96c123092ad#4/3 complete ok | 1 file changed +8 −2 · 1 command · 16s | changes=1 file changed | board: passed test toolu_01GxmhkFxHmqB92CLubBRHtp
 2026-10-19-a96c123092ad#5/0 complete ok | 1 file changed +3 −2 · 3 commands · 2m 36s | changes=1 file changed | board: -
 2026-10-19-a96c123092ad#5/1 complete ok | 2 commands · 3m 30s |  | board: -
 2026-10-19-a96c123092ad#6/0 complete ok | 1 file changed +9 −9 · 3 commands · 4m 38s | changes=1 file changed | board: -
 2026-10-19-a96c123092ad#7/0 complete ok | 4 commands · 9m 7s |  | board: -
 2026-10-19-a96c123092ad#8/1 interrupted ok | 1 error along the way · 1 file changed +9 −0 · lint clean · 5 commands · 46s | intermediate=1 error along the way ; changes=1 file changed ; check-lint=lint clean | board: passed lint toolu_018ZD2ko87eiqnaAN8EuY4N9
-2026-10-19-d740cf9c21fa#0/0 complete ok | 5 commands · 1 skill · 30s | unknown=Status unknown ; skills=Skills used: poteto-mode | board: -
-2026-10-19-d740cf9c21fa#0/1 complete ok | 2 commands · 34s |  | board: -
-2026-10-19-d740cf9c21fa#1/0 complete ok | 2 files changed +3 −7 · 5 commands · 1m 0s | unknown=Status unknown ; changes=2 files changed | board: -
-2026-10-19-d740cf9c21fa#1/1 complete ok | 1 command · 2s |  | board: -
-2026-10-19-d740cf9c21fa#10/0 complete ok | 1 error along the way · 1 file changed +4 −1 · 8 commands · 3m 9s | intermediate=1 error along the way ; unknown=Status unknown ; changes=1 file changed | board: -
-2026-10-19-d740cf9c21fa#11/0 complete ok | 1 error along the way · tests passed · 2 commands · 3m 37s | intermediate=1 error along the way ; tests=tests passed | board: passed test toolu_013keXFE2pYXsHdXauaViaZu
-2026-10-19-d740cf9c21fa#11/1 complete ok | 1 command · 28s |  | board: passed test toolu_013keXFE2pYXsHdXauaViaZu
-2026-10-19-d740cf9c21fa#12/0 complete ok | Read 1 file · 2s |  | board: -
-2026-10-19-d740cf9c21fa#12/1 complete ok | 2 files changed +49 −7 · 3 commands · 43s | changes=2 files changed | board: -
-2026-10-19-d740cf9c21fa#12/2 complete ok | 1 error along the way · 1 file changed +2 −0 · 16s | intermediate=1 error along the way ; changes=1 file changed | board: -
-2026-10-19-d740cf9c21fa#13/0 complete ok | 4 errors along the way · 3 files changed +60 −25 · 52 tests passed · 4 commands · 1m 14s | intermediate=4 errors along the way ; changes=3 files changed ; tests=52 tests passed | board: passed test 52 toolu_01KEBVxVeNm9SxZix6k5W5zQ
-2026-10-19-d740cf9c21fa#14/0 complete ok | 1 error along the way · 3 files changed +30 −2 · 4 commands · 40s | intermediate=1 error along the way ; changes=3 files changed | board: failed test 7 toolu_01PbBJpc5caBYsExE9kPZACL
-2026-10-19-d740cf9c21fa#14/1 complete RED | 1 error along the way · 7 tests failed · 32s | error=7 tests failed: × restart > a run on a branch the user picked goes on on that branch: the journal's branch is what is armed and pushed to 124ms ; intermediate=1 error along the way | board: failed test 7 toolu_01PbBJpc5caBYsExE9kPZACL
-2026-10-19-d740cf9c21fa#15/0 complete ok | 1 file changed +18 −3 · 89 tests passed · 1 command · 31s | changes=1 file changed ; tests=89 tests passed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
-2026-10-19-d740cf9c21fa#15/1 complete ok | 2 files changed +9 −9 · 2 commands · 21s | changes=2 files changed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
-2026-10-19-d740cf9c21fa#15/2 complete RED | 1 error along the way · 2 files changed +2 −3 · type check failed · 1 command · 32s | error=type check failed: src/renderer/components/panels/autopilot/AreaMix.tsx(95,7): error TS2304: Cannot find name 'SettingInfo'. ; intermediate=1 error along the way ; changes=2 files changed | board: failed typecheck toolu_01PwZET7Jouv5iJ6qjFqhMer
-2026-10-19-d740cf9c21fa#16/0 complete RED | 2 errors along the way · 4 files changed +15 −9 · 1 test failed · 4 commands · 2m 6s | error=1 test failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=2 errors along the way ; changes=4 files changed | board: failed test 1 toolu_01MoEP8qZUe6jo5QAZUXNYBs
-2026-10-19-d740cf9c21fa#17/0 complete ok | 1 file changed · 4 commands · 2m 11s | changes=1 file changed | board: -
-2026-10-19-d740cf9c21fa#17/1 complete ok | 5 commands · 2m 58s |  | board: -
-2026-10-19-d740cf9c21fa#18/0 complete ok | 2 errors along the way · 2 files changed +11 −6 · tests passed · 6 commands · 3m 16s | intermediate=2 errors along the way ; changes=2 files changed ; tests=tests passed | board: passed test toolu_01FSDX12LYMA6H8raAGjciZG
-2026-10-19-d740cf9c21fa#19/0 complete ok | 10 commands · 1m 4s |  | board: -
-2026-10-19-d740cf9c21fa#2/0 complete ok | 1 file changed +3 −7 · build OK · 7 commands · 56s | unknown=Status unknown ; changes=1 file changed ; check-build=build OK | board: passed build toolu_01L9fx9WFkV8zxpZxksDu4vC
-2026-10-19-d740cf9c21fa#2/1 complete ok | 1 file changed +7 −3 · 14s | changes=1 file changed | board: passed build toolu_01L9fx9WFkV8zxpZxksDu4vC
-2026-10-19-d740cf9c21fa#20/0 complete ok | 1 file changed +17 −0 · 5 commands · 38s | changes=1 file changed | board: failed typecheck toolu_01Caaxpn9Mt23cdNon92LRJn
-2026-10-19-d740cf9c21fa#20/1 complete RED | 2 errors along the way · 1 file changed +3 −0 · type check failed · 1 command · 42s | error=type check failed: src/main/autopilot.test.ts(193,8): error TS2741: Property 'noteSessionName' is missing in type '{ sidecarOf: (tab: string) => SidecarLike |… ; intermediate=2 errors along the way ; changes=1 file changed | board: failed typecheck toolu_01Caaxpn9Mt23cdNon92LRJn
-2026-10-19-d740cf9c21fa#21/0 complete ok | 1 error along the way · 2 files changed +10 −0 · 193 tests passed · 8 commands · 4m 6s | intermediate=1 error along the way ; changes=2 files changed ; tests=193 tests passed | board: passed test 193 toolu_01QyUoPLuF4gV8QsFrtDfEya
-2026-10-19-d740cf9c21fa#22/0 interrupted ok | tests passed · 2 commands · 57s | tests=tests passed | board: passed test toolu_01JdRdkGjzzWzVtx2H3ByVR6
-2026-10-19-d740cf9c21fa#3/0 complete ok | 3 files changed +19 −16 · 3 commands · 1m 1s | changes=3 files changed | board: -
-2026-10-19-d740cf9c21fa#4/0 complete ok | 1 error along the way · 2 files changed +32 −0 · tests passed · 2 commands · 46s | intermediate=1 error along the way ; changes=2 files changed ; tests=tests passed | board: failed test 2 toolu_01PAaBTFhQYahD47gZ4yZAEq
-2026-10-19-d740cf9c21fa#4/1 complete RED | 2 errors along the way · 2 files changed +19 −15 · 2 tests failed · 1m 0s | error=2 tests failed: ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯ ; intermediate=2 errors along the way ; changes=2 files changed | board: failed test 2 toolu_01PAaBTFhQYahD47gZ4yZAEq
-2026-10-19-d740cf9c21fa#5/0 complete ok | 1 file changed +3 −2 · 3s | changes=1 file changed | board: -
-2026-10-19-d740cf9c21fa#5/1 complete ok | 6 commands · 45s |  | board: -
-2026-10-19-d740cf9c21fa#6/0 complete ok | 7 files changed +4 −63 · 1 command · 37s | changes=7 files changed | board: -
-2026-10-19-d740cf9c21fa#6/1 complete ok | 2 errors along the way · 7 files changed +15 −64 · 1 command · 57s | intermediate=2 errors along the way ; changes=7 files changed | board: -
-2026-10-19-d740cf9c21fa#7/0 complete ok | 1 error along the way · 1 file changed +17 −130 · 22s | intermediate=1 error along the way ; changes=1 file changed | board: failed test 9 toolu_01GFbU95De6QjFKJS57kTNB5
-2026-10-19-d740cf9c21fa#7/1 complete RED | 3 files changed +8 −26 · 9 tests failed · type check failed · 2 commands · 49s | error=9 tests failed: × Autopilot settings rows > shipping starts at local only and writes a whole policy for the chosen preset 15ms ; more-failed=+1 more failed ; changes=3 files changed | board: failed test 9 toolu_01GFbU95De6QjFKJS57kTNB5
-2026-10-19-d740cf9c21fa#8/0 complete ok | 1 file changed +12 −38 · 1 command · 18s | changes=1 file changed | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
-2026-10-19-d740cf9c21fa#8/1 complete ok | 2 files changed +40 −39 · tests passed · 24s | changes=2 files changed ; tests=tests passed | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
-2026-10-19-d740cf9c21fa#8/2 complete RED | tests failed · lint clean · 1 command · 56s | error=tests failed: × Some errors were emitted while running checks. ; check-lint=lint clean | board: failed test toolu_013DT3zNN5iseuAE7JoERHiV
-2026-10-19-d740cf9c21fa#9/0 complete ok | 1 error along the way · 2 files changed +3 −3 · lint clean · 4 commands · 2m 33s | intermediate=1 error along the way ; unknown=Status unknown ; changes=2 files changed ; check-lint=lint clean | board: running test toolu_01Lgxu4pyXm5qBpbh81bPQ81
 2026-10-19-dacd4ae11162#0/0 complete ok | 3 commands · 1 skill · 31s | skills=Skills used: poteto-mode | board: -
 2026-10-19-dacd4ae11162#0/1 complete ok | 1 command · 38s |  | board: -
 2026-10-19-dacd4ae11162#1/0 complete ok | 2 errors along the way · 1 file changed +42 −15 · 1 command · 41s | intermediate=2 errors along the way ; changes=1 file changed | board: failed test 1 toolu_01SfTd6Se6xYfRjHiVZoZCcy

@@ -35,26 +35,22 @@ Reflect.set(window, "omp", {
 });
 
 // The board's disclosure is the board's own (WorkBoard tests); here only where the rail puts it, and on a phone
-// what the board says while closed (`status`), a "show the run" (`reveal`) and what the one sheet is handed.
+// what the board says while closed (`status`) and what the one sheet is handed.
 const board = vi.hoisted(() => ({
-	reveal: 0,
-	status: { label: null, spoken: null, state: "idle", run: false } as {
+	status: { label: null, spoken: null, state: "idle" } as {
 		label: string | null;
 		spoken: string | null;
 		state: "waiting" | "working" | "idle";
-		run: boolean;
 	},
-	sheets: [] as { open: boolean; bot: string | undefined; reveal: number; pane: boolean }[],
+	sheets: [] as { open: boolean; bot: string | undefined; pane: boolean }[],
 }));
 vi.mock("../work-board/WorkBoard", () => ({ WorkBoardHost: () => <span data-board-host="" /> }));
-vi.mock("../work-board/board-reveal", () => ({ useBoardReveal: () => board.reveal }));
 vi.mock("../work-board/board-status", () => ({ useBoardStatus: () => board.status }));
 vi.mock("./WorkRailSheet", () => ({
-	default: (props: { open: boolean; bot?: { name: string }; reveal: number; pane: HTMLElement }) => {
+	default: (props: { open: boolean; bot?: { name: string }; pane: HTMLElement }) => {
 		board.sheets.push({
 			open: props.open,
 			bot: props.bot?.name,
-			reveal: props.reveal,
 			pane: props.pane.classList.contains("omp-session-pane"),
 		});
 		return props.open ? <div data-sheet-stub="" /> : null;
@@ -194,8 +190,7 @@ beforeEach(() => {
 	repo.value = { changes: null, compare: null };
 	bots.bot = null;
 	bots.items = [];
-	board.reveal = 0;
-	board.status = { label: null, spoken: null, state: "idle", run: false };
+	board.status = { label: null, spoken: null, state: "idle" };
 	board.sheets = [];
 	for (const action of Object.values(actions)) action.mockClear();
 });
@@ -578,7 +573,7 @@ describe("WorkRail on a phone: one way into one sheet (#121)", () => {
 		asSession();
 		await mount();
 		await act(async () => opener()?.click());
-		expect(lastSheet()).toEqual({ open: true, bot: undefined, reveal: 0, pane: true });
+		expect(lastSheet()).toEqual({ open: true, bot: undefined, pane: true });
 		expect(opener()?.getAttribute("aria-expanded")).toBe("true");
 		expect(pane.querySelectorAll("[data-sheet-stub]")).toHaveLength(1);
 	});
@@ -602,34 +597,14 @@ describe("WorkRail on a phone: one way into one sheet (#121)", () => {
 		expect(lastSheet()?.open).toBe(true);
 	});
 
-	it("opens on a reveal of the run, handing its figure on", async () => {
+	it("says the board's state on the line: the attention tint and the words read aloud", async () => {
 		asSession();
-		await mount();
-		board.reveal = 3;
-		await act(async () =>
-			root.render(
-				<I18nProvider>
-					<WorkRail />
-					<Probe />
-				</I18nProvider>,
-			),
-		);
-		expect(lastSheet()).toMatchObject({ open: true, reveal: 3 });
-	});
-
-	it("says the board's state on the line: the attention tint, a run's rocket and the words read aloud", async () => {
-		asSession();
-		board.status = { label: "2 need you", spoken: "2 need you", state: "waiting", run: false };
+		board.status = { label: "2 need you", spoken: "2 need you", state: "waiting" };
 		await mount();
 		expect(opener()?.getAttribute("data-state")).toBe("waiting");
-		expect(opener()?.querySelector("[data-rail-run]")).toBeNull();
 		expect(pane.querySelector("[data-rail-status]")?.textContent).toBe("2 need you");
 		// The words are read beside the line, never part of what it shows.
 		expect(opener()?.textContent).toBe("Todos 1/3");
-		await act(async () => root.unmount());
-		board.status = { label: "Autopilot · Cycle 2", spoken: "Autopilot · Cycle 2", state: "working", run: true };
-		await mount();
-		expect(opener()?.querySelector("[data-rail-run]")).not.toBeNull();
 	});
 });
 
@@ -653,7 +628,7 @@ describe("WorkRail: its own width is the one switch, on a phone and a desktop al
 		expect(pane.querySelectorAll("button[data-rail-part]")).toHaveLength(0);
 		expect(pane.querySelector("[data-board-host]")).toBeNull();
 		await act(async () => opener()?.click());
-		expect(board.sheets.at(-1)).toEqual({ open: true, bot: undefined, reveal: 0, pane: true });
+		expect(board.sheets.at(-1)).toEqual({ open: true, bot: undefined, pane: true });
 	});
 
 	it("turns into the line as the window narrows and back into the parts as it widens", async () => {

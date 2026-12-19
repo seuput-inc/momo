@@ -151,8 +151,6 @@ export function isDockCardCollapsed(overrides: Partial<Record<DockCardId, boolea
 }
 
 export type TranscriptDetail = "compact" | "full";
-/** Session modes available from the command palette and the application menu. */
-export type ModesTab = "goal" | "autopilot";
 
 export interface GuiDisplayPreferences {
 	hideThinkingBlock?: boolean | null;
@@ -185,9 +183,6 @@ interface UiStore {
 	panelPlugin: PanelPlugin | null;
 	/** The Changes panel's source; kept here so another view or a narrower window (a remount) does not reset it. */
 	changesMode: ChangesMode;
-	/** A commit the Changes panel's commits view opens and scrolls to (the Autopilot timeline's sha link); the panel clears it. */
-	changesFocusCommit: string | null;
-	setChangesFocusCommit: (sha: string | null) => void;
 	setChangesMode: (mode: ChangesMode) => void;
 	previewUrl: string | null;
 	/** Local file currently shown in the Files drawer. */
@@ -266,7 +261,6 @@ interface UiStore {
 	themePickerOpen: boolean;
 	runSettingsOpen: boolean;
 	modesOpen: boolean;
-	modesTab: ModesTab | null;
 	importDialogOpen: boolean;
 	copySelectorOpen: boolean;
 	changelogOpen: boolean;
@@ -330,12 +324,6 @@ interface UiStore {
 	thinkingExpanded: boolean;
 	/** Bumps with every change of `thinkingExpanded`: the rows follow the setting again from each change on. */
 	thinkingExpandedSeq: number;
-	/**
-	 * A request to show the work board of the pane holding `tabId` (an Autopilot run's home): `seq` bumps per request.
-	 * The work rail's board expands on the run's zone; `shown` once a board took it (one mounting after the panel
-	 * closed takes a request not yet shown). Never the side panel.
-	 */
-	workBoardReveal: { tabId: string | null; seq: number; shown?: boolean } | null;
 	/** Transcript density: compact folds reasoning/tools; full shows every step. */
 	transcriptDetail: TranscriptDetail;
 	/** Expand/collapse-all signal for tool cards (⌃O); `seq` bumps per toggle so cards re-sync their local state. */
@@ -351,8 +339,6 @@ interface UiStore {
 	openSubagentPanel: (subagent: PanelSubagent) => void;
 	/** Show an approved plugin panel in the side panel (Settings › Plugins). */
 	openPluginPanel: (panel: PanelPlugin) => void;
-	/** Show the work board of the pane holding `tabId` (the composer chip's and the dock's "show the run"). */
-	revealWorkBoard: (tabId: string | null) => void;
 	openPreview: (url: string) => void;
 	/** `keep` opens the file as a tab that stays; otherwise it takes (or becomes) the preview tab. */
 	openFilePreview: (path: string, options?: { line?: number; keep?: boolean }) => void;
@@ -419,7 +405,7 @@ interface UiStore {
 	closeThemePicker: () => void;
 	openRunSettings: () => void;
 	closeRunSettings: () => void;
-	openModes: (tab?: ModesTab) => void;
+	openModes: () => void;
 	closeModes: () => void;
 	openImportDialog: () => void;
 	closeImportDialog: () => void;
@@ -580,8 +566,6 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	panelPlugin: null,
 	changesMode: "repository",
 	setChangesMode: changesMode => set({ changesMode }),
-	changesFocusCommit: null,
-	setChangesFocusCommit: changesFocusCommit => set({ changesFocusCommit }),
 	filePreviewPath: null,
 	filePreviewLine: null,
 	fileTabs: [],
@@ -618,7 +602,6 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	panelSide: "right",
 	thinkingExpanded: false,
 	thinkingExpandedSeq: 0,
-	workBoardReveal: null,
 	transcriptDetail: "compact",
 	toggleSidebar: () => set({ sidebarVisible: !get().sidebarVisible }),
 	paneExpanded: false,
@@ -804,8 +787,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	closeThemePicker: () => set({ themePickerOpen: false }),
 	openRunSettings: () => set({ ...sessionControls(), runSettingsOpen: true, modesOpen: false }),
 	closeRunSettings: () => set({ runSettingsOpen: false }),
-	modesTab: null,
-	openModes: tab => set({ ...sessionControls(), modesOpen: true, modesTab: tab ?? null, runSettingsOpen: false }),
+	openModes: () => set({ ...sessionControls(), modesOpen: true, runSettingsOpen: false }),
 	closeModes: () => set({ modesOpen: false }),
 	openImportDialog: () => set({ importDialogOpen: true }),
 	closeImportDialog: () => set({ importDialogOpen: false }),
@@ -885,13 +867,6 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 				? {}
 				: { thinkingExpanded: enabled, thinkingExpandedSeq: state.thinkingExpandedSeq + 1 },
 		),
-	// The board is the work rail's disclosure, drawn while the side panel is closed (#48): a reveal closes the panel
-	// (unless its Files editor holds edits), and the rail's board, mounting then, takes the reveal not yet shown.
-	revealWorkBoard: tabId =>
-		set({
-			workBoardReveal: { tabId, seq: (get().workBoardReveal?.seq ?? 0) + 1, shown: false },
-			...(get().panelVisible && !panelEditorDirty(get()) ? { panelVisible: false } : {}),
-		}),
 	setTranscriptDetail: detail => set({ transcriptDetail: detail }),
 	keymapOverrides: {} as KeymapOverrides,
 	keymapHydrated: false,

@@ -14,12 +14,10 @@ pub(super) struct Hello<'a> {
 pub(super) struct Slim {
     events: bool,
     progress: bool,
-    autopilot: bool,
     ends: bool,
     read_groups: bool,
     tool_results: bool,
     end_fields: bool,
-    autopilot_reads: bool,
     list_reads: bool,
     shifted_reads: bool,
     settings_reads: bool,
@@ -48,13 +46,11 @@ pub(super) fn parse(value: &Value) -> Option<Hello<'_>> {
     let bit = |key: &str| fields.get(key).map_or(Some(false), Value::as_bool);
     let events = bit("slimEvents")?;
     let progress = bit("slimProgress")? && events;
-    let autopilot = bit("slimAutopilot")? && events;
     let ends = bit("slimEnds")? && events;
     let read_groups = bit("slimReadGroups")? && ends;
     let tool_results = bit("slimToolResults")? && ends;
     let end_fields = bit("slimEndFields")? && ends;
-    let autopilot_reads = bit("slimAutopilotReads")? && autopilot;
-    let list_reads = bit("slimListReads")? && autopilot_reads;
+    let list_reads = bit("slimListReads")? && events;
     let shifted_reads = bit("slimShiftedReads")? && list_reads;
     let settings_reads = bit("slimSettingsReads")? && list_reads;
     let roster_reads = bit("slimRosterReads")? && list_reads;
@@ -70,12 +66,10 @@ pub(super) fn parse(value: &Value) -> Option<Hello<'_>> {
         slim: Slim {
             events,
             progress,
-            autopilot,
             ends,
             read_groups,
             tool_results,
             end_fields,
-            autopilot_reads,
             list_reads,
             shifted_reads,
             settings_reads,
@@ -103,24 +97,15 @@ mod tests {
     fn negotiates_and_type_checks_every_capability() {
         let events: &[&str] = &["slimEvents"];
         let ends: &[&str] = &["slimEvents", "slimEnds"];
-        let autopilot: &[&str] = &["slimEvents", "slimAutopilot"];
-        let reads: &[&str] = &["slimEvents", "slimAutopilot", "slimAutopilotReads"];
-        let lists: &[&str] = &[
-            "slimEvents",
-            "slimAutopilot",
-            "slimAutopilotReads",
-            "slimListReads",
-        ];
+        let lists: &[&str] = &["slimEvents", "slimListReads"];
         let cases = [
             ("slimEvents", "events", &[] as &[&str]),
             ("slimProgress", "progress", events),
-            ("slimAutopilot", "autopilot", events),
             ("slimEnds", "ends", events),
             ("slimReadGroups", "readGroups", ends),
             ("slimToolResults", "toolResults", ends),
             ("slimEndFields", "endFields", ends),
-            ("slimAutopilotReads", "autopilotReads", autopilot),
-            ("slimListReads", "listReads", reads),
+            ("slimListReads", "listReads", events),
             ("slimShiftedReads", "shiftedReads", lists),
             ("slimSettingsReads", "settingsReads", lists),
             ("slimRosterReads", "rosterReads", lists),

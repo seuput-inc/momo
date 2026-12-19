@@ -493,9 +493,6 @@ impl AppPorts for Fake {
     async fn caller_title(&self, _caller: &str) -> Result<String, PortError> {
         Ok("Main".into())
     }
-    async fn autopilot(&self, _caller: &str, _args: &Value) -> Result<String, PortError> {
-        Ok("autopilot reply".into())
-    }
 }
 
 fn control(fake: &Fake) -> AppControl<Fake> {

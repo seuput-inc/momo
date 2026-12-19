@@ -63,7 +63,7 @@ describe("AgentModes", () => {
 		expect(useUiStore.getState().modelSetupOpen).toBe(true);
 	});
 
-	it("has no action rows for goal mode, autopilot or the agents page", async () => {
+	it("has no action rows for goal mode or the agents page", async () => {
 		const container = document.createElement("div");
 		document.body.appendChild(container);
 		root = createRoot(container);
@@ -89,7 +89,7 @@ describe("AgentModes", () => {
 			),
 		);
 		const text = container.textContent ?? "";
-		for (const label of ["Start a goal", "Goal mode", "Autopilot", "Subagents", "Open Agents"]) {
+		for (const label of ["Start a goal", "Goal mode", "Subagents", "Open Agents"]) {
 			expect(Array.from(container.querySelectorAll("button")).map(b => b.textContent?.trim())).not.toContain(label);
 			expect(text).not.toContain(`${label}Open`);
 		}

@@ -2,14 +2,13 @@
  * What a folder belongs to, read from git: the project a linked worktree was cut from and what the worktree is
  * for. The checkouts Momo makes (`~/momo/workspaces/<repo>/<name>`, an older Momo's `~/.omp/wt/gui-<name>-<hash7>`)
  * are named after a run, so showing the folder name tells the person little; the origin is the main checkout's folder
- * name (`git rev-parse --git-common-dir`) and the branch says what the worktree is (`autopilot/<run>`,
- * `momo/agent/<slug>`, an older `omp/agent/<slug>`).
+ * name (`git rev-parse --git-common-dir`) and the branch says what the worktree is (`momo/agent/<slug>`, an older `omp/agent/<slug>`).
  * The local core identifies the checkout. The page and its host share the branch and folder naming rules.
  */
 
 import { isWorkspaceWorktreeFolder } from "./momo-paths";
 
-export type WorktreeKind = "autopilot" | "agent" | "other";
+export type WorktreeKind = "agent" | "other";
 
 export interface ProjectOrigin {
 	/** The main checkout's folder name. */
@@ -20,13 +19,6 @@ export interface ProjectOrigin {
 	worktree: { kind: WorktreeKind; branch: string | null; slug: string } | null;
 }
 
-/** The words a worktree's kind goes by (localized by the renderer). */
-export interface WorktreeKindLabels {
-	autopilot: string;
-	agent: string;
-}
-
-export const AUTOPILOT_BRANCH_PREFIX = "autopilot/";
 /** The branch prefix of an agent's worktree (the core's `git::AGENT_BRANCH_PREFIXES`). */
 export const AGENT_BRANCH_PREFIX = "momo/agent/";
 /** An older Momo's agent branch prefix: its branches are still agents'. */
@@ -38,25 +30,8 @@ export function isAgentBranch(branch: string | null): boolean {
 }
 
 export function worktreeKindOf(branch: string | null): WorktreeKind {
-	if (branch?.startsWith(AUTOPILOT_BRANCH_PREFIX)) return "autopilot";
 	if (isAgentBranch(branch)) return "agent";
 	return "other";
-}
-
-export interface AutopilotRun {
-	run: string;
-	child: boolean;
-}
-
-/**
- * The Autopilot run a branch belongs to: `autopilot/<run>` is the run's own checkout, `autopilot/<run>-c<N>-<area>`
- * one of the children it opened for cycle N (the bridge's `autopilotChildBranch`). Null for any other branch.
- */
-export function autopilotRunOf(branch: string | null): AutopilotRun | null {
-	if (!branch?.startsWith(AUTOPILOT_BRANCH_PREFIX)) return null;
-	const name = branch.slice(AUTOPILOT_BRANCH_PREFIX.length);
-	const run = /^(.+?)-c\d+-[a-z0-9]+(?:-[a-z0-9]+)*$/.exec(name)?.[1];
-	return run ? { run, child: true } : { run: name, child: false };
 }
 
 /** Last segment of a path in either separator style, trailing separators ignored. */
@@ -86,22 +61,21 @@ export function worktreeFolderSlug(folder: string): string {
 }
 
 /** What the worktree is called beside its project: the kind's word, the child's title, or the plain branch. */
-export function worktreeLabel(origin: ProjectOrigin, labels: WorktreeKindLabels, title?: string | null): string | null {
+export function worktreeLabel(origin: ProjectOrigin, agentLabel: string, title?: string | null): string | null {
 	const worktree = origin.worktree;
 	if (!worktree) return null;
-	if (worktree.kind === "autopilot") return labels.autopilot;
-	if (worktree.kind === "agent") return title?.trim() || labels.agent;
+	if (worktree.kind === "agent") return title?.trim() || agentLabel;
 	return worktree.branch ?? worktree.slug;
 }
 
-/** `acme-web · Autopilot`: one line for a title bar, a board or a list; a main checkout is its folder name. */
+/** `acme-web · Parallel work`: one line for a title bar, a board or a list; a main checkout is its folder name. */
 export function projectDisplayName(
 	origin: ProjectOrigin | null | undefined,
 	fallback: string,
-	labels: WorktreeKindLabels,
+	agentLabel: string,
 	title?: string | null,
 ): string {
 	if (!origin) return fallback;
-	const label = worktreeLabel(origin, labels, title);
+	const label = worktreeLabel(origin, agentLabel, title);
 	return label ? `${origin.project} · ${label}` : fallback;
 }

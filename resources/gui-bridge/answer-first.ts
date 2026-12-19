@@ -17,9 +17,9 @@
  * user's turn and ends the request is upgraded by pi-ai's Anthropic provider to a mid-conversation `system` turn
  * (`anthropic.ts` `developerParams`), the authority a "do this before anything else" note needs.
  *
- * Only for a message a person typed (main's `typed_prompt`, typed-prompts.ts: never an agent's mail, a todo reminder
- * or an Autopilot nudge), sent to join the turn (`steer`; a follow-up is delivered when the turn would end, where the
- * answer is the natural reply), and delivered while the agent loop owns a turn (`agent.state.isStreaming`: a prompt
+ * Only for a message a person typed (main's `typed_prompt`, typed-prompts.ts: never an agent's mail or a todo
+ * reminder), sent to join the turn (`steer`; a follow-up is delivered when the turn would end, where the answer
+ * is the natural reply), and delivered while the agent loop owns a turn (`agent.state.isStreaming`: a prompt
  * that starts a turn is prepared before the loop runs). Never for a subagent.
  *
  * The companion alone is ignored often enough (6 Nov 2026, session 15c2371b50c02c9b on 0.112.1: "언제 끝나" during a

@@ -1,6 +1,6 @@
 /**
- * The formal-verification hint: a turn whose request (a person's prompt, an Autopilot cycle prompt or a subagent's
- * assignment) is about a race, a duplicate or twice-run effect, an ordering, retry, lease, idempotency, deadlock,
+ * The formal-verification hint: a turn whose request (a person's prompt or a subagent's assignment)
+ * is about a race, a duplicate or twice-run effect, an ordering, retry, lease, idempotency, deadlock,
  * shutdown or state-machine bug, or asks to prove something can never happen, gets one short prompt section sending
  * the agent to `skill://momo-formal-verify` before it changes code. Every other turn gets nothing.
  *

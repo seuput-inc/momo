@@ -95,7 +95,7 @@ export function TurnErrorNotice({
 	// main's retry of this failed turn (turn-resume.ts): shown on the card of the latest failure only.
 	const scheduled = useScheduledRetry();
 	const retryArmed = scheduled !== null && latest;
-	// Best effort, for a limit main does not wait for (Cancel, stock's retry off, an Autopilot run's own wait): without
+	// Best effort, for a limit main does not wait for (Cancel, stock's retry off): without
 	// a usage report the card keeps its plain guidance. The reset moves when another account frees up or a reset pass
 	// is spent, so it follows the tab's live usage.
 	const reports = useUsageReports(quota && !retryArmed);

@@ -167,7 +167,7 @@
           },
           "device": {
             "type": "string",
-            "description": "A paired device (Settings › Devices) by name or id; \"local\" is this computer. momo_sessions lists them. Only that device's sessions."
+            "description": "A paired device (Settings \u203a Devices) by name or id; \"local\" is this computer. momo_sessions lists them. Only that device's sessions."
           },
           "folder": {
             "type": "string",
@@ -245,7 +245,7 @@
           },
           "device": {
             "type": "string",
-            "description": "A paired device (Settings › Devices) by name or id; \"local\" is this computer. momo_sessions lists them. Default: the device your own session runs on."
+            "description": "A paired device (Settings \u203a Devices) by name or id; \"local\" is this computer. momo_sessions lists them. Default: the device your own session runs on."
           },
           "reopen": {
             "type": "string",
@@ -257,7 +257,7 @@
           },
           "model": {
             "type": "string",
-            "description": "For a new session, name the orchestration role it does (worker, review, design, fastHelper, image): Momo spreads that role's opens across the models set for it in Settings › Orchestration. Leave model out for worker (throwaway included). An empty image pool uses only ChatGPT or Antigravity subscriptions. Other empty roles follow your current model and reasoning effort. Also accepts provider/id, a model id, or a stock role (task, smol, plan, …), which bypass the pools. Never write a provider/id or model id here yourself, however long the conversation: only when the owner asked for that exact model. A narrow, mechanical implementation: task."
+            "description": "For a new session, name the orchestration role it does (worker, review, design, fastHelper, image): Momo spreads that role's opens across the models set for it in Settings \u203a Orchestration. Leave model out for worker (throwaway included). An empty image pool uses only ChatGPT or Antigravity subscriptions. Other empty roles follow your current model and reasoning effort. Also accepts provider/id, a model id, or a stock role (task, smol, plan, \u2026), which bypass the pools. Never write a provider/id or model id here yourself, however long the conversation: only when the owner asked for that exact model. A narrow, mechanical implementation: task."
           },
           "mode": {
             "type": "string",
@@ -636,7 +636,7 @@
     {
       "name": "momo_generate_image",
       "label": "Generate an image",
-      "description": "Generate or edit one image with the Image generation pool in Settings › Orchestration. Give a prompt, optional aspect_ratio (16:9) or size (pixels such as 1536x1024, Gemini 1K/2K/4K, Imagen 1K/2K), local reference_images and a new output_path inside this workspace. Omit model unless the user named an exact model. Only paid accounts explicitly selected in the pool can be used for API billing. Returns the absolute path, dimensions, bytes, model and account ID.",
+      "description": "Generate or edit one image with the Image generation pool in Settings \u203a Orchestration. Give a prompt, optional aspect_ratio (16:9) or size (pixels such as 1536x1024, Gemini 1K/2K/4K, Imagen 1K/2K), local reference_images and a new output_path inside this workspace. Omit model unless the user named an exact model. Only paid accounts explicitly selected in the pool can be used for API billing. Returns the absolute path, dimensions, bytes, model and account ID.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -808,7 +808,7 @@
     {
       "name": "momo_schedule",
       "label": "Schedule an Momo run",
-      "description": "Create, list, change or cancel scheduled runs and routines: on a timer, once, or on an event.\nCreate, list, change or cancel a scheduled run: a prompt that Momo runs as a fresh print-mode session in a folder, only while the app is open on that device (its Settings › Schedules shows it, marked [agent]). device picks the computer it runs on (default: the one your session runs on). create needs name, prompt and exactly one start: every_minutes, daily_at (HH:MM, optional days 0-6), cron (five fields, local time), at or in_minutes (once), or on (an event: webhook, github, files, git, session, email, calendar; with by or within_minutes it is a wait that runs once, on the event or at the deadline). With target \"self\" the prompt is instead delivered into your own session each time (a routine of yours, or a follow-up to check later). results_to sends a fresh run's answer into this session, unless the run ends its answer with NO_REPLY. thinking sets a fresh run's thinking level and worktree starts each fresh run in a new worktree of the folder. precheck runs a shell command before each start and starts the run only when it succeeds; the user confirms every precheck. update changes an agent-made one by id; pause, resume and run (a test run now) act on one; runs shows its run history with failure reasons. No card by default; the user confirms a new one only if they turned off \"Let agents manage other sessions\". It never runs with auto-approve, and you can change or cancel only agent-made schedules. See skill://momo.",
+      "description": "Create, list, change or cancel scheduled runs and routines: on a timer, once, or on an event.\nCreate, list, change or cancel a scheduled run: a prompt that Momo runs as a fresh print-mode session in a folder, only while the app is open on that device (its Settings \u203a Schedules shows it, marked [agent]). device picks the computer it runs on (default: the one your session runs on). create needs name, prompt and exactly one start: every_minutes, daily_at (HH:MM, optional days 0-6), cron (five fields, local time), at or in_minutes (once), or on (an event: webhook, github, files, git, session, email, calendar; with by or within_minutes it is a wait that runs once, on the event or at the deadline). With target \"self\" the prompt is instead delivered into your own session each time (a routine of yours, or a follow-up to check later). results_to sends a fresh run's answer into this session, unless the run ends its answer with NO_REPLY. thinking sets a fresh run's thinking level and worktree starts each fresh run in a new worktree of the folder. precheck runs a shell command before each start and starts the run only when it succeeds; the user confirms every precheck. update changes an agent-made one by id; pause, resume and run (a test run now) act on one; runs shows its run history with failure reasons. No card by default; the user confirms a new one only if they turned off \"Let agents manage other sessions\". It never runs with auto-approve, and you can change or cancel only agent-made schedules. See skill://momo.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -862,7 +862,7 @@
           },
           "on": {
             "type": "object",
-            "description": "create, update: start on an event instead of a clock. {\"source\":\"webhook\",\"where\":[{\"path\":\"body.action\",\"op\":\"=\",\"values\":[\"opened\"]}],\"contains\":\"text\",\"pick\":[\"body.pull_request.title\"]} (POST to this computer's Momo web server, the answer gives the URL path and key; Mobile web must be on; where (paths start at body. or headers.; op =, !=, contains, exists, !exists), contains and pick are optional: only calls that match start it, and the run is quoted the picked fields with the whole body in a file; a signing secret is set only by the user in Settings, never by you); {\"source\":\"github\",\"repo\":\"owner/name\",\"events\":[\"pull_request\"|\"pr_merged\"|\"pr_closed\"|\"issue\"|\"issue_closed\"|\"comment\"|\"labeled\"|\"ci_failure\"|\"ci_passed\"|\"workflow_finished\"|\"release\"|\"push\"],\"from\":[\"login\"],\"contains\":\"text\",\"label\":\"name\"} (asked with the user's gh using ETag conditional requests: every 30s for CI events, every 60s for other events; from, contains and label are optional filters); {\"source\":\"files\",\"path\":\"/abs/path\"} (a file or folder changed); {\"source\":\"git\",\"repo\":\"/abs/repo\",\"branch\":\"main\"} (new local commits); {\"source\":\"session\",\"events\":[\"done\"|\"failed\"|\"waiting\"],\"folder\":\"text\"} (another session on this computer finished, failed or waits for the user; never the session a \"self\" one wakes or ones it opened); {\"source\":\"email\",\"account\":\"label\",\"from\":\"ann@example.com\",\"subject\":\"text\",\"to\":\"owner+ci@\"} (new mail in a mailbox the user added in Settings › Schedules › Email accounts, by its label, checked every 2 min; subject and to are optional text the mail must contain; from is an optional address or domain, and matches only mail naming that one sender whose domain the mailbox's own server says passed DMARC; a reply sent from that mailbox or an automatic mail never starts it; this computer only); {\"source\":\"calendar\",\"url\":\"https://…/basic.ics\",\"lead_minutes\":10} (each event of an ICS calendar feed, lead_minutes (1-1440, default 10) before it starts; the feed is read every 5 min). Events during a run start one more run after it; a sender's retry of a webhook delivery runs once.",
+            "description": "create, update: start on an event instead of a clock. {\"source\":\"webhook\",\"where\":[{\"path\":\"body.action\",\"op\":\"=\",\"values\":[\"opened\"]}],\"contains\":\"text\",\"pick\":[\"body.pull_request.title\"]} (POST to this computer's Momo web server, the answer gives the URL path and key; Mobile web must be on; where (paths start at body. or headers.; op =, !=, contains, exists, !exists), contains and pick are optional: only calls that match start it, and the run is quoted the picked fields with the whole body in a file; a signing secret is set only by the user in Settings, never by you); {\"source\":\"github\",\"repo\":\"owner/name\",\"events\":[\"pull_request\"|\"pr_merged\"|\"pr_closed\"|\"issue\"|\"issue_closed\"|\"comment\"|\"labeled\"|\"ci_failure\"|\"ci_passed\"|\"workflow_finished\"|\"release\"|\"push\"],\"from\":[\"login\"],\"contains\":\"text\",\"label\":\"name\"} (asked with the user's gh using ETag conditional requests: every 30s for CI events, every 60s for other events; from, contains and label are optional filters); {\"source\":\"files\",\"path\":\"/abs/path\"} (a file or folder changed); {\"source\":\"git\",\"repo\":\"/abs/repo\",\"branch\":\"main\"} (new local commits); {\"source\":\"session\",\"events\":[\"done\"|\"failed\"|\"waiting\"],\"folder\":\"text\"} (another session on this computer finished, failed or waits for the user; never the session a \"self\" one wakes or ones it opened); {\"source\":\"email\",\"account\":\"label\",\"from\":\"ann@example.com\",\"subject\":\"text\",\"to\":\"owner+ci@\"} (new mail in a mailbox the user added in Settings \u203a Schedules \u203a Email accounts, by its label, checked every 2 min; subject and to are optional text the mail must contain; from is an optional address or domain, and matches only mail naming that one sender whose domain the mailbox's own server says passed DMARC; a reply sent from that mailbox or an automatic mail never starts it; this computer only); {\"source\":\"calendar\",\"url\":\"https://\u2026/basic.ics\",\"lead_minutes\":10} (each event of an ICS calendar feed, lead_minutes (1-1440, default 10) before it starts; the feed is read every 5 min). Events during a run start one more run after it; a sender's retry of a webhook delivery runs once.",
             "properties": {
               "source": {
                 "type": "string",
@@ -994,7 +994,7 @@
           },
           "device": {
             "type": "string",
-            "description": "A paired device (Settings › Devices) by name or id; \"local\" is this computer. momo_sessions lists them. The computer whose schedules these are. Default: the device your own session runs on."
+            "description": "A paired device (Settings \u203a Devices) by name or id; \"local\" is this computer. momo_sessions lists them. The computer whose schedules these are. Default: the device your own session runs on."
           },
           "id": {
             "type": "string",
@@ -1012,131 +1012,9 @@
       }
     },
     {
-      "name": "momo_autopilot",
-      "label": "Momo Autopilot",
-      "description": "Start, inspect or stop an unattended Autopilot run on a git repo.\nStart, inspect or stop an Autopilot run: an unattended loop that keeps improving a git repo in its own worktree (cycles of audit, change, check, commit; it can push and release when the ship level allows). start opens the run as a new session of yours and returns its id; status reads its cycle, current item, red streak, last commit/push/release and why it paused or ended; stop ends it after the cycle in flight (now: true aborts the turn at once and pauses it). No card by default; the user confirms a start only if they turned off \"Let agents manage other sessions\", and always for ship release or the repo's default branch. See skill://momo.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "action": {
-            "type": "string",
-            "enum": [
-              "start",
-              "status",
-              "stop"
-            ]
-          },
-          "folder": {
-            "type": "string",
-            "description": "start: absolute project folder on that device; default your own. On this computer it must be open in a session of this window; on a paired device a session there is opened for it when none has it open."
-          },
-          "device": {
-            "type": "string",
-            "description": "A paired device (Settings › Devices) by name or id; \"local\" is this computer. momo_sessions lists them. start: where the run works (its worktree, checks and shipping run on that computer). Default: the device your own session runs on."
-          },
-          "guide": {
-            "type": "string",
-            "description": "start: AUTOPILOT.md text to commit as the run branch's first commit when it differs (default: the repo's own, else one Momo builds; a missing Release section is added from the project's facts)."
-          },
-          "ship": {
-            "type": "string",
-            "enum": [
-              "commit",
-              "push",
-              "release"
-            ],
-            "description": "start: how far the run may ship; default commit. release always asks the user."
-          },
-          "branch": {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "new",
-                  "existing"
-                ]
-              },
-              "name": {
-                "type": "string",
-                "description": "new: optional branch name; existing: the branch to work on."
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "additionalProperties": false,
-            "description": "start: where the run commits; default a new autopilot/<date> branch."
-          },
-          "advanced": {
-            "type": "object",
-            "properties": {
-              "focus": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "design",
-                    "performance",
-                    "features",
-                    "refactoring",
-                    "tests",
-                    "bugs",
-                    "docs"
-                  ]
-                },
-                "description": "Areas the cycles favour; default all."
-              },
-              "cadence": {
-                "type": "integer",
-                "description": "With ship release: release every N cycles; default the run decides."
-              },
-              "remote": {
-                "type": "string",
-                "description": "Git remote a push goes to; default origin, else the only remote."
-              },
-              "limits": {
-                "type": "object",
-                "properties": {
-                  "tokens": {
-                    "type": "number"
-                  },
-                  "minutes": {
-                    "type": "number"
-                  },
-                  "cycles": {
-                    "type": "number"
-                  },
-                  "usd": {
-                    "type": "number"
-                  }
-                },
-                "additionalProperties": false,
-                "description": "Ceilings that pause the run; default none."
-              }
-            },
-            "additionalProperties": false,
-            "description": "start: optional tuning; anything omitted keeps the Autopilot sheet's defaults."
-          },
-          "session": {
-            "type": "string",
-            "description": "status, stop: the run's session id from start or momo_sessions."
-          },
-          "now": {
-            "type": "boolean",
-            "description": "stop: true aborts the running turn at once (pauses the run); default false."
-          }
-        },
-        "required": [
-          "action"
-        ],
-        "additionalProperties": false
-      }
-    },
-    {
       "name": "momo_session_stop",
       "label": "Stop Momo session",
-      "description": "Stop another session's work; optionally close or delete it.\nStop another session's running work; close: true also closes its tab (the session stays saved), delete: true also deletes the saved session (also one no tab holds: its stored id, or the id its tab had before it closed this launch, with device for a paired device's). Sessions you opened, closed ones included: no question asked. Other sessions: stop and close need no card by default (the user may turn that off); deleting one's saved session always asks the user first (a refusal is final). A session the user typed into, or one you did not open that the user looks at, is stopped, closed or deleted only in a turn the user's own message to you started; in a turn another agent's message, a report, a schedule or Autopilot started it is refused. A session you opened that the user only looks at is stopped, closed or deleted at once.",
+      "description": "Stop another session's work; optionally close or delete it.\nStop another session's running work; close: true also closes its tab (the session stays saved), delete: true also deletes the saved session (also one no tab holds: its stored id, or the id its tab had before it closed this launch, with device for a paired device's). Sessions you opened, closed ones included: no question asked. Other sessions: stop and close need no card by default (the user may turn that off); deleting one's saved session always asks the user first (a refusal is final). A session the user typed into, or one you did not open that the user looks at, is stopped, closed or deleted only in a turn the user's own message to you started; in a turn another agent's message, a report or a schedule started it is refused. A session you opened that the user only looks at is stopped, closed or deleted at once.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1154,7 +1032,7 @@
           },
           "device": {
             "type": "string",
-            "description": "A paired device (Settings › Devices) by name or id; \"local\" is this computer. momo_sessions lists them. Where a stored session id is saved; default this computer or the last stored list."
+            "description": "A paired device (Settings \u203a Devices) by name or id; \"local\" is this computer. momo_sessions lists them. Where a stored session id is saved; default this computer or the last stored list."
           }
         },
         "required": [
@@ -1279,7 +1157,7 @@
           "to": {
             "type": "string",
             "maxLength": 300,
-            "description": "reply: where to answer, the handle the run was told after 'reply with momo_bot reply to' (slack:…, github:…, linear:…)."
+            "description": "reply: where to answer, the handle the run was told after 'reply with momo_bot reply to' (slack:\u2026, github:\u2026, linear:\u2026)."
           },
           "service": {
             "type": "string",
@@ -1342,7 +1220,7 @@
     {
       "name": "momo_item",
       "label": "Bot item",
-      "description": "Manage a bot's items in its chat. A worker can only confirm its own board-issued assignment with claim {item: immutable id, generation}.\nItems are what a bot works on for its owner and what it needs from them, numbered per bot; the owner sees them on the Bots page. add {title, description?, done_means?, status?} (status planned by default); set {item, …}: status (planned, working, waiting, needs_you, done, canceled), title, description, ask with options and recommended (a question only the owner can answer: the item waits on them, and their answer arrives here as a message that starts a turn), or asks (up to 5 questions at once, each with its options; ask is then the words around them), wait and until (what it waits on outside you and the owner), snooze_until (hidden until then; \"\" wakes it), after (another item of this bot that must be done before this one's session starts; \"\" clears it; add takes it too); comment {item, text}; done {item, note?} and cancel {item, note?} close it (a line goes into memory/journal/YYYY-MM.md in the bot's folder); link {item, url | file | session | pr}; list {status?} (open ones by default); show {item}. item is its number or id. The owner's changes reach you as notes, once each. See skill://momo/references/bots.md.",
+      "description": "Manage a bot's items in its chat. A worker can only confirm its own board-issued assignment with claim {item: immutable id, generation}.\nItems are what a bot works on for its owner and what it needs from them, numbered per bot; the owner sees them on the Bots page. add {title, description?, done_means?, status?} (status planned by default); set {item, \u2026}: status (planned, working, waiting, needs_you, done, canceled), title, description, ask with options and recommended (a question only the owner can answer: the item waits on them, and their answer arrives here as a message that starts a turn), or asks (up to 5 questions at once, each with its options; ask is then the words around them), wait and until (what it waits on outside you and the owner), snooze_until (hidden until then; \"\" wakes it), after (another item of this bot that must be done before this one's session starts; \"\" clears it; add takes it too); comment {item, text}; done {item, note?} and cancel {item, note?} close it (a line goes into memory/journal/YYYY-MM.md in the bot's folder); link {item, url | file | session | pr}; list {status?} (open ones by default); show {item}. item is its number or id. The owner's changes reach you as notes, once each. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -3059,188 +2937,6 @@
         "action"
       ],
       "additionalProperties": false
-    },
-    "momo_autopilot": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "action": {
-              "type": "string",
-              "const": "start"
-            },
-            "folder": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4096,
-              "x-trim": true
-            },
-            "device": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200,
-              "x-trim": true
-            },
-            "guide": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 50000,
-              "x-trim": true
-            },
-            "ship": {
-              "type": "string",
-              "enum": [
-                "commit",
-                "push",
-                "release"
-              ]
-            },
-            "branch": {
-              "oneOf": [
-                {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
-                      "type": "string",
-                      "const": "new"
-                    },
-                    "name": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 200,
-                      "x-trim": true
-                    }
-                  },
-                  "required": [
-                    "kind"
-                  ],
-                  "additionalProperties": false
-                },
-                {
-                  "type": "object",
-                  "properties": {
-                    "kind": {
-                      "type": "string",
-                      "const": "existing"
-                    },
-                    "name": {
-                      "type": "string",
-                      "minLength": 1,
-                      "maxLength": 200,
-                      "x-trim": true
-                    }
-                  },
-                  "required": [
-                    "kind",
-                    "name"
-                  ],
-                  "additionalProperties": false
-                }
-              ]
-            },
-            "advanced": {
-              "type": "object",
-              "properties": {
-                "focus": {
-                  "maxItems": 7,
-                  "type": "array",
-                  "items": {
-                    "type": "string",
-                    "enum": [
-                      "design",
-                      "performance",
-                      "features",
-                      "refactoring",
-                      "tests",
-                      "bugs",
-                      "docs"
-                    ]
-                  }
-                },
-                "cadence": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 100
-                },
-                "remote": {
-                  "type": "string",
-                  "pattern": "^[^\\s-][^\\s]{0,99}$"
-                },
-                "limits": {
-                  "type": "object",
-                  "properties": {
-                    "tokens": {
-                      "type": "number",
-                      "exclusiveMinimum": 0
-                    },
-                    "minutes": {
-                      "type": "number",
-                      "exclusiveMinimum": 0
-                    },
-                    "cycles": {
-                      "type": "number",
-                      "exclusiveMinimum": 0
-                    },
-                    "usd": {
-                      "type": "number",
-                      "exclusiveMinimum": 0
-                    }
-                  },
-                  "additionalProperties": false
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "required": [
-            "action"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "action": {
-              "type": "string",
-              "const": "status"
-            },
-            "session": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200,
-              "x-trim": true
-            }
-          },
-          "required": [
-            "action",
-            "session"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "action": {
-              "type": "string",
-              "const": "stop"
-            },
-            "session": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200,
-              "x-trim": true
-            },
-            "now": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "action",
-            "session"
-          ],
-          "additionalProperties": false
-        }
-      ]
     },
     "momo_app_list": {
       "type": "object",

@@ -3041,7 +3041,6 @@ impl AgentAdapter for DirectApiAdapter {
                 let mut mcp = DirectMcp::default();
                 if turn_spec.user_mcp.is_some()
                     && input.permission_scope.is_none()
-                    && input.autopilot_guard.is_none()
                     && runtime_bg.current_approval_mode() != ApprovalMode::ReadOnly
                 {
                     tokio::select! {
@@ -3426,42 +3425,23 @@ impl AgentAdapter for DirectApiAdapter {
                             cwd: runtime_bg.spec.cwd.clone(),
                         };
 
-                        // A host-issued turn scope (a bot's memory upkeep) or Autopilot guard narrows this turn first:
+                        // A host-issued turn scope (a bot's memory upkeep) narrows this turn first:
                         // what it refuses never reaches the session's approval policy, whatever that allows.
-                        let scope_denial = input
-                            .permission_scope
-                            .and_then(|scope| {
-                                crate::agent::permission_scope::tool_refusal(
-                                    scope,
+                        let scope_denial = input.permission_scope.and_then(|scope| {
+                            crate::agent::permission_scope::tool_refusal(
+                                scope,
+                                &call.name,
+                                &call.arguments,
+                            )
+                            .map(|message| {
+                                policy_denied_tool_result(
+                                    scope.name(),
+                                    "policy_denied",
                                     &call.name,
-                                    &call.arguments,
+                                    message,
                                 )
-                                .map(|message| {
-                                    policy_denied_tool_result(
-                                        scope.name(),
-                                        "policy_denied",
-                                        &call.name,
-                                        message,
-                                    )
-                                })
                             })
-                            .or_else(|| {
-                                input.autopilot_guard.as_ref().and_then(|guard| {
-                                    crate::agent::permission_scope::autopilot_refusal(
-                                        guard,
-                                        &call.name,
-                                        &call.arguments,
-                                    )
-                                    .map(|message| {
-                                        policy_denied_tool_result(
-                                            "autopilot",
-                                            "policy_denied",
-                                            &call.name,
-                                            message,
-                                        )
-                                    })
-                                })
-                            });
+                        });
                         let scope_denial = scope_denial.or_else(|| {
                             (runtime_bg.spec.bot_coordinator
                                 && crate::agent::bot_guard::refuses(

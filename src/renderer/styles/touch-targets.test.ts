@@ -100,7 +100,7 @@ describe("the touch icon-button floor", () => {
 		const sheets = readStyles("components", "work-board", "sidebar");
 		const placed = [...sheets.matchAll(/^(html\[data-(?:input|shell)=[^{}]*) \{([^{}]*)\}/gm)].filter(
 			([, selector, body]) =>
-				/\[data-icon-button\]|\.omp-work-copy|\.omp-work-board-action|\.omp-work-board-row > button|\.omp-sidebar-project-menu|\.omp-sidebar-bot-fold|\[data-sidebar-group-new\]/.test(
+				/\[data-icon-button\]|\.omp-work-copy|\.omp-work-board-action|\.omp-sidebar-project-menu|\.omp-sidebar-bot-fold|\[data-sidebar-group-new\]/.test(
 					selector,
 				) && /(?:min-(?:width|height|inline-size|block-size)|--hit-gap-[xy]):/.test(body),
 		);
@@ -367,21 +367,16 @@ describe("controls close enough to take each other's taps", () => {
 	});
 
 	it("declares the gap of the wrapping rows and clusters the audit found", () => {
-		declares("../components/modes/AutopilotConfig.tsx", "data-autopilot-run-actions");
 		declares("../components/settings/RemoteSection.tsx", "data-remote-addresses");
 		declares("../components/dialogs/BenchmarkDialog.tsx", "data-benchmark-models", "data-benchmark-chips");
 		// Room as well as a bound: each reach is its own box plus half the gap, so 4-6 px left them 26-29 px high.
-		expect(rule('html[data-input="touch"] [data-autopilot-run-actions]')).toMatch(
-			/gap:\s*10px;[^}]*--hit-gap-x:\s*10px;[^}]*--hit-gap-y:\s*10px/,
-		);
 		expect(rule('html[data-input="touch"] [data-remote-addresses]')).toMatch(/--hit-gap-y:\s*14px/);
 		expect(rule('html[data-input="touch"] [data-remote-addresses] > li')).toMatch(/padding-block:\s*7px/);
 		expect(rule('html[data-input="touch"] [data-benchmark-models] > :not(:last-child)')).toMatch(
 			/margin-block-end:\s*12px/,
 		);
 		expect(rule('html[data-input="touch"] [data-benchmark-chips]')).toMatch(/gap:\s*12px;[^}]*--hit-gap-y:\s*12px/);
-		// A finished work card's chips reach 36 (26 before), staying clear of the steps header and inside the
-		// card; the phone Run sheet's Autopilot buttons sit 14 px apart (10 left a phone's 24 px buttons 32).
+		// A finished work card's chips reach 36 (26 before), staying clear of the steps header and inside the card.
 		expect(rule('html[data-input="touch"] .omp-work-facts')).toMatch(/gap:\s*14px;[^}]*margin-top:\s*4px/);
 		expect(rule('html[data-input="touch"] .omp-work-metrics')).toMatch(
 			/gap:\s*14px 10px;[^}]*--hit-gap-x:\s*10px;[^}]*--hit-gap-y:\s*10px/,
@@ -396,9 +391,6 @@ describe("controls close enough to take each other's taps", () => {
 			/--hit-gap-x:\s*12px;[^}]*margin-inline-end:\s*4px/,
 		);
 		expect(rule('html[data-input="touch"] .omp-work-head-side')).toMatch(/--hit-gap-y:\s*12px/);
-		expect(rule('html[data-shell="phone"] [data-autopilot-run-actions]')).toMatch(
-			/gap:\s*14px;[^}]*--hit-gap-x:\s*14px;[^}]*--hit-gap-y:\s*14px/,
-		);
 		// A work card's step chips are 36 px taps under any finger (portrait phones and tablets drew 26 × 28).
 		expect(rule('html[data-input="touch"] .omp-live-work-chips')).toMatch(
 			/gap:\s*12px;[^}]*padding-block:\s*6px;[^}]*margin-block:\s*-6px;[^}]*--hit-gap-x:\s*12px;[^}]*--hit-gap-y:\s*12px/,
@@ -406,15 +398,10 @@ describe("controls close enough to take each other's taps", () => {
 		// A GitHub section's toolbar wrapped at 360 px and New issue on its second line took the search field's bottom
 		// edge (8 px apart, unbounded); 10 px left the button 32 px high.
 		declares("../components/agents/github/shared.tsx", "data-github-toolbar");
-		// The Autopilot sheet's Start took its warning (i)'s right edge on a 320 px phone (8 px apart, unbounded).
-		declares("../components/modes/AutopilotConfig.tsx", "data-autopilot-start-row");
 		// The debug console's example buttons wrapped 8 px apart at 320 px and Attach took Launch's bottom edge.
 		declares("../components/dialogs/DebugConsoleDialog.tsx", "data-debug-examples");
 		expect(rule('html[data-input="touch"] [data-debug-examples]')).toMatch(
 			/gap:\s*14px;[^}]*--hit-gap-x:\s*14px;[^}]*--hit-gap-y:\s*14px/,
-		);
-		expect(rule('html[data-input="touch"] [data-autopilot-start-row]')).toMatch(
-			/gap:\s*20px;[^}]*--hit-gap-x:\s*20px/,
 		);
 		expect(rule('html[data-input="touch"] [data-github-toolbar]')).toMatch(
 			/row-gap:\s*14px;[^}]*--hit-gap-y:\s*14px/,
@@ -436,15 +423,6 @@ describe("controls close enough to take each other's taps", () => {
 		// On a phone its 24 px buttons reached 32 × 34 with those gaps; 14 px each way reaches 36 inside the 38 px bar.
 		expect(rule('html[data-shell="phone"][data-input="touch"] [data-goal-dock]')).toMatch(
 			/gap:\s*14px;[^}]*--hit-gap-x:\s*14px;[^}]*--hit-gap-y:\s*14px/,
-		);
-		// The Autopilot board: Pause, End and Stop now reach 36 from 14 px apart; a section head's copy and a row's own
-		// pin or ✕ reach the touch row, never past the board's edge (a docked board scrolled sideways by 2 px).
-		declares("../components/autopilot/AutopilotBoard.tsx", "data-autopilot-controls");
-		expect(rule('html[data-input="touch"] [data-autopilot-controls]')).toMatch(
-			/column-gap:\s*14px;[^}]*row-gap:\s*14px;[^}]*--hit-gap-x:\s*14px;[^}]*--hit-gap-y:\s*14px/,
-		);
-		expect(rule('html[data-input="touch"] .omp-work-board-row > button')).toMatch(
-			/--hit-gap-x:\s*12px;[^}]*--hit-gap-y:\s*10px/,
 		);
 		expect(rule('html[data-input="touch"] .omp-work-board-title > .omp-work-board-aside')).toMatch(
 			/padding-inline-end:\s*8px;[^}]*--hit-gap-x:\s*14px;[^}]*--hit-gap-y:\s*14px/,

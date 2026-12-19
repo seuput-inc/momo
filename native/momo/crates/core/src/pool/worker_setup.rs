@@ -6,7 +6,7 @@ use super::state::{Ctx, R};
 use super::{desktop_control, desktop_gui, spawn};
 use crate::agentctl::service;
 use crate::agentctl::service::types::WorktreeSetupReport;
-use crate::autopilot::checkout;
+use crate::pool::checkout;
 use crate::server::Fault;
 use serde_json::Value;
 use tokio::sync::watch;

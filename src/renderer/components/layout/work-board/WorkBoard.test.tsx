@@ -96,7 +96,7 @@ function agent(id: string, status: string, index: number, patch: Partial<Subagen
 
 /**
  * Renders into a session pane: `mount` the board itself (what the content tests read), `mountHost` the work rail's
- * mount point — the chevron that expands into the same board — for the tests of the chevron, its panel and a reveal.
+ * mount point — the chevron that expands into the same board — for the tests of the chevron and its panel.
  */
 async function render(node: (pane: HTMLElement) => ReactNode, alongside?: ReactNode): Promise<void> {
 	useTabsStore.setState({
@@ -712,29 +712,6 @@ describe("WorkBoard sections", () => {
 		expect(getGoal).toHaveBeenCalled();
 	});
 
-	it("names an Autopilot run's worktree by its project and the rocket, the word only for screen readers", async () => {
-		useProjectOrigins.setState({
-			origins: {
-				"/wt/run": {
-					project: "acme-web",
-					root: "/repo/acme-web",
-					worktree: { kind: "autopilot", branch: "autopilot/2026-10-23", slug: "2026-10-23" },
-				},
-			},
-		});
-		useSessionStore.setState({
-			cwd: "/wt/run",
-			goal: { objective: "Ship the release" },
-			goalState: { status: "active" },
-		});
-		goal = { enabled: true, status: "active", objective: "Ship the release" };
-		await mount();
-		const line = pane.querySelector("[data-board-project]");
-		expect(line?.querySelector("svg")).not.toBeNull();
-		expect(line?.querySelector(".sr-only")?.textContent).toBe(" · Autopilot");
-		expect(line?.textContent).toBe("acme-web · Autopilot");
-	});
-
 	it("moves the goal's budget as stock's goal frames arrive inside a turn", async () => {
 		useSessionStore.setState({ goal: { objective: "Ship the release" }, goalState: { status: "active" } });
 		goal = {
@@ -1101,15 +1078,6 @@ describe("the strip panel's summary", () => {
 		await click("[data-work-chip]");
 		expect(line("plan")?.textContent).toContain("3 done");
 		expect(line("plan")?.textContent).not.toContain("3/3");
-	});
-
-	it("keeps the zones the person opened when the run is revealed into the open panel", async () => {
-		await openStrip();
-		await act(async () => (line("now") as unknown as HTMLButtonElement).click());
-		expect(line("now")).toBeNull();
-		await act(async () => useUiStore.getState().revealWorkBoard("t1"));
-		expect(panel()?.querySelector('[data-board-agent="a1"]')).not.toBeNull();
-		expect(line("now")).toBeNull();
 	});
 
 	it("opens a zone in place on a tap and keeps the panel open, never touching the saved folds", async () => {

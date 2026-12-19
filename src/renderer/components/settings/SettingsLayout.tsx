@@ -9,7 +9,7 @@ export { SettingsGroup as SettingsSection, SettingsScopeProvider } from "../comm
 export { SettingsRow };
 /**
  * Rarely changed settings, folded at the end of a section. `label` names a fold that sits
- * beside another "Advanced" (the Run popover's Autopilot options above its own Advanced).
+ * beside another "Advanced".
  */
 export function SettingsAdvanced({ children, label }: { children: ReactNode; label?: string }) {
 	const t = useT();

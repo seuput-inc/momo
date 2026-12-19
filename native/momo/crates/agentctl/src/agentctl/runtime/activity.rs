@@ -54,9 +54,6 @@ pub struct Activity {
     /// The tab that opened this one (`#openerOf`: the one this launch saw open it, else the pool's across a relaunch).
     #[serde(default)]
     pub parent: Option<String>,
-    /// An `ask` or `askClosed` its opener is to hear of: not an Autopilot run's child (the run reads those itself).
-    #[serde(default)]
-    pub announce: bool,
     /// A `released`: the saved session the tab held, with the hidden mark and the opener's session file, when main
     /// does not hold the tab's session back (a quit releases tabs that come back at the next launch).
     #[serde(default)]
@@ -103,10 +100,8 @@ impl Runtime {
             }
             self.push_review(parent);
         }
-        // A child's question card tells its opener (local and paired-device children alike); an Autopilot run's
-        // children are answered by its approver, and the run reads them itself.
+        // Tell the opener when a local or paired child asks a question.
         if activity.kind == ActivityKind::Ask
-            && activity.announce
             && let (Some(parent), Some(request)) = (&parent, &activity.request_id)
         {
             let control = self.control.clone();
@@ -133,7 +128,6 @@ impl Runtime {
         }
         // The card its opener was told of closed without the opener's answer: the opener hears how, once.
         if activity.kind == ActivityKind::AskClosed
-            && activity.announce
             && let (Some(parent), Some(request)) = (&parent, &activity.request_id)
         {
             let control = self.control.clone();

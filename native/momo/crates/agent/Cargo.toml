@@ -30,8 +30,6 @@ workspace = true
 momo-base = { path = "../base" }
 # Paired settings requests use the same host link as the core IPC table.
 momo-remote = { path = "../remote" }
-# Autopilot's tool guard a session carries (`agent::types`).
-momo-autopilot = { path = "../autopilot" }
 # The stock helper's terminals a workspace report counts (`procs::workspaces`).
 momo-services = { path = "../services" }
 # The machine's build budget a spawn's limits read (`agent`).

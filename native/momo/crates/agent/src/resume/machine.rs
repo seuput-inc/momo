@@ -551,10 +551,6 @@ impl Inst {
         }
     }
 
-    fn goal_settled(&self, tab: &str, outcome: &str) {
-        self.push(json!({"k": "goalSettled", "tab": tab, "outcome": outcome}));
-    }
-
     fn log(&self, message: &str, details: Map<String, Value>) {
         self.push(json!({"k": "log", "message": message, "details": details}));
     }
@@ -820,10 +816,8 @@ impl Inst {
                 ..HeldFor::default()
             };
             if let Some(why) = skipped {
-                // The superseded continuation reports nothing; nothing replaces it, so its goal hears here.
                 if before.is_some() {
                     self.st.borrow_mut().pending.remove(&fact.tab_id);
-                    self.goal_settled(&fact.tab_id, "none");
                 }
                 self.offer(fact, marker, since, why);
                 continue;
@@ -937,8 +931,7 @@ impl Inst {
     }
 
     /// A continuation waiting for its tab to read `ready` whose marker left `pending` (the turn started, the tab
-    /// closed, a later exit replaced it) has nothing to wait for: its listener goes, and its goal hears `none` once
-    /// unless the replacement continuation owns the report.
+    /// closed, a later exit replaced it) has nothing to wait for, so remove its listener.
     fn settle_retries(&self) {
         let retrying: Vec<(String, u64, u64)> = self
             .st
@@ -958,9 +951,6 @@ impl Inst {
                 continue;
             }
             self.retry_off(&tab, listener);
-            if !self.st.borrow().superseded.contains(&marker) {
-                self.goal_settled(&tab, "none");
-            }
         }
     }
 
@@ -1008,7 +998,7 @@ impl Inst {
         if held.is_some_and(|since| self.ends("wait", &since, Some(fact)).is_some())
             || probe.is_some_and(|since| self.ends("probe", &since, Some(fact)).is_some())
         {
-            self.drop_wait(&tab, true);
+            self.drop_wait(&tab);
         }
         // A failed assistant message can arrive before stock announces its retry or after we held it.
         if fact.blocks_retry() {
@@ -1016,7 +1006,7 @@ impl Inst {
             let held = st.waiting.contains(&tab) || st.probing.contains(&tab);
             drop(st);
             if held {
-                self.drop_wait(&tab, true);
+                self.drop_wait(&tab);
             }
             self.st.borrow_mut().attempts.remove(&tab);
             return;
@@ -1365,7 +1355,7 @@ impl Inst {
     }
 
     /// Also waits for a move whose command is on its way: its `touched` counts only once it answered. A move's
-    /// call-off bumps the generation, so the end of this run reports `cancelled` (to Autopilot too).
+    /// call-off bumps the generation, so the end of this run reports `cancelled`.
     async fn stale(self: &Rc<Self>, ctx: &RunCtx) -> R<bool> {
         let env = self.settled(&ctx.tab, &["fact"]).await?;
         Ok(self.stretch(env, |me| {
@@ -1377,7 +1367,7 @@ impl Inst {
                 return true;
             }
             match me.ends("continuing", &ctx.since, fact.as_ref()) {
-                Some("moved") => me.drop_wait(&ctx.tab, false),
+                Some("moved") => me.drop_wait(&ctx.tab),
                 Some("personsPrompt") => ctx.person_took_over.set(true),
                 _ => {}
             }
@@ -1544,8 +1534,8 @@ impl Inst {
         revive: bool,
     ) -> R<bool> {
         let generation = self.cancel_gen(&tab);
-        // The launch marker this continuation runs for; once a later exit of the tab's omp replaced it, the
-        // continuation of the replacement owns the marker and the goal report.
+        // This continuation owns the launch marker until a later exit of the tab's omp replaces it
+        // and gives the new marker to its own continuation.
         let own = self.st.borrow().pending.get(&tab).cloned();
         // A continuation held for one session and branch looks again when it starts and before every command it
         // sends: a change no sync() saw, one made while the omp started, or while a command took its minutes, ends it.
@@ -1759,16 +1749,6 @@ impl Inst {
                 me.keep_failed(&tab, own, action, &ctx.since, sidecar.id, retrying);
                 return false;
             }
-            me.goal_settled(
-                &tab,
-                if goal_resumed {
-                    "resumed"
-                } else if me.called_off(&ctx) {
-                    "cancelled"
-                } else {
-                    "none"
-                },
-            );
             // Nothing left to continue: the marker has nothing more to say.
             if !started {
                 me.st.borrow_mut().pending.remove(&tab);
@@ -1835,14 +1815,6 @@ impl Inst {
                 return false;
             }
             me.st.borrow_mut().pending.remove(&ctx.tab);
-            me.goal_settled(
-                &ctx.tab,
-                if me.called_off(ctx) {
-                    "cancelled"
-                } else {
-                    "none"
-                },
-            );
             me.sync_inner();
             false
         }))
@@ -1851,8 +1823,7 @@ impl Inst {
     /// A launch continuation that failed keeps its marker (so `sync()` keeps writing it and the next launch finds it):
     /// it runs again once the tab's omp next reads `ready` or after a pause, whichever comes first, because an omp that
     /// failed or exited never reads `ready` by itself, nor does one that is up but answered nothing. Its attempts used up
-    /// (or its tab has no account to run on), it is left for the next launch and offered to the person. Its goal hears
-    /// nothing while it waits; an abandoned one tells `none` and its "continuing" row goes.
+    /// (or its tab has no account to run on), it is left for the next launch and offered to the person.
     fn keep_failed(
         self: &Rc<Self>,
         tab: &str,
@@ -1892,7 +1863,6 @@ impl Inst {
                 .borrow_mut()
                 .abandoned
                 .insert(marker.borrow().serial);
-            self.goal_settled(tab, "none");
             // Nothing more goes this launch by itself; the person may still try.
             if let Some(fact) = self.fact_for(tab) {
                 let since = HeldFor {
@@ -1958,7 +1928,6 @@ impl Inst {
         }
         if !self.enabled() {
             self.st.borrow_mut().pending.remove(tab);
-            self.goal_settled(tab, "none");
             self.sync_inner();
             return;
         }
@@ -2173,7 +2142,7 @@ impl Inst {
     fn plan_retry(self: &Rc<Self>, fact: &Fact, outcome: RunOutcome) {
         let tab = fact.tab_id.clone();
         let message = outcome.error_message.as_deref();
-        let limit = is_limit_error(message) && !fact.limit_held;
+        let limit = is_limit_error(message);
         if !limit && !is_transient_error(message) {
             self.st.borrow_mut().attempts.remove(&tab);
             return;
@@ -2583,10 +2552,8 @@ impl Inst {
 // ---- public methods ------------------------------------------------------------------------------------------------
 
 impl Inst {
-    /// Call a tab's wait off: its probe, its held continuation, its scheduled retry. A held launch continuation (a
-    /// marker in `pending` with its wait) ends for Autopilot's goal too (`cancelled`): the run waited on this very
-    /// continuation. `report_goal` false for a call-off inside the continuation's own `run`, which reports when it ends.
-    fn drop_wait(&self, tab: &str, report_goal: bool) {
+    /// Cancel the probe, held continuation and scheduled retry for this tab.
+    fn drop_wait(&self, tab: &str) {
         let retry = self
             .st
             .borrow()
@@ -2596,11 +2563,6 @@ impl Inst {
         if let Some(listener) = retry {
             self.retry_off(tab, listener);
         }
-        let held_launch = {
-            let st = self.st.borrow();
-            (st.waiting.contains(tab) || retry.is_some() || st.deferred.contains(tab))
-                && st.pending.contains(tab)
-        };
         // A relaunch's continuation held for its limit's time: its timer and its row go.
         self.end_deferred(tab);
         self.bump_cancel(tab);
@@ -2615,14 +2577,11 @@ impl Inst {
         }
         self.release_scheduled(tab);
         self.set_awaiting(tab, false);
-        if held_launch && report_goal {
-            self.goal_settled(tab, "cancelled");
-        }
     }
 
     /// The user's Cancel on the waiting row: the failure shows as it would have, nothing resumes.
     pub async fn cancel_wait(self: &Rc<Self>, tab: &str) -> R<()> {
-        self.drop_wait(tab, true);
+        self.drop_wait(tab);
         self.sync_now().await
     }
 
@@ -2775,7 +2734,7 @@ impl Inst {
     }
 
     /// How a tab whose omp came up with work running in its journal goes on: after this launch's continuation of its
-    /// cut-off turn (a launch marker waits for it, `goalSettled` follows), at once, or not at all.
+    /// cut-off turn (a launch marker waits for it), at once, or not at all.
     pub fn relaunch_continuation(&self, tab: &str, enabled: bool) -> &'static str {
         let st = self.st.borrow();
         if let Some(pending) = st.pending.get(tab)

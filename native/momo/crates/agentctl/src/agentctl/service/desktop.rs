@@ -59,7 +59,7 @@ pub fn open(events: &Events, profile: &Path, initial: &Value, invoke: Invoke) ->
     let options = json!({
         "port":PORT, "state":initial,
         "hostTools":TOOLS["hostTools"], "guiTools":TOOLS["guiTools"],
-        "caps":{"services":"desktop","autopilot":true,"beforeFirstPrompt":true,"reviewChanged":true,"appPorts":true,"sentMarks":true},
+        "caps":{"services":"desktop","reviewChanged":true,"appPorts":true,"sentMarks":true},
         "files":{
             "fates":profile.join("agent-session-fates.json"),
             "cleanups":profile.join("agent-pending-cleanups.json"),

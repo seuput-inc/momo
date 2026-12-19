@@ -11,7 +11,7 @@ The 2026-11-28 design review identified two prerequisites for an exclusive deleg
 
 On 2026-11-28 the coordinator reported the owner's decision to accept impersonation by other processes under the same OS user. That accepts a limit of OS isolation; it does not turn every chat registered to the same bot into one authenticated caller. App-boundary tests could check a host-issued caller, default-off configuration, denial of agent configuration writes, revocation and one-shot request consumption. They would not prove that a same-user process could not impersonate a caller or tamper with local state. See [residual risk and the local control socket](../../.momo/rules/multi-viewer-web.md#threat-model). No grant or card-answer API is added here.
 
-Even then, the host would need to issue and consume one live request for one immutable operation and target, reject replacements and retries, and distinguish person and bot decisions in the audit. A release needs the exact repo, ref and commit. An Autopilot start has no final commit to bind. The current [confirmation transport](../../src/main/agent-control/host.ts) passes a title and message and returns a boolean.
+Even then, the host would need to issue and consume one live request for one immutable operation and target, reject replacements and retries, and distinguish person and bot decisions in the audit. A release needs the exact repo, ref and commit. The current [confirmation transport](../../src/main/agent-control/host.ts) passes a title and message and returns a boolean.
 
 ## Which agent-control operations raise cards?
 
@@ -53,9 +53,5 @@ Inventory at `6a6c5b9f9`. **A** means the manage switch does not lift the catalo
 | Schedule creation | S | Creates future runs; cancellation cannot undo prior runs | Person: effects not yet known |
 | Schedule creation with a precheck | S | Schedules a command | Person: cancellation cannot undo command effects |
 | Schedule update with a new precheck | S | Replaces an executable command | Person: cannot undo prior execution |
-| Autopilot stop | S | Ends or interrupts another run | Person: current cycle may not resume |
-| Autopilot start, commit | S | Starts producing future commits | Person: no fixed commit |
-| Autopilot start, push | S | Can publish future commits | Person: published data cannot be recalled |
-| Autopilot start, release | S | Can publish future releases | Person: no fixed release artifact |
 
-Sources: [catalog](../../native/momo/crates/agentctl/src/agentctl/app/catalog.rs), [settings](../../native/momo/crates/agentctl/src/agentctl/app/settings.rs), [catalog gate and undo](../../native/momo/crates/agentctl/src/agentctl/app/control.rs), [session stop](../../native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs), [merge](../../native/momo/crates/agentctl/src/agentctl/service/work.rs), [bots](../../native/momo/crates/agentctl/src/agentctl/service/work/bots.rs), [schedules and Autopilot](../../native/momo/crates/agentctl/src/agentctl/service/work/schedule.rs). `agent_power.set` requires full control; it does not issue a card. Provider and desktop safety confirmations are separate and remain person-only.
+Sources: [catalog](../../native/momo/crates/agentctl/src/agentctl/app/catalog.rs), [settings](../../native/momo/crates/agentctl/src/agentctl/app/settings.rs), [catalog gate and undo](../../native/momo/crates/agentctl/src/agentctl/app/control.rs), [session stop](../../native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs), [merge](../../native/momo/crates/agentctl/src/agentctl/service/work.rs), [bots](../../native/momo/crates/agentctl/src/agentctl/service/work/bots.rs), [schedules](../../native/momo/crates/agentctl/src/agentctl/service/work/schedule.rs). `agent_power.set` requires full control; it does not issue a card. Provider and desktop safety confirmations are separate and remain person-only.

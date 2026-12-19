@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect } from "react";
 import {
 	isMomoWorktreeFolder,
 	type ProjectOrigin,
 	projectDisplayName,
-	type WorktreeKindLabels,
 	worktreeFolderSlug,
 } from "../../shared/project-origin";
 import { useProjectOrigins } from "../stores/project-origins";
@@ -11,7 +10,7 @@ import { useT } from "./i18n";
 
 /** How a folder presents itself: the name to show, the tooltip with the full path, and what git says it is. */
 export interface ProjectName {
-	/** `acme-web` for a main checkout's folder, `acme-web · Autopilot` for a linked worktree. */
+	/** `acme-web` for a main checkout's folder, `acme-web · Parallel work` for a linked worktree. */
 	name: string;
 	/** The full path; for a linked worktree also the project it was cut from. */
 	tooltip: string;
@@ -21,12 +20,6 @@ export interface ProjectName {
 	root: string;
 	/** git has answered that the folder is no repository, and its name is a worktree's (`gui-…-<hash>`): a removed worktree. */
 	gone: boolean;
-}
-
-/** The kind words in the UI language. */
-export function useWorktreeKindLabels(): WorktreeKindLabels {
-	const t = useT();
-	return useMemo(() => ({ autopilot: t("project.worktree.autopilot"), agent: t("project.worktree.agent") }), [t]);
 }
 
 /**
@@ -41,7 +34,7 @@ export function useProjectNames(
 	version?: unknown,
 ): (cwd: string, title?: string | null) => ProjectName {
 	const t = useT();
-	const labels = useWorktreeKindLabels();
+	const agentLabel = t("project.worktree.agent");
 	const origins = useProjectOrigins(state => state.origins);
 	const key = cwds.join("\n");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `version` only re-runs the check.
@@ -54,7 +47,7 @@ export function useProjectNames(
 		(cwd, title) => {
 			const origin = origins[cwd];
 			const linked = origin?.worktree ? origin : null;
-			const name = projectDisplayName(linked, worktreeFolderSlug(cwd) || cwd, labels, title);
+			const name = projectDisplayName(linked, worktreeFolderSlug(cwd) || cwd, agentLabel, title);
 			return {
 				name,
 				tooltip: linked ? t("project.worktree.tooltip", { project: linked.project, path: cwd }) : cwd,
@@ -63,6 +56,6 @@ export function useProjectNames(
 				gone: origin === null && isMomoWorktreeFolder(cwd),
 			};
 		},
-		[origins, labels, t],
+		[origins, agentLabel, t],
 	);
 }

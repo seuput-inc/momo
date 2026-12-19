@@ -4,7 +4,7 @@
 
 ## Flow
 
-1. `momo_app_list` with `area` (`settings`, `omp`, `ui`, `usage`, `models`, `orchestration`, `sessions`, `sidebar`, `updates`, `accounts`, `mobile_web`, `extensions`, `memory`, `connections`, `autopilot`, `permissions`) or `query` (words from an id or description). It prints each matching action with its tier and argument schema; with many matches it prints names only, so narrow the filter.
+1. `momo_app_list` with `area` (`settings`, `omp`, `ui`, `usage`, `models`, `orchestration`, `sessions`, `sidebar`, `updates`, `accounts`, `mobile_web`, `extensions`, `memory`, `connections`, `permissions`) or `query` (words from an id or description). It prints each matching action with its tier and argument schema; with many matches it prints names only, so narrow the filter.
 2. `momo_app` with `action` (an id from the list, e.g. `settings.theme`) and `args` as the schema says. Arguments are checked in the app; an unknown action or argument is refused.
 3. Read before you change: `settings.get` shows current values, `usage.read` the provider quota windows (first the computer, time and Credit use of the read; then per account its read time, "limited until" only when that computer's omps send it nothing, whether its plan is used up and requests are still allowed, the credit balance, and each window under its own label, so an account's general 7-day window and its per-model 7-day window read apart, with percent used, its reset time in UTC and how far away, and the account's saved resets; it never says what a request was charged), `models.list` the models you can use, `orchestration.get` which models each role runs on, `omp_settings.get` any omp setting, `omp.bridge_health` which Momo actions each running omp version cannot serve and the omp internals they miss, then a newer omp Momo holds back, why and since when (the computer your session runs on).
 
@@ -76,7 +76,3 @@ For skills, use `momo_skill` with `action=list`, then `view` with the name and s
 - Change one thing, say what you changed, and leave the rest.
 - Do not change a setting to make your own task easier (approvals, models, limits) unless the user asked for that.
 - A toast and a card are for the user: never claim they approved something they did not.
-
-## Autopilot
-
-`autopilot.start`, `autopilot.status` and `autopilot.stop` are `momo_autopilot` itself: its confirmation card (none under full control; with it off always for ship release or the default branch, and for commit and push on another branch only when the manage switch is off) and its folder rules apply, and the app actions have no other route to Autopilot. See skill://momo/references/autopilot.md.

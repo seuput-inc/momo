@@ -816,11 +816,6 @@ impl<P: AppPorts> Ctx<P> {
         self.app.ports.open_privacy_pane(pane).await
     }
 
-    /// Runs `momo_autopilot` with these arguments: its confirmation card and folder rules apply.
-    pub async fn autopilot(&self, args: Value) -> Result<String, Fault> {
-        Ok(self.app.ports.autopilot(&self.caller, &args).await?)
-    }
-
     /// Restores the last change this session's agent made (asks again when that change needed a card).
     pub async fn undo_last(&self) -> Result<ActionResult, Fault> {
         self.app.undo(&self.caller).await

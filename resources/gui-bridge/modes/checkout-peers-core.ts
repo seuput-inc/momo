@@ -4,7 +4,7 @@
  * another session's work, and the notices that tell a session of an overlap. Pure; the bridge module
  * (checkout-peers.ts) and the GUI's tests call it.
  *
- * The guard reads `bash` with Autopilot's own shell parser (`shellEffects`) and judges each git run by one table
+ * The guard reads `bash` with the shell parser (`shellEffects`) and judges each git run by one table
  * (`GIT_RULES`): a repository-wide step (stash, deleting or moving a branch another session may own) is refused while
  * any other session works in any worktree of the repository; a worktree step (switching or resetting the checkout,
  * cleaning, bulk staging, `commit -a`, a commit without paths, merge, pull, rebase, cherry-pick, revert, am, apply)
@@ -16,8 +16,10 @@
  * alone is never judged; a session in another worktree is never refused over its files in this worktree, only warned
  * of the merge.
  */
+
+import { ClaimBook } from "./checkout-claims";
 import {
-	type FileToolEffect,
+	type FileEffect,
 	fileToolEffects,
 	foldsCase,
 	type GitInvocation,
@@ -28,8 +30,7 @@ import {
 	normalizePath,
 	type ShellEffects,
 	shellEffects,
-} from "./autopilot-guard-core";
-import { ClaimBook } from "./checkout-claims";
+} from "./checkout-effects";
 import {
 	CHECKOUT_PEERS_SET,
 	CHECKOUT_REFUSAL_PREFIX,
@@ -565,8 +566,8 @@ function changesOf(effects: ShellEffects, realpath?: (path: string) => string, b
 }
 
 /**
- * The files `command` changes (redirects, `sed -i`, `cp`/`mv`/`rm`, `tee`, `dd of=`, `patch`, ...), read with
- * Autopilot's own parser. A session records them as its own like a file tool's writes: measured, two sessions each
+ * The files `command` changes (redirects, `sed -i`, `cp`/`mv`/`rm`, `tee`, `dd of=`, `patch`, ...).
+ * A session records them as its own like a file tool's writes: measured, two sessions each
  * wrote the shared file with `echo >`, and only a recorded write lets the other's guard see it. `touch`, `mkdir` and
  * `chmod` change no content and are not listed.
  */
@@ -595,13 +596,12 @@ export function writeRefusal(
 /** Why a file tool call must not run: it replaces a file another session changed whole (a write, a rename onto it) or deletes it. */
 function fileToolRefusal(
 	toolName: string,
-	effects: readonly FileToolEffect[],
+	effects: readonly FileEffect[],
 	peers: CheckoutPeers,
 	ownFiles: readonly string[],
 ): string | undefined {
 	const how = `with the ${toolName} tool`;
-	const of = (kind: FileToolEffect["kind"]) =>
-		effects.filter(effect => effect.kind === kind).map(effect => effect.path);
+	const of = (kind: FileEffect["kind"]) => effects.filter(effect => effect.kind === kind).map(effect => effect.path);
 	return (
 		overwriteRefusal(
 			of("replace"),

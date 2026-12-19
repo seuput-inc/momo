@@ -308,16 +308,6 @@ describe("Changes after edits", () => {
 	});
 });
 
-describe("Autopilot start", () => {
-	it("opens no panel: the run's home is the work board", async () => {
-		handleAutoOpenEvents(TAB, [
-			{ type: "autopilot_update", status: { active: true, state: "running", run: "2026-10-17", cycle: 1 } },
-		]);
-		await settle();
-		expect(useUiStore.getState()).toMatchObject({ panelVisible: false, panelTab: "diff" });
-	});
-});
-
 describe("on a phone", () => {
 	afterEach(() => {
 		delete (globalThis as Record<string, unknown>).document;
@@ -329,7 +319,6 @@ describe("on a phone", () => {
 		(globalThis as Record<string, unknown>).document = { documentElement: { dataset: { platform: "web" } } };
 		fakeWindow.location = { search: "?shell=phone" };
 		resetShellModeForTests();
-		handleAutoOpenEvents(TAB, [{ type: "autopilot_update", status: { active: true, state: "running", run: "p1" } }]);
 		handleAutoOpenEvents(TAB, [bashUpdate("Local: http://localhost:5010/")]);
 		handleAutoOpenEvents(TAB, [AGENT_START, editEnd(), AGENT_END]);
 		await settle();

@@ -69,7 +69,7 @@ describe("the shell launcher's pure parts", () => {
 		expect(copyShellDiagnostics(dir, output)).toEqual(["tauri-shell.jsonl"]);
 		mkdirSync(path.join(dir, "logs"));
 		writeFileSync(path.join(dir, "logs", "gui-runtime.jsonl"), '{"event":"preview-state"}\n');
-		expect(copyShellDiagnostics(dir, output, "[autopilot] ban violation in t1: refs/heads/x created\n")).toEqual([
+		expect(copyShellDiagnostics(dir, output, "[preview] dropped event in t1\n")).toEqual([
 			"tauri-shell.jsonl",
 			"gui-runtime.jsonl",
 			"host-output.txt",
@@ -80,7 +80,7 @@ describe("the shell launcher's pure parts", () => {
 			'{"event":"preview.events.lagged","skipped":40}\n',
 		);
 		expect(readFileSync(path.join(output, "gui-runtime.jsonl"), "utf8")).toBe('{"event":"preview-state"}\n');
-		expect(readFileSync(path.join(output, "host-output.txt"), "utf8")).toContain("ban violation in t1");
+		expect(readFileSync(path.join(output, "host-output.txt"), "utf8")).toContain("dropped event in t1");
 	});
 	it("keeps Momo's own folders in a spec's named home, else the home it gave the app, else its userData, never the person's", () => {
 		const dir = mkdtempSync(path.join(os.tmpdir(), "momo-home-"));

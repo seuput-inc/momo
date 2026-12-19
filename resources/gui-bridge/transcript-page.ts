@@ -10,7 +10,7 @@ export function latestTurnStart(messages: readonly { role: string; steering?: bo
  * Where a renderer page may start: the whole run its first message belongs to, tool calls and results included, so no
  * page opens on an orphan result or a call group split from its step. A run starts at a typed prompt (a stock
  * `steering` user message joins the running one) or right after a run that ended (an assistant message that stopped on
- * anything but a tool call). The second matters for goal and Autopilot runs, which continue with custom messages and
+ * anything but a tool call). The second matters for goal runs, which continue with custom messages and
  * never a typed prompt: snapping to the prompt made one page of a long run 1754 messages and 4.6 MB (21 Oct 2026), on
  * every hydrate and every reconnect of a paired device.
  */

@@ -62,8 +62,8 @@ use self::host::{Caps, Deadline, Host, HostState};
 use self::text::{call_intent, mutates, saved_id_of_path, stored_title};
 use self::tuning::Tuning;
 use self::types::{
-    AgentMessage, ControlTab, CostSplit, HostBotCall, OpenOne, ReleasedSession, StoredSession,
-    Target, Tool, ToolOutcome,
+    AgentMessage, ControlTab, CostSplit, HostBotCall, ReleasedSession, StoredSession, Target, Tool,
+    ToolOutcome,
 };
 use self::util::{Flight, OrderedMap};
 use crate::agentctl::journal::attachments::AttachmentStore;
@@ -612,20 +612,6 @@ impl AgentControl {
                 .iter()
                 .filter(|(_, parent)| parent.caller_tab_id == tab)
                 .all(|(child, _)| self.mailbox.dispatch_finished(child, tab))
-    }
-
-    /// `clearQueue`: drop a tab's queued steers and follow-ups; the turn that runs is left alone.
-    pub async fn clear_queue(&self, tab_id: &str) -> R<()> {
-        let response = self
-            .host
-            .command(
-                tab_id,
-                &json!({ "type": "queue_clear" }),
-                Deadline::Ms(self.tuning.clear_queue_ms),
-            )
-            .await?;
-        text::response_data(&response, "Clearing the queue")?;
-        Ok(())
     }
 
     /// `released`: a tab closed. `session`: the saved session it held, when nobody closed it through the control tools
@@ -1246,7 +1232,7 @@ impl AgentControl {
 
     /// `#stopping`: a stop of the caller's work is in flight; nothing new may start.
     pub fn stopping(&self, caller_tab_id: &str) -> bool {
-        self.mem().closing.contains(caller_tab_id) || self.host.state().is_stopping(caller_tab_id)
+        self.mem().closing.contains(caller_tab_id)
     }
 
     /// A tab with neither a title nor a task (restored by a relaunch, or reopened) reads as its saved session's name,
@@ -1567,7 +1553,6 @@ impl AgentControl {
                 self.merge(&caller, &target).await
             }
             Tool::Schedule => self.schedule(&caller, typed(parsed, tool)?).await,
-            Tool::Autopilot => self.autopilot(&caller, tabs, typed(parsed, tool)?).await,
             Tool::AppList => self.app_list(typed(parsed, tool)?).await,
             Tool::App => self.app(&caller, typed(parsed, tool)?).await,
             Tool::Bot => self.bot_tool(&caller, tabs, typed(parsed, tool)?).await,
@@ -1677,10 +1662,8 @@ impl AgentControl {
             .window_of
             .get(&caller.tab_id)
             .is_some_and(|w| !w.is_empty());
-        if check.interactive
-            && let Some(err) = a2ui::a2ui_unanswerable(false, has_window)
-        {
-            return refused(vec![err]);
+        if check.interactive && !has_window {
+            return refused(vec![a2ui::a2ui_no_window()]);
         }
         let display = (!check.interactive).then(|| {
             let shown = if check.touched.is_empty() {
@@ -1737,24 +1720,15 @@ impl AgentControl {
             .await
         {
             Ok(resp) => resp,
-            Err(_) => {
-                if let Some(err) = a2ui::a2ui_unanswerable(false, false) {
-                    return refused(vec![err]);
-                }
-                return ToolOutcome {
-                    text: "Stopped before the person answered.".to_owned(),
-                    is_error: true,
-                };
-            }
+            Err(_) => return refused(vec![a2ui::a2ui_no_window()]),
         };
         if !response.success {
             let err_text = response.error.as_deref().unwrap_or("");
-            if (err_text.contains("session is gone")
+            if err_text.contains("session is gone")
                 || err_text.contains("no Momo window")
-                || err_text.contains("unsupported"))
-                && let Some(err) = a2ui::a2ui_unanswerable(false, false)
+                || err_text.contains("unsupported")
             {
-                return refused(vec![err]);
+                return refused(vec![a2ui::a2ui_no_window()]);
             }
             return ToolOutcome {
                 text: if err_text.is_empty() {
@@ -1766,19 +1740,6 @@ impl AgentControl {
             };
         }
         let data = response.data.as_ref();
-        if let Some(reason) = data
-            .and_then(|d| d.get("unanswerable"))
-            .and_then(Value::as_str)
-        {
-            let err = if reason == "autopilot" {
-                a2ui::a2ui_unanswerable(true, true)
-            } else {
-                a2ui::a2ui_unanswerable(false, false)
-            };
-            if let Some(err) = err {
-                return refused(vec![err]);
-            }
-        }
         if data.and_then(|d| d.get("aborted")).and_then(Value::as_bool) == Some(true) {
             return ToolOutcome {
                 text: "Stopped before the person answered.".to_owned(),
@@ -2054,11 +2015,6 @@ pub fn test_unregister(port: u64) {
 struct Audience {
     local: bool,
     peer: bool,
-}
-
-/// Only a stock one-call approval is eligible for the desktop's Autopilot policy.
-pub fn approval_once(request: &Value) -> Option<String> {
-    messages::approval_once(&serde_json::from_value(request.clone()).ok()?)
 }
 
 /// The control tools (behind their switch) and the GUI tools (always offered) a service serves. `momo_a2ui` goes with
@@ -2371,7 +2327,6 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
             &args_of(args["effect"].clone(), method)?,
             &text_arg(&args, "tabId", method)?,
         )),
-        "childrenOf" => Reply::json(&control.children_of(&text_arg(&args, "callerTabId", method)?)),
         "personClosedChildren" => {
             let fates = control.fates();
             let calls = control.calls();
@@ -2385,11 +2340,6 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
                     &text_arg(&args, "childTabId", method)?,
                     &text_arg(&args, "requestId", method)?,
                 )
-                .await,
-        ),
-        "clearQueue" => reply(
-            control
-                .clear_queue(&text_arg(&args, "tabId", method)?)
                 .await,
         ),
         "released" => {
@@ -2415,16 +2365,6 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
                 )
                 .await;
             Reply::json(&())
-        }
-        "openSessions" => {
-            let sessions: Vec<OpenOne> =
-                args_of(args.get("sessions").cloned().unwrap_or(Value::Null), method)?;
-            let tag = args.get("tag").and_then(Value::as_str).map(str::to_owned);
-            reply(
-                control
-                    .open_sessions(&text_arg(&args, "callerTabId", method)?, sessions, tag)
-                    .await,
-            )
         }
         "lookupTarget" => reply(
             control

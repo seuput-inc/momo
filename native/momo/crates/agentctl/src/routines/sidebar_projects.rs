@@ -226,17 +226,7 @@ pub fn state(value: &Value) -> Result<Value, Fault> {
             .required("removed", paths)?
             .optional("worktrees", |map| record(map, path))?
             .optional("worktreeKinds", |map| {
-                record(map, |kind| choice(kind, &["autopilot", "agent", "other"]))
-            })?
-            .optional("autopilotRuns", |map| {
-                record(map, |run| {
-                    Some(
-                        Object::of(run)?
-                            .required("run", |id| text(id, 1, usize::MAX))?
-                            .required("child", boolean)?
-                            .done(),
-                    )
-                })
+                record(map, |kind| choice(kind, &["agent", "other"]))
             })?
             .optional("gone", paths)?
             .optional("foreign", paths)?
@@ -297,7 +287,6 @@ mod tests {
             "projects":[{"path":"/p","addedAt":1,"missing":true,"by":"sessions"}],
             "removed":["/r"],
             "worktreeKinds":{"/w":"agent"},
-            "autopilotRuns":{"/w":{"run":"r1","child":false}},
             "layout":{"pinnedGroups":[],"pinnedSessions":[],"archivedSessions":[],"groupOrder":["/p"],
                 "sessionOrder":{"/p":["s"]},"projectEmoji":{"/p":"x"}},
             "unknown":true

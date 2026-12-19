@@ -1,6 +1,6 @@
 //! What a host announces to its devices, checked by the link's client before main acts on it (was `RemoteDevices`'
 //! event branches and `#readSummaries` in `src/main/remote/devices.ts`, with `ModelWaitCountsSchema`,
-//! `VersionedSummariesSchema`, `SummaryDeltaSchema`, `AutopilotNoticeEvent`, `SharedBotsDeltaSchema`,
+//! `VersionedSummariesSchema`, `SummaryDeltaSchema`, `SharedBotsDeltaSchema`,
 //! `ItemsV2Changed`, `PreviewRelayEvent` and `PortTunnelEvent`): the sessions waiting on each of its providers
 //! (`host.modelWait.changed`), a change of its sessions' links (`host.sessionLinks.changed`),
 //! its sidebar projects (`host.projects.changed`), the sessions it deleted

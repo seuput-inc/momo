@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::fail::{Fail, R, SavedFolder};
 use super::types::{
     AgentMessage, BranchEvidence, BranchFacts, ClosedChild, ControlDevice, ControlTab,
-    LandingFacts, MergeOutcome, OpenElsewhere, OpenedChild, RpcCommand, RpcResponse, SafeRemoval,
+    LandingFacts, MergeOutcome, OpenElsewhere, RpcCommand, RpcResponse, SafeRemoval,
     ScheduleCreated, ScheduleDraft, SchedulesState, SessionSummary, SpawnRequest, Spawned,
     StoredSession, StoredWork, TabStatus, Tool, WorktreeRef, WorktreeRemoval,
 };
@@ -42,13 +42,11 @@ mod host_tabs;
 /// The code of a spawn main refused because the worker would start on another backend than the one checked for it.
 pub const BACKEND_CHANGED: &str = "backend_changed";
 
-/// Who opened a tab (`host.parentOf`): the opener's tab, and the tag the open carried (`autopilot-child`).
+/// The tab that opened this session.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Parent {
     pub caller_tab_id: String,
-    #[serde(default)]
-    pub tag: Option<String>,
 }
 
 /// One tombstone of a deleted session (`deletedSessions().at`), by its file and computer.
@@ -236,11 +234,8 @@ pub(crate) struct Hosted {
     tab: ControlTab,
     window: String,
     opener: Option<String>,
-    tag: Option<String>,
     #[serde(default)]
     peers: Vec<String>,
-    #[serde(default)]
-    stopping: bool,
 }
 
 /// What main's synchronous reads came to at the moment it pushed (`AgentControlHost`'s sync methods), completed by
@@ -281,8 +276,6 @@ pub struct HostState {
     /// `summaries(device)`: this computer's under `""`, each paired host's under its id; absent for a host offline or
     /// too old to send them.
     pub summaries: HashMap<String, Vec<SessionSummary>>,
-    /// `isStopping(callerTabId)`: the tabs whose stop is in flight.
-    pub stopping: HashSet<String>,
     /// `deletedAt(...)`: the core's own record (`Tombstones::of_record`) unless the snapshot names them.
     #[serde(default = "Tombstones::of_record")]
     pub deleted: Tombstones,
@@ -297,33 +290,23 @@ pub struct HostState {
 }
 
 /// Collect the per-tab facts once when a snapshot arrives. Every reader of this revision gets the
-/// same window, opener, peer and stopping indexes. Older snapshots already carry those indexes.
+/// same window, opener and peer indexes. Older snapshots already carry those indexes.
 impl<'de> Deserialize<'de> for HostState {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut state = Self::deserialize(deserializer)?;
         if let Some(rows) = state.observed.take().or_else(|| state.hosted.take()) {
             state.tabs.clear();
             state.parents.clear();
-            state.stopping.clear();
             state.window_of.clear();
             state.checkout_peers.clear();
             for row in rows {
                 let id = &row.tab.tab_id;
                 state.window_of.insert(id.clone(), row.window);
                 if let Some(caller_tab_id) = row.opener {
-                    state.parents.insert(
-                        id.clone(),
-                        Parent {
-                            caller_tab_id,
-                            tag: row.tag,
-                        },
-                    );
+                    state.parents.insert(id.clone(), Parent { caller_tab_id });
                 }
                 if !row.peers.is_empty() {
                     state.checkout_peers.insert(id.clone(), row.peers);
-                }
-                if row.stopping {
-                    state.stopping.insert(id.clone());
                 }
                 state.tabs.push(row.tab);
             }
@@ -573,11 +556,6 @@ impl HostState {
             .collect()
     }
 
-    /// `isStopping(callerTabId)`.
-    pub fn is_stopping(&self, caller_tab_id: &str) -> bool {
-        self.stopping.contains(caller_tab_id)
-    }
-
     /// `deletedAt({path, device})`.
     /// A tombstone of this computer names its file as node's `path.resolve` spelled it (`deleted-sessions.ts`
     /// `keyOf`), and local comparisons normalize symlink aliases (e.g. macOS `/var` vs `/private/var`),
@@ -649,8 +627,6 @@ pub struct Caps {
     pub review_changed: bool,
     pub session_pace: bool,
     pub sent_marks: bool,
-    pub before_first_prompt: bool,
-    pub autopilot: bool,
     pub app_ports: bool,
 }
 
@@ -1490,53 +1466,6 @@ impl Host {
             return Ok(None);
         }
         self.ask("sentMarks", json!({ "tabId": tab_id, "marks": marks }))
-            .await
-    }
-
-    /// `beforeFirstPrompt(child)`: awaited after the child is ready and before its first prompt; a failure closes the
-    /// child and fails the open.
-    pub async fn before_first_prompt(&self, child: &OpenedChild) -> R<()> {
-        if !self.caps.before_first_prompt {
-            return Ok(());
-        }
-        self.ask("beforeFirstPrompt", json!({ "child": child }))
-            .await
-    }
-
-    /// `autopilot.plan(sourceTabId)` → `{defaultBranch}`.
-    pub async fn autopilot_plan(&self, source_tab_id: &str) -> R<Option<String>> {
-        let answer: Value = self
-            .ask("autopilot.plan", json!({ "sourceTabId": source_tab_id }))
-            .await?;
-        Ok(answer
-            .get("defaultBranch")
-            .and_then(Value::as_str)
-            .map(str::to_owned))
-    }
-
-    /// `autopilot.start(callerTabId, sourceTabId, options)` → the run's status with its `tabId`.
-    pub async fn autopilot_start(
-        &self,
-        caller_tab_id: &str,
-        source_tab_id: &str,
-        options: &Value,
-    ) -> R<super::types::RunStatus> {
-        self.ask(
-            "autopilot.start",
-            json!({ "callerTabId": caller_tab_id, "sourceTabId": source_tab_id, "options": options }),
-        )
-        .await
-    }
-
-    /// `autopilot.status(tabId)`.
-    pub async fn autopilot_status(&self, tab_id: &str) -> R<super::types::RunStatus> {
-        self.ask("autopilot.status", json!({ "tabId": tab_id }))
-            .await
-    }
-
-    /// `autopilot.stop(tabId, now)`.
-    pub async fn autopilot_stop(&self, tab_id: &str, now: bool) -> R<super::types::RunStatus> {
-        self.ask("autopilot.stop", json!({ "tabId": tab_id, "now": now }))
             .await
     }
 

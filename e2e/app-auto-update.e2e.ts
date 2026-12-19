@@ -7,8 +7,7 @@
  * all without a click. With the pref stored off the same staged update just waits for a click. The helper keeps
  * the old bundle until the new app writes its start mark (`<userData>/app-started.json`): a staged stand-in that
  * writes it for the expected version ends `started` with no `.previous`; one that exits without it ends with the
- * old stand-in back in place and reopened, `start failed; previous app restored`, no dialog. An Autopilot run
- * that runs across such an update continues after it: autopilot-restart.e2e.ts.
+ * old stand-in back in place and reopened, `start failed; previous app restored`, no dialog.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
