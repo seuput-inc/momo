@@ -38,7 +38,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { localClosedOpeners, reviewUnmerged } from "../../../../shared/agent-control";
 import { SIDEBAR_WIDTH } from "../../../../shared/boot-shell-geometry";
-import { botRowOwners, replacementChat } from "../../../../shared/bot-row-owners";
+import { botRowOwners } from "../../../../shared/bot-row-owners";
 import { type Bot as BotRecord, itemsNeedingYou } from "../../../../shared/bots";
 import { ipcErrorCode } from "../../../../shared/ipc-error-codes";
 import { type HostView, type SessionInfo, THIS_COMPUTER_PATH_TAB } from "../../../../shared/ipc-types";
@@ -123,7 +123,7 @@ import { useComposerStore } from "../../../stores/composer";
 import { LOCAL_SUMMARIES, summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
 import { useMessagesStore } from "../../../stores/messages";
 import { useQueueStore } from "../../../stores/queue";
-import { sessionPathOptionsForDevice, usePairedHosts, useRemoteStore } from "../../../stores/remote";
+import { usePairedHosts, useRemoteStore } from "../../../stores/remote";
 import { type SessionStore, useSessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
 import { sessionListFeed } from "../../../stores/session-list";
@@ -226,7 +226,7 @@ import { useListFocusHandoff } from "./list-focus-handoff";
 import { SidebarOptions } from "./SidebarOptions";
 import { PinMenu, type PinMenuState, pinMenuHandlers } from "./SidebarPinsSheet";
 import { isProjectSectionFold, projectSectionFold, SidebarProjectSection } from "./SidebarProjectSection";
-import { projectRenameRef, SidebarRenameField } from "./SidebarRenameField";
+import { SidebarRenameField } from "./SidebarRenameField";
 import { SessionLinksDialog, sessionLinksWords } from "./SidebarSessionLinks";
 import { SidebarGroupRows } from "./SidebarSleeping";
 import { type FamilyOpened, SidebarLooseChildren, SidebarSubagents, SidebarSubagentsToggle } from "./SidebarSubagents";
@@ -559,13 +559,11 @@ export function Sidebar({
 	// consequence before anything is removed.
 	const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
 	const [rename, setRename] = useState<{
-		session: SessionInfo;
-		inputRef?: ReturnType<typeof projectRenameRef>;
+		key: string;
 		chat?: { bot: BotRecord; path: string };
 		failedName?: string;
 	} | null>(null);
-	const renameKey = rename && sessionRowKey(rename.session);
-	const renamingSessionKey = rename?.chat ? null : renameKey;
+	const renamingSessionKey = rename?.chat ? null : (rename?.key ?? null);
 	const [renameDraft, setRenameDraft] = useState("");
 	const [groupMenu, setGroupMenu] = useState<{ anchor: ContextMenuAnchor; group: WorkspaceGroup } | null>(null);
 	const [sessionMenu, setSessionMenu] = useState<{ anchor: ContextMenuAnchor; session: SidebarSession } | null>(null);
@@ -1458,7 +1456,7 @@ export function Sidebar({
 	const startRename = (session: SessionInfo, bot?: BotRecord) => {
 		if (!session.device && botRows.isHome(session.path)) return;
 		setRenameDraft(sessionDisplayTitle(session, ""));
-		setRename(bot ? { session, chat: { bot, path: session.path } } : { session, inputRef: projectRenameRef() });
+		setRename({ key: sessionRowKey(session), chat: bot && { bot, path: session.path } });
 	};
 	const chatMenu = useBotChatMenu(startRename);
 	const commitRename = (
@@ -1913,10 +1911,9 @@ export function Sidebar({
 		<div
 			className={cx("omp-sidebar-session-rename grid content-center py-0.5 pr-1", indent)}
 			data-flip-key={`session:${session.path}`}
-			key={bot ? renameKey : (session.sessionRef ?? session.path)}
+			key={bot ? rename?.key : (session.sessionRef ?? session.path)}
 		>
 			<SidebarRenameField
-				ref={rename?.inputRef}
 				onCancel={() => {
 					refocusRow.current = { key };
 					setRename(null);
@@ -3271,22 +3268,6 @@ export function Sidebar({
 		: [];
 	const selected = scopeItems.find(item => item.id === drawerScope);
 	const botScope = selected?.id.startsWith("bot:");
-	// A host alias moves the row out of its project. Keep the same draft and
-	// bind the editor to that bot before paint, even on a paired computer.
-	useLayoutEffect(() => {
-		if (!rename || rename.chat || !botsShown) return;
-		const { device, path } = rename.session;
-		const options = sessionPathOptionsForDevice(device);
-		const bot = bots.find(entry => entry.device === device && replacementChat(entry, path, options));
-		if (!bot) return;
-		setRename({ ...rename, chat: { bot, path } });
-		if (
-			selected ||
-			(bot.paused && hidePausedBots && !query) ||
-			!botChatsDrawn(bot, { folded: botsFolded, open: openBots }, query)
-		)
-			toast({ variant: "error", message: t("sidebar.renameFailed") });
-	}, [rename, botsShown, bots, selected, hidePausedBots, query, botsFolded, openBots, t]);
 	return (
 		<>
 			{drawer && (
@@ -3436,17 +3417,6 @@ export function Sidebar({
 										label: host.name,
 										node: (
 											<SidebarDeviceSection
-												rename={{
-													start: session => startRename({ ...session, device: host.deviceId }),
-													field: (session, tabId) => {
-														if (!renamingSessionKey) return null;
-														const row = { ...session, device: host.deviceId };
-														const key = sessionRowKey(row);
-														return key === renamingSessionKey
-															? renderRenameField(row, key, tabId, "pl-1")
-															: null;
-													},
-												}}
 												host={host}
 												selectionOf={selectionOf}
 												childForTab={remoteFamilyChildFor}
