@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.21] - 2026-12-20
+
+Momo가 에이전트의 역할과 작업에 맞춰 모델과 추론 강도를 고르고, 긴 명령 출력에서 필요한 부분만 찾아 읽습니다.
+
+- **모델 자동 선택** — 다섯 백엔드에서 같은 기준으로 작업을 분류하고, 봇이 덧붙인 안내문은 난이도 판단에서 제외합니다. 간단한 일회성 확인에는 경량 모델을 우선합니다. Gemini Pro를 경량 모델로 잘못 분류하던 문제를 고치고 `task` 역할에 지정한 추론 강도를 유지합니다. (#888)
+- **명령 출력** — `git status`·`git log` 목록 조회나 `ls`, `find`, Cargo, Vitest, Biome 명령이 성공하면 긴 출력을 줄여 모델에 전달합니다. `bunx`·`npx`로 실행한 검사와 지원하는 명령끼리 `&&`로 연결한 경우도 포함합니다. 여러 줄에 걸친 진단은 그대로 보존합니다. (#889, #885)
+- **출력 다시 보기** — `rg`·`grep`·`cat` 결과는 같은 내용이 반복될 때만 링크로 대체하고, 새 출력을 임시 보관할 때 기존 링크를 보호합니다. `query`로 원문에서 검색어 앞뒤 줄을 함께 읽고 `stats`로 절약한 바이트 수를 확인할 수 있습니다. (#885, #889)
+- **도구 안내** — 모델에 보내는 내장 도구의 입력 형식과 공통 안내, A2UI 설명을 줄였습니다. 한국어 일반 단어나 워커의 보고 내용을 MCP 서버 이름으로 오인해 설치를 요청하던 문제도 고쳤습니다. (#890, #882)
+- **봇 대화** — 자동 제목이 뒤늦게 도착해도 편집 중인 이름을 유지하고, 재시작 후에도 닫은 대화의 제목을 복원합니다. 검색 결과에서 이전 대화를 구분해 표시하고, 기록이 비어 있으면 안내와 재시도 버튼을 보여 줍니다. 대화 상자의 키보드 포커스도 바로잡았습니다. (#882)
+- **대화 삭제** — 우클릭과 `⋯` 메뉴 모두 실행 직전에 대상 대화가 바뀌었는지 확인합니다. 대화를 삭제해도 다른 봇이 아직 메시지를 쓰지 않은 대화나 다른 백엔드의 기록은 보존합니다. (#882)
+- **로그와 릴리즈 검사** — 로그를 구독한 창에만 새 로그를 보냅니다. 릴리즈 전에 도구 관련 테스트 파일 229개를 모두 검사하도록 하고 Linux에서 Git 테스트가 간헐적으로 실패하던 문제를 고쳤습니다. (#887)
+
+<!-- en -->
+
+Momo now chooses a model and reasoning effort based on the role and task, and can search long command output for just the lines it needs.
+
+- **Automatic model selection** — All five backends classify tasks the same way and exclude instructions added by the bot when judging difficulty. Simple one-off checks favor lightweight models. Momo now classifies Gemini Pro correctly and keeps the reasoning effort you set for the `task` role. (#888)
+- **Command output** — Momo shortens long, successful listings from `git status`, `git log`, `ls` and `find`, as well as successful Cargo, Vitest and Biome output. This includes checks run with `bunx` or `npx` and `&&` chains where every step is supported. Multiline diagnostics stay intact. (#889, #885)
+- **Revisiting output** — Momo links `rg`, `grep` and `cat` results only on exact repeats and protects existing links when saving temporary copies. Use `query` to find matching lines with context in the original output and `stats` to see how many bytes were saved. (#885, #889)
+- **Tool instructions** — Shortened the built-in tool schemas, shared instructions and A2UI descriptions sent to the model. Ordinary Korean words and text in worker reports no longer trigger false prompts to install MCP servers. (#890, #882)
+- **Bot chats** — A late automatic title no longer overwrites a name you’re editing. Closed chats keep their titles after a restart. Search results label previous chats, empty histories offer an explanation and a retry button, and dialogs handle keyboard focus correctly. (#882)
+- **Chat deletion** — Both the right-click and `⋯` menus check that the target chat hasn’t changed before acting. Deleting a chat preserves other bots’ chats with no messages yet and records from other backends. (#882)
+- **Logs and release checks** — Only windows following a log receive new lines. Releases now require all 229 tooling test files to pass. Fixed an intermittent Git test failure on Linux. (#887)
+
 ## [0.18.20] - 2026-12-20
 
 이번 버전에서 Autopilot이 제거되므로 업데이트하기 전에 실행 중인 Autopilot을 모두 멈춰 주세요.
