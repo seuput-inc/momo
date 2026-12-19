@@ -16,8 +16,58 @@ use tokio::sync::watch;
 // Tool ids are strings, workerReport ids numbers. Neither is a bearer token.
 type Ticket = (u64, Value);
 thread_local! {
+    static ACTIVE: RefCell<HashMap<(String, String), Scope>> = RefCell::default();
     static CALLS: RefCell<HashMap<Ticket, Pending>> = RefCell::default();
     static RUNNING: RefCell<HashSet<(u64,String)>> = RefCell::default();
+}
+
+#[derive(Clone)]
+pub(in crate::pool) struct HostCall {
+    key: (String, String),
+    scope: Scope,
+}
+
+tokio::task_local! {
+    pub(in crate::pool) static HOST_CALL: HostCall;
+}
+
+struct Registration(HostCall);
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        // Cancellation removed this registration already. A new lane may
+        // since have reused the same tab and id.
+        if !self.0.scope.cancelled() {
+            let _ = ACTIVE.try_with(|calls| calls.borrow_mut().remove(&self.0.key));
+            self.0.scope.cancel();
+        }
+    }
+}
+
+// Reserve synchronously on the frame reader, before even the first spawn
+// lookup. A cancel in the very same batch must win the first poll too.
+pub(in crate::pool) fn host_task<F: Future<Output = ()>>(
+    tab: &str,
+    id: &str,
+    work: F,
+) -> impl Future<Output = ()> + use<F> {
+    let key = (tab.to_owned(), id.to_owned());
+    let guard = ACTIVE.with_borrow_mut(|calls| {
+        let std::collections::hash_map::Entry::Vacant(entry) = calls.entry(key.clone()) else {
+            return None;
+        };
+        let scope = Scope::detached();
+        entry.insert(scope.clone());
+        Some(Registration(HostCall { key, scope }))
+    });
+    async move {
+        let Some(guard) = guard else { return };
+        tokio::select! {
+            biased;
+            () = guard.0.scope.on_cancel() => {}
+            () = HOST_CALL.scope(guard.0.clone(), work) => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -29,6 +79,8 @@ enum State {
 
 struct Pending {
     tab: String,
+    // The bridge cancels by the original string, never a wire receipt number.
+    cancel_id: Option<String>,
     payload: Value,
     state: watch::Sender<State>,
     waiting: bool,
@@ -80,14 +132,30 @@ pub(super) fn replay(view: &View, rtab: &str) {
     });
 }
 
-pub(super) fn ended(view: u64) {
+pub(super) fn ended(view: &View) {
+    if view.owner {
+        cancel_active(&view.tab, None);
+    }
     // A thread may be tearing down both the view book and this map.
-    let _ = CALLS.try_with(|calls| calls.borrow_mut().retain(|(id, _), _| *id != view));
+    let _ = CALLS.try_with(|calls| calls.borrow_mut().retain(|(id, _), _| *id != view.id));
 }
 
-pub(in crate::pool) fn cancel(tab: &str, id: Option<&Value>) {
+fn cancel_active(tab: &str, id: Option<&str>) {
+    let _ = ACTIVE.try_with(|calls| {
+        calls.borrow_mut().retain(|(owner, key), scope| {
+            if owner == tab && id.is_none_or(|id| id == key) {
+                scope.cancel();
+                return false;
+            }
+            true
+        });
+    });
+}
+
+pub(in crate::pool) fn cancel(tab: &str, id: Option<&str>) {
+    cancel_active(tab, id);
     change_wait(tab, |calls| {
-        calls.retain(|(_, key), c| c.tab != tab || id.is_some_and(|id| id != key))
+        calls.retain(|_, c| c.tab != tab || id.is_some_and(|id| c.cancel_id.as_deref() != Some(id)))
     });
 }
 
@@ -153,6 +221,13 @@ impl Drop for Request {
 }
 
 pub(super) fn start(view: &View, rtab: &str, payload: Value) -> R<Request> {
+    let caller = HOST_CALL.try_with(Clone::clone).ok();
+    if caller
+        .as_ref()
+        .is_some_and(|c| c.scope.cancelled() || c.key.0 != view.tab)
+    {
+        return Err(blocked());
+    }
     let ticket = (view.id, payload["id"].clone());
     let (state, changes) = watch::channel(State::Away);
     CALLS.with_borrow_mut(|calls| {
@@ -161,6 +236,9 @@ pub(super) fn start(view: &View, rtab: &str, payload: Value) -> R<Request> {
         }
         let mut call = Pending {
             tab: view.tab.clone(),
+            cancel_id: caller
+                .map(|c| c.key.1)
+                .or_else(|| payload["id"].as_str().map(str::to_owned)),
             payload,
             state,
             waiting: false,
@@ -462,7 +540,7 @@ mod tests {
             held(&v),
             "the grace check must preserve an outstanding call"
         );
-        cancel(&v.tab, Some(&json!("test")));
+        cancel(&v.tab, Some("test"));
         assert!(!held(&v));
         assert!(request.wait(Duration::ZERO).await.is_err());
         let abandoned = start(&v, "r", payload()).unwrap();
@@ -474,11 +552,27 @@ mod tests {
         drop(replacement);
     }
 
+    #[tokio::test]
+    async fn cancellation_before_the_first_poll_is_scoped_to_that_caller() {
+        let old = host_task("a", "one", async { panic!("cancelled before lookup") });
+        let mut others = Vec::new();
+        let other = host_task("b", "one", async { others.push("other") });
+        cancel("a", Some("one"));
+        let replacement = host_task("a", "one", async { panic!("cancelled replacement") });
+        old.await;
+        cancel("a", Some("one"));
+        replacement.await;
+        other.await;
+        host_task("a", "one", async { others.push("reused") }).await;
+        assert_eq!(others, ["other", "reused"]);
+        assert!(ACTIVE.with_borrow(|calls| calls.is_empty()));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn cancellation_and_lane_end_never_transfer_a_call_to_the_host() {
         let v = view(None);
         let request = start(&v, "r", payload()).unwrap();
-        cancel(&v.tab, Some(&json!("test")));
+        cancel(&v.tab, Some("test"));
         assert!(request.wait(Duration::ZERO).await.is_err());
         let request = start(&v, "r", payload()).unwrap();
         drop(v);

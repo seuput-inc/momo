@@ -49,6 +49,8 @@ struct View {
     fresh: bool,
     // The device is the authenticated peer in this view's Key, never a tool argument.
     worker: Option<reports::Worker>,
+    // A reopened session may owe receipts without having a live worker contract.
+    kept_reports: std::collections::BTreeMap<u64, reports::Kept>,
     scope: Scope,
     shown: bool,
     observing: bool,
@@ -81,6 +83,7 @@ impl View {
             owner,
             fresh: false,
             worker: None,
+            kept_reports: Default::default(),
             scope: Scope::detached(),
             shown: true,
             observing: false,
@@ -110,7 +113,7 @@ impl View {
 impl Drop for View {
     fn drop(&mut self) {
         self.detach();
-        away::ended(self.id);
+        away::ended(self);
         preview::forget(self.id);
         crate::terminal::local().release(|owner| owner == format!("peer:{}", self.id));
     }

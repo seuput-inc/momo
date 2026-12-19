@@ -5,13 +5,11 @@ use super::{Ctx, Key, R, TABS, away, blocked, invalid, missing};
 use crate::agentctl::service::{self, desktop::PORT, types::ToolOutcome};
 use crate::pool::{desktop_control, desktop_paired};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
 #[cfg(test)]
 use std::time::Duration;
 
 pub(super) struct Worker {
     parent: String,
-    kept: BTreeMap<u64, Kept>,
 }
 
 pub(super) fn opener<'a>(key: &Key, params: &'a Value) -> R<Option<&'a str>> {
@@ -40,7 +38,6 @@ pub(super) fn bind(key: &Key, id: u64, parent: &str) -> R<()> {
             .ok_or_else(missing)?;
         let worker = view.worker.get_or_insert_with(|| Worker {
             parent: parent.into(),
-            kept: BTreeMap::new(),
         });
         if worker.parent != parent {
             return Err(blocked());
@@ -62,7 +59,7 @@ pub(super) fn replay(key: &Key) {
 
 // The committed file, keyed by authenticated device and actual saved session,
 // is the queue. The map only authorizes receipts and attachment reads.
-struct Kept {
+pub(super) struct Kept {
     receipt: Value,
     args: Value,
     link: u64,
@@ -81,12 +78,29 @@ async fn queue(mut request: Value, op: &str) -> R<Value> {
     crate::hub::desktop::call_desktop("remote.keptCalls", request).await
 }
 
+// An ordinary saved session can outlive the View that bound its worker.
+// Item workers must always return through their managed receipt and bind.
+fn can_replay(view: &super::View, rtab: &str) -> bool {
+    view.owner
+        && (view.worker.is_some()
+            || (!view.fresh && !crate::remote::devices::tab::is_item_tab(rtab)))
+}
+
+#[test]
+fn a_saved_report_does_not_authorize_a_viewer_or_an_unbound_item() {
+    let mut view = super::View::new("test-report", crate::remote::next_id(), None, false);
+    assert!(!can_replay(&view, "ordinary"));
+    view.owner = true;
+    view.fresh = true;
+    assert!(!can_replay(&view, "ordinary"));
+    view.fresh = false;
+    assert!(can_replay(&view, "ordinary"));
+    assert!(!can_replay(&view, "item-0123456789abcdef0123456789abcdef"));
+}
+
 fn load_kept(key: &Key) {
     let Some((id, link, source)) = TABS.with_borrow(|book| {
-        let v = book
-            .views
-            .get(key)
-            .filter(|v| v.owner && v.worker.is_some())?;
+        let v = book.views.get(key).filter(|v| can_replay(v, &key.1))?;
         Some((v.id, v.link?, address(&v.tab, &key.0)?))
     }) else {
         return;
@@ -100,30 +114,39 @@ fn load_kept(key: &Key) {
             let Some(view) = book.views.get_mut(&key).filter(|v| {
                 v.id == id
                     && v.link == Some(link)
-                    && v.owner
+                    && can_replay(v, &key.1)
                     && address(&v.tab, &key.0).as_ref() == Some(&source)
             }) else {
                 return;
             };
             for row in rows {
-                let Some(worker) = view.worker.as_mut() else {
-                    return;
+                let Some(parent) = row["arguments"]["opener"].as_str() else {
+                    continue;
                 };
-                if row["toolName"] != "momo_report" || row["arguments"]["opener"] != worker.parent {
+                let args = &row["arguments"]["args"];
+                if row["toolName"] != "momo_report"
+                    || !(1..=128).contains(&parent.len())
+                    || !args.is_object()
+                    || !args["to"].is_null()
+                    || view.worker.as_ref().is_some_and(|w| w.parent != parent)
+                {
                     continue;
                 }
-                let args = &row["arguments"]["args"];
                 let mut receipt = source.clone();
                 receipt["id"] = row["id"].clone();
-                let token = worker
-                    .kept
+                let token = view
+                    .kept_reports
                     .iter()
                     .find_map(|(id, k)| (k.receipt == receipt).then_some(*id))
                     .unwrap_or_else(crate::remote::next_id);
-                if worker.kept.get(&token).is_some_and(|k| k.link == link) {
+                if view
+                    .kept_reports
+                    .get(&token)
+                    .is_some_and(|k| k.link == link)
+                {
                     continue;
                 }
-                worker.kept.insert(
+                view.kept_reports.insert(
                     token,
                     Kept {
                         receipt,
@@ -131,7 +154,7 @@ fn load_kept(key: &Key) {
                         link,
                     },
                 );
-                let payload = json!({"id":token,"opener":worker.parent,"args":args});
+                let payload = json!({"id":token,"opener":parent,"args":args});
                 view.emit(&key.1, "workerReport", &payload);
             }
         });
@@ -152,13 +175,13 @@ pub(super) fn requested_attachment(key: &Key, cmd: &Value) -> bool {
     TABS.with_borrow(|book| {
         book.views.get(key).is_some_and(|v| {
             away::requested_attachment(v.id, &item)
-                || v.worker.as_ref().is_some_and(|worker| {
-                    worker.kept.values().any(|k| {
-                        Some(k.link) == v.link
-                            && k.args["attachments"]
-                                .as_array()
-                                .is_some_and(|items| items.contains(&item))
-                    })
+                || v.kept_reports.values().any(|k| {
+                    Some(k.link) == v.link
+                        && address(&v.tab, &key.0)
+                            .is_some_and(|source| source["sessionPath"] == k.receipt["sessionPath"])
+                        && k.args["attachments"]
+                            .as_array()
+                            .is_some_and(|items| items.contains(&item))
                 })
         })
     })
@@ -170,14 +193,13 @@ pub(super) async fn answer(key: &Key, frame: &Value) -> R<Value> {
         serde_json::from_value(frame["result"].clone()).map_err(|_| invalid())?;
     let kept = TABS.with_borrow_mut(|book| {
         let view = book.views.get_mut(key).filter(|v| v.owner)?;
-        let worker = view.worker.as_mut()?;
-        let record = worker.kept.get(&id)?;
+        let record = view.kept_reports.get(&id)?;
         if Some(record.link) != view.link
             || address(&view.tab, &key.0)?["sessionPath"] != record.receipt["sessionPath"]
         {
             return None;
         }
-        worker.kept.remove(&id)
+        view.kept_reports.remove(&id)
     });
     let Some(kept) = kept else {
         return away::answer(key, frame);
@@ -442,6 +464,56 @@ async fn away_calls(
     let caller = hosted.clone();
     let run = on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move {
+            let ctx = ctx.unwrap();
+            let ctl = service::instance(PORT).unwrap();
+            let call = service::CallId {
+                id: "report-call".into(),
+                resent: false,
+                local_session: None,
+            };
+            away::host_task(&caller, "report-call", async {
+                let _ = away::run(
+                    &ctx,
+                    &ctl,
+                    &caller,
+                    "momo_report",
+                    json!({"kind":"progress","text":"cancel this"}),
+                    call,
+                )
+                .await;
+            })
+            .await;
+        })
+    });
+    let cancel = async {
+        let report = event(wire, "workerReport").await;
+        assert!(report["id"].is_number());
+        let key = (wire.peer.clone(), "r2".to_owned());
+        on_pool(Some(DESKTOP), move |_| {
+            Box::pin(async move {
+                TABS.with_borrow(|book| {
+                    let v = &book.views[&key];
+                    assert!(away::pending(v.id));
+                    away::cancel(&v.tab, Some("unrelated"));
+                    assert!(away::pending(v.id));
+                    away::cancel(&v.tab, Some("report-call"));
+                    assert!(!away::pending(v.id));
+                })
+            })
+        })
+        .await
+        .unwrap();
+        let late = json!({"type":"workerReportResult","id":report["id"],"result":{"text":"late","isError":false}});
+        assert_eq!(
+            answer(wire, json!({"rtab":"r2","frame":late})).await["error"]["code"],
+            "remote_blocked"
+        );
+    };
+    let (joined, ()) = tokio::join!(run, cancel);
+    joined.unwrap();
+    let caller = hosted.clone();
+    let run = on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
             let call = service::CallId {
                 id: "handed".into(),
                 resent: false,
@@ -464,7 +536,7 @@ async fn away_calls(
         assert_eq!(first["resent"], false);
         assert_eq!(first["id"], "handed");
         let key = (wire.peer.clone(), "r2".to_owned());
-        on_pool(Some(DESKTOP), move |_| {
+        let facts = on_pool(Some(DESKTOP), move |ctx| {
             Box::pin(async move {
                 let tab = TABS.with_borrow_mut(|b| {
                     let v = b.views.get_mut(&key).unwrap();
@@ -478,6 +550,7 @@ async fn away_calls(
                 })
                 .await
                 .unwrap();
+                ctx.unwrap().summary_facts(&tab, None).await.unwrap()
             })
         })
         .await
@@ -497,6 +570,8 @@ async fn away_calls(
         let reply = json!({"rtab":"r2","frame":frame});
         assert_eq!(answer(wire, reply.clone()).await["ok"], true);
         assert_eq!(answer(wire, reply).await["error"]["code"], "remote_blocked");
+        assert_eq!(facts["openFor"], "Laptop");
+        assert_eq!(facts["waitsForDevice"], "Laptop");
     };
     let (result, ()) = tokio::join!(run, return_call);
     assert_eq!(result.unwrap().text, "on the device");
@@ -558,10 +633,40 @@ async fn away_calls(
     assert!(received.try_recv().is_err());
     Box::pin(wire.reconnect()).await;
     assert_eq!(attach(wire).await["ok"], true);
+    let unacknowledged = event(wire, "workerReport").await;
+    assert_eq!(unacknowledged["args"], args);
+    // A relaunch recovers ownership of the saved session, never worker privileges.
+    let key = (wire.peer.clone(), "r2".to_owned());
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            assert!(
+                ctx.unwrap()
+                    .summary_facts(&hosted, None)
+                    .await
+                    .unwrap()
+                    .get("waitsForDevice")
+                    .is_none()
+            );
+            TABS.with_borrow_mut(|book| {
+                let v = book.views.get_mut(&key).unwrap();
+                *v = super::View::new(&v.tab, v.id, None, true);
+            });
+        })
+    })
+    .await
+    .unwrap();
+    Box::pin(wire.reconnect()).await;
+    assert_eq!(attach(wire).await["ok"], true);
     let msg = event(wire, "workerReport").await;
+    assert_ne!(msg["id"], unacknowledged["id"]);
+    let key = (wire.peer.clone(), "r2".to_owned());
     assert_eq!(msg["args"], args);
     let frame = on_pool(Some(DESKTOP), move |ctx| {
         Box::pin(async move {
+            TABS.with_borrow(|book| {
+                let v = &book.views[&key];
+                assert!(!v.fresh && v.worker.is_none());
+            });
             let result = deliver(&ctx.unwrap(), "r2", &msg).await.unwrap();
             assert!(!result.is_error, "{}", result.text);
             json!({"type":"workerReportResult","id":msg["id"],"result":result})
