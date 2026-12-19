@@ -5,6 +5,7 @@
 //! A held prompt's `deliveryId` is settled here once per id ([`ledger`], formerly main's `delivery-ledger.ts` for these
 //! two channels), including retries after the sending page went away.
 
+mod history;
 mod state;
 
 use std::time::Duration;
@@ -236,11 +237,12 @@ pub(crate) async fn from_peer(
         None
     };
     let dir = profile.clone();
+    let display_history = agent_page.is_none();
     let submit = async move {
         if metered {
             crate::hub::desktop::bots::reserve(&dir, &device, &charge, false)?;
         }
-        dispatch(ctx, payload, true, Some(win)).await
+        dispatch_inner(ctx, payload, true, Some(win), display_history).await
     };
     let mut response = if let Some(id) = held {
         ledger::deliver_once(&ledger::DESKTOP, Some(&profile), &id, submit).await?
@@ -318,6 +320,16 @@ async fn visible_page_backend(
 }
 
 fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) -> Handled {
+    dispatch_inner(ctx, payload, for_tab, owner, true)
+}
+
+fn dispatch_inner(
+    ctx: IpcContext,
+    payload: Value,
+    for_tab: bool,
+    owner: Option<i64>,
+    display_history: bool,
+) -> Handled {
     let turn = payload["command"]["type"]
         .as_str()
         .is_some_and(LocalCommand::is_page_turn);
@@ -392,6 +404,18 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
                 "This command cannot be sent by a window.",
             )));
         }
+        let source = if display_history
+            && !peer
+            && !hosted
+            && matches!(kind, "get_transcript_page" | "get_transcript")
+        {
+            crate::pool::transcript_source(win, tab.clone()).await
+        } else {
+            None
+        };
+        let original = requested;
+        let probe = source.as_ref().and_then(|_| history::probe(original));
+        let requested = probe.as_ref().unwrap_or(original);
         let result = if !peer && let Some(command) = LocalCommand::page_abort(requested) {
             let device_key = if owner.is_some() { "peer" } else { "webDevice" };
             let stop = json!({
@@ -483,6 +507,26 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
             .await
             .map(Some),
         }?;
+        if let Some(source) = source
+            && let Some(reply) = response.as_mut().filter(|r| {
+                r["success"] == true
+                    && r["data"]["messages"].is_array()
+                    && r["data"]["unchanged"] != true
+            })
+        {
+            let prior =
+                crate::sessions::ipc::earlier_messages(&source.1, Some(&source.2), &[]).await?;
+            if !prior.is_empty() || probe.is_some() {
+                if crate::pool::transcript_source(win, tab.clone())
+                    .await
+                    .as_ref()
+                    != Some(&source)
+                {
+                    return Err(history::stale());
+                }
+                history::join(original, &mut reply["data"], prior)?;
+            }
+        }
         if matches!(kind, "login" | "logout")
             && response.as_ref().is_some_and(|r| r["success"] == true)
         {

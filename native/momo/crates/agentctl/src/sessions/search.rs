@@ -19,9 +19,9 @@ const BATCH: usize = 16;
 
 #[derive(Serialize)]
 pub(super) struct Hit {
-    path: String,
+    pub(super) path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    snippet: Option<Box<RawValue>>,
+    pub(super) snippet: Option<Box<RawValue>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]

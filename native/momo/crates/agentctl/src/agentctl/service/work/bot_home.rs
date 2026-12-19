@@ -164,14 +164,27 @@ impl AgentControl {
             return Ok(false);
         }
         let mut bots = self.bots();
-        let Some(bot) = bots
-            .of_folder(cwd)
-            .filter(|bot| bot.has_session(previous) && bot.moving.is_none())
-        else {
+        let Some(bot) = bots.of_folder(cwd).filter(|bot| bot.moving.is_none()) else {
+            return Ok(false);
+        };
+        // A subsequent switch can start from the last saved segment when
+        // the installed replacement was closed before its first message.
+        let actual = if bot.has_session(previous) {
+            previous.to_owned()
+        } else if bot.saved_fallback(bots.profile(), previous) {
+            bot.superseded_sessions[previous].clone()
+        } else {
             return Ok(false);
         };
         let id = bot.id.clone();
-        if bot.home.as_deref() == Some(path)
+        let confirmed = bot.confirmed_target(path);
+        let path = confirmed.as_deref().unwrap_or(path);
+        let handle = handle.map(|mut h| {
+            path.clone_into(&mut h.native_id);
+            h
+        });
+        if actual == path
+            || bot.home.as_deref() == Some(path)
             || bots.all().iter().any(|b| b.id != id && b.has_session(path))
         {
             return Ok(false);
@@ -179,8 +192,8 @@ impl AgentControl {
         bots.change_peer(&id, |bot| {
             // A handoff is the same conversation. Keep the old transcript on
             // disk without publishing a second chat or losing its children.
-            bot.continue_session(previous, path);
-            if bot.home.as_deref() == Some(previous) {
+            bot.continue_session(&actual, path);
+            if bot.home.as_ref() == Some(&actual) {
                 bot.home = Some(path.to_owned());
                 bot.home_handle = handle;
             }
@@ -197,7 +210,13 @@ impl AgentControl {
         let journal = session.starts_with("momo-journal:");
         let bot = bots
             .find(id)
-            .filter(|b| b.id == id && b.moving.is_none() && (journal || b.has_session(session)))
+            .filter(|b| {
+                b.id == id
+                    && b.moving.is_none()
+                    && (journal
+                        || b.has_session(session)
+                        || b.saved_fallback(bots.profile(), session))
+            })
             .ok_or_else(|| Fail::Tool("Unknown bot conversation".into()))?;
         let mut handle = bot
             .home_handle
@@ -357,6 +376,7 @@ impl AgentControl {
         let mut pin = None;
         let mut resolved = None;
         if !rotate {
+            bot.project_saved(Some(&profile));
             let state = self.host.state();
             for path in bot
                 .home

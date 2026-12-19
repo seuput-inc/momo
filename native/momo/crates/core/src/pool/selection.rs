@@ -167,10 +167,23 @@ pub(super) struct SessionSwitch {
     cwd: String,
     handle: Option<ResumeHandle>,
     worker: bool,
+    retry_owner: Option<crate::agentctl::service::AgentControl>,
 }
 
 impl SessionSwitch {
-    fn record(&self, control: &crate::agentctl::service::AgentControl) -> Result<(), String> {
+    fn record(&mut self, control: &crate::agentctl::service::AgentControl) -> Result<(), String> {
+        if !self.worker
+            && crate::agent::journal::is_pending_native_id(&self.path)
+            && let Some(confirmed) = control
+                .bots()
+                .of_folder(&self.cwd)
+                .and_then(|bot| bot.confirmed_target(&self.path))
+        {
+            self.path = confirmed;
+            if let Some(handle) = &mut self.handle {
+                handle.native_id.clone_from(&self.path);
+            }
+        }
         if self.worker
             || !control.switched_home(&self.cwd, &self.previous, &self.path, self.handle.clone())?
         {
@@ -188,6 +201,38 @@ impl SessionSwitch {
         }
         Ok(())
     }
+}
+
+/// A failed registry save belongs to the host even after the tab has gone.
+/// Drain in order, without keeping the entry or its lane alive.
+pub(super) fn retry_after_close(entry: &mut Entry) {
+    if entry.pending_switches.is_empty() {
+        return;
+    }
+    let mut pending = std::mem::take(&mut entry.pending_switches);
+    tokio::spawn(async move {
+        let mut delay = Duration::from_secs(1);
+        let mut owner = pending
+            .front_mut()
+            .and_then(|first| first.retry_owner.take());
+        while let Some(session) = pending.front_mut() {
+            tokio::time::sleep(delay).await;
+            if owner
+                .as_ref()
+                .is_none_or(|control| control.host.port().is_closed())
+            {
+                owner = crate::agentctl::service::instance(super::desktop_control::PORT).ok();
+            }
+            if let Some(control) = &owner
+                && session.record(control).is_ok()
+            {
+                pending.pop_front();
+                delay = Duration::ZERO;
+            } else {
+                delay = (delay * 2).clamp(Duration::from_secs(1), Duration::from_secs(60));
+            }
+        }
+    });
 }
 
 /// No await between validating the installed lane and acknowledging its move.
@@ -213,8 +258,9 @@ fn record_switch(
     };
     let mut changed = false;
     if let Some(control) = control() {
-        while let Some(session) = pending.front() {
+        while let Some(session) = pending.front_mut() {
             if let Err(error) = session.record(&control) {
+                session.retry_owner = Some(control.clone());
                 eprintln!("momo-core: could not record switched bot chat: {error}");
                 break;
             }
@@ -336,6 +382,7 @@ fn switched_identity(entry: &Entry, lane: &str) -> Option<SessionSwitch> {
         path,
         handle,
         worker: Pool::is_worker(entry),
+        retry_owner: None,
     })
 }
 
@@ -2467,6 +2514,77 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn switched_bot_failed_commit_follows_the_promoted_id() {
+        use crate::agent::ProviderCliKind;
+        use crate::agentctl::{
+            journal::{
+                bots::{BotRecord, Bots},
+                system_clock,
+            },
+            service::{AgentControl, Files},
+        };
+        let (dir, ctx) = super::super::desktop_resume::test_desktop();
+        let file = dir.path().join("bots.json");
+        let cwd = dir.path().to_str().unwrap();
+        let (events, _tx, _frames) = crate::server::Events::capture();
+        let control = AgentControl::new(
+            crate::ports::Port::open(&events, 92881, Default::default()).unwrap(),
+            Default::default(),
+            &Files {
+                bots: Some(file.clone()),
+                ..Default::default()
+            },
+            Default::default(),
+            system_clock(),
+        )
+        .unwrap();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let pending = "momo-pending-0123456789abcdef0123456789abcdef";
+        let setup = |old: &str| {
+            control.bots().add(BotRecord {
+                id: old.into(),
+                name: old.into(),
+                folder: cwd.into(),
+                home: Some(old.into()),
+                sessions: vec![old.into()],
+                ..Default::default()
+            });
+            ctx.with(|pool| {
+                let entry = pool.entry_mut("held").unwrap();
+                entry.cwd = Some(cwd.into());
+                entry.backend = Some(backend);
+                entry.page.lane = Some("installed".into());
+                entry.previous_session = Some(old.into());
+                entry.session_file = Some(pending.into());
+                entry.resume_handle = Some(ResumeHandle::new(backend, pending));
+            });
+        };
+        setup("old");
+        let retry = || record_switch(&ctx, "held", "installed", || Some(control.clone()));
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(!retry());
+        std::fs::remove_dir(&file).unwrap();
+        assert!(control.bots().observe(cwd, pending));
+        assert!(
+            control
+                .switched_home(
+                    cwd,
+                    pending,
+                    "confirmed",
+                    Some(ResumeHandle::new(backend, "confirmed"))
+                )
+                .unwrap()
+        );
+        assert!(retry());
+        let saved = Bots::new(Some(file.clone()));
+        let bot = saved.find("old").unwrap();
+        assert_eq!(bot.sessions, ["confirmed"]);
+        assert_eq!(bot.superseded_sessions["old"], "confirmed");
+        control.host.port().close();
+    }
+
+    #[tokio::test]
     async fn switched_bot_retries_the_installed_identity_after_a_registry_write_failure() {
         use crate::agentctl::{
             journal::{
@@ -2581,6 +2699,30 @@ mod tests {
         assert_eq!(bot.sessions, [old.as_str()]);
         assert_eq!(bot.superseded_sessions.get(&middle), Some(&old));
         assert!(!bot.superseded_sessions.contains_key(&old));
+        // Even two consecutive failures must not lose the write on tab close.
+        ctx.with(|pool| {
+            let entry = pool.entry_mut("held").unwrap();
+            entry.previous_session = Some(old.clone());
+            entry.session_file = Some(new.clone());
+        });
+        let file = dir.path().join("bots.json");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(!retry());
+        assert!(!retry());
+        let _ = ctx.release("held").await;
+        assert!(ctx.with(|pool| pool.entry("held").is_none()));
+        std::fs::remove_dir(&file).unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            while !Bots::new(Some(file.clone()))
+                .find("ada")
+                .is_some_and(|b| b.sessions == [new.as_str()])
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the registry retry must outlive the closed tab");
         control.host.port().close();
     }
 

@@ -47,6 +47,7 @@ use super::service::types::ClosedChild;
 use crate::server::{Call, Fault, Registry, Reply, at_once};
 
 pub use activity::Activity;
+pub(crate) use bot_chat::owned_stock_chat;
 pub use bot_chat::{
     bot_chat_authority, bot_chat_launch, bot_chat_matches, bot_chat_prior_paths, observe_bot_chat,
     same_bot_cwd, saved_bot_chat, saved_stock_identity,
@@ -99,6 +100,10 @@ pub fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandl
             continue;
         }
         let id = bot.id.clone();
+        let mut handle = handle.clone();
+        if let Some(confirmed) = bot.confirmed_target(&handle.native_id) {
+            handle.native_id = confirmed;
+        }
         let answer = bots.change_peer(&id, |b| {
             if b.home.as_deref() == Some(old) {
                 // Only the live handle can name the new account's checkpoint or private metadata.

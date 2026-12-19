@@ -1350,6 +1350,9 @@ impl Ctx {
                     return None;
                 }
                 let mut entry = pool.entries.remove(at);
+                if !pool.quitting {
+                    super::selection::retry_after_close(&mut entry);
+                }
                 entry.worker_setup = None;
                 super::windows_lifecycle::retiring(self.out.id(), &entry);
                 if self.out.id() == super::DESKTOP

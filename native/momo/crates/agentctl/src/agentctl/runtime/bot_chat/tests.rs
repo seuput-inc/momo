@@ -867,6 +867,48 @@ async fn a_switched_home_keeps_its_new_owner_across_reopen_and_late_events() {
 }
 
 #[tokio::test]
+async fn switched_bot_home_reopens_its_last_saved_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    home_accounts(dir.path(), &[("owner", crate::agent::BackendId::Omp)]);
+    let (host, _, _) = rig(
+        98482,
+        json!({}),
+        Files {
+            bots: Some(dir.path().join("bots.json")),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected launch".into()),
+    );
+    let a = dir
+        .path()
+        .join("previous.jsonl")
+        .to_string_lossy()
+        .into_owned();
+    let b = dir
+        .path()
+        .join("empty.jsonl")
+        .to_string_lossy()
+        .into_owned();
+    let header = json!({"type":"session","id":"previous","cwd":cwd});
+    let message = json!({"type":"message","message":{"role":"user","content":"previous message"}});
+    std::fs::write(&a, format!("{header}\n{message}\n")).unwrap();
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some(a.clone()),
+        sessions: vec![a.clone()],
+        ..Default::default()
+    });
+    assert!(host.switched_home(cwd, &a, &b, None).unwrap());
+    let opened = host.open_home_chat(ADA, false).await.unwrap();
+    assert_eq!(opened["path"], a);
+    assert_eq!(host.bots_state()["bots"][0]["home"], a);
+    host.host.port().close();
+}
+
+#[tokio::test]
 async fn switched_stock_home_does_not_publish_its_old_pin_or_reuse_it_on_delete() {
     use crate::agentctl::journal::bots::ChatPin;
     let dir = tempfile::tempdir().unwrap();
@@ -1052,6 +1094,49 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat
         assert!(bot.has_session(side["path"].as_str().unwrap()));
         assert_eq!(bot.sessions.len(), 2);
     }
+}
+
+#[tokio::test]
+async fn switched_bot_retry_cannot_undo_a_confirmed_pending_id() {
+    use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let file = dir.path().join("bots.json");
+    let (host, _, _) = rig(
+        98481,
+        json!({}),
+        Files {
+            bots: Some(file.clone()),
+            ..Files::default()
+        },
+        |_, _| Err("unexpected launch".into()),
+    );
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let pending = ResumeHandle::new(backend, "momo-pending-0123456789abcdef0123456789abcdef");
+    let confirmed = ResumeHandle::new(backend, "confirmed");
+    let p = pending.native_id.as_str();
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some("a".into()),
+        sessions: vec!["a".into(), p.into()],
+        ..Default::default()
+    });
+    crate::agentctl::runtime::promote_bot_home(cwd, p, &confirmed);
+    assert!(
+        host.switched_home(cwd, "a", p, Some(pending.clone()))
+            .unwrap()
+    );
+    let restored = Bots::new(Some(file));
+    let bot = restored.find(ADA).unwrap();
+    assert_eq!(bot.sessions, ["confirmed"]);
+    assert_eq!(bot.home.as_deref(), Some("confirmed"));
+    assert_eq!(bot.home_handle.as_ref().unwrap().native_id, "confirmed");
+    for old in ["a", p] {
+        assert_eq!(bot.superseded_sessions[old], "confirmed");
+    }
+    host.host.port().close();
 }
 
 #[tokio::test]

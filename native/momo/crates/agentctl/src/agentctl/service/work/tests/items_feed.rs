@@ -154,6 +154,49 @@ async fn a_paired_worker_finishes_after_receipt_and_wakes_its_sleeping_bot_once(
 }
 
 #[tokio::test]
+async fn switched_bot_empty_closed_successor_keeps_the_last_readable_chat() {
+    let root = Scratch::new();
+    let cwd = root.0.to_str().unwrap();
+    let [a, b] = ["old", "empty"].map(|id| {
+        root.0
+            .join(format!("{id}.jsonl"))
+            .to_string_lossy()
+            .into_owned()
+    });
+    let header = json!({"type":"session","id":"original","cwd":cwd});
+    let message = json!({"type":"message","message":{"role":"user","content":"keep me"}});
+    std::fs::write(&a, format!("{header}\n{message}\n")).unwrap();
+    std::fs::write(&b, format!("{header}\n")).unwrap();
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..bot_files(&root)
+    };
+    let make = || rig_files(json!({}), Caps::default(), &files, main_of(|_, _| None)).0;
+    let host = make();
+    host.bots().add(BotRecord {
+        id: "ada".into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some("independent".into()),
+        sessions: vec!["independent".into(), a.clone()],
+        ..Default::default()
+    });
+    assert!(host.switched_home(cwd, &a, &b, None).unwrap());
+    host.host.port().close();
+    drop(host);
+    let host = make();
+    let closed = peer_feed(&host, None);
+    assert_eq!(closed["bots"][0]["sessions"], json!(["independent", a]));
+    assert_eq!(closed["bots"][0]["sessionAliases"][&b], a);
+    assert!(closed["bots"][0].get("priorSessionOrder").is_none());
+    std::fs::write(&b, format!("{header}\n{message}\n")).unwrap();
+    let saved = peer_feed(&host, Some(&closed["version"]));
+    assert_eq!(saved["bots"][0]["sessions"], json!(["independent", b]));
+    assert_eq!(saved["bots"][0]["sessionAliases"][&a], b);
+    host.host.port().close();
+}
+
+#[tokio::test]
 async fn switched_bot_feeds_link_restored_tabs_only_to_live_chats() {
     let root = Scratch::new();
     let cwd = root.0.to_str().unwrap();

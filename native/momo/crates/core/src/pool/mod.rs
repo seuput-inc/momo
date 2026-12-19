@@ -1652,6 +1652,24 @@ pub(crate) enum CommandTarget {
     PeerUnavailable(Fault),
 }
 
+/// Read only the tab this viewer was admitted to. A tab id alone is
+/// reusable, so callers compare the generation and file again after I/O.
+pub(crate) async fn transcript_source(win: i64, tab: String) -> Option<(u64, String, String)> {
+    on_pool(None, move |ctx| {
+        Box::pin(async move {
+            ctx?.with(|pool| {
+                let entry = Ctx::entry_for_window(pool, win, Some(&tab))?;
+                if entry.device.is_some() || entry.hosted_view || Pool::is_worker(entry) {
+                    return None;
+                }
+                Some((entry.seq, entry.session_file.clone()?, entry.cwd.clone()?))
+            })
+        })
+    })
+    .await
+    .ok()?
+}
+
 pub(crate) async fn ipc_command_target(
     id: Option<u64>,
     win: i64,

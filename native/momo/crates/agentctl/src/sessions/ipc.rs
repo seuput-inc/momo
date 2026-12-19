@@ -550,12 +550,73 @@ async fn messages(ctx: IpcContext, path: &str, hidden: Vec<String>) -> Result<Va
     let Some(index) = lifecycle::stock_index(index, ctx.user_data.as_deref(), &path)? else {
         return Ok(json!([]));
     };
-    let messages = stock(&index, "sessions.messages", &path, None).await?;
-    Ok(if messages.is_array() {
-        messages
-    } else {
-        json!([])
-    })
+    let mut messages = stock(&index, "sessions.messages", &path, None).await?;
+    let mut prior = earlier_messages(&path, None, &hidden).await?;
+    if let Some(rows) = messages.as_array_mut() {
+        prior.append(rows);
+    }
+    Ok(Value::Array(prior))
+}
+
+/// The owner resolves every prior segment from its own registry. This is
+/// display history only: the model's get_messages never comes through here.
+pub async fn earlier_messages(
+    path: &str,
+    cwd: Option<&str>,
+    hidden: &[String],
+) -> Result<Vec<Value>, Fault> {
+    let index = binding();
+    let (Some(profile), Some(storage)) = (&index.profile, &index.bots) else {
+        return Ok(vec![]);
+    };
+    let Some(bot) = super::bot_history::chain(profile, storage, path, cwd) else {
+        return Ok(vec![]);
+    };
+    let mut history = vec![];
+    for old in bot.predecessors(path) {
+        if super::deleted::has(&old, None) || hidden.contains(&old) || hidden_stock(hidden, &old) {
+            continue;
+        }
+        let mut rows = if opening::stock_file(&old) {
+            if !crate::agentctl::runtime::owned_stock_chat(&bot, &old) {
+                continue;
+            }
+            let Some(own) = lifecycle::stock_index(index.clone(), Some(profile), &old)? else {
+                continue;
+            };
+            let mut read = stock(&own, "sessions.messages", &old, None).await?;
+            read.as_array_mut().map(std::mem::take).unwrap_or_default()
+        } else {
+            let Some(handle) = super::bot_history::owned_native(profile, &bot, &old) else {
+                continue;
+            };
+            let Some(id) = crate::agent::AdapterRegistry::journal_id(handle.backend, &old) else {
+                continue;
+            };
+            let store = crate::agent::journal::JournalStore::new(profile.join("agent-journals"));
+            let Some(header) = store.header(&id).ok().flatten() else {
+                continue;
+            };
+            if super::catalog::journal_hidden(
+                hidden,
+                &super::journal_ref(handle.backend, &id),
+                &header,
+            ) {
+                continue;
+            }
+            super::catalog::read_history(&store, &header)?
+        };
+        // Entry ids belong to one journal. Distinguish identically numbered
+        // entries in different segments without exposing file paths as ids.
+        let prefix = crate::agentctl::journal::attachments::sha256_hex(old.as_bytes());
+        for (n, row) in rows.iter_mut().enumerate() {
+            if row.is_object() {
+                row["entryId"] = json!(format!("prior-{prefix}-{n}"));
+            }
+        }
+        history.append(&mut rows);
+    }
+    Ok(history)
 }
 
 fn hidden_stock(hidden: &[String], file: &str) -> bool {
@@ -820,7 +881,7 @@ async fn search_local(
     cwd: Option<String>,
     hidden: &[String],
 ) -> Result<Value, Fault> {
-    let paths = session_folders(ctx)
+    let mut paths: Vec<_> = session_folders(ctx)
         .await?
         .into_iter()
         .filter(|row| {
@@ -831,22 +892,109 @@ async fn search_local(
         })
         .map(|row| row.session_path)
         .collect();
+    let query = super::snippet::Query::Text(query.to_owned());
+    let more = search_bot_history(&index, cwd.as_deref(), &query, hidden, &mut paths).await;
     let name = index
         .index
         .ok_or_else(|| Fault::new("sessions_unavailable", "No session index"))?;
-    let hits = super::search_listed(
+    let mut hits = super::search_listed(
         super::SearchParams {
             index: name,
             paths,
-            query: super::snippet::Query::Text(query.to_owned()),
+            query,
+            hidden: hidden.to_vec(),
         },
         Scope::detached(),
     )
     .await?;
+    let mut seen = hits
+        .iter()
+        .map(|hit| hit.path.clone())
+        .collect::<std::collections::HashSet<_>>();
+    hits.extend(more.into_iter().filter(|hit| seen.insert(hit.path.clone())));
     // The snippet may end between UTF-16 units. This IPC route carries
     // a Value, while the helper's own wire can carry raw JSON escapes.
     let text = serde_json::to_string(&hits).map_err(Fault::internal)?;
     serde_json::from_str(&momo_base::json::whole_surrogates(&text)).map_err(Fault::internal)
+}
+
+/// A bot chat can outlive the stock index it started on. Use the host's
+/// verified journal and isolated-account readers for those other segments.
+async fn search_bot_history(
+    index: &Binding,
+    cwd: Option<&str>,
+    query: &super::snippet::Query,
+    hidden: &[String],
+    paths: &mut Vec<String>,
+) -> Vec<super::search::Hit> {
+    let mut hits = vec![];
+    let Some(profile) = index.profile.as_deref() else {
+        return hits;
+    };
+    let Some(records) = index
+        .bots
+        .clone()
+        .and_then(|v| serde_json::from_value::<crate::agentctl::journal::bots::BotStorage>(v).ok())
+        .and_then(|storage| storage.records())
+    else {
+        return hits;
+    };
+    let tokens = query.tokens();
+    if tokens.is_empty() {
+        return hits;
+    }
+    let store = crate::agent::journal::JournalStore::new(profile.join("agent-journals"));
+    let cache = std::sync::Arc::new(super::search::ContentCache::default());
+    for owner in &records {
+        if owner.superseded_sessions.is_empty()
+            || owner.moving.is_some()
+            || cwd.is_some_and(|dir| index.resolve(&owner.folder) != dir)
+        {
+            continue;
+        }
+        let mut bot = owner.clone();
+        bot.project_saved(Some(profile));
+        for (old, current) in &bot.superseded_sessions {
+            if !bot.has_session(current)
+                || bot.has_session(old)
+                || [old, current].into_iter().any(|id| {
+                    hidden.contains(id)
+                        || hidden_stock(hidden, id)
+                        || super::deleted::has(id, None)
+                        || !super::bot_history::exclusive(&records, owner, id)
+                })
+            {
+                continue;
+            }
+            paths.push(current.clone());
+            if opening::stock_file(old) {
+                if let Ok(Some(own)) = lifecycle::stock_index(index.clone(), Some(profile), old)
+                    && own.sessions_root != index.sessions_root
+                    && let Some(root) = own.sessions_root
+                    && crate::agentctl::runtime::owned_stock_chat(owner, old)
+                    && let Some(mut hit) = cache.search(&root, vec![old.clone()], query).await.pop()
+                {
+                    hit.path.clone_from(current);
+                    hits.push(hit);
+                }
+            } else if let Some(handle) = super::bot_history::owned_native(profile, owner, old)
+                && let Some(id) = handle.journal_id()
+                && let Ok(Some(header)) = store.header(&id)
+                && !super::catalog::journal_hidden(
+                    hidden,
+                    &super::journal_ref(handle.backend, &id),
+                    &header,
+                )
+                && let Some(snippet) = super::catalog::journal_match(&store, &header, &tokens)
+            {
+                hits.push(super::search::Hit {
+                    path: current.clone(),
+                    snippet: serde_json::value::to_raw_value(&snippet).ok(),
+                });
+            }
+        }
+    }
+    hits
 }
 
 pub fn ipc_sessions_stop(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -1036,6 +1184,219 @@ pub(super) mod tests {
             },
             user_data: None,
         }
+    }
+
+    #[tokio::test]
+    async fn switched_bot_saved_history_search_and_deletion() {
+        use crate::agentctl::journal::bots::{BotRecord, Bots};
+        use std::fs;
+        let _guard = crate::TEST_LOCK.lock().await;
+        install_test_pool();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap();
+        let cwd = profile.join("custom");
+        let root = profile.join("sessions");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        let [a, b, c, d] = ["z-first", "middle", "current", "new"].map(|id| {
+            root.join(format!("{id}.jsonl"))
+                .to_string_lossy()
+                .into_owned()
+        });
+        let mut rows = vec![];
+        for (id, file, count) in [
+            ("first", &a, 48),
+            ("middle", &b, 1),
+            ("current", &c, 1),
+            ("new", &d, 1),
+        ] {
+            let mut lines = format!("{}\n", json!({"type":"session","id":id,"cwd":cwd}));
+            for i in 0..count {
+                lines.push_str(&format!("{}\n",json!({"type":"message","id":i.to_string(),"message":{"role":"user","content":format!("{id}-text-{i}")}})));
+            }
+            fs::write(file, lines).unwrap();
+            rows.push(json!({"path":file,"cwd":cwd,"id":id}));
+        }
+        let file = profile.join("bots.json");
+        let mut bots = Bots::new(Some(file.clone()));
+        let mut bot = BotRecord {
+            id: "ada".into(),
+            name: "Ada".into(),
+            folder: cwd.to_str().unwrap().into(),
+            home: Some(d.clone()),
+            sessions: vec![a.clone(), d.clone()],
+            ..Default::default()
+        };
+        bot.continue_session(&a, &b);
+        bot.continue_session(&b, &c);
+        let shared = root.join("shared.jsonl");
+        fs::copy(&a, &shared).unwrap();
+        let shared = shared.to_string_lossy().into_owned();
+        bot.superseded_sessions.insert(shared.clone(), c.clone());
+        bots.add(BotRecord {
+            id: "other".into(),
+            name: "Other".into(),
+            folder: profile.display().to_string(),
+            sessions: vec![shared.clone()],
+            ..Default::default()
+        });
+        bots.add(bot);
+        let mut owner = ctx();
+        owner.user_data = Some(profile.clone());
+        let index = "switch-history";
+        let config = Binding {
+            profile: Some(profile.clone()),
+            sessions_root: Some(root.clone()),
+            index: Some(index.into()),
+            bots: Some(json!({"root":profile.join("bots"),"file":file})),
+            stock_request: Some(|method, params| {
+                let path = PathBuf::from(params["sessionPath"].as_str().unwrap());
+                if method == "sessions.delete" {
+                    if path.file_name().unwrap() == "middle.jsonl"
+                        && path.with_extension("blocked").exists()
+                    {
+                        return Err(Fault::new("io", "refused for test"));
+                    }
+                    fs::remove_file(path).map_err(Fault::io)?;
+                    return Ok(Value::Null);
+                }
+                assert_eq!(method, "sessions.messages");
+                Ok(Value::Array(
+                    fs::read_to_string(path)
+                        .map_err(Fault::io)?
+                        .lines()
+                        .skip(1)
+                        .map(|s| serde_json::from_str::<Value>(s).unwrap()["message"].clone())
+                        .collect(),
+                ))
+            }),
+            ..Default::default()
+        };
+        let previous = INDEX.relock().replace(config.clone());
+        let listed = |rows: &[Value]| {
+            let reply = super::super::listed(
+                serde_json::from_value(
+                    json!({"index":index,"bots":config.bots,"root":root,"rows":rows}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::from_str::<Value>(reply.result.get()).unwrap()["listed"].clone()
+        };
+        let shown = listed(&rows);
+        let result = messages(owner.clone(), &c, vec![]).await;
+        let paired =
+            peer::request(owner.clone(), "sessions.messages", json!({"sessionPath":c})).await;
+        let restricted = messages(owner.clone(), &c, vec![a.clone()]).await;
+        let hits = super::super::search_listed(
+            super::super::SearchParams {
+                index: index.into(),
+                paths: vec![c.clone(), d.clone()],
+                query: super::super::snippet::Query::Text("first-text-0".into()),
+                hidden: vec![],
+            },
+            Scope::detached(),
+        )
+        .await
+        .unwrap();
+        let hits = serde_json::to_value(hits).unwrap();
+        let block = PathBuf::from(&b).with_extension("blocked");
+        fs::write(&block, "").unwrap();
+        let first = worker_delete(&profile, json!({"sessionPath":c})).await;
+        let retryable = first.is_err() && PathBuf::from(&c).exists() && PathBuf::from(&b).exists();
+        fs::remove_file(block).unwrap();
+        let second = worker_delete(&profile, json!({"sessionPath":c})).await;
+        *INDEX.relock() = previous;
+        let messages = result.unwrap();
+        assert_eq!(paired.unwrap(), messages);
+        assert_eq!(restricted.unwrap().as_array().unwrap().len(), 2);
+        let count = messages.as_array().unwrap().len();
+        assert_eq!(
+            (
+                shown.as_array().unwrap().len(),
+                count,
+                hits[0]["path"].as_str(),
+                retryable
+            ),
+            (2, 50, Some(c.as_str()), true)
+        );
+        assert_eq!(messages[0]["content"], "first-text-0");
+        assert_eq!(messages[48]["content"], "middle-text-0");
+        assert_eq!(messages[49]["content"], "current-text-0");
+        second.unwrap();
+        assert!([a, b, c].iter().all(|path| !PathBuf::from(path).exists()));
+        assert!(PathBuf::from(d).exists());
+        assert!(PathBuf::from(shared).exists());
+    }
+
+    #[tokio::test]
+    async fn switched_bot_prior_native_journal_is_read_searchable_and_removed_with_its_chat() {
+        use crate::agent::{
+            BackendId, DirectApiProvider,
+            backends::direct_api::ConversationMessage,
+            journal::{JournalEntry, JournalHeader, JournalStore},
+        };
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let backend = BackendId::DirectApi(DirectApiProvider::OpenAi);
+        let id = "828703b2-c7c1-46fb-887c-a78fe6760880";
+        let old = format!("direct:{id}");
+        let store = JournalStore::new(profile.join("agent-journals"));
+        let mut header = JournalHeader::new(id, backend);
+        header.cwd = Some(profile.into());
+        let journal = store.create_new(&header).unwrap();
+        store
+            .append_entry(
+                id,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1,
+                    message: ConversationMessage::user("only in the original"),
+                },
+            )
+            .unwrap();
+        let current = profile.join("current.jsonl").to_string_lossy().into_owned();
+        std::fs::write(
+            &current,
+            format!(
+                "{}\n{}\n",
+                json!({"type":"session","id":"next","cwd":profile}),
+                json!({"type":"message","message":{"role":"user","content":"next"}})
+            ),
+        )
+        .unwrap();
+        let file = profile.join("bots.json");
+        std::fs::write(&file,json!([{"id":"ada","name":"Ada","folder":profile,"home":current,"sessions":[current],"supersededSessions":{(old.clone()):current}}]).to_string()).unwrap();
+        let index = Binding {
+            profile: Some(profile.into()),
+            bots: Some(json!({"root":profile.join("bots"),"file":file})),
+            sessions_root: Some(profile.into()),
+            stock_request: Some(|method, params| {
+                assert_eq!(method, "sessions.delete");
+                std::fs::remove_file(params["sessionPath"].as_str().unwrap()).map_err(Fault::io)?;
+                Ok(Value::Null)
+            }),
+            ..Default::default()
+        };
+        let previous = INDEX.relock().replace(index.clone());
+        let rows = earlier_messages(&current, profile.to_str(), &[]).await;
+        let hits = search_bot_history(
+            &index,
+            None,
+            &super::super::snippet::Query::Text("original".into()),
+            &[],
+            &mut vec![],
+        )
+        .await;
+        let removed = worker_delete(profile, json!({"sessionPath":current})).await;
+        *INDEX.relock() = previous;
+        assert_eq!(rows.unwrap().len(), 1);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].path, current);
+        removed.unwrap();
+        assert!(!journal.exists());
+        assert!(!PathBuf::from(current).exists());
     }
 
     #[tokio::test]

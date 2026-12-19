@@ -15,6 +15,7 @@ use crate::agentctl::service::host::canonical_local_path_key as path_key;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Chat,
+    Prior(Option<BackendId>),
     Hosted,
     Native(BackendId),
     Journal(BackendId),
@@ -88,7 +89,11 @@ impl DeletePlan {
         let mut counts = [0usize; 3];
         for ((device, session), action) in &self.0 {
             let class = match action {
-                Action::Chat | Action::Native(_) | Action::Hosted | Action::Journal(_) => 0,
+                Action::Chat
+                | Action::Prior(_)
+                | Action::Native(_)
+                | Action::Hosted
+                | Action::Journal(_) => 0,
                 Action::Worker => 1,
                 Action::Keep => 2,
             };
@@ -105,6 +110,12 @@ impl DeletePlan {
                     field(&mut hash, &backend.to_string());
                 }
                 Action::Hosted => field(&mut hash, "hosted tab"),
+                Action::Prior(backend) => {
+                    field(&mut hash, "closed predecessor");
+                    if let Some(backend) = backend {
+                        field(&mut hash, &backend.to_string());
+                    }
+                }
                 _ => {}
             }
         }
@@ -113,9 +124,9 @@ impl DeletePlan {
     }
 
     pub(super) fn chats(&self) -> impl Iterator<Item = &String> {
-        self.0
-            .iter()
-            .filter_map(|((_, path), action)| (*action == Action::Chat).then_some(path))
+        self.0.iter().filter_map(|((_, path), action)| {
+            matches!(action, Action::Chat | Action::Prior(None)).then_some(path)
+        })
     }
 
     /// Runs the plan and returns what it removed, for the owner's views to drop exactly that: each chat, worker and
@@ -124,9 +135,26 @@ impl DeletePlan {
     /// that is offline) was not removed here.
     pub(super) async fn apply(&self, control: &AgentControl, id: &str) -> R<Value> {
         let mut deleted = Vec::new();
-        let mut pending = self.0.iter();
+        let mut pending = self
+            .0
+            .iter()
+            .filter(|(_, a)| matches!(a, Action::Prior(_)))
+            .chain(
+                self.0
+                    .iter()
+                    .filter(|(_, a)| !matches!(a, Action::Prior(_))),
+            );
         while let Some(((device, session), action)) = pending.next() {
             let cleaned = match action {
+                Action::Prior(backend) => {
+                    control
+                        .host
+                        .ask::<()>(
+                            "bots.cleanupSession",
+                            json!({"session":session,"onlyIfClosed":true,"backend":backend}),
+                        )
+                        .await
+                }
                 Action::Hosted => {
                     control
                         .host
@@ -163,7 +191,8 @@ impl DeletePlan {
                 }
             };
             if let Err(error) = &cleaned
-                && !skip_cleanup(error, session, device.is_some())
+                && (matches!(action, Action::Prior(_))
+                    || !skip_cleanup(error, session, device.is_some()))
             {
                 let left = pending
                     .map(|((host, path), _)| {
@@ -350,6 +379,7 @@ impl AgentControl {
                         .iter()
                         .chain(&other.sessions)
                         .chain(other.chat_pins.iter().map(|pin| &pin.path))
+                        .chain(other.superseded_sessions.keys())
                 })
                 .cloned()
                 .collect::<Vec<_>>();
@@ -416,6 +446,54 @@ impl AgentControl {
                 && self.worker_opened_by_bot(bot, worker);
             plan.0
                 .insert(key, if owned { Action::Worker } else { Action::Keep });
+        }
+        // Superseded chats are absent from the picker, including unpinned
+        // files in a custom folder. Never rely on a historical path alone.
+        let bots = self.bots();
+        for path in bot.superseded_sessions.keys() {
+            let key = (None, path.clone());
+            // Replace the generic folder-based journal cleanup too. A
+            // predecessor has to be closed and independently verified.
+            if !Path::new(path).is_absolute() {
+                plan.0.retain(|(_, id), action| {
+                    !matches!(action, Action::Journal(backend)
+                        if AdapterRegistry::journal_id(*backend, path).as_ref() == Some(id))
+                });
+            }
+            plan.0.remove(&key);
+            if protected.contains(path.as_str())
+                || !crate::sessions::bot_history::exclusive(bots.all(), bot, path)
+            {
+                continue;
+            }
+            if state
+                .tabs
+                .iter()
+                .any(|tab| tab.device.is_none() && tab.session_path.as_ref() == Some(path))
+                || hosted
+                    .iter()
+                    .any(|(_, _, file)| file.as_ref() == Some(path))
+            {
+                return fail("Close the earlier conversation before deleting this bot.");
+            }
+            let backend = if Path::new(path).is_absolute() {
+                if !crate::agentctl::runtime::owned_stock_chat(bot, path) {
+                    continue;
+                }
+                None
+            } else {
+                let Some(profile) = bots.profile() else {
+                    continue;
+                };
+                let Some(handle) =
+                    crate::sessions::bot_history::prior_native_for_delete(profile, bot, path)
+                        .map_err(|e| Fail::Tool(e.message))?
+                else {
+                    continue;
+                };
+                Some(handle.backend)
+            };
+            plan.0.insert(key, Action::Prior(backend));
         }
         Ok(plan)
     }

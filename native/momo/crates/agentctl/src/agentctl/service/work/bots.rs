@@ -471,6 +471,11 @@ impl AgentControl {
                 })
                 .collect(),
         );
+        let mut bots = bots;
+        let profile = self.bots().profile().map(Path::to_owned);
+        for bot in &mut bots {
+            bot.project_saved(profile.as_deref());
+        }
         let mut snapshot = self.bot_metadata(bots, &state, BotView::Legacy, &worker_items);
         snapshot["items"] = rows;
         snapshot
@@ -489,6 +494,7 @@ impl AgentControl {
                 // Consume the read snapshot. Never encode the entire worker history only
                 // to replace it with the visible tail, or encode private receipts and pins.
                 let workers = std::mem::take(&mut bot.workers);
+                bot.prior_session_order.clear();
                 let mut pins = std::mem::take(&mut bot.chat_pins);
                 let mut aliases = std::mem::take(&mut bot.superseded_sessions);
                 let native_home = bot.home_handle.take().is_some();

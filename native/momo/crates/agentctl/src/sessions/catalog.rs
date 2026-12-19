@@ -231,7 +231,7 @@ struct JournalSearch {
     paths: HashSet<String>,
 }
 
-fn journal_match(
+pub(super) fn journal_match(
     store: &JournalStore,
     header: &JournalHeader,
     tokens: &[super::snippet::Token],
@@ -291,7 +291,7 @@ pub(crate) fn previous_pending_id(
     pending_alias(&header).map(|(old, _, _)| old.to_owned())
 }
 
-fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool {
+pub(super) fn journal_hidden(hidden: &[String], path: &str, header: &JournalHeader) -> bool {
     let previous = pending_alias(header);
     hidden.iter().any(|key| {
         key == path
@@ -819,7 +819,9 @@ pub(super) fn bot_chat_owner(
         .ok()
         .and_then(|storage| storage.records())
         .ok_or_else(refused)?;
-    let mut owners = records.iter().filter(|bot| bot.has_session(id));
+    let mut owners = records
+        .iter()
+        .filter(|bot| bot.has_session(id) || bot.saved_fallback(Some(profile), id));
     let (Some(bot), None) = (owners.next(), owners.next()) else {
         return Err(refused());
     };
@@ -870,8 +872,15 @@ fn verified(input: Lookup) -> Result<(Audience, JournalStore, JournalHeader), Fa
 }
 
 pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
-    let missing = || unavailable("Saved conversation unavailable");
     let (_, store, header) = verified(input)?;
+    read_history(&store, &header)
+}
+
+pub(super) fn read_history(
+    store: &JournalStore,
+    header: &JournalHeader,
+) -> Result<Vec<Value>, Fault> {
+    let missing = || unavailable("Saved conversation unavailable");
     let snapshot = store
         .catalog_history(&header.journal_id)
         .map_err(|_| missing())?;
