@@ -422,14 +422,37 @@ async fn owns_targets(ctl: &AgentControl, tab: &str, args: &Value) -> bool {
                 let Some((path, _)) = child.saved_identity() else {
                     return false;
                 };
+                // A native handle can share its raw id with another provider.
+                // own_closed verifies the exact handle against the old tab's id.
+                let closed_id = if let Some(handle) = &child.native_handle {
+                    let Some(id) = ctl
+                        .fates()
+                        .of(path, child.device.as_deref())
+                        .filter(|f| {
+                            f.state == FateState::Closed
+                                && !f.session.hidden
+                                && f.session.native_handle.as_ref() == Some(handle)
+                        })
+                        .and_then(|f| f.session.ids.into_iter().next())
+                    else {
+                        return false;
+                    };
+                    id
+                } else {
+                    child.tab_id.clone()
+                };
                 let row = StoredSession {
-                    id: child.tab_id.clone(),
+                    id: closed_id,
                     path: path.into(),
                     device: child.device.clone(),
                     native_handle: child.native_handle.clone(),
                     ..Default::default()
                 };
-                if !ctl.own_closed(&state, caller, &row) {
+                if state
+                    .deleted_at_path(path, child.device.as_deref())
+                    .is_some()
+                    || !ctl.own_closed(&state, caller, &row)
+                {
                     return false;
                 }
             }
@@ -578,6 +601,18 @@ pub(in crate::pool) async fn run(
     Ok(result)
 }
 
+// A view of another window's tab cannot act as that tab's opener.
+pub(in crate::pool) fn owned_mirror(
+    entry: &crate::pool::state::Entry,
+) -> Option<std::sync::Arc<crate::remote::devices::tab::RemoteTab>> {
+    let peer = entry.remote_tab()?;
+    (!entry.hosted_view
+        && !peer.shared()
+        && peer.rtab() == entry.tab_id
+        && entry.device.as_deref() == Some(peer.device().as_str()))
+    .then_some(peer)
+}
+
 pub(in crate::pool) fn receive(ctx: &Ctx, tab: &str, payload: &Value) {
     let Some(id) = payload["id"].as_str().filter(|id| !id.is_empty()) else {
         return;
@@ -588,17 +623,8 @@ pub(in crate::pool) fn receive(ctx: &Ctx, tab: &str, payload: &Value) {
         return;
     };
     let Some((seq, peer)) = ctx.with(|p| {
-        let e = p
-            .entry(tab)
-            .filter(|e| e.device.is_some() && !e.hosted_view)?;
-        let peer = e.remote_tab()?;
-        if peer.shared()
-            || peer.rtab() != tab
-            || e.device.as_deref() != Some(peer.device().as_str())
-        {
-            return None;
-        }
-        Some((e.seq, peer))
+        let e = p.entry(tab)?;
+        Some((e.seq, owned_mirror(e)?))
     }) else {
         return;
     };
@@ -618,17 +644,12 @@ pub(in crate::pool) fn receive(ctx: &Ctx, tab: &str, payload: &Value) {
         let result = async {
             desktop_control::refresh(&ctx).await?;
             let ctl = service::instance(PORT)?;
-            if peer.shared()
-                || !ctx.with(|p| {
-                    p.entry(&tab).is_some_and(|e| {
-                        e.seq == seq
-                            && !e.hosted_view
-                            && e.device.as_deref() == Some(peer.device().as_str())
-                            && e.remote_tab()
-                                .is_some_and(|t| std::sync::Arc::ptr_eq(&t, &peer))
-                    })
-                })
-            {
+            if !ctx.with(|p| {
+                p.entry(&tab)
+                    .filter(|e| e.seq == seq)
+                    .and_then(owned_mirror)
+                    .is_some_and(|t| std::sync::Arc::ptr_eq(&t, &peer))
+            }) {
                 return Err(blocked());
             }
             // A routing decision on the host never grants child access.
@@ -824,6 +845,44 @@ mod tests {
         for id in ["twin", "manual"] {
             assert!(!owns_targets(&ctl, "parent", &json!({"session":id})).await);
         }
+        ctl.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn native_child_reopened_under_a_new_id_uses_its_exact_close_record() {
+        use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
+        use crate::agentctl::journal::session_fates::FatedSession;
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let handle = |kind| ResumeHandle::new(BackendId::ProviderCli(kind), "thread");
+        let codex = handle(ProviderCliKind::Codex);
+        let ctl = control(json!({
+            "tabs":[
+                {"tabId":"parent","status":"ready","sessionPath":"/parent.jsonl","device":"host"},
+                {"tabId":"new","status":"ready","sessionPath":"thread","nativeHandle":codex},
+                {"tabId":"other","status":"ready","sessionPath":"thread",
+                 "nativeHandle":handle(ProviderCliKind::ClaudeCode)}
+            ],
+            "parents":{"new":{"callerTabId":"parent"},"other":{"callerTabId":"parent"}}
+        }));
+        let closed = FatedSession {
+            ids: vec!["original".into()],
+            native_handle: Some(codex),
+            path: Some("thread".into()),
+            opened_by_session: Some("/parent.jsonl".into()),
+            opened_by_device: Some("host".into()),
+            ..Default::default()
+        };
+        ctl.fates().closed(closed.clone(), "auto");
+        for args in [
+            json!({"session":"new","message":"next"}),
+            json!({"sessions":["new"],"wait":false}),
+            json!({"session":"new","close":true}),
+        ] {
+            assert!(owns_targets(&ctl, "parent", &args).await, "{args}");
+        }
+        assert!(!owns_targets(&ctl, "parent", &json!({"session":"other"})).await);
+        ctl.fates().deleted(closed, "app", None);
+        assert!(!owns_targets(&ctl, "parent", &json!({"session":"new"})).await);
         ctl.host.port().close();
     }
 

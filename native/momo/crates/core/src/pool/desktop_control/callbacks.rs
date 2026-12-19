@@ -491,7 +491,12 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
         "discardWorktree" if args["device"].is_null() => {
             return discard(ctx, &args["worktree"]).await;
         }
-        "spawnBackend" => return Ok(json!(worker_backend(ctx, caller, &args["workerRoute"])?)),
+        "spawnBackend" => {
+            return Ok(json!(worker_backend(
+                backend(ctx, caller)?,
+                &args["workerRoute"]
+            )?));
+        }
         "spawn" => return spawn(ctx, caller, &args["request"]).await,
         _ => return Err(unsupported(method)),
     }
@@ -577,8 +582,7 @@ fn backend(ctx: &Ctx, caller: &str) -> R<crate::agent::BackendId> {
     .ok_or_else(gone)
 }
 
-fn worker_backend(ctx: &Ctx, caller: &str, route: &Value) -> R<crate::agent::BackendId> {
-    let current = backend(ctx, caller)?;
+fn worker_backend(current: crate::agent::BackendId, route: &Value) -> R<crate::agent::BackendId> {
     let selected = pool::selection::launch_account(&pool::selection::worker_launch(route))?;
     let Some(id) = selected["accountId"].as_str() else {
         return Ok(current);
@@ -588,35 +592,85 @@ fn worker_backend(ctx: &Ctx, caller: &str, route: &Value) -> R<crate::agent::Bac
         .map_err(|message| Fault::new("needs_account", message))
 }
 
+// The folder resolver needs both endpoints for a mirror: relative paths
+// belong to the host, and a cross-device open must not inherit its cwd.
+async fn mirror_folder(
+    ctx: &Ctx,
+    peer: &crate::remote::devices::tab::RemoteTab,
+    device: Option<&str>,
+    request: &Value,
+) -> R<Option<String>> {
+    let events = ctx
+        .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
+        .ok_or_else(no_desktop)?;
+    let args = json!({"cwd":peer.cwd(),"callerDevice":peer.device(),"device":device,
+        "folder":request["folder"],"sessionPath":request["sessionPath"],
+        "worktree":request["worktree"].is_object()});
+    let call = Call {
+        events,
+        params: serde_json::value::to_raw_value(&args).map_err(Fault::internal)?,
+        bin: None,
+        scope: Scope::detached(),
+    };
+    let reply = crate::agentctl::spawn_folder::handle(call, |_, _| async { Ok(None) }).await?;
+    serde_json::from_str(reply.result.get()).map_err(Fault::internal)
+}
+
 async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     let win = window(ctx, caller)?;
-    // Only the destination can resolve a worker's account and orchestration role.
-    let device = request["device"].as_str();
     let effect = request.get("itemOpen");
+    // Recheck the actual owner here too: a queued open can outlive the call.
+    // Never give a mirror the local-only backend or item-assignment privileges.
+    let mirror = ctx.with(|p| {
+        p.entry(caller)
+            .filter(|_| effect.is_none() && !is_item_tab(caller))
+            .and_then(pool::peer::away::owned_mirror)
+    });
+    let origin = mirror.as_ref().map(|peer| peer.device());
+    // An absent destination inherits the caller's computer. Explicit null is local.
+    let device = request
+        .get("device")
+        .map_or(origin.as_deref(), Value::as_str);
     let paired = device.zip(effect);
+    // Only the destination can resolve a worker's account and orchestration role.
+    let current = match &mirror {
+        Some(_) => crate::agent::BackendId::Omp,
+        None => backend(ctx, caller)?,
+    };
     let backend = if device.is_some() {
-        backend(ctx, caller)?;
         paired
             .map(|_| {
                 serde_json::from_value(request["backend"].clone()).map_err(Fault::invalid_params)
             })
             .transpose()?
     } else {
-        let selected = worker_backend(ctx, caller, &request["workerRoute"])?;
+        let selected = worker_backend(current, &request["workerRoute"])?;
         if !request["backend"].is_null() && request["backend"] != json!(selected) {
             return Ok(json!({"backendChanged":"The session backend changed."}));
         }
         Some(selected)
     };
-    let caller_cwd = ctx
-        .with(|p| p.entry(caller)?.cwd.clone())
-        .or_else(|| {
-            crate::control::desktop::outside()[caller]["cwd"]
-                .as_str()
-                .map(str::to_owned)
-        })
-        .ok_or_else(gone)?;
-    let folder = crate::agentctl::spawn_folder::desktop(caller_cwd, request).await?;
+    let folder = if let Some(peer) = &mirror {
+        let folder = mirror_folder(ctx, peer, device, request).await?;
+        if !ctx.with(|p| {
+            p.entry(caller)
+                .and_then(pool::peer::away::owned_mirror)
+                .is_some_and(|current| std::sync::Arc::ptr_eq(&current, peer))
+        }) {
+            return Err(gone());
+        }
+        folder
+    } else {
+        let cwd = ctx
+            .with(|p| p.entry(caller)?.cwd.clone())
+            .or_else(|| {
+                crate::control::desktop::outside()[caller]["cwd"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .ok_or_else(gone)?;
+        crate::agentctl::spawn_folder::desktop(cwd, request).await?
+    };
     let role = request
         .get("workerRoute")
         .map(|r| r["role"].as_str().unwrap_or("worker").to_owned());
@@ -702,6 +756,14 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     }
     let mut cwd = match (folder, paired) {
         (Some(folder), _) => folder,
+        (None, None) if mirror.is_some() && device.is_none() => crate::hub::desktop::call_desktop(
+            "fs.defaultWorkspace",
+            json!({"home":momo_base::paths::momo_home(),"create":true}),
+        )
+        .await?
+        .as_str()
+        .ok_or_else(gone)?
+        .to_owned(),
         (None, Some((host, _))) => host_call::request(host, "workspace.default", json!({}), None)
             .await?
             .as_str()
@@ -1469,10 +1531,201 @@ async fn app_usage_and_catalog_reads_of_an_omp_tab_reach_its_bridge() {
     task.await.unwrap();
 }
 
+#[cfg(test)]
+async fn mirror_caller_spawns_and_reopens_a_child_in_its_own_window() {
+    use crate::server::{Events, PushCall};
+    use serde_json::value::to_raw_value;
+    let profile = tempfile::tempdir().unwrap();
+    let (events, _tx, _rx) = Events::capture();
+    let mut registry = crate::server::Registry::default();
+    crate::remote::register(&mut registry);
+    let call = |key: &str, params: Value| {
+        registry.get(key).unwrap()(Call {
+            events: events.clone(),
+            params: to_raw_value(&params).unwrap(),
+            bin: None,
+            scope: Scope::detached(),
+        })
+    };
+    // Use a real RemoteTab on a transport-test client. The desktop holds the
+    // children's actual launch requests until its device book is connected.
+    let identity = call("remote.identity", json!({"userData":profile.path()}))
+        .await
+        .unwrap();
+    let identity: Value = serde_json::from_str(identity.result.get()).unwrap();
+    let client = call(
+        "remote.client.open",
+        json!({
+            "identity":identity["deviceId"], "host":{"deviceId":"studio"},
+            "appVersion":"1.0.0","name":"test"
+        }),
+    )
+    .await
+    .unwrap();
+    let client: Value = serde_json::from_str(client.result.get()).unwrap();
+    let tab = call(
+        "remote.tab.open",
+        json!({
+            "client":client["client"],"rtab":"mirror","tab":"mirror","pool":DESKTOP,
+            "cwd":"/work","kind":"agent","fresh":false,"maxCommandTimeoutMs":1000
+        }),
+    )
+    .await
+    .unwrap();
+    let tab: Value = serde_json::from_str(tab.result.get()).unwrap();
+    let handle = tab["tab"].as_u64().unwrap();
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.unwrap();
+            ctx.with(|p| {
+                let mut e = pool::state::Entry::new(
+                    p.next_seq(),
+                    "mirror".into(),
+                    7,
+                    "agent".into(),
+                    "ready".into(),
+                );
+                e.device = Some("studio".into());
+                e.remote_handle = Some(tokio::sync::watch::channel(Some(handle)).0);
+                p.entries.push(e);
+                p.active_by_window.insert(7, "mirror".into());
+            });
+            ctx.register_session_file("mirror", "parent-thread")
+                .await
+                .unwrap();
+            let events = ctx.with(|p| p.desktop.as_ref().unwrap().events.clone());
+            let ctl = service::AgentControl::new(
+                crate::ports::Port::open(&events, PORT, Default::default()).unwrap(),
+                Default::default(),
+                &Default::default(),
+                Default::default(),
+                crate::agentctl::journal::system_clock(),
+            )
+            .unwrap();
+            ctl.host.port().test_attach(invoke);
+            service::test_register(PORT, ctl.clone());
+            refresh(&ctx).await.unwrap();
+            for (device, folder, expected) in [
+                (None, None, "/work"),
+                (None, Some("project"), "/work/project"),
+                (Some("studio"), Some("/work/project"), "/work/project"),
+            ] {
+                let request = service::types::SpawnRequest {
+                    device: device.map(|d| Some(d.to_owned())),
+                    folder: folder.map(str::to_owned),
+                    ..Default::default()
+                };
+                let opened = ctl.host.spawn("mirror", &request).await.unwrap();
+                let id = &opened.tab_id;
+                assert_eq!(ctx.cwd_of(id).await.unwrap(), expected);
+                ctx.with(|p| {
+                    let child = p.entry(id).unwrap();
+                    assert_eq!(child.win_id, 7);
+                    assert_eq!(child.opened_by.as_deref(), Some("mirror"));
+                    assert_eq!(child.device.as_deref(), Some("studio"));
+                    assert!(child.agent_opened);
+                    assert!(child.remote_handle.is_some() && child.local_lane.is_none());
+                });
+                ctx.release(id).await.unwrap();
+            }
+            let peer = ctx.with(|p| p.entry("mirror").unwrap().remote_tab().unwrap());
+            let relative = json!({"folder":"project"});
+            assert!(mirror_folder(&ctx, &peer, None, &relative).await.is_err());
+            assert!(
+                mirror_folder(&ctx, &peer, Some("other"), &relative)
+                    .await
+                    .is_err()
+            );
+            Box::pin(reopen_from_mirror(&ctx, &ctl)).await;
+            ctl.host.port().close();
+            service::test_unregister(PORT);
+            assert_eq!(backend(&ctx, "mirror").unwrap_err().code, "tab_closed");
+            assert!(
+                spawn(&ctx, "mirror", &json!({"itemOpen":{}}))
+                    .await
+                    .is_err()
+            );
+            ctx.with(|p| p.entry_mut("mirror").unwrap().hosted_view = true);
+            assert!(spawn(&ctx, "mirror", &json!({})).await.is_err());
+            ctx.with(|p| p.entry_mut("mirror").unwrap().hosted_view = false);
+            ctx.with(|p| p.entry_mut("mirror").unwrap().device = Some("other".into()));
+            assert!(spawn(&ctx, "mirror", &json!({})).await.is_err());
+            ctx.with(|p| p.entry_mut("mirror").unwrap().device = Some("studio".into()));
+            ctx.release("mirror").await.unwrap();
+        })
+    })
+    .await
+    .unwrap();
+    registry.push("remote.client.close").unwrap()(PushCall {
+        params: to_raw_value(&client).unwrap(),
+        events,
+        bin: None,
+    });
+}
+
+// send_target must resolve the old id and reopen the saved file through the
+// real desktop callback. Only the device's ready notification is synthetic.
+#[cfg(test)]
+async fn reopen_from_mirror(ctx: &Ctx, ctl: &service::AgentControl) {
+    use crate::agentctl::journal::session_fates::FatedSession;
+    ctl.fates().closed(
+        FatedSession {
+            ids: vec!["closed-child".into()],
+            path: Some("saved-thread".into()),
+            device: Some("studio".into()),
+            opened_by_session: Some("parent-thread".into()),
+            opened_by_device: Some("studio".into()),
+            ..Default::default()
+        },
+        "auto",
+    );
+    let tabs = ctl.host.state().tabs("mirror").unwrap();
+    let caller = tabs.iter().find(|t| t.tab_id == "mirror").unwrap();
+    let mut changes = ctl.host.port().changes();
+    let ready = async {
+        while let Some(state) = changes.recv().await {
+            if let Some(tab) = state
+                .tabs
+                .iter()
+                .find(|t| t.session_path.as_deref() == Some("saved-thread"))
+            {
+                ctx.feed(
+                    &tab.tab_id,
+                    "status",
+                    &json!({"status":"ready","cwd":"/work"}),
+                    false,
+                )
+                .await
+                .unwrap();
+                refresh(ctx).await.unwrap();
+                return;
+            }
+        }
+    };
+    let target = ctl.send_target(caller, &tabs, "closed-child");
+    tokio::pin!(target);
+    let child = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            result = &mut target => result,
+            _ = ready => target.await,
+        }
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_ne!(child.tab_id, "closed-child");
+    assert_eq!(child.session_path.as_deref(), Some("saved-thread"));
+    assert_eq!(child.device.as_deref(), Some("studio"));
+    assert_eq!(ctl.host.state().parent_of(&child.tab_id), Some("mirror"));
+    assert!(!child.auto_closable);
+    ctx.release(&child.tab_id).await.unwrap();
+}
+
 // Share the peer loopback's process-lifetime desktop.
 #[cfg(test)]
 pub(crate) async fn test_hosted_caller() {
     use pool::peer::HOST;
+    Box::pin(mirror_caller_spawns_and_reopens_a_child_in_its_own_window()).await;
     on_pool(Some(DESKTOP), |ctx| {
         Box::pin(async move {
             let ctx = ctx.unwrap();
