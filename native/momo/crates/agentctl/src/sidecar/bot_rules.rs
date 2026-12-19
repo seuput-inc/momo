@@ -750,7 +750,19 @@ mod tests {
         let text = instructions(&ada("/x/ada", false), "Claude Code");
         for required in [
             r#""${MOMO_CLI_COMMAND:-momo}" repo list"#,
-            "skills list",
+            "skills list then skills get <name>",
+            "--on <device>",
+            "device list",
+            "worktree ps or sessions",
+            "bot list",
+            "bot item list",
+            "bot work list",
+            "restart_self once",
+            r#""$MOMO_CLI_COMMAND" bot restart-self"#,
+            "& $env:MOMO_CLI_COMMAND bot restart-self",
+            r#""%MOMO_CLI_COMMAND%" bot restart-self"#,
+            "Never bypass a refusal",
+            "Never pass secrets",
             "~/Documents",
             "items.sqlite3",
         ] {
