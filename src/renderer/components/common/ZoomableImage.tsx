@@ -47,7 +47,7 @@ import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { copyImage, saveImage } from "../../lib/image-actions";
 import { MAX_PINCH_SCALE } from "../../lib/pinch-view";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useRuntimeTabId, useWorkspaceAccess } from "../../stores/session-runtime-context";
 import { toast, toastError } from "../../stores/toast";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { GalleryRowsContext } from "./gallery-rows";
@@ -117,7 +117,7 @@ export interface ZoomableImageProps extends Omit<ImgHTMLAttributes<HTMLImageElem
 export function ZoomableImage({
 	src,
 	alt,
-	path,
+	path: sourcePath,
 	gallery,
 	onRemove,
 	className,
@@ -128,6 +128,8 @@ export function ZoomableImage({
 }: ZoomableImageProps) {
 	const t = useT();
 	const tabId = useRuntimeTabId();
+	const workspace = useWorkspaceAccess();
+	const path = workspace ? sourcePath : undefined;
 	const [open, setOpen] = useState(false);
 	const [actualSize, setActualSize] = useState(false);
 	const imageButton = useRef<HTMLButtonElement>(null);
@@ -173,7 +175,7 @@ export function ZoomableImage({
 	};
 	useImperativeHandle(handleRef, () => ({ open: openViewer }));
 	const imageContext = (path?: string) => ({
-		path,
+		path: workspace ? path : undefined,
 		tabId,
 		displayed: (open ? imageButton : thumbRef).current?.querySelector("img"),
 	});
@@ -436,7 +438,7 @@ export function ZoomableImage({
 								/>
 							</>
 						)}
-						{shown.path && (
+						{workspace && shown.path && (
 							<IconButton
 								icon={<ExternalLink />}
 								label={t("image.openDefault")}

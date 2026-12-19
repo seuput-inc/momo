@@ -353,7 +353,7 @@ const GithubRenderer = lazyRenderer(() => import("./renderers/GithubRenderer").t
  * through this table too (see `WriteRendererOrDevice`). Anything unmapped falls
  * back to GenericRenderer, which is a lossy view, not a broken one.
  */
-const REGISTRY: Record<string, ComponentType<ToolRendererProps>> = {
+export const REGISTRY: Record<string, ComponentType<ToolRendererProps>> = {
 	read: ReadRenderer,
 	edit: EditRenderer,
 	ast_edit: AstEditRenderer,

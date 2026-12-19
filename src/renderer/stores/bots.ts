@@ -2,8 +2,8 @@
 import { create } from "zustand";
 import type { Bot, BotsRequest, BotsState, ItemChangeRequest } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
-import { type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
-import { botChatTarget, botTabPath, registeredBotPath } from "../lib/bot-session";
+import { findSessionTab, type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
+import { botChatTarget, registeredBotPath } from "../lib/bot-session";
 import { translate } from "../lib/i18n";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
@@ -445,25 +445,19 @@ export function editingBotChat(bot: Bot, edit?: { bot: Bot; path: string } | nul
 	return registeredBotPath(bot, edit.path, sessionPathOptionsForDevice(bot.device)) ?? edit.path;
 }
 
-/** A tab on A with a host alias A → B can mean either feed-first delivery or a
- * return to A. Group for display, but never mutate until both sources agree. */
-export function currentBotChat(displayed: Bot, rowPath: string) {
+/** An alias-only match can mean either feed-first delivery or a return to A.
+ * A direct B tab resolves that ambiguity even if A is also open. */
+export function currentBotChat(displayed: Bot, rowPath: string, tabs = useTabsStore.getState().tabs) {
 	const options = sessionPathOptionsForDevice(displayed.device);
 	const known = useBotsStore
 		.getState()
 		.state.bots.find(entry => entry.device === displayed.device && entry.id === displayed.id);
 	const bot = known ?? displayed;
-	const { tabs } = useTabsStore.getState();
 	const { tab, path, registered } = botChatTarget(tabs, bot, rowPath, options);
 	if (!registered && registeredBotPath(displayed, rowPath, options)) return;
+	// An edit or confirmation started on A cannot move to B while A is still open.
+	if (!sameSessionPath(rowPath, path, options) && findSessionTab(tabs, rowPath, bot.device, options)) return;
 	if (tab && (tab.unstarted || tab.placeholder || (tab.botChatId && tab.botChatId !== bot.id))) return;
-	if (
-		tabs.some(
-			other =>
-				sameSessionPath(botTabPath(bot, other, options), path, options) &&
-				!sameSessionPath(other.sessionPath, path, options),
-		)
-	)
-		return;
+	if (tab && !sameSessionPath(tab.sessionPath, path, options)) return;
 	return { path, tab, bot, home: sameSessionPath(bot.home, path, options), inFeed: !!known };
 }

@@ -26,7 +26,7 @@ import {
 import type { SessionSummary } from "../../../shared/session-summary";
 import type { SidebarProjectsState } from "../../../shared/sidebar-projects";
 import type { RowGroup, RowSession } from "../../../shared/sidebar-rows";
-import { botTabPath } from "../../lib/bot-session";
+import { botTabPath, indexBotChatTabs } from "../../lib/bot-session";
 import { reorderProjects } from "../../lib/project-order";
 import { sessionHasContent } from "../../lib/session-title";
 import { itemSessionRefs, sessionWork, type WorkRow } from "../../lib/session-work";
@@ -583,16 +583,21 @@ function botChatPaths(bot: Bot, owners: BotRowOwners, facts: BotTreeFacts) {
 	const live = new Map<string, SessionTab>();
 	const byTab = new Map<string, string>();
 	const replaced = owners.replacements;
-	for (const tab of facts.tabs ?? []) {
+	const tabs = facts.tabs ?? [];
+	let tabFor: ReturnType<typeof indexBotChatTabs> | undefined;
+	for (const tab of tabs) {
 		const path = botTabPath(bot, tab, options);
 		if (!path) continue;
-		if (
-			!owners.chats.has(key(path)) &&
-			(!bot.home || tab.agentOpened || !sameSessionPath(tab.cwd, bot.folder, options))
-		)
+		const id = key(path);
+		if (!owners.chats.has(id) && (!bot.home || tab.agentOpened || !sameSessionPath(tab.cwd, bot.folder, options)))
 			continue;
 		if (path !== tab.sessionPath) byTab.set(tab.id, path);
-		live.set(key(path), tab);
+		// Only collisions need a second look. The same direct tab must win here and in the row's menu.
+		if (live.has(id)) {
+			tabFor ??= indexBotChatTabs(tabs, bot, options);
+			if (tabFor(path) !== tab) continue;
+		}
+		live.set(id, tab);
 	}
 	const closedTitles = new Map<string, string>();
 	for (const closed of facts.closedTabs ?? []) {

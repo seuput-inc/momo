@@ -9,7 +9,7 @@ import { useMemo, useRef, useState } from "react";
 import { useNearViewport } from "../../../hooks/use-near-viewport";
 import { basename, formatBytes } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { useMediaSource } from "../../panels/viewers/media-source";
 import { type ChatMediaKind, toolResultMedia } from "./chat-media";
 import { FileChip } from "./FileChip";
@@ -31,10 +31,12 @@ export function ChatMedia({ path, kind, label }: { path: string; kind: ChatMedia
 	const tabId = useRuntimeTabId() ?? undefined;
 	const ref = useRef<HTMLSpanElement>(null);
 	const near = useNearViewport(ref);
-	const state = useMediaSource(path, tabId, kind, near);
+	const workspace = useWorkspaceAccess();
+	const state = useMediaSource(path, tabId, kind, workspace && near);
 	const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
 	const name = label || basename(path) || path;
+	if (!workspace) return <span className="font-mono">{name}</span>;
 	const Icon = MEDIA_ICONS[kind];
 	const chipIcon = <Icon aria-hidden className="omp-file-chip-icon" />;
 	const url = state.status === "ready" ? state.url : undefined;

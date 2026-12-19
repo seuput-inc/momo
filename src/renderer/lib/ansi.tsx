@@ -1,6 +1,7 @@
 import { memo, useMemo } from "react";
+import { useWorkspaceAccess } from "../stores/session-runtime-context";
 import { useT } from "./i18n";
-import { openExternal } from "./open-external";
+import { isExternalWebUrl, openExternal } from "./open-external";
 
 /**
  * ANSI escape-sequence renderer for captured subprocess output.
@@ -308,6 +309,7 @@ const ANSI_PARSE_CHAR_CAP = 20_000;
 
 export const AnsiText = memo(function AnsiText({ text }: { text: string }) {
 	const t = useT();
+	const workspace = useWorkspaceAccess();
 	const clipped = text.length > ANSI_PARSE_CHAR_CAP;
 	// Cut at a token boundary: an arbitrary code-unit offset can land inside
 	// a CSI/OSC sequence, making the suffix start with visible fragments
@@ -333,7 +335,7 @@ export const AnsiText = memo(function AnsiText({ text }: { text: string }) {
 				</span>
 			)}
 			{segments.map((seg, i) =>
-				seg.href ? (
+				seg.href && (workspace || isExternalWebUrl(seg.href)) ? (
 					<a
 						key={i}
 						href={seg.href}

@@ -2,7 +2,8 @@ import { Globe } from "lucide-react";
 import { resultDetails, resultText } from "../../../lib/format";
 import { translate, useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
-import { openExternal } from "../../../lib/open-external";
+import { isExternalWebUrl, openExternal } from "../../../lib/open-external";
+import { useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { LinkButton } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
 import { ToolSurface } from "./ToolTextPreview";
@@ -125,6 +126,7 @@ function parseSearch(result: unknown): SearchParsed {
 export function WebSearchRenderer(props: ToolRendererProps) {
 	const { args, isPartial, livePreview } = props;
 	const t = useT();
+	const workspace = useWorkspaceAccess();
 	const effective = effectiveResultFallback(props);
 	const parsed = parseSearch(effective);
 	const query = asTrimmedString(args.query) ? asString(args.query) : parsed.query;
@@ -192,7 +194,7 @@ export function WebSearchRenderer(props: ToolRendererProps) {
 							);
 							return (
 								<li className="min-w-0" key={item.url ?? i}>
-									{item.url ? (
+									{item.url && (workspace || isExternalWebUrl(item.url)) ? (
 										<LinkButton
 											className="block w-full min-w-0 truncate text-start underline underline-offset-2"
 											onClick={() => openExternal(item.url as string)}

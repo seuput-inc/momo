@@ -179,3 +179,64 @@ it.each([
 		}
 	},
 );
+
+it("leaves a remote journal's permissions and workspace paths on the recording device (#881)", async () => {
+	const messages = vi.fn(async () => [
+		{
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "edit", name: "edit", arguments: { path: "example.ts" } },
+				{ type: "toolCall", id: "shot", name: "computer", arguments: { action: "screenshot" } },
+			],
+		},
+		{ role: "toolResult", toolCallId: "edit", toolName: "edit", content: "Updated", details: { diff: "+1 example" } },
+		{
+			role: "toolResult",
+			toolCallId: "shot",
+			toolName: "computer",
+			isError: true,
+			content: [{ type: "text", text: "Screen Recording permission is not granted" }],
+		},
+		{ role: "assistant", content: "![shot](./shot.png)\n\n[web](https://example.com)" },
+	]);
+	const macPermissionsStatus = vi.fn(async () => ({ accessibility: false, screenRecording: false }));
+	const requestMacPermission = vi.fn(async () => null);
+	const openPath = vi.fn(async () => ({ ok: true }));
+	const readImage = vi.fn(async () => ({ ok: false }));
+	Reflect.set(window, "omp", {
+		sessions: { messages },
+		prefs: { get: async () => undefined, macPermissionsStatus, requestMacPermission },
+		system: { openPath },
+		fs: { readImage },
+	});
+	const { root, container } = createDomRoot(document, createRoot);
+	try {
+		await mountWithI18n(
+			root,
+			<SessionPeekSheet card={{ ...card, device: "remote" }} title={{ title: "A" }} onClose={vi.fn()} />,
+		);
+		expect(messages).toHaveBeenCalledExactlyOnceWith(card.sessionPath, "remote");
+		const sheet = document.querySelector("[data-board-peek-sheet]")!;
+		for (const selector of [
+			".omp-execution-group-header",
+			'[data-tool-call-id="edit"] button',
+			'[data-tool-call-id="shot"] button',
+		]) {
+			await dispatch(sheet.querySelector(selector)!, new Event("click", { bubbles: true }));
+			await act(() => vi.dynamicImportSettled());
+		}
+		for (const button of sheet.querySelectorAll(".omp-tool-edit-heading button, [data-mac-permission]"))
+			await dispatch(button, new Event("click", { bubbles: true }));
+		expect(sheet.textContent).toContain("example.ts");
+		expect(sheet.textContent).toContain("Screen Recording permission is not granted");
+		expect(sheet.querySelector('a[href="https://example.com"]')).toBeTruthy();
+		expect.soft(macPermissionsStatus).not.toHaveBeenCalled();
+		expect.soft(requestMacPermission).not.toHaveBeenCalled();
+		expect.soft(readImage).not.toHaveBeenCalled();
+		expect.soft(openPath).not.toHaveBeenCalled();
+		expect(sheet.querySelector(".omp-tool-edit-heading button, [data-mac-permission]")).toBeNull();
+	} finally {
+		await act(async () => root.unmount());
+		container.remove();
+	}
+});

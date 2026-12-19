@@ -38,7 +38,7 @@ import { basename, formatBytes, uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useLinkMenu } from "../../../lib/link-menu";
 import { markdownPlainText } from "../../../lib/markdown-plain";
-import { useRuntimeTabId } from "../../../stores/session-runtime-context";
+import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-runtime-context";
 import { Badge, Chip, LinkButton, Tooltip } from "../../common";
 import { parseDelimited } from "../../panels/viewers/delimited";
 import { detailViewerKind, fileExtension, fileIconKind, viewerKind } from "../../panels/viewers/file-kind";
@@ -544,6 +544,8 @@ export interface FileCardProps {
 // Reset the reads and their failures together if React reuses an attachment slot for another file or tab.
 export function FileCard(props: FileCardProps) {
 	const tabId = useRuntimeTabId();
+	if (!useWorkspaceAccess())
+		return props.hideMissing ? null : <span className="font-mono">{props.label || props.path}</span>;
 	return <FileCardBody key={`${tabId ?? ""}\0${props.path}`} {...props} runtimeTabId={tabId} />;
 }
 

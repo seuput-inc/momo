@@ -47,7 +47,7 @@ import { FileCard } from "../components/tools/media/FileCard";
 import { ChatMedia } from "../components/tools/media/ToolMedia";
 import { useNearViewport } from "../hooks/use-near-viewport";
 import { useRemoteStore } from "../stores/remote";
-import { useRuntimeTabId, useSessionRuntime } from "../stores/session-runtime-context";
+import { useRuntimeTabId, useWorkspaceAccess } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { toastError } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
@@ -67,7 +67,7 @@ import {
 	rehypeHeadingIds,
 } from "./markdown-rehype";
 import type { WordFadeHold } from "./markdown-word-fade";
-import { openExternal } from "./open-external";
+import { isExternalWebUrl, openExternal } from "./open-external";
 import { PREVIEW_HEIGHT_LG, PREVIEW_SCROLL_CODE } from "./preview";
 import { remarkCjkAutolink, remarkCjkStrong } from "./remark-cjk";
 import { remarkDollarMath } from "./remark-dollar-math";
@@ -417,8 +417,9 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
 	const linkMenu = useLinkMenu(tabId);
-	// Only a live session can resolve its own local:// URLs.
-	if (useSessionRuntime()?.readOnly && href && /^local:/i.test(href)) return <>{children}</>;
+	const workspace = useWorkspaceAccess();
+	// Auto-linked paths have no href. Leave those as text before PathMentionLink tries to verify them.
+	if (!workspace && (!href || (!/^(#|mailto:)/i.test(href) && !isExternalWebUrl(href)))) return <>{children}</>;
 	const mentionedPath = (props as Record<string, unknown>)["data-path"];
 	if (typeof mentionedPath === "string" && !href)
 		return (
@@ -456,7 +457,8 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 		// panel's Preview (the next link replaces the page); ⌘/Ctrl-click still
 		// goes to the browser.
 		const ui = useUiStore.getState();
-		if (ui.linkPreview && /^https?:\/\//i.test(href) && !event.metaKey && !event.ctrlKey) ui.openPreview(href);
+		if (workspace && ui.linkPreview && /^https?:\/\//i.test(href) && !event.metaKey && !event.ctrlKey)
+			ui.openPreview(href);
 		else openExternal(href);
 	};
 	// Web, mail and local-file links get the link menu; `#fragment` and `local://` keep none.
@@ -849,6 +851,7 @@ type ImageReads = ReadonlyMap<string, string | false>;
  * Keep successful pictures in place across either transition and retry only missing ones. */
 function useImageReads(paths: readonly string[], near: boolean): ImageReads {
 	const tabId = useRuntimeTabId();
+	const workspace = useWorkspaceAccess();
 	const device = useTabsStore(state => state.tabs.find(tab => tab.id === tabId)?.device);
 	const attaching = useTabsStore(state => {
 		const tab = state.tabs.find(entry => entry.id === tabId);
@@ -867,7 +870,7 @@ function useImageReads(paths: readonly string[], near: boolean): ImageReads {
 	const reads = state.key === key ? state.reads : new Map<string, string | false>();
 	const missing = useEffectEvent(() => [...new Set(paths)].filter(path => !reads.get(path)));
 	useEffect(() => {
-		if (!near || attaching || (link && link !== "online")) return;
+		if (!workspace || !near || attaching || (link && link !== "online")) return;
 		let cancelled = false;
 		for (const path of missing()) {
 			window.omp.fs
@@ -887,7 +890,7 @@ function useImageReads(paths: readonly string[], near: boolean): ImageReads {
 		return () => {
 			cancelled = true;
 		};
-	}, [key, tabId, attaching, link, near]);
+	}, [key, tabId, attaching, link, near, workspace]);
 	return reads;
 }
 
@@ -924,6 +927,7 @@ function MarkdownImageFallback({
  */
 function RemoteMarkdownImage({ src, alt, media }: { src: string; alt: string; media?: boolean }) {
 	const t = useT();
+	if (!useWorkspaceAccess() && !isExternalWebUrl(src)) return <MarkdownImageFallback alt={alt} path={src} />;
 	return (
 		<span
 			title={src}

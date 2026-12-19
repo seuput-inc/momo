@@ -60,9 +60,12 @@ function historyIndex(sessions: readonly SessionInfo[], device?: string, options
 
 // The feed groups reopen IDs. Stored transcript reads take the catalog's path,
 // never the current tab, a live lane's sessionRef or the replacement ID.
-export function previousChats(bot: Bot, sessions: readonly SessionInfo[]): PreviousChat[] {
+export function previousChats(
+	bot: Bot,
+	sessions: readonly SessionInfo[],
+	options = sessionPathOptionsForDevice(bot.device),
+): PreviousChat[] {
 	if (!bot.sessionAliases) return [];
-	const options = sessionPathOptionsForDevice(bot.device);
 	const keys = Object.keys(bot.sessionAliases);
 	if (!keys.length) return [];
 	const byKey = historyIndex(sessions, bot.device, options);

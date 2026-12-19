@@ -5328,6 +5328,101 @@ describe("Sidebar device sections", () => {
 			},
 		);
 
+		it.each(
+			["jsonl", "native"].flatMap(kind =>
+				[false, true].flatMap(listed => ["AB", "BA"].map(order => ({ kind, listed, order }))),
+			),
+		)("uses the direct B tab over its alias ($kind, B listed=$listed, order=$order, d10 #881)", async state => {
+			const native = state.kind === "native";
+			const a = native ? "thread_a" : "/s/a.jsonl";
+			const b = native ? "thread_b" : "/s/b.jsonl";
+			const bot = botOf({
+				id: "ada",
+				name: "Ada",
+				folder: "/bots/ada",
+				home: "thread_home",
+				sessions: ["thread_home", b],
+				sessionAliases: { [a]: b },
+			});
+			const old = session(a, bot.folder, { title: "Earlier A" });
+			const current = session(b, bot.folder, { title: "Current B" });
+			const omp = installMockOmp(state.listed ? [old, current] : [old]);
+			seedStores();
+			const { available } = useBotsFeature.getState();
+			const { switchTab, closeTab, tabs } = useTabsStore.getState();
+			onTestFinished(() => {
+				useBotsFeature.setState({ available });
+				useTabsStore.setState({ switchTab, closeTab });
+			});
+			useBotsFeature.setState({ available: true });
+			useBotsStore.setState({ state: { bots: [bot], items: [] } });
+			useBotsView.getState().setOpen(bot.id, true);
+			const focus = vi.fn(async () => {});
+			const close = vi.fn(async () => {});
+			useTabsStore.setState({ switchTab: focus, closeTab: close });
+			const backend = { kind: "provider_cli", provider: "codex" } as const;
+			const running = (path: string) => {
+				const live = (row: SessionInfo) => ({
+					id: row.path === b ? "tab-b" : "tab-a",
+					cwd: bot.folder,
+					kind: "agent" as const,
+					status: row.path === path ? ("running" as const) : ("ready" as const),
+					title: row.title!,
+					sessionPath: row.path,
+					unreadDone: false,
+					...(native && { backend, resumeHandle: { backend, nativeId: row.path } }),
+				});
+				const pair = (state.order === "AB" ? [old, current] : [current, old]).map(live);
+				useTabsStore.setState({ tabs: [...tabs, ...pair] });
+				setSummaries(pair.map(tab => summary(tab.sessionPath, { tabId: tab.id, status: tab.status })));
+			};
+			running(b);
+			await mount(
+				<>
+					<Sidebar />
+					<BotChats bot={bot} />
+				</>,
+			);
+			const row = () => document.querySelector(`[data-bot-chats="ada"] [data-session-path="${b}"]`)!;
+			const panel = () => container.querySelector('[data-bot-chats-panel] [data-bot-chat="side"]')!;
+			expect.soft(panel().textContent).toContain("Current B");
+			expect(panel().textContent).toContain(translate("bots.chats.replying"));
+			expect(row().getAttribute("data-signal")).toBe("running");
+			expect(slotOf(row())).toBe("turn");
+			await fire(row().querySelector("button"), "onClick");
+			await fire(panel().querySelector("button"), "onClick");
+			expect.soft(focus.mock.calls).toEqual([["tab-b"], ["tab-b"]]);
+			await openRowMenu(row());
+			expect(menuItem(translate("sidebar.menu.closeSession")).getAttribute("aria-disabled")).toBe("true");
+			expect(menuItem(translate("common.delete")).getAttribute("aria-disabled")).toBe("true");
+			await pressEscape();
+			act(() => running(a));
+			expect(panel().textContent).toContain(translate("bots.chats.open"));
+			expect(row().getAttribute("data-signal")).toBeNull();
+			expect(slotOf(row())).not.toBe("turn");
+			await openRowMenu(row());
+			await fire(menuItem(translate("sidebar.menu.closeSession")), "onClick");
+			expect(close.mock.calls).toEqual([["tab-b", undefined, { notifyRefusal: true, rejectIfBusy: true }]]);
+			useTabsStore.setState({ closeTab });
+			await openRowMenu(row());
+			await fire(menuItem(translate("sidebar.rename")), "onClick");
+			await commitRenameInput("Current B", "New B");
+			expect(omp.sessions.rename).toHaveBeenCalledExactlyOnceWith(b, "New B");
+			await openRowMenu(row());
+			await fire(menuItem(translate("common.delete")), "onClick");
+			await fire(
+				[...document.body.querySelectorAll('[role="dialog"] button')].find(
+					button => button.textContent === translate("bots.chats.delete"),
+				) ?? null,
+				"onClick",
+			);
+			expect(omp.tabs.close.mock.calls).toEqual([["tab-b", undefined, { rejectIfBusy: true }]]);
+			expect(omp.sessions.delete.mock.calls).toEqual([
+				native ? [b, undefined, { backend, resumeHandle: { backend, nativeId: b } }] : [b],
+			]);
+			expect(useTabsStore.getState().tabs.map(tab => tab.sessionPath)).toContain(a);
+		});
+
 		async function nativeBotList() {
 			const omp = installMockOmp([]);
 			seedStores();

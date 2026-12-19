@@ -74,12 +74,25 @@ export function useBotChatDelete() {
 		const handle = tab?.resumeHandle;
 		const staleHandle = handle && typeof handle === "object" && "nativeId" in handle && handle.nativeId !== path;
 		const owner = nativeDeleteTargetOf(path, !staleHandle ? tab : undefined);
+		// After releasing a direct B tab, a separate A tab that was already open
+		// must not become B's owner. A new alias tab still makes the target ambiguous.
+		const previous = new Map<string, string>();
+		if (tab && bot.sessionAliases) {
+			for (const other of useTabsStore.getState().tabs) {
+				if (other.device !== device || !other.sessionPath || other.ghost) continue;
+				if (sameSessionPath(replacementChat(bot, other.sessionPath, options), path, options))
+					previous.set(other.id, other.sessionPath);
+			}
+		}
 		if (!(await useTabsStore.getState().closeDeletedSession(path, tab?.id, { rejectIfBusy: true }))) {
 			return isChatBusy(path, device) ? warnBusy() : failed();
 		}
 		// Releasing the tab can yield to a new feed or a new owner. Never
 		// redirect a confirmed delete to an ID that changed during that wait.
-		const after = currentBotChat(bot, path);
+		const remaining = useTabsStore
+			.getState()
+			.tabs.filter(other => !sameSessionPath(previous.get(other.id), other.sessionPath, options));
+		const after = currentBotChat(bot, path, remaining);
 		if (
 			!after ||
 			(current.inFeed && !after.inFeed) ||
@@ -88,7 +101,7 @@ export function useBotChatDelete() {
 		)
 			return failed();
 		if (after.home) return warnHome();
-		if (isChatBusy(path, device)) return warnBusy();
+		if (isBotRowBusy(path, device, after.tab)) return warnBusy();
 		await sessionListFeed("global", device).deleteSession(path, owner);
 		// Unwritten and closed chats can exist only in the bot feed. Refresh this owner even if its push was lost.
 		syncBotFeed(device ?? null, true);

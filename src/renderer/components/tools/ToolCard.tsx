@@ -15,7 +15,7 @@ import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { selectDesktopSlotPosition, useDesktopSlotStore } from "../../stores/desktop-slot";
 import { useSessionStore } from "../../stores/session";
-import { useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
+import { useRuntimeTabId, useSessionRuntime, useWorkspaceAccess } from "../../stores/session-runtime-context";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { BotCardsInRun, BotToolCard, botCardOf, useCardHidden } from "../chat/bots/bot-card-kind";
@@ -221,7 +221,7 @@ export function BodyPathLink({
 	suffix?: string;
 }) {
 	const t = useT();
-	if (!rowShowsTarget) {
+	if (!useWorkspaceAccess() || !rowShowsTarget) {
 		return (
 			<PathLink path={openPath} className="truncate">
 				<ToolPathTarget path={path} suffix={suffix} />

@@ -4,8 +4,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
+import { REMOTE_STATE } from "../../dev-harness/fixture-settings";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
+import { useRemoteStore } from "../../stores/remote";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
@@ -793,6 +795,55 @@ describe("BotChats row context menu", () => {
 			expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
 		});
 
+		it.each(["rename", "delete"])(
+			"never redirects a pending %s on a still-open A to a separate B (d10 #881)",
+			async action => {
+				await mountBeforeHandoff(undefined);
+				const previous = useTabsStore.getState().tabs[0]!;
+				if (action === "delete") await ask();
+				else await edit();
+				act(() => {
+					setup(undefined, "settled", "Current B");
+					useTabsStore.setState(({ tabs }) => ({ tabs: [previous, { ...tabs[0]!, id: "new-b" }] }));
+				});
+				if (action === "delete") await confirmDelete();
+				else await save();
+				expect(closeDeletedSession).not.toHaveBeenCalled();
+				expect(deleteRpc).not.toHaveBeenCalled();
+				expect(window.omp.sessions.rename).not.toHaveBeenCalled();
+				expect(useToastStore.getState().toasts.at(-1)?.message).toBe(
+					translate(action === "delete" ? "bots.chats.deleteFailed" : "rename.failed"),
+				);
+			},
+		);
+
+		it.each(["existing", "new", "reused"])("rechecks the alias tab after releasing B (%s, d10 #881)", async phase => {
+			const target = setup(undefined, "settled");
+			const previous: SessionTab = {
+				id: phase === "reused" ? "switch" : "previous",
+				cwd: bot.folder,
+				kind: "agent",
+				status: "ready",
+				unreadDone: false,
+				sessionPath: old,
+			};
+			if (phase === "existing") useTabsStore.setState(({ tabs }) => ({ tabs: [previous, ...tabs] }));
+			await mount(target);
+			await ask();
+			closeDeletedSession.mockImplementation(async () => {
+				useTabsStore.setState({ tabs: [{ ...previous, status: "running" }] });
+				return true;
+			});
+			await confirmDelete();
+			expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(current, "switch", { rejectIfBusy: true });
+			if (phase === "existing") {
+				expect(deleteRpc).toHaveBeenCalledExactlyOnceWith(current, undefined, { backend, resumeHandle });
+			} else {
+				expect(deleteRpc).not.toHaveBeenCalled();
+				expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
+			}
+		});
+
 		it("does not send a rename to a stale alias after returning to A (review #881)", async () => {
 			await mount(setup(undefined, "feed"));
 			await edit();
@@ -1161,29 +1212,48 @@ describe("BotChats row context menu", () => {
 		}
 	});
 
-	it.each([undefined, "studio"])("keeps the previous chat searchable by title on %s (d7 #881)", async device => {
-		const prior = { ...sessions[1]!, device, path: "/s/earlier.jsonl", title: "Older notes" };
-		const listing = [prior, ...sessions.map(row => ({ ...row, device }))];
-		listOnDevice(device, listing);
-		const messages = vi.fn(async () => []);
-		Reflect.set(window.omp.sessions, "messages", messages);
-		useTabsStore.setState({ tabs: [] });
-		await mount({ ...bot, device, sessionAliases: { [prior.path]: sessions[1]!.path } });
-		expect(rowOf("Side chat")).toBeDefined();
-		expect(rowOf("Older notes")).toBeUndefined();
-		const input = document.querySelector("input")!;
-		await act(async () =>
-			reactProps<{ onChange: (event: unknown) => void }>(input).onChange({
-				target: { value: "Older" },
-				currentTarget: { value: "Older" },
-			}),
-		);
-		const hit = document.querySelector<HTMLElement>("[data-previous-chat] button");
-		expect(hit?.textContent).toContain("Older notes");
-		await act(async () => hit!.click());
-		await act(() => vi.dynamicImportSettled());
-		expect(messages).toHaveBeenCalledExactlyOnceWith(prior.path, device);
-	});
+	it.each([undefined, "studio", "late-windows"])(
+		"keeps the previous chat searchable by title on %s (#881)",
+		async device => {
+			const windows = device === "late-windows";
+			if (windows) document.documentElement.dataset.platform = "darwin";
+			const path = windows ? String.raw`\\server\share\earlier.jsonl` : "/s/earlier.jsonl";
+			const prior = { ...sessions[1]!, device, path, title: "Older notes" };
+			const listing = [prior, ...sessions.map(row => ({ ...row, device }))];
+			listOnDevice(device, listing);
+			const messages = vi.fn(async () => []);
+			Reflect.set(window.omp.sessions, "messages", messages);
+			useTabsStore.setState({ tabs: [] });
+			const alias = windows ? "//server/share/earlier.jsonl" : prior.path;
+			await mount({ ...bot, device, sessionAliases: { [alias]: sessions[1]!.path } });
+			expect(rowOf("Side chat")).toBeDefined();
+			if (!windows) expect(rowOf("Older notes")).toBeUndefined();
+			const input = document.querySelector("input")!;
+			await act(async () =>
+				reactProps<{ onChange: (event: unknown) => void }>(input).onChange({
+					target: { value: "Older" },
+					currentTarget: { value: "Older" },
+				}),
+			);
+			if (windows) {
+				expect(document.querySelector("[data-previous-chat]")).toBeNull();
+				onTestFinished(() => {
+					useRemoteStore.getState().reset();
+				});
+				act(() =>
+					useRemoteStore.getState().apply({
+						...REMOTE_STATE,
+						hosts: [{ deviceId: device, name: "Studio", platform: "win32", state: "online" }],
+					}),
+				);
+			}
+			const hit = document.querySelector<HTMLElement>("[data-previous-chat] button");
+			expect(hit?.textContent).toContain("Older notes");
+			await act(async () => hit!.click());
+			await act(() => vi.dynamicImportSettled());
+			expect(messages).toHaveBeenCalledExactlyOnceWith(prior.path, device);
+		},
+	);
 
 	it.each([undefined, "studio"])(
 		"reads each previous Home chat without opening a tab on %s (d7 #881)",

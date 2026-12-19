@@ -13,6 +13,7 @@ import {
 	type ContextMenuItem,
 } from "../components/common/ContextMenu";
 import { fileActionItems, useFileSurface } from "../components/tools/media/file-actions";
+import { useWorkspaceAccess } from "../stores/session-runtime-context";
 import { toast } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { copyText } from "./format";
@@ -28,6 +29,7 @@ export function useLinkMenu(tabId: string | null): {
 } {
 	const t = useT();
 	const surface = useFileSurface(tabId);
+	const workspace = useWorkspaceAccess();
 	const [open, setOpen] = useState<{ anchor: ContextMenuAnchor; target: LinkMenuTarget } | null>(null);
 
 	const copy = async (text: string) => {
@@ -51,7 +53,7 @@ export function useLinkMenu(tabId: string | null): {
 						onSelect: () => void copy(decodeURIComponent(target.url.replace(/^mailto:/i, ""))),
 					},
 				];
-			return [
+			const webItems: ContextMenuItem[] = [
 				{
 					id: "preview",
 					label: t("markdown.link.openPreview"),
@@ -72,7 +74,9 @@ export function useLinkMenu(tabId: string | null): {
 					onSelect: () => void copy(target.url),
 				},
 			];
+			return workspace ? webItems : webItems.filter(item => item.id !== "preview");
 		}
+		if (!workspace) return [];
 		return fileActionItems({ ...target, tabId, surface, t });
 	};
 

@@ -3,7 +3,8 @@ import { ciTarget, parseCiResult } from "../../../../resources/gui-bridge/modes/
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { resultDetails } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { openExternal } from "../../lib/open-external";
+import { isExternalWebUrl, openExternal } from "../../lib/open-external";
+import { useWorkspaceAccess } from "../../stores/session-runtime-context";
 import { LinkButton } from "../common/LinkButton";
 import { EventRow } from "./cards/EventRow";
 
@@ -14,6 +15,7 @@ import { EventRow } from "./cards/EventRow";
  */
 export function CiNote({ message }: { message: AgentMessage }) {
 	const t = useT();
+	const workspace = useWorkspaceAccess();
 	const result = parseCiResult(resultDetails(message));
 	if (!result) return null;
 	const passed = result.outcome === "success";
@@ -23,7 +25,7 @@ export function CiNote({ message }: { message: AgentMessage }) {
 	return (
 		<EventRow
 			action={
-				url ? (
+				url && (workspace || isExternalWebUrl(url)) ? (
 					<LinkButton onClick={() => openExternal(url)} tone="muted">
 						{t("chat.ci.openRun")}
 					</LinkButton>

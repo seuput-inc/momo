@@ -10,7 +10,7 @@ import { agentDesktopCall } from "../../lib/agent-desktop-name";
 import { cx, resultText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { learningActivity } from "../../lib/learning-activity";
-import { openExternal } from "../../lib/open-external";
+import { isExternalWebUrl, openExternal } from "../../lib/open-external";
 import { asRecord } from "../../lib/wire-value";
 import { xdevWriteTarget } from "../../lib/xdev";
 import { useSessionStore } from "../../stores/session";
@@ -751,7 +751,7 @@ export function ExecutionGroup({
 			});
 		}
 		metrics.push(...checkFacts.filter((_, index) => checks[index]?.passed));
-		if (previewUrl) {
+		if (!readOnly && previewUrl) {
 			metrics.push({
 				key: "preview",
 				finding: "preview",
@@ -766,6 +766,7 @@ export function ExecutionGroup({
 		// The pull requests its `gh pr create` opened (Orca's opened-PR row under the reply), each opening in the PR
 		// Center when it is this checkout's repository's (loaded on use: the PR Center's store stays off the first screen).
 		for (const url of new Set(outcome.commands.flatMap(command => command.pullRequestUrl ?? []))) {
+			if (readOnly && !isExternalWebUrl(url)) continue;
 			const link = githubItemLink(url);
 			metrics.push({
 				key: `pr:${url}`,
@@ -776,7 +777,7 @@ export function ExecutionGroup({
 				sentence: t("chat.work.chip.pullRequestOpen", { url }),
 				title: url,
 				onSelect: () => {
-					if (!link) return openExternal(url);
+					if (readOnly || !link) return openExternal(url);
 					import("../../lib/open-pull-request").then(
 						module => module.openPullRequest({ device, cwd }, link, url),
 						() => openExternal(url),

@@ -8,7 +8,7 @@
 import { House, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useMemo, useState } from "react";
 import type { Bot } from "../../../shared/bots";
-import { indexBySessionPath, sameSessionPath } from "../../../shared/session-path-match";
+import { indexBySessionPath, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
 import { indexBotChatTabs } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
@@ -17,7 +17,7 @@ import { onEscape } from "../../lib/keymap";
 import { sessionDisplayTitle } from "../../lib/session-title";
 import { currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
-import { sessionPathOptionsForDevice } from "../../stores/remote";
+import { useHostView } from "../../stores/remote";
 import { useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
 import {
@@ -58,13 +58,14 @@ export function BotChats({ bot }: { bot: Bot }) {
 	} | null>(null);
 	const editing = editingBotChat(bot, renaming);
 	const previous = usePreviousChats();
-	const history = useMemo(() => previousChats(bot, sessions), [bot, sessions]);
+	const platform = useHostView(bot.device)?.platform;
+	const pathOptions = useMemo(() => sessionPathOptionsForPlatform(platform), [platform]);
+	const history = useMemo(() => previousChats(bot, sessions, pathOptions), [bot, sessions, pathOptions]);
 	const previousItems = previous.menusFor(bot, history);
 	const { askDelete, deleteDialog } = useBotChatDelete();
 	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
 	const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; path: string | null; title: string } | null>(null);
 	const homePath = botChatHome(bot);
-	const pathOptions = sessionPathOptionsForDevice(bot.device);
 	const isHome = (path: string) => sameSessionPath(path, homePath, pathOptions);
 	const needle = query.trim().toLocaleLowerCase();
 	const matches = previous.matches(history, needle);

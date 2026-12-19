@@ -152,6 +152,15 @@ export function useSessionRuntime(): SessionRuntime | null {
 	return useContext(SessionRuntimeContext);
 }
 
+/**
+ * Only live conversations can resolve files, device permissions and workspace panels.
+ * A stored transcript can show embedded content and external links. An empty or missing
+ * tab id on a workspace request can silently select the active tab or this computer.
+ */
+export function useWorkspaceAccess(): boolean {
+	return !useSessionRuntime()?.readOnly;
+}
+
 export function useRuntimeTabId(): string | null {
 	return useSessionRuntime()?.tabId ?? focusedTabId;
 }

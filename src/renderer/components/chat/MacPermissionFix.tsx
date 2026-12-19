@@ -2,6 +2,7 @@ import { COMPUTER_USE_PERMISSIONS, type MacPermission } from "../../../shared/ma
 import { type MacPermissionsView, useMacPermissions } from "../../hooks/use-mac-permissions";
 import { useT } from "../../lib/i18n";
 import { useFocusedTabDevice } from "../../stores/remote";
+import { useWorkspaceAccess } from "../../stores/session-runtime-context";
 import { toastError } from "../../stores/toast";
 import { Button } from "../common";
 
@@ -34,6 +35,10 @@ export function MacPermissionRequestButton({
 
 /** Under a computer-use step that failed for a missing macOS permission. */
 export function MacPermissionFix() {
+	return useWorkspaceAccess() ? <LivePermissionFix /> : null;
+}
+
+function LivePermissionFix() {
 	const t = useT();
 	const device = useFocusedTabDevice();
 	const view = useMacPermissions();
