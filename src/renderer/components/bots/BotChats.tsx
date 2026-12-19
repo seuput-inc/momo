@@ -16,7 +16,7 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { onEscape } from "../../lib/keymap";
 import { sessionDisplayTitle } from "../../lib/session-title";
-import { botChatRetired, botChatSwitched, currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
+import { botChatSwitched, currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
 import { useHostView } from "../../stores/remote";
 import { useTabsStore } from "../../stores/tabs";
@@ -48,6 +48,13 @@ export function BotChats({ bot }: { bot: Bot }) {
 	return <ChatList key={botPageKey(bot.id, bot.device)} bot={bot} />;
 }
 
+type MenuTarget = {
+	bot: Bot;
+	path: string | null; // Home has no path in the menu.
+	title: string;
+	tabId?: string;
+};
+
 function ChatList({ bot }: { bot: Bot }) {
 	const t = useT();
 	// A paired host's bot chats there: its chats are that host's sessions.
@@ -64,14 +71,7 @@ function ChatList({ bot }: { bot: Bot }) {
 	const history = useMemo(() => previousChats(bot, sessions, pathOptions), [bot, sessions, pathOptions]);
 	const previousItems = previous.menusFor(bot, history);
 	const { askDelete, deleteDialog } = useBotChatDelete();
-	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
-	const [menu, setMenu] = useState<{
-		anchor: ContextMenuAnchor;
-		path: string | null;
-		title: string;
-		bot: Bot;
-		tabId?: string;
-	} | null>(null);
+	const [menu, setMenu] = useState<(MenuTarget & { anchor: ContextMenuAnchor }) | null>(null);
 	const homePath = botChatHome(bot);
 	const isHome = (path: string) => sameSessionPath(path, homePath, pathOptions);
 	const needle = query.trim().toLocaleLowerCase();
@@ -83,16 +83,15 @@ function ChatList({ bot }: { bot: Bot }) {
 	const tabFor = indexBotChatTabs(tabs, bot, pathOptions);
 	const listedPath = indexBySessionPath(bot.sessions, path => path, pathOptions);
 	const homeTab = tabFor(homePath);
-	const showMenu = (anchor: ContextMenuAnchor, path: string | null, title: string) => {
-		const tab = tabFor(path);
-		setMenu({
-			anchor,
-			path,
-			title,
-			bot,
-			tabId: sameSessionPath(tab?.sessionPath, path, pathOptions) ? tab?.id : undefined,
-		});
-	};
+	const menuTarget = (path: string | null, title: string, tab = tabFor(path)): MenuTarget => ({
+		bot,
+		path,
+		title,
+		// A tab found through an alias can still be catching up to the feed.
+		tabId: sameSessionPath(tab?.sessionPath, path, pathOptions) ? tab?.id : undefined,
+	});
+	const showMenu = (anchor: ContextMenuAnchor, path: string | null, title: string) =>
+		setMenu({ anchor, ...menuTarget(path, title) });
 	const status = (tab: typeof homeTab) =>
 		tab && (
 			<Badge size="xs" variant={tab.status === "running" ? "accent" : "default"}>
@@ -109,7 +108,6 @@ function ChatList({ bot }: { bot: Bot }) {
 			target && !target.home ? name => renameSession(target.path, name) : undefined,
 		);
 	};
-	/** One menu for a chat's ⋯ and its right click. */
 	const chatItems = (path: string, title: string, busy = isChatBusy(path, bot.device)): ContextMenuItem[] => {
 		// Set as home chat takes a chat the bot lists, by the path its registry holds.
 		const listed = listedPath(path);
@@ -140,8 +138,7 @@ function ChatList({ bot }: { bot: Bot }) {
 				icon: Pencil,
 				onSelect: () => {
 					const session = all.find(row => row.path === path);
-					if (!session || botChatRetired(bot, path))
-						return toast({ variant: "error", message: t("rename.failed") });
+					if (!session) return toast({ variant: "error", message: t("rename.failed") });
 					editor.start({ bot, path }, sessionDisplayTitle(session, ""));
 				},
 			},
@@ -183,6 +180,30 @@ function ChatList({ bot }: { bot: Bot }) {
 			onSelect: () => {},
 		},
 	];
+	// A queued click can arrive after a tab switch but before either menu redraws.
+	const menuItems = (target: MenuTarget, busy?: boolean): ContextMenuItem[] => {
+		const { path, title, bot: displayed, tabId } = target;
+		const items = path === null ? homeItems() : chatItems(path, title, busy);
+		return items.map(each => ({
+			...each,
+			onSelect: modifiers => {
+				setMenu(null);
+				if (path && botChatSwitched(displayed, path, tabId)) {
+					const message =
+						each.id === "delete"
+							? t("bots.chats.deleteFailed")
+							: each.id === "set-home"
+								? t("bots.chats.setHomeFailed")
+								: each.id === "rename"
+									? t("rename.failed")
+									: null;
+					if (message) toast({ variant: "error", message });
+					return;
+				}
+				each.onSelect(modifiers);
+			},
+		}));
+	};
 	/** The context-menu key and Shift+F10 open a focused row's menu under it. */
 	const menuKey = (path: string, title: string) => (event: KeyboardEvent<HTMLButtonElement>) => {
 		const anchor = anchorFromMenuKey(event);
@@ -264,7 +285,10 @@ function ChatList({ bot }: { bot: Bot }) {
 								<MenuButton
 									key={JSON.stringify([tab?.id, tab?.sessionPath, listedPath(session.path)])}
 									icon={<MoreHorizontal />}
-									items={chatItems(session.path, title, isBotRowBusy(session.path, bot.device, tab))}
+									items={menuItems(
+										menuTarget(session.path, title, tab),
+										isBotRowBusy(session.path, bot.device, tab),
+									)}
 									label={t("bots.chats.menu")}
 									size="sm"
 								/>
@@ -288,26 +312,7 @@ function ChatList({ bot }: { bot: Bot }) {
 			{menu && (
 				<ContextMenu
 					ariaLabel={t("bots.chats.menu")}
-					items={(menu.path === null ? homeItems() : chatItems(menu.path, menu.title)).map(each => ({
-						...each,
-						// Every choice closes the menu first.
-						onSelect: modifiers => {
-							setMenu(null);
-							if (menu.path && botChatSwitched(menu.bot, menu.path, menu.tabId)) {
-								const message =
-									each.id === "delete"
-										? t("bots.chats.deleteFailed")
-										: each.id === "set-home"
-											? t("bots.chats.setHomeFailed")
-											: each.id === "rename"
-												? t("rename.failed")
-												: null;
-								if (message) toast({ variant: "error", message });
-								return;
-							}
-							each.onSelect(modifiers);
-						},
-					}))}
+					items={menuItems(menu)}
 					onClose={() => setMenu(null)}
 					x={menu.anchor.x}
 					y={menu.anchor.y}

@@ -44,8 +44,9 @@ export function SidebarRenameField({
 		[tabId],
 	);
 	const autoTitle = useAutoTitle(regenerate);
-	// Once the omp saved a title the field is done: a blur on its way out must not save the draft over it.
-	const generated = useRef(false);
+	// Block manual saves from the click through the blur on successful unmount.
+	// A read-only input can still receive both Enter and blur while the host replies.
+	const automatic = useRef(false);
 	// The field may stay mounted while a handoff changes the tab that can answer.
 	const owner = useRef<{ tabId?: string } | null>(null);
 	useLayoutEffect(() => {
@@ -55,12 +56,18 @@ export function SidebarRenameField({
 		};
 	}, [tabId]);
 	const generate = async () => {
-		if (saving) return;
+		if (saving || automatic.current) return;
+		automatic.current = true;
 		const mine = owner.current;
 		const title = await autoTitle.run();
-		if (!title || mine !== owner.current) return;
-		generated.current = true;
+		if (!title || mine !== owner.current) {
+			automatic.current = false;
+			return;
+		}
 		onGenerated(title);
+	};
+	const commit = (name: string, via: "enter" | "blur") => {
+		if (!saving && !automatic.current) onCommit(name, via);
 	};
 	return (
 		<Input
@@ -68,9 +75,7 @@ export function SidebarRenameField({
 			autoFocus
 			controlSize="sm"
 			error={autoTitle.error ?? undefined}
-			onBlur={event => {
-				if (!generated.current) onCommit(event.currentTarget.value, "blur");
-			}}
+			onBlur={event => commit(event.currentTarget.value, "blur")}
 			onChange={event => {
 				onChange(event.target.value);
 				autoTitle.clearError();
@@ -82,7 +87,7 @@ export function SidebarRenameField({
 				// Enter is spent here, so it must not go on to press the row it lands on.
 				if (event.key === "Enter") {
 					event.preventDefault();
-					onCommit(event.currentTarget.value, "enter");
+					commit(event.currentTarget.value, "enter");
 				}
 				onEscape(event, onCancel);
 			}}

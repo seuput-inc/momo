@@ -359,6 +359,18 @@ describe("native chat identity during a switch (#881)", () => {
 	});
 });
 
+async function clickMenuButton(row: Element | null | undefined) {
+	const button = row?.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']");
+	expect(button).toBeTruthy();
+	await act(async () => {
+		reactProps<{ onClick: (event: { currentTarget: { getBoundingClientRect: () => DOMRect } }) => void }>(
+			button ?? null,
+		).onClick({
+			currentTarget: { getBoundingClientRect: () => ({ left: 0, right: 20, top: 10, bottom: 30 }) as DOMRect },
+		});
+	});
+}
+
 describe("BotChats delete guard", () => {
 	it("refuses to close or delete a tab that became busy after the confirmation dialog opened", async () => {
 		await act(async () => {
@@ -376,17 +388,7 @@ describe("BotChats delete guard", () => {
 		const sideRow = [...globalThis.document.querySelectorAll(".omp-list-row")].find(row =>
 			row.textContent?.includes("Side chat"),
 		);
-		const menuBtn = sideRow?.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']") ?? null;
-		expect(menuBtn).not.toBeNull();
-		await act(async () => {
-			reactProps<{ onClick: (event: { currentTarget: { getBoundingClientRect: () => DOMRect } }) => void }>(
-				menuBtn,
-			).onClick({
-				currentTarget: {
-					getBoundingClientRect: () => ({ left: 0, right: 20, top: 10, bottom: 30 }) as DOMRect,
-				},
-			});
-		});
+		await clickMenuButton(sideRow);
 		const deleteItem = [...globalThis.document.querySelectorAll<HTMLButtonElement>("[role='menu'] button")].find(
 			btn => btn.textContent?.includes(translate("bots.chats.delete")),
 		);
@@ -521,14 +523,7 @@ it("Set as home chat makes a chat the bot lists its Home, and the former Home li
 		const sideRow = [...document.querySelectorAll(".omp-list-row")].find(row =>
 			row.textContent?.includes("Side chat"),
 		);
-		const menuBtn = sideRow?.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']") ?? null;
-		await act(async () => {
-			reactProps<{ onClick: (event: { currentTarget: { getBoundingClientRect: () => DOMRect } }) => void }>(
-				menuBtn,
-			).onClick({
-				currentTarget: { getBoundingClientRect: () => ({ left: 0, right: 20, top: 10, bottom: 30 }) as DOMRect },
-			});
-		});
+		await clickMenuButton(sideRow);
 		const setHome = [...document.querySelectorAll<HTMLButtonElement>("[role='menu'] button")].find(btn =>
 			btn.textContent?.includes(translate("bots.chats.setHome")),
 		);
@@ -566,14 +561,7 @@ it("offers Set as home chat only on a chat the bot lists", async () => {
 		),
 	);
 	const sideRow = [...document.querySelectorAll(".omp-list-row")].find(row => row.textContent?.includes("Side chat"));
-	const menuBtn = sideRow?.querySelector<HTMLButtonElement>("button[aria-haspopup='menu']") ?? null;
-	await act(async () => {
-		reactProps<{ onClick: (event: { currentTarget: { getBoundingClientRect: () => DOMRect } }) => void }>(
-			menuBtn,
-		).onClick({
-			currentTarget: { getBoundingClientRect: () => ({ left: 0, right: 20, top: 10, bottom: 30 }) as DOMRect },
-		});
-	});
+	await clickMenuButton(sideRow);
 	const labels = [...document.querySelectorAll("[role='menu'] button")].map(btn => btn.textContent);
 	expect(labels.some(label => label?.includes(translate("bots.chats.setHome")))).toBe(false);
 });
@@ -595,12 +583,13 @@ describe("BotChats row context menu", () => {
 
 	const menuItems = () => [...document.querySelectorAll<HTMLButtonElement>("[role='menu'] [role='menuitem']")];
 	const item = (label: string) => menuItems().find(each => each.textContent?.includes(label));
-	async function choose(label: string) {
+	function selection(label: string) {
 		const found = item(label);
 		expect(found).toBeDefined();
-		await act(async () => {
-			reactProps<{ onClick: (event: { altKey: boolean }) => void }>(found ?? null).onClick({ altKey: false });
-		});
+		return reactProps<{ onClick(event: { altKey: boolean }): void }>(found ?? null).onClick;
+	}
+	async function choose(label: string) {
+		await act(async () => selection(label)({ altKey: false }));
 	}
 	const rowOf = (title: string) =>
 		[...document.querySelectorAll('[data-bot-chat="side"]')].find(row => row.textContent?.includes(title));
@@ -756,6 +745,40 @@ describe("BotChats row context menu", () => {
 			expect(deleteRpc).not.toHaveBeenCalled();
 		});
 
+		for (const trigger of [clickMenuButton, rightClick]) {
+			it.each(["openChat", "setHome", "rename", "delete"] as const)(
+				`blocks a queued %s from ${trigger.name} when the tab switches first (#882)`,
+				async action => {
+					const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
+					const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("unexpected");
+					onTestFinished(() => {
+						command.mockRestore();
+						open.mockRestore();
+					});
+					listOnDevice(undefined, [{ ...sessions[1]!, path: old, title: "Switching" }]);
+					await mountBeforeHandoff(undefined);
+					await trigger(chat());
+					const select = selection(translate(`bots.chats.${action}`));
+					// A menu click can reach its original callback before React redraws the row.
+					await act(async () => {
+						setup(undefined, "tab", "Current B");
+						select({ altKey: false });
+					});
+					expect(open).not.toHaveBeenCalled();
+					expect(command).not.toHaveBeenCalled();
+					expect(field()).toBeNull();
+					expect(document.querySelector("[role=dialog]")).toBeNull();
+				},
+			);
+		}
+
+		it("allows a fresh ⋯ rename when the feed reaches B before the tab (#882)", async () => {
+			await mount(setup(undefined, "feed"));
+			await clickMenuButton(chat());
+			await choose(translate("bots.chats.rename"));
+			expect(field()?.getAttribute("value")).toBe("Switching");
+		});
+
 		it.each(["rename", "delete", "setHome", "confirm"] as const)(
 			"refuses a stale %s when the host replaces the registration before the tab updates (#882)",
 			async action => {
@@ -763,12 +786,7 @@ describe("BotChats row context menu", () => {
 				onTestFinished(() => command.mockRestore());
 				await mountBeforeHandoff(undefined);
 				await rightClick(chat());
-				const select =
-					action === "confirm"
-						? undefined
-						: reactProps<{ onClick(event: { altKey: boolean }): void }>(
-								item(translate(`bots.chats.${action}`)) ?? null,
-							).onClick;
+				const select = action === "confirm" ? undefined : selection(translate(`bots.chats.${action}`));
 				if (!select) await choose(translate("bots.chats.delete"));
 				act(() =>
 					useBotsStore.setState({ state: { bots: [{ ...bot, sessions: [bot.home!, current] }], items: [] } }),
