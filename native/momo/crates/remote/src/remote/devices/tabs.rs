@@ -139,8 +139,18 @@ impl TabLink for ClientLink {
         params: Value,
         timeout_ms: Option<u64>,
     ) -> BoxFuture<'static, Result<Value, LinkError>> {
-        self.0.request(method, params, timeout_ms)
+        self.0
+            .request(method, announce_host_tools(method, params), timeout_ms)
     }
+}
+
+// Announce support on every attachment. The event name alone is not a
+// capability: older clients recognized hostToolCall but never answered it.
+fn announce_host_tools(method: &str, mut params: Value) -> Value {
+    if method == "tab.open" {
+        params["hostToolCalls"] = Value::Bool(true);
+    }
+    params
 }
 
 // ---- the link's side -----------------------------------------------------------------------------------------------
@@ -349,6 +359,8 @@ fn feeds_of(
             let mut add = |event: &'static str, payload: Value| feeds.push((event, payload, false));
             match name.as_str() {
                 "workerReport" => add("workerReport", arg.clone()),
+                "hostToolCall" => add("hostToolCall", arg.clone()),
+                "hostReplyDelivered" => add("hostReplyDelivered", arg.clone()),
                 "hostRun" => add("hostRun", arg.clone()),
                 "worktreeWait" => add("worktreeWait", arg.clone()),
                 "sessionDeleted" => add("sessionDeleted", arg.clone()),
@@ -1210,6 +1222,25 @@ pub fn register(registry: &mut Registry) {
     });
     registry.add_push("remote.tab.dispose", dispose);
     registry.add_push("remote.tab.listed", listed);
+}
+
+#[test]
+fn hosted_control_calls_reach_the_owning_pool() {
+    let open = json!({"rtab":"r2"});
+    assert_eq!(
+        announce_host_tools("tab.open", open.clone()),
+        json!({"rtab":"r2","hostToolCalls":true})
+    );
+    assert_eq!(announce_host_tools("host.item.open", open.clone()), open);
+    let arg = json!({"id":"call","toolName":"momo_sessions","arguments":{}});
+    let (feeds, ..) = feeds_of(
+        Out::Event {
+            name: "hostToolCall".into(),
+            arg: arg.clone(),
+        },
+        &HashMap::new(),
+    );
+    assert_eq!(feeds, vec![("hostToolCall", arg, false)]);
 }
 
 #[cfg(test)]

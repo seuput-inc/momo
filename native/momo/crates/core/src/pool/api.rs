@@ -1827,6 +1827,9 @@ impl Ctx {
                 .ok()
                 .and_then(|d| d.paired_name(&device))
         {
+            if super::waits_for_device(&entry.tab_id) {
+                facts.insert("waitsForDevice".into(), Value::String(name.clone()));
+            }
             facts.insert("openFor".into(), Value::String(name));
         }
         entry.page.summary_agents(&mut facts);

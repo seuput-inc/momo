@@ -546,6 +546,7 @@ fn ctx_of(id: u64) -> Option<Ctx> {
 }
 
 pub(crate) use page::{flush_lane, lane_ended, lane_event, route, routed};
+pub(crate) use peer::away::waits_for_device;
 
 /// A device's tab whose omp runs on a paired host feeds its pool from the core itself (R-D,
 /// `remote/devices/tabs.rs`), on the hub thread, each event after the last one's rules ran.
@@ -559,9 +560,20 @@ pub(crate) async fn feed_remote(
     let Some(ctx) = ctx_of(pool) else {
         return;
     };
-    if pool == DESKTOP && event == "workerReport" {
-        peer::receive_report(&ctx, tab, payload);
-        return;
+    if pool == DESKTOP {
+        match event {
+            "workerReport" => return peer::receive_report(&ctx, tab, payload),
+            "hostToolCall" => return peer::away::receive(&ctx, tab, payload),
+            "hostReplyDelivered" => {
+                if let Some(id) = payload.as_str()
+                    && let Ok(rt) = crate::agentctl::runtime::runtime_of(desktop_control::PORT)
+                {
+                    rt.acknowledge(id);
+                }
+                return;
+            }
+            _ => {}
+        }
     }
     if let Err(fault) = ctx.feed(tab, event, payload, from_link).await {
         eprintln!(
@@ -1285,6 +1297,8 @@ async fn open_desktop_pool(
             profile: profile.clone(),
             bridge,
             inputs: json!({"prefs":prefs,"bots":bots,"argv":argv,"processCwd":cwd,"locale":tools["locale"],
+                    "hostWaitMs":(tools["testRemoteLoopback"] == true)
+                        .then(|| std::env::var("MOMO_TEST_HOST_WAIT_MS").ok()?.parse::<u64>().ok()).flatten(),
                     "home":std::env::home_dir().unwrap_or_else(||home.clone()),"momoHome":home}),
             published: Vec::new(),
             saving: false,

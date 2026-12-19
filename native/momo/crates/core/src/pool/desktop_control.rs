@@ -1,7 +1,8 @@
 //! One desktop AgentControl service. Its observations are built on the hub thread,
 //! including the verified lane id that the CLI and native tool resolver require.
 use super::{
-    DESKTOP, ctx_of, no_desktop, on_pool,
+    DESKTOP, ctx_of, no_desktop,
+    peer::away,
     state::{Ctx, R},
 };
 use crate::agentctl::{
@@ -346,6 +347,45 @@ pub(super) fn push(id: u64, item: &Value) {
     });
 }
 
+// Desktop callbacks run as separate hub jobs. Keep the calling lane's
+// cancellation identity out of tool arguments, including nested reports.
+async fn on_pool<T: Send + 'static>(
+    id: Option<u64>,
+    work: impl FnOnce(Option<Ctx>) -> std::pin::Pin<Box<dyn Future<Output = T>>> + Send + 'static,
+) -> R<T> {
+    let caller = away::HOST_CALL.try_with(Clone::clone).ok();
+    super::on_pool(id, move |ctx| {
+        let task = work(ctx);
+        match caller {
+            Some(call) => Box::pin(away::HOST_CALL.scope(call, task)),
+            None => task,
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_during_lane_lookup_never_dispatches() {
+    let (_profile, ctx) = super::desktop_resume::test_desktop();
+    ctx.with(|p| p.entry_mut("held").unwrap().page.lane = Some("lane".into()));
+    let mut dispatched = false;
+    let lookup = away::host_task("held", "one", async {
+        tokio::task::yield_now().await;
+        dispatched = true;
+    });
+    let cancel = async {
+        super::desktop_events::frame(
+            &ctx,
+            "held",
+            "lane",
+            &json!({}),
+            &json!({"type":"host_tool_cancel","id":"cancel-request","targetId":"one"}),
+        );
+    };
+    tokio::join!(biased; lookup, cancel);
+    assert!(!dispatched);
+}
+
 pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &Value) {
     let Some(spawn) = data["laneSpawn"].as_u64() else {
         return;
@@ -358,20 +398,21 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
     }) else {
         return;
     };
+    let Some(id) = frame["id"].as_str().filter(|id| !id.is_empty()) else {
+        return;
+    };
     let trusted_bot = data["botCallSpawn"].as_u64() == Some(spawn);
-    let tab = tab.to_owned();
+    let caller = tab.to_owned();
     let ctx = ctx.clone();
     let request = frame.clone();
     // A tool may wait for a second frame (or a person's reply). Never block the lane reader.
-    super::spawn(async move {
+    super::spawn(away::host_task(tab, id, async move {
+        let tab = caller;
         if sender.local_spawn().await != Some(spawn) {
             return;
         }
         let id = request["id"].as_str().unwrap_or_default();
         let name = request["toolName"].as_str().unwrap_or_default();
-        if id.is_empty() {
-            return;
-        }
         let args = request["arguments"].clone();
         let result = async {
             // The bridge can revoke a previously bound bot at any time. Only the
@@ -387,6 +428,7 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
                 return Err(no_desktop());
             }
             if matches!(name, "gui_terminal_read" | "gui_visualize") {
+                away::begin_execution();
                 return match session.as_deref() {
                     Some(session) => {
                         Ok(ctl.gui_tool_call(&tab, session, name, args, Some(id)).await)
@@ -394,18 +436,19 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
                     None => callbacks::gui(&tab, name, args).await,
                 };
             }
-            Ok(ctl
-                .run(
-                    &tab,
-                    name,
-                    args,
-                    Some(service::CallId {
-                        id: id.into(),
-                        resent: false,
-                        local_session,
-                    }),
-                )
-                .await)
+            away::run(
+                &ctx,
+                &ctl,
+                &tab,
+                name,
+                args,
+                service::CallId {
+                    id: id.into(),
+                    resent: false,
+                    local_session,
+                },
+            )
+            .await
         }
         .await
         .unwrap_or_else(|e| ToolOutcome {
@@ -413,14 +456,15 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
             is_error: true,
         });
         let response = json!({"type":"host_tool_result","id":id,"result":{"content":[{"type":"text","text":result.text}]},"isError":result.is_error});
-        if sender.side_channel(response, spawn).await.is_ok()
+        if !away::cancelled()
+            && sender.side_channel(response, spawn).await.is_ok()
             && let Ok(rt) = runtime::runtime_of(PORT)
         {
             rt.acknowledge(id);
             rt.push_review(&tab);
             rt.sweep_soon(&tab);
         }
-    });
+    }));
 }
 
 #[test]

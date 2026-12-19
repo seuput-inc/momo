@@ -1,6 +1,7 @@
 //! Computer-to-computer views. A device gets an opaque reference to a local
 //! pool entry, never a window selector, lane id or another device's rtab.
 //! The pool owns process lifetime, file exclusivity, questions and run state.
+pub(super) mod away;
 pub(super) mod item;
 #[cfg(test)]
 pub(crate) use item::test_item_lane;
@@ -44,10 +45,13 @@ struct View {
     id: u64,
     link: Option<u64>,
     owner: bool,
+    host_tools: bool,
     // Only this peer's newly created session can accept the worker contract.
     fresh: bool,
     // The device is the authenticated peer in this view's Key, never a tool argument.
     worker: Option<reports::Worker>,
+    // A reopened session may owe receipts without having a live worker contract.
+    kept_reports: std::collections::BTreeMap<u64, reports::Kept>,
     scope: Scope,
     shown: bool,
     observing: bool,
@@ -78,8 +82,10 @@ impl View {
             id,
             link,
             owner,
+            host_tools: false,
             fresh: false,
             worker: None,
+            kept_reports: Default::default(),
             scope: Scope::detached(),
             shown: true,
             observing: false,
@@ -109,6 +115,7 @@ impl View {
 impl Drop for View {
     fn drop(&mut self) {
         self.detach();
+        away::ended(self);
         preview::forget(self.id);
         crate::terminal::local().release(|owner| owner == format!("peer:{}", self.id));
     }
@@ -365,6 +372,7 @@ fn held_open(ctx: &Ctx, tab: &str, id: u64) -> bool {
         p.entry(tab).is_some_and(|e| {
             e.busy()
                 || e.reject_close_busy()
+                || away::pending(id)
                 || e.awaiting_connection
                 || e.scheduled_retry.is_some()
                 || e.cut_off.is_some()
@@ -459,6 +467,7 @@ fn observe(ctx: &Ctx, tab: &str) {
 }
 
 pub(super) fn spawned(tab: &str) {
+    away::cancel(tab, None);
     let omp = crate::web::uploads::uuid();
     TABS.with_borrow_mut(|book| {
         for v in book.views.values_mut().filter(|v| v.tab == tab) {
@@ -471,6 +480,12 @@ pub(super) fn spawned(tab: &str) {
 }
 
 pub(super) fn status(ctx: &Ctx, tab: &str, payload: &Value) {
+    if matches!(
+        payload["status"].as_str(),
+        Some("asleep" | "error" | "exited")
+    ) {
+        away::cancel(tab, None);
+    }
     send_status(ctx, tab, payload, None);
 }
 
@@ -749,6 +764,7 @@ async fn open(
     if target.is_none() && !TABS.with_borrow(|b| b.views.contains_key(key)) {
         target = acquire_or_join(ctx, id, path, link, params, caller).await?;
     }
+    let host_tools = params["hostToolCalls"] == true;
     let existing = TABS.with_borrow_mut(|b| -> Result<_, LinkError> {
         if !b.views.contains_key(key)
             && let Some(tab) = &target
@@ -783,6 +799,7 @@ async fn open(
             v.scope = Scope::detached();
             v.link = Some(link);
         }
+        v.host_tools = host_tools;
         Ok(Some((v.tab.clone(), v.id, v.owner)))
     })?;
     let (tab, id, owner) = if let Some(existing) = existing {
@@ -797,6 +814,7 @@ async fn open(
             return Err(missing().into());
         }
         let mut view = View::new(&tab, id, Some(link), owner);
+        view.host_tools = host_tools;
         view.fresh = owner && path.is_none() && params["fresh"] == true;
         TABS.with_borrow_mut(|b| b.views.insert(key.clone(), view));
         ctx.device_view_added(&tab, id).await?;
@@ -1219,8 +1237,11 @@ async fn serve(
         }
         "tab.sideChannel" => {
             let frame = &params["frame"];
-            if frame["type"] == "workerReportResult" {
-                return reports::answer(&key, frame).map_err(Into::into);
+            if owner && frame["type"] == "host_tool_result" && frame["id"].is_string() {
+                return away::answer(&key, frame).map_err(Into::into);
+            }
+            if owner && frame["type"] == "workerReportResult" {
+                return reports::answer(&key, frame).await.map_err(Into::into);
             }
             if frame["type"] != "extension_ui_response" || !frame["id"].is_string() {
                 return Err(blocked().into());
