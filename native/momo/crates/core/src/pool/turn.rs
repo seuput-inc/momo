@@ -462,11 +462,8 @@ impl TurnTicket {
                 return Err(Fault::new("attachment_gone", gone.join(", ")));
             }
         }
-        let valid = |e: &&mut Entry| {
-            self.owns(e)
-                && e.status == "ready"
-                && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane))
-        };
+        let same_lane = |e: &Entry| e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane));
+        let valid = |e: &&mut Entry| self.owns(e) && e.status == "ready" && same_lane(e);
         let (note, session) = ctx
             .with(|pool| {
                 let entry = pool.entry_mut(&self.tab).filter(valid)?;
@@ -558,7 +555,20 @@ impl TurnTicket {
         if let Some(lease) = lease {
             lease.submitting();
         }
-        target.submit(self.token, command, timeout).await
+        let answer = target.submit(self.token, command, timeout).await?;
+        // Only the page ticket identifies a person's input. Mail and schedules
+        // can also produce a user message with no run_origin. An answer from
+        // before a handoff must not reopen the replacement chat.
+        if !note.is_null()
+            && answer["success"] == true
+            && answer["data"]["agentInvoked"] != false
+            && let Some(path) = session.as_deref()
+        {
+            ctx.use_bot_chat_if(&self.tab, |entry| {
+                same_lane(entry) && entry.session_file.as_deref() == Some(path)
+            });
+        }
+        Ok(answer)
     }
 }
 

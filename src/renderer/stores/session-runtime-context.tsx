@@ -50,6 +50,8 @@ export function isSessionReplaced(response: RpcResponse): boolean {
 }
 
 export interface SessionRuntime {
+	/** A stored transcript has no tab to act on, even inside a live pane. */
+	readOnly?: true;
 	tabId: string;
 	command: TabCommand;
 	stores: Map<RuntimeStoreKey, StoreApi<unknown>>;
@@ -148,6 +150,15 @@ export function SessionRuntimeProvider({ runtime, children }: { runtime: Session
 
 export function useSessionRuntime(): SessionRuntime | null {
 	return useContext(SessionRuntimeContext);
+}
+
+/**
+ * Only live conversations can resolve files, device permissions and workspace panels.
+ * A stored transcript can show embedded content and external links. An empty or missing
+ * tab id on a workspace request can silently select the active tab or this computer.
+ */
+export function useWorkspaceAccess(): boolean {
+	return !useSessionRuntime()?.readOnly;
 }
 
 export function useRuntimeTabId(): string | null {

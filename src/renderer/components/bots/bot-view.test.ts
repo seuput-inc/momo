@@ -310,6 +310,113 @@ describe("a paired host's bot's chats", () => {
 	});
 	const projects = { projects: [], removed: [], worktrees: {} };
 
+	it.each([
+		["C:\\Chats\\A.jsonl", "c:/chats/a.jsonl", true],
+		["/private/tmp/a.jsonl", "/tmp/a.jsonl", false],
+	])("matches path aliases from %s on the owning computer (#881)", (previous, actual, windows) => {
+		const ada = bot("ada", {
+			device: "desk",
+			folder: "/bots/ada",
+			home: "thread_home",
+			sessions: ["thread_home", "thread_current"],
+			sessionAliases: { [previous]: "thread_current" },
+		});
+		const tab = {
+			id: "t",
+			device: ada.device,
+			cwd: ada.folder,
+			kind: "agent",
+			status: "ready",
+			unreadDone: false,
+			sessionPath: actual,
+		} as const;
+		expect(botTree(ada, [], { tabs: [tab] }, { windows }).chats.map(s => s.path)).toEqual(["thread_current"]);
+		expect(
+			botTree(
+				{ ...ada, sessionAliases: { thread_old: "thread_current" } },
+				[],
+				{ tabs: [{ ...tab, sessionPath: "THREAD_OLD" }] },
+				{ windows },
+			).chats,
+		).toHaveLength(2);
+	});
+
+	it("keeps only display information from an aliased file while the current file is missing (d9 #881)", () => {
+		const current = "/s/current.jsonl";
+		const old = {
+			...row("/s/old.jsonl", "/repo", { title: "Earlier", id: "old", sessionRef: "/s/old.jsonl" }),
+			viewPath: "/s/old.jsonl",
+			ownerTabId: "old-owner",
+			liveTabId: "old-tab",
+			liveRef: "momo-live:old",
+			backendKind: "codex",
+			historyOnly: true,
+		};
+		const ada = bot("ada", {
+			device: "desk",
+			folder: "/bots/ada",
+			sessions: [current],
+			sessionAliases: { [old.path]: current },
+		});
+		const [chat] = botTree(ada, [old], {}).chats;
+		expect(chat).toMatchObject({ path: current, id: current, cwd: ada.folder, device: ada.device, title: old.title });
+		for (const field of [
+			"sessionRef",
+			"viewPath",
+			"ownerTabId",
+			"liveTabId",
+			"liveRef",
+			"backendKind",
+			"historyOnly",
+		])
+			expect(chat).not.toHaveProperty(field);
+	});
+
+	it("keeps the live tab on a grouped row when the previous file is still indexed (#881)", () => {
+		const old = row("/s/older.jsonl", "/bots/ada", { title: "Earlier" });
+		const ada = bot("ada", {
+			device: "desk",
+			folder: old.cwd,
+			home: "thread_home",
+			sessions: ["thread_home", old.path],
+		});
+		const tab = {
+			id: "t",
+			device: ada.device,
+			cwd: ada.folder,
+			kind: "agent",
+			status: "ready",
+			unreadDone: false,
+			sessionPath: "thread_new",
+			title: "Now",
+		} as const;
+		expect(botTree(ada, [old], { tabs: [tab] }).chats).toHaveLength(2);
+		const moved = { ...ada, sessions: [ada.home!, tab.sessionPath], sessionAliases: { [old.path]: tab.sessionPath } };
+		expect(botTree(moved, [old], { tabs: [tab] }).chats).toMatchObject([
+			{ path: tab.sessionPath, liveTabId: tab.id, title: tab.title },
+		]);
+	});
+
+	it("draws a proven worker in the bot folder once and keeps an independent chat there (#881)", () => {
+		const home = "thread_home";
+		const worker = row("thread_worker", "/bots/ada", { openedBySession: home, title: "Checks" });
+		const other = row("thread_other", worker.cwd, { title: worker.title });
+		const link = { session: worker.path, openedBySession: home };
+		const ada = bot("ada", {
+			device: "desk",
+			folder: worker.cwd,
+			home,
+			sessions: [home, other.path],
+			workerLinks: [link, link],
+		});
+		const rows = [row(home, worker.cwd, { title: "Checks home" }), worker, other];
+		const tree = botTree(ada, rows, {});
+		expect(tree.chats.map(chat => chat.path)).toEqual([home, other.path]);
+		expect(tree.children.get(home)).toEqual([worker]);
+		expect(tree.all.filter(chat => chat.path === worker.path)).toHaveLength(1);
+		expect(botTree(ada, rows, {}, undefined, "Checks").chats).toContain(worker);
+	});
+
 	it("keeps registered native side chats when the host catalog omits bots, and merges a journal by its view path", () => {
 		const ada = bot("ada", {
 			device: "desk",

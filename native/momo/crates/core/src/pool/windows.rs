@@ -215,12 +215,19 @@ pub(crate) async fn spawn_page_tab(
             }
             if let Some(path) = &request.session_path
                 && let Some(result) = ctx
-                    .reopen_held_file(win, path, request.device.as_deref(), request.home)
+                    .reopen_held_file(
+                        win,
+                        path,
+                        request.device.as_deref(),
+                        request.home,
+                        !request.agent_opened,
+                    )
                     .await?
             {
                 return Ok(Some(result));
             }
             let fresh = request.session_path.is_none();
+            let user_reopen = !request.agent_opened && !fresh;
             let id = ctx
                 .open_window_tab(Acquire {
                     win,
@@ -246,6 +253,9 @@ pub(crate) async fn spawn_page_tab(
                 })
                 .await?;
             Ok(Some(id.map_or(Value::Null, |id| {
+                if user_reopen {
+                    ctx.use_bot_chat(&id);
+                }
                 let mut reply = json!({"tabId": id});
                 if neutral {
                     reply["cwd"] = json!(cwd);
@@ -269,7 +279,7 @@ pub(crate) async fn reopen_held_file(
     super::on_pool(id, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(None) };
-            ctx.reopen_held_file(win, &path, device.as_deref(), home)
+            ctx.reopen_held_file(win, &path, device.as_deref(), home, true)
                 .await
         })
     })
@@ -324,6 +334,7 @@ impl Ctx {
         path: &str,
         device: Option<&str>,
         home: bool,
+        user_open: bool,
     ) -> R<Option<Value>> {
         let owner = self.with(|pool| {
             pool.find_owner(device, path)
@@ -337,6 +348,9 @@ impl Ctx {
                 return Ok(None);
             }
             if self.attach_viewer(win, &tab).await? {
+                if user_open {
+                    self.use_bot_chat(&tab);
+                }
                 return Ok(Some(json!({"tabId": tab, "attached": true})));
             }
         }
@@ -494,7 +508,7 @@ impl Ctx {
             return Ok(self.restore_layout(win, layout).await? > 0);
         }
         let tab = &plan["tab"];
-        Ok(self
+        let opened = self
             .open_window_tab(Acquire {
                 win,
                 tab: tab_id.unwrap_or_default(),
@@ -506,8 +520,13 @@ impl Ctx {
                 placeholder: tab["placeholder"] == true,
                 ..Default::default()
             })
-            .await?
-            .is_some())
+            .await?;
+        if tab["sessionPath"].is_string()
+            && let Some(id) = &opened
+        {
+            self.use_bot_chat(id);
+        }
+        Ok(opened.is_some())
     }
 
     async fn open_window_tab(&self, mut args: Acquire) -> R<Option<String>> {
@@ -516,6 +535,30 @@ impl Ctx {
         }
         let id = args.tab.clone();
         Ok(self.acquire(args, None).await?.0.then_some(id))
+    }
+
+    /// Opening a chat and typing in it are separate actions. Keep the
+    /// existing restrictions on opens, including tabs with an opener.
+    fn use_bot_chat(&self, tab: &str) {
+        self.use_bot_chat_if(tab, |e| !Pool::is_worker(e));
+    }
+
+    /// A saved chat an agent reopened can have an opener. Only the original
+    /// creation flag proves that it is a worker (see host_tabs).
+    pub(super) fn use_bot_chat_if(&self, tab: &str, eligible: impl FnOnce(&Entry) -> bool) {
+        if self.out.id() != super::DESKTOP {
+            return;
+        }
+        if let Some((cwd, path)) = self.with(|pool| {
+            let e = pool.entry(tab)?;
+            if e.device.is_some() || e.hosted_view || e.agent_opened || !eligible(e) {
+                return None;
+            }
+            Some((e.cwd.clone()?, e.session_file.clone()?))
+        }) && let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT)
+        {
+            control.reopen_bot_chat(&cwd, &path);
+        }
     }
 
     pub(super) fn window_cwd(&self, win: i64) -> Option<String> {
@@ -1932,6 +1975,7 @@ pub(crate) async fn attach_catalog(win: i64, tab: String, owner: String) -> R<Va
             {
                 return Err(ended());
             }
+            ctx.use_bot_chat(&tab);
             Ok(json!({"tabId":tab,"attached":true}))
         })
     })
@@ -1954,7 +1998,7 @@ pub(crate) async fn attach_hosted(
             if !ctx.admit_window(win).await? {
                 return Ok(Value::Null);
             }
-            if let Some(result) = ctx.reopen_held_file(win, &path, None, false).await? {
+            if let Some(result) = ctx.reopen_held_file(win, &path, None, false, false).await? {
                 return Ok(result);
             }
             let tab = ctx.with(Pool::mint_tab_id);
@@ -2018,9 +2062,38 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
     };
     let denied = || Fault::new("invalid_params", "Invalid bot launch");
     let bot = launch["botId"].as_str().ok_or_else(denied)?;
-    let port = launch["botChatPort"].as_u64().ok_or_else(denied)?;
     let cwd = launch["cwd"].as_str().ok_or_else(denied)?;
     let path = launch["sessionPath"].as_str();
+    if let Some(tab) = launch["heldTabId"].as_str() {
+        let file = path.ok_or_else(denied)?;
+        if !home
+            || !ctx.admit_window(win).await?
+            || hosted(file)
+            || !ctx.with(|pool| {
+                pool.owner_entry(None, file).is_some_and(|e| {
+                    e.tab_id == tab
+                        && e.session_file.as_deref() == Some(file)
+                        && e.device.is_none()
+                        && !e.hosted_view
+                        && !e.agent_opened
+                        && !Pool::is_worker(e)
+                        && e.bot_chat_id.as_deref().is_none_or(|id| id == bot)
+                        && e.bot_chat_port.is_none()
+                        && e.cwd.as_deref().is_some_and(|folder| {
+                            crate::agentctl::runtime::same_bot_cwd(folder, cwd)
+                        })
+                })
+            })
+        {
+            return Ok(occupied());
+        }
+        return Ok(if ctx.attach_viewer(win, tab).await? {
+            json!({"tabId":tab,"attached":true,"cwd":cwd})
+        } else {
+            Value::Null
+        });
+    }
+    let port = launch["botChatPort"].as_u64().ok_or_else(denied)?;
     let pending = format!("bot:{port}:{bot}");
     let gate = ctx.open_gate(None, path.unwrap_or(&pending));
     let _guard = gate.lock().await;
@@ -2064,6 +2137,7 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
         }
         if current {
             return Ok(if ctx.attach_viewer(win, &tab).await? {
+                ctx.use_bot_chat(&tab);
                 json!({"tabId":tab,"attached":true,"cwd":cwd})
             } else {
                 Value::Null
@@ -2140,5 +2214,283 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
             ..Default::default()
         })
         .await?;
-    Ok(id.map_or(Value::Null, |id| json!({"tabId":id,"cwd":cwd})))
+    Ok(id.map_or(Value::Null, |id| {
+        if path.is_some() {
+            ctx.use_bot_chat(&id);
+        }
+        json!({"tabId":id,"cwd":cwd})
+    }))
+}
+
+#[cfg(test)]
+mod switched_bot_tests {
+    use super::*;
+    use crate::agentctl::{
+        runtime,
+        service::{self, desktop::PORT},
+    };
+    use crate::pool::{desktop_resume::test_desktop_without_omp, selection::tests::bot_control};
+    use crate::server::Events;
+
+    #[tokio::test]
+    async fn switched_bot_other_window_joins_unsaved_home_without_a_grant() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (dir, ctx) = test_desktop_without_omp();
+        let registry = crate::accounts::registry_for_dir(dir.path());
+        registry
+            .add_omp(crate::accounts::AddOmpRequest {
+                label: "work".into(),
+                mode: crate::accounts::OmpAddMode::Isolated,
+            })
+            .account
+            .unwrap();
+        ctx.with(|pool| pool.accounts_override = Some(registry));
+        let cwd = dir.path().to_str().unwrap();
+        let [a, b] = ["original", "unsaved"].map(|name| {
+            dir.path()
+                .join(format!("{name}.jsonl"))
+                .display()
+                .to_string()
+        });
+        let (events, _tx, _rx) = Events::capture();
+        let ctl = bot_control(&events, 98222, dir.path(), &a);
+        let _rt = runtime::start(
+            ctl.clone(),
+            98222,
+            runtime::RuntimeConfig {
+                sweep_ms: 0,
+                ..Default::default()
+            },
+        );
+        ctl.switched_home(cwd, &a, &b, None).unwrap();
+        ctx.with(|p| {
+            p.windows.entry(6).or_default();
+            p.windows.entry(7).or_default();
+            p.entry_mut("held").unwrap().cwd = Some(cwd.to_owned());
+        });
+        ctx.register_session_file("held", &b).await.unwrap();
+        let snapshot = |file: &str| {
+            json!({"tabs":[{"tabId":"held","cwd":cwd,"sessionPath":file,"status":"ready"}]})
+                .to_string()
+        };
+        std::fs::write(&a, "").unwrap();
+        service::test_register(PORT, ctl.clone());
+        let launch = || runtime::bot_chat_launch(98222, "ada".into(), Some(b.clone()));
+        let mut revision = 0;
+        let mut publish = |file: &str| {
+            revision += 1;
+            crate::ports::apply_state(ctl.host.port(), revision, &snapshot(file)).unwrap();
+        };
+        // Each order begins with B held by window 6, before it has a file.
+        for index in 0..24 {
+            let mut actions = vec!["snapshot", "other window", "agent", "other bot"];
+            let mut permutation = index;
+            while !actions.is_empty() {
+                let n = actions.len();
+                match actions.remove(permutation % n) {
+                    "snapshot" => {
+                        publish(&a);
+                        ctl.observe_bots();
+                    }
+                    "other window" => {
+                        publish(&b);
+                        let home = ctl.open_home_chat("ada", false).await.unwrap();
+                        assert_eq!(home["path"], b);
+                        let held = launch().unwrap();
+                        assert!(held.get("botChatPort").is_none());
+                        let answer = open_bot_in(Some(ctx.clone()), 7, held, true).await.unwrap();
+                        assert_eq!(answer["tabId"], "held");
+                        assert_eq!(answer["attached"], true);
+                        ctx.with(|p| {
+                            assert_eq!(p.entries.len(), 1);
+                            let held = p.entry("held").unwrap();
+                            assert!(held.shown_in(7));
+                            assert!(held.bot_chat_id.is_none() && held.bot_chat_port.is_none());
+                        });
+                    }
+                    "agent" => agent_opens(&ctx, cwd, &a).await,
+                    "other bot" => {
+                        ctl.bots().add(crate::agentctl::journal::bots::BotRecord {
+                            id: "other".into(),
+                            name: "Other".into(),
+                            folder: "elsewhere".into(),
+                            sessions: vec![a.clone()],
+                            ..Default::default()
+                        });
+                        assert!(ctl.bots_state()["bots"][0].get("sessionAliases").is_none());
+                    }
+                    _ => unreachable!(),
+                }
+                permutation /= n;
+                let bot = ctl.bot_named("ada").unwrap();
+                assert_eq!(bot.sessions, std::slice::from_ref(&b), "order {index}");
+                assert_eq!(bot.superseded_sessions.len(), 1, "order {index}");
+                assert_eq!(bot.superseded_sessions[&a], b);
+                assert!(bot.chat_pins.is_empty());
+            }
+            ctl.bots().remove("other").unwrap();
+            assert!(ctx.detach_viewer(7, "held").await.unwrap());
+        }
+        publish(&b);
+        let held = launch().unwrap();
+        // Neither a stale owner nor a different bot can turn this into a launch or a viewer.
+        let refused = |home| open_bot_in(Some(ctx.clone()), 7, held.clone(), home);
+        assert_eq!(
+            refused(false).await.unwrap()["refusal"],
+            "bot-chat-occupied"
+        );
+        ctx.with(|p| p.entry_mut("held").unwrap().bot_chat_id = Some("other".into()));
+        assert_eq!(refused(true).await.unwrap()["refusal"], "bot-chat-occupied");
+        ctx.with(|p| p.entry_mut("held").unwrap().bot_chat_id = None);
+        ctl.bots().add(crate::agentctl::journal::bots::BotRecord {
+            id: "other".into(),
+            name: "Other".into(),
+            folder: "elsewhere".into(),
+            sessions: vec![b.clone()],
+            ..Default::default()
+        });
+        assert_eq!(launch().unwrap_err().code, "bot_chat_unavailable");
+        ctx.register_session_file("held", &a).await.unwrap();
+        assert_eq!(refused(true).await.unwrap()["refusal"], "bot-chat-occupied");
+        assert!(!ctx.with(|p| p.entry("held").unwrap().shown_in(7)));
+        assert!(!std::path::Path::new(&b).exists());
+        service::test_unregister(PORT);
+        ctl.host.port().close();
+    }
+
+    async fn agent_opens(ctx: &Ctx, cwd: &str, a: &str) {
+        // The desktop callback sets the parent only after the shared acquire returns.
+        let tab = ctx
+            .open_window_tab(Acquire {
+                win: 6,
+                cwd: cwd.into(),
+                session_path: Some(a.into()),
+                kind: "agent".into(),
+                defer_start: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        ctx.set_tab_opener(&tab, Some("held")).await.unwrap();
+        ctx.release(&tab).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn switched_bot_agent_acquire_before_set_opener_keeps_alias() {
+        check_passive_open(false).await;
+    }
+
+    #[tokio::test]
+    async fn switched_bot_owned_refusal_keeps_alias() {
+        check_passive_open(true).await;
+    }
+
+    async fn check_passive_open(refused: bool) {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (dir, ctx) = test_desktop_without_omp();
+        let cwd = dir.path().to_str().unwrap();
+        let [a, b] = ["original", "current"].map(|name| {
+            dir.path()
+                .join(format!("{name}.jsonl"))
+                .display()
+                .to_string()
+        });
+        for path in [&a, &b] {
+            std::fs::write(path, "").unwrap();
+        }
+        let (events, _tx, _rx) = Events::capture();
+        let ctl = bot_control(&events, PORT, dir.path(), &a);
+        ctl.switched_home(cwd, &a, &b, None).unwrap();
+        ctx.with(|p| {
+            p.windows.entry(6).or_default();
+            p.entry_mut("held").unwrap().cwd = Some(cwd.to_owned());
+        });
+        service::test_register(PORT, ctl.clone());
+        if refused {
+            ctx.register_session_file("held", &a).await.unwrap();
+            let result = ctx
+                .reopen_held_file(6, &a, None, false, true)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(result["refusal"], "owned");
+        } else {
+            agent_opens(&ctx, cwd, &a).await;
+        }
+        let bot = ctl.bot_named("ada").unwrap();
+        assert_eq!(bot.sessions, std::slice::from_ref(&b));
+        assert_eq!(bot.superseded_sessions[&a], b);
+        if refused {
+            // A successful control attachment is also passive. Only the person's
+            // subsequent successful open of A can split it back out.
+            ctx.with(|p| {
+                p.windows.entry(7).or_default();
+            });
+            for user in [false, true] {
+                let result = ctx
+                    .reopen_held_file(7, &a, None, true, user)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(result["attached"], true);
+                let bot = ctl.bot_named("ada").unwrap();
+                assert_eq!(bot.sessions.len(), if user { 2 } else { 1 });
+                assert_eq!(bot.superseded_sessions.is_empty(), user);
+                assert!(ctx.detach_viewer(7, "held").await.unwrap());
+            }
+        }
+        service::test_unregister(PORT);
+        ctl.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn switched_bot_buffered_start_does_not_reopen_the_next_lanes_session() {
+        use crate::pool::page;
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let (dir, ctx) = test_desktop_without_omp();
+        let cwd = dir.path().to_str().unwrap();
+        let [a, b] = ["a", "b"].map(|name| {
+            dir.path()
+                .join(format!("{name}.jsonl"))
+                .display()
+                .to_string()
+        });
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let ctl = bot_control(&events, PORT, dir.path(), &a);
+        ctl.switched_home(cwd, &a, &b, None).unwrap();
+        service::test_register(PORT, ctl.clone());
+        ctx.with(|pool| {
+            let e = pool.entry_mut("held").unwrap();
+            e.cwd = Some(cwd.into());
+            e.session_file = Some(b.clone());
+        });
+        ctx.name_lane("held", Some("before".into()));
+        page::lane_event(
+            "before",
+            "sidecar.frame",
+            json!({"frame":{"type":"agent_start"}}),
+            None,
+            true,
+            &events,
+        );
+        page::lane_event(
+            "before",
+            "sidecar.frame",
+            json!({"frame":{"type":"message_end","message":{"role":"user","content":"old input"}}}),
+            None,
+            true,
+            &events,
+        );
+        page::flush_lane("before");
+        ctx.name_lane("held", Some("after".into()));
+        ctx.with(|pool| pool.entry_mut("held").unwrap().session_file = Some(a.clone()));
+        crate::hub::run_here();
+        let bot = ctl.bot_named("ada").unwrap();
+        ctx.name_lane("held", None);
+        service::test_unregister(PORT);
+        ctl.host.port().close();
+        assert_eq!(bot.sessions, std::slice::from_ref(&b));
+        assert_eq!(bot.superseded_sessions[&a], b);
+    }
 }

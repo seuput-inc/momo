@@ -6,9 +6,11 @@ const tabsState = vi.hoisted(() => ({
 		kind: string;
 		cwd: string;
 		sessionPath?: string;
+		sessionId?: string;
 		device?: string;
 		status?: string;
 		needsAccount?: boolean;
+		shared?: boolean;
 	}[],
 	openTab: vi.fn(async (_args: unknown) => "opened" as string | null),
 }));
@@ -45,6 +47,85 @@ describe("openBotHome", () => {
 		tabsState.openTab.mockClear();
 		focusSessionTab.mockClear();
 		botsState.bots = [];
+	});
+
+	it("asks the host for home when only an alias is open and focuses an exact native ID without a path (#881)", async () => {
+		const bot = {
+			id: "b1",
+			folder: "/bot",
+			home: "thread_home",
+			sessions: ["thread_home", "thread_side"],
+			sessionAliases: { thread_new: "thread_home" },
+		};
+		tabsState.tabs = [
+			{ id: "home", kind: "agent", cwd: bot.folder, sessionPath: "thread_new" },
+			{ id: "side", kind: "agent", cwd: bot.folder, sessionId: "thread_side" },
+		];
+		expect(await openBotHome(bot)).toBe("opened");
+		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith({
+			cwd: bot.folder,
+			localBot: bot.id,
+			botHome: { id: bot.id, rotate: false },
+		});
+		expect(await openBotChat(bot, "thread_side")).toBe("side");
+		expect(focusSessionTab).toHaveBeenCalledExactlyOnceWith("side");
+	});
+
+	it("keeps a directly selected earlier chat separate from its registered replacement (#881)", async () => {
+		const bot = {
+			id: "b1",
+			device: "far",
+			folder: "/bot",
+			home: "thread_home",
+			sessions: ["thread_home", "thread_B"],
+			sessionAliases: { thread_A: "thread_B" },
+		};
+		tabsState.tabs = [{ id: "held", device: "far", kind: "agent", cwd: bot.folder, sessionPath: "thread_A" }];
+		expect(await openBotChat(bot, "thread_B")).toBe("opened");
+		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ sessionPath: "thread_B", device: "far", botHome: { id: "b1", rotate: false } }),
+		);
+		expect(await openBotChat(bot, "thread_A")).toBe("held");
+		expect(focusSessionTab).toHaveBeenCalledExactlyOnceWith("held");
+		tabsState.tabs = [{ id: "current", device: "far", kind: "agent", cwd: bot.folder, sessionPath: "thread_B" }];
+		expect(await openBotChat(bot, "thread_A")).toBe("opened");
+		expect(tabsState.openTab).toHaveBeenLastCalledWith({
+			cwd: bot.folder,
+			kind: "agent",
+			device: "far",
+			sessionPath: "thread_A",
+		});
+	});
+
+	it("opens a paired worker under a bot chat as the worker itself (#881)", async () => {
+		const bot = { id: "b1", device: "far", folder: "/bot", home: "thread_home", sessions: ["thread_home"] };
+		await openBotChat(bot, "thread_worker");
+		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith({
+			cwd: bot.folder,
+			kind: "agent",
+			sessionPath: "thread_worker",
+			device: "far",
+		});
+	});
+
+	it("opens the requested file when no host alias links it to a shared tab (#881)", async () => {
+		const bot = { id: "b1", folder: "/bot", home: "thread_home", sessions: ["thread_home", "/s/old.jsonl"] };
+		tabsState.tabs = [
+			{
+				id: "moving",
+				kind: "agent",
+				cwd: bot.folder,
+				shared: true,
+				sessionPath: "thread_B",
+			},
+		];
+		await openBotChat(bot, "/s/old.jsonl");
+		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith({
+			localBot: bot.id,
+			cwd: bot.folder,
+			kind: "agent",
+			sessionPath: "/s/old.jsonl",
+		});
 	});
 
 	it("focuses a paired bot's home tab already open without asking its host's homeChat", async () => {

@@ -107,7 +107,17 @@ import { isTabFailed, tabSignalPresentation } from "../../../lib/tab-signal";
 import { chromePlatform } from "../../../lib/window-chrome";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
 import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
-import { botOfFolder, botOfSession, ensureBots, listedBotItems, useBotsStore } from "../../../stores/bots";
+import {
+	botChatReplaced,
+	botOfFolder,
+	botOfSession,
+	currentBotChat,
+	editingBotChat,
+	ensureBots,
+	hasBotChatAlias,
+	listedBotItems,
+	useBotsStore,
+} from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { ensureClosedChildren, useClosedChildrenStore } from "../../../stores/closed-children";
@@ -252,7 +262,7 @@ import { useSidebarListMotion } from "./use-sidebar-list-motion";
  * Live-only rows (`liveTabId` set) have no transcript file yet: nothing to
  * rename, pin, or delete.
  */
-type SidebarSession = RowSession;
+type SidebarSession = RowSession & { workerBot?: BotRecord };
 
 function sessionRowKey(session: SessionInfo) {
 	return session.device ? `device-session:${session.device}:${session.path}` : `session:${session.path}`;
@@ -261,21 +271,23 @@ function sessionRowKey(session: SessionInfo) {
 /** Let Collapse mount the chat rows. A folded bot only needs its summary. */
 function LocalBotChats({
 	bot,
+	editingPath,
 	chats,
 	workers,
 	renderRow,
 }: {
 	bot: BotRecord;
+	editingPath?: string;
 	chats: readonly SidebarSession[];
 	workers?: ReadonlyMap<string, readonly SidebarSession[]>;
 	renderRow: (session: SidebarSession, nested: boolean, variant?: BotRecord) => ReactNode;
 }) {
 	return chats.map(session => (
-		<Fragment key={session.sessionRef ?? session.path}>
+		<Fragment key={sameSessionPath(editingPath, session.path) ? "bot-rename:" : (session.sessionRef ?? session.path)}>
 			{renderRow(session, true, bot)}
 			{workers?.has(session.path) && (
 				<div className="pl-3" data-bot-worker-rows={session.path}>
-					{workers.get(session.path)?.map(worker => renderRow(worker, true))}
+					{workers.get(session.path)?.map(worker => renderRow({ ...worker, workerBot: bot }, true))}
 				</div>
 			)}
 		</Fragment>
@@ -548,7 +560,13 @@ export function Sidebar({
 	// clicks only queue it: the dialog names the target and states the
 	// consequence before anything is removed.
 	const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
-	const [renamingSessionKey, setRenamingSessionKey] = useState<string | null>(null);
+	const [rename, setRename] = useState<{
+		key: string;
+		initialName: string;
+		chat?: { bot: BotRecord; path: string };
+		failedName?: string;
+	} | null>(null);
+	const renamingSessionKey = rename?.chat ? null : (rename?.key ?? null);
 	const [renameDraft, setRenameDraft] = useState("");
 	const [groupMenu, setGroupMenu] = useState<{ anchor: ContextMenuAnchor; group: WorkspaceGroup } | null>(null);
 	const [sessionMenu, setSessionMenu] = useState<{ anchor: ContextMenuAnchor; session: SidebarSession } | null>(null);
@@ -1032,14 +1050,26 @@ export function Sidebar({
 	// This computer's projects and its bots' trees by the one projection a paired device's section of it uses
 	// (`sidebarBotProjection`): a bot's folder is no project (its chats list under the bot in the Bots section), and a
 	// worker leaves its project only while the Bots section draws it under its bot's chat.
+	const closedTabs = useTabsStore(s => s.closedTabs);
 	const localBotFacts = useMemo<BotTreeFacts>(
 		() => ({
 			archived: archivedSessions,
+			tabs: profileTabs,
+			closedTabs,
+			summaries: summaryByPath,
 			...(projectList.gone ? { gone: projectList.gone } : {}),
 			...(projectList.botsRoot ? { botsRoot: projectList.botsRoot } : {}),
 			sessionParents,
 		}),
-		[archivedSessions, projectList.gone, projectList.botsRoot, sessionParents],
+		[
+			archivedSessions,
+			profileTabs,
+			closedTabs,
+			summaryByPath,
+			projectList.gone,
+			projectList.botsRoot,
+			sessionParents,
+		],
 	);
 	const botProjection = useMemo(
 		() =>
@@ -1252,12 +1282,15 @@ export function Sidebar({
 				? { ...session, cwd: recordedCwd }
 				: session;
 		const owner = tabForSession(session);
-		// Registered local bot chats route through the bot-chat entry point when unopened, dormant
-		// (`asleep`), or shared/hosted — even if that shared tab is currently active — so Main adjudicates
-		// ownership and gives them a dedicated bot lane. Unregistered sessions fall through to ordinary tab open.
-		const localBot =
-			reopened.device === undefined && !webRuntime() ? botOfSession(localBots, reopened.path) : undefined;
-		if (localBot && !isOwnedLocalBotTab(owner)) {
+		// The web host resolves a native bot ID through the bot service too. Ordinary spawn and
+		// switching an empty tab cannot claim a bot journal. Desktop also adjudicates shared/asleep tabs.
+		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
+		// A grouped row may carry the previous chat's liveTabId. Let the launcher check the exact path.
+		if (
+			localBot &&
+			((owner && !sameSessionPath(owner.sessionPath, reopened.path) && hasBotChatAlias(localBot, reopened.path)) ||
+				(webRuntime() ? !owner && isNativeSessionId(reopened.path) : !isOwnedLocalBotTab(owner)))
+		) {
 			logSelection(
 				{
 					list: "local",
@@ -1428,25 +1461,59 @@ export function Sidebar({
 		}
 	};
 
-	const startRename = (session: SessionInfo) => {
+	const startRename = (session: SidebarSession, bot?: BotRecord) => {
 		if (!session.device && botRows.isHome(session.path)) return;
-		setRenameDraft(sessionDisplayTitle(session, ""));
-		setRenamingSessionKey(sessionRowKey(session));
+		const owner = bot ?? session.workerBot;
+		if (owner && botChatReplaced(owner, session.path))
+			return toast({ variant: "error", message: t("sidebar.renameFailed") });
+		const initialName = sessionDisplayTitle(session, "");
+		setRenameDraft(initialName);
+		setRename({ key: sessionRowKey(session), initialName, chat: bot && { bot, path: session.path } });
 	};
 	const chatMenu = useBotChatMenu(startRename);
-	const commitRename = (session: SessionInfo, tabId: string | undefined, value: string) => {
-		setRenamingSessionKey(null);
+	const commitRename = (
+		session: SidebarSession,
+		tabId: string | undefined,
+		value: string,
+		via: "enter" | "blur",
+		bot?: BotRecord,
+	) => {
 		const name = value.trim();
-		if (!name || name === session.title) return;
+		if (!rename) return;
+		const changed = name && name !== rename.initialName.trim();
+		const target =
+			bot && rename.chat && currentBotChat(rename.chat.bot, rename.chat.path, { editingPath: session.path });
+		if (
+			changed &&
+			((bot && (!target || target.home)) || (session.workerBot && botChatReplaced(session.workerBot, session.path)))
+		) {
+			if (via === "enter" || rename.failedName !== name) {
+				setRename({ ...rename, failedName: name });
+				toast({ variant: "error", message: t("sidebar.renameFailed") });
+			}
+			return;
+		}
+		if (via === "enter") refocusRow.current = { key: sessionRowKey(session) };
+		setRename(null);
+		if (!changed) return;
 		void sessionListFeed("global", session.device)
-			.renameSession(session.path, name)
+			.renameSession(target?.path ?? session.path, name)
 			.then(() => {
 				// The owning tab's store — a split pane or the focused one — so a
 				// running session's own title bar follows without waiting for a refresh.
-				const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");
-				if (store?.getState().sessionId === session.id) store.setState({ sessionName: name });
+				const store = sessionRuntimeStore<SessionStore>((target ? target.tab?.id : tabId) ?? null, "session");
+				if (store?.getState().sessionId === (target?.tab?.sessionId ?? session.id))
+					store.setState({ sessionName: name });
 			})
 			.catch(error => toastError({ title: t("sidebar.renameFailed"), error }));
+	};
+
+	// A local worker uses the ordinary session dialog, including its Stop and delete action.
+	const workerReplaced = (session: SidebarSession) => {
+		if (!session.workerBot || !botChatReplaced(session.workerBot, session.path)) return false;
+		setPendingDelete(null);
+		toast({ variant: "error", message: t("bots.chats.deleteFailed") });
+		return true;
 	};
 
 	/**
@@ -1454,24 +1521,27 @@ export function Sidebar({
 	 * runs): one action stops every turn on the session (main answers once their runs ended) and runs the same
 	 * delete again, which the person already confirmed.
 	 */
-	const refuseRunning = (session: SessionInfo) => {
+	const refuseRunning = (session: SidebarSession) => {
 		setPendingDelete(null);
 		toast({
 			variant: "warning",
 			message: t("sidebar.menu.taskRunning"),
 			action: {
 				label: t("sidebar.stopAndDelete"),
-				run: () =>
+				run: () => {
+					if (workerReplaced(session)) return;
 					void window.omp.sessions.stop(session.path, undefined).then(
 						() => confirmDeleteSession(session),
 						error => toastError({ title: t("sidebar.stopFailed"), error }),
-					),
+					);
+				},
 			},
 			durationMs: 15_000,
 		});
 	};
 
-	const confirmDeleteSession = async (session: SessionInfo) => {
+	const confirmDeleteSession = async (session: SidebarSession) => {
+		if (workerReplaced(session)) return;
 		if (botRows.isHome(session.path)) {
 			setPendingDelete(null);
 			return;
@@ -1497,6 +1567,7 @@ export function Sidebar({
 				return;
 			}
 			// Main waits for that tab's omp to exit, then deletes the stored file (session-mutations.ts).
+			if (workerReplaced(session)) return;
 			await deleteSession(session.path, nativeOwner);
 			if (neighbor) refocusRow.current = { key: neighbor, leaving };
 			setPendingDelete(null);
@@ -1795,7 +1866,7 @@ export function Sidebar({
 	// neighbor; the confirm dialog hands focus back to the row it is removing).
 	useEffect(() => {
 		const pending = refocusRow.current;
-		if (!pending || renamingSessionKey !== null || renamingGroupCwd !== null || pendingDelete !== null) return;
+		if (!pending || rename !== null || renamingGroupCwd !== null || pendingDelete !== null) return;
 		refocusRow.current = null;
 		const active = document.activeElement;
 		const leaving = active instanceof HTMLElement && active.dataset.rovingItem === pending.leaving;
@@ -1859,30 +1930,33 @@ export function Sidebar({
 			statusLabel,
 		};
 	};
-	const renderRenameField = (session: SidebarSession, key: string, tabId: string | undefined, indent: string) => (
+	const renderRenameField = (
+		session: SidebarSession,
+		key: string,
+		tabId: string | undefined,
+		indent: string,
+		bot?: BotRecord,
+	) => (
 		<div
 			className={cx("omp-sidebar-session-rename grid content-center py-0.5 pr-1", indent)}
 			data-flip-key={`session:${session.path}`}
-			key={session.sessionRef ?? session.path}
+			key={bot ? rename?.key : (session.sessionRef ?? session.path)}
 		>
 			<SidebarRenameField
 				onCancel={() => {
 					refocusRow.current = { key };
-					setRenamingSessionKey(null);
+					setRename(null);
 				}}
 				onChange={setRenameDraft}
-				onCommit={(value, via) => {
-					if (via === "enter") refocusRow.current = { key };
-					commitRename(session, tabId, value);
-				}}
+				onCommit={(value, via) => commitRename(session, tabId, value, via, bot)}
 				onGenerated={title => {
 					// The omp saved it: show it in the owning tab's title bar and close the field.
 					const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");
 					if (store?.getState().sessionId === session.id) store.setState({ sessionName: title });
-					setRenamingSessionKey(null);
+					setRename(null);
 					refocusRow.current = { key };
 				}}
-				tabId={tabId}
+				tabId={bot ? currentBotChat(bot, session.path)?.tab?.id : tabId}
 				value={renameDraft}
 			/>
 		</div>
@@ -2506,8 +2580,11 @@ export function Sidebar({
 		const canRename = !homeChat && (bot ? canRenameBotChat(session.path, !!tab) : indexed);
 		const deletable = !homeChat && (indexed || canDeleteSessionRow(session.path, tab)) && !busy;
 		const tabIndex = -1;
-		if (!homeChat && renamingSessionKey === key)
-			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1");
+		if (
+			!homeChat &&
+			(bot ? sameSessionPath(editingBotChat(bot, rename?.chat), session.path) : renamingSessionKey === key)
+		)
+			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1", bot);
 		// What a session in a linked worktree is for (parallel work, a branch): its tooltip and
 		// screen-reader text say it. git's answer, else (a worktree being made) the tab's binding.
 		const chat = session.kind === "chat";
@@ -2653,7 +2730,7 @@ export function Sidebar({
 									if (moveSession(session, event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
 								} else if (event.key === "F2" && canRename) {
 									event.preventDefault();
-									startRename(session);
+									startRename(session, bot);
 								} else if (event.key === "Delete" && deletable) {
 									event.preventDefault();
 									if (bot) chatMenu.askDelete({ bot, path: session.path, title });
@@ -2959,7 +3036,9 @@ export function Sidebar({
 				const showHome = byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase());
 				const shown = tree?.chats ?? [];
 				const homeMissing = showHome && !shown.some(session => botRows.isHome(session.path));
-				if (!showHome && (bot.device || shown.length === 0)) return [];
+				const remote = bot.device && showHome;
+				const previous = chatMenu.matches(bot, bot.device ? (botHostLists.get(bot.device) ?? []) : sessions, query);
+				if (!showHome && !previous.length && (bot.device || shown.length === 0)) return [];
 				const chats: BotChatFacts[] = all.map(session => {
 					const state = sessionRowState(session);
 					return {
@@ -2985,13 +3064,16 @@ export function Sidebar({
 						: undefined,
 					bot.device ? botHostLists.get(bot.device) : undefined,
 				);
+				const editingPath = editingBotChat(bot, rename?.chat);
 				return [
 					{
 						bot,
 						facts: botFacts(bot, chats, needing, busyElsewhere),
-						chats: bot.device ? (
-							<Suspense fallback={null}>
+						chats: remote ? (
+							<Suspense fallback={previous}>
+								{previous}
 								<RemoteBotChats
+									editingPath={editingPath}
 									onMenu={chatMenu.open}
 									bot={bot}
 									selectionOf={selectionOf}
@@ -2999,14 +3081,13 @@ export function Sidebar({
 									renameField={(session, tabId) => {
 										const row = { ...session, device: bot.device };
 										const key = sessionRowKey(row);
-										return renamingSessionKey === key
-											? renderRenameField(row, key, tabId, "omp-sidebar-session-rename-nested")
-											: null;
+										return renderRenameField(row, key, tabId, "omp-sidebar-session-rename-nested", bot);
 									}}
 								/>
 							</Suspense>
 						) : (
 							<>
+								{previous}
 								{homeMissing && (
 									<BotHomeRow
 										bot={bot}
@@ -3014,10 +3095,17 @@ export function Sidebar({
 										onMenu={anchor => chatMenu.open({ anchor, bot, session: null })}
 									/>
 								)}
-								<LocalBotChats bot={bot} chats={shown} workers={tree?.children} renderRow={renderSessionRow} />
+								<LocalBotChats
+									editingPath={editingPath}
+									bot={bot}
+									chats={shown}
+									workers={tree?.children}
+									renderRow={renderSessionRow}
+								/>
 							</>
 						),
-						chatCount: bot.device ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing),
+						chatCount:
+							previous.length + (remote ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing)),
 						current: currentBot === bot,
 					},
 				];

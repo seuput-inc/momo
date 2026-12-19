@@ -640,7 +640,9 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         let mut descriptor = pool::PageTab {
             backend: resume_handle.as_ref().map(|h| h.backend),
             resume_handle,
-            agent_opened: opener.is_some() && path.is_none(),
+            // A stored chat is opened by control even before its parent is bound.
+            // Only fresh tabs inherit this as a worker flag on the entry.
+            agent_opened: opener.is_some() || path.is_some(),
             cwd: folder,
             session_path: path.map(str::to_owned),
             device: device.map(str::to_owned),

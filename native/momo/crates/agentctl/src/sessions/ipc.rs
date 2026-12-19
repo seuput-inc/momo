@@ -1039,6 +1039,90 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn switched_bot_files_keep_independent_listing_search_visibility_and_deletion() {
+        use crate::agentctl::journal::bots::Bots;
+        use std::fs;
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().canonicalize().unwrap();
+        let root = profile.join("sessions");
+        let cwd = profile.join("custom");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        let [a, b] = ["original", "replacement"].map(|id| {
+            let file = root.join(format!("{id}.jsonl"));
+            let header = json!({"type":"session","id":id,"cwd":cwd});
+            let message = json!({"type":"message","message":{"role":"user","content":id}});
+            fs::write(&file, format!("{header}\n{message}\n")).unwrap();
+            file.display().to_string()
+        });
+        let file = profile.join("bots.json");
+        // Start from a registry without switch records.
+        fs::write(
+            &file,
+            json!([{"id":"ada","name":"Ada","folder":cwd,"home":a,"sessions":[a]}]).to_string(),
+        )
+        .unwrap();
+        let mut bots = Bots::new(Some(file.clone()));
+        bots.change_peer("ada", |bot| {
+            bot.continue_session(&a, &b);
+            bot.home = Some(b.clone());
+        })
+        .unwrap();
+        let index = "switch-files";
+        let config = Binding {
+            profile: Some(profile.clone()),
+            sessions_root: Some(root.clone()),
+            index: Some(index.into()),
+            bots: Some(json!({"root":profile.join("bots"),"file":file})),
+            stock_request: Some(|method, params| {
+                let path = PathBuf::from(params["sessionPath"].as_str().unwrap());
+                if method == "sessions.delete" {
+                    fs::remove_file(path).map_err(Fault::io)?;
+                    return Ok(Value::Null);
+                }
+                assert_eq!(method, "sessions.messages");
+                Ok(json!([{"content":path.file_stem().unwrap().to_str().unwrap()}]))
+            }),
+            ..Default::default()
+        };
+        let rows =
+            json!([{"id":"original","path":a,"cwd":cwd},{"id":"replacement","path":b,"cwd":cwd}]);
+        let reply = super::super::listed(
+            serde_json::from_value(
+                json!({"index":index,"bots":config.bots,"root":root,"rows":rows}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let shown: Value = serde_json::from_str(reply.result.get()).unwrap();
+        let search = |paths: Value| {
+            super::super::search_listed(
+                serde_json::from_value(json!({"index":index,"paths":paths,"query":"original"}))
+                    .unwrap(),
+                Scope::detached(),
+            )
+        };
+        let hits = serde_json::to_value(search(json!([a, b])).await.unwrap()).unwrap();
+        let restricted = search(json!([b])).await.unwrap();
+        let mut owner = ctx();
+        owner.user_data = Some(profile.clone());
+        let previous = INDEX.relock().replace(config);
+        let hidden = messages(owner.clone(), &a, vec![a.clone()]).await;
+        let visible = messages(owner, &b, vec![]).await;
+        let removed = worker_delete(&profile, json!({"sessionPath":b})).await;
+        *INDEX.relock() = previous;
+        assert_eq!(shown["listed"].as_array().unwrap().len(), 2);
+        assert_eq!(hits[0]["path"], a);
+        assert!(restricted.is_empty());
+        assert_eq!(hidden.unwrap_err().code, "session_hidden");
+        assert_eq!(visible.unwrap(), json!([{"content":"replacement"}]));
+        removed.unwrap();
+        assert!(PathBuf::from(a).exists());
+        assert!(!PathBuf::from(b).exists());
+    }
+
+    #[tokio::test]
     async fn paired_tab_opens_stock_chats_in_the_owners_omp_account() {
         use std::path::Path;
 

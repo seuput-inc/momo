@@ -52,6 +52,7 @@ import { rateRecall, recallRatedKey, useRecallRate } from "../../lib/recall-rate
 import { revealAndFocus } from "../../lib/reveal-focus";
 import { asArray } from "../../lib/wire-value";
 import { useMemoryPageStore } from "../../stores/memory-page";
+import { useWorkspaceAccess } from "../../stores/session-runtime-context";
 import { useUiStore } from "../../stores/ui";
 import { pageMayUse } from "../../web/runtime";
 import {
@@ -78,7 +79,7 @@ import { useDeliveryCuts } from "./work/use-restart-cuts";
 import { agentResultSummary } from "./work/work-view";
 
 /** customTypes with a dedicated card (the TUI dispatch set). */
-const CARD_TYPES: Record<string, true> = {
+export const CARD_TYPES: Record<string, true> = {
 	advisor: true,
 	"async-result": true,
 	"launch-completion": true,
@@ -790,6 +791,7 @@ function RecallRow({
 	const target = item.scope ?? scope;
 	const rateKey = target && path ? recallRatedKey(timestamp, target, path) : "";
 	const rate = useRecallRate(rateKey);
+	const workspace = useWorkspaceAccess();
 	const canRate = pageMayUse("host-admin");
 	const when = item.at ? new Date(item.at) : null;
 	const date =
@@ -817,7 +819,7 @@ function RecallRow({
 					{excerpt}
 				</p>
 			)}
-			{target && path && (
+			{target && path && workspace && (
 				<div className="flex flex-wrap items-center gap-x-2" style={{ "--hit-gap-x": "4px" } as CSSProperties}>
 					<Button
 						data-memory-recall-open

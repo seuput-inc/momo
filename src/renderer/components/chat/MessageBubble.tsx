@@ -26,7 +26,7 @@ import { PREVIEW_SCROLL_LG } from "../../lib/preview";
 import { promptDisplayText, readAgentPrompt, readMailPrefix, withoutLaneWrappers } from "../../lib/prompt-text";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useSessionStore } from "../../stores/session";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
 import { toast, toastError } from "../../stores/toast";
 import { toolEntryKey } from "../../stores/tools";
 import {
@@ -156,6 +156,7 @@ const CONTEXT_CARD_CLASS =
 function ExecutionBubble({ message }: { message: AgentMessage }) {
 	const t = useT();
 	const rpc = useTabRpc();
+	const readOnly = useSessionRuntime()?.readOnly;
 	// Local placeholder appended by the composer while a `!` bash or `$` eval
 	// is in flight (use-composer-submit): Cancel stops it the way stock's Esc
 	// does (abortBash / abortEval); the hydrated transcript record replaces it.
@@ -184,7 +185,7 @@ function ExecutionBubble({ message }: { message: AgentMessage }) {
 						<Badge dot={running} pulse={running} variant={running ? "info" : failed ? "error" : "success"}>
 							{status}
 						</Badge>
-						{running && (
+						{running && !readOnly && (
 							<Button
 								disabled={abortSent}
 								onClick={() => {
@@ -652,6 +653,7 @@ export const MessageBubble = memo(function MessageBubble({
 	const showTokenUsage = useDisplayPreference("showTokenUsage");
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
+	const readOnly = useSessionRuntime()?.readOnly;
 	const [branching, setBranching] = useState(false);
 	const switchPending = useSessionStore(state => state.switchPending !== null);
 	const botChat = useBotChat(tabId);
@@ -874,7 +876,7 @@ export const MessageBubble = memo(function MessageBubble({
 						clockRepeats={clockRepeats}
 						className="omp-user-actions"
 						copyText={messageText}
-						onBranch={() => void handleBranch()}
+						onBranch={readOnly ? undefined : () => void handleBranch()}
 						onQuote={hasQuoteText && tabId ? handleQuote : undefined}
 						timestamp={timestamp}
 					/>
@@ -923,7 +925,7 @@ export const MessageBubble = memo(function MessageBubble({
 			case "toolCall": {
 				blocks.push(
 					a2uiToolArgs(block.name, block.arguments) ? (
-						<A2uiChatCard key={toolEntryKey(block)} live toolCallId={toolEntryKey(block)} />
+						<A2uiChatCard key={toolEntryKey(block)} live={!readOnly} toolCallId={toolEntryKey(block)} />
 					) : (
 						<ToolCardWithResult key={toolEntryKey(block)} call={block} runningIndicator={runningIndicator} />
 					),
@@ -1002,7 +1004,7 @@ export const MessageBubble = memo(function MessageBubble({
 					className="omp-assistant-actions"
 					copyText={messageText}
 					latest={latestResponse}
-					onBranch={isAssistant ? () => void handleBranch() : undefined}
+					onBranch={isAssistant && !readOnly ? () => void handleBranch() : undefined}
 					onQuote={hasQuoteText && tabId ? handleQuote : undefined}
 					timestamp={timestamp}
 				/>

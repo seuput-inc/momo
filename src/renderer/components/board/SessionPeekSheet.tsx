@@ -28,17 +28,22 @@ export function SessionPeekSheet({
 	onOpen,
 	onClose,
 }: {
-	card: BoardCard;
 	title: TitleParts;
-	onOpen: (card: BoardCard) => void;
 	onClose: () => void;
-}) {
+} & (
+	| { card: BoardCard; onOpen: (card: BoardCard) => void }
+	| { card: Pick<BoardCard, "sessionPath" | "device">; onOpen?: never }
+)) {
 	const t = useT();
 	const phone = useShellMode() === "phone";
 	const [draft, setDraft] = useState("");
 	const [sending, setSending] = useState(false);
-	const transcript = useStoredTranscript(card.sessionPath, card.device, `${card.run.signal?.labelKey}:${card.at}`);
-	const tab = card.tab;
+	const transcript = useStoredTranscript(
+		card.sessionPath,
+		card.device,
+		onOpen ? `${card.run.signal?.labelKey}:${card.at}` : undefined,
+	);
+	const tab = onOpen ? card.tab : undefined;
 	const send = async (event: FormEvent) => {
 		event.preventDefault();
 		const message = draft.trim();
@@ -68,34 +73,42 @@ export function SessionPeekSheet({
 		<Sheet
 			bodyClassName="flex min-h-0 flex-1 flex-col"
 			footer={
-				<div className="flex w-full flex-col gap-2">
-					{tab ? (
-						<form className="flex items-end gap-2" onSubmit={event => void send(event)}>
-							<Input
-								aria-label={t("board.peek.placeholder")}
-								className="min-w-0 flex-1"
-								data-board-send
-								onChange={event => setDraft(event.target.value)}
-								placeholder={t("board.peek.placeholder")}
-								value={draft}
-							/>
-							<Button disabled={!draft.trim()} icon={<Send />} loading={sending} type="submit" variant="primary">
-								{t("board.peek.send")}
-							</Button>
-						</form>
-					) : (
-						<p className="text-sc-md text-(--sc-text-muted)">{t("board.peek.openToSend")}</p>
-					)}
-					<Button
-						className="self-start"
-						data-board-open
-						icon={<ExternalLink />}
-						onClick={() => onOpen(card)}
-						variant="secondary"
-					>
-						{t("board.card.open")}
-					</Button>
-				</div>
+				onOpen && (
+					<div className="flex w-full flex-col gap-2">
+						{tab ? (
+							<form className="flex items-end gap-2" onSubmit={event => void send(event)}>
+								<Input
+									aria-label={t("board.peek.placeholder")}
+									className="min-w-0 flex-1"
+									data-board-send
+									onChange={event => setDraft(event.target.value)}
+									placeholder={t("board.peek.placeholder")}
+									value={draft}
+								/>
+								<Button
+									disabled={!draft.trim()}
+									icon={<Send />}
+									loading={sending}
+									type="submit"
+									variant="primary"
+								>
+									{t("board.peek.send")}
+								</Button>
+							</form>
+						) : (
+							<p className="text-sc-md text-(--sc-text-muted)">{t("board.peek.openToSend")}</p>
+						)}
+						<Button
+							className="self-start"
+							data-board-open
+							icon={<ExternalLink />}
+							onClick={() => onOpen(card)}
+							variant="secondary"
+						>
+							{t("board.card.open")}
+						</Button>
+					</div>
+				)
 			}
 			onClose={onClose}
 			open

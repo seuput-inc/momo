@@ -1,6 +1,59 @@
 use super::*;
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 
+#[tokio::test]
+async fn switched_bot_delete_includes_both_listed_files_in_a_custom_folder() {
+    let root = Scratch::new();
+    let cwd = root.0.join("custom");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let [a, b] = ["old", "current"].map(|id| {
+        let file = root.0.join(format!("{id}.jsonl"));
+        std::fs::write(
+            &file,
+            format!("{}\n", json!({"type":"session","cwd":cwd,"id":id})),
+        )
+        .unwrap();
+        file.display().to_string()
+    });
+    let files = Files {
+        bots_root: Some(root.0.join("managed")),
+        ..bot_files(&root)
+    };
+    let rows = json!([{"id":"old","cwd":cwd,"path":a},{"id":"current","cwd":cwd,"path":b}]);
+    let (host, _) = rig_files(json!({}), Caps::default(), &files, move |method, args| {
+        Ok(match method {
+            "stored" => rows.clone(),
+            "bots.cleanupSession" => {
+                std::fs::remove_file(args["session"].as_str().unwrap())
+                    .map_err(|e| e.to_string())?;
+                Value::Null
+            }
+            _ => Value::Null,
+        })
+    });
+    let mut bot = BotRecord {
+        id: "ada".into(),
+        name: "Ada".into(),
+        folder: cwd.display().to_string(),
+        sessions: vec![a.clone()],
+        ..Default::default()
+    };
+    bot.continue_session(&a, &b);
+    host.bots().add(bot.clone());
+    let plan = host.bot_delete_plan(&bot).await.unwrap();
+    assert_eq!(plan.chats().count(), 2);
+    // The same stored rows must produce the same deletion plan with or
+    // without a switch record, including the unpinned original.
+    bot.superseded_sessions.clear();
+    assert_eq!(
+        plan.preview("ada"),
+        host.bot_delete_plan(&bot).await.unwrap().preview("ada")
+    );
+    plan.apply(&host, "ada").await.unwrap();
+    assert!([a, b].iter().all(|p| !std::path::Path::new(p).exists()));
+    host.host.port().close();
+}
+
 async fn deletes_with_worker_error(device: Option<&str>, error: &'static str) {
     let root = Scratch::new();
     let stale = if device.is_some() {

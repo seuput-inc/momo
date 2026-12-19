@@ -13,6 +13,7 @@ import { type HTMLAttributes, lazy, type ReactElement, Suspense } from "react";
 import type { GithubItemPeek } from "../../../shared/github";
 import { githubItemLink, peekableWebUrl } from "../../../shared/session-links";
 import { useT } from "../../lib/i18n";
+import { useWorkspaceAccess } from "../../stores/session-runtime-context";
 import { HoverCard, Skeleton } from "../common";
 
 const LinkPeekCard = lazy(() => import("./LinkPeekCard"));
@@ -44,7 +45,7 @@ export function LinkPeek({
 	href: string | undefined;
 	children: ReactElement<HTMLAttributes<HTMLElement>>;
 }) {
-	if (!href || (!githubItemLink(href) && !peekableWebUrl(href))) return children;
+	if (!useWorkspaceAccess() || !href || (!githubItemLink(href) && !peekableWebUrl(href))) return children;
 	return (
 		<HoverCard
 			content={

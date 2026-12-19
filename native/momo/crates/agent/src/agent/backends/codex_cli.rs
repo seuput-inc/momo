@@ -41,7 +41,7 @@ use crate::agent::parsers::codex_stream::{
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
     InstalledBackend, ProviderCliKind, ResumeHandle, SessionLifecycleState, SessionSpec,
-    TurnFinishReason, TurnInput, resumed_prompt,
+    TurnFinishReason, TurnInput,
 };
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
@@ -1606,10 +1606,6 @@ struct CodexSessionRuntime {
     /// turn yet has no rollout, so it is no resume target (`thread/resume` answers "no rollout
     /// found"); it becomes one when its first turn starts.
     thread_id: StdMutex<Option<String>>,
-    /// The developer instructions the `app-server` thread holds: the ones `thread/start` opened it with, or ones a
-    /// delivered turn carried ahead of its message. A turn that brings others (a worker's contract, a bot's section)
-    /// gets them to the thread first, since `turn/start` takes none. `thread/resume` is never taken to apply them.
-    thread_instructions: StdMutex<Option<String>>,
     /// [`crate::agent::user_mcp::UserMcp::fingerprint`] of the person's servers the `app-server` thread was opened with
     /// (`inject_momo_mcp_thread_config`): a loaded thread keeps them, so a different one before a turn (a server
     /// added, signed in to or refreshed since) reopens it on a fresh server (#186).
@@ -1617,9 +1613,6 @@ struct CodexSessionRuntime {
     /// Repair a lost local MCP transport at the next turn boundary. A failed
     /// invocation may have committed a mutation and must never be replayed here.
     reconnect_momo: AtomicBool,
-    /// Instructions the turn in flight carries ahead of its message on a resumed thread: the thread's once that turn
-    /// is delivered ([`TurnFinishReason::delivered`]), and carried again by the next turn otherwise.
-    inline_instructions: StdMutex<Option<String>>,
     /// The `app-server` turn running now, which `turn/interrupt` and `turn/steer` must name.
     active_turn: StdMutex<Option<String>>,
     /// A steer sent before `turn/start` has answered waits for its id or failure.
@@ -1662,10 +1655,8 @@ impl CodexSessionRuntime {
             cli_version,
             event_tx,
             thread_id: StdMutex::new(resume.as_ref().map(|handle| handle.native_id.clone())),
-            thread_instructions: StdMutex::new(None),
             thread_user_mcp: StdMutex::new(None),
             reconnect_momo: AtomicBool::new(false),
-            inline_instructions: StdMutex::new(None),
             journal: CliJournal::new(resume, transcript),
             active_cancel: TurnCancelSlot::new(),
             app_server_gen: AtomicU64::new(0),
@@ -2164,9 +2155,10 @@ impl CodexSessionRuntime {
         *self.thread_user_mcp.relock() = Some(user_mcp);
         // codex-cli 0.173.0 answers `thread/resume` without applying changed `developerInstructions`: only a new
         // thread is known to hold them, and a resumed one gets them with its next turn's message.
-        *self.thread_instructions.relock() = instructions
-            .filter(|_| existing_resume.is_none())
-            .map(str::to_owned);
+        self.journal
+            .instructions
+            .relock()
+            .opened(instructions.filter(|_| existing_resume.is_none()));
         let handle = existing_resume;
         if let Some(handle) = &handle {
             self.set_resume_handle(handle.clone())?;
@@ -2174,17 +2166,14 @@ impl CodexSessionRuntime {
         Ok(handle)
     }
 
-    /// A turn's developer instructions (a worker's contract, a bot's section) on the `app-server` thread, which takes
-    /// them only when it is opened. A thread with no turn yet has no rollout, so a new one starts with them in its
-    /// place. One that ran turns cannot take them on `thread/resume` (codex-cli 0.173.0 answers it without applying
-    /// changed `developerInstructions`): they are returned for the turn to carry ahead of its message. Nothing when
-    /// the thread already holds these.
-    async fn instruct_app_server_thread(&self, text: &str) -> Result<Option<String>, AgentError> {
-        if self.thread_instructions.relock().as_deref() == Some(text) {
-            return Ok(None);
-        }
+    /// Open an unused thread with the initial developer instructions. Return true
+    /// for an existing rollout, where updates must travel in the turn instead.
+    async fn instruct_app_server_thread(&self, text: &str) -> Result<bool, AgentError> {
         if self.journal.current_resume_handle().is_some() {
-            return Ok(Some(text.to_owned()));
+            return Ok(true);
+        }
+        if self.journal.instructions.relock().holds_rules(text) {
+            return Ok(false);
         }
         let lease = self.current_lease().ok_or(AgentError::SessionNotReady {
             state: SessionLifecycleState::Stopped,
@@ -2211,19 +2200,13 @@ impl CodexSessionRuntime {
         }
         lease.bind_thread(&thread_id);
         *self.thread_id.relock() = Some(thread_id);
-        *self.thread_instructions.relock() = Some(text.to_owned());
-        Ok(None)
+        Ok(false)
     }
 
     /// Whether the person's MCP servers differ from the ones the open `app-server` thread holds. No open thread: no.
     fn thread_user_mcp_changed(&self) -> bool {
         let opened = self.thread_user_mcp.relock().clone();
         opened.is_some_and(|opened| opened != codex_user_mcp(&self.spec).fingerprint())
-    }
-
-    /// Stages the instructions the next `turn/start` carries ahead of its message (`None` clears them).
-    fn stage_inline_instructions(&self, text: Option<String>) {
-        *self.inline_instructions.relock() = text;
     }
 
     fn use_unelevated_sandbox(&self, mode: ApprovalMode) -> bool {
@@ -2337,12 +2320,6 @@ impl CodexSessionRuntime {
 
     /// Records one event of the turn of generation `turn_gen` (a replaced turn's records nothing).
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
-        if let AgentEvent::TurnFinished { reason, .. } = event {
-            let carried = self.inline_instructions.relock().take();
-            if let Some(text) = carried.filter(|_| reason.delivered()) {
-                *self.thread_instructions.relock() = Some(text);
-            }
-        }
         self.journal.observe_event(event, turn_gen)
     }
 
@@ -2864,15 +2841,15 @@ impl AgentAdapter for CodexCliAdapter {
             // A thread of `app-server` takes its instructions when it is opened, none per turn: a new thread is opened
             // with this turn's first, and a resumed one gets them ahead of this turn's message
             // (`instruct_app_server_thread`). Never run without them.
-            let inline = match input
+            let system = input
                 .system_prompt
                 .as_deref()
-                .filter(|text| !text.is_empty())
-            {
+                .filter(|text| !text.is_empty());
+            let resumed = match system {
                 Some(text) if transport_mode == CodexTransportMode::AppServer => {
                     runtime.instruct_app_server_thread(text).await?
                 }
-                _ => None,
+                _ => false,
             };
             let my_gen = input.turn_gen;
             runtime.journal.record_user(&input)?;
@@ -2896,15 +2873,12 @@ impl AgentAdapter for CodexCliAdapter {
                         });
                     };
                     let rpc_id = runtime.next_id();
-                    let message = match &inline {
-                        Some(text) => resumed_prompt(
-                            text,
-                            runtime.thread_instructions.relock().as_deref(),
-                            input.memory_start,
-                            effective_prompt,
-                        ),
-                        None => effective_prompt,
-                    };
+                    let message = runtime.journal.instructions.relock().message(
+                        system,
+                        resumed,
+                        &input,
+                        effective_prompt,
+                    );
                     let frame = app_server_turn_start_frame(
                         rpc_id,
                         &thread_id,
@@ -2915,9 +2889,8 @@ impl AgentAdapter for CodexCliAdapter {
                         input.effort.as_deref(),
                     );
                     runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
-                    runtime.stage_inline_instructions(inline);
                     if let Err(err) = runtime.send_app_server_frame(&frame) {
-                        runtime.stage_inline_instructions(None);
+                        runtime.journal.instructions.relock().cancel();
                         runtime.cancel_app_server_turn(rpc_id);
                         runtime.restore_handoff(handoff);
                         return Err(err);
@@ -2930,11 +2903,7 @@ impl AgentAdapter for CodexCliAdapter {
                     .current_resume_handle()
                     .map(|handle| handle.native_id);
                 let effective_env = resolve_effective_cli_env(backend, &runtime.spec)?;
-                let instructions = match input
-                    .system_prompt
-                    .as_deref()
-                    .filter(|text| !text.is_empty())
-                {
+                let instructions = match system.filter(|_| resume_id.is_none()) {
                     Some(text) => Some(
                         codex_home(&effective_env)
                             .ok_or_else(|| AgentError::SpawnFailed {
@@ -2946,29 +2915,12 @@ impl AgentAdapter for CodexCliAdapter {
                 };
                 let mut cmd_spec =
                     runtime.exec_command(&input, resume_id.as_deref(), instructions.as_ref())?;
-                // `exec resume` answers from the instructions its thread started with: changed ones (a bot's edited
-                // rules, its MEMORY.md) go ahead of this turn's message, as on `app-server`, and are the thread's once
-                // the turn is delivered (`observe_event`).
-                let effective_prompt = match input
-                    .system_prompt
-                    .as_deref()
-                    .filter(|text| !text.is_empty())
-                {
-                    Some(text) => {
-                        runtime.stage_inline_instructions(Some(text.to_owned()));
-                        if resume_id.is_some() {
-                            resumed_prompt(
-                                text,
-                                runtime.thread_instructions.relock().as_deref(),
-                                input.memory_start,
-                                effective_prompt,
-                            )
-                        } else {
-                            effective_prompt
-                        }
-                    }
-                    None => effective_prompt,
-                };
+                let effective_prompt = runtime.journal.instructions.relock().message(
+                    system,
+                    resume_id.is_some(),
+                    &input,
+                    effective_prompt,
+                );
                 let images = exec_images(&mut cmd_spec, &effective_prompt, &input.attachments)
                     .map_err(|err| AgentError::SpawnFailed {
                         message: format!("preparing Codex image files: {err}"),
@@ -3032,6 +2984,7 @@ impl AgentAdapter for CodexCliAdapter {
                 let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
 
                 let runtime_bg = Arc::clone(&runtime);
+                let turn_id = input.turn_id.clone();
                 let exec_handle = tokio::spawn(async move {
                     // Held until the turn's process has ended, then removed.
                     let _instructions = instructions;
@@ -3116,7 +3069,7 @@ impl AgentAdapter for CodexCliAdapter {
                         let ev = match end {
                             CodexStreamEnd::ExecFailed(event) if !interrupted => *event,
                             _ => AgentEvent::TurnFinished {
-                                turn_id: input.turn_id,
+                                turn_id,
                                 reason: if interrupted {
                                     TurnFinishReason::Interrupted
                                 } else {
@@ -5589,28 +5542,63 @@ after restart"
     fn a_resumed_threads_carried_instructions_count_only_once_delivered() {
         let (tx, _rx) = mpsc::channel(8);
         let runtime = app_server_runtime("tab-codex-carry", Some("thr-1"), tx);
-        let held =
-            |runtime: &CodexSessionRuntime| runtime.thread_instructions.lock().unwrap().clone();
+        let send = || {
+            runtime.journal.instructions.relock().message(
+                Some("contract"),
+                true,
+                &TurnInput::text("go"),
+                "go".into(),
+            )
+        };
         let finished = |reason| AgentEvent::TurnFinished {
             turn_id: None,
             reason,
             resume_handle: None,
         };
         for reason in [TurnFinishReason::Interrupted, TurnFinishReason::Error] {
-            runtime.stage_inline_instructions(Some("contract".into()));
+            assert_eq!(send(), "contract\n\ngo");
             runtime.observe_event(&finished(reason), None).unwrap();
-            assert_eq!(held(&runtime), None, "{reason:?}");
         }
-        runtime.stage_inline_instructions(Some("contract".into()));
+        assert_eq!(send(), "contract\n\ngo");
         runtime
             .observe_event(&finished(TurnFinishReason::Completed), None)
             .unwrap();
-        assert_eq!(held(&runtime).as_deref(), Some("contract"));
+        assert_eq!(send(), "go");
         // A later turn that carried nothing leaves them as they are.
         runtime
             .observe_event(&finished(TurnFinishReason::Completed), None)
             .unwrap();
-        assert_eq!(held(&runtime).as_deref(), Some("contract"));
+        assert_eq!(send(), "go");
+    }
+
+    #[test]
+    fn a_different_account_or_thread_never_inherits_instruction_delivery() {
+        let (tx, _rx) = mpsc::channel(8);
+        let runtime = app_server_runtime("tab-switch", Some("first"), tx);
+        let mut handle = runtime.journal.current_resume_handle().unwrap();
+        let turn = TurnInput::text("go");
+        let send = || {
+            runtime
+                .journal
+                .instructions
+                .relock()
+                .message(Some("rules"), true, &turn, "go".into())
+        };
+        let finish = AgentEvent::TurnFinished {
+            turn_id: None,
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        };
+        for (id, account) in [("first", "a"), ("first", "b"), ("second", "b")] {
+            handle.native_id = id.to_owned();
+            handle.set_account_id(account);
+            runtime.set_resume_handle(handle.clone()).unwrap();
+            assert_eq!(send(), "rules\n\ngo");
+            runtime.observe_event(&finish, None).unwrap();
+            runtime.set_resume_handle(handle.clone()).unwrap();
+            assert_eq!(send(), "go");
+            runtime.observe_event(&finish, None).unwrap();
+        }
     }
 
     #[tokio::test]

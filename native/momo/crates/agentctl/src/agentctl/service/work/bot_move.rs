@@ -358,6 +358,7 @@ impl AgentControl {
             .iter()
             .chain(&bot.sessions)
             .chain(bot.chat_pins.iter().map(|pin| &pin.path))
+            .chain(bot.superseded_sessions.keys())
             .chain(
                 state
                     .tabs
@@ -605,6 +606,11 @@ impl AgentControl {
     fn map_bot_sessions(record: &mut BotRecord, moved: &HashMap<String, String>) {
         let map = |path: &str| moved.get(path).cloned().unwrap_or_else(|| path.to_owned());
         record.home = record.home.as_deref().map(map);
+        record.superseded_sessions = std::mem::take(&mut record.superseded_sessions)
+            .into_iter()
+            .map(|(old, current)| (map(&old), map(&current)))
+            .filter(|(old, current)| old != current)
+            .collect();
         for session in &mut record.sessions {
             *session = map(session.as_str());
         }

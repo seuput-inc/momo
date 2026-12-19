@@ -15,6 +15,8 @@ import { isLiveSubagentStatus, registerTranscriptToolCalls } from "./subagent-gr
 const FOLLOW_INTERVAL_MS = 4000;
 
 export interface SubagentTranscriptState {
+	/** Only a real subagent can borrow its owner's runtime. */
+	subagent?: true;
 	loading: boolean;
 	busy: boolean;
 	messages: AgentMessage[];
@@ -105,6 +107,7 @@ export function useSubagentTranscript(agent: SubagentSnapshot): SubagentTranscri
 	return useMemo(
 		() => ({
 			...state,
+			subagent: true as const,
 			hasMore: state.hasMore && !live,
 			loadMore: () => void load("more"),
 			reload: () => void load("restart"),

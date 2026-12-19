@@ -41,6 +41,13 @@ const detail = { protocol: 2, action: "itemDetail", id: "i1", bot: bot.id } as c
 const receipt = { protocol: 2, action: "itemReceipt", id: "i1", bot: bot.id, requestId: "retry" } as const;
 
 describe("protocol 2 across host versions", () => {
+	it("keeps a bot's replacement IDs in a current seed and accepts one without them (#881)", () => {
+		const seed = projectLegacyItemsV2(feed, old([]));
+		expect(parseItemsV2Reply(feed, seed)).toEqual(seed);
+		const changed = { ...seed, bots: [{ ...bot, sessions: ["thread_B"], sessionAliases: { thread_A: "thread_B" } }] };
+		expect(parseItemsV2Reply(feed, changed)).toEqual(changed);
+	});
+
 	it("keeps known usage and drops new fields from snapshots, updates and live activity", () => {
 		const seed = projectLegacyItemsV2(feed, old([{ ...item(1), status: "working", usageTotal: 42 }]));
 		if (seed.kind !== "seed") throw new Error("expected seed");

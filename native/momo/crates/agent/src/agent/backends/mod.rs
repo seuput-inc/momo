@@ -27,6 +27,7 @@ mod codex_config;
 pub mod codex_shared;
 pub mod detect;
 pub mod direct_api;
+mod instructions;
 pub mod shared_server;
 
 pub use antigravity::{
@@ -128,6 +129,7 @@ async fn open_cli_transcript(
 
 /// The provider can update the resume handle while a turn is being recorded.
 struct CliJournal {
+    instructions: Mutex<instructions::Instructions>,
     resume_handle: Mutex<Option<ResumeHandle>>,
     transcript: Mutex<CliTranscriptJournal>,
 }
@@ -135,6 +137,7 @@ struct CliJournal {
 impl CliJournal {
     fn new(handle: Option<ResumeHandle>, transcript: CliTranscriptJournal) -> Self {
         Self {
+            instructions: Mutex::default(),
             resume_handle: Mutex::new(handle),
             transcript: Mutex::new(transcript),
         }
@@ -160,7 +163,14 @@ impl CliJournal {
         if let Some(acct) = &spec.account_id {
             handle.set_account_id(acct.clone());
         }
-        *self.resume_handle.relock() = Some(handle.clone());
+        let previous = self.resume_handle.relock().replace(handle.clone());
+        if previous.is_some_and(|old| {
+            (old.native_id != handle.native_id
+                && !crate::agent::journal::is_pending_native_id(&old.native_id))
+                || matches!((old.account_id(), handle.account_id()), (Some(a), Some(b)) if a != b)
+        }) {
+            self.instructions.relock().opened(None);
+        }
         journal_io(|| self.transcript().bind_native_id(&handle.native_id))
     }
 
@@ -181,7 +191,16 @@ impl CliJournal {
     }
 
     fn observe_event(&self, event: &AgentEvent, turn_gen: Option<u64>) -> Result<(), AgentError> {
-        self.transcript().observe_event(event, turn_gen)
+        let mut transcript = self.transcript();
+        if !transcript.is_stale(turn_gen)
+            && matches!(
+                event,
+                AgentEvent::TurnFinished { .. } | AgentEvent::SessionStateChanged { .. }
+            )
+        {
+            self.instructions.relock().observe(event);
+        }
+        transcript.observe_event(event, turn_gen)
     }
 
     /// Close the turn if its message never reached the CLI.

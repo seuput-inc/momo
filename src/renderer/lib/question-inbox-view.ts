@@ -8,7 +8,7 @@ import { type ExtensionUiStore, useExtensionUiStore } from "../stores/extension-
 import { selectInlineQuestion } from "../stores/inline-questions";
 import { sessionPathOptionsForDevice } from "../stores/remote";
 import { focusedSessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
-import { focusSessionTab, useTabsStore } from "../stores/tabs";
+import { focusSessionTab, type SessionTab, useTabsStore } from "../stores/tabs";
 import { toast } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
 import { webRuntime } from "../web/runtime";
@@ -47,14 +47,14 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 	const tabs = useTabsStore.getState();
 	const pathOptions = sessionPathOptionsForDevice(device);
 	const unsaved = isUnsavedSession(session);
-	const tab = tabs.tabs.find(
-		entry =>
-			!entry.ghost &&
-			entry.device === device &&
-			sameSessionPath(entry.sessionPath ?? unsavedSessionKey(entry.id), session.sessionPath, pathOptions),
-	);
-	const localTab = row.localTabId ? tabs.tabs.find(entry => !entry.ghost && entry.id === row.localTabId) : undefined;
-	const authoritativeTab = localTab ?? tab;
+	const ownsQuestion = (entry: SessionTab) =>
+		!entry.ghost &&
+		entry.device === device &&
+		sameSessionPath(entry.sessionPath ?? unsavedSessionKey(entry.id), session.sessionPath, pathOptions);
+	const localTab = row.localTabId
+		? tabs.tabs.find(entry => entry.id === row.localTabId && ownsQuestion(entry))
+		: undefined;
+	const tab = localTab ?? tabs.tabs.find(ownsQuestion);
 	const localDesktop = !device && !webRuntime();
 	const bots = useBotsStore.getState().state.bots;
 	// Authoritative bot identity:
@@ -62,40 +62,41 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 	//   or Main's authoritative `tab.botChatId` if the bots list has not loaded yet.
 	// - Unsaved sessions (`tab:...`): ONLY Main's authoritative `tab.botChatId` (never guessing from raw folder string),
 	//   falling back to `{ id: botChatId, folder }` when the bots list is empty/unloaded so Main still adjudicates.
-	const authoritativeFallback = authoritativeTab?.botChatId
-		? { id: authoritativeTab.botChatId, folder: authoritativeTab.cwd || session.cwd }
+	const authoritativeFallback = tab?.botChatId
+		? { id: tab.botChatId, folder: tab.cwd || session.cwd, device }
 		: undefined;
-	const registeredLocalBot =
-		localDesktop && !unsaved
-			? row.bot && isRegisteredBotSession(row.bot, session.sessionPath, pathOptions)
-				? row.bot
-				: (botOfSession(bots, session.sessionPath, undefined, pathOptions) ?? authoritativeFallback)
-			: undefined;
+	const registeredBot = !unsaved
+		? row.bot && row.bot.device === device && isRegisteredBotSession(row.bot, session.sessionPath, pathOptions)
+			? row.bot
+			: (botOfSession(bots, session.sessionPath, device, pathOptions) ?? authoritativeFallback)
+		: undefined;
 	const unsavedLocalBot =
-		localDesktop && unsaved && authoritativeTab?.botChatId
-			? row.bot?.id === authoritativeTab.botChatId
+		localDesktop && unsaved && tab?.botChatId
+			? row.bot?.id === tab.botChatId
 				? row.bot
-				: (bots.find(b => b.device === undefined && b.id === authoritativeTab.botChatId) ?? authoritativeFallback)
+				: (bots.find(b => b.device === undefined && b.id === tab.botChatId) ?? authoritativeFallback)
 			: undefined;
-	if (row.localTabId && row.requestId) {
+	if (localTab && row.requestId) {
 		const unownedBotTab =
-			(registeredLocalBot !== undefined || unsavedLocalBot !== undefined) && !isOwnedLocalBotTab(localTab);
+			localDesktop &&
+			(registeredBot !== undefined || unsavedLocalBot !== undefined) &&
+			!isOwnedLocalBotTab(localTab);
 		if (!unownedBotTab) {
 			const store =
-				sessionRuntimeStore<ExtensionUiStore>(row.localTabId, "extensionUi") ??
-				(row.localTabId === tabs.activeTabId && !focusedSessionRuntime() ? useExtensionUiStore : null);
+				sessionRuntimeStore<ExtensionUiStore>(localTab.id, "extensionUi") ??
+				(localTab.id === tabs.activeTabId && !focusedSessionRuntime() ? useExtensionUiStore : null);
 			store?.setState({ selectedRequestId: row.requestId });
-			await focusSessionTab(row.localTabId);
+			await focusSessionTab(localTab.id);
 			return;
 		}
 	}
-	if (registeredLocalBot && !isOwnedLocalBotTab(tab)) {
-		const tabId = await openBotChat(registeredLocalBot, session.sessionPath, undefined, session.cwd);
+	if (registeredBot && (localDesktop ? !isOwnedLocalBotTab(tab) : !tab)) {
+		const tabId = await openBotChat(registeredBot, session.sessionPath, undefined, session.cwd);
 		if (row.requestId && tabId)
 			sessionRuntimeStore<ExtensionUiStore>(tabId, "extensionUi")?.setState({ selectedRequestId: row.requestId });
 		return;
 	}
-	if (unsavedLocalBot && !isOwnedLocalBotTab(authoritativeTab)) {
+	if (unsavedLocalBot && !isOwnedLocalBotTab(tab)) {
 		// Unsaved shared/asleep bot tab (identified authoritatively by `botChatId`): never bypass Main with direct
 		// `switchTab`; route through Main's pending bot-chat adjudicator (`session = null`).
 		const tabId = await openBotChat(unsavedLocalBot, null, undefined, session.cwd);

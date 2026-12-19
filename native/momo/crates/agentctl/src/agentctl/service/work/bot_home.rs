@@ -9,7 +9,7 @@ use super::super::{
 use crate::accounts::AccountStatus;
 use crate::agent::{AdapterRegistry, BackendId, ResumeHandle};
 use crate::agentctl::journal::bots::{BotRecord, ChatPin};
-use crate::agentctl::runtime::same_bot_cwd;
+use crate::agentctl::runtime::{same_bot_cwd, saved_bot_chat};
 use crate::schedules::rules::native_session_id;
 use serde_json::{Value, json};
 
@@ -140,13 +140,14 @@ impl AgentControl {
 
     /// Move an installed replacement of a registered bot chat, including its
     /// workers. Only a replacement of this exact Home can move the pointer.
+    /// Returns the actual target, including an id already confirmed by the lane.
     pub fn switched_home(
         &self,
         cwd: &str,
         previous: &str,
         path: &str,
         handle: Option<ResumeHandle>,
-    ) -> Result<bool, String> {
+    ) -> Option<String> {
         if previous == path
             || path.is_empty()
             || match &handle {
@@ -161,34 +162,36 @@ impl AgentControl {
                 None => !Path::new(path).is_absolute(),
             }
         {
-            return Ok(false);
+            return None;
         }
         let mut bots = self.bots();
-        let Some(bot) = bots
+        let bot = bots
             .of_folder(cwd)
-            .filter(|bot| bot.has_session(previous) && bot.moving.is_none())
-        else {
-            return Ok(false);
-        };
+            .filter(|bot| bot.has_session(previous) && bot.moving.is_none())?;
         let id = bot.id.clone();
-        if bot.home.as_deref() == Some(path)
+        let confirmed = bot.confirmed_target(path);
+        let path = confirmed.as_deref().unwrap_or(path);
+        if previous == path
+            || bot.home.as_deref() == Some(path)
             || bots.all().iter().any(|b| b.id != id && b.has_session(path))
         {
-            return Ok(false);
+            return None;
         }
-        bots.change_peer(&id, |bot| {
-            // A handoff is the same conversation. Keep the old transcript on
-            // disk without publishing a second chat or losing its children.
+        bots.change(&id, |bot| {
+            // Preserve the opener relationship without changing the original file.
             bot.continue_session(previous, path);
             if bot.home.as_deref() == Some(previous) {
                 bot.home = Some(path.to_owned());
-                bot.home_handle = handle;
+                bot.home_handle = handle.map(|mut h| {
+                    path.clone_into(&mut h.native_id);
+                    h
+                });
             }
-        })?;
+        });
         drop(bots);
         self.promote_local_session(previous, path);
         self.bots_changed();
-        Ok(true)
+        Some(path.to_owned())
     }
 
     /// A history click names a specific native chat, including a former Home.
@@ -251,7 +254,11 @@ impl AgentControl {
         if bot.home.as_deref() == Some(path) {
             return Ok(());
         }
-        if !bot.has_session(path) && !bot.chat_pins.iter().any(|pin| pin.path == path) {
+        // A stale list cannot turn a pin back into a registered conversation.
+        // Reopening that conversation or resolving Home performs that transition.
+        if bot.superseded_sessions.contains_key(path)
+            || (!bot.has_session(path) && !bot.chat_pins.iter().any(|pin| pin.path == path))
+        {
             return fail("That chat is not one of this bot's chats.");
         }
         {
@@ -347,8 +354,7 @@ impl AgentControl {
             {
                 let path = next.native_id.clone();
                 next.cwd.get_or_insert_with(|| bot.folder.clone().into());
-                self.switched_home(&bot.folder, previous, &path, Some(next))
-                    .map_err(Fail::Tool)?;
+                self.switched_home(&bot.folder, previous, &path, Some(next));
                 bot = self.bot_named(id)?;
             }
         }
@@ -373,13 +379,18 @@ impl AgentControl {
                 .chain(bot.sessions.iter().rev())
                 .chain(bot.chat_pins.iter().rev().map(|p| &p.path))
             {
-                if state.deleted_at_path(path, None).is_some()
+                if bot.superseded(path, Some(&profile), Some(&state))
+                    || state.deleted_at_path(path, None).is_some()
                     || crate::sessions::deleted::has(path, None)
                 {
                     continue;
                 }
                 let handle = if Path::new(path).is_absolute() {
-                    if !crate::agentctl::runtime::saved_bot_chat(&self.bots(), &state, &bot, path) {
+                    // A replacement can already own a tab before stock writes
+                    // its file. Reuse that tab without minting a grant or a pin.
+                    let held = bot.superseded_sessions.values().any(|id| id == path)
+                        && bot.held_chat(&state, path).is_some();
+                    if !held && !saved_bot_chat(&self.bots(), &state, &bot, path) {
                         continue;
                     }
                     None
@@ -469,7 +480,8 @@ impl AgentControl {
                     BackendId::Omp => continue,
                 };
                 let path = handle.native_id.clone();
-                if state.deleted_at_path(&path, None).is_some()
+                if bot.superseded(&path, Some(&profile), Some(&state))
+                    || state.deleted_at_path(&path, None).is_some()
                     || crate::sessions::deleted::has(&path, None)
                     || self
                         .bots()
@@ -573,6 +585,7 @@ impl AgentControl {
                         rows.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
                         rows.into_iter().find(|row| {
                             row.device.is_none()
+                                && !bot.superseded(&row.path, Some(&profile), Some(&state))
                                 && same_bot_cwd(&row.cwd, &bot.folder)
                                 && row.bot_chat_id.as_ref().is_none_or(|owner| owner == id)
                                 && !self
@@ -642,6 +655,7 @@ impl AgentControl {
                     {
                         b.sessions.push(old);
                     }
+                    b.superseded_sessions.remove(&path);
                     b.home = Some(path.clone());
                     b.home_handle = handle.clone();
                     if !b.sessions.contains(&path) {

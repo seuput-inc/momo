@@ -10,11 +10,11 @@ import { agentDesktopCall } from "../../lib/agent-desktop-name";
 import { cx, resultText } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { learningActivity } from "../../lib/learning-activity";
-import { openExternal } from "../../lib/open-external";
+import { isExternalWebUrl, openExternal } from "../../lib/open-external";
 import { asRecord } from "../../lib/wire-value";
 import { xdevWriteTarget } from "../../lib/xdev";
 import { useSessionStore } from "../../stores/session";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
@@ -146,6 +146,7 @@ export function ExecutionGroup({
 	const checkoutPeers = useSessionStore(state => state.checkoutPeers);
 	const tabs = useTabsStore(state => state.tabs);
 	const runtimeTabId = useRuntimeTabId();
+	const readOnly = useSessionRuntime()?.readOnly;
 	// The goal the turn worked under, kept by its first call once it finishes: the session's goal is only the latest
 	// one, and a finished card must never take a goal set after it.
 	const goalKey = toolCallIds[0] === undefined ? undefined : `${runtimeTabId ?? ""}\u0000${toolCallIds[0]}`;
@@ -698,8 +699,9 @@ export function ExecutionGroup({
 					</>
 				),
 				sentence: t("chat.work.filesChanged", { count: outcome.files.length }),
-				title: t("chat.work.openChanges"),
-				onSelect: () => setPanelTab("diff"),
+				// The Changes panel belongs to the active tab. A journal can show its recorded edits here.
+				title: t(readOnly ? "chat.work.steps" : "chat.work.openChanges"),
+				onSelect: () => (readOnly ? show() : setPanelTab("diff")),
 			});
 		}
 		const shared = changed
@@ -749,7 +751,7 @@ export function ExecutionGroup({
 			});
 		}
 		metrics.push(...checkFacts.filter((_, index) => checks[index]?.passed));
-		if (previewUrl) {
+		if (!readOnly && previewUrl) {
 			metrics.push({
 				key: "preview",
 				finding: "preview",
@@ -764,6 +766,7 @@ export function ExecutionGroup({
 		// The pull requests its `gh pr create` opened (Orca's opened-PR row under the reply), each opening in the PR
 		// Center when it is this checkout's repository's (loaded on use: the PR Center's store stays off the first screen).
 		for (const url of new Set(outcome.commands.flatMap(command => command.pullRequestUrl ?? []))) {
+			if (readOnly && !isExternalWebUrl(url)) continue;
 			const link = githubItemLink(url);
 			metrics.push({
 				key: `pr:${url}`,
@@ -774,7 +777,7 @@ export function ExecutionGroup({
 				sentence: t("chat.work.chip.pullRequestOpen", { url }),
 				title: url,
 				onSelect: () => {
-					if (!link) return openExternal(url);
+					if (readOnly || !link) return openExternal(url);
 					import("../../lib/open-pull-request").then(
 						module => module.openPullRequest({ device, cwd }, link, url),
 						() => openExternal(url),
