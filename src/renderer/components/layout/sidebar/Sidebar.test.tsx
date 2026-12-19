@@ -4793,36 +4793,45 @@ describe("Sidebar device sections", () => {
 			]);
 		});
 
+		const draftInput = () => container.querySelector('[data-bot-chats="ada"] input');
+		async function startDriftedRename(paired: boolean) {
+			const { w, omp } = await openAda(paired);
+			const ada = w.bots[0]!;
+			const old = w.botRows[1]!;
+			const current = "thread_current";
+			await rightClick(rowFor(old.title!), 55, 76);
+			await fire(menuItem(translate("sidebar.rename")), "onClick");
+			const input = draftInput()!;
+			expect(input).toBeTruthy();
+			act(() =>
+				reactProps<{ onChange: (event: { target: { value: string } }) => void }>(input).onChange({
+					target: { value: "Draft" },
+				}),
+			);
+			const moveFeed = () =>
+				useBotsStore.setState({
+					state: {
+						bots: [{ ...ada, sessions: [ada.home!, current], sessionAliases: { [old.path]: current } }],
+						items: [],
+					},
+				});
+			const moveTab = () =>
+				useTabsStore.setState(({ tabs }) => ({
+					tabs: tabs.map(tab => (tab.id === "t-bot-open" ? { ...tab, sessionPath: current } : tab)),
+				}));
+			return { omp, ada, input, current, moveFeed, moveTab };
+		}
+
 		it.each([false, true])(
 			"keeps the draft on the bot row through a confirmed handoff (paired=%s, review #881)",
 			async paired => {
-				const { w, omp } = await openAda(paired);
-				const ada = w.bots[0]!,
-					old = w.botRows[1]!,
-					current = "thread_current";
-				await rightClick(rowFor(old.title!), 55, 76);
-				await fire(menuItem(translate("sidebar.rename")), "onClick");
-				const field = () => container.querySelector('[data-bot-chats="ada"] input');
-				const input = field()!;
-				expect(input).toBeTruthy();
-				act(() =>
-					reactProps<{ onChange: (e: { target: { value: string } }) => void }>(input).onChange({
-						target: { value: "Draft" },
-					}),
-				);
+				const { omp, ada, input, current, moveFeed, moveTab } = await startDriftedRename(paired);
 				act(() => {
-					useTabsStore.setState(({ tabs }) => ({
-						tabs: tabs.map(tab => (tab.id === "t-bot-open" ? { ...tab, sessionPath: current } : tab)),
-					}));
-					useBotsStore.setState({
-						state: {
-							bots: [{ ...ada, sessions: [ada.home!, current], sessionAliases: { [old.path]: current } }],
-							items: [],
-						},
-					});
+					moveTab();
+					moveFeed();
 				});
-				expect(field() === input).toBe(true);
-				expect(field()?.getAttribute("value")).toBe("Draft");
+				expect(draftInput() === input).toBe(true);
+				expect(draftInput()?.getAttribute("value")).toBe("Draft");
 				await commitRenameInput("Draft", "Saved");
 				expect(omp.sessions.rename.mock.calls).toEqual([
 					paired ? [current, "Saved", ada.device] : [current, "Saved"],
@@ -4830,7 +4839,115 @@ describe("Sidebar device sections", () => {
 			},
 		);
 
+		const pressDraftKey = async (key: string) => {
+			const input = draftInput()!;
+			await act(async () =>
+				reactProps<{
+					onKeyDown: (event: { key: string; preventDefault: () => void; currentTarget: typeof input }) => void;
+				}>(input).onKeyDown({ key, preventDefault: vi.fn(), currentTarget: input }),
+			);
+		};
+
+		it.each([false, true])(
+			"retains a blocked bot draft and allows retry after the tab catches up (paired=%s, d4 #881)",
+			async paired => {
+				const { omp, ada, input, current, moveFeed, moveTab } = await startDriftedRename(paired);
+				act(moveFeed);
+				await pressDraftKey("Enter");
+				expect(omp.sessions.rename).not.toHaveBeenCalled();
+				expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("sidebar.renameFailed"));
+				expect(draftInput() === input).toBe(true);
+				expect(input.getAttribute("value")).toBe("Draft");
+				useToastStore.setState({ toasts: [] });
+				act(() =>
+					reactProps<{ onBlur: (event: { currentTarget: typeof input }) => void }>(input).onBlur({
+						currentTarget: input,
+					}),
+				);
+				expect(useToastStore.getState().toasts).toEqual([]);
+				act(moveTab);
+				await pressDraftKey("Enter");
+				expect(omp.sessions.rename.mock.calls).toEqual([
+					paired ? [current, "Draft", ada.device] : [current, "Draft"],
+				]);
+				expect(draftInput()).toBeNull();
+			},
+		);
+
 		for (const paired of [false, true]) {
+			it.each(["confirmed", "missing", "unregistered"])(
+				`routes a drifted file and its bot row consistently (alias=%s) (paired=${paired}, d4 #881)`,
+				async phase => {
+					const { w, omp } = await openAda(paired);
+					const ada = w.bots[0]!;
+					const old = w.botRows[1]!;
+					const current = "thread_current";
+					const linked = phase === "confirmed";
+					const bot = {
+						...ada,
+						sessions: phase === "unregistered" ? [ada.home!] : [ada.home!, current],
+						sessionAliases: phase === "missing" ? undefined : { [old.path]: current },
+					};
+					const openTab = vi.fn(async () => null),
+						switchTab = vi.fn(async () => {});
+					const original = useTabsStore.getState();
+					onTestFinished(() =>
+						useTabsStore.setState({ openTab: original.openTab, switchTab: original.switchTab }),
+					);
+					act(() => {
+						useBotsStore.setState({ state: { bots: [bot, w.bots[1]!], items: [] } });
+						useTabsStore.setState(({ tabs }) => ({
+							openTab,
+							switchTab,
+							tabs: tabs.map(tab =>
+								tab.id === "t-bot-open"
+									? { ...tab, sessionPath: current, title: "Current B" }
+									: tab.id === "t0"
+										? { ...tab, sessionPath: "/s/landing.jsonl" }
+										: tab,
+							),
+						}));
+					});
+					expect(ownList(paired).paths.includes(old.path)).toBe(!linked);
+					const botRows = container.querySelector('[data-bot-chats="ada"]')!;
+					expect(
+						[...botRows.querySelectorAll('[data-bot-chat="side"]')].filter(row =>
+							row.textContent?.includes("Current B"),
+						),
+					).toHaveLength(1);
+					expect(botRows.textContent).not.toContain(old.title);
+					const title = linked ? "Current B" : old.title!;
+					const path = linked ? current : old.path;
+					await fire(rowButton(title), "onClick");
+					if (linked) {
+						expect(switchTab).toHaveBeenCalledExactlyOnceWith("t-bot-open");
+						expect(openTab).not.toHaveBeenCalled();
+					} else {
+						expect(openTab).toHaveBeenCalledExactlyOnceWith(
+							expect.objectContaining({ sessionPath: path, ...(paired ? { device: ada.device } : {}) }),
+						);
+						expect(switchTab).not.toHaveBeenCalled();
+					}
+					await rightClick(rowFor(title), 55, 76);
+					await fire(menuItem(translate("sidebar.rename")), "onClick");
+					await commitRenameInput(title, "Saved");
+					expect(omp.sessions.rename.mock.calls).toEqual([paired ? [path, "Saved", ada.device] : [path, "Saved"]]);
+					const deleteRow = linked
+						? rowFor(title)
+						: container.querySelector(`[${paired ? "data-device-session" : "data-session-path"}="${path}"]`);
+					await rightClick(deleteRow, 55, 76);
+					await fire(menuItem(translate("common.delete")), "onClick");
+					const label = translate(linked ? "bots.chats.delete" : "common.delete");
+					await fire(
+						[...document.querySelectorAll('[role="dialog"] button')].find(b => b.textContent?.trim() === label) ??
+							null,
+						"onClick",
+					);
+					expect(omp.sessions.delete.mock.calls).toEqual([paired ? [path, ada.device] : [path]]);
+					if (!linked) expect(omp.tabs.close).not.toHaveBeenCalled();
+				},
+			);
+
 			it.each(["tab", "feed", "settled"])(
 				`closes the live tab with the old file still listed (%s, ${paired ? "paired" : "local"}) (#881)`,
 				async phase => {
@@ -4926,8 +5043,12 @@ describe("Sidebar device sections", () => {
 					expect(omp.sessions.rename.mock.calls).toEqual(
 						blocked ? [] : [paired ? [live, "Renamed", device] : [live, "Renamed"]],
 					);
-					if (blocked)
+					if (blocked) {
 						expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("sidebar.renameFailed"));
+						expect(draftInput()?.getAttribute("value")).toBe("Renamed");
+						await pressDraftKey("Escape");
+						expect(draftInput()).toBeNull();
+					}
 					await rightClick(row(), 55, 76);
 					await fire(menuItem(translate("common.delete")), "onClick");
 					if (blocked) {

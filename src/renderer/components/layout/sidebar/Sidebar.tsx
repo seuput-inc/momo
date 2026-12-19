@@ -558,7 +558,11 @@ export function Sidebar({
 	// clicks only queue it: the dialog names the target and states the
 	// consequence before anything is removed.
 	const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
-	const [rename, setRename] = useState<{ key: string; chat?: { bot: BotRecord; path: string } } | null>(null);
+	const [rename, setRename] = useState<{
+		key: string;
+		chat?: { bot: BotRecord; path: string };
+		failedName?: string;
+	} | null>(null);
 	const renamingSessionKey = rename?.chat ? null : (rename?.key ?? null);
 	const [renameDraft, setRenameDraft] = useState("");
 	const [groupMenu, setGroupMenu] = useState<{ anchor: ContextMenuAnchor; group: WorkspaceGroup } | null>(null);
@@ -1455,12 +1459,26 @@ export function Sidebar({
 		setRename({ key: sessionRowKey(session), chat: bot && { bot, path: session.path } });
 	};
 	const chatMenu = useBotChatMenu(startRename);
-	const commitRename = (session: SessionInfo, tabId: string | undefined, value: string, bot?: BotRecord) => {
-		setRename(null);
+	const commitRename = (
+		session: SessionInfo,
+		tabId: string | undefined,
+		value: string,
+		via: "enter" | "blur",
+		bot?: BotRecord,
+	) => {
 		const name = value.trim();
-		if (!name || name === session.title) return;
+		const changed = name && name !== session.title;
 		const target = bot && rename?.chat && currentBotChat(rename.chat.bot, rename.chat.path);
-		if (bot && (!target || target.home)) return toast({ variant: "error", message: t("sidebar.renameFailed") });
+		if (changed && bot && (!target || target.home)) {
+			if (rename && (via === "enter" || rename.failedName !== name)) {
+				setRename({ ...rename, failedName: name });
+				toast({ variant: "error", message: t("sidebar.renameFailed") });
+			}
+			return;
+		}
+		if (via === "enter") refocusRow.current = { key: sessionRowKey(session) };
+		setRename(null);
+		if (!changed) return;
 		void sessionListFeed("global", session.device)
 			.renameSession(target?.path ?? session.path, name)
 			.then(() => {
@@ -1901,10 +1919,7 @@ export function Sidebar({
 					setRename(null);
 				}}
 				onChange={setRenameDraft}
-				onCommit={(value, via) => {
-					if (via === "enter") refocusRow.current = { key };
-					commitRename(session, tabId, value, bot);
-				}}
+				onCommit={(value, via) => commitRename(session, tabId, value, via, bot)}
 				onGenerated={title => {
 					// The omp saved it: show it in the owning tab's title bar and close the field.
 					const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");

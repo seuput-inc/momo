@@ -13,6 +13,7 @@ import { useSessionList } from "../../hooks/use-session-list";
 import { findBotChatTab } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
+import { onEscape } from "../../lib/keymap";
 import { sessionDisplayTitle } from "../../lib/session-title";
 import { currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
@@ -47,7 +48,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const tabs = useTabsStore(s => s.tabs);
 	const closedTabs = useTabsStore(s => s.closedTabs);
 	const [query, setQuery] = useState("");
-	const [renaming, setRenaming] = useState<{ bot: Bot; path: string; name: string } | null>(null);
+	const [renaming, setRenaming] = useState<{ bot: Bot; path: string; name: string; failedName?: string } | null>(null);
 	const editing = editingBotChat(bot, renaming);
 	const { askDelete, deleteDialog } = useBotChatDelete();
 	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
@@ -68,6 +69,21 @@ export function BotChats({ bot }: { bot: Bot }) {
 			</Badge>
 		);
 	const openChat = (path: string) => void openBotChat(bot, path).catch(() => {});
+	const commitRename = (via: "enter" | "blur") => {
+		if (!renaming) return;
+		const name = renaming.name.trim();
+		if (!name) return setRenaming(null);
+		const target = currentBotChat(renaming.bot, renaming.path);
+		if (!target || target.home) {
+			if (via === "enter" || renaming.failedName !== name) {
+				setRenaming({ ...renaming, failedName: name });
+				toast({ variant: "error", message: t("rename.failed") });
+			}
+			return;
+		}
+		setRenaming(null);
+		void renameSession(target.path, name).catch(toastFailure(t("rename.failed")));
+	};
 	/** One menu for a chat's ⋯ and its right click. */
 	const chatItems = (path: string, title: string): ContextMenuItem[] => {
 		// Set as home chat takes a chat the bot lists, by the path its registry holds.
@@ -198,19 +214,15 @@ export function BotChats({ bot }: { bot: Bot }) {
 								autoFocus
 								controlSize="sm"
 								key={renaming.path}
-								onBlur={() => {
-									const name = renaming.name.trim();
-									setRenaming(null);
-									if (!name) return;
-									const target = currentBotChat(renaming.bot, renaming.path);
-									if (!target || target.home) return toast({ variant: "error", message: t("rename.failed") });
-									void renameSession(target.path, name).catch(toastFailure(t("rename.failed")));
-								}}
+								onBlur={() => commitRename("blur")}
 								onChange={event => setRenaming({ ...renaming, name: event.target.value })}
 								onKeyDown={event => {
 									if (isImeKeyEvent(event)) return;
-									if (event.key === "Escape") setRenaming(null);
-									else if (event.key === "Enter") event.currentTarget.blur();
+									if (event.key === "Enter") {
+										event.preventDefault();
+										commitRename("enter");
+									}
+									onEscape(event, () => setRenaming(null));
 								}}
 								value={renaming.name}
 							/>

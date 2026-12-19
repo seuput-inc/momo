@@ -3,8 +3,53 @@
  * views on the phone's first screen (`bots/bot-view.ts`) read only this, so the row rules stay in the session list's
  * own chunk.
  */
+import type { Bot } from "./bots";
 import { managedBotRoots } from "./momo-paths";
-import { normalizeSessionPathKey, type SessionPathMatchOptions } from "./session-path-match";
+import { isNativeSessionId } from "./native-session";
+import { normalizeSessionPathKey, type SessionPathMatchOptions, sameSessionPath } from "./session-path-match";
+
+export type BotChatRegistry = Partial<Pick<Bot, "home" | "chatHome" | "sessionAliases">> & {
+	sessions?: readonly string[];
+};
+
+/** Use the host's registered spelling for files. Provider IDs are opaque. */
+function listedPath(bot: BotChatRegistry, path: string, options?: SessionPathMatchOptions) {
+	if (bot.home === path || bot.sessions?.includes(path)) return path;
+	if (isNativeSessionId(path)) return;
+	if (sameSessionPath(bot.home, path, options)) return bot.home ?? undefined;
+	return bot.sessions?.find(candidate => sameSessionPath(candidate, path, options));
+}
+
+/** Only the host can identify a replacement before the tab changes. A current
+ * chat always wins over an outdated alias, including on a switch back. */
+export function replacementChat(
+	bot: BotChatRegistry,
+	path: string,
+	options?: SessionPathMatchOptions,
+): string | undefined {
+	const aliases = bot.sessionAliases;
+	if (!aliases) return;
+	const key = Object.hasOwn(aliases, path)
+		? path
+		: isNativeSessionId(path)
+			? undefined
+			: Object.keys(aliases).find(candidate => sameSessionPath(candidate, path, options));
+	if (!key || listedPath(bot, path, options)) return;
+	const current = aliases[key];
+	return current ? listedPath(bot, current, options) : undefined;
+}
+
+export function registeredBotPath(
+	bot: BotChatRegistry,
+	path: string,
+	options?: SessionPathMatchOptions,
+): string | undefined {
+	return (
+		listedPath(bot, path, options) ??
+		replacementChat(bot, path, options) ??
+		(sameSessionPath(bot.chatHome, path, options) ? bot.chatHome : undefined)
+	);
+}
 
 /**
  * Which rows belong to a computer's bots (Orca keeps a bot's chats under the bot, never in its computer's projects or
@@ -18,6 +63,8 @@ export interface BotRowOwners {
 	homeName(path: string): string | undefined;
 	/** Each listed chat file's path key → its bot's folder. */
 	chats: ReadonlyMap<string, string>;
+	/** Replaced path key → the host's current registered ID. */
+	replacements: ReadonlyMap<string, string>;
 	/** Each bot folder's path key → the folder as the bot names it. */
 	folders: ReadonlyMap<string, string>;
 	options?: SessionPathMatchOptions;
@@ -31,22 +78,34 @@ export function botRowOwners(
 		home: string | null;
 		chatHome?: string;
 		sessions: readonly string[];
+		sessionAliases?: Bot["sessionAliases"];
 	}[],
 	options?: SessionPathMatchOptions,
 ): BotRowOwners {
 	const homes = new Map<string, string>();
 	const chats = new Map<string, string>();
+	const replacements = new Map<string, string>();
 	const folders = new Map<string, string>();
 	const key = (path: string) => normalizeSessionPathKey(path, options);
 	for (const bot of bots) {
 		if (bot.home) homes.set(key(bot.home), bot.name ?? "");
 		folders.set(key(bot.folder), bot.folder);
 		for (const file of [bot.home, bot.chatHome, ...bot.sessions]) if (file) chats.set(key(file), bot.folder);
+		// A stale file can still name an ordinary project as its cwd. Its owner and
+		// the single row in the bot tree must use the same confirmed replacement.
+		for (const old of Object.keys(bot.sessionAliases ?? {})) {
+			const current = replacementChat(bot, old, options);
+			if (!current) continue;
+			const id = key(old);
+			replacements.set(id, current);
+			if (!chats.has(id)) chats.set(id, bot.folder);
+		}
 	}
 	return {
 		isHome: path => homes.has(key(path)),
 		homeName: path => homes.get(key(path)),
 		chats,
+		replacements,
 		folders,
 		...(options ? { options } : {}),
 	};

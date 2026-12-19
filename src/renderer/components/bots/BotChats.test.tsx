@@ -686,6 +686,57 @@ describe("BotChats row context menu", () => {
 			await act(async () => reactProps<{ onBlur: () => void }>(field()).onBlur());
 		}
 
+		const pressRenameKey = async (key: string) => {
+			await act(async () =>
+				reactProps<{ onKeyDown: (event: { key: string; preventDefault: () => void }) => void }>(field()).onKeyDown({
+					key,
+					preventDefault: vi.fn(),
+				}),
+			);
+		};
+
+		it.each([undefined, "studio"])(
+			"retains a blocked draft for retry after the tab catches up (device=%s, d4 #881)",
+			async device => {
+				// The previous file is still indexed under a project on this host.
+				const prior = { ...sessions[1]!, path: old, device, cwd: "/project", title: "Switching" };
+				vi.mocked(window.omp.sessions.listShared).mockResolvedValue({ version: "1.2", sessions: [prior] });
+				vi.mocked(window.omp.sessions.list).mockResolvedValue([prior]);
+				setup(device, "before");
+				await act(async () =>
+					root.render(
+						<I18nProvider>
+							<ListedBotChats />
+						</I18nProvider>,
+					),
+				);
+				await edit();
+				const input = field();
+				act(() => {
+					setup(device, "feed");
+				});
+				await save();
+				expect(window.omp.sessions.rename).not.toHaveBeenCalled();
+				expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("rename.failed"));
+				expect(field() === input).toBe(true);
+				expect(field()?.getAttribute("value")).toBe("Renamed");
+				useToastStore.setState({ toasts: [] });
+				await save();
+				expect(useToastStore.getState().toasts).toEqual([]);
+				act(() => {
+					setup(device, "settled");
+				});
+				await pressRenameKey("Enter");
+				expect(window.omp.sessions.rename).toHaveBeenCalledExactlyOnceWith(
+					current,
+					"Renamed",
+					...(device ? [device] : []),
+				);
+				expect(document.querySelectorAll('[data-bot-chat="side"]')).toHaveLength(1);
+				expect(field()).toBeNull();
+			},
+		);
+
 		it("never deletes an independent chat after a missed unstarted status and a resync (review #881)", async () => {
 			const a = "thread_unregistered";
 			const target = { ...bot, sessions: [bot.home!] };
@@ -884,7 +935,12 @@ describe("BotChats row context menu", () => {
 							);
 						await edit();
 						await save();
-						if (blocked) expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("rename.failed"));
+						if (blocked) {
+							expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("rename.failed"));
+							expect(field()?.getAttribute("value")).toBe("Renamed");
+							await pressRenameKey("Escape");
+							expect(field()).toBeNull();
+						}
 						await ask();
 						if (blocked) {
 							expect(window.omp.sessions.rename).not.toHaveBeenCalled();
