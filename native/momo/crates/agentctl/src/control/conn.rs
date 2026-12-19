@@ -396,10 +396,11 @@ impl Conn {
                         message: "This proof can only restart its own bot chat.".into(),
                     });
                 }
-                if method == "hostTools" && lease.as_ref().is_some_and(|scope| scope.may_discover())
+                if method == "hostTools"
+                    && let Some(scope) = lease.as_ref().filter(|scope| scope.may_discover())
                 {
                     let mut tools = crate::agentctl::service::available_host_tools();
-                    if lease.as_ref().is_some_and(|scope| scope.has_outputs()) {
+                    if scope.has_outputs() {
                         tools.push(tool_output::schema());
                     }
                     return Ok(

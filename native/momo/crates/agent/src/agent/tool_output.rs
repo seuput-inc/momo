@@ -20,18 +20,34 @@ const MAX_FILES: usize = 16;
 const TTL: Duration = Duration::from_secs(3600);
 
 pub fn enabled(spec: &SessionSpec) -> bool {
+    supported(spec)
+        && spec
+            .backend
+            .is_some_and(|backend| permits(backend, spec.approval_mode))
+}
+
+pub fn supported(spec: &SessionSpec) -> bool {
     !spec.bot_coordinator
-        && matches!(
-            (spec.backend, spec.approval_mode),
-            (
-                Some(BackendId::ProviderCli(ProviderCliKind::Codex)),
-                ApprovalMode::FullAccess | ApprovalMode::AutoApprove
-            ) | (
-                Some(BackendId::ProviderCli(ProviderCliKind::ClaudeCode)),
-                ApprovalMode::FullAccess
-            )
-        )
         && super::lease::mcp_cli(spec).is_some()
+        && matches!(
+            spec.backend,
+            Some(BackendId::ProviderCli(
+                ProviderCliKind::Codex | ProviderCliKind::ClaudeCode
+            ))
+        )
+}
+
+pub fn permits(backend: BackendId, mode: ApprovalMode) -> bool {
+    matches!(
+        (backend, mode),
+        (
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            ApprovalMode::FullAccess | ApprovalMode::AutoApprove
+        ) | (
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            ApprovalMode::FullAccess
+        )
+    )
 }
 
 pub fn schema() -> ToolSchema {
@@ -84,7 +100,7 @@ fn mode(command: &str, text: &str) -> Option<Mode> {
         ) => Some(Mode::Excerpt),
         (Some("bun" | "npm" | "yarn" | "pnpm"), Some("run")) => matches!(
             words.next(),
-            Some("build" | "test" | "check" | "check:types")
+            Some("build" | "test" | "check" | "check:types" | "lint")
         )
         .then_some(Mode::Excerpt),
         (Some("diff"), _) => Some(Mode::RepeatsOnly),
@@ -151,8 +167,19 @@ impl Archive {
         let mut random = [0u8; 12];
         crate::sys::random(&mut random).ok()?;
         let id = crate::hex(&random);
-        let lines =
-            crate::redact::secret_lines(&output.split('\n').map(str::to_owned).collect::<Vec<_>>());
+        // An archive must reproduce the original. Even a probable secret
+        // (e.g. a bare commit hash matching the base64 heuristic) opts out.
+        static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"(?i)\b(?:MOMO_SESSION_LEASE["']?\s*[:=]\s*["']?[0-9a-f]{64}\b|authorization["']?\s*:\s*["']?basic[ \t]+[a-z0-9+/])"#)
+                .expect("lease or Basic header")
+        });
+        if PRIVATE.is_match(output) {
+            return None;
+        }
+        let lines = output.split('\n').map(str::to_owned).collect::<Vec<_>>();
+        if crate::redact::secret_lines(&lines) != lines {
+            return None;
+        }
         // None tells all three callers to keep the original. Still save it
         // for exact repeats, even when the diff would exceed the excerpt cap.
         let replacement = match mode {
@@ -178,18 +205,14 @@ impl Archive {
                 Some(excerpt)
             }
         };
-        let body = lines.join("\n");
-        if body.len() > MAX_BYTES {
-            return None;
-        }
         let mut file = open().ok()?;
-        file.write_all(body.as_bytes()).ok()?;
+        file.write_all(output.as_bytes()).ok()?;
         file.flush().ok()?;
         file.rewind().ok()?;
-        // Only publish an id after the complete, masked copy is readable.
+        // Only publish an id after the complete copy is readable.
         let mut check = String::new();
         file.read_to_string(&mut check).ok()?;
-        if check != body {
+        if check != output {
             return None;
         }
         let expires = Instant::now() + TTL;
@@ -245,6 +268,7 @@ fn diagnostic(line: &str) -> bool {
         "error",
         "warn",
         "경고",
+        "⚠",
         "fail",
         "panic",
         "fatal",
@@ -335,6 +359,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn secret_outputs_are_neither_excerpted_nor_saved() {
+        let archive = Archive::default();
+        let filler = "compiling synthetic fixture\n".repeat(180);
+        for secret in [
+            format!("MOMO_SESSION_LEASE={}", "ab".repeat(32)),
+            "Authorization: Basic Zm9vOmJhcg==".to_owned(),
+            "proxy-authorization: basic dGVzdDp0ZXN0".to_owned(),
+            "password=synthetic".to_owned(),
+            "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----".to_owned(),
+        ] {
+            for raw in [
+                format!("{secret}\n{filler}"),
+                format!("{filler}{secret}\n{filler}"),
+            ] {
+                assert!(archive.shorten("cargo build", &raw, false).await.is_none());
+                assert!(archive.shorten("git log", &raw, false).await.is_none());
+                assert!(archive.0.relock().is_empty());
+            }
+        }
+        let hashes = format!("{}\n", "abcd".repeat(10)).repeat(120);
+        for _ in 0..2 {
+            assert!(archive.shorten("git log", &hashes, false).await.is_none());
+        }
+        assert!(archive.0.relock().is_empty());
+    }
+
+    #[tokio::test]
+    async fn package_manager_lint_commands_keep_diagnostics() {
+        let raw = format!(
+            "{}warning: synthetic\n{}",
+            "checking\n".repeat(400),
+            "done\n".repeat(300)
+        );
+        for manager in ["bun", "npm", "yarn", "pnpm"] {
+            let command = format!("{manager} run lint");
+            let short = Archive::default()
+                .shorten(&command, &raw, false)
+                .await
+                .expect("lint excerpt");
+            assert!(short.contains("warning: synthetic") && short.len() < raw.len());
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_symbol_only_warning_in_the_middle() {
+        let raw = format!(
+            "{}⚠  unused import\n{}",
+            "checking\n".repeat(400),
+            "done\n".repeat(300)
+        );
+        let short = Archive::default()
+            .shorten("cargo clippy", &raw, false)
+            .await
+            .unwrap();
+        assert!(short.contains("⚠  unused import"));
+    }
+
+    #[tokio::test]
     async fn warnings_survive_in_place_or_keep_the_entire_output() {
         let archive = Archive::default();
         let warnings = "warning: rust\n[WARN] details\n경고: 확인";
@@ -415,20 +497,15 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn redacted_files_expire_and_are_count_bounded() {
+    async fn private_files_expire_and_are_count_bounded() {
         let archive = Archive::default();
         let mut keys = Vec::new();
         for i in 0..=MAX_FILES {
-            let raw = format!(
-                "password=fake-secret-{}\n-----BEGIN PRIVATE KEY-----\nexample body\n-----END PRIVATE KEY-----\n{}",
-                i,
-                "line\n".repeat(900)
-            );
+            let raw = format!("synthetic log {i}\n{}", "line\n".repeat(900));
             let short = archive.shorten("cargo test", &raw, false).await.unwrap();
-            assert!(!short.contains("fake-secret") && !short.contains("example body"));
             let id = archive.0.relock().back().unwrap().id.clone();
-            let stored = archive.read(&id, &Value::Null).await.unwrap();
-            assert!(!stored.contains("fake-secret") && !stored.contains("example body"));
+            assert!(short.contains(&id));
+            assert_eq!(archive.read(&id, &Value::Null).await.unwrap(), raw);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;

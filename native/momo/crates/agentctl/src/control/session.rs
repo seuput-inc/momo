@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::router::Failure;
-use crate::agent::{BackendId, SessionSpec, tool_output};
+use crate::agent::{ApprovalMode, BackendId, SessionSpec, tool_output};
 use crate::agentctl::service::native_lane;
 use crate::agentctl::service::types::ControlTab;
 
@@ -23,16 +23,29 @@ pub struct Lease {
     epoch: Weak<Epoch>,
     generation: u64,
     restart_only: bool,
-    outputs: std::sync::OnceLock<tool_output::Archive>,
+    outputs: Mutex<Option<OutputPolicy>>,
     attached: Arc<AtomicBool>,
+}
+
+pub(crate) enum OutputModeChange {
+    Prepare,
+    Commit,
+    Rollback,
+}
+
+// Codex discovers tools while reopening its thread, before Momo has committed
+// the new policy. Discovery may anticipate an upgrade. Access must wait for it.
+struct OutputPolicy {
+    mode: ApprovalMode,
+    pending: Option<ApprovalMode>,
+    archive: Option<Arc<tool_output::Archive>>,
 }
 
 /// Owns one adapter's credentials. A proposed replacement has its own lifetime
 /// until the lane commits it, so a failed switch cannot revoke the running chat.
 pub(crate) struct Binding {
     epoch: Arc<Epoch>,
-    key: String,
-    attached: Arc<AtomicBool>,
+    pub(crate) lease: Arc<Lease>,
 }
 
 impl Binding {
@@ -48,26 +61,26 @@ impl Binding {
         // Discovery can run during startup, but the replacement must not act
         // on the old account's conversation before the switch is committed.
         attached.store(!replacing, Ordering::Release);
-        if tool_output::enabled(spec)
-            && let Some(lease) = Lease::lookup(&spec.env[ENV])
-        {
-            lease.outputs.get_or_init(Default::default);
+        let lease = Lease::lookup(&spec.env[ENV])
+            .ok_or_else(|| std::io::Error::other("Missing session lease"))?;
+        if tool_output::supported(spec) {
+            *lease.outputs.relock() = Some(OutputPolicy {
+                mode: spec.approval_mode,
+                pending: None,
+                archive: None,
+            });
         }
-        Ok(Some(Self {
-            epoch,
-            key: crate::sha256_hex(spec.env[ENV].as_bytes()),
-            attached,
-        }))
+        Ok(Some(Self { epoch, lease }))
     }
 
     pub(crate) fn attach(&self) {
-        self.attached.store(true, Ordering::Release);
+        self.lease.attached.store(true, Ordering::Release);
     }
 
     pub(crate) fn matches(&self, lane: &str, backend: BackendId) -> bool {
         LEASES
             .relock()
-            .get(&self.key)
+            .get(&self.lease.key)
             .is_some_and(|lease| lease.valid() && lease.lane == lane && lease.backend == backend)
     }
 }
@@ -76,7 +89,8 @@ impl Drop for Binding {
     fn drop(&mut self) {
         self.epoch.send_modify(|value| *value += 1);
         // Close this adapter's anonymous output files even if no new adapter starts.
-        LEASES.relock().remove(&self.key);
+        self.lease.outputs.relock().take();
+        LEASES.relock().remove(&self.lease.key);
     }
 }
 
@@ -103,8 +117,48 @@ impl Lease {
             && tab.status.is_up()
     }
 
-    pub(super) fn has_outputs(&self) -> bool {
-        self.outputs.get().is_some()
+    #[cfg(test)]
+    pub(crate) async fn test_output(&self, args: serde_json::Value) -> Option<serde_json::Value> {
+        let owner: ControlTab = serde_json::from_value(serde_json::json!({
+            "tabId":"t", "sessionPath":"chat", "laneTab":self.lane(), "status":"running", "backend":self.backend
+        })).unwrap();
+        let frame =
+            super::frame::Frame::parse(&serde_json::json!({"args":args}).to_string()).unwrap();
+        let response = self.output_result(&owner, &frame).await.ok()?;
+        serde_json::from_str(&response).ok()
+    }
+
+    pub(crate) fn has_outputs(&self) -> bool {
+        self.outputs.relock().as_ref().is_some_and(|policy| {
+            tool_output::permits(self.backend, policy.mode)
+                || policy
+                    .pending
+                    .is_some_and(|mode| tool_output::permits(self.backend, mode))
+        })
+    }
+
+    pub(crate) fn update_output_mode(&self, change: OutputModeChange, mode: ApprovalMode) {
+        let mut outputs = self.outputs.relock();
+        let Some(policy) = outputs.as_mut() else {
+            return;
+        };
+        match change {
+            OutputModeChange::Prepare => policy.pending = Some(mode),
+            OutputModeChange::Commit => {
+                policy.mode = mode;
+                // An earlier acknowledgement must not clear the next pending change.
+                if policy.pending == Some(mode) {
+                    policy.pending = None;
+                }
+            }
+            OutputModeChange::Rollback => {
+                policy.pending = None;
+                policy.mode = mode;
+            }
+        }
+        if !tool_output::permits(self.backend, mode) {
+            policy.archive = None;
+        }
     }
 
     pub(super) async fn output_result(
@@ -112,19 +166,38 @@ impl Lease {
         tab: &ControlTab,
         frame: &super::frame::Frame,
     ) -> Result<String, Failure> {
-        let archive = self
-            .outputs
-            .get()
-            .filter(|_| self.permits_local_tool(tab))
-            .ok_or_else(|| Failure {
-                code: "unauthorized",
-                message: "No active output archive.".into(),
-            })?;
+        let denied = || Failure {
+            code: "unauthorized",
+            message: "No active output archive.".into(),
+        };
+        let archive = {
+            let mut outputs = self.outputs.relock();
+            let policy = outputs.as_mut().ok_or_else(denied)?;
+            if !self.permits_local_tool(tab)
+                || !tool_output::permits(self.backend, policy.mode)
+                || policy.pending.is_some()
+            {
+                return Err(denied());
+            }
+            policy.archive.get_or_insert_with(Default::default).clone()
+        };
         let args = frame
             .raw("args")
             .and_then(|v| serde_json::from_str(v).ok())
             .unwrap_or_default();
         let result = archive.call(&args).await;
+        // A downgrade can revoke this archive while file I/O is in flight.
+        if !self.permits_local_tool(tab)
+            || !self.outputs.relock().as_ref().is_some_and(|policy| {
+                policy.pending.is_none()
+                    && policy
+                        .archive
+                        .as_ref()
+                        .is_some_and(|current| Arc::ptr_eq(current, &archive))
+            })
+        {
+            return Err(denied());
+        }
         // Empty text on a bypass means the caller keeps its original result.
         let missing = result.is_none() && args.get("id").is_some();
         let text = if missing {
@@ -272,6 +345,31 @@ pub fn issue_for_lane(
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn tool_output_discovery_during_rebind_never_grants_early_access() {
+        let mut spec = SessionSpec::new("local", ".");
+        spec.hosted = true;
+        spec.backend = Some(BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex));
+        spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
+        spec.approval_mode = ApprovalMode::Ask;
+        let binding = Binding::issue(&mut spec, 1, false).unwrap().unwrap();
+        let lease = &binding.lease;
+        let save = serde_json::json!({"command":"cargo test","result":{"output":"line\n".repeat(900),"exit_code":0}});
+        lease.update_output_mode(OutputModeChange::Prepare, ApprovalMode::AutoApprove);
+        assert!(lease.has_outputs());
+        assert!(lease.test_output(save.clone()).await.is_none());
+        lease.update_output_mode(OutputModeChange::Rollback, ApprovalMode::Ask);
+        assert!(!lease.has_outputs());
+        lease.update_output_mode(OutputModeChange::Prepare, ApprovalMode::AutoApprove);
+        lease.update_output_mode(OutputModeChange::Commit, ApprovalMode::AutoApprove);
+        assert!(lease.test_output(save.clone()).await.is_some());
+        lease.update_output_mode(OutputModeChange::Prepare, ApprovalMode::ReadOnly);
+        assert!(lease.test_output(save.clone()).await.is_none());
+        lease.update_output_mode(OutputModeChange::Commit, ApprovalMode::ReadOnly);
+        assert!(!lease.has_outputs());
+        assert!(lease.test_output(save).await.is_none());
+    }
+
+    #[tokio::test]
     async fn tool_output_archive_is_dropped_with_its_own_adapter() {
         let mut spec = SessionSpec::new("local", ".");
         spec.hosted = true;
@@ -285,7 +383,7 @@ mod tests {
             let binding = Binding::issue(&mut spec, 1, false).unwrap().unwrap();
             let lease = Lease::lookup(&spec.env[ENV]).unwrap();
             assert_eq!(
-                lease.outputs.get().is_some(),
+                lease.has_outputs(),
                 mode == crate::agent::ApprovalMode::AutoApprove
             );
             let mut owner: ControlTab = serde_json::from_value(serde_json::json!({
