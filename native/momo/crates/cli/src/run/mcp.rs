@@ -47,6 +47,52 @@ pub(super) fn serve(io: &mut Io) -> Result<(), String> {
     })
 }
 
+// A successful foreground Claude Bash call. Preserve all other fields,
+// including stderr. A non-zero diff may be marked as success with an
+// interpreted return code, so never replace an interpreted result.
+fn bash_result(event: &Value) -> Option<Value> {
+    let response = &event["tool_response"];
+    let output = response["stdout"].as_str()?;
+    if event["hook_event_name"] != "PostToolUse"
+        || event["tool_name"] != "Bash"
+        || response["interrupted"] != false
+        || response["isImage"] != false
+        || !response["returnCodeInterpretation"].is_null()
+        || !response["backgroundTaskId"].is_null()
+        || !response["persistedOutputPath"].is_null()
+        || response.get("exitCode").is_some_and(|code| code != 0)
+        || output.len() < 4096
+    {
+        return None;
+    }
+    Some(json!({"method":"tool","tool":"momo_output","args":{
+        "command":event["tool_input"]["command"].as_str()?,
+        "result":{"exit_code":0,"output":output}
+    }}))
+}
+
+pub(super) fn output_hook(io: &mut Io) -> Option<Value> {
+    let mut event: Value = serde_json::from_reader(io.stdin.take(MAX_FRAME_BYTES as u64)).ok()?;
+    let query = bash_result(&event)?;
+    let (endpoint, hello) =
+        session_hello(None, None, Some(io.env.get("MOMO_SESSION_LEASE")?), io).ok()?;
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?
+        .block_on(async {
+            let mut stream = session(&endpoint.path, &hello).await.ok()?;
+            exchange(&mut stream, 2, query).await.ok()
+        })?;
+    if result["isError"] != false || result["text"].as_str()?.is_empty() {
+        return None;
+    }
+    event["tool_response"]["stdout"] = result["text"].clone();
+    Some(
+        json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":event["tool_response"]}}),
+    )
+}
+
 type RpcResult = Result<Value, (i32, String)>;
 
 fn respond(output: &mut dyn Write, id: &Value, result: RpcResult) -> Result<(), String> {
@@ -264,6 +310,28 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_output_hook_leaves_nonzero_and_background_results_alone() {
+        let event = json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cargo test"},
+            "tool_response":{"stdout":"line\n".repeat(1000),"stderr":"","interrupted":false,"isImage":false}});
+        assert_eq!(
+            bash_result(&event).unwrap()["args"]["result"]["output"],
+            event["tool_response"]["stdout"]
+        );
+        for (field, value) in [
+            ("interrupted", json!(true)),
+            ("exitCode", json!(5)),
+            ("isImage", json!(true)),
+            ("returnCodeInterpretation", json!("Files differ")),
+            ("backgroundTaskId", json!("test")),
+            ("stdout", json!("tiny")),
+        ] {
+            let mut changed = event.clone();
+            changed["tool_response"][field] = value;
+            assert!(bash_result(&changed).is_none());
+        }
+    }
 
     #[test]
     fn find_and_plan_forward_only_the_declared_arguments() {

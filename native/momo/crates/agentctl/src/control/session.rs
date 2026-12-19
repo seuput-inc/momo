@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::router::Failure;
-use crate::agent::{BackendId, SessionSpec};
+use crate::agent::{BackendId, SessionSpec, tool_output};
 use crate::agentctl::service::native_lane;
 use crate::agentctl::service::types::ControlTab;
 
@@ -23,6 +23,7 @@ pub struct Lease {
     epoch: Weak<Epoch>,
     generation: u64,
     restart_only: bool,
+    outputs: std::sync::OnceLock<tool_output::Archive>,
     attached: Arc<AtomicBool>,
 }
 
@@ -47,6 +48,11 @@ impl Binding {
         // Discovery can run during startup, but the replacement must not act
         // on the old account's conversation before the switch is committed.
         attached.store(!replacing, Ordering::Release);
+        if tool_output::enabled(spec)
+            && let Some(lease) = Lease::lookup(&spec.env[ENV])
+        {
+            lease.outputs.get_or_init(Default::default);
+        }
         Ok(Some(Self {
             epoch,
             key: crate::sha256_hex(spec.env[ENV].as_bytes()),
@@ -69,6 +75,8 @@ impl Binding {
 impl Drop for Binding {
     fn drop(&mut self) {
         self.epoch.send_modify(|value| *value += 1);
+        // Close this adapter's anonymous output files even if no new adapter starts.
+        LEASES.relock().remove(&self.key);
     }
 }
 
@@ -84,7 +92,7 @@ impl Lease {
         crate::sha256_hex(scope.to_string().as_bytes())
     }
 
-    pub(super) fn permits_ptc(&self, tab: &ControlTab) -> bool {
+    pub(super) fn permits_local_tool(&self, tab: &ControlTab) -> bool {
         !self.restart_only
             && self.valid()
             && self.attached.load(Ordering::Acquire)
@@ -93,6 +101,38 @@ impl Lease {
             && !tab.viewing
             && tab.device.is_none()
             && tab.status.is_up()
+    }
+
+    pub(super) fn has_outputs(&self) -> bool {
+        self.outputs.get().is_some()
+    }
+
+    pub(super) async fn output_result(
+        &self,
+        tab: &ControlTab,
+        frame: &super::frame::Frame,
+    ) -> Result<String, Failure> {
+        let archive = self
+            .outputs
+            .get()
+            .filter(|_| self.permits_local_tool(tab))
+            .ok_or_else(|| Failure {
+                code: "unauthorized",
+                message: "No active output archive.".into(),
+            })?;
+        let args = frame
+            .raw("args")
+            .and_then(|v| serde_json::from_str(v).ok())
+            .unwrap_or_default();
+        let result = archive.call(&args).await;
+        // Empty text on a bypass means the caller keeps its original result.
+        let missing = result.is_none() && args.get("id").is_some();
+        let text = if missing {
+            "Output unavailable."
+        } else {
+            result.as_deref().unwrap_or_default()
+        };
+        Ok(serde_json::json!({"text":text,"isError":missing}).to_string())
     }
 
     pub(super) fn valid(&self) -> bool {
@@ -219,6 +259,7 @@ pub fn issue_for_lane(
             epoch: Arc::downgrade(epoch),
             generation,
             restart_only: key == RESTART_ENV,
+            outputs: Default::default(),
             attached: Arc::clone(&attached),
         };
         leases.insert(lease.key.clone(), Arc::new(lease));
@@ -230,6 +271,49 @@ pub fn issue_for_lane(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn tool_output_archive_is_dropped_with_its_own_adapter() {
+        let mut spec = SessionSpec::new("local", ".");
+        spec.hosted = true;
+        spec.backend = Some(BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex));
+        spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
+        for mode in [
+            crate::agent::ApprovalMode::Ask,
+            crate::agent::ApprovalMode::AutoApprove,
+        ] {
+            spec.approval_mode = mode;
+            let binding = Binding::issue(&mut spec, 1, false).unwrap().unwrap();
+            let lease = Lease::lookup(&spec.env[ENV]).unwrap();
+            assert_eq!(
+                lease.outputs.get().is_some(),
+                mode == crate::agent::ApprovalMode::AutoApprove
+            );
+            let mut owner: ControlTab = serde_json::from_value(serde_json::json!({
+                "tabId":"t", "sessionPath":"chat", "laneTab":"local", "status":"running","backend":spec.backend
+            })).unwrap();
+            let frame = super::super::frame::Frame::parse(
+                &serde_json::json!({"args":{"command":"git diff",
+                    "result":{"output":"+ changed line\n".repeat(800),"exit_code":0}
+                }})
+                .to_string(),
+            )
+            .unwrap();
+            if mode == crate::agent::ApprovalMode::AutoApprove {
+                let response = lease.output_result(&owner, &frame).await.unwrap();
+                assert!(response.contains("800 lines") && response.contains("momo_output"));
+            } else {
+                assert!(lease.output_result(&owner, &frame).await.is_err());
+            }
+            owner.lane_tab = Some("another".into());
+            assert!(lease.output_result(&owner, &frame).await.is_err());
+            let weak = Arc::downgrade(&lease);
+            drop(lease);
+            drop(binding);
+            assert!(weak.upgrade().is_none());
+            assert!(Lease::lookup(&spec.env[ENV]).is_none());
+        }
+    }
+
     #[test]
     fn bot_restart_self_survives_a_lost_tool_proof_but_not_a_replaced_start() {
         let mut spec = SessionSpec::new("self-restart", ".");

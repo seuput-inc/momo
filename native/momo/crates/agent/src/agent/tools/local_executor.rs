@@ -402,6 +402,17 @@ fn exec_read_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolEx
         Err(error) => return tool_err(format!("failed to open `{req_path}`: {error}")),
     };
 
+    read_lines(&file, req_path, args, policy.max_read_bytes)
+}
+
+// The caller either opened a confined workspace file or owns an anonymous
+// session file. Keep range, byte cap and UTF-8 semantics identical for both.
+pub(in crate::agent) fn read_lines(
+    file: &File,
+    req_path: &str,
+    args: &Value,
+    limit: usize,
+) -> ToolExecutionResult {
     let start_line = arg_usize(args, "start_line").unwrap_or(1).max(1);
     let end_line = arg_usize(args, "end_line");
     if let Some(end) = end_line
@@ -412,8 +423,8 @@ fn exec_read_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolEx
         ));
     }
     let max_bytes = arg_usize(args, "max_bytes")
-        .unwrap_or(policy.max_read_bytes)
-        .min(policy.max_read_bytes)
+        .unwrap_or(limit)
+        .min(limit)
         .max(1);
 
     let mut reader = BufReader::new(file);

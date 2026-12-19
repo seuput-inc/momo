@@ -781,6 +781,11 @@ fn usage_error(io: &mut Io, argv: &[String], json: bool, message: &str) -> i32 {
 }
 
 pub fn run(argv: &[String], io: &mut Io) -> i32 {
+    if argv == ["output-hook"] {
+        let response = mcp::output_hook(io).unwrap_or_else(|| json!({}));
+        put(io.stdout, &response.to_string());
+        return EXIT_OK;
+    }
     if argv == ["mcp"] {
         return match mcp::serve(io) {
             Ok(()) => EXIT_OK,

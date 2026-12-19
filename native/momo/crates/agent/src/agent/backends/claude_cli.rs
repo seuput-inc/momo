@@ -281,6 +281,15 @@ pub fn build_claude_command(
             "type":"command","command":"\"$MOMO_CLI_COMMAND\" bot-write-hook || exit 2"
         }]}]}});
         args.extend(["--settings".to_owned(), settings.to_string()]);
+    } else if crate::agent::tool_output::enabled(spec)
+        && turn.is_none_or(|t| t.permission_scope.is_none())
+    {
+        // PostToolUse runs on success only. It needs no tool grant and may
+        // replace just stdout. An unavailable helper leaves the result intact.
+        let settings = serde_json::json!({"hooks":{"PostToolUse":[{"matcher":"^Bash$","hooks":[{
+            "type":"command","command":r#""$MOMO_CLI_COMMAND" output-hook || printf '{}'"#,"timeout":5
+        }]}]}});
+        args.extend(["--settings".to_owned(), settings.to_string()]);
     }
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
         let config = serde_json::json!({"mcpServers":{"momo":{"command":cli,"args":["mcp"]}}});
@@ -1735,6 +1744,35 @@ mod tests {
         .args;
         for flag in ["--no-session-persistence", "--tools", "--strict-mcp-config"] {
             assert!(!args.iter().any(|a| a == flag), "{flag} in {args:?}");
+        }
+    }
+
+    #[test]
+    fn tool_output_hook_needs_a_local_lease_and_no_new_grant() {
+        let mut spec = SessionSpec::new("test", ".");
+        spec.hosted = true;
+        spec.backend = Some(BackendId::ProviderCli(
+            crate::agent::ProviderCliKind::ClaudeCode,
+        ));
+        spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
+        let has_hook = |s: &SessionSpec| {
+            build_claude_command("claude".into(), s, None, None, false, None, None)
+                .args
+                .iter()
+                .any(|a| a.contains("output-hook"))
+        };
+        spec.approval_mode = ApprovalMode::FullAccess;
+        assert!(!has_hook(&spec));
+        spec.env
+            .insert(crate::agent::lease::ENV.into(), "synthetic".into());
+        assert!(has_hook(&spec));
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::ReadOnly,
+            ApprovalMode::AutoApprove,
+        ] {
+            spec.approval_mode = mode;
+            assert!(!has_hook(&spec));
         }
     }
 
