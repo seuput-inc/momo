@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.18.18] - 2026-12-19
+
+원격 기기의 연결이 끊기거나 호스트를 다시 시작해도 맡긴 작업이 이어지고, 휴대폰에서 모델을 바꿀 때 연결된 컴퓨터가 ‘오프라인’으로 잘못 표시되던 문제를 고쳤습니다.
+
+- **휴대폰과 원격 대화** — 탭이 준비 중이거나 종료된 상태를 컴퓨터와 연결이 끊긴 상태와 구분합니다. 공유 탭에서 다시 시도하면 호스트의 현재 상태를 불러옵니다. 대화 이름을 바꾸면 새 제목이 데스크톱과 페어링한 기기에 반영되고, 실행 중이라 삭제할 수 없는 대화는 그 이유를 표시합니다. 원격 탭의 모델 설정과 역할 선택도 다시 작동합니다. (#830)
+- **연결 끊김과 재시작** — 기기에서 맡긴 작업은 호스트를 다시 시작해도 그 기기의 탭에서 이어집니다. 기기를 다시 켜면 호스트에서 계속 실행되던 탭에 연결하고, 오프라인일 때 닫은 탭은 되살리지 않습니다. 이미 기기에 전달한 요청은 재연결을 기다리고 전달하지 못한 작업만 호스트가 맡습니다. 공유를 끄거나 페어링을 해제한 기기의 탭은 다시 열지 않습니다. (#836)
+- **원격 기기와 작업 보드** — 세션 목록과 작업 보드에 원격 기기의 이름과 연결 상태를 바로 표시합니다. 연결이 끊기면 대화 제목과 답변을 가리고, 다시 연결되면 숨김 설정을 확인한 뒤 결과를 가져옵니다. 보고 있지 않은 탭의 서브에이전트 목록도 갱신합니다. (#827, #829)
+- **로컬 대화와 복원** — 앱의 내부 프로세스가 예기치 않게 종료돼도 진행 중이던 작업을 원래 탭에서 이어갑니다. 새 대화의 워크트리 생성, 쉬는 탭의 메모리 회수, 닫은 탭이 남긴 프로세스 정리가 제대로 작동합니다. 같은 폴더에서 작업하는 세션끼리 편집 중인 파일을 확인하고, 작업 폴더가 사라진 대화는 복원할 수 있는지 알려 줍니다. (#832)
+- **계정과 로그인** — 로그인 중에 페이지를 새로 고쳐도 로그인이 이어지고, 새 로그인 정보는 열려 있는 omp 세션에도 적용됩니다. 한 OMP 계정에서 프로바이더 하나가 한도에 걸리면 같은 계정의 다른 프로바이더로 작업을 이어갑니다. omp의 모델 목록을 계정별로 저장해 세션을 시작하기 전에도 표시합니다. (#831, #856, #857)
+- **설정과 사이드바** — 프로필, 대화 언어, 제안, 기본 브라우저를 바꾸면 열린 세션에 바로 적용합니다. 데스크톱 사이드바의 검색 줄에 명령 팔레트 버튼을 추가했습니다. OMP 계정이 없으면 통계를 시작 중이 아니라 꺼짐으로 표시하고, 에이전트 정의를 열 때 오류가 있으면 함께 보여 줍니다. (#858, #860–#862)
+- **빌드와 워커 시작** — Momo 소스를 빌드할 때 남은 메모리에 맞춰 사용 한도를 정해 메모리 부족으로 중단되는 일을 줄였습니다. 워커가 빌드 순서를 기다리는 시간은 준비 제한 시간에서 제외하고, 준비에 실패하면 이유와 로그 위치를 작업을 맡긴 세션에 알립니다. (#834, #873)
+- **검색과 화면** — 긴 대화에서 검색어를 입력할 때 화면이 멈추지 않도록 했습니다. 미리보기는 페이지 이동 중에도 화면 크기를 맞춥니다. 휴대폰을 가로로 돌려 여러 줄을 입력해도 보내기 버튼이 보이고, 터치 버튼을 누르기 쉽게 넓혔습니다. (#871)
+- **진단 로그** — 아주 긴 문자열에서 비밀 정보를 가릴 때 처리 시간이 급격히 늘던 문제를 고쳤습니다. 원격 연결 상태, 대화 삭제와 이동, 메모리 동기화 결과를 기록하고 실패 로그의 대화 경로를 가립니다. (#830, #834, #859)
+
+<!-- en -->
+
+Work you start from a paired device now continues after a dropped connection or a host restart, and switching models on your phone no longer shows a connected computer as offline.
+
+- **Phone and remote conversations** — Momo now tells a tab that is still starting or has stopped apart from a lost connection. Retrying in a shared tab loads its current status from the host. Renaming a conversation updates its title on the desktop and paired devices, and Momo explains when a running conversation can’t be deleted. Model settings and role selection work again in remote tabs. (#830)
+- **Disconnects and restarts** — Work started from a device continues in that device’s tab after the host restarts. When the device comes back, it reconnects to tabs the host kept running, and tabs you closed while offline stay closed. Requests already handed to the device wait for it to reconnect, and the host takes over only those it never delivered. Tabs don’t reopen for a device after you turn off sharing or unpair it. (#836)
+- **Remote devices and the work board** — The session list and work board show each remote device’s name and connection status right away. While a device is disconnected, its conversation titles and replies stay hidden. After it reconnects, Momo checks its visibility settings before collecting results. Subagent lists also update in tabs you aren’t viewing. (#827, #829)
+- **Local conversations and recovery** — If an internal Momo process stops unexpectedly, work in progress continues in its original tab. Creating a worktree for a new conversation, freeing memory from idle tabs and cleaning up processes left by closed tabs now work properly. Sessions sharing a folder can see which files the others are editing, and Momo tells you whether a conversation’s missing folder can be restored. (#832)
+- **Accounts and sign-in** — Signing in continues if you reload the page, and new credentials reach omp sessions that are already open. When one provider in an OMP account reaches its limit, work continues with another provider in the same account. Momo saves omp’s model list for each account, so you can see it before starting a session. (#831, #856, #857)
+- **Settings and the sidebar** — Changes to your profile, conversation language, suggestions and default browser apply to open sessions right away. The desktop sidebar’s search row has a command palette button. Without an OMP account, statistics show as off instead of starting, and opening an agent definition shows any errors in it. (#858, #860–#862)
+- **Builds and worker startup** — Building Momo from source now sets its memory limit from what’s available, so fewer builds stop for lack of memory. Time a worker spends waiting for its turn to build no longer counts toward its setup limit. If setup fails, the session that assigned the work gets the reason and the log location. (#834, #873)
+- **Search and layout** — Typing a search in a long conversation no longer freezes the screen. Preview keeps its layout in sync while a page navigates. On a phone in landscape, Send stays visible with a multiline draft, and touch targets are larger. (#871)
+- **Diagnostic logs** — Masking secrets in very long strings no longer slows down sharply. Logs now record remote connection changes, conversation deletions and moves, and memory sync results, and hide conversation paths in failure entries. (#830, #834, #859)
+
 ## [0.18.17] - 2026-12-19
 
 모델을 바꿔도 대화와 초안이 유지되고, 대기 중인 메시지는 선택한 모델이 확인된 뒤에만 전송됩니다.
