@@ -198,30 +198,15 @@ pub(super) fn answer(key: &Key, frame: &Value) -> R<Value> {
         .ok_or_else(blocked)?;
     let ticket = (view, frame["id"].clone());
     let result = serde_json::from_value(frame["result"].clone()).map_err(|_| invalid())?;
-    let opened = CALLS.with_borrow_mut(|calls| {
+    CALLS.with_borrow_mut(|calls| {
         let call = calls.get(&ticket).ok_or_else(blocked)?;
         if !matches!(&*call.state.borrow(), State::Handed(s) if !s.cancelled()) {
             return Err(blocked());
         }
         let call = calls.remove(&ticket).unwrap();
         call.state.send_replace(State::Answer(result));
-        Ok(call.payload["toolName"] == "momo_session_open")
-    })?;
-    if opened && let Some(ids) = frame["children"].as_array() {
-        // Only an accepted reply to this view's open supplies routes. Don't
-        // parse human-readable tool output or grant access from these ids.
-        TABS.with_borrow_mut(|book| {
-            if let Some(v) = book.views.get_mut(key) {
-                v.device_children = ids
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|id| (1..=128).contains(&id.len()))
-                    .map(str::to_owned)
-                    .collect();
-            }
-        });
-    }
-    Ok(Value::Null)
+        Ok(Value::Null)
+    })
 }
 
 pub(super) fn requested_attachment(view: u64, item: &Value) -> bool {
@@ -366,46 +351,115 @@ fn followup(name: &str) -> bool {
 // The agent-control service still parses the request and checks permissions.
 // This narrower wire path accepts only explicit child ids, never a selector,
 // bot address, managed item or a request to act on some other device.
-fn targets_children(args: &Value, owns: impl Fn(&str) -> bool) -> bool {
+fn child_targets(args: &Value) -> Option<Vec<&str>> {
     if args.get("item").is_some() || args.get("device").is_some() {
-        return false;
+        return None;
     }
-    let known = |value: &Value| {
-        value.as_str().is_some_and(|id| {
-            !id.starts_with('@')
-                && !id.starts_with("bot:")
-                && !crate::remote::devices::tab::is_item_tab(id)
-                && owns(id)
-        })
+    let ids = match (args.get("session"), args.get("sessions")) {
+        (Some(id), None) => std::slice::from_ref(id),
+        (None, Some(Value::Array(ids))) if !ids.is_empty() => ids.as_slice(),
+        _ => return None,
     };
-    match (args.get("session"), args.get("sessions")) {
-        (Some(id), None) => known(id),
-        (None, Some(Value::Array(ids))) => !ids.is_empty() && ids.iter().all(known),
-        _ => false,
-    }
+    ids.iter()
+        .map(|value| {
+            value.as_str().filter(|id| {
+                !id.is_empty()
+                    && !id.starts_with('@')
+                    && !id.starts_with("bot:")
+                    && !crate::remote::devices::tab::is_item_tab(id)
+            })
+        })
+        .collect()
 }
 
-fn children(state: &service::host::HostState, tab: &str) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    for child in &state.tabs {
-        if !child.viewing
-            && !child.hidden
-            && child.auto_closable
-            && state.parent_of(&child.tab_id) == Some(tab)
-            && !crate::remote::devices::tab::is_item_tab(&child.tab_id)
+// A queued open has no id to announce, and a revived view has no open history.
+// Only ask about full pool-minted tab ids. Titles, prefixes and known host
+// sessions (including those that closed) still go to the local controller.
+fn device_target(view: &View, ctl: &AgentControl, id: &str) -> bool {
+    if !view.host_tools || id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let state = ctl.host.state();
+    !state
+        .tabs
+        .iter()
+        .any(|t| service::text::ids_of(t).iter().any(|known| known == id))
+        && ctl.fate_of(&state, id).is_none()
+}
+
+async fn owns_targets(ctl: &AgentControl, tab: &str, args: &Value) -> bool {
+    use crate::agentctl::journal::session_fates::FateState;
+    use service::types::{StoredSession, Target};
+
+    let state = ctl.host.state();
+    let Some(caller) = state.tabs.iter().find(|t| t.tab_id == tab) else {
+        return false;
+    };
+    let Some(ids) = child_targets(args) else {
+        return false;
+    };
+    for id in ids {
+        // Exact live ids take precedence over historical ids, just as in find.
+        let current = state.tabs.iter().find(|t| t.tab_id == id).or_else(|| {
+            state
+                .tabs
+                .iter()
+                .find(|t| t.former_ids.iter().any(|old| old == id))
+        });
+        let direct = |t: &service::types::ControlTab| {
+            !t.viewing
+                && !t.hidden
+                && state.parent_of(&t.tab_id) == Some(tab)
+                && !crate::remote::devices::tab::is_item_tab(&t.tab_id)
+        };
+        if let Some(child) = current {
+            if !direct(child) || !child.auto_closable {
+                return false;
+            }
+            continue;
+        }
+        // Do not let an arbitrary title trigger a stored-session search.
+        let Some(fate) = ctl.fate_of(&state, id) else {
+            return false;
+        };
+        let Some(path) = fate.session.path else {
+            return false;
+        };
+        if fate.state != FateState::Closed
+            || fate.session.hidden
+            || service::text::saved_id_of_path(Some(&path)).as_deref() == Some(id)
         {
-            ids.insert(child.tab_id.clone());
-            // The controller resolves current ids before former ones.
-            ids.extend(
-                child
-                    .former_ids
-                    .iter()
-                    .filter(|old| !state.tabs.iter().any(|t| t.tab_id == **old))
-                    .cloned(),
-            );
+            return false;
+        }
+        let row = StoredSession {
+            id: id.into(),
+            path,
+            device: fate.session.device,
+            native_handle: fate.session.native_handle,
+            ..Default::default()
+        };
+        if !ctl.own_closed(&state, caller, &row) {
+            return false;
+        }
+        // Resolve exactly as send_target does. An earlier send may already
+        // have reopened this file, or another live reference may shadow it.
+        match ctl
+            .find(&state.tabs, id, None)
+            .await
+            .ok()
+            .and_then(|f| f.target)
+        {
+            Some(Target::Stored(saved))
+                if !saved.hidden && saved.path == row.path && saved.device == row.device => {}
+            Some(Target::Tab(held))
+                if direct(&held)
+                    && ctl
+                        .live_tab(&state.tabs, &row)
+                        .is_some_and(|t| t.tab_id == held.tab_id) => {}
+            _ => return false,
         }
     }
-    ids
+    true
 }
 
 pub(in crate::pool) fn begin_execution() {
@@ -433,8 +487,9 @@ pub(in crate::pool) async fn run(
         };
         let child = followup(name)
             && !crate::remote::devices::tab::is_item_tab(rtab)
-            && targets_children(&args, |id| {
-                view.device_children.contains(id) && !ctx.with(|pool| pool.has(id))
+            && child_targets(&args).is_some_and(|ids| {
+                ids.into_iter()
+                    .all(|id| !ctx.with(|pool| pool.has(id)) && device_target(view, ctl, id))
             });
         if call.local_session.is_some() || (!forwarded(rtab, name) && !child) {
             return Ok(None);
@@ -447,7 +502,7 @@ pub(in crate::pool) async fn run(
         }
         // Preserve the pre-handoff local path for a connected legacy device.
         if view.link.is_some() && !view.host_tools {
-            return if child { Err(blocked()) } else { Ok(None) };
+            return Ok(None);
         }
         let payload = json!({"id":call.id,"toolName":name,"arguments":args});
         Ok(Some((device.clone(), start(view, rtab, payload)?)))
@@ -559,20 +614,12 @@ pub(in crate::pool) fn receive(ctx: &Ctx, tab: &str, payload: &Value) {
             {
                 return Err(blocked());
             }
-            // The host's routing cache can be stale or untrusted. Recheck
-            // every target against this device's live opener relationship.
-            if followup(&name) {
-                let owned = children(&ctl.host.state(), &tab);
-                if !targets_children(&args, |id| owned.contains(id)) {
-                    return Err(blocked());
-                }
+            // A routing decision on the host never grants child access.
+            if followup(&name) && !owns_targets(&ctl, &tab, &args).await {
+                return Err(blocked());
             }
             let outcome = ctl.run(&tab, &name, args, Some(call)).await;
-            let mut frame = json!({"type":"host_tool_result","id":key.1,"result":outcome});
-            if name == "momo_session_open" {
-                frame["children"] = json!(children(&ctl.host.state(), &tab));
-            }
-            Ok(frame)
+            Ok(json!({"type":"host_tool_result","id":key.1,"result":outcome}))
         }
         .await
         .unwrap_or_else(|err: crate::server::Fault| {
@@ -680,10 +727,82 @@ mod tests {
         assert!(!pending(v.id));
     }
 
-    #[test]
-    fn followups_must_target_only_the_callers_real_children() {
-        let state = serde_json::from_value(json!({
+    fn control(state: Value) -> AgentControl {
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let state = serde_json::from_value(state).unwrap();
+        let port = crate::ports::Port::open(&events, 836014, state).unwrap();
+        AgentControl::new(
+            port,
+            Default::default(),
+            &Default::default(),
+            Default::default(),
+            crate::agentctl::journal::system_clock(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn reattached_view_can_ask_about_an_unknown_child_but_keeps_host_ids() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let id = momo_base::snowflake::next();
+        let old = momo_base::snowflake::next();
+        let closed = momo_base::snowflake::next();
+        let ctl = control(json!({
+            "tabs":[{"tabId":id,"status":"ready","formerIds":[old]}],
+            "closedChildren":[{"path":"/child.jsonl","openedBySession":"/parent.jsonl",
+                "tabIds":[closed],"closedAt":1}]
+        }));
+        let mut v = view(Some(2));
+        let unknown = momo_base::snowflake::next();
+        assert!(device_target(&v, &ctl, &unknown));
+        for local in [&id, &old, &closed] {
+            assert!(!device_target(&v, &ctl, local));
+        }
+        assert!(!device_target(&v, &ctl, "local title"));
+        v.host_tools = false;
+        assert!(!device_target(&v, &ctl, &unknown));
+        ctl.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn auto_closed_child_still_belongs_to_its_saved_opener_on_that_device() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let ctl = control(json!({
             "tabs":[
+                {"tabId":"parent","status":"ready","sessionPath":"/parent.jsonl","device":"host"},
+                {"tabId":"other","status":"ready","sessionPath":"/parent.jsonl","device":"other"},
+                {"tabId":"foreign","status":"ready","sessionPath":"/other.jsonl","device":"host"},
+                {"tabId":"again","status":"ready","sessionPath":"/again.jsonl"}
+            ],
+            "parents":{"again":{"callerTabId":"parent"}},
+            "closedChildren":[{
+                "path":"/again.jsonl","openedBySession":"/parent.jsonl","openedByDevice":"host",
+                "tabIds":["reopened"],"closedAt":1
+            },{
+                "path":"/child.jsonl","openedBySession":"/parent.jsonl","openedByDevice":"host",
+                "tabIds":["closed","former","foreign"],"closedAt":1
+            }]
+        }));
+        for args in [
+            json!({"sessions":["closed","former"],"wait":false}),
+            json!({"session":"closed","message":"retry"}),
+            json!({"session":"former","close":true}),
+            json!({"session":"reopened","message":"after retry"}),
+        ] {
+            assert!(owns_targets(&ctl, "parent", &args).await, "{args}");
+            assert!(!owns_targets(&ctl, "other", &args).await);
+            assert!(!owns_targets(&ctl, "foreign", &args).await);
+        }
+        assert!(!owns_targets(&ctl, "parent", &json!({"sessions":["closed","foreign"]})).await);
+        ctl.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn followups_must_target_only_the_callers_real_children() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let ctl = control(json!({
+            "tabs":[
+                {"tabId":"parent","status":"ready"},
                 {"tabId":"child","status":"ready","autoClosable":true,"formerIds":["old","other"]},
                 {"tabId":"other","status":"ready","autoClosable":true},
                 {"tabId":"view","status":"ready","autoClosable":true,"viewing":true},
@@ -697,14 +816,13 @@ mod tests {
                 "manual":{"callerTabId":"parent"},
                 "hidden":{"callerTabId":"parent"}
             }
-        }))
-        .unwrap();
-        let owned = children(&state, "parent");
-        assert_eq!(owned, HashSet::from(["child".into(), "old".into()]));
-        let owns = |id: &str| owned.contains(id);
-        assert!(targets_children(&json!({"session":"child"}), owns));
-        assert!(targets_children(&json!({"sessions":["old","child"]}), owns));
+        }));
+        assert!(owns_targets(&ctl, "parent", &json!({"session":"child"})).await);
+        assert!(owns_targets(&ctl, "parent", &json!({"sessions":["old","child"]})).await);
         for args in [
+            json!({"session":"view"}),
+            json!({"session":"manual"}),
+            json!({"session":"hidden"}),
             json!({"session":"other"}),
             json!({"session":"@children"}),
             json!({"session":"child","device":"elsewhere"}),
@@ -713,8 +831,9 @@ mod tests {
             json!({"sessions":[]}),
             json!({"session":"child","sessions":["other"]}),
         ] {
-            assert!(!targets_children(&args, owns), "{args}");
+            assert!(!owns_targets(&ctl, "parent", &args).await, "{args}");
         }
+        ctl.host.port().close();
     }
 
     #[tokio::test(start_paused = true)]

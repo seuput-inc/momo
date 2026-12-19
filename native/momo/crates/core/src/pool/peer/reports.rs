@@ -632,7 +632,16 @@ async fn away_calls(
     let (result, ()) = tokio::join!(run, return_call);
     assert_eq!(result.unwrap().text, "on the device");
 
-    Box::pin(child_followups(wire, &hosted)).await;
+    let child = momo_base::snowflake::next();
+    Box::pin(child_followups(wire, &hosted, &child, Some("Opened child"))).await;
+    // No child id exists yet when the slot request is acknowledged.
+    Box::pin(child_followups(
+        wire,
+        &hosted,
+        &momo_base::snowflake::next(),
+        Some("Queued"),
+    ))
+    .await;
 
     let key = (wire.peer.clone(), "r2".to_owned());
     let source = on_pool(Some(DESKTOP), move |_| {
@@ -693,6 +702,7 @@ async fn away_calls(
     assert_eq!(attach(wire).await["ok"], true);
     let unacknowledged = event(wire, "workerReport").await;
     assert_eq!(unacknowledged["args"], args);
+    let restored = hosted.clone();
     // A relaunch recovers ownership of the saved session, never worker privileges.
     let key = (wire.peer.clone(), "r2".to_owned());
     on_pool(Some(DESKTOP), move |ctx| {
@@ -745,23 +755,35 @@ async fn away_calls(
     Box::pin(wire.reconnect()).await;
     assert_eq!(attach(wire).await["ok"], true);
     assert!(received.try_recv().is_err());
+    Box::pin(child_followups(wire, &restored, &child, None)).await;
 }
 
 #[cfg(test)]
-async fn child_followups(wire: &mut crate::remote::devices::routes::Loopback, hosted: &str) {
+async fn child_followups(
+    wire: &mut crate::remote::devices::routes::Loopback,
+    hosted: &str,
+    child: &str,
+    opening: Option<&str>,
+) {
     use crate::pool::{DESKTOP, on_pool};
     for (name, args) in [
         ("momo_session_open", json!({"message":"start"})),
         (
             "momo_session_result",
-            json!({"sessions":["child"],"wait":false}),
+            json!({"sessions":[child],"wait":false}),
         ),
         (
             "momo_session_send",
-            json!({"session":"child","message":"next"}),
+            json!({"session":child,"message":"next"}),
         ),
-        ("momo_session_stop", json!({"session":"child"})),
+        ("momo_session_stop", json!({"session":child})),
     ] {
+        let text = if name == "momo_session_open" {
+            let Some(opening) = opening else { continue };
+            opening
+        } else {
+            "device response"
+        };
         let caller = hosted.to_owned();
         let given = args.clone();
         let run = on_pool(Some(DESKTOP), move |ctx| {
@@ -790,10 +812,10 @@ async fn child_followups(wire: &mut crate::remote::devices::routes::Loopback, ho
         assert_eq!(msg["toolName"], name);
         assert_eq!(msg["arguments"], args);
         let frame = json!({"type":"host_tool_result","id":msg["id"],
-            "children":["child"],"result":{"text":"device response","isError":false}});
+            "result":{"text":text,"isError":false}});
         let reply =
             Box::pin(wire.request("tab.sideChannel", json!({"rtab":"r2","frame":frame}))).await;
         assert_eq!(reply["ok"], true);
-        assert_eq!(run.await.unwrap().unwrap().text, "device response");
+        assert_eq!(run.await.unwrap().unwrap().text, text);
     }
 }

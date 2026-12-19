@@ -46,8 +46,6 @@ struct View {
     link: Option<u64>,
     owner: bool,
     host_tools: bool,
-    // Routing hints from this owner's acknowledged opens, never authority.
-    device_children: HashSet<String>,
     // Only this peer's newly created session can accept the worker contract.
     fresh: bool,
     // The device is the authenticated peer in this view's Key, never a tool argument.
@@ -85,7 +83,6 @@ impl View {
             link,
             owner,
             host_tools: false,
-            device_children: HashSet::new(),
             fresh: false,
             worker: None,
             kept_reports: Default::default(),
