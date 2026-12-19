@@ -157,7 +157,7 @@ pub(super) struct Entry {
     /// Pending continuation token and the prompt/session counters at rejection.
     pub quota_retry: Option<QuotaRetry>,
     pub stopped_continuation: bool,
-    pub quota_tried: Vec<String>,
+    pub quota_tried: Vec<crate::usage::rotation::TriedRoute>,
     /// Only a fresh role-routed delegation may change models after exhausting its siblings.
     pub worker_pool: Option<crate::usage::rotation::WorkerPool>,
     /// A confirmed process exit has its own close fence even when it interrupted an unfinished turn.

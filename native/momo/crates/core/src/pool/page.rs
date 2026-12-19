@@ -1707,7 +1707,10 @@ async fn quota_frames_belong_to_one_turn_even_across_a_failed_switch_or_exit() {
     ctx.with(|p| {
         let e = &mut p.entries[0];
         let token = e.begin_quota_retry();
-        e.quota_tried.push("spent".into());
+        e.quota_tried.push(crate::usage::rotation::TriedRoute {
+            account_id: "spent".into(),
+            provider: None,
+        });
         assert!(
             e.tracking
                 .run

@@ -2560,3 +2560,51 @@ fn codex_workspace_credits_block_the_next_spawn_in_both_modes() {
         assert_eq!(choose("b", RotationPhase::Error)["action"], "stop");
     }
 }
+
+/// The providers of one omp profile spend limits of their own: a turn that tried one still goes to the next, and never
+/// back to a tried one, also once its cooldown ended.
+#[test]
+fn a_tried_provider_leaves_the_rest_of_its_omp_profile_open() {
+    use super::rotation::{Request, RotationPhase, TriedRoute, decide};
+    use crate::accounts::{RotationStrategy, curated_models_for, types::ModelsSource};
+    let (_dir, book) = fresh_book();
+    let mut omp = account("profile", BackendId::Omp, "Profile");
+    omp.catalog.models_source = ModelsSource::Live;
+    for provider in ["anthropic", "anthropic-key-2"] {
+        let mut row =
+            curated_models_for(BackendId::DirectApi(DirectApiProvider::Anthropic)).remove(0);
+        row.id = "claude-fixture".into();
+        row.sub_provider = Some(provider.into());
+        omp.cached_models.push(row);
+    }
+    let accounts = [omp];
+    let route = |provider: Option<&str>| TriedRoute {
+        account_id: "profile".into(),
+        provider: provider.map(str::to_owned),
+    };
+    let next = |tried: Vec<TriedRoute>| {
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "profile".into(),
+                model: Some("claude-fixture".into()),
+                provider: Some("anthropic".into()),
+                phase: Some(RotationPhase::Error),
+                exclude_routes: tried,
+                ..Default::default()
+            },
+            RotationStrategy::Quota,
+            NOW,
+        )
+    };
+    let first = next(vec![route(Some("anthropic"))]);
+    assert_eq!(first["action"], "switch");
+    assert_eq!(first["accountId"], "profile");
+    assert_eq!(first["modelId"], "claude-fixture");
+    assert_eq!(first["subProvider"], "anthropic-key-2");
+    let both = vec![route(Some("anthropic")), route(Some("anthropic-key-2"))];
+    assert_eq!(next(both)["action"], "stop");
+    // A route whose provider is not known counts for the whole profile.
+    assert_eq!(next(vec![route(None)])["action"], "stop");
+}
