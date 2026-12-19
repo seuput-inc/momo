@@ -22,6 +22,8 @@ import {
 const ROOT = path.resolve(__dirname, "..");
 const SHA = "faaebad690f06cba6693e16ab569148f10077134";
 const REPO = "seuput-inc/momo";
+const TOOLING = "./.github/workflows/omp-vitest.yml";
+const tooling = parse(fs.readFileSync(path.join(ROOT, TOOLING), "utf8")).jobs;
 
 function expandJobDisplayName(
 	template: string | undefined,
@@ -49,7 +51,6 @@ function makeGreenJobs(overrides: Array<{ name: string; status?: string; conclus
 	jobs.push(
 		{ name: "gate / gate", status: "completed", conclusion: "success" },
 		{ name: "build", status: "completed", conclusion: "success" },
-		{ name: "win-native-bin", status: "completed", conclusion: "success" },
 		{ name: "e2e", status: "completed", conclusion: "skipped" },
 		{ name: "installer-check", status: "completed", conclusion: "neutral" },
 	);
@@ -72,23 +73,49 @@ function makeRun(overrides: Record<string, unknown> = {}) {
 }
 
 describe("release-ci-verify", () => {
-	it("keeps renderer shards and native publish gates aligned after desktop cutover", () => {
+	it("runs all tooling alongside the renderer and requires it for publication", () => {
 		for (const file of ["ci", "release"]) {
 			const source = fs.readFileSync(path.join(ROOT, ".github/workflows", `${file}.yml`), "utf8");
 			const { jobs } = parse(source);
+			expect(jobs.tooling).toMatchObject({ uses: TOOLING, needs: jobs.check.needs, if: jobs.check.if });
 			expect(jobs.check.strategy.matrix.include.map((entry: { args: string }) => entry.args)).toEqual([
 				"--project=renderer --shard=1/2",
 				"--project=renderer --shard=2/2",
 			]);
 			expect(source).not.toMatch(/win-platform|mac-native|win-native-bin/);
 			if (file === "release") {
-				for (const gate of ["native", "readers", "mac-smoke", "win-smoke", "windows-app-set"]) {
+				for (const gate of ["check", "tooling", "native", "readers", "mac-smoke", "win-smoke", "windows-app-set"]) {
 					expect(jobs.publish.needs).toContain(gate);
 					expect(jobs.publish.if).toContain(`needs.${gate}.result`);
+				}
+				for (const result of ["skipped", "success"]) {
+					expect(jobs.publish.if).toContain(
+						`needs.check.result == '${result}' && needs.tooling.result == '${result}'`,
+					);
 				}
 				expect(source.match(/verify-no-node\.ts artifact/g)).toHaveLength(2);
 			}
 		}
+	});
+
+	it("shares one Linux native build between both tooling shards and installs the tested omp", () => {
+		expect(Object.keys(tooling).sort()).toEqual(["bins-linux", "shard"]);
+		for (const job of [tooling["bins-linux"], tooling.shard]) {
+			expect(job["runs-on"]).toBe("ubuntu-latest");
+			expect(job.if).toBeUndefined();
+			expect(job["continue-on-error"]).toBeUndefined();
+			expect(job.steps).toContainEqual({
+				uses: "./.github/actions/install",
+				with: { native: "true", policy: "true" },
+			});
+		}
+		expect(tooling.shard.needs).toBe("bins-linux");
+		expect(tooling.shard.strategy).toEqual({ "fail-fast": false, matrix: { shard: ["1/2", "2/2"] } });
+		expect(tooling.shard.steps).toContainEqual({ uses: "./.github/actions/install-omp" });
+		expect(tooling.shard.steps).toContainEqual({ run: `bun run test:platform --shard=\${{ matrix.shard }}` });
+		expect(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).scripts["test:platform"]).toBe(
+			"vitest run --project=tooling",
+		);
 	});
 
 	it("overlaps package verification with both update downloads but never launches an unchecked candidate (#628)", () => {
@@ -239,7 +266,7 @@ describe("release-ci-verify", () => {
 		}
 	});
 
-	it("expands actual job name templates in ci.yml and mac-checks.yml to all 14 required job names", () => {
+	it("expands the CI and reusable workflow job names to every required job", () => {
 		const ci = parse(fs.readFileSync(path.join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
 			jobs: Record<
 				string,
@@ -259,11 +286,10 @@ describe("release-ci-verify", () => {
 
 		const derived: string[] = [];
 
-		// 1. static
+		// Static checks and both renderer shards.
 		expect(ci.jobs.static).toBeDefined();
 		derived.push(expandJobDisplayName(ci.jobs.static?.name, "static"));
 
-		// 2-3. check matrix (uses actual `name:` template from ci.yml: 2 renderer shards)
 		const checkMatrix = ci.jobs.check?.strategy?.matrix?.include;
 		expect(Array.isArray(checkMatrix)).toBe(true);
 		expect(ci.jobs.check?.name).toBeDefined();
@@ -271,7 +297,14 @@ describe("release-ci-verify", () => {
 			derived.push(expandJobDisplayName(ci.jobs.check?.name, "check", { name: item.name }));
 		}
 
-		// 4-10. native split linux + windows legs (extracts actual matrix objects & expands `name:` template from ci.yml)
+		// Reusable workflow jobs carry the caller's name as a prefix.
+		const caller = expandJobDisplayName(ci.jobs.tooling?.name, "tooling");
+		derived.push(`${caller} / ${expandJobDisplayName(tooling["bins-linux"].name, "bins-linux")}`);
+		for (const shard of tooling.shard.strategy.matrix.shard) {
+			derived.push(`${caller} / ${expandJobDisplayName(tooling.shard.name, "shard", { shard })}`);
+		}
+
+		// Native Linux and Windows legs from the matrix expression.
 		const nativeLegsExpr = String(ci.jobs.native?.strategy?.matrix?.include ?? "");
 		expect(ci.jobs.native?.name).toBeDefined();
 		const nativeNames = [...nativeLegsExpr.matchAll(/"name":"([^"]+)"/g)].map(match => match[1] ?? "");
@@ -288,7 +321,7 @@ describe("release-ci-verify", () => {
 			derived.push(expandJobDisplayName(ci.jobs.native?.name, "native", { name }));
 		}
 
-		// 11-14. mac caller job prefix + mac-checks.yml split native (4 legs)
+		// mac caller job prefix + mac-checks.yml split native (4 legs)
 		expect(ci.jobs.mac?.uses).toBe("./.github/workflows/mac-checks.yml");
 		const macCallerName = expandJobDisplayName(ci.jobs.mac?.name, "mac");
 		const macNativeMatrix = macChecks.jobs.native?.strategy?.matrix?.include ?? [];
@@ -298,7 +331,7 @@ describe("release-ci-verify", () => {
 				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native", { name: item.name })}`,
 			);
 		}
-		expect(REQUIRED_CI_JOBS).toHaveLength(14);
+		expect(REQUIRED_CI_JOBS).toHaveLength(17);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 
@@ -440,7 +473,7 @@ describe("release-ci-verify", () => {
 	});
 
 	describe("verifyRunJobs", () => {
-		it("accepts a complete run where all 12 required jobs succeeded and optional jobs are in the safe allowlist", () => {
+		it("accepts a complete run where every required job succeeded and optional jobs are in the safe allowlist", () => {
 			expect(ALLOWED_OPTIONAL_JOB_CONCLUSIONS).toEqual(["success", "skipped", "neutral"]);
 			expect(verifyRunJobs(makeGreenJobs())).toEqual({ ok: true });
 		});
@@ -455,9 +488,11 @@ describe("release-ci-verify", () => {
 		});
 
 		it("fails closed when a required job is skipped or neutral", () => {
-			for (const conclusion of ["skipped", "neutral"]) {
-				const verdict = verifyRunJobs(makeGreenJobs([{ name: "mac / native (macos arm64 unit)", conclusion }]));
-				expect(verdict.ok, conclusion).toBe(false);
+			for (const name of REQUIRED_CI_JOBS) {
+				for (const conclusion of ["skipped", "neutral"]) {
+					const verdict = verifyRunJobs(makeGreenJobs([{ name, conclusion }]));
+					expect(verdict.ok, `${name} ${conclusion}`).toBe(false);
+				}
 			}
 		});
 
