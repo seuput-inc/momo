@@ -94,8 +94,25 @@ impl Kind {
     }
 }
 
+/// Used only to classify completed output. Permission checks still accept a
+/// single command only. Splitting inside a quoted word leaves an unclosed
+/// quote in its first segment, so plain_words rejects the whole chain.
+fn output_commands(command: &str) -> Option<Vec<Vec<String>>> {
+    command
+        .split("&&")
+        .map(|part| {
+            let part = part.trim_end_matches([' ', '\t']);
+            let part = part
+                .strip_suffix("2>&1")
+                .filter(|cmd| cmd.ends_with([' ', '\t']))
+                .unwrap_or(part);
+            super::shell_commands::plain_words(part).filter(|words| !words.is_empty())
+        })
+        .collect()
+}
+
 fn classify(command: &str) -> Kind {
-    let Some(commands) = super::shell_commands::output_commands(command) else {
+    let Some(commands) = output_commands(command) else {
         return Kind::ComplexShell;
     };
     // stdout has no reliable delimiter between steps. Only excerpt when
@@ -126,7 +143,7 @@ fn git_kind(mut args: &[&str]) -> Kind {
             ["status", options @ ..] => {
                 // Verbose status embeds a staged (and possibly unstaged) diff.
                 if options.iter().any(|arg| {
-                    arg.starts_with("--verb")
+                    arg.starts_with("--v")
                         || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('v'))
                 }) {
                     return Kind::Review;
@@ -329,6 +346,10 @@ impl Archive {
         open: impl FnOnce() -> std::io::Result<File>,
     ) -> Option<String> {
         let digest = crate::sha256_hex(output.as_bytes());
+        let clean = momo_base::vt::strip_vt_control_characters(output);
+        // Git configuration can add a patch even without an explicit verbose
+        // flag. Treat the copy as unissued until an identical repeat links it.
+        let can_excerpt = kind.excerpts() && !clean.contains("diff --git ");
         let mut files = self.files.relock();
         files.retain(|s| s.expires > Instant::now());
         let count = output.lines().count();
@@ -357,13 +378,8 @@ impl Archive {
             .find(|s| s.kind == kind && s.digest == digest)
         {
             let mut repeat = format!("Same output as before. {}", instruction(&old.id));
-            if kind.excerpts() {
-                repeat = excerpt(
-                    &momo_base::vt::strip_vt_control_characters(output),
-                    kind,
-                    repeat,
-                    true,
-                );
+            if can_excerpt {
+                repeat = excerpt(&clean, kind, repeat, true);
             }
             let short = with_receipt(repeat)?;
             old.issued = true;
@@ -376,7 +392,7 @@ impl Archive {
                 files
                     .iter()
                     .position(|s| !s.issued)
-                    .or_else(|| kind.excerpts().then_some(0))?,
+                    .or_else(|| can_excerpt.then_some(0))?,
             )
         } else {
             None
@@ -397,7 +413,6 @@ impl Archive {
                 .collect::<Vec<_>>();
             PRIVATE.is_match(text) || crate::redact::secret_lines(&lines) != lines
         };
-        let clean = momo_base::vt::strip_vt_control_characters(output);
         if private(output) || (clean != output && private(&clean)) {
             return None;
         }
@@ -406,7 +421,7 @@ impl Archive {
         if clean.split(['\n', '\r']).any(|line| diagnostic(line, kind)) {
             return None;
         }
-        let replacement = if kind.excerpts() {
+        let replacement = if can_excerpt {
             Some(with_receipt(excerpt(
                 &clean,
                 kind,
@@ -494,16 +509,15 @@ impl Archive {
     }
 }
 
-// A listing may contain names like "handles_error" and one-line commit
-// subjects describing failures. Neither is itself a diagnostic.
+// Recognize Git's unindented, lowercase commit headers and oneline subjects.
 fn commit_line(line: &str) -> bool {
     let hash = line
         .strip_prefix("commit ")
         .unwrap_or(line)
-        .split_ascii_whitespace()
+        .split(' ')
         .next()
         .unwrap_or("");
-    (4..=64).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_hexdigit())
+    (7..=64).contains(&hash.len()) && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn passing_test(line: &str) -> bool {
@@ -522,6 +536,11 @@ fn summary(line: &str) -> bool {
 }
 
 fn diagnostic(line: &str, kind: Kind) -> bool {
+    // Only a standalone log identifies the producer of each line. A chain
+    // can include a build diagnostic with a hash-like prefix.
+    if kind == Kind::History && commit_line(line) {
+        return false;
+    }
     let line = line.trim();
     if passing_test(line)
         || (line.starts_with("test result: ok.")
@@ -530,7 +549,6 @@ fn diagnostic(line: &str, kind: Kind) -> bool {
                 .nth(1)
                 .is_some_and(|s| s.trim() == "0 failed"))
         || (line.starts_with("✓ ") && line.contains(" tests)"))
-        || (matches!(kind, Kind::History | Kind::Chain) && commit_line(line))
         || (kind == Kind::Listing && line.starts_with("-rw"))
     {
         return false;
@@ -1276,6 +1294,84 @@ mod tests {
         assert!(archive.files.relock().is_empty());
         assert!(super::super::shell_commands::plain_words("ls && ls").is_none());
         assert!(!super::super::shell_commands::read_only_command("ls && ls"));
+    }
+
+    #[tokio::test]
+    async fn regression_hex_like_diagnostics_survive_in_chains_and_history() {
+        let archive = Archive::default();
+        let rows = "a1b2c3d build: check sources\n".repeat(160);
+        for command in ["git status && cargo check", "git log --oneline"] {
+            for diagnostic in [
+                "dead code warning: unused function",
+                "Added warning: deprecated option",
+                "1234 error: invalid input",
+                "2026 warning: changed default",
+                "ABCDEF0 warning: uppercase prefix",
+                "    deadbee warning: indented message",
+            ] {
+                let raw = format!("{rows}{diagnostic}\n  more detail\n{rows}");
+                for _ in 0..2 {
+                    assert!(
+                        archive.shorten(command, &raw, false).await.is_none(),
+                        "{command}: {diagnostic}"
+                    );
+                }
+            }
+        }
+        let raw = format!("{rows}deadbee fix: preserve warning text\n{rows}");
+        assert!(
+            archive
+                .shorten("git log --oneline && cargo test", &raw, false)
+                .await
+                .is_none()
+        );
+        assert!(archive.files.relock().is_empty());
+        assert!(
+            archive
+                .shorten("git log --oneline", &raw, false)
+                .await
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn regression_status_verbose_abbreviations_keep_the_first_output() {
+        let raw = "modified: path/to/file\n".repeat(200);
+        for flag in ["--v", "--ve", "--ver", "--verb", "--verbose", "-vv"] {
+            let command = format!("git status {flag}");
+            assert!(matches!(classify(&command), Kind::Review), "{command}");
+            let archive = Archive::default();
+            assert!(archive.shorten(&command, &raw, false).await.is_none());
+            assert!(
+                archive
+                    .shorten(&command, &raw, false)
+                    .await
+                    .unwrap()
+                    .contains("Same output")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_status_with_implicit_patch_keeps_first_and_changed_output() {
+        for command in ["git status", "cd repo && git status && cargo check"] {
+            for marker in ["diff --git ", "\x1b[1mdiff --gi\x1b[0mt "] {
+                let archive = Archive::default();
+                let raw = format!(
+                    "On branch dev\n{}{marker}a/x b/x\n-old\n+new\n{}",
+                    "modified: path/to/file\n".repeat(200),
+                    "+more\n".repeat(200)
+                );
+                assert!(
+                    archive.shorten(command, &raw, false).await.is_none(),
+                    "{command}"
+                );
+                let changed = raw.replace("+new", "+changed");
+                assert!(archive.shorten(command, &changed, false).await.is_none());
+                let repeat = archive.shorten(command, &raw, false).await.unwrap();
+                assert!(repeat.contains("Same output"));
+            }
+        }
     }
 
     #[tokio::test]
