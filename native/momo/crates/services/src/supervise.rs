@@ -182,7 +182,18 @@ fn wait(
     events: mpsc::Sender<Event>,
     received: mpsc::Receiver<Event>,
     deadline_at: Option<Instant>,
+    open_streams: usize,
+) -> End {
+    wait_with_admission(held, events, received, deadline_at, open_streams, None)
+}
+
+fn wait_with_admission(
+    held: Held,
+    events: mpsc::Sender<Event>,
+    received: mpsc::Receiver<Event>,
+    deadline_at: Option<Instant>,
     mut open_streams: usize,
+    mut admission: Option<&mut hook::Admission>,
 ) -> End {
     let Held {
         mut child,
@@ -205,7 +216,11 @@ fn wait(
     let mut deadline = deadline_at;
     let status = loop {
         let event = if let Some(at) = deadline {
-            match received.recv_timeout(at.saturating_duration_since(Instant::now())) {
+            let mut remaining = at.saturating_duration_since(Instant::now());
+            if !stopping && let Some(queue) = admission.as_ref() {
+                remaining = remaining.min(queue.poll_after());
+            }
+            match received.recv_timeout(remaining) {
                 Ok(event) => event,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break None,
                 Err(mpsc::RecvTimeoutError::Timeout) if stopping => {
@@ -215,6 +230,14 @@ fn wait(
                     continue;
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Some(queue) = admission.as_mut() {
+                        let now = Instant::now();
+                        let adjusted = queue.deadline(now, at);
+                        deadline = Some(adjusted);
+                        if now < adjusted {
+                            continue;
+                        }
+                    }
                     timed_out = true;
                     Event::Stop
                 }
@@ -226,6 +249,10 @@ fn wait(
         };
         match event {
             Event::Stop if !stopping => {
+                // Capture cancellation before killing the CLI releases its lock.
+                if !timed_out && let Some(queue) = admission.as_mut() {
+                    queue.refresh();
+                }
                 stopping = true;
                 hold.take();
                 #[cfg(unix)]
@@ -247,8 +274,14 @@ fn wait(
                 }
             }
             Event::Exited(status) => {
-                if !stopping && deadline_at.is_some_and(|at| Instant::now() >= at) {
-                    timed_out = true;
+                // A fast install can finish between the grant and the next poll.
+                // After a forced stop retain the phase that triggered it.
+                if !stopping && let Some(at) = deadline {
+                    let now = Instant::now();
+                    timed_out = now
+                        >= admission
+                            .as_mut()
+                            .map_or(at, |queue| queue.deadline(now, at));
                 }
                 break status.ok();
             }

@@ -18,6 +18,7 @@ import {
 	findScrollDelta,
 	type KeptHit,
 	keptHitIndex,
+	nearestFirst,
 	prepareFind,
 	rowMatchCount,
 	rowRanges,
@@ -31,17 +32,6 @@ import {
 export const SLICE_MS = 8;
 /** How often a growing count is shown while rows are read. */
 const SHOW_EVERY_MS = 100;
-
-/** Row indexes ordered by distance from `anchor`: the rows nearest the reader are read first. */
-export function nearestFirst(count: number, anchor: number): number[] {
-	const order: number[] = [];
-	const start = Math.min(Math.max(anchor, 0), Math.max(count - 1, 0));
-	for (let distance = 0; order.length < count; distance++) {
-		if (start + distance < count) order.push(start + distance);
-		if (distance > 0 && start - distance >= 0) order.push(start - distance);
-	}
-	return order;
-}
 
 export default function TranscriptFindBar({
 	tabId,
@@ -58,23 +48,41 @@ export default function TranscriptFindBar({
 	const t = useT();
 	// This bar's own marks among every open bar's (find-marks.ts).
 	const barId = useId();
-	const [query, setQuery] = useState("");
+	// Identify the edit itself, even if the reader clears and retypes the same text.
+	const [edit, setEdit] = useState({ text: "" });
+	const [painted, setPainted] = useState(edit);
+	const input = edit.text;
+	// Paint the key before folding mounted text, opening prompts or drawing off-screen rows.
+	// Invalidate stale results immediately so Enter never steps through the prior query.
+	const query = edit === painted ? input : "";
+	useEffect(() => {
+		if (!edit.text) return;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const frame = requestAnimationFrame(() => {
+			timer = setTimeout(() => setPainted(edit), 0);
+		});
+		return () => {
+			cancelAnimationFrame(frame);
+			clearTimeout(timer);
+		};
+	}, [edit]);
 	const [active, setActive] = useState(-1);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const barRef = useRef<HTMLDivElement>(null);
 	const needle = useMemo(() => foldQuery(query), [query]);
 	// This query's count per message: filled in slices below, never in a keystroke's render.
-	const counts = useMemo(() => (needle ? new WeakMap<object, number>() : null), [needle]);
-	const [counted, setCounted] = useState(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `counted` says the counts grew
-	const { hits, pending } = useMemo(
-		() =>
-			counts
-				? collectHits(rows, row => (row.kind === "message" ? counts.get(row.message) : 0))
-				: { hits: [] as FindHit[], pending: 0 },
-		[rows, counts, counted],
+	const search = useMemo(
+		() => (needle ? { counts: new WeakMap<object, number>(), start: performance.now() + SHOW_EVERY_MS } : null),
+		[needle],
 	);
-	const searching = counts !== null && pending > 0;
+	const counts = search?.counts;
+	const [progress, setProgress] = useState<{ counts: WeakMap<object, number> }>();
+	const { hits, pending } = useMemo(() => {
+		// A new query has no counts. A full scan for missing counts here used to run on every key.
+		if (!counts || progress?.counts !== counts) return { hits: [] as FindHit[], pending: rows.length };
+		return collectHits(rows, row => (row.kind === "message" ? counts.get(row.message) : 0));
+	}, [rows, counts, progress]);
+	const searching = input !== query || (counts !== undefined && pending > 0);
 	const hitsRef = useRef<readonly FindHit[]>(hits);
 	hitsRef.current = hits;
 	/** A step asked for its match to be brought mid-view once its row is mounted. */
@@ -100,32 +108,40 @@ export default function TranscriptFindBar({
 	// painting run: rows nearest the reader first, a row already drawn costs only its matching, and a new query or a
 	// new row list drops the work in flight (the drawn rows stay indexed). The count shown grows as slices finish.
 	useEffect(() => {
-		if (!counts || !prepared) return;
+		if (!search || !prepared) return;
+		const { counts, start } = search;
 		const order = nearestFirst(rows.length, firstRowRef.current());
-		let at = 0;
 		let changed = false;
-		let shown = performance.now();
+		let shown = start - SHOW_EVERY_MS;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const slice = () => {
 			const until = performance.now() + SLICE_MS;
-			while (at < order.length) {
-				const row = rows[order[at++] ?? -1];
-				if (row?.kind !== "message" || counts.has(row.message)) continue;
-				counts.set(row.message, rowMatchCount(row, needle) ?? 0);
-				changed = true;
-				if (performance.now() >= until) break;
+			let done = false;
+			while (performance.now() < until) {
+				const next = order.next();
+				if (next.done) {
+					done = true;
+					break;
+				}
+				const row = rows[next.value];
+				if (row?.kind !== "message") continue;
+				if (counts.has(row.message)) continue;
+				const count = rowMatchCount(row, needle) ?? 0;
+				counts.set(row.message, count);
+				changed ||= count > 0;
 			}
-			const done = at >= order.length;
-			if (changed && (done || performance.now() - shown >= SHOW_EVERY_MS)) {
+			if (done || (changed && performance.now() - shown >= SHOW_EVERY_MS)) {
 				changed = false;
 				shown = performance.now();
-				setCounted(value => value + 1);
+				setProgress({ counts });
 			}
 			if (!done) timer = setTimeout(slice, 0);
 		};
-		timer = setTimeout(slice, 0);
+		// Let a burst of keys settle before the first off-screen render. New rows
+		// during streaming must not restart the delay for an unchanged query.
+		timer = setTimeout(slice, Math.max(0, start - performance.now()));
 		return () => clearTimeout(timer);
-	}, [rows, counts, needle, prepared]);
+	}, [rows, search, needle, prepared]);
 
 	useEffect(() => {
 		const focus = () => {
@@ -239,7 +255,7 @@ export default function TranscriptFindBar({
 	}, [tabId, query]);
 
 	// While rows are still being read the count grows and says so; "No results" only once every row was read.
-	const status = !query.trim()
+	const status = !input.trim()
 		? ""
 		: hits.length === 0
 			? searching
@@ -256,10 +272,10 @@ export default function TranscriptFindBar({
 			label={t("chat.find.label")}
 			nextLabel={t("chat.find.next")}
 			onClose={onClose}
-			onQuery={setQuery}
+			onQuery={text => setEdit({ text })}
 			onStep={step}
 			previousLabel={t("chat.find.previous")}
-			query={query}
+			query={input}
 			ref={barRef}
 			status={status}
 		/>

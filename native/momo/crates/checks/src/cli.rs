@@ -593,6 +593,13 @@ fn run(parsed: &Parsed) -> i32 {
     let lease = if !fresh && held_by_ancestor() {
         None
     } else {
+        // Only the queue wait counts against a worker's admission allowance.
+        // Closing the file (including on process death) resumes its hook clock.
+        let _waiting = fresh
+            .then(|| std::env::var_os("MOMO_SETUP_ADMISSION"))
+            .flatten()
+            .and_then(|path| std::fs::File::open(path).ok())
+            .filter(|file| file.lock_shared().is_ok());
         match take(if all { 0 } else { 1 }, command, &line) {
             Ok(lease) => Some(lease),
             Err(e) => {

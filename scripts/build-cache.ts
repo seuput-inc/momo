@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { acquireLock } from "./build-lock";
 import { publishSnapshot } from "./out-snapshot";
+import { rendererBuildEnv } from "./worker-budget";
 
 export const STAMP = path.join("out", ".build-stamp.json");
 
@@ -25,6 +26,7 @@ const ROOT_INPUT =
 /** The scripts `bun run build` runs, and the script data the main bundle inlines. */
 const BUILD_SCRIPTS = [
 	"scripts/build-cache.ts",
+	"scripts/worker-budget.ts",
 	"scripts/check-main-bundle.ts",
 	// Also bundled by the hosted test-launcher exit guard.
 	"scripts/process-alive.ts",
@@ -200,7 +202,8 @@ if (import.meta.main) {
 		[process.execPath, "scripts/check-main-bundle.ts"],
 	]) {
 		const [file = "", ...args] = command;
-		const result = spawnSync(file, args, { cwd: root, stdio: "inherit" });
+		const env = args[1] === "electron-vite" ? await rendererBuildEnv(process.env) : process.env;
+		const result = spawnSync(file, args, { cwd: root, stdio: "inherit", env });
 		if (result.status !== 0) process.exit(result.status ?? 1);
 	}
 	writeStamp(root, hash);

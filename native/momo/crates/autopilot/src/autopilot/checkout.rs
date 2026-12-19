@@ -288,7 +288,7 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
     }
     // A setup failure is a report attached to the newly-created checkout.
     // Returning an error instead would lose its identity and prevent rollback.
-    match setup(&git, primary, tree).await {
+    match setup(&git, primary, tree, false).await {
         Ok(Some(report)) => made["setup"] = report,
         Ok(None) => {}
         Err(e) => {
@@ -305,7 +305,7 @@ pub async fn prepare(events: &Events, args: &Value) -> Result<Value, Fault> {
     let runner = runner().await?;
     let params = json!({"git":git_input(&runner),"primary":primary,"target":tree,"budgetMs":runner.timeout_ms,"admit":true,"waitId":args["requestId"]});
     let seed = call(events, "git.worktreeSeed", params).await?;
-    let setup = setup(&Git::new(runner, step_scope()), primary, tree).await?;
+    let setup = setup(&Git::new(runner, step_scope()), primary, tree, false).await?;
     Ok(json!({"seed":seed,"setup":setup}))
 }
 
@@ -318,18 +318,24 @@ const SCRIPT: &str = if cfg!(windows) {
 /// Workers run the same supervised hook as an inline create. The checkout has
 /// already been seeded. A relaunch retries only an unfinished setup.
 pub async fn worker_setup(primary: &str, tree: &str) -> Result<Option<Value>, Fault> {
-    setup(&Git::new(runner().await?, step_scope()), primary, tree).await
+    setup(
+        &Git::new(runner().await?, step_scope()),
+        primary,
+        tree,
+        true,
+    )
+    .await
 }
 
 /// Reuse the fixed-kind supervisor. It owns the deadline, process tree, script
 /// resolution and log file. Its one-byte flag precedes at most 4096 UTF-16 units.
-async fn setup(git: &Git, primary: &str, tree: &str) -> Result<Option<Value>, Fault> {
+async fn setup(git: &Git, primary: &str, tree: &str, worker: bool) -> Result<Option<Value>, Fault> {
     hook_report(
         git,
         primary,
         tree,
         SCRIPT,
-        "setup",
+        if worker { "worker-setup" } else { "setup" },
         "momo-worktree-setup.log",
     )
     .await
@@ -435,7 +441,7 @@ async fn hook_report(
     let code = result
         .status
         .code()
-        .filter(|code| valid && !timed && *code != 130);
+        .filter(|code| valid && !timed && (*code != 130 || kind == "worker-setup"));
     let output = if valid {
         let words = packet[1..]
             .as_chunks::<2>()

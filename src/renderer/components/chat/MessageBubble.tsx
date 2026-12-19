@@ -70,6 +70,8 @@ export interface MessageBubbleProps {
 	message: AgentMessage;
 	/** Suppress per-message footer/padding inside an expanded Process group. */
 	compact?: boolean;
+	/** Off-screen search reads the same text but needs no action controls. */
+	indexing?: boolean;
 	/** The timeline or process group can own the one animated running state. */
 	runningIndicator?: RunningIndicator;
 	/** Opening assistant emoji projected onto this user turn. */
@@ -638,6 +640,7 @@ export function drawsMessageActions(message: AgentMessage): boolean {
 export const MessageBubble = memo(function MessageBubble({
 	message,
 	compact = false,
+	indexing = false,
 	reaction,
 	clockRepeats = false,
 	latestResponse = false,
@@ -736,7 +739,7 @@ export const MessageBubble = memo(function MessageBubble({
 								) : null,
 							)}
 				</AgentCommunication>
-				{remaining.length > 0 && <MessageBubble message={{ ...message, content: remaining }} />}
+				{remaining.length > 0 && <MessageBubble indexing={indexing} message={{ ...message, content: remaining }} />}
 			</>
 		);
 	}
@@ -865,15 +868,17 @@ export const MessageBubble = memo(function MessageBubble({
 					</PromptFold>
 					<PromptFiles files={userMentions.files} />
 				</div>
-				<MessageActions
-					branchDisabled={branching || switchPending}
-					clockRepeats={clockRepeats}
-					className="omp-user-actions"
-					copyText={messageText}
-					onBranch={() => void handleBranch()}
-					onQuote={hasQuoteText && tabId ? handleQuote : undefined}
-					timestamp={timestamp}
-				/>
+				{!indexing && (
+					<MessageActions
+						branchDisabled={branching || switchPending}
+						clockRepeats={clockRepeats}
+						className="omp-user-actions"
+						copyText={messageText}
+						onBranch={() => void handleBranch()}
+						onQuote={hasQuoteText && tabId ? handleQuote : undefined}
+						timestamp={timestamp}
+					/>
+				)}
 			</div>
 		);
 		return agentSent ? (
@@ -938,7 +943,7 @@ export const MessageBubble = memo(function MessageBubble({
 	// Tool-only messages and messages nested inside an expanded Process group
 	// carry no message actions: tool-only copy would be empty, and the Process
 	// disclosure owns the grouped chrome and branch point.
-	const compactChrome = compact || !drawsMessageActions(message);
+	const compactChrome = indexing || compact || !drawsMessageActions(message);
 	const route = readClaudeApiRoute(message.claudeApiRoute);
 
 	return (
