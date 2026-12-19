@@ -63,102 +63,88 @@ impl Default for LocalToolPolicy {
 
 /// Stock's Bun editor and search tools require omp. Direct API runs in Rust without it.
 fn schema(name: &str, description: &str, properties: Value, required: &[&str]) -> ToolSchema {
+    let mut input_schema = json!({
+        "type": "object", "properties": properties, "additionalProperties": false
+    });
+    if !required.is_empty() {
+        input_schema["required"] = json!(required);
+    }
     ToolSchema {
         name: name.into(),
         description: description.into(),
-        input_schema: json!({
-            "type":"object","properties":properties,"required":required,"additionalProperties":false
-        }),
+        input_schema,
     }
 }
 
 pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
+    let positive = json!({"type":"integer","minimum":1});
+    let path = json!({"type":"string","description":"Absolute or workspace-relative"});
     let search = json!({
         "pattern":{"type":"string","minLength":1},
-        "path":{"type":"string","description":"Directory or file relative to the workspace, default ."},
-        "max_results":{"type":"integer","minimum":1},
+        "path":{"type":"string","description":"Workspace-relative file or dir (default .)"},
+        "max_results":positive,
     });
     let mut grep = search.clone();
     grep["literal"] = json!({"type":"boolean"});
-    grep["glob"] = json!({"type":"string","description":"Optional file glob, e.g. **/*.rs"});
+    grep["glob"] = json!({"type":"string","description":"File filter, e.g. **/*.rs"});
     let mut schemas = vec![
-        schema("grep","Search UTF-8 lines by Rust regex or literal text, respecting .gitignore. Returns path:line:text.",grep,&["pattern"]),
-        schema("glob","List files matching a glob such as src/**/*.rs, respecting .gitignore.",search,&["pattern"]),
-        schema("edit_file","Replace an exact UTF-8 string in a file. Multiple matches require replace_all.",json!({
-            "path":{"type":"string"},"old_string":{"type":"string","minLength":1},
-            "new_string":{"type":"string"},"replace_all":{"type":"boolean"}
-        }),&["path","old_string","new_string"]),
-        schema("apply_patch","Apply one unified diff to an existing UTF-8 file at path. Include --- and +++ headers and @@ hunks.",json!({
-            "path":{"type":"string"},"patch":{"type":"string"}
-        }),&["path","patch"]),
-        ToolSchema {
-            name: "read_file".to_owned(),
-            description:
-                "Read UTF-8 text from a file, optionally bounded by 1-based start_line/end_line and max_bytes."
-                    .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Absolute or workspace-relative path to read" },
-                    "start_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based inclusive start line" },
-                    "end_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based inclusive end line" },
-                    "max_bytes": { "type": "integer", "minimum": 1, "description": "Optional output byte cap" }
-                },
-                "required": ["path"],
-                "additionalProperties": false
+        schema(
+            "grep",
+            "UTF-8 search (Rust regex or literal) honoring .gitignore. Returns path:line:text.",
+            grep,
+            &["pattern"],
+        ),
+        schema(
+            "glob",
+            "List glob matches (e.g. src/**/*.rs) honoring .gitignore.",
+            search,
+            &["pattern"],
+        ),
+        schema(
+            "edit_file",
+            "Exact UTF-8 replacement. Multiple matches require replace_all.",
+            json!({
+                "path":{"type":"string"},"old_string":{"type":"string","minLength":1},
+                "new_string":{"type":"string"},"replace_all":{"type":"boolean"}
             }),
-        },
-        ToolSchema {
-            name: "write_file".to_owned(),
-            description:
-                "Atomically write UTF-8 text content to a file, creating parent directories by default."
-                    .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Absolute or workspace-relative path to write" },
-                    "content": { "type": "string", "description": "Full UTF-8 file contents to write" },
-                    "create_dirs": { "type": "boolean", "description": "Create missing parent directories (default true)" }
-                },
-                "required": ["path", "content"],
-                "additionalProperties": false
-            }),
-        },
-        ToolSchema {
-            name: "list_dir".to_owned(),
-            description:
-                "List directory entries in sorted order (directories carry a trailing '/')."
-                    .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string", "description": "Absolute or workspace-relative directory path (defaults to '.')" },
-                    "max_entries": { "type": "integer", "minimum": 1, "description": "Maximum number of entries to return" }
-                },
-                "additionalProperties": false
-            }),
-        },
+            &["path", "old_string", "new_string"],
+        ),
+        schema(
+            "apply_patch",
+            "Apply one unified diff (---/+++ headers, @@ hunks) to an existing UTF-8 file.",
+            json!({"path":{"type":"string"},"patch":{"type":"string"}}),
+            &["path", "patch"],
+        ),
+        schema(
+            "read_file",
+            "Read UTF-8 lines (1-based, inclusive) up to max_bytes. Use grep declaration hits for symbol ranges.",
+            json!({"path":path,"start_line":positive,"end_line":positive,"max_bytes":positive}),
+            &["path"],
+        ),
+        schema(
+            "write_file",
+            "Write a whole UTF-8 file atomically. create_dirs creates missing parents by default.",
+            json!({"path":path,"content":{"type":"string"},"create_dirs":{"type":"boolean"}}),
+            &["path", "content"],
+        ),
+        schema(
+            "list_dir",
+            "List sorted entries (path defaults to .). Directories end in /.",
+            json!({"path":path,"max_entries":positive}),
+            &[],
+        ),
     ];
-
     if include_run_command {
-        schemas.push(ToolSchema {
-            name: "run_command".to_owned(),
-            description:
-                "Execute a shell command with bounded stdout/stderr capture and timeout."
-                    .to_owned(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "command": { "type": "string", "description": "Shell command line to run" },
-                    "cwd": { "type": "string", "description": "Optional working directory (defaults to the workspace)" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "maximum": MAX_COMMAND_TIMEOUT_SECS * 1000, "default": DEFAULT_COMMAND_TIMEOUT_SECS * 1000, "description": "Command timeout in milliseconds" }
-                },
-                "required": ["command"],
-                "additionalProperties": false
+        schemas.push(schema(
+            "run_command",
+            "Run a shell command with timeout and bounded stdout/stderr. cwd defaults to workspace.",
+            json!({
+                "command":{"type":"string"},"cwd":{"type":"string"},
+                "timeout_ms":{"type":"integer","minimum":1,"maximum":MAX_COMMAND_TIMEOUT_SECS * 1000,"default":DEFAULT_COMMAND_TIMEOUT_SECS * 1000}
             }),
-        });
+            &["command"],
+        ));
     }
-
     schemas
 }
 
@@ -1179,6 +1165,84 @@ async fn read_bounded<R: AsyncRead + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::backends::direct_api::build_http_request;
+    use crate::agent::{DirectApiProvider, SessionSpec};
+
+    #[test]
+    fn compact_descriptions_preserve_builtin_constraints() {
+        let tools = builtin_tool_schemas(true);
+        assert_eq!(builtin_tool_schemas(false), tools[..7]);
+        let contracts = [
+            ("grep", "pattern", "path max_results literal glob"),
+            ("glob", "pattern", "path max_results"),
+            ("edit_file", "path old_string new_string", "replace_all"),
+            ("apply_patch", "path patch", ""),
+            ("read_file", "path", "start_line end_line max_bytes"),
+            ("write_file", "path content", "create_dirs"),
+            ("list_dir", "", "path max_entries"),
+            ("run_command", "command", "cwd timeout_ms"),
+        ];
+        assert_eq!(tools.len(), contracts.len());
+        for (tool, (name, required, optional)) in tools.iter().zip(contracts) {
+            assert_eq!(tool.name, name);
+            let schema = &tool.input_schema;
+            assert_eq!(schema["type"], "object");
+            assert_eq!(schema["additionalProperties"], false);
+            let keys = required.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(
+                schema.get("required"),
+                (!keys.is_empty()).then(|| json!(keys)).as_ref()
+            );
+            let props = schema["properties"].as_object().unwrap();
+            assert_eq!(
+                props.len(),
+                keys.len() + optional.split_whitespace().count()
+            );
+            for key in keys.into_iter().chain(optional.split_whitespace()) {
+                let mut property = props[key].clone();
+                property.as_object_mut().unwrap().remove("description");
+                let expected = match key {
+                    "literal" | "replace_all" | "create_dirs" => json!({"type":"boolean"}),
+                    "pattern" | "old_string" => json!({"type":"string","minLength":1}),
+                    "timeout_ms" => {
+                        json!({"type":"integer","minimum":1,"maximum":600000,"default":300000})
+                    }
+                    "start_line" | "end_line" | "max_bytes" | "max_entries" | "max_results" => {
+                        json!({"type":"integer","minimum":1})
+                    }
+                    _ => json!({"type":"string"}),
+                };
+                assert_eq!(property, expected, "{name}.{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn builtin_schema_wire_budget() {
+        let tools = builtin_tool_schemas(true);
+        let spec = SessionSpec::new("schema", ".");
+        for provider in [
+            DirectApiProvider::Anthropic,
+            DirectApiProvider::OpenAi,
+            DirectApiProvider::OpenAiCompatible,
+            DirectApiProvider::OpenRouter,
+            DirectApiProvider::Google,
+        ] {
+            let request =
+                build_http_request(provider, &spec, &[], &tools, Some("test"), None).unwrap();
+            let wire = &request.body["tools"];
+            assert_eq!(wire.as_array().unwrap().len(), tools.len());
+            // f2a5e2edc, full local catalog. Compare each provider's actual envelope.
+            let before = match provider {
+                DirectApiProvider::Anthropic => 3545,
+                DirectApiProvider::OpenAi => 3673,
+                _ => 3777,
+            };
+            let bytes = wire.to_string().len();
+            eprintln!("{provider:?} {bytes}/{before} bytes");
+            assert!(bytes * 100 <= before * 85, "{provider:?}: {bytes} bytes");
+        }
+    }
 
     fn invoke(cwd: &Path, name: &str, arguments: Value) -> ToolInvocation {
         ToolInvocation {
@@ -1240,6 +1304,38 @@ mod tests {
             .unwrap(),
             "a\r\nc\r\n"
         );
+    }
+
+    #[tokio::test]
+    async fn grep_declaration_hits_bound_a_read_without_a_symbol_tool() {
+        let ws = tempfile::tempdir().unwrap();
+        let path = "lib.rs";
+        let body = "fn target() {\r\n    log(\"한글\");\r\n}\r\n";
+        fs::write(
+            ws.path().join(path),
+            format!("// target()\r\n{body}fn next() {{}}\r\n"),
+        )
+        .unwrap();
+        let executor = LocalToolExecutor::with_root(ws.path());
+        let run = |name: &str, args| executor.execute(invoke(ws.path(), name, args));
+        let hits = run("grep", json!({"path":path,"pattern":"^fn "}))
+            .await
+            .unwrap();
+        assert!(!hits.is_error);
+        let mut lines = hits
+            .output
+            .lines()
+            .map(|hit| hit.split(':').nth(1).unwrap().parse::<usize>().unwrap());
+        let start = lines.next().unwrap();
+        let end = lines.next().unwrap() - 1;
+        let read = run(
+            "read_file",
+            json!({"path":path,"start_line":start,"end_line":end}),
+        )
+        .await
+        .unwrap();
+        assert!(!read.is_error);
+        assert_eq!(read.output, body);
     }
 
     #[tokio::test]

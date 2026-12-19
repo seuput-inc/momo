@@ -611,9 +611,7 @@ const EXAMPLE = [
 		createSurface: {
 			surfaceId: "deploy_confirm",
 			components: [
-				{ id: "root", component: "Card", child: "body" },
-				{ id: "body", component: "Column", children: ["title", "env", "ok"] },
-				{ id: "title", component: "Text", text: "Deploy v2.3 to production?", variant: "body" },
+				{ id: "root", component: "Column", children: ["env", "ok"] },
 				{
 					id: "env",
 					component: "ChoicePicker",
@@ -631,7 +629,7 @@ const EXAMPLE = [
 					child: "ok_label",
 					action: { event: { name: "deploy", context: { region: { "@path": "/region" } } } },
 				},
-				{ id: "ok_label", component: "Text", text: "Deploy" },
+				{ id: "ok_label", component: "Text", text: "Deploy v2.3 to production" },
 			],
 			dataModel: { region: ["eu"] },
 		},
@@ -645,15 +643,15 @@ const EXAMPLE = [
  * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
  */
 export const A2UI_USE_HINT =
-	"Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card), a 3D model file to look over (Model3D) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
+	"Use it unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use momo_item for owner approvals and this tool for lookups and status.";
 
 export function a2uiToolDescription(): string {
 	return [
-		"Show the person a small UI in the chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table, key figures or a 3D model viewer. For one quick question use ask; for free drawing use gui_visualize or an svg block.",
+		"Show inline Momo UI on desktop and phone for choices, confirmations and other visuals. Use ask for one quick question and gui_visualize or an svg block for free drawing.",
 		A2UI_USE_HINT,
-		'messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface\'s data model.',
-		'A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once.',
-		"Surface ids are unique in the session. Change a surface only in the turn that created it; later, create a new one. Never ask for a password or other secret here: answers are kept in the session.",
+		'A2UI v1.0 messages each have "version":"1.0" and one of createSurface, updateComponents, updateDataModel, deleteSurface. Use a flat list with one "root" id. Containers reference child ids (letters, digits, _). Bind with {"@path":"/json/pointer"}. Inputs write to the surface data model.',
+		'A Button action {"event":{"name","context":{...}}} waits for a press and returns the action with resolved context. Add sendDataModel:true to createSurface for the whole model. Without an event button the call returns immediately.',
+		"Surface ids must be unique per session. Update only in the creating turn. In later turns create a new surface. Never request passwords or other secrets. Answers stay in the session.",
 		`Components (* required): ${A2UI_COMPONENT_NAMES.map(componentLine).join("; ")}.`,
 		`Functions ({"@call": name, "args": {...}} in values and in a component's "@checks": [{"condition", "message"}]): ${Object.keys(FUNCTIONS).join(", ")}, @index.`,
 		`Example: ${JSON.stringify(EXAMPLE)}`,

@@ -345,9 +345,7 @@ fn build_catalog_index() -> CatalogIndex {
         "createSurface": {
             "surfaceId": "deploy_confirm",
             "components": [
-                { "id": "root", "component": "Card", "child": "body" },
-                { "id": "body", "component": "Column", "children": ["title", "env", "ok"] },
-                { "id": "title", "component": "Text", "text": "Deploy v2.3 to production?", "variant": "body" },
+                { "id": "root", "component": "Column", "children": ["env", "ok"] },
                 {
                     "id": "env",
                     "component": "ChoicePicker",
@@ -362,17 +360,17 @@ fn build_catalog_index() -> CatalogIndex {
                     "child": "ok_label",
                     "action": { "event": { "name": "deploy", "context": { "region": { "@path": "/region" } } } }
                 },
-                { "id": "ok_label", "component": "Text", "text": "Deploy" }
+                { "id": "ok_label", "component": "Text", "text": "Deploy v2.3 to production" }
             ],
             "dataModel": { "region": ["eu"] }
         }
     }]);
     let description = [
-        "Show the person a small UI inline in the Momo chat, drawn with Momo's own controls on their computer and phone (A2UI v1.0): a form to fill in, a confirmation with details, a choice that needs context, a chart, a table, key figures or a 3D model viewer.",
+        "Show inline Momo UI on desktop and phone for choices, confirmations and other visuals.",
         A2UI_USE_HINT,
-        r#"messages: A2UI v1.0 messages, each {"version":"1.0", <one of createSurface | updateComponents | updateDataModel | deleteSurface>}. A surface is a flat list of components; exactly one has id "root"; containers name children by id (ids: letters, digits, _). Bind values with {"@path":"/json/pointer"}; inputs write to the surface's data model."#,
-        r#"A Button whose action is {"event":{"name","context":{...}}} makes this call wait until the person presses it; the result is that action with its context resolved (sendDataModel: true on createSurface adds the whole data model). Without such a button the call returns at once."#,
-        "Surface ids are unique in the session. Change a surface only in the turn that created it; later, create a new one. Never ask for a password or other secret here: answers are kept in the session.",
+        r#"A2UI v1.0 messages each have "version":"1.0" and one of createSurface, updateComponents, updateDataModel, deleteSurface. Use a flat list with one "root" id. Containers reference child ids (letters, digits, _). Bind with {"@path":"/json/pointer"}. Inputs write to the surface data model."#,
+        r#"A Button action {"event":{"name","context":{...}}} waits for a press and returns the action with resolved context. Add sendDataModel:true to createSurface for the whole model. Without an event button the call returns immediately."#,
+        "Surface ids must be unique per session. Update only in the creating turn. In later turns create a new surface. Never request passwords or other secrets. Answers stay in the session.",
         &format!("Components (* required): {}.", component_lines.join("; ")),
         &format!(
             r#"Functions ({{"@call": name, "args": {{...}}}} in values and in a component's "@checks": [{{"condition", "message"}}]): {}, @index."#,
@@ -393,7 +391,7 @@ fn build_catalog_index() -> CatalogIndex {
 
 /// When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of a markdown
 /// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-core.ts`). A bot's owner-approval question stays on `momo_item`.
-pub const A2UI_USE_HINT: &str = "Use it unprompted whenever a visual reads better than prose: progress (Progress), key figures (Stat), comparisons (Table), trends (Chart), a structured summary (Card), a 3D model file to look over (Model3D) or an input form (ChoicePicker, TextField). In a bot chat, an owner-approval question still goes through momo_item; lookups and status cards go here.";
+pub const A2UI_USE_HINT: &str = "Use it unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use momo_item for owner approvals and this tool for lookups and status.";
 
 /// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
 pub fn a2ui_tool_schema() -> ToolSchema {
@@ -1961,6 +1959,27 @@ mod tests {
                 "dataModel": { "name": "" }
             }
         }])
+    }
+
+    #[test]
+    fn compact_tool_description_keeps_a_valid_interactive_example() {
+        let tool = a2ui_tool_schema();
+        let (_, example) = tool.description.rsplit_once("\nExample: ").unwrap();
+        let messages: Value = serde_json::from_str(example).unwrap();
+        let checked = check_a2ui_call(Some(&messages), &[]);
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        assert!(checked.interactive);
+        assert!(
+            tool.description
+                .contains("Never request passwords or other secrets")
+        );
+        assert!(tool.description.contains("only in the creating turn"));
+        assert!(tool.description.contains("sendDataModel"));
+        assert!(
+            tool.description.len() < 3700,
+            "{} bytes",
+            tool.description.len()
+        );
     }
 
     #[test]
