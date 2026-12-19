@@ -268,13 +268,18 @@ impl BotRecord {
         self.home.as_deref() == Some(session) || self.sessions.iter().any(|known| known == session)
     }
 
-    pub(crate) fn holds_chat(&self, state: &HostState, path: &str) -> bool {
-        state.tabs.iter().any(|tab| {
-            tab.device.is_none()
-                && !tab.agent_worker
-                && tab.session_path.as_deref() == Some(path)
-                && same_bot_cwd(&tab.cwd, &self.folder)
-        })
+    pub(crate) fn held_chat<'a>(&self, state: &'a HostState, path: &str) -> Option<&'a str> {
+        state
+            .tabs
+            .iter()
+            .find(|tab| {
+                tab.device.is_none()
+                    && !tab.agent_worker
+                    && tab.bot_chat_id.as_ref().is_none_or(|id| id == &self.id)
+                    && tab.session_path.as_deref() == Some(path)
+                    && same_bot_cwd(&tab.cwd, &self.folder)
+            })
+            .map(|tab| tab.tab_id.as_str())
     }
 
     /// An alias requires a local tab or a stored target. Never read the transcript
@@ -292,7 +297,7 @@ impl BotRecord {
             if state.deleted_at_path(path, None).is_some() {
                 return false;
             }
-            if self.holds_chat(state, path) {
+            if self.held_chat(state, path).is_some() {
                 return true;
             }
         }
@@ -727,21 +732,15 @@ impl Bots {
     /// A chat of the bot whose folder is `cwd` was seen with its session file: it joins `sessions`, and the first one
     /// becomes the home chat (set once). Whether anything changed.
     pub fn observe(&mut self, cwd: &str, session: &str) -> bool {
-        self.observe_chat(cwd, session, None, false)
+        self.observe_chat(cwd, session, false)
     }
 
-    pub(crate) fn observe_chat(
-        &mut self,
-        cwd: &str,
-        session: &str,
-        state: Option<&HostState>,
-        active: bool,
-    ) -> bool {
-        let profile = self.file.as_deref().and_then(Path::parent);
+    pub(crate) fn observe_chat(&mut self, cwd: &str, session: &str, active: bool) -> bool {
         let Some(bot) = self.bots.iter_mut().find(|bot| bot.folder == cwd) else {
             return false;
         };
-        if bot.moving.is_some() || (!active && bot.superseded(session, profile, state)) {
+        // Snapshots can lag both the registry switch and the first write of its target.
+        if bot.moving.is_some() || (!active && bot.superseded_sessions.contains_key(session)) {
             return false;
         }
         let mut changed = bot.superseded_sessions.remove(session).is_some();

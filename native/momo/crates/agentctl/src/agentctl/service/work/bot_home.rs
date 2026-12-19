@@ -254,7 +254,9 @@ impl AgentControl {
         if bot.home.as_deref() == Some(path) {
             return Ok(());
         }
-        if bot.superseded(path, self.bots().profile(), Some(&self.host.state()))
+        // A stale list cannot turn a pin back into a registered conversation.
+        // Reopening that conversation or resolving Home performs that transition.
+        if bot.superseded_sessions.contains_key(path)
             || (!bot.has_session(path) && !bot.chat_pins.iter().any(|pin| pin.path == path))
         {
             return fail("That chat is not one of this bot's chats.");
@@ -287,7 +289,6 @@ impl AgentControl {
                 {
                     b.sessions.push(old);
                 }
-                b.superseded_sessions.remove(path);
                 b.home = Some(path.to_owned());
                 b.home_handle = handle;
                 if !b.sessions.iter().any(|known| known == path) {
@@ -388,7 +389,7 @@ impl AgentControl {
                     // A replacement can already own a tab before stock writes
                     // its file. Reuse that tab without minting a grant or a pin.
                     let held = bot.superseded_sessions.values().any(|id| id == path)
-                        && bot.holds_chat(&state, path);
+                        && bot.held_chat(&state, path).is_some();
                     if !held && !saved_bot_chat(&self.bots(), &state, &bot, path) {
                         continue;
                     }

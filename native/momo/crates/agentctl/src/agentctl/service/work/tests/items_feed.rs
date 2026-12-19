@@ -182,6 +182,16 @@ async fn switched_bot_only_publishes_an_open_or_saved_target() {
     bot.continue_session("other", &native);
     host.bots().add(bot);
     assert!(host.switched_home(cwd, &a, &b, None).is_some());
+    // The registry can move before the desktop has published B, even with a running A.
+    let late =
+        json!({"tabs":[tab("holder",json!({"cwd":cwd,"sessionPath":a,"status":"running"}))]});
+    crate::ports::apply_state(host.host.port(), 1, &late.to_string()).unwrap();
+    host.observe_bots();
+    assert_eq!(
+        host.bot_named("ada").unwrap().sessions,
+        ["independent", &b, &native]
+    );
+    assert_eq!(host.bot_named("ada").unwrap().superseded_sessions[&a], b);
     host.host.port().close();
     drop(host);
     let host = make();

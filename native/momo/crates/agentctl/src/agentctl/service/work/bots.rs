@@ -1167,7 +1167,7 @@ impl AgentControl {
             .is_some_and(|bot| bot.superseded_sessions.contains_key(path))
             && self.host.state().deleted_at_path(path, None).is_none()
             && !crate::sessions::deleted::has(path, None)
-            && bots.observe_chat(cwd, path, None, true)
+            && bots.observe_chat(cwd, path, true)
         {
             drop(bots);
             self.bots_changed();
@@ -1203,7 +1203,7 @@ impl AgentControl {
                 {
                     // Even a running snapshot may predate a switch. The pool
                     // reports actual starts and explicit opens via reopen_bot_chat.
-                    changed |= bots.observe_chat(&tab.cwd, path, Some(&state), false);
+                    changed |= bots.observe(&tab.cwd, path);
                 }
             }
             // After restore the tab id may have been resolved by file alone; keep the recorded host's link.

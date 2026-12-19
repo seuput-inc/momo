@@ -1771,7 +1771,7 @@ impl Pool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -2420,7 +2420,7 @@ mod tests {
         assert_eq!(entry.former.unwrap().0, previous);
     }
 
-    fn bot_control(
+    pub(in crate::pool) fn bot_control(
         events: &crate::server::Events,
         port: u64,
         dir: &std::path::Path,
@@ -2472,12 +2472,19 @@ mod tests {
             entry.session_file = Some(a.clone());
         });
         service::test_register(PORT, ctl.clone());
-        let result = ctx
-            .feed_events("held", &json!([{"type":"agent_start"}]))
-            .await;
+        ctx.name_lane("held", Some("live".into()));
+        super::super::page::lane_event(
+            "live",
+            "sidecar.frame",
+            json!({"frame":{"type":"agent_start"}}),
+            None,
+            true,
+            &events,
+        );
+        super::super::page::flush_lane("live");
+        ctx.name_lane("held", None);
         service::test_unregister(PORT);
         ctl.host.port().close();
-        result.unwrap();
         let bot = ctl.bot_named("ada").unwrap();
         assert!(bot.superseded_sessions.is_empty());
         assert_eq!(bot.sessions, [b, a]);

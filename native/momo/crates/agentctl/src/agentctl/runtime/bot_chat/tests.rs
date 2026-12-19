@@ -8,7 +8,7 @@ const OTHER: &str = "bot-bbbbbbbbbbbb";
 
 fn request(port: u64, id: &str, path: Option<&str>) -> Result<Value, Fault> {
     let params = json!({ "port": port, "botId": id, "sessionPath": path });
-    launch(serde_json::from_value(params).unwrap())
+    launch(serde_json::from_value(params).unwrap(), false)
 }
 
 fn header(path: &str, cwd: &str, id: &str) {
@@ -1147,13 +1147,11 @@ async fn a_late_bot_snapshot_cannot_register_the_promoted_id_as_another_chat() {
     crate::ports::apply_state(host.host.port(), 1, &old.to_string()).unwrap();
     let mut switched = ResumeHandle::new(backend, "momo-pending-replacement");
     switched.set_account_id("second");
-    save_cli_target(dir.path(), backend, &switched.native_id);
     crate::agentctl::runtime::promote_bot_home(cwd, pending, &switched);
     host.observe_bots();
     let mut next = ResumeHandle::new(backend, "confirmed");
     next.set_account_id("second");
     // The lane promotes first. A pass before its resumeHandle reaches the pool still sees the old id.
-    save_cli_target(dir.path(), backend, &next.native_id);
     crate::agentctl::runtime::promote_bot_home(cwd, &switched.native_id, &next);
     let late = json!({"tabs":[{"tabId":"home","cwd":cwd,"status":"ready",
         "sessionPath":switched.native_id,"backend":backend,"nativeHandle":switched}]});
@@ -1675,8 +1673,25 @@ async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
         header(&b, cwd, "replacement");
     }
     assert!(host.switched_home(cwd, &a, &b, None).is_some());
+    // The old snapshot can arrive before the first publication of B, saved or not.
+    let old = json!({"tabs":[{"tabId":"current","cwd":cwd,"sessionPath":a,"status":"running"}]});
+    crate::ports::apply_state(host.host.port(), 1, &old.to_string()).unwrap();
+    host.observe_bots();
+    let switched = host.bot_named(ADA).unwrap();
+    assert_eq!(switched.sessions, std::slice::from_ref(&b));
+    assert_eq!(switched.superseded_sessions[&a], b);
+    if !unavailable {
+        assert!(host.set_home_chat(ADA, &a).await.is_err());
+    }
     let open = json!({"tabs":[{"tabId":"current","cwd":cwd,"sessionPath":b,"status":"ready"}]});
-    crate::ports::apply_state(host.host.port(), 1, &open.to_string()).unwrap();
+    crate::ports::apply_state(host.host.port(), 2, &open.to_string()).unwrap();
+    if !saved {
+        // The ordinary launch endpoint never grants access to an unwritten target.
+        assert_eq!(
+            request(port, ADA, Some(&b)).unwrap_err().code,
+            "bot_chat_unavailable"
+        );
+    }
     let mut deleted = false;
     for (step, event) in order.iter().enumerate() {
         match *event {
@@ -1692,7 +1707,7 @@ async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
                 }
             }
             "delete" | "close" => {
-                crate::ports::apply_state(host.host.port(), step as u64 + 2, "{}").unwrap();
+                crate::ports::apply_state(host.host.port(), step as u64 + 3, "{}").unwrap();
                 if *event == "delete" {
                     if saved {
                         std::fs::remove_file(&b).unwrap();
@@ -1718,8 +1733,20 @@ async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
             }
             _ => unreachable!(),
         }
+        let before = host.bot_named(ADA).unwrap();
         host.observe_bots();
+        assert_eq!(
+            host.bot_named(ADA).unwrap().superseded_sessions,
+            before.superseded_sessions,
+            "{order:?}"
+        );
     }
+    let bot = host.bot_named(ADA).unwrap();
+    assert_eq!(bot.home.as_ref(), Some(&a), "{order:?}");
+    assert!(bot.superseded_sessions.is_empty(), "{order:?}");
+    // Home can be a pin outside sessions. Count distinct registered ids.
+    let ids: std::collections::HashSet<_> = bot.home.iter().chain(&bot.sessions).collect();
+    assert_eq!(ids.len(), if deleted { 1 } else { 2 }, "{order:?}");
     assert!(
         !calls
             .lock()
