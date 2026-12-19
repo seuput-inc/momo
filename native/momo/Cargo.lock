@@ -1443,6 +1443,7 @@ dependencies = [
  "futures-util",
  "icu_properties",
  "libc",
+ "memchr",
  "momo-agent",
  "momo-autopilot",
  "momo-base",

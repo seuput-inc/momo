@@ -158,6 +158,22 @@ pub(super) fn disconnected() -> Fault {
     Fault::new("sidecar_disconnected", "Sidecar disconnected")
 }
 
+/// What an adapter answers from the session as it is, changing nothing: it can be left out when nobody waits for it.
+fn adapter_read(kind: &str) -> bool {
+    matches!(
+        kind,
+        "get_state"
+            | "get_queue"
+            | "get_transcript"
+            | "get_transcript_page"
+            | "read_image_blob"
+            | "get_messages"
+            | "get_journaled_mail"
+            | "get_last_assistant_text"
+            | "get_goal"
+    )
+}
+
 fn queue_json_error(error: serde_json::Error) -> Fault {
     Fault::new("queue_error", error.to_string())
 }
@@ -2765,25 +2781,20 @@ impl Lane {
                     tokio::spawn(async move {
                         let _ = reply.send(read.await.map(Some));
                     });
+                } else if !self.agent.is_omp() && reply.is_closed() && adapter_read(kind) {
+                    // Its caller's wait ran out while it stood in the inbox: answering it would only hold up the
+                    // commands behind it (#877). A change is never left out here, whoever still waits for it.
                 } else if !self.agent.is_omp()
                     && self.status == "ready"
                     && self.after_checkpoint.is_none()
-                    && matches!(
-                        kind,
-                        "get_state"
-                            | "get_queue"
-                            | "get_transcript"
-                            | "get_transcript_page"
-                            | "read_image_blob"
-                            | "get_messages"
-                            | "get_journaled_mail"
-                            | "get_last_assistant_text"
-                            | "set_session_name"
-                            | "abort_and_restore_queue"
-                            | "autopilot_bridge"
-                            | "set_goal"
-                            | "get_goal"
-                    )
+                    && (adapter_read(kind)
+                        || matches!(
+                            kind,
+                            "set_session_name"
+                                | "abort_and_restore_queue"
+                                | "autopilot_bridge"
+                                | "set_goal"
+                        ))
                 {
                     // A lifecycle Stop waits for the end of the run in the pool,
                     // even when the adapter defers its interrupt acknowledgement.
@@ -8168,6 +8179,93 @@ mod codex_r10_lane_tests {
         .unwrap()
         .expect("host lane declined its own picture");
         assert_eq!(blob["data"]["data"], data);
+    }
+
+    /// #877: a switch that timed out left its reads in the lane's inbox, and the lane still answered each one before the
+    /// next command. A change a caller gave up on still happens.
+    #[tokio::test]
+    async fn an_adapter_skips_a_read_nobody_waits_for_and_still_makes_every_change() {
+        use super::super::agent_lane::autopilot::{GoalStatus, NativeGoal};
+        use crate::agent::journal::PICTURE_READS;
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("images");
+        std::fs::create_dir(&images).unwrap();
+        let data = "AQID".repeat(1024);
+        let digest = crate::sha256_hex(data.as_bytes());
+        std::fs::write(images.join(&digest), &data).unwrap();
+        let address = format!(
+            "momo-image:sha256:{digest}:{}:{}",
+            data.len(),
+            data.len() / 4 * 3
+        );
+        let tab = "closed-reads";
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _tx, _frames) = Events::capture();
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        agent.registry = Some(Arc::new(
+            crate::agent::AdapterRegistry::with_local_tools_in(dir.path()),
+        ));
+        agent.transcript.hydrate_history(
+            tab,
+            vec![json!({"role":"user","content":[
+                {"type":"image","mimeType":"image/png","data":address}]})],
+        );
+        let mut lane = bare_lane(tab, inbox, events, agent);
+        lane.status = "ready";
+        let send = |lane: &mut Lane, command: Value, waits: bool| {
+            let (reply, answer) = oneshot::channel();
+            let kept = waits.then_some(answer);
+            lane.handle(Msg::LocalCommand {
+                spawn: None,
+                command: crate::sidecar::LocalCommand::internal(command),
+                timeout: COMMAND_TIMEOUT,
+                reply,
+            });
+            kept
+        };
+        PICTURE_READS.set(0);
+        for kind in ["get_transcript", "get_transcript_page"] {
+            send(&mut lane, json!({"type":kind}), false);
+        }
+        assert_eq!(PICTURE_READS.get(), 0, "nobody waits for these reads");
+        let answer = send(&mut lane, json!({"type":"get_transcript"}), true).unwrap();
+        assert_eq!(answer.await.unwrap().unwrap().unwrap()["success"], true);
+        assert_eq!(PICTURE_READS.get(), 1);
+
+        send(
+            &mut lane,
+            json!({"type":"set_session_name","name":"Renamed"}),
+            false,
+        );
+        assert_eq!(lane.agent.title(), Some("Renamed"));
+        lane.agent.goal = Some(NativeGoal {
+            objective: "ship".into(),
+            status: GoalStatus::Active,
+            token_budget: None,
+        });
+        send(&mut lane, json!({"type":"set_goal","action":"drop"}), false);
+        assert!(lane.agent.goal.is_none());
+        lane.agent
+            .enqueue_instruction(json!({"message":"queued"}), 1, 100);
+        send(&mut lane, json!({"type":"abort_and_restore_queue"}), false);
+        let queue = send(&mut lane, json!({"type":"get_queue"}), true).unwrap();
+        let queue = queue.await.unwrap().unwrap().unwrap();
+        assert_eq!(queue["data"]["steering"], json!([]), "{queue}");
+        for kind in [
+            "set_session_name",
+            "set_goal",
+            "abort_and_restore_queue",
+            "autopilot_bridge",
+            "restart",
+            "prompt",
+        ] {
+            assert!(!adapter_read(kind), "{kind} changes the session");
+        }
     }
 
     #[tokio::test]

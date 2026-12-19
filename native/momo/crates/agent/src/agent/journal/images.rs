@@ -250,8 +250,16 @@ fn load_blob(
     Ok(data)
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// How many saved pictures this test's thread read back into memory.
+    pub static PICTURE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn load(root: &Path, data: &mut String) -> Result<(), AgentError> {
     if data.starts_with(PREFIX) {
+        #[cfg(any(test, feature = "test-support"))]
+        PICTURE_READS.with(|reads| reads.set(reads.get() + 1));
         let reference =
             parse(data).ok_or_else(|| untrusted_journal(root, "has an invalid image reference"))?;
         // An already displayed page can still name a retired journal. Its

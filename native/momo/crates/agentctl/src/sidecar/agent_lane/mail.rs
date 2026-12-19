@@ -876,6 +876,61 @@ mod tests {
         assert_eq!(held, ["note", "taken"]);
     }
 
+    /// #877: the outbox asks whether a message reached this conversation by its marker, which is text.
+    #[test]
+    fn a_delivery_probe_reads_the_journal_without_its_pictures() {
+        use crate::agent::backends::direct_api::ConversationMessage;
+        use crate::agent::journal::{JournalHeader, PICTURE_READS};
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let (store, id) = lane.mail_store().unwrap();
+        store
+            .create_new(&JournalHeader::new(&id, lane.backend))
+            .unwrap();
+        let mut message = ConversationMessage::user("[momo dispatch d1: check the build]");
+        message.attachments = vec![TurnAttachment {
+            client_message_id: None,
+            name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            path: None,
+            data_base64: Some("AQID".repeat(64 * 1024)),
+        }];
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1,
+                    message,
+                },
+            )
+            .unwrap();
+        PICTURE_READS.set(0);
+        let DispatchOutcome::Immediate(answer) = lane
+            .dispatch_request(
+                &json!({"type":"agent_control_sent","marks":["[momo dispatch d1:","[momo dispatch d2:"]}),
+                "bot1",
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+                &mut None,
+                false,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate reply")
+        };
+        assert_eq!(answer["data"]["journaled"], json!(["[momo dispatch d1:"]));
+        assert_eq!(PICTURE_READS.get(), 0, "no picture is read back");
+        // The whole conversation still comes back with its pictures where they are shown.
+        let handle = lane.resume_handle.clone().unwrap();
+        let shown = lane.effective_registry().persisted_messages(&handle);
+        assert_eq!(shown[0]["content"][1]["data"], "AQID".repeat(64 * 1024));
+        assert_eq!(PICTURE_READS.get(), 1);
+    }
+
     // Deliver through receive_mail, including the journal's compact receipt comparison.
     // Hold the lane busy so the test controls when the queued input is accepted.
     fn replay_receiver(

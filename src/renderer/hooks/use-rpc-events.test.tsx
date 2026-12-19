@@ -1290,6 +1290,72 @@ describe("useRpcEvents context usage sync", () => {
 			expect(session.getState().sidecarError).toBe(translate("events.sidecarNoResponse"));
 		});
 
+		it("does not count an earlier run's missed probes against the one a restart started (#877)", async () => {
+			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+			const session = seedReadyTab("t-restarted");
+			// Only the boot checks ask here: the heartbeat's own interval never comes round.
+			await mount(<RpcEventsProbe heartbeatMs={60_000} />);
+			await flush();
+			const states = () => commandForTab.mock.calls.filter(([, command]) => command.type === "get_state").length;
+			const ready = async () => {
+				const asked = states();
+				emitTabStatus({ status: "ready", cwd: "/alpha" }, "t-restarted");
+				await flush();
+				await flush();
+				expect(states()).toBeGreaterThan(asked);
+			};
+			failGetState(commandForTab, () => true);
+			await ready();
+			expect(session.getState().sidecarError).toBeNull();
+
+			emitTabStatus({ status: "starting", cwd: "/alpha" }, "t-restarted");
+			await flush();
+			await ready();
+			expect(session.getState().sidecarError).toBeNull();
+
+			// The new run counts from zero, so a second miss of its own still shows the banner.
+			await ready();
+			expect(session.getState().sidecarError).toBe(translate("events.sidecarNoResponse"));
+		});
+
+		it("does not count a boot check the earlier run never answered against the new one (#877)", async () => {
+			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+			const session = seedReadyTab("t-late-boot");
+			await mount(<RpcEventsProbe heartbeatMs={60_000} />);
+			await flush();
+			const original = commandForTab.getMockImplementation()!;
+			const checks: PromiseWithResolvers<RpcResponse>[] = [];
+			commandForTab.mockImplementation((tabId, command) => {
+				if (command.type !== "get_state") return original(tabId, command);
+				const check = Promise.withResolvers<RpcResponse>();
+				checks.push(check);
+				return check.promise;
+			});
+			// Main tells the tab list and the page's own channel of every status.
+			const status = async (next: "starting" | "ready") => {
+				await act(async () => {
+					useTabsStore
+						.getState()
+						.applyTabStatus({ kind: "agent", tabId: "t-late-boot", status: next, cwd: "/alpha" });
+					emitTabStatus({ status: next, cwd: "/alpha" }, "t-late-boot");
+				});
+				await flush();
+			};
+			const timeout = () => new Error("RPC timeout (8000ms): get_state");
+			await status("ready");
+			expect(checks).toHaveLength(1);
+			await status("starting");
+			await status("ready");
+			expect(checks).toHaveLength(2);
+
+			checks[0]!.reject(timeout());
+			await flush();
+			checks[1]!.reject(timeout());
+			await flush();
+			expect(session.getState().status).toBe("ready");
+			expect(session.getState().sidecarError).toBeNull();
+		});
+
 		it("takes the unresponsive banner down once the omp's frames arrive again, and leaves any other error", async () => {
 			const { emitTabStatus, emitTabBatch, commandForTab } = installTabRoutedMockOmp();
 			const session = seedReadyTab("t-back");

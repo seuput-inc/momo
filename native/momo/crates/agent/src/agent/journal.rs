@@ -9,6 +9,9 @@ mod images;
 mod index;
 mod reports;
 
+#[cfg(any(test, feature = "test-support"))]
+pub use images::PICTURE_READS;
+
 use crate::relock::Relock;
 use index::{Indexed, Progress, Replay};
 
@@ -1251,6 +1254,15 @@ impl JournalStore {
     /// Interior corruption (a corrupt line followed by subsequent valid JSONL records) is rejected
     /// with [`AgentError::Protocol`].
     pub fn load(&self, journal_id: &str) -> Result<JournalSnapshot, AgentError> {
+        self.replayed(journal_id, Replay::History)
+    }
+
+    /// [`Self::load`] with each picture left as its address and each packed report as its receipt.
+    pub fn load_by_ref(&self, journal_id: &str) -> Result<JournalSnapshot, AgentError> {
+        self.replayed(journal_id, Replay::Compact)
+    }
+
+    fn replayed(&self, journal_id: &str, mode: Replay) -> Result<JournalSnapshot, AgentError> {
         let clean_id = validate_journal_id(journal_id)?;
         let path = self.root.join(format!("{clean_id}.jsonl"));
         journal_io(|| {
@@ -1259,7 +1271,7 @@ impl JournalStore {
                 &self.root,
                 clean_id,
                 (&mut file).take(stamp.len),
-                Replay::History,
+                mode,
                 Indexed::empty(clean_id),
             )?
             .0

@@ -860,6 +860,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 			// banner or label stays (TAB_STATUS).
 			if (payload.status === "starting" && !payload.slow && !payload.queued) {
 				retryPendingTabs.delete(statusTabId);
+				// A new start answers for itself: with the last run's misses still counted, its first slow answer raised
+				// the banner at once (#877).
+				missedProbes.delete(statusTabId);
 				// A paired host may still run the omp the page shows: transcript, cards and state stay on screen, and
 				// its `ready` reads only what was missed. A plain `starting` (any new omp) clears them, except in the window's
 				// boot read: it finds the stores as this page painted them (a restored tab's or a ghost's seeded rows, while
@@ -918,8 +921,11 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 					// Every write below goes to this tab's runtime, or (no tab id) to whichever runtime has focus: write
 					// nothing once the tab's runtime was replaced or closed, or a tabless check's focus moved meanwhile.
 					const focusedAtStart = runtime ? null : focusedSessionRuntime();
+					// Nor once the process it asked was replaced: that one's late failure is no miss of the new one's (#877).
+					const sameProcess = currentSessionProcess(statusTabId);
 					const isCurrent = () =>
 						!disposed &&
+						sameProcess() &&
 						(runtime ? sessionRuntime(statusTabId) === runtime : focusedSessionRuntime() === focusedAtStart);
 					const sentAt = performance.now();
 					// A check that failed (a paired host's link dropped or answered late) still owes the tab its read: without

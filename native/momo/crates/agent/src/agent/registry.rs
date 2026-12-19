@@ -303,6 +303,22 @@ impl AdapterRegistry {
         &self,
         handle: &super::types::ResumeHandle,
     ) -> Vec<serde_json::Value> {
+        self.persisted(handle, JournalStore::load)
+    }
+
+    /// [`Self::persisted_messages`] for a reader of the text alone: each saved picture stays its journal address.
+    pub fn persisted_messages_by_ref(
+        &self,
+        handle: &super::types::ResumeHandle,
+    ) -> Vec<serde_json::Value> {
+        self.persisted(handle, JournalStore::load_by_ref)
+    }
+
+    fn persisted(
+        &self,
+        handle: &super::types::ResumeHandle,
+        load: fn(&JournalStore, &str) -> Result<super::journal::JournalSnapshot, AgentError>,
+    ) -> Vec<serde_json::Value> {
         let Some(store) = &self.journal_store else {
             return Vec::new();
         };
@@ -312,8 +328,7 @@ impl AdapterRegistry {
         if !store.exists(&journal_id).unwrap_or(false) {
             return Vec::new();
         }
-        store
-            .load(&journal_id)
+        load(store, &journal_id)
             .ok()
             .filter(|snapshot| snapshot.backend.is_none_or(|b| b == handle.backend))
             .map(|snapshot| {

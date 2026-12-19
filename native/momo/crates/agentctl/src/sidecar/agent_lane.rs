@@ -5298,7 +5298,6 @@ impl AgentBackend {
                 "data": { "ids": self.journaled_mail()? },
             }))),
             "get_transcript" | "get_messages" => {
-                let registry = self.effective_registry();
                 let mut response = json!({
                     "id": req_id,
                     "type": "response",
@@ -5306,11 +5305,18 @@ impl AgentBackend {
                     "success": true,
                     "data": {},
                 });
-                response["data"]["messages"] = self.transcript.display_rows(
-                    &self.transcript.history,
-                    false,
-                    registry.journal_store(),
-                )?;
+                response["data"]["messages"] = if command == "get_messages" {
+                    // Read for its text, report ids and tool calls (a switch's handoff, `momo_a2ui`), never shown. A
+                    // saved picture stays its journal address, which still says the message holds one: reading every
+                    // picture back held the lane past the request's 8 s (#877).
+                    Value::Array(self.transcript.history.clone())
+                } else {
+                    self.transcript.display_rows(
+                        &self.transcript.history,
+                        false,
+                        self.effective_registry().journal_store(),
+                    )?
+                };
                 Ok(DispatchOutcome::Immediate(response))
             }
             "get_last_assistant_text" => Ok(DispatchOutcome::Immediate(json!({
@@ -6141,7 +6147,8 @@ impl AgentBackend {
                         "The receiving conversation has no address yet.",
                     )
                 })?;
-                let history = self.effective_registry().persisted_messages(handle);
+                // A marker is text: the pictures stay where the journal keeps them.
+                let history = self.effective_registry().persisted_messages_by_ref(handle);
                 let marks = parsed["marks"]
                     .as_array()
                     .into_iter()
@@ -11106,12 +11113,10 @@ the task"
         assert_eq!(ask(3, read.clone()).unwrap()["data"]["data"], data);
 
         std::fs::write(older_path, &older).unwrap();
-        for command in ["get_messages", "get_transcript"] {
-            let all = ask(4, json!({"type":command,"id":"m"})).unwrap();
-            let rows = &all["data"]["messages"];
-            assert_eq!(rows[0]["content"][0]["data"], older);
-            assert_eq!(rows[2]["content"][0]["data"], data);
-        }
+        let all = ask(4, json!({"type":"get_transcript","id":"m"})).unwrap();
+        let rows = &all["data"]["messages"];
+        assert_eq!(rows[0]["content"][0]["data"], older);
+        assert_eq!(rows[2]["content"][0]["data"], data);
         // The lane never keeps expanded bytes or installs the public blob address as journal data.
         std::fs::remove_file(path).unwrap();
         assert!(ask(5, read).unwrap()["data"]["data"].is_null());
@@ -11124,6 +11129,59 @@ the task"
         assert_eq!(page["data"]["messages"][1]["content"], json!([]));
         drop(ask);
         assert_eq!(agent.transcript.history[2]["content"][0]["data"], address);
+    }
+
+    /// #877: a switch to another provider reads the whole conversation with `get_messages` for its text, its report ids
+    /// and whether the last request was a picture. Reading every saved picture back for that held the lane past the
+    /// request's 8 s in a bot chat full of screenshots.
+    #[test]
+    fn get_messages_names_saved_pictures_without_reading_them_back() {
+        use crate::agent::journal::PICTURE_READS;
+        let dir = tempfile::tempdir().unwrap();
+        let images = dir.path().join("images");
+        std::fs::create_dir(&images).unwrap();
+        let data = "AQID".repeat(1024 * 1024);
+        let digest = crate::sha256_hex(data.as_bytes());
+        std::fs::write(images.join(&digest), &data).unwrap();
+        let address = format!(
+            "momo-image:sha256:{digest}:{}:{}",
+            data.len(),
+            data.len() / 4 * 3
+        );
+        let mut agent = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        agent.registry = Some(Arc::new(AdapterRegistry::with_local_tools_in(dir.path())));
+        let picture = json!({"type":"image","mimeType":"image/png","data":address});
+        agent.transcript.hydrate_history(
+            "claude",
+            vec![
+                json!({"role":"custom","customType":"momo.mail","details":{"id":"report-1"},
+                    "content":[{"type":"text","text":"done"}, picture]}),
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"call-1","name":"momo_a2ui","arguments":{"messages":[]}}]}),
+                json!({"role":"toolResult","toolCallId":"call-1","isError":false,"content":[]}),
+                json!({"role":"user","content":[picture]}),
+            ],
+        );
+        let stored = agent.transcript.all_messages();
+        let mut ask = transcript_reader(&mut agent);
+        PICTURE_READS.set(0);
+        let answer = ask(1, json!({"type":"get_messages","id":"m"})).unwrap();
+        assert_eq!(PICTURE_READS.get(), 0, "no picture is read back");
+        assert!(serde_json::to_vec(&answer).unwrap().len() < 4096);
+        let rows = answer["data"]["messages"].as_array().unwrap();
+        // The switch's report ids and picture request, and momo_a2ui's earlier calls, read these rows as stored.
+        assert_eq!(rows, &stored);
+        assert_eq!(rows[0]["details"]["id"], "report-1");
+        assert_eq!(rows[3]["content"][0]["data"], address);
+
+        let whole = ask(2, json!({"type":"get_transcript","id":"t"})).unwrap();
+        assert_eq!(PICTURE_READS.get(), 2);
+        assert_eq!(whole["data"]["messages"][3]["content"][0]["data"], data);
     }
 
     /// A paired device reads a bot chat whose newest turn holds screenshots past what one link frame carries (16 MiB,
