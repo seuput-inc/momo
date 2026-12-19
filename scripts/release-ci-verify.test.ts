@@ -99,7 +99,7 @@ describe("release-ci-verify", () => {
 	});
 
 	it("shares one Linux native build between both tooling shards and installs the tested omp", () => {
-		expect(Object.keys(tooling).sort()).toEqual(["bins-linux", "shard"]);
+		expect(Object.keys(tooling).sort()).toEqual(["bins-linux", "shard", "stock"]);
 		for (const job of [tooling["bins-linux"], tooling.shard]) {
 			expect(job["runs-on"]).toBe("ubuntu-latest");
 			expect(job.if).toBeUndefined();
@@ -111,8 +111,34 @@ describe("release-ci-verify", () => {
 		}
 		expect(tooling.shard.needs).toBe("bins-linux");
 		expect(tooling.shard.strategy).toEqual({ "fail-fast": false, matrix: { shard: ["1/2", "2/2"] } });
-		expect(tooling.shard.steps).toContainEqual({ uses: "./.github/actions/install-omp" });
-		expect(tooling.shard.steps).toContainEqual({ run: `bun run test:platform --shard=\${{ matrix.shard }}` });
+		expect(tooling.stock.needs).toBeUndefined();
+		expect(tooling.stock.strategy).toEqual({
+			"fail-fast": false,
+			matrix: { shard: ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"] },
+		});
+		expect(tooling.stock.steps).toContainEqual({ uses: "./.github/actions/install" });
+		for (const [job, group] of [
+			[tooling.stock, "stock"],
+			[tooling.shard, "remaining"],
+		] as const) {
+			expect(job["runs-on"]).toBe("ubuntu-latest");
+			expect(job.if).toBeUndefined();
+			expect(job["continue-on-error"]).toBeUndefined();
+			expect(job.steps).toContainEqual({ uses: "./.github/actions/install-omp" });
+			const test = job.steps.find((step: { run?: string }) => step.run?.includes("bun run test:platform"));
+			expect(test.env).toEqual({ MOMO_TOOLING_GROUP: group });
+			expect(test.run.trim().split("\n")).toEqual([
+				'test -x "$HOME/.bun/bin/omp"',
+				...(group === "remaining"
+					? [
+							'test -x "$MOMO_TEST_SHELL_POLICY"',
+							"test -x .cache/momo-bin/linux-x64/momo",
+							"test -x .cache/momo-bin/linux-x64/momo-core",
+						]
+					: []),
+				`bun run test:platform --shard=\${{ matrix.shard }}${group === "stock" ? " --no-file-parallelism" : ""}`,
+			]);
+		}
 		expect(JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).scripts["test:platform"]).toBe(
 			"vitest run --project=tooling",
 		);
@@ -300,8 +326,10 @@ describe("release-ci-verify", () => {
 		// Reusable workflow jobs carry the caller's name as a prefix.
 		const caller = expandJobDisplayName(ci.jobs.tooling?.name, "tooling");
 		derived.push(`${caller} / ${expandJobDisplayName(tooling["bins-linux"].name, "bins-linux")}`);
-		for (const shard of tooling.shard.strategy.matrix.shard) {
-			derived.push(`${caller} / ${expandJobDisplayName(tooling.shard.name, "shard", { shard })}`);
+		for (const name of ["stock", "shard"]) {
+			for (const shard of tooling[name].strategy.matrix.shard) {
+				derived.push(`${caller} / ${expandJobDisplayName(tooling[name].name, name, { shard })}`);
+			}
 		}
 
 		// Native Linux and Windows legs from the matrix expression.
@@ -331,7 +359,7 @@ describe("release-ci-verify", () => {
 				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native", { name: item.name })}`,
 			);
 		}
-		expect(REQUIRED_CI_JOBS).toHaveLength(17);
+		expect(REQUIRED_CI_JOBS).toHaveLength(23);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 

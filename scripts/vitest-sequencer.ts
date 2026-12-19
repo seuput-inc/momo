@@ -36,6 +36,11 @@ export function fileSeconds(file: string, measured: Readonly<Record<string, numb
 	return (measured[file] ?? UNMEASURED_SECONDS) + FILE_OVERHEAD_SECONDS;
 }
 
+/** Start stock suites alongside Cargo only when they can run without the staged Linux binaries. */
+export function toolingGroup(file: string): "stock" | "remaining" {
+	return file.endsWith("-stock.test.ts") && !needsNative(file, false, "linux") ? "stock" : "remaining";
+}
+
 export class CostSequencer extends BaseSequencer {
 	#file(spec: TestSpecification): string {
 		return path.relative(this.ctx.config.root, spec.moduleId).replaceAll("\\", "/");
@@ -44,15 +49,18 @@ export class CostSequencer extends BaseSequencer {
 	override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
 		const shard = this.ctx.config.shard;
 		if (!shard) return files;
+		const group = process.env.MOMO_TOOLING_GROUP;
+		if (group && group !== "stock" && group !== "remaining") throw new Error(`Unknown tooling group: ${group}`);
+		const candidates = group ? files.filter(spec => toolingGroup(this.#file(spec)) === group) : files;
 		// One project's file is one entry: the same path in two projects would be two runs.
 		const key = (spec: TestSpecification) => `${spec.project.name}:${this.#file(spec)}`;
 		const mine = new Set(
 			deal(
-				files.map(spec => ({ file: key(spec), seconds: fileSeconds(this.#file(spec)) })),
+				candidates.map(spec => ({ file: key(spec), seconds: fileSeconds(this.#file(spec)) })),
 				shard.count,
 			)[shard.index - 1],
 		);
-		return files.filter(spec => mine.has(key(spec)));
+		return candidates.filter(spec => mine.has(key(spec)));
 	}
 
 	override async sort(files: TestSpecification[]): Promise<TestSpecification[]> {

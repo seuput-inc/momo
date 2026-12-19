@@ -246,7 +246,9 @@ function ageJournals(isolated: string, ms: number): void {
 	walk(join(isolated, "agent", "sessions"));
 }
 
-describe.skipIf(!existsSync(omp)).concurrent("revived subagents on stock omp", () => {
+// Each case starts a parent, its subagents and a second parent. Keep them sequential even on a dedicated
+// runner so one relaunch cannot starve another case's eval or shutdown (#887).
+describe.skipIf(!existsSync(omp))("revived subagents on stock omp", () => {
 	it("reports a subagent the restore revived to omp's subagent registry, and tells the idle parent once", async ({
 		expect,
 	}) => {
@@ -428,7 +430,7 @@ describe.skipIf(!existsSync(omp)).concurrent("revived subagents on stock omp", (
 // 30 Oct 2026: the parent's omp restart (`STOP`; SIGTERM on that Mac) cut a background subagent; the session went on without it (the
 // parent's work was handed to another subagent), relaunches ran no restore for the idle session, and ten hours later a
 // relaunch with a turn running revived it, because stock's restore revives every restorable subagent whatever its age.
-describe.skipIf(!existsSync(omp)).concurrent("a subagent an earlier stop cut", () => {
+describe.skipIf(!existsSync(omp))("a subagent an earlier stop cut", () => {
 	it("is not revived by a later relaunch once the session went on without it", async ({ expect }) => {
 		const { provider, outcome, requestsAtCut, isolated } = await cutOff(
 			expect,

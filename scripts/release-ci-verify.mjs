@@ -33,6 +33,7 @@ export const REQUIRED_CORE_CI_JOBS = Object.freeze([
 	"check (renderer 1/2)",
 	"check (renderer 2/2)",
 	"tooling / bins-linux",
+	...Array.from({ length: 6 }, (_, i) => `tooling / stock ${i + 1}/6`),
 	"tooling / shard 1/2",
 	"tooling / shard 2/2",
 	"native (linux clippy)",

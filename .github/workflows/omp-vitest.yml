@@ -10,8 +10,35 @@ permissions:
   actions: read # the failure report reads this run's jobs
 
 jobs:
-  # Warm the cache once on a cold checkout. Each shard verifies it before Vitest
-  # starts, so stock tests that need the CLI cannot silently skip a missing build.
+  # Each file can launch several real omps. Give these suites separate runners
+  # and start the ones without native dependencies while bins-linux builds.
+  stock:
+    name: stock ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/6, 2/6, 3/6, 4/6, 5/6, 6/6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install
+      - uses: ./.github/actions/install-omp
+      - run: |
+          test -x "$HOME/.bun/bin/omp"
+          bun run test:platform --shard=${{ matrix.shard }} --no-file-parallelism
+        env:
+          MOMO_TOOLING_GROUP: stock
+      - if: failure()
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Warm the cache once. Both remaining shards verify it before running
+  # Vitest, including the stock suites that require the CLI.
   bins-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -48,7 +75,14 @@ jobs:
           native: "true"
           policy: "true"
       - uses: ./.github/actions/install-omp
-      - run: bun run test:platform --shard=${{ matrix.shard }}
+      - run: |
+          test -x "$HOME/.bun/bin/omp"
+          test -x "$MOMO_TEST_SHELL_POLICY"
+          test -x .cache/momo-bin/linux-x64/momo
+          test -x .cache/momo-bin/linux-x64/momo-core
+          bun run test:platform --shard=${{ matrix.shard }}
+        env:
+          MOMO_TOOLING_GROUP: remaining
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:

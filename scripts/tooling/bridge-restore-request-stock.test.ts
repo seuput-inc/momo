@@ -33,8 +33,8 @@ import { INSTALLED_OMP as omp, stockSource } from "./test-bridge-probe";
  * The test widens that window with a second extension whose `context` handler (awaited before every model request)
  * waits until the abort, then quits the way Momo does: stdin closes.
  *
- * Every case owns its provider, folders and omps and runs beside the others (each `describe` is concurrent), so a helper
- * takes the case's own `expect` and `onTestFinished` (`T`): the module's would not know which running case is theirs.
+ * Run these cases in sequence. Simultaneous stock startups on Ubuntu starve the command drain and journal
+ * writes even with this file alone on the runner (#887). Each case still owns its provider, folders and omps.
  */
 const FIRST = "FIRST-MARK say hello";
 const SECOND = "SECOND-MARK go on";
@@ -158,7 +158,7 @@ async function quitBeforeRequest(
 	return { provider, isolated, outcome, before };
 }
 
-describe.skipIf(!existsSync(omp)).concurrent("a quit while omp prepares the next model request, on stock omp", () => {
+describe.skipIf(!existsSync(omp))("a quit while omp prepares the next model request, on stock omp", () => {
 	it("continues the turn whose bash result the model had not answered yet, without running bash again", async t => {
 		const { expect } = t;
 		const { provider, isolated, outcome } = await quitBeforeRequest(
@@ -207,9 +207,9 @@ describe.skipIf(!existsSync(omp)).concurrent("a quit while omp prepares the next
  * queued since an earlier relaunch. Stock's `retry` reads the conversation's end past its eval snapshots only, so the
  * custom message hid the aborted reply: the relaunch logged `restored: nothing, retried: false` and both sat idle.
  */
-describe
-	.skipIf(!existsSync(omp))
-	.concurrent("a quit that aborted a tool, with a note journaled after the abort, on stock omp", () => {
+describe.skipIf(!existsSync(omp))(
+	"a quit that aborted a tool, with a note journaled after the abort, on stock omp",
+	() => {
 		it("goes on with the turn after the relaunch", async t => {
 			const { expect } = t;
 			const { isolated, root } = testFolders(t, "noted");
@@ -259,7 +259,8 @@ describe
 				.poll(() => messagesOf(journal(isolated)).at(-1)?.message?.content, { timeout: 30_000 })
 				.toEqual([expect.objectContaining({ text: "CONTINUED" })]);
 		}, 240_000);
-	});
+	},
+);
 
 /**
  * A relaunch never cuts a short command nor runs one a second time (quit-journal.ts). Stock aborts a running command
@@ -270,7 +271,7 @@ describe
  * (`replayableBranch`), which a command that reached the shell never is. Each command appends a line to a counter
  * file, so the counter says how often it ran.
  */
-describe.skipIf(!existsSync(omp)).concurrent("a command a stop or a crash cuts, on stock omp", () => {
+describe.skipIf(!existsSync(omp))("a command a stop or a crash cuts, on stock omp", () => {
 	async function cutCommand(t: T, script: (counter: string) => string, end: "quit" | "kill") {
 		const { expect } = t;
 		const { isolated, root } = testFolders(t, "once");
@@ -341,7 +342,7 @@ const bashTakesAsync = (() => {
  * unless it names a reason (`EXPECTED_STOCK_SKIPS`), and each omp has one behavior.
  */
 const withoutKeepCli = !existsSync(omp) || !existsSync(nativeBinPath("momo"));
-describe.skipIf(withoutKeepCli).concurrent("a background job on stock omp", () => {
+describe.skipIf(withoutKeepCli)("a background job on stock omp", () => {
 	const keep = { [KEEP_CLI_ENV]: nativeBinPath("momo") };
 	const lines = (counter: string) => readFileSync(counter, "utf8").split("\n").filter(Boolean);
 

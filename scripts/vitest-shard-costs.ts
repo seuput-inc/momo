@@ -3,10 +3,8 @@
  *
  *   bun scripts/vitest-shard-costs.ts <run-id>
  *
- * Reads every `check (…)` job (Linux: the node and renderer projects) and every `win-platform (…)` job of the run and
- * keeps each test file that took `MIN_SECONDS` or more, in seconds, per platform. Run it on a green push run of ci.yml
- * when the shards drift apart (a job's log ends each file's line with its milliseconds). A platform the run has no
- * job for (a pull request has no Windows job) keeps the costs it had.
+ * Collects Linux renderer and tooling, Windows platform and macOS native tests from a successful run.
+ * Keeps costs for projects the run did not exercise, and drops measured files below MIN_SECONDS.
  */
 
 import { readFileSync, writeFileSync } from "node:fs";
@@ -34,6 +32,27 @@ export function parseDurations(log: string): Map<string, number> {
 	return seconds;
 }
 
+/** gh run view --log prefixes each line with the job's display name and a tab. */
+export function measuredCosts(log: string, previous: Record<string, Record<string, number>>) {
+	const costs = { ...previous };
+	const lines = log.split("\n").filter(line => line.includes("ms") && /[✓❯×]/.test(line));
+	for (const [platform, pattern] of [
+		["linux", /^(?:check \(|tooling \/ (?:shard|stock) \d+\/\d+\t)/],
+		["win32", /^win-platform \(/],
+		["darwin", /^(?:mac \/ )?mac-native(?:\s+\(|\t)/],
+	] as const) {
+		const measured = parseDurations(lines.filter(line => pattern.test(line)).join("\n"));
+		if (!measured.size) continue;
+		const updated = new Map(Object.entries(previous[platform] ?? {}));
+		for (const [file, seconds] of measured) {
+			if (seconds < MIN_SECONDS) updated.delete(file);
+			else updated.set(file, Math.round(seconds * 10) / 10);
+		}
+		costs[platform] = Object.fromEntries([...updated].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)));
+	}
+	return costs;
+}
+
 if (import.meta.main) {
 	const run = process.argv[2] ?? "";
 	if (!/^\d+$/.test(run)) {
@@ -45,29 +64,8 @@ if (import.meta.main) {
 		if (!result.ok) throw new Error(`gh ${args.join(" ")} failed: ${result.err}`);
 		return result.out;
 	};
-	const jobs: Array<{ name: string; databaseId: number }> = JSON.parse(gh("run", "view", run, "--json", "jobs")).jobs;
-	const costs: Record<string, Record<string, number>> = JSON.parse(readFileSync(FILE, "utf8"));
-	for (const [platform, pattern] of [
-		["linux", /^check \(/],
-		["win32", /^win-platform \(/],
-		["darwin", /^(?:mac \/ )?mac-native(?:\s+\(|$)/],
-	] as const) {
-		const measured = new Map<string, number>();
-		for (const job of jobs.filter(entry => pattern.test(entry.name))) {
-			const found = parseDurations(gh("run", "view", run, "--job", String(job.databaseId), "--log"));
-			console.log(`[vitest-shard-costs] ${job.name}: ${found.size} files`);
-			for (const [file, seconds] of found) measured.set(file, Math.max(measured.get(file) ?? 0, seconds));
-		}
-		if (measured.size === 0) {
-			console.log(`[vitest-shard-costs] ${platform}: no job in run ${run}, costs kept`);
-			continue;
-		}
-		costs[platform] = Object.fromEntries(
-			[...measured]
-				.filter(([, seconds]) => seconds >= MIN_SECONDS)
-				.sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
-				.map(([file, seconds]) => [file, Math.round(seconds * 10) / 10]),
-		);
-	}
+	const conclusion = gh("run", "view", run, "--json", "conclusion", "--jq", ".conclusion").trim();
+	if (conclusion !== "success") throw new Error(`Run ${run} did not succeed. Costs kept.`);
+	const costs = measuredCosts(gh("run", "view", run, "--log"), JSON.parse(readFileSync(FILE, "utf8")));
 	writeFileSync(FILE, `${JSON.stringify(costs, null, "\t")}\n`);
 }
