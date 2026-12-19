@@ -336,6 +336,8 @@ pub(super) async fn revive(
     if !ctx.acquire(args, saved).await?.0 {
         return Ok(None);
     }
+    #[cfg(test)]
+    let _ = tests::AFTER_REVIVE_ACQUIRE.try_with(|hook| hook(ctx));
     // Nothing yields from here until the view is in the book, where a later `revoked` finds it.
     if !shared_with(ctx, &key.0).unwrap_or(false) {
         ctx.release(&tab).await?;
@@ -2170,6 +2172,10 @@ mod tests {
         .await;
     }
 
+    tokio::task_local! {
+        pub(super) static AFTER_REVIVE_ACQUIRE: Box<dyn Fn(&Ctx)>;
+    }
+
     #[tokio::test]
     async fn a_pairing_that_ends_while_the_tab_is_made_gives_no_turn_back() {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
@@ -2178,9 +2184,6 @@ mod tests {
         let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;
         share(home.path());
         let (file, _) = cut(home.path(), &wire.peer);
-        // A checkout being removed makes the new tab look its folder up on the disk first.
-        let removing = home.path().join("removing");
-        ctx.with(|p| p.desktop.as_mut().unwrap().removing.insert(removing));
         let args = Acquire {
             cwd: home.path().to_string_lossy().into_owned(),
             session_path: Some(file),
@@ -2188,12 +2191,17 @@ mod tests {
             ..Default::default()
         };
         let key = (wire.peer.clone(), "before".to_owned());
-        let ending = async {
+        // Revoke synchronously after acquisition, before revive can recheck the pairing.
+        let ending = Box::new(move |ctx: &Ctx| {
+            assert_eq!(hosted(ctx).len(), 1);
+            assert!(TABS.with_borrow(|b| b.views.is_empty()));
             wire.revoke();
             revoked(wire.peer.clone());
             crate::hub::run_here();
-        };
-        let (tab, ()) = tokio::join!(revive(&ctx, key, args, None), ending);
+        });
+        let tab = AFTER_REVIVE_ACQUIRE
+            .scope(ending, revive(&ctx, key, args, None))
+            .await;
         assert_eq!(tab.unwrap(), None);
         assert!(hosted(&ctx).is_empty());
         assert!(TABS.with_borrow(|b| b.views.is_empty()));

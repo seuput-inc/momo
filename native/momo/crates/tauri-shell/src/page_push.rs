@@ -20,7 +20,6 @@ const CORE_BROADCASTS: &[&str] = &[
     "github-auth:state",
     "orchestration:changed",
     "host-omp-update:state",
-    "log:line",
     "bridge-health:changed",
     "ssh-tools:state",
     "ssh-tools:prompt",
@@ -719,7 +718,6 @@ mod tests {
             "prefs:changed",
             "fs:changed",
             "host-omp-update:state",
-            "log:line",
             "bridge-health:changed",
             "sessions:summaries-changed",
             "sessions:remote-opened-changed",
@@ -743,6 +741,8 @@ mod tests {
             );
         }
         for refused in [
+            // Log batches use the numbered page.push stream only for following windows.
+            json!({"channel": "log:line", "data": {}}),
             json!({"channel": "sessions:list", "data": {}}),
             json!({"channel": "schedules:command", "data": {}}),
             json!({"channel": "sidebar-projects:command", "data": {}}),
