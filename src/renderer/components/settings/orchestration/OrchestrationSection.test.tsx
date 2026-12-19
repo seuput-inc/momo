@@ -12,6 +12,8 @@ import { resetShellModeForTests } from "../../../hooks/use-shell-mode";
 import { I18nProvider } from "../../../lib/i18n";
 import { useAccountsStore } from "../../../stores/accounts";
 import { useOrchestrationStore } from "../../../stores/orchestration";
+import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
+import { useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { measureFirstCommit } from "../../../test-support/interaction-latency";
 import ComposerOrchestrationSection from "../../layout/composer/ComposerOrchestrationSection";
@@ -32,6 +34,7 @@ Object.assign(globalThis as Record<string, unknown>, {
 
 let container: HTMLElement | null = null;
 let root: Root | null = null;
+const initialTabs = useTabsStore.getState();
 
 afterEach(async () => {
 	if (root) {
@@ -44,6 +47,8 @@ afterEach(async () => {
 	Reflect.deleteProperty(window, "omp");
 	Reflect.deleteProperty(window, "location");
 	resetShellModeForTests();
+	setFocusedSessionRuntime(null);
+	useTabsStore.setState(initialTabs);
 	useToastStore.setState({ toasts: [] });
 	useAccountsStore.getState().reset();
 	useOrchestrationStore.getState().reset();
@@ -147,6 +152,48 @@ describe("OrchestrationSection", () => {
 		},
 		60_000,
 	);
+
+	it("offers OMP setup and roles only for the paired computer running the focused tab", async () => {
+		const account: RegisteredAccount = {
+			...SAMPLE_ACCOUNTS[0],
+			id: "host-omp",
+			kind: "omp",
+			backend: { kind: "omp" },
+			storage: { kind: "omp_profile", isolated: false },
+		};
+		const target = {
+			accounts: { list: async () => ({ accounts: [account], revision: 1 }) },
+			orchestration: { get: async () => ({ config: emptyOrchestrationConfig(), revision: 1 }) },
+		};
+		Reflect.set(window, "omp", {
+			accounts: target.accounts,
+			accountTarget: () => target,
+			events: { onConfigUpdate: vi.fn() },
+		});
+		setFocusedSessionRuntime("focused");
+		const focus = (device: string) =>
+			useTabsStore.setState({
+				tabs: [
+					{
+						id: "focused",
+						device,
+						accountId: account.id,
+						kind: "agent",
+						status: "ready",
+						cwd: "/",
+						unreadDone: false,
+					},
+				],
+				activeTabId: "focused",
+			});
+		focus("other");
+		await mount(<OrchestrationSection device="studio" />);
+		const advanced = () => container?.querySelector("[data-settings-advanced]");
+		expect(advanced()).toBeNull();
+		await act(async () => focus("studio"));
+		expect(advanced()?.querySelector("[data-model-setup-open]")).toBeTruthy();
+		expect(advanced()?.querySelector("#settings-models-roles")).toBeTruthy();
+	});
 
 	it.each(["local", "paired", "phone"])("shows saved roles before a live catalog refresh on %s", async view => {
 		const device = view === "paired" ? "windows" : undefined;
