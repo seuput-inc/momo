@@ -81,19 +81,28 @@ impl AgentBackend {
     ) -> Option<String> {
         let text = super::bot_rules::owner_words(text);
         let delegated = crate::agentctl::service::wrap::parse_agent_message(text);
+        // Design needs review-level reasoning, while its tool access stays unchanged.
         let role = Role::for_session(
-            self.judge.role.as_deref(),
+            match self.judge.role.as_deref() {
+                Some("design") => Some("review"),
+                other => other,
+            },
             bot || self.bot.is_some(),
             self.worker || delegated.is_some(),
         );
-        classify(
-            delegated
-                .as_ref()
-                .map_or(text, |message| message.body.as_str()),
-            images,
-            role,
-            levels,
-        )
+        let brief = delegated.as_ref().map_or(text, |message| {
+            let body = message.body.as_str();
+            let body = match body.rsplit_once("\n\n") {
+                Some((brief, marks))
+                    if crate::agentctl::service::wrap::message_request(marks).is_some() =>
+                {
+                    brief
+                }
+                _ => body,
+            };
+            super::bot_rules::owner_words(body)
+        });
+        classify(brief, images, role, levels)
     }
 }
 
@@ -142,6 +151,50 @@ mod tests {
     use super::*;
     use crate::agent::BackendId;
     use serde_json::json;
+
+    #[test]
+    fn routing_uses_the_brief_on_every_backend_without_dispatch_or_skill_text() {
+        use crate::agent::{DirectApiProvider, ProviderCliKind::*};
+        use crate::agentctl::service::{text::with_dispatch, wrap::wrap_agent_message};
+        let levels = ["minimal", "low", "medium", "high", "xhigh"].map(String::from);
+        for backend in [
+            BackendId::Omp,
+            BackendId::ProviderCli(ClaudeCode),
+            BackendId::ProviderCli(Codex),
+            BackendId::ProviderCli(Antigravity),
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+        ] {
+            let mut agent = AgentBackend::new(backend, None, None, None);
+            for (role, body, expected) in [
+                ("worker", "결과 확인해줘", "low"),
+                ("worker", "implement a parser", "medium"),
+                ("review", "check this", "high"),
+                ("review", "status update?", "low"),
+                ("design", "compare layouts", "high"),
+                ("fastHelper", "check this", "low"),
+                ("worker", "debug the deadlock", "xhigh"),
+                ("worker", "ok", "minimal"),
+            ] {
+                agent.judge.role = Some(role.into());
+                let brief = format!(
+                    "{body}\n\n{}",
+                    super::super::bot_rules::note("debug concurrency")
+                );
+                let prompt = wrap_agent_message(
+                    &with_dispatch(&brief, Some("d2"), Some("req")),
+                    "boss",
+                    None,
+                );
+                assert_eq!(
+                    agent
+                        .local_effort(&prompt, false, &levels, false)
+                        .as_deref(),
+                    Some(expected),
+                    "{backend} {role} {body}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn omp_rounds_reset_per_prompt_and_follow_the_live_model() {

@@ -423,6 +423,92 @@ async fn an_open_marks_the_child_a_worker_and_sends_its_message_wrapped() {
 }
 
 #[tokio::test]
+async fn routing_keeps_the_stock_task_model_and_its_explicit_effort_together() {
+    let (control, asked) = rig(
+        79_888,
+        vec![tab("a", "/s/a.jsonl"), tab("c1", "/s/c1.jsonl")],
+        json!({}),
+        |method, args| match method {
+            "spawn" => Ok(json!({"tabId":"c1"})),
+            "command" if args["command"]["type"] == "get_available_models" => Ok(json!({
+                "success":true,"data":{"models":[{"provider":"acme","id":"chosen","accountId":"pinned"}]}
+            })),
+            "command" if args["command"]["type"] == "get_model_roles" => Ok(json!({
+                "success":true,"data":{"roles":[{"id":"task","effective":{
+                    "model":"acme/chosen","thinkingLevel":"xhigh","source":"configured"
+                }}]}
+            })),
+            other => main_of(other, args),
+        },
+    );
+    let outcome = control
+        .run(
+            "a",
+            "momo_session_open",
+            json!({
+                "model":"task","throwaway":true,"message":"git status"
+            }),
+            None,
+        )
+        .await;
+    assert!(!outcome.is_error, "{}", outcome.text);
+    assert!(
+        names(&asked, "spawn")[0]["request"]
+            .get("workerRoute")
+            .is_none()
+    );
+    let commands = child_commands(&asked, "c1");
+    control.host.port().close();
+    let index = commands
+        .iter()
+        .position(|cmd| cmd["type"] == "set_model")
+        .unwrap();
+    assert_eq!(
+        commands[index],
+        json!({
+            "type":"set_model","provider":"acme","modelId":"chosen","accountId":"pinned"
+        })
+    );
+    assert_eq!(
+        commands[index + 1],
+        json!({"type":"set_thinking_level","level":"xhigh"})
+    );
+    assert_eq!(commands[index + 2]["type"], "prompt");
+}
+
+#[tokio::test]
+async fn routing_prefers_a_light_model_for_throwaway_checks_but_keeps_the_worker_pool() {
+    let (control, asked) = rig(
+        79_889,
+        vec![tab("a", "/s/a.jsonl"), tab("c1", "/s/c1.jsonl")],
+        json!({}),
+        |method, args| match method {
+            "spawn" => Ok(json!({"tabId":"c1"})),
+            other => main_of(other, args),
+        },
+    );
+    for (slot, brief, expected) in [
+        (0, "결과 확인해줘", "light"),
+        (1, "debug the deadlock in the Rust core", "complex"),
+    ] {
+        let outcome = control
+            .run(
+                "a",
+                "momo_session_open",
+                json!({"message":brief,"throwaway":true}),
+                None,
+            )
+            .await;
+        assert!(!outcome.is_error, "{}", outcome.text);
+        assert_eq!(
+            names(&asked, "spawn")[slot]["request"]["workerRoute"],
+            json!({"role":"worker","slot":slot,"nature":expected})
+        );
+    }
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn native_worker_model_roles_are_not_requested_for_a_bare_model_id() {
     let mut child = tab("c1", "/s/c1.jsonl");
     child["backend"] = json!({"kind":"provider_cli", "provider":"codex"});
