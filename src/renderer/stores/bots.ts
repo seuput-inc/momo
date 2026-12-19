@@ -3,13 +3,13 @@ import { create } from "zustand";
 import type { Bot, BotsRequest, BotsState, ItemChangeRequest } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
 import { findSessionTab, type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
-import { botChatTarget, registeredBotPath } from "../lib/bot-session";
+import { botChatTarget, registeredBotPath, replacementChat } from "../lib/bot-session";
 import { translate } from "../lib/i18n";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
 import { sessionPathOptionsForDevice, useRemoteStore } from "./remote";
 import { useSidebarPrefs } from "./sidebar-prefs";
-import { useTabsStore } from "./tabs";
+import { type SessionTab, useTabsStore } from "./tabs";
 
 const EMPTY: ListedBotsState = { bots: [], items: [] };
 const sources = new Map<string | null, ItemFeed>();
@@ -445,19 +445,42 @@ export function editingBotChat(bot: Bot, edit?: { bot: Bot; path: string } | nul
 	return registeredBotPath(bot, edit.path, sessionPathOptionsForDevice(bot.device)) ?? edit.path;
 }
 
-/** An alias-only match can mean either feed-first delivery or a return to A.
- * A direct B tab resolves that ambiguity even if A is also open. */
-export function currentBotChat(displayed: Bot, rowPath: string, tabs = useTabsStore.getState().tabs) {
-	const options = sessionPathOptionsForDevice(displayed.device);
-	const known = useBotsStore
+function botInFeed(displayed: Bot) {
+	return useBotsStore
 		.getState()
 		.state.bots.find(entry => entry.device === displayed.device && entry.id === displayed.id);
+}
+
+/** A menu can outlive its row. Do not start a new edit on its replacement. */
+export function botChatReplaced(displayed: Bot, path: string) {
+	return replacementChat(botInFeed(displayed) ?? displayed, path, sessionPathOptionsForDevice(displayed.device));
+}
+
+/** An alias-only match can mean either feed-first delivery or a return to A.
+ * A direct B tab resolves that ambiguity even if A is also open. */
+export function currentBotChat(
+	displayed: Bot,
+	rowPath: string,
+	{
+		tabs = useTabsStore.getState().tabs,
+		editingPath = rowPath,
+	}: { tabs?: readonly SessionTab[]; editingPath?: string } = {},
+) {
+	const options = sessionPathOptionsForDevice(displayed.device);
+	const known = botInFeed(displayed);
 	const bot = known ?? displayed;
 	const { tab, path, registered } = botChatTarget(tabs, bot, rowPath, options);
-	if (!registered && registeredBotPath(displayed, rowPath, options)) return;
-	// An edit or confirmation started on A cannot move to B while A is still open.
-	if (!sameSessionPath(rowPath, path, options) && findSessionTab(tabs, rowPath, bot.device, options)) return;
+	// Only a registered chat's editor that has visibly moved may follow an alias.
+	// Menus, worker rows and confirmations stay on the path the user saw.
+	if (!sameSessionPath(editingPath, path, options)) return;
+	const original = registeredBotPath(displayed, rowPath, options);
+	if (!registered && original) return;
+	if (
+		!sameSessionPath(rowPath, path, options) &&
+		(!sameSessionPath(original, rowPath, options) || findSessionTab(tabs, rowPath, bot.device, options))
+	)
+		return;
 	if (tab && (tab.unstarted || tab.placeholder || (tab.botChatId && tab.botChatId !== bot.id))) return;
 	if (tab && !sameSessionPath(tab.sessionPath, path, options)) return;
-	return { path, tab, bot, home: sameSessionPath(bot.home, path, options), inFeed: !!known };
+	return { path, registered, tab, bot, home: sameSessionPath(bot.home, path, options), inFeed: !!known };
 }

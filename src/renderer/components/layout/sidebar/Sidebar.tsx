@@ -108,6 +108,7 @@ import { chromePlatform } from "../../../lib/window-chrome";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
 import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
 import {
+	botChatReplaced,
 	botOfFolder,
 	botOfSession,
 	currentBotChat,
@@ -260,7 +261,7 @@ import { useSidebarListMotion } from "./use-sidebar-list-motion";
  * Live-only rows (`liveTabId` set) have no transcript file yet: nothing to
  * rename, pin, or delete.
  */
-type SidebarSession = RowSession;
+type SidebarSession = RowSession & { workerBot?: BotRecord };
 
 function sessionRowKey(session: SessionInfo) {
 	return session.device ? `device-session:${session.device}:${session.path}` : `session:${session.path}`;
@@ -285,7 +286,7 @@ function LocalBotChats({
 			{renderRow(session, true, bot)}
 			{workers?.has(session.path) && (
 				<div className="pl-3" data-bot-worker-rows={session.path}>
-					{workers.get(session.path)?.map(worker => renderRow(worker, true))}
+					{workers.get(session.path)?.map(worker => renderRow({ ...worker, workerBot: bot }, true))}
 				</div>
 			)}
 		</Fragment>
@@ -1454,15 +1455,26 @@ export function Sidebar({
 		}
 	};
 
-	const startRename = (session: SessionInfo, bot?: BotRecord) => {
+	const startRename = (session: SidebarSession, bot?: BotRecord) => {
 		if (!session.device && botRows.isHome(session.path)) return;
+		const owner = bot ?? session.workerBot;
+		if (owner && botChatReplaced(owner, session.path))
+			return toast({ variant: "error", message: t("sidebar.renameFailed") });
 		const initialName = sessionDisplayTitle(session, "");
 		setRenameDraft(initialName);
 		setRename({ key: sessionRowKey(session), initialName, chat: bot && { bot, path: session.path } });
 	};
 	const chatMenu = useBotChatMenu(startRename);
+	const askDeleteSession = (session: SidebarSession, bot = session.workerBot, title?: string) => {
+		if (!bot) return setPendingDelete({ kind: "session", session });
+		chatMenu.askDelete({
+			bot,
+			path: session.path,
+			title: title ?? sessionDisplayTitle(session, t("sidebar.untitled")),
+		});
+	};
 	const commitRename = (
-		session: SessionInfo,
+		session: SidebarSession,
 		tabId: string | undefined,
 		value: string,
 		via: "enter" | "blur",
@@ -1471,8 +1483,10 @@ export function Sidebar({
 		const name = value.trim();
 		if (!rename) return;
 		const changed = name && name !== rename.initialName.trim();
-		const target = bot && rename.chat && currentBotChat(rename.chat.bot, rename.chat.path);
-		if (changed && bot && (!target || target.home)) {
+		const target = session.workerBot
+			? currentBotChat(session.workerBot, session.path)
+			: bot && rename.chat && currentBotChat(rename.chat.bot, rename.chat.path, { editingPath: session.path });
+		if (changed && (bot || session.workerBot) && (!target || target.home)) {
 			if (via === "enter" || rename.failedName !== name) {
 				setRename({ ...rename, failedName: name });
 				toast({ variant: "error", message: t("sidebar.renameFailed") });
@@ -2444,7 +2458,7 @@ export function Sidebar({
 								anonymized,
 							);
 					})(),
-				remove: then(() => setPendingDelete({ kind: "session", session })),
+				remove: then(() => askDeleteSession(session)),
 				...(targetTab
 					? {
 							openPort: port =>
@@ -2707,8 +2721,7 @@ export function Sidebar({
 									startRename(session, bot);
 								} else if (event.key === "Delete" && deletable) {
 									event.preventDefault();
-									if (bot) chatMenu.askDelete({ bot, path: session.path, title });
-									else setPendingDelete({ kind: "session", session });
+									askDeleteSession(session, bot, title);
 								} else if (
 									(event.key === "ArrowRight" || event.key === "ArrowLeft") &&
 									(summary?.agents.length ?? 0) + opened.length > 0

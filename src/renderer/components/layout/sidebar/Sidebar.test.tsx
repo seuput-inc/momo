@@ -4649,6 +4649,198 @@ describe("Sidebar device sections", () => {
 			return world;
 		}
 
+		async function workerAlias(paired: boolean, source: "workers" | "workerLinks") {
+			const { w, omp } = await openAda(paired);
+			const ada = w.bots[0]!;
+			const old = w.botRows[1]!;
+			const current = w.botRows[2]!;
+			const workers = [old, w.regular].map(row => ({
+				session: row.path,
+				openedBySession: ada.home!,
+				cwd: row.cwd,
+				title: row.title!,
+				state: "closed" as const,
+				branch: null,
+				since: row.created,
+			}));
+			const update = (phase: "missing" | "unregistered" | "confirmed") => {
+				const bot = {
+					...ada,
+					sessions: phase === "unregistered" ? [ada.home!] : [ada.home!, current.path],
+					sessionAliases: phase === "missing" ? undefined : { [old.path]: current.path },
+					...(source === "workers"
+						? { workers }
+						: { workerLinks: workers.map(({ session, openedBySession }) => ({ session, openedBySession })) }),
+				};
+				act(() => useBotsStore.setState({ state: { bots: [bot, w.bots[1]!], items: [] } }));
+			};
+			act(() => useTabsStore.setState(({ tabs }) => ({ tabs: tabs.filter(tab => tab.id !== "t-bot-open") })));
+			update("missing");
+			const nested = () => container.querySelector(`[data-bot-entry="ada"] [data-bot-worker-rows="${ada.home}"]`);
+			return { omp, old, current, worker: w.regular, nested, update };
+		}
+
+		async function askRowDelete(row: SessionInfo) {
+			await rightClick(rowFor(row.title!), 55, 76);
+			await fire(menuItem(translate("common.delete")), "onClick");
+			expect(document.querySelector('[role="dialog"]')?.textContent).toContain(row.title);
+		}
+
+		async function confirmRowDelete() {
+			const labels = [translate("bots.chats.delete"), translate("common.delete")];
+			await fire(
+				[...document.querySelectorAll('[role="dialog"] button')].find(button =>
+					labels.includes(button.textContent?.trim() ?? ""),
+				) ?? null,
+				"onClick",
+			);
+		}
+
+		for (const paired of [false, true]) {
+			it.each(["rename", "delete"])(
+				`keeps the bot chat's pending %s on the selected row (paired=${paired}, d11 #881)`,
+				async action => {
+					const { w, omp } = await openAda(paired);
+					const ada = w.bots[0]!;
+					const old = w.botRows[1]!;
+					const current = w.botRows[2]!;
+					act(() => useTabsStore.setState(({ tabs }) => ({ tabs: tabs.filter(tab => tab.id !== "t-bot-open") })));
+					if (action === "delete") await askRowDelete(old);
+					else await rightClick(rowFor(old.title!), 55, 76);
+					const updated = {
+						...ada,
+						sessions: [ada.home!, current.path],
+						sessionAliases: { [old.path]: current.path },
+					};
+					act(() => useBotsStore.setState({ state: { bots: [updated], items: [] } }));
+					useToastStore.setState({ toasts: [] });
+					if (action === "delete") await confirmRowDelete();
+					else {
+						await fire(menuItem(translate("sidebar.rename")), "onClick");
+						expect(draftInput()).toBeNull();
+					}
+					expect.soft(omp.sessions.rename).not.toHaveBeenCalled();
+					expect.soft(omp.sessions.delete).not.toHaveBeenCalled();
+					expect(omp.tabs.close).not.toHaveBeenCalled();
+					expect(useToastStore.getState().toasts.at(-1)?.message).toBe(
+						translate(action === "rename" ? "sidebar.renameFailed" : "bots.chats.deleteFailed"),
+					);
+				},
+			);
+		}
+
+		it.each([false, true])(
+			"keeps B when its previous worker alias disappears (paired=%s, d11 #881)",
+			async paired => {
+				const { omp, current, update } = await workerAlias(paired, "workerLinks");
+				update("confirmed");
+				await askRowDelete(current);
+				update("missing");
+				await confirmRowDelete();
+				expect(omp.sessions.delete.mock.calls).toEqual([paired ? [current.path, current.device] : [current.path]]);
+			},
+		);
+
+		it.each([false, true])("still deletes an unrelated worker on its owner (paired=%s, d11 #881)", async paired => {
+			const { omp, worker, update } = await workerAlias(paired, "workers");
+			update("confirmed");
+			await askRowDelete(worker);
+			await confirmRowDelete();
+			expect(omp.sessions.delete.mock.calls).toEqual([paired ? [worker.path, worker.device] : [worker.path]]);
+		});
+
+		it.each([false, true])(
+			"deletes the same registered chat after its tab closes during confirmation (paired=%s, d11 #881)",
+			async paired => {
+				const { omp, current, update } = await workerAlias(paired, "workers");
+				update("confirmed");
+				const tab = {
+					id: "t-current",
+					cwd: current.cwd,
+					device: current.device,
+					sessionPath: current.path,
+					title: current.title!,
+					kind: "agent" as const,
+					status: "ready" as const,
+					unreadDone: false,
+				};
+				act(() => useTabsStore.setState(({ tabs }) => ({ tabs: [...tabs, tab] })));
+				await askRowDelete(current);
+				act(() => useTabsStore.setState(({ tabs }) => ({ tabs: tabs.filter(entry => entry.id !== tab.id) })));
+				await confirmRowDelete();
+				expect(omp.sessions.delete.mock.calls).toEqual([paired ? [current.path, current.device] : [current.path]]);
+				expect(omp.tabs.close).not.toHaveBeenCalled();
+			},
+		);
+
+		it.each([false, true])(
+			"never submits a worker draft to the replacement chat (paired=%s, d11 #881)",
+			async paired => {
+				const { omp, old, current, update } = await workerAlias(paired, "workers");
+				await rightClick(rowFor(old.title!), 55, 76);
+				await fire(menuItem(translate("sidebar.rename")), "onClick");
+				const input = container.querySelector(`input[value="${old.title}"]`)!;
+				typeDraftName(input);
+				expect(input.getAttribute("value")).toBe("Draft");
+				update("confirmed");
+				await flush();
+				if (draftInput()) {
+					await pressDraftKey("Enter");
+					expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("sidebar.renameFailed"));
+					await pressDraftKey("Escape");
+				}
+				expect(omp.sessions.rename.mock.calls).toEqual([]);
+				expect(rowFor(current.title!)).toBeTruthy();
+			},
+		);
+
+		for (const source of ["workers", "workerLinks"] as const) {
+			it.each([false, true])(
+				`shows a replaced worker only as the registered chat (${source}, paired=%s, d11 #881)`,
+				async paired => {
+					const { omp, old, current, worker, nested, update } = await workerAlias(paired, source);
+					expect(nested()?.textContent).toContain(old.title);
+					update("unregistered");
+					expect(nested()?.textContent).toContain(old.title);
+					update("confirmed");
+					expect(nested()?.textContent).toContain(worker.title);
+					expect(nested()?.querySelectorAll(":scope > *")).toHaveLength(1);
+					expect(container.textContent).not.toContain(old.title);
+					const chat = [...document.querySelectorAll('[data-bot-chats="ada"] .omp-sidebar-session-row')].filter(
+						row => row.textContent?.includes(current.title!),
+					);
+					expect(chat).toHaveLength(1);
+					await rightClick(chat[0]!, 55, 76);
+					await fire(menuItem(translate("sidebar.rename")), "onClick");
+					await commitRenameInput(current.title!, "Saved");
+					expect(omp.sessions.rename.mock.calls).toEqual([
+						paired ? [current.path, "Saved", current.device] : [current.path, "Saved"],
+					]);
+					await askRowDelete(current);
+					await confirmRowDelete();
+					expect(omp.sessions.delete.mock.calls).toEqual([
+						paired ? [current.path, current.device] : [current.path],
+					]);
+					expect(omp.tabs.close).not.toHaveBeenCalled();
+				},
+			);
+
+			it.each([false, true])(
+				`blocks a pending worker deletion after the host links it to a chat (${source}, paired=%s, d11 #881)`,
+				async paired => {
+					const { omp, old, nested, update } = await workerAlias(paired, source);
+					expect(nested()?.textContent).toContain(old.title);
+					await askRowDelete(old);
+					useToastStore.setState({ toasts: [] });
+					update("confirmed");
+					await confirmRowDelete();
+					expect(omp.sessions.delete.mock.calls).toEqual([]);
+					expect(omp.tabs.close).not.toHaveBeenCalled();
+					expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
+				},
+			);
+		}
+
 		function setWebScreen(view: "web" | "phone") {
 			const platform = document.documentElement.dataset.platform;
 			const media = window.matchMedia;
@@ -4867,6 +5059,14 @@ describe("Sidebar device sections", () => {
 		});
 
 		const draftInput = () => container.querySelector('[data-bot-chats="ada"] input');
+		function typeDraftName(input: TestElement) {
+			act(() =>
+				reactProps<{ onChange: (event: { target: { value: string } }) => void }>(input).onChange({
+					target: { value: "Draft" },
+				}),
+			);
+		}
+
 		async function startDriftedRename(paired: boolean, fromProject = false) {
 			const { w, omp } = await openAda(paired);
 			const ada = w.bots[0]!;
@@ -4896,12 +5096,7 @@ describe("Sidebar device sections", () => {
 			await fire(menuItem(translate("sidebar.rename")), "onClick");
 			const input = container.querySelector(`input[value="${old.title}"]`)!;
 			expect(input).toBeTruthy();
-			const typeDraft = () =>
-				act(() =>
-					reactProps<{ onChange: (event: { target: { value: string } }) => void }>(input).onChange({
-						target: { value: "Draft" },
-					}),
-				);
+			const typeDraft = () => typeDraftName(input);
 			return { omp, ada, input, old, current, moveFeed, moveTab, typeDraft };
 		}
 

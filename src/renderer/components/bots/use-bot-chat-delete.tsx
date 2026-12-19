@@ -62,10 +62,13 @@ export function useBotChatDelete() {
 		const { bot, path, tab } = current;
 		const { device } = bot;
 		const options = sessionPathOptionsForDevice(device);
-		if (asked.tabId && tab?.id !== asked.tabId) {
-			const replacement = replacementChat(bot, asked.path, options);
-			if (!tab || !sameSessionPath(path, replacement, options)) return failed();
-		}
+		// A registered chat outlives its tab. A reused or replacement tab needs a new confirmation.
+		if (
+			asked.tabId &&
+			tab?.id !== asked.tabId &&
+			(tab || !current.registered || useTabsStore.getState().tabs.some(other => other.id === asked.tabId))
+		)
+			return failed();
 		const warnHome = () => toast({ variant: "warning", message: t("bots.chats.homeStays") });
 		const warnBusy = () => toast({ variant: "warning", message: t("bots.chats.running") });
 		if (current.home) return warnHome();
@@ -92,14 +95,8 @@ export function useBotChatDelete() {
 		const remaining = useTabsStore
 			.getState()
 			.tabs.filter(other => !sameSessionPath(previous.get(other.id), other.sessionPath, options));
-		const after = currentBotChat(bot, path, remaining);
-		if (
-			!after ||
-			(current.inFeed && !after.inFeed) ||
-			!sameSessionPath(after.path, path, options) ||
-			(after.tab && after.tab.id !== tab?.id)
-		)
-			return failed();
+		const after = currentBotChat(bot, path, { tabs: remaining });
+		if (!after || (current.inFeed && !after.inFeed) || (after.tab && after.tab.id !== tab?.id)) return failed();
 		if (after.home) return warnHome();
 		if (isBotRowBusy(path, device, after.tab)) return warnBusy();
 		await sessionListFeed("global", device).deleteSession(path, owner);

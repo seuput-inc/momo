@@ -253,6 +253,8 @@ function checkCards() {
 	);
 	expect(document.querySelector('[data-bot-card="itemNotes"]')).toBeTruthy();
 	expect(document.querySelector('[data-bot-card="runResults"]')).toBeTruthy();
+	expect(document.querySelector("[data-memory-recall-title]")?.textContent).toBe("Change");
+	expect.soft(document.querySelectorAll("[data-memory-recall-open],[data-memory-recall-rate]").length).toBe(0);
 	expect(document.querySelector('img[src="data:image/png;base64,YWJj"]')).toBeTruthy();
 	expect(document.querySelector(`a[href="${url}"]`)).toBeTruthy();
 	expect(document.querySelector("[data-web-results]")).toBeTruthy();
@@ -358,12 +360,11 @@ it.each([
 			</SessionRuntimeProvider>,
 		);
 		await clickEverything();
-		// A single journal read, explicit HTTPS navigation, recorded memory feedback and global display preferences.
+		// A single journal read, explicit HTTPS navigation and global display preferences.
 		// Both tab-scoped and global RPC use this same transport. No RPC channel is allowed.
 		const allowed = [
 			[IPC_COMMANDS.SESSIONS_MESSAGES, card],
 			...[url, pr, issue].map(address => [IPC_COMMANDS.SYSTEM_OPEN_EXTERNAL, address]),
-			[IPC_COMMANDS.AI_MEMORY_FEEDBACK, { ...scope, path }, "not_helpful"],
 			...["language", "codeLineNumbers", "hiddenChatCards"].map(key => [IPC_COMMANDS.PREFS_GET, { key }]),
 			...[["runResults"], ["itemNotes"], ["itemNotes", "runResults"], ["runResults", "itemNotes"]].map(value => [
 				IPC_COMMANDS.PREFS_SET,
@@ -378,7 +379,6 @@ it.each([
 		for (const file of ["shot.png", "clip.mp4", "report.pdf", "report.html", "out/model.glb"])
 			expect.soft(document.body.textContent?.includes(file), file).toBe(true);
 		expect.soft(document.querySelector("[data-github-issue-center],[data-github-pr-center]")).toBeNull();
-		expect(bridge).toHaveBeenCalledWith(IPC_COMMANDS.AI_MEMORY_FEEDBACK, { ...scope, path }, "not_helpful");
 		expect.soft(useMemoryPageStore.getState().openRequest).toBe(0);
 		expect.soft(openPreview).not.toHaveBeenCalled();
 		expect.soft(openFilePreview).not.toHaveBeenCalled();

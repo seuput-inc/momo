@@ -439,6 +439,7 @@ export function botWorkerChildren<T extends SessionInfo>(
 	chats: readonly Pick<SessionInfo, "path">[],
 	sessions: ReadonlyMap<string, T>,
 	parents: Readonly<Record<string, string>> | undefined,
+	owners = botRowOwners([bot]),
 ): Map<string, T[]> {
 	const shown = new Set(chats.map(chat => chat.path));
 	const children = new Map<string, T[]>();
@@ -447,6 +448,9 @@ export function botWorkerChildren<T extends SessionInfo>(
 		// The rows are the bot's computer's: the one at another computer's path is another session.
 		if (worker.device && worker.device !== bot.device) continue;
 		if (placed.has(worker.session) || worker.session === bot.home || bot.sessions.includes(worker.session)) continue;
+		// A stale worker link must not put a previous chat back under its opener.
+		if (owners.replacements.size && owners.replacements.has(normalizeSessionPathKey(worker.session, owners.options)))
+			continue;
 		const row = sessions.get(worker.session);
 		const opener = row?.openedBySession ?? worker.openedBySession;
 		if (
@@ -693,7 +697,7 @@ function buildBotTree<T extends RowSession>(
 	}
 	// When the filter misses the bot by name the sidebar draws no nested rows.
 	if (!botMatches(bot, query)) return { all, chats: all.filter(row => rowMatches(row, query)), children: new Map() };
-	const children = botWorkerChildren(bot, all, available, facts.sessionParents);
+	const children = botWorkerChildren(bot, all, available, facts.sessionParents, owners);
 	// A worker in its opener's folder can also qualify as a loose chat. Drop only
 	// the duplicate in the tree. The flat chat list still needs the row.
 	if (!children.size) return { all, chats: all, children };

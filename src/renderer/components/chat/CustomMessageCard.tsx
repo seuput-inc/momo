@@ -819,22 +819,20 @@ function RecallRow({
 					{excerpt}
 				</p>
 			)}
-			{target && path && (workspace || canRate) && (
+			{target && path && workspace && (
 				<div className="flex flex-wrap items-center gap-x-2" style={{ "--hit-gap-x": "4px" } as CSSProperties}>
-					{workspace && (
-						<Button
-							data-memory-recall-open
-							icon={<ArrowUpRight aria-hidden />}
-							onClick={() => {
-								useMemoryPageStore.getState().openPage({ ...target, path });
-								useUiStore.getState().openSettings("memory:pages");
-							}}
-							size="sm"
-							variant="ghost"
-						>
-							{t("chat.custom.memoryRecall.open")}
-						</Button>
-					)}
+					<Button
+						data-memory-recall-open
+						icon={<ArrowUpRight aria-hidden />}
+						onClick={() => {
+							useMemoryPageStore.getState().openPage({ ...target, path });
+							useUiStore.getState().openSettings("memory:pages");
+						}}
+						size="sm"
+						variant="ghost"
+					>
+						{t("chat.custom.memoryRecall.open")}
+					</Button>
 					{canRate && (
 						<Button
 							data-memory-recall-rate={rate}

@@ -870,20 +870,28 @@ describe("BotChats row context menu", () => {
 			expect(window.omp.sessions.rename).toHaveBeenCalledExactlyOnceWith(current, "Renamed");
 		});
 
-		it.each(["before", "during"])("reports an interrupted deletion %s release (review #881)", async phase => {
-			await mount(setup(undefined, "settled"));
-			await ask();
-			if (phase === "before") act(() => useTabsStore.setState({ tabs: [] }));
-			else
-				closeDeletedSession.mockImplementation(async () => {
-					setup(undefined, "before");
-					useTabsStore.setState({ tabs: [] });
-					return true;
-				});
-			await confirmDelete();
-			expect(deleteRpc).not.toHaveBeenCalled();
-			expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
-		});
+		it.each(["before", "during"])(
+			"rechecks the registration if the tab disappears %s release (#881)",
+			async phase => {
+				await mount(setup(undefined, "settled"));
+				await ask();
+				if (phase === "before") act(() => useTabsStore.setState({ tabs: [] }));
+				else
+					closeDeletedSession.mockImplementation(async () => {
+						setup(undefined, "before");
+						useTabsStore.setState({ tabs: [] });
+						return true;
+					});
+				await confirmDelete();
+				if (phase === "before") {
+					expect(deleteRpc.mock.calls).toEqual([[current]]);
+					expect(useToastStore.getState().toasts).toEqual([]);
+				} else {
+					expect(deleteRpc).not.toHaveBeenCalled();
+					expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
+				}
+			},
+		);
 
 		for (const device of [undefined, "studio"]) {
 			it(`keeps actions on the unregistered file after its tab is reused on ${device ?? "local"}`, async () => {
@@ -920,19 +928,95 @@ describe("BotChats row context menu", () => {
 				expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(file.path, undefined, { rejectIfBusy: true });
 				expect(deleteRpc.mock.calls).toEqual([[file.path, ...(device ? [device] : [])]]);
 			});
-			it(`uses a replacement tab only when the host confirms the handoff on ${device ?? "local"}`, async () => {
+			it(`keeps a confirmation on A when a replacement tab opens on ${device ?? "local"} (d11 #881)`, async () => {
 				await mount(setup(device, "before"));
 				await ask();
+				expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Switching");
 				act(() => {
-					setup(device, "settled");
+					setup(device, "settled", "Current B");
 					useTabsStore.setState(({ tabs }) => ({
 						tabs: tabs.map(tab => ({ ...tab, id: "replacement" })),
 					}));
 				});
 				await confirmDelete();
-				expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(current, "replacement", { rejectIfBusy: true });
-				expect(deleteRpc).toHaveBeenCalledExactlyOnceWith(current, device, { backend, resumeHandle });
+				expect.soft(closeDeletedSession).not.toHaveBeenCalled();
+				expect(deleteRpc).not.toHaveBeenCalled();
+				expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
 			});
+
+			it.each(["delete", "rename", "setHome"] as const)(
+				`does not redirect a stale %s menu to B on ${device ?? "local"} (d11 #881)`,
+				async action => {
+					const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
+					onTestFinished(() => command.mockRestore());
+					const a = { ...sessions[1]!, device, path: old, title: "Switching" };
+					listOnDevice(device, [a]);
+					await mount(setup(device, "before"));
+					await rightClick(chat());
+					// A feed push can reach the store before the menu's owner has rendered B.
+					act(() => {
+						setup(device, "settled", "Current B");
+					});
+					await choose(translate(`bots.chats.${action}`));
+					if (action === "rename") expect.soft(field()).toBeNull();
+					if (action === "delete")
+						expect.soft(document.querySelector('[role="dialog"]')?.textContent).toBeUndefined();
+					expect.soft(window.omp.sessions.rename).not.toHaveBeenCalled();
+					expect.soft(command).not.toHaveBeenCalled();
+					const failure = {
+						rename: "rename.failed",
+						delete: "bots.chats.deleteFailed",
+						setHome: "bots.chats.setHomeFailed",
+					} as const;
+					expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate(failure[action]));
+					expect.soft(closeDeletedSession).not.toHaveBeenCalled();
+					expect(deleteRpc).not.toHaveBeenCalled();
+				},
+			);
+
+			it(`keeps the draft on A if the editor still shows A on ${device ?? "local"} (d11 #881)`, async () => {
+				listOnDevice(device, [{ ...sessions[1]!, device, path: old, title: "Switching" }]);
+				await mount(setup(device, "before"));
+				await edit();
+				act(() => {
+					setup(device, "settled", "Current B");
+				});
+				await save();
+				expect(window.omp.sessions.rename).not.toHaveBeenCalled();
+				expect(field()?.getAttribute("value")).toBe("Renamed");
+				expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("rename.failed"));
+			});
+
+			it.each(["closed", "alias removed", "B removed", "busy"] as const)(
+				`rechecks registered B after the tab closes (%s) on ${device ?? "local"} (d11 #881)`,
+				async phase => {
+					const initial = setup(device, "before", "Saved B");
+					const target = {
+						...initial,
+						sessionAliases: phase === "closed" ? undefined : { "/s/previous.jsonl": old },
+					};
+					useBotsStore.setState({ state: { bots: [target], items: [] } });
+					await mount(target);
+					await ask(rowOf("Saved B"));
+					expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Saved B");
+					act(() => {
+						const updated =
+							phase === "B removed" ? { ...initial, sessions: [initial.home!, "/s/previous.jsonl"] } : initial;
+						useBotsStore.setState({ state: { bots: [updated], items: [] } });
+						useTabsStore.setState(({ tabs }) => ({
+							tabs: phase === "busy" ? tabs.map(tab => ({ ...tab, id: "running", status: "running" })) : [],
+						}));
+					});
+					await confirmDelete();
+					if (phase === "closed" || phase === "alias removed") {
+						expect(deleteRpc.mock.calls).toEqual([device ? [old, device] : [old]]);
+						expect(useToastStore.getState().toasts).toEqual([]);
+					} else {
+						expect(closeDeletedSession).not.toHaveBeenCalled();
+						expect(deleteRpc).not.toHaveBeenCalled();
+					}
+				},
+			);
 
 			it(`reports a refused tab close on ${device ?? "local"}`, async () => {
 				await mount(setup(device, "settled"));
@@ -1058,15 +1142,8 @@ describe("BotChats row context menu", () => {
 							}));
 					});
 					await confirmDelete();
-					if (phase === "settled") {
-						expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(current, "switch", {
-							rejectIfBusy: true,
-						});
-						expect(deleteRpc.mock.calls).toEqual([[current, device, { backend, resumeHandle }]]);
-					} else {
-						expect(closeDeletedSession).not.toHaveBeenCalled();
-						expect(deleteRpc).not.toHaveBeenCalled();
-					}
+					expect.soft(closeDeletedSession).not.toHaveBeenCalled();
+					expect(deleteRpc).not.toHaveBeenCalled();
 				},
 			);
 		}

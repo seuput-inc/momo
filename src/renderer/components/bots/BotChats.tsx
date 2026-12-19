@@ -15,7 +15,7 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { onEscape } from "../../lib/keymap";
 import { sessionDisplayTitle } from "../../lib/session-title";
-import { currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
+import { botChatReplaced, currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
 import { useHostView } from "../../stores/remote";
 import { useTabsStore } from "../../stores/tabs";
@@ -87,7 +87,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 		if (!renaming) return;
 		const name = renaming.name.trim();
 		if (!name || name === renaming.initialName.trim()) return setRenaming(null);
-		const target = currentBotChat(renaming.bot, renaming.path);
+		const target = currentBotChat(renaming.bot, renaming.path, { editingPath: editing });
 		if (!target || target.home) {
 			if (via === "enter" || renaming.failedName !== name) {
 				setRenaming({ ...renaming, failedName: name });
@@ -129,7 +129,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 				icon: Pencil,
 				onSelect: () => {
 					const session = all.find(row => row.path === path);
-					const initialName = session ? sessionDisplayTitle(session, "") : "";
+					if (!session || botChatReplaced(bot, path))
+						return toast({ variant: "error", message: t("rename.failed") });
+					const initialName = sessionDisplayTitle(session, "");
 					setRenaming({ bot, path, initialName, name: initialName });
 				},
 			},
