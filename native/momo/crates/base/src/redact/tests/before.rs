@@ -1,6 +1,6 @@
-//! The scanner as it was before its passes were made linear (`redact.rs` at `1aaedf7ad`), kept word for word and only
-//! for the tests: what it answers is what the shipped one must answer, byte for byte. Quadratic on a long run, so
-//! feed it short texts. Never edit it to make a test pass.
+// The scanner as it was before its passes were made linear (`redact.rs` at `1aaedf7ad`), kept word for word and only
+// for the tests: what it answers is what the shipped one must answer, byte for byte. Quadratic on a long run, so
+// feed it short texts. Never edit it to make a test pass.
 
 use crate::redact::REDACTED_SECRET;
 

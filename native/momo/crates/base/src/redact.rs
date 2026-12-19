@@ -349,7 +349,9 @@ pub fn secret_lines(lines: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    mod before;
+    mod before {
+        include!("redact/tests/before.rs");
+    }
 
     use super::secret_like;
 
