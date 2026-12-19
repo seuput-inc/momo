@@ -67,6 +67,7 @@ mod routes;
 pub mod rules;
 mod run;
 mod selection;
+pub(crate) use api::{begin_sign_in, credentials_changed, end_sign_in};
 pub(crate) use selection::{paired_worker_backend, set_selection, switch_backend};
 mod settle_watch;
 mod split;

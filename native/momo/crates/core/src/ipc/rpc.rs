@@ -31,6 +31,9 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
     if let Some(answer) = refused(&payload["command"]) {
         return Box::pin(async move { Ok(Some(answer)) });
     }
+    if payload["command"]["type"] == "login" {
+        return sign_in(ctx, payload, for_tab);
+    }
     let Some(delivery) = ledger::delivery_id(&payload["command"]) else {
         return dispatch(ctx, payload, for_tab, None);
     };
@@ -52,6 +55,46 @@ fn command(ctx: IpcContext, args: Vec<Value>, for_tab: bool) -> Handled {
         }
         Ok(response)
     })
+}
+
+/// A `login` is marked on its tab for as long as it runs: its questions belong to the login panel, also in a page that
+/// reloaded, and a second one in the same tab is refused. It runs to its end whatever becomes of the page that asked.
+fn sign_in(ctx: IpcContext, mut payload: Value, for_tab: bool) -> Handled {
+    let task = async move {
+        let provider = payload["command"]["providerId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let target = local_target(&ctx, &payload, for_tab)
+            .map(|(win, tab, _)| (win, tab.map(str::to_owned)));
+        let (Some(provider), Some((win, tab))) = (provider, target) else {
+            return dispatch(ctx, payload, for_tab, None).await;
+        };
+        let tab = match crate::pool::begin_sign_in(win, tab, provider.clone()).await? {
+            None => return dispatch(ctx, payload, for_tab, None).await,
+            Some(Err(busy)) => {
+                return Ok(Some(failure(&payload["command"], &busy.code, busy.message)));
+            }
+            Some(Ok(tab)) => tab,
+        };
+        // The window may show another tab before the person is back from the browser.
+        payload["tabId"] = json!(tab);
+        let answer = dispatch(ctx, payload, true, None).await;
+        let error = match &answer {
+            Ok(Some(response)) if response["success"] == true => None,
+            Ok(response) => Some(
+                response
+                    .as_ref()
+                    .and_then(|response| response["error"].as_str())
+                    .unwrap_or_default()
+                    .to_owned(),
+            ),
+            Err(fault) => Some(fault.message.to_string()),
+        };
+        crate::pool::end_sign_in(tab, provider, error).await?;
+        answer
+    };
+    Box::pin(async move { tokio::spawn(task).await.map_err(Fault::internal)? })
 }
 
 /// Refuse before touching a lane, including an older paired host. A page cannot
@@ -432,6 +475,11 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
             .await
             .map(Some),
         }?;
+        if matches!(kind, "login" | "logout")
+            && response.as_ref().is_some_and(|r| r["success"] == true)
+        {
+            crate::pool::credentials_changed().await?;
+        }
         if kind == "get_session_stats"
             && !hosted
             && let Some(reply) = response
