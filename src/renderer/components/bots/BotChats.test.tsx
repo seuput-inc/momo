@@ -1,7 +1,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { I18nProvider, translate } from "../../lib/i18n";
@@ -1114,6 +1114,21 @@ describe("BotChats row context menu", () => {
 		sessionListFeed("global", device).store.setState({ sessions: listing });
 	}
 
+	it.each([undefined, "studio"])("hides unavailable native history on %s (d8 #881)", async device => {
+		const owned = "momo-journal:codex:owned";
+		listOnDevice(device, [
+			...sessions.map(row => ({ ...row, device })),
+			{ ...sessions[1]!, device, path: owned, catalogHistory: true, botChatId: bot.id },
+		]);
+		const current = sessions[1]!.path;
+		for (const old of ["thread_old", "momo-journal:codex:unlisted", owned]) {
+			await mount({ ...bot, device, sessionAliases: { [old]: current } });
+			await rightClick(rowOf("Side chat"));
+			expect(item(translate("bots.chats.rename"))).toBeDefined();
+			expect(item(translate("bots.chats.previous"))).toBeUndefined();
+		}
+	});
+
 	it.each([undefined, "studio"])("keeps the previous chat searchable by title on %s (d7 #881)", async device => {
 		const prior = { ...sessions[1]!, device, path: "/s/earlier.jsonl", title: "Older notes" };
 		const listing = [prior, ...sessions.map(row => ({ ...row, device }))];
@@ -1146,7 +1161,12 @@ describe("BotChats row context menu", () => {
 			const target = {
 				...bot,
 				device,
-				sessionAliases: { "/s/earlier.jsonl": bot.home!, "momo-journal:codex:old": bot.home! },
+				sessionAliases: {
+					"/s/earlier.jsonl": bot.home!,
+					"momo-journal:codex:old": bot.home!,
+					thread_unavailable: bot.home!,
+					"momo-journal:codex:unlisted": bot.home!,
+				},
 			};
 			const history = [
 				{ ...sessions[1]!, device, path: "/s/earlier.jsonl", title: "Older notes" },
@@ -1154,7 +1174,9 @@ describe("BotChats row context menu", () => {
 			];
 			const listing = [...sessions.map(row => ({ ...row, device })), ...history];
 			listOnDevice(device, listing);
+			const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("unexpected");
 			const tabs = useTabsStore.getState().tabs;
+			onTestFinished(() => open.mockRestore());
 			document.documentElement.dataset.platform = "web";
 			Reflect.set(window, "history", {
 				pushState: vi.fn(),
@@ -1178,6 +1200,9 @@ describe("BotChats row context menu", () => {
 			await act(() => vi.dynamicImportSettled());
 			expect(messages).toHaveBeenCalledExactlyOnceWith(history[1]!.path, device);
 			expect(document.querySelector("[data-board-open], [data-board-send]")).toBeNull();
+			expect(window.omp.sessions.rename).not.toHaveBeenCalled();
+			expect(deleteRpc).not.toHaveBeenCalled();
+			expect(open).not.toHaveBeenCalled();
 			expect(useTabsStore.getState().tabs).toBe(tabs);
 		},
 	);

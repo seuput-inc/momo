@@ -55,7 +55,9 @@ export function previousChats(bot: Bot, sessions: readonly SessionInfo[]): Previ
 		if (!current) continue;
 		const row = byKey.get(key(old));
 		const stored = row?.path ?? old;
-		if (!stored.endsWith(".jsonl") && !stored.startsWith("momo-journal:")) continue;
+		// A journal-shaped alias alone does not grant access to a bot-owned journal.
+		const listedJournal = row?.catalogHistory && !row.botChatId && stored.startsWith("momo-journal:");
+		if (!stored.endsWith(".jsonl") && !listedJournal) continue;
 		chats.set(key(stored), {
 			current,
 			session: row,

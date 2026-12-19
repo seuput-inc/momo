@@ -4845,6 +4845,9 @@ describe("Sidebar device sections", () => {
 			await act(() => vi.dynamicImportSettled());
 			expect(messages).toHaveBeenCalledExactlyOnceWith(old.path, ada.device);
 			expect(document.querySelector("[data-board-open], [data-board-send]")).toBeNull();
+			expect(omp.tabs.spawn).not.toHaveBeenCalled();
+			expect(omp.sessions.rename).not.toHaveBeenCalled();
+			expect(omp.sessions.delete).not.toHaveBeenCalled();
 			expect(useTabsStore.getState().tabs).toBe(tabs);
 		});
 
