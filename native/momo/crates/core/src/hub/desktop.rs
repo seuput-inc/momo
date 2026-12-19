@@ -349,13 +349,12 @@ impl Services {
                 | "aimemory.service.log"
                 | "upkeep.log"
                 | "memsync.log"
-                | "sessions.mutationLog" => {
-                    let (file, context) = runtime_log(&self.profile, &self.opts);
-                    let report = if name == "sessions.mutationLog" {
-                        data
-                    } else {
-                        service_line(name, &data)
+                | "sessions.mutationLog"
+                | "remote.client.log" => {
+                    let Some(report) = desktop_log_report(name, data) else {
+                        continue;
                     };
+                    let (file, context) = runtime_log(&self.profile, &self.opts);
                     pending.spawn_blocking(move || {
                         crate::logs::runtime::append(&file, &report, &context);
                     });
@@ -538,12 +537,146 @@ pub(crate) fn owns_peer(events: &Events, profile: &Path) -> bool {
     })
 }
 
+fn desktop_log_report(name: &str, mut data: Value) -> Option<Value> {
+    match name {
+        "remote.client.log" => remote_link_report(&data),
+        "sessions.mutationLog" => {
+            // The session field is a basename, but an I/O error can repeat
+            // the entire path. Keep the outcome and ordinary refusal codes.
+            if data["details"]["reason"]
+                .as_str()
+                .is_some_and(|s| s.contains(['/', '\\']))
+            {
+                data["details"]["reason"] = json!("Path omitted");
+            }
+            Some(data)
+        }
+        _ => Some(service_line(name, &data)),
+    }
+}
+
+/// A client number correlates transitions within this run without copying
+/// device names, addresses or arbitrary strings supplied by a peer.
+fn remote_link_report(data: &Value) -> Option<Value> {
+    let event = data["event"].as_str()?;
+    let input = &data["details"];
+    let mut details = json!({"client":data["client"].as_u64()?});
+    let fields: &[&str] = match event {
+        "attempt" => &["n", "delayMs", "trigger", "refused"],
+        "up" => &["outageMs", "attempts"],
+        "down" => &["reason", "wasOnlineMs"],
+        "gate-probe" => &["answer", "nextMs"],
+        "deleted-read-failed" => &["code"],
+        _ => return None,
+    };
+    for &field in fields {
+        let Some(value) = input.get(field) else {
+            continue;
+        };
+        let allowed = match field {
+            "refused" => value.is_boolean(),
+            "trigger" => matches!(
+                value.as_str(),
+                Some(
+                    "start"
+                        | "connect"
+                        | "backoff"
+                        | "gate"
+                        | "tailnet"
+                        | "peer"
+                        | "focus"
+                        | "resume"
+                        | "online"
+                )
+            ),
+            "reason" | "answer" | "code" => matches!(
+                value.as_str(),
+                Some(
+                    "closed"
+                        | "dead"
+                        | "protocol"
+                        | "local"
+                        | "unreachable"
+                        | "key_mismatch"
+                        | "not_allowed"
+                        | "blocked"
+                        | "another_device"
+                        | "timeout"
+                        | "remote_timeout"
+                        | "remote_blocked"
+                )
+            ),
+            _ => value.is_u64(),
+        };
+        if allowed {
+            details[field] = value.clone();
+        }
+    }
+    Some(json!({"source":"remote-link","message":event,"details":details}))
+}
+
 #[cfg(test)]
 mod log_tests {
     use super::*;
     use crate::ipc::Caller;
     use momo_base::wire::Frame;
     use tokio::sync::mpsc::UnboundedReceiver;
+
+    #[test]
+    fn a_delete_failure_never_logs_a_path_from_the_error() {
+        for path in ["/private/test.jsonl", r"C:\private\test.jsonl"] {
+            let mut report = json!({"source":"session-delete","message":"failed",
+                "details":{"session":"test.jsonl","device":"local","reason":format!("Failed to delete {path}")}});
+            let safe = desktop_log_report("sessions.mutationLog", report.clone()).unwrap();
+            report["details"]["reason"] = json!("Path omitted");
+            assert_eq!(safe, report);
+        }
+    }
+
+    #[test]
+    fn remote_link_reports_keep_only_transition_facts() {
+        for (event, input, expected) in [
+            (
+                "attempt",
+                json!({"n":1,"delayMs":0,"trigger":"peer","refused":false}),
+                json!({"client":7,"n":1,"delayMs":0,"trigger":"peer","refused":false}),
+            ),
+            (
+                "up",
+                json!({"outageMs":80,"attempts":2,"appVersion":"/private"}),
+                json!({"client":7,"outageMs":80,"attempts":2}),
+            ),
+            (
+                "down",
+                json!({"reason":"dead","wasOnlineMs":10,"name":"private","deviceId":"private","path":"/private"}),
+                json!({"client":7,"reason":"dead","wasOnlineMs":10}),
+            ),
+            (
+                "gate-probe",
+                json!({"answer":"blocked","nextMs":400}),
+                json!({"client":7,"answer":"blocked","nextMs":400}),
+            ),
+            (
+                "deleted-read-failed",
+                json!({"code":"private"}),
+                json!({"client":7}),
+            ),
+            (
+                "down",
+                json!({"reason":"/private","wasOnlineMs":"private"}),
+                json!({"client":7}),
+            ),
+        ] {
+            assert_eq!(
+                desktop_log_report(
+                    "remote.client.log",
+                    json!({"client":7,"event":event,"details":input})
+                ),
+                Some(json!({"source":"remote-link","message":event,"details":expected}))
+            );
+        }
+        assert!(remote_link_report(&json!({"client":7,"event":"private"})).is_none());
+    }
 
     fn window(win: i64) -> IpcContext {
         IpcContext {
