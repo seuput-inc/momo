@@ -424,6 +424,7 @@ pub(crate) fn lane_event(
             }
             "sidecar.status" if data["payload"]["status"] == "ready" => {
                 super::session_prefs::connected(ctx, tab, false);
+                super::model_catalog::ready(ctx, tab);
             }
             "sidecar.session" => super::peer::emit(tab, "session", &data["identity"]),
             "sidecar.resumeHandle" => super::peer::emit(tab, "resumeHandle", &data["resumeHandle"]),

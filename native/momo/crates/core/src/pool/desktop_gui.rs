@@ -1,7 +1,7 @@
 //! Desktop-only page commands. Both dispatch tables are closed; a page cannot name a
 //! core method, replace the Git runner, or select another lane's bridge.
 use super::{
-    desktop_launch,
+    desktop_launch, model_catalog,
     state::{Ctx, R},
 };
 use crate::server::Fault;
@@ -250,7 +250,7 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
             .settle(ctx, item["win"].as_i64().ok_or_else(disconnected)?)
             .await?;
     }
-    let (cwd, lane, omp, session, usage_binding) = ctx
+    let (cwd, lane, omp, session, usage_binding, models) = ctx
         .with(|pool| {
             let entry = pool.entry(tab)?;
             if entry.device.is_some() || entry.hosted_view {
@@ -269,6 +269,9 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
                     .as_ref()
                     .filter(|_| kind == "get_usage" && !entry.switching_backend)
                     .map(|id| (id.clone(), entry.switch_gen)),
+                (kind == "get_available_models")
+                    .then(|| model_catalog::source(entry))
+                    .flatten(),
             ))
         })
         .ok_or_else(disconnected)?;
@@ -567,6 +570,9 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
         let registry = owner.unwrap_or_else(crate::accounts::shared_registry);
         let book = crate::usage::book_for_dir(registry.user_data());
         crate::usage::ipc::ingest_reports(&registry, &book, &account_id, reports);
+    }
+    if let Some(source) = models {
+        model_catalog::save(ctx, tab, &source, &data["models"]).await;
     }
     if let Some(mode) = saved_approval(command, &data)? {
         let file = ctx

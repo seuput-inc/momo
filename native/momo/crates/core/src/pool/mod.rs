@@ -58,6 +58,7 @@ pub(crate) use later::rename_peer;
 pub mod layout;
 mod listen;
 mod mcp_live;
+mod model_catalog;
 mod model_wait;
 mod omap;
 mod page;
