@@ -102,7 +102,7 @@ struct Copy {
 }
 
 #[derive(Default, Deserialize, Serialize)]
-struct Roster {
+pub(crate) struct Roster {
     ticket: Option<u64>,
     agents: Vec<Agent>,
     named: HashSet<String>,
@@ -145,6 +145,108 @@ enum Origin {
 }
 
 impl Roster {
+    /// The owner records only SummaryAgent fields. A progress frame also carries
+    /// the conversation, tool arguments and output, all private to its tab.
+    pub(crate) fn frame(&mut self, frame: &Value, at: i64) -> bool {
+        use crate::agentctl::service::wrap::{
+            assignment_headline, assignment_title, strip_title_prefix,
+        };
+
+        let row = &frame["payload"];
+        let (origin, source) = match frame["type"].as_str() {
+            Some("subagent_lifecycle") => (Origin::Lifecycle, row),
+            Some("subagent_progress") => (Origin::Progress, &row["progress"]),
+            _ => return false,
+        };
+        let (Some(id), Some(status)) = (source["id"].as_str(), source["status"].as_str()) else {
+            return false;
+        };
+        if id.is_empty() || status.is_empty() {
+            return false;
+        }
+        // Every published row must satisfy the peer's summary contract.
+        // A terminal event can retire an existing row with just its id.
+        if !matches!(status, "aborted" | "completed" | "cancelled")
+            && (!row["agent"].is_string() || !row["index"].is_u64())
+        {
+            return false;
+        }
+        let mut fields = Map::new();
+        for key in [
+            "agent",
+            "agentSource",
+            "parentToolCallId",
+            "parentSubagentId",
+            "sessionFile",
+            "kind",
+        ] {
+            if row[key].is_string() {
+                fields.insert(key.into(), row[key].clone());
+            }
+        }
+        if row["index"].is_u64() {
+            fields.insert("index".into(), row["index"].clone());
+        }
+        if origin == Origin::Progress {
+            for key in ["tokens", "toolCount", "cost"] {
+                if source[key].is_number() {
+                    fields.insert(key.into(), source[key].clone());
+                }
+            }
+            for (key, value) in [
+                ("model", source["resolvedModel"].as_str()),
+                ("role", source["modelRole"].as_str()),
+                (
+                    "step",
+                    source["lastIntent"]
+                        .as_str()
+                        .or_else(|| source["currentTool"].as_str()),
+                ),
+            ] {
+                if let Some(value) = value {
+                    fields.insert(key.into(), json!(value));
+                }
+            }
+        }
+        let labels = |text: &str| Labels {
+            title: assignment_title(text),
+            headline: assignment_headline(text),
+        };
+        // A revived assignment uses stock's subagent-user-prompt.md wrapper.
+        // A plain task is a follow-up and must never replace the original title.
+        let wrapped = row["task"]
+            .as_str()
+            .and_then(|task| {
+                task.trim_start()
+                    .strip_prefix("Complete assignment thoroughly:")
+            })
+            .and_then(|body| body.trim_start_matches([' ', '\t']).strip_prefix('\n'))
+            .filter(|body| !body.trim().is_empty())
+            .map(labels);
+        let description = source["description"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|text| Labels {
+                title: Some(strip_title_prefix(text).into()),
+                headline: None,
+            });
+        self.update(
+            AgentInput {
+                id: id.into(),
+                status: status.into(),
+                fields,
+                assignment: row["assignment"].as_str().map(labels),
+                wrapped,
+                description,
+                live: None,
+                last_update: None,
+            },
+            at,
+            origin,
+        );
+        true
+    }
+
     fn update(&mut self, input: AgentInput, at: i64, origin: Origin) {
         let AgentInput {
             id,
@@ -245,7 +347,7 @@ impl Roster {
         }
     }
 
-    fn rows(&self) -> Vec<&Map<String, Value>> {
+    pub(crate) fn rows(&self) -> Vec<&Map<String, Value>> {
         self.agents
             .iter()
             .filter(|agent| {
@@ -389,11 +491,14 @@ impl Checkpoint {
                 continue;
             }
             let path = path.to_owned();
-            let agents = source
-                .and_then(|id| self.rosters.get(&id))
-                .map(Roster::rows)
-                .unwrap_or_default();
-            facts.insert("agents".into(), json!(agents));
+            // A mirror sends a source id. A desktop lane supplies the roster
+            // in its own facts, so the ranking also chooses the right agents.
+            if let Some(id) = source {
+                let agents = self.rosters.get(&id).map(Roster::rows).unwrap_or_default();
+                facts.insert("agents".into(), json!(agents));
+            } else {
+                facts.entry("agents").or_insert_with(|| json!([]));
+            }
             best.insert(path, (rank, Value::Object(facts)));
         }
         let mut best: Vec<_> = best.into_iter().collect();
@@ -493,6 +598,32 @@ fn call(id: u64, method: &str, args: &RawValue) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_roster_changes_only_the_owning_session() {
+        let owner = crate::hub::Local {
+            ask: |_, _, _| unreachable!(),
+            push: |_, _| {},
+        };
+        crate::hub::open_local(&KIND, 8, &json!({"epoch":"test","debounce":300}), owner).unwrap();
+        let rows = |agents: Value| {
+            json!([
+                {"sessionPath":"a","status":"running","tabId":"live","agents":agents},
+                {"sessionPath":"a","status":"ready","tabId":"sleep"},
+                {"sessionPath":"b","status":"running","tabId":"other"}
+            ])
+        };
+        let agents =
+            json!([{"id":"worker","status":"running","index":0,"agent":"task","startedAt":1}]);
+        publish_desktop(8, rows(agents.clone())).unwrap();
+        let copy = current(None);
+        assert_eq!(copy["sessions"][0]["agents"], agents);
+        assert_eq!(copy["sessions"][1]["agents"], json!([]));
+        publish_desktop(8, rows(json!([]))).unwrap();
+        assert_eq!(current(None)["version"], "test.2");
+        assert_eq!(current(None)["sessions"][0]["agents"], json!([]));
+        (KIND.close)(8);
+    }
 
     #[test]
     fn desktop_publishes_one_initial_copy_then_only_deltas() {

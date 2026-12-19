@@ -211,10 +211,15 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 			b.evaluate(id => window.omp.bots.command({ action: "update", id, paused: true }), courier.id),
 		).rejects.toThrow(/offline/);
 		await b.screenshot({ path: "test-results/bots-remote-offline.png", scale: "css", animations: "disabled" });
+		await b.getByRole("button", { name: "Back to session", exact: true }).click();
+		await expect(row.locator("[data-bot-offline]")).toBeVisible();
 		await proxy.restore();
 		const legacyRow = b.locator(`[data-bot-entry="${old.id}"]`);
 		await expect(legacyRow).toHaveCount(1);
-		await expect(legacyRow.locator(`[data-bot-owner="${deviceId}"]`)).toHaveText("Studio", { timeout: 60_000 });
+		const owner = legacyRow.locator(`[data-bot-owner="${deviceId}"]`);
+		await expect(owner).toHaveText("Studio", { timeout: 60_000 });
+		await expect(owner).toBeVisible();
+		await expect(legacyRow.getByText(old.name, { exact: true })).toBeVisible();
 		await expect(legacyRow).toContainText(old.name);
 		const device = b.locator(`[data-sidebar-device="${deviceId}"]`);
 		const toggle = device.locator(`[data-sidebar-device-toggle="${deviceId}"]`);

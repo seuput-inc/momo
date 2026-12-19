@@ -157,7 +157,7 @@ fn is_blank(c: char) -> bool {
 }
 
 /// `assignmentTitle`: the assignment's own `Title:` line (`/^\s*Title:[ \t]*(\S[^\n]*?)[ \t]*(?:\n|$)/`).
-fn assignment_title(text: &str) -> Option<String> {
+pub fn assignment_title(text: &str) -> Option<String> {
     let rest = trim_start(text).strip_prefix("Title:")?;
     let rest = rest.trim_start_matches(is_blank);
     if rest.chars().next().is_none_or(js::is_space) {
@@ -169,7 +169,7 @@ fn assignment_title(text: &str) -> Option<String> {
 }
 
 /// `stripTitlePrefix`: `text` without a leading `Title:` label (any case).
-fn strip_title_prefix(text: &str) -> &str {
+pub fn strip_title_prefix(text: &str) -> &str {
     let rest = trim_start(text);
     match rest.get(..6) {
         Some(label) if label.eq_ignore_ascii_case("title:") => {
@@ -180,7 +180,7 @@ fn strip_title_prefix(text: &str) -> &str {
 }
 
 /// `assignmentHeadline`: what a task message is about: its `Title:` line, else its first non-empty line.
-fn assignment_headline(text: &str) -> Option<String> {
+pub fn assignment_headline(text: &str) -> Option<String> {
     if text.is_empty() {
         return None;
     }

@@ -1805,9 +1805,31 @@ impl Ctx {
         }))
     }
 
-    fn summary_facts_with(pool: &Pool, entry: &Entry, ask: Option<&str>, cwd: &str) -> Value {
+    pub(super) fn summary_facts_with(
+        pool: &Pool,
+        entry: &Entry,
+        ask: Option<&str>,
+        cwd: &str,
+    ) -> Value {
         let payload = pool.tab_status(entry, cwd);
         let mut facts = Map::new();
+        if entry.win_id == super::peer::HOST
+            && entry.device.is_none()
+            && !entry.hosted_view
+            && let Some((device, _)) = super::peer::owner(&entry.tab_id)
+            && let Some(desktop) = &pool.desktop
+            && crate::prefs::get(
+                &desktop.profile.join("prefs.json").to_string_lossy(),
+                "remote.hostEnabled",
+            )
+            .is_ok_and(|v| v == Some(Value::Bool(true)))
+            && let Some(name) = crate::remote::devices::naming::sole()
+                .ok()
+                .and_then(|d| d.paired_name(&device))
+        {
+            facts.insert("openFor".into(), Value::String(name));
+        }
+        entry.page.summary_agents(&mut facts);
         facts.insert("sessionPath".into(), opt(entry.session_file.clone()));
         facts.insert("tabId".into(), Value::from(entry.tab_id.clone()));
         facts.insert("cwd".into(), payload["cwd"].clone());
@@ -3535,4 +3557,55 @@ async fn new_credentials_reach_every_open_omp() {
         .unwrap();
     assert_eq!(sent, Some(("image_generation_sync".into(), json!({}))));
     crate::sidecar::unregister_test_lane(name);
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_summary_only_names_the_still_paired_owner_and_forgets_a_closed_view() {
+    use super::{desktop_resume, peer};
+    use crate::remote::devices::routes::Loopback;
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
+    let (profile, ctx) = desktop_resume::test_desktop();
+    let (events, _keep, _frames) = crate::server::Events::capture();
+    let wire = Loopback::open(profile.path(), events, |_, _, _, _, _, _| unreachable!()).await;
+    crate::prefs::set(
+        profile.path().join("prefs.json").to_str().unwrap(),
+        "remote.hostEnabled",
+        json!(true),
+    )
+    .unwrap();
+    ctx.with(|p| p.entries[0].win_id = peer::HOST);
+    ctx.register_session_file("held", "/w/s.jsonl")
+        .await
+        .unwrap();
+    peer::test_view("held", &wire.peer, "viewer", false);
+    assert!(
+        ctx.summary_facts("held", None)
+            .await
+            .unwrap()
+            .get("openFor")
+            .is_none()
+    );
+    peer::test_view("held", &wire.peer, "real", true);
+    let row = ctx.summary_facts("held", None).await.unwrap();
+    assert_eq!(row["openFor"], "Laptop");
+    assert!(row.get("waitsForDevice").is_none());
+    peer::ended("held");
+    assert!(
+        ctx.summary_facts("held", None)
+            .await
+            .unwrap()
+            .get("openFor")
+            .is_none()
+    );
+    peer::test_view("held", &wire.peer, "new", true);
+    wire.revoke();
+    assert!(
+        ctx.summary_facts("held", None)
+            .await
+            .unwrap()
+            .get("openFor")
+            .is_none()
+    );
+    peer::reset();
 }

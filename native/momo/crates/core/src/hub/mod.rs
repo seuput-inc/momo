@@ -17,6 +17,7 @@ mod probe;
 mod session_list;
 mod session_rows;
 mod session_summaries;
+pub(crate) use session_summaries::Roster as DesktopRoster;
 #[cfg(test)]
 mod tests;
 mod worktree_removals;

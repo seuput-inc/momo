@@ -34,7 +34,7 @@ use super::host::Deadline;
 use super::js::{cut, number, one_line};
 use super::pace::{Pace, pace_short};
 use super::ptc::{self, OpStatus};
-use super::resolve::DeviceScope;
+use super::resolve::{DeviceScope, LinkRead, VisibilityFailure};
 use super::text::{
     LIST_DEFAULT_ROWS, SUMMARY_CHARS, current_step, label, open_elsewhere_text, open_in_text,
     render_page, response_data, saved_id_of_path, stale_cursor_note, stored_title, todo_progress,
@@ -135,42 +135,44 @@ impl AgentControl {
     pub(in crate::agentctl::service) async fn list(
         &self,
         caller: &ControlTab,
-        listed: &[ControlTab],
+        tabs: &[ControlTab],
         args: ListArgs,
     ) -> R<String> {
         // Never waits for a device's link: an away device is a notice in the answer, not a failure.
         if args.scope.as_deref() == Some("worktrees") {
-            return self.list_worktrees(listed, &args).await;
+            return self.list_worktrees(tabs, &args).await;
         }
-        let named: DeviceScope = match &args.device {
-            None => None,
-            Some(name) => Some(self.device(name)?),
-        };
-        // A device asked for by name is waited for while its link comes back; its tabs re-attach meanwhile.
-        let device: DeviceScope = match &named {
-            Some(Some(device)) => Some(Some(self.reach(device.clone()).await?)),
-            other => other.clone(),
-        };
-        let away = matches!(&named, Some(Some(device)) if device.state != DeviceState::Online);
-        let tabs: Vec<ControlTab> = if away {
-            self.host
-                .state()
-                .tabs(&caller.tab_id)
-                .unwrap_or_else(|| listed.to_vec())
-        } else {
-            listed.to_vec()
-        };
+        let mut device: DeviceScope = args
+            .device
+            .as_deref()
+            .map(|name| self.device(name))
+            .transpose()?;
         if args.since.is_some() || args.select.is_some() {
             return fail("since and select go with scope worktrees.");
         }
         let limit = args.limit.unwrap_or(LIST_DEFAULT_ROWS);
         if args.scope.as_deref() == Some("stored") {
+            // Only an explicit saved-session lookup waits for the named device.
+            // Its open tabs may have reattached while the link was down.
+            let mut refreshed = None;
+            if let Some(Some(host)) = &mut device
+                && host.state != DeviceState::Online
+            {
+                *host = self.reach(host.clone()).await?;
+                refreshed = self.host.state().tabs(&caller.tab_id);
+            }
             return self
-                .list_stored(caller, &tabs, &args, device.as_ref(), limit)
+                .list_stored(
+                    caller,
+                    refreshed.as_deref().unwrap_or(tabs),
+                    &args,
+                    device.as_ref(),
+                    limit,
+                )
                 .await;
         }
         let opened: HashSet<String> = self
-            .opened_by(&self.host.state(), &caller.tab_id, &tabs)
+            .opened_by(&self.host.state(), &caller.tab_id, tabs)
             .into_iter()
             .collect();
         let query = args
@@ -181,7 +183,7 @@ impl AgentControl {
         let folder = args.folder.as_deref().filter(|folder| !folder.is_empty());
         let app = args.scope.as_deref() == Some("app") || device.is_some();
         let mine = args.mine == Some(true);
-        let wanted: Vec<&ControlTab> = tabs
+        let candidates: Vec<&ControlTab> = tabs
             .iter()
             .filter(|tab| {
                 // Mine is every session the caller opened, in whichever window it went to.
@@ -198,24 +200,6 @@ impl AgentControl {
                     })
             })
             .collect();
-        let reaching = matches!(&device, Some(Some(_)));
-        let candidates: Vec<ControlTab> = join::all(
-            wanted
-                .into_iter()
-                .map(|tab| {
-                    join::boxed(async move {
-                        if reaching {
-                            self.reach_tab(tab, &caller.tab_id)
-                                .await
-                                .unwrap_or_else(|_| tab.clone())
-                        } else {
-                            tab.clone()
-                        }
-                    })
-                })
-                .collect(),
-        )
-        .await;
         let ports = session_ports(&candidates).await;
         let mut rows: Vec<Row> = join::all(
             candidates
@@ -224,12 +208,16 @@ impl AgentControl {
                 .collect(),
         )
         .await;
+        // An unconfirmed tab must not confirm a guess about its title or folder.
+        if query.is_some() || folder.is_some() {
+            rows.retain(|row| row.id.is_some());
+        }
         // Sessions open in a tab no window of this app holds: one this computer runs for a paired device, and a
         // paired host's open in its own window or in another device's tab there. Their rows show them from the same
         // summaries; a saved id reaches each through a view of the tab that holds it (`join`).
         if app && !mine {
             let state = self.host.state();
-            for (summary, computer) in self.open_elsewhere(&state, &tabs, device.as_ref()) {
+            for (summary, computer) in self.visible_elsewhere(&state, tabs, device.as_ref()).await {
                 if folder.is_some_and(|folder| !worktrees::folder_matches(&summary.cwd, folder)) {
                     continue;
                 }
@@ -331,7 +319,9 @@ impl AgentControl {
         let away = if app {
             0
         } else {
-            self.open_elsewhere(&state, &tabs, device.as_ref()).len()
+            self.visible_elsewhere(&state, tabs, device.as_ref())
+                .await
+                .len()
         };
         let others = if app {
             String::new()
@@ -401,12 +391,24 @@ impl AgentControl {
                 text: format!("- {} (hidden from agents by the user){marked}", tab.tab_id),
             };
         }
-        let (session, pace) = tokio::join!(self.session_state(tab), async {
-            match tab.session_path.as_deref().filter(|path| !path.is_empty()) {
-                Some(path) => self.pace_of(path, tab.device.as_deref()).await,
-                None => None,
+        let Some(session) = self.session_snapshot(tab).await else {
+            if let Some(link) = self.host.state().down_link(tab) {
+                return Row {
+                    id: None,
+                    kind: "running",
+                    text: format!("- {}{marked}\n  {}", tab.tab_id, link.down_line()),
+                };
             }
-        });
+            return Row {
+                id: None,
+                kind: "idle",
+                text: format!("- {} (visibility not confirmed){marked}", tab.tab_id),
+            };
+        };
+        let pace = match tab.session_path.as_deref().filter(|path| !path.is_empty()) {
+            Some(path) => self.pace_of(path, tab.device.as_deref()).await,
+            None => None,
+        };
         let state = self.host.state();
         let line = self.state_line(&state, tab, &session);
         let mut parts = vec![
@@ -519,7 +521,9 @@ impl AgentControl {
         let query = args.query.as_deref();
         let folder = args.folder.as_deref().filter(|folder| !folder.is_empty());
         let mut rows: Vec<StoredSession> = self
-            .over_link(device_id, || self.host.stored_rows(device_id, query, true))
+            .over_link(LinkRead::Retry, device_id, || {
+                self.host.stored_rows(device_id, query, true)
+            })
             .await?
             .into_iter()
             .filter(|row| {
@@ -577,14 +581,10 @@ impl AgentControl {
                             return format!("- {} (hidden from agents by the user)", row.id);
                         }
                         let title = stored_title(row);
-                        let elsewhere = if row.tab_id.is_some() {
-                            String::new()
-                        } else {
-                            open_elsewhere_text(row, self.stored_step(row).await.as_deref())
-                        };
+                        let elsewhere = open_elsewhere_text(row, self.stored_step(row).await.as_deref());
                         let open = match (&row.tab_id, elsewhere.is_empty()) {
-                            (Some(tab_id), _) => format!("; open in tab {tab_id}"),
-                            (None, false) => format!("; {elsewhere}"),
+                            (_, false) => format!("; {elsewhere}"),
+                            (Some(tab_id), true) => format!("; open in tab {tab_id}"),
                             (None, true) => String::new(),
                         };
                         let hit = row
@@ -673,15 +673,45 @@ impl AgentControl {
         now
     }
 
+    pub(super) fn needs_confirmation(tab: &ControlTab) -> bool {
+        tab.device.is_some()
+            || tab.native_handle.is_some()
+            || tab
+                .backend
+                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
+            || tab
+                .session_path
+                .as_deref()
+                .is_some_and(|path| path.starts_with("momo-journal:"))
+    }
+
     /// `#sessionSummary`.
     async fn session_summary(
         &self,
         caller: &ControlTab,
         tab: &ControlTab,
         per_answer: usize,
+        waiting: bool,
     ) -> R<Summary> {
         self.refuse_hidden(tab, caller)?;
-        let mut session = self.session_state(tab).await;
+        let mode = if waiting {
+            LinkRead::Retry
+        } else {
+            LinkRead::Once
+        };
+        let mut session = match self.checked_session_state(tab, mode).await {
+            Ok(session) => session,
+            Err(VisibilityFailure::Unconfirmed(_)) if waiting && tab.device.is_some() => {
+                return Ok(Summary {
+                    settled: false,
+                    text: format!(
+                        "[{}]: waiting for the host to confirm visibility.",
+                        tab.tab_id
+                    ),
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
         let state = self.host.state();
         let line = self.state_line(&state, tab, &session);
         // An asleep tab here on a session its paired host runs: settled as that host's tab is.
@@ -702,37 +732,20 @@ impl AgentControl {
             ""
         };
         let mut last = session.last.clone().filter(|last| !last.is_empty());
-        // A cached lastRun reply predates the owner's current visibility decision.
-        // Require the same successful read before returning it or marking it collected.
         let path = tab.session_path.as_deref().filter(|path| !path.is_empty());
-        let needs_confirmation = tab.device.is_some()
-            || tab.native_handle.is_some()
-            || tab
-                .backend
-                .is_some_and(|backend| backend != crate::agent::BackendId::Omp)
-            || path.is_some_and(|path| path.starts_with("momo-journal:"));
-        let read_history = match last {
-            Some(_) => needs_confirmation,
-            None => settled && (needs_confirmation || path.is_some()),
-        };
-        if !tab.status.is_up() && read_history {
+        if !tab.status.is_up()
+            && settled
+            && last.is_none()
+            && (path.is_some() || Self::needs_confirmation(tab))
+        {
             let Some(path) = path else {
                 return fail("The owner could not confirm visibility without a saved session.");
             };
-            let row = self.tab_row(tab, path);
-            if last.is_some()
-                && tab.device.is_some()
-                && native_history_ref(path, row.native_handle.as_ref()).is_none()
-            {
-                self.host_shows(tab).await?;
-            }
-            let (messages, _, _) = self.stored_read(&row).await?;
-            if last.is_none() {
-                last = transcript_ending(&messages)
-                    .last
-                    .filter(|last| !last.is_empty());
-                session.last.clone_from(&last);
-            }
+            let (messages, _, _) = self.stored_read(mode, &self.tab_row(tab, path)).await?;
+            last = transcript_ending(&messages)
+                .last
+                .filter(|last| !last.is_empty());
+            session.last.clone_from(&last);
         }
         let body = match last.as_deref() {
             Some(last) => cut(last, per_answer),
@@ -781,10 +794,12 @@ impl AgentControl {
                 return fail("The user hid a session you asked about from other agents.");
             }
             reads.push(join::boxed(async move {
-                let source = self.native_history_row(row).await?;
+                let source = self.native_history_row(LinkRead::Retry, row).await?;
                 let history = source.as_ref().unwrap_or(row);
                 let (messages, pace) = tokio::join!(
-                    self.over_link(row.device.as_deref(), || self.host.stored_messages(history)),
+                    self.over_link(LinkRead::Retry, row.device.as_deref(), || self
+                        .host
+                        .stored_messages(history)),
                     self.pace_of(&row.path, row.device.as_deref())
                 );
                 let messages = messages?;
@@ -852,6 +867,7 @@ impl AgentControl {
         deadline: Instant,
         per_answer: usize,
     ) -> R<String> {
+        let waiting = args.wait == Some(true);
         let arrived_before = self.arrivals(&caller.tab_id);
         loop {
             // Created before the state is read: an arrival from here on wakes the pause below.
@@ -880,7 +896,7 @@ impl AgentControl {
                         join::boxed(async move {
                             match target {
                                 Some(Target::Tab(tab)) => {
-                                    self.session_summary(caller, tab, per_answer).await
+                                    self.session_summary(caller, tab, per_answer, waiting).await
                                 }
                                 _ => Ok(saved.get(id).cloned().unwrap_or(Summary {
                                     settled: true,
@@ -901,11 +917,17 @@ impl AgentControl {
                 done == summaries.len()
             };
             let timed_out = Instant::now() >= deadline;
-            let waiting = args.wait == Some(true);
             // A steer or report reached the waiting session: the call ends so it is read at its next step.
             let woken =
                 waiting && !ready && !timed_out && self.arrivals(&caller.tab_id) > arrived_before;
             if !waiting || ready || timed_out || woken {
+                // A saved answer can have waited behind another tab. Its original
+                // visibility is not permission to release it or mark its siblings collected.
+                for target in targets {
+                    if let Target::Stored(row) = target {
+                        self.stored_shows(row).await?;
+                    }
+                }
                 // The opener has the answer now: the session may close once its work landed.
                 {
                     let mut mem = self.mem();
@@ -1051,7 +1073,7 @@ impl AgentControl {
                 }
                 _ => json!({ "type": "get_transcript_page", "fromEnd": true, "limit": limit }),
             };
-            self.transcript_command(target, command)
+            self.transcript_command(LinkRead::Retry, target, command)
         };
         let mut response = ask(args.before.as_deref()).await?;
         // A cursor names a page of the transcript as it was: one more message since makes it stale
@@ -1090,7 +1112,7 @@ impl AgentControl {
         if let Some(cursor) = after_of(args)? {
             return self.follow_stored(row, args, &cursor, None).await;
         }
-        let (messages, _, open) = self.stored_read(row).await?;
+        let (messages, _, open) = self.stored_read(LinkRead::Retry, row).await?;
         let limit = args.limit.unwrap_or(READ_DEFAULT_MESSAGES);
         let asked: Option<f64> = args
             .before
@@ -1131,6 +1153,7 @@ impl AgentControl {
     /// One `get_transcript_page` of an open tab, over the link when a paired device runs it.
     pub(in crate::agentctl::service) async fn transcript_command(
         &self,
+        mode: LinkRead,
         target: &ControlTab,
         command: serde_json::Value,
     ) -> R<super::types::RpcResponse> {
@@ -1140,19 +1163,16 @@ impl AgentControl {
         // never handed on (fail closed).
         let mut command = command;
         let mut expected = None;
-        if target.device.is_some()
-            && command["type"] == "get_transcript_page"
-            && let Some(path) = target
-                .session_path
-                .as_deref()
-                .filter(|path| !path.is_empty())
-        {
+        if target.device.is_some() && command["type"] == "get_transcript_page" {
+            let Some(path) = target.session_path.as_deref().filter(|p| !p.is_empty()) else {
+                return fail("The owner could not confirm visibility without a saved session.");
+            };
             command["forAgentsSession"] = serde_json::Value::String(path.to_owned());
             expected = Some(path.to_owned());
         }
         let command = &command;
         let response = self
-            .over_link(target.device.as_deref(), move || {
+            .over_link(mode, target.device.as_deref(), move || {
                 let command = command.clone();
                 async move {
                     let response = self
@@ -1182,13 +1202,17 @@ impl AgentControl {
 
     /// Resolve a retained native id for reading only. Ask the owner for the
     /// agent list so a hidden provider id also hides its journal alias.
-    async fn native_history_row(&self, row: &StoredSession) -> R<Option<StoredSession>> {
+    async fn native_history_row(
+        &self,
+        mode: LinkRead,
+        row: &StoredSession,
+    ) -> R<Option<StoredSession>> {
         let Some(path) = native_history_ref(&row.path, row.native_handle.as_ref()) else {
             return Ok(None);
         };
         let device = row.device.as_deref();
         let rows = self
-            .over_link(device, || self.host.stored_rows(device, None, true))
+            .over_link(mode, device, || self.host.stored_rows(device, None, true))
             .await?;
         let Some(mut current) = rows
             .into_iter()
@@ -1208,15 +1232,18 @@ impl AgentControl {
     /// A saved session's messages, the row as the list says it is now, and where it is open. Refuses a hidden one.
     pub(in crate::agentctl::service) async fn stored_read(
         &self,
+        mode: LinkRead,
         row: &StoredSession,
     ) -> R<(Vec<super::types::AgentMessage>, StoredSession, String)> {
         if row.hidden {
             return fail("The user hid this session from other agents.");
         }
-        let source = self.native_history_row(row).await?;
+        let source = self.native_history_row(mode, row).await?;
         let row = source.as_ref().unwrap_or(row);
         let (messages, now) = tokio::join!(
-            self.over_link(row.device.as_deref(), || self.host.stored_messages(row)),
+            self.over_link(mode, row.device.as_deref(), || self
+                .host
+                .stored_messages(row)),
             async {
                 if source.is_some() || row.tab_id.is_some() {
                     row.clone()
@@ -1267,7 +1294,7 @@ fn after_of(args: &ReadArgs) -> R<Option<follow::Cursor>> {
 
 /// The TCP ports each of `tabs`' processes on this computer listen on, by process tag, ascending. A scan that fails
 /// or takes longer than `PORTS_TIMEOUT_MS` leaves every row without ports: they never hold the list back.
-async fn session_ports(tabs: &[ControlTab]) -> HashMap<String, Vec<u16>> {
+async fn session_ports(tabs: &[&ControlTab]) -> HashMap<String, Vec<u16>> {
     let tags: Vec<String> = tabs
         .iter()
         .filter_map(|tab| tab.process_tag.clone())

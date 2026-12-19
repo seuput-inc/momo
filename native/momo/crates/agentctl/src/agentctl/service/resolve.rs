@@ -27,6 +27,31 @@ use crate::agent::{AdapterRegistry, registry::DEFAULT_PREFERENCE_ORDER};
 use crate::agentctl::journal::send_outbox::receiver_key;
 use crate::agentctl::journal::session_fates::{FateState, FatedSession, SessionFate, fate_by};
 
+const HIDDEN_SESSION: &str = "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.";
+
+/// A listing samples the current link. A read or wait can resume after a blip.
+#[derive(Clone, Copy)]
+pub(super) enum LinkRead {
+    Once,
+    Retry,
+}
+
+/// Only an explicit denial ends a paired result wait immediately. A missing
+/// first-turn file or an unavailable owner cannot authorize any content.
+pub(super) enum VisibilityFailure {
+    Hidden,
+    Unconfirmed(Fail),
+}
+
+impl From<VisibilityFailure> for Fail {
+    fn from(failure: VisibilityFailure) -> Self {
+        match failure {
+            VisibilityFailure::Hidden => Self::Tool(HIDDEN_SESSION.into()),
+            VisibilityFailure::Unconfirmed(error) => error,
+        }
+    }
+}
+
 /// Which computer a lookup is about: `None` any, `Some(None)` this one (`null`), `Some(Some(device))` that host.
 pub type DeviceScope = Option<Option<ControlDevice>>;
 
@@ -233,13 +258,19 @@ impl AgentControl {
 
     /// `#overLink`: a read from a paired device that a link drop cut short is made once more when the link is back
     /// (reads only: a prompt or an answer may have arrived before the drop, so those are never repeated).
-    pub async fn over_link<T, F, Fut>(&self, device_id: Option<&str>, mut read: F) -> R<T>
+    pub(super) async fn over_link<T, F, Fut>(
+        &self,
+        mode: LinkRead,
+        device_id: Option<&str>,
+        mut read: F,
+    ) -> R<T>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = R<T>>,
     {
         match read().await {
             Ok(value) => Ok(value),
+            Err(error) if matches!(mode, LinkRead::Once) => Err(error),
             Err(error) => {
                 let device = device_id.and_then(|id| self.host.state().device(id).cloned());
                 let Some(device) = device.filter(|_| error.has_code("remote_offline")) else {
@@ -326,9 +357,7 @@ impl AgentControl {
     /// `#refuseHidden`.
     pub fn refuse_hidden(&self, target: &ControlTab, caller: &ControlTab) -> R<()> {
         if target.hidden && target.tab_id != caller.tab_id {
-            return fail(
-                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
-            );
+            return fail(HIDDEN_SESSION);
         }
         Ok(())
     }
@@ -337,29 +366,40 @@ impl AgentControl {
     /// anything of it is read, the host's agents' listing must list its session as one agents may see. A host that
     /// cannot say so now (offline, its index not read yet, an older host, a session it does not list) fails closed.
     pub async fn host_shows(&self, tab: &ControlTab) -> R<()> {
+        self.check_owner(tab, LinkRead::Retry)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(super) async fn check_owner(
+        &self,
+        tab: &ControlTab,
+        mode: LinkRead,
+    ) -> Result<(), VisibilityFailure> {
         let Some(device) = tab.device.as_deref() else {
             return Ok(());
         };
         let where_ = label_of_device(tab);
+        let unknown = |message| VisibilityFailure::Unconfirmed(Fail::Tool(message));
         let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) else {
-            return fail(format!(
+            return Err(unknown(format!(
                 "{where_} has not said which saved session this tab holds, so whether its user lets agents see it is not known; nothing was read."
-            ));
+            )));
         };
-        let rows = self.host.stored(Some(device), None).await.map_err(|error| {
-            Fail::Tool(format!(
+        let handle = super::work::effective_native_handle(tab, path);
+        let journal = super::sessions::native_history_ref(path, handle.as_ref());
+        let path = journal.as_deref().unwrap_or(path);
+        let rows = self.over_link(mode, Some(device), || self.host.stored_rows(Some(device), None, true))
+            .await.map_err(|error| unknown(format!(
                 "{where_} could not say whether its user lets agents see this session ({}); nothing was read. Try again in a moment.",
                 error.message()
-            ))
-        })?;
+            )))?;
         match rows.iter().find(|row| row.path == path) {
             Some(row) if !row.hidden => Ok(()),
-            Some(_) => fail(
-                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
-            ),
-            None => fail(format!(
+            Some(_) => Err(VisibilityFailure::Hidden),
+            None => Err(unknown(format!(
                 "{where_} does not list this session among those agents may see; nothing was read."
-            )),
+            ))),
         }
     }
 
@@ -367,9 +407,11 @@ impl AgentControl {
     /// remembered row, whose `hidden` was true only when it closed. It must be listed now and not hidden from agents;
     /// an index that cannot say (not read yet, offline, an older host) fails closed.
     pub async fn stored_shows(&self, row: &StoredSession) -> R<()> {
+        let device = row.device.as_deref();
         let rows = self
-            .host
-            .stored(row.device.as_deref(), None)
+            .over_link(LinkRead::Retry, device, || {
+                self.host.stored_rows(device, None, true)
+            })
             .await
             .map_err(|error| {
                 Fail::Tool(format!(
@@ -377,11 +419,11 @@ impl AgentControl {
                     error.message()
                 ))
             })?;
-        match rows.iter().find(|entry| entry.path == row.path) {
+        let journal = super::sessions::native_history_ref(&row.path, row.native_handle.as_ref());
+        let path = journal.as_deref().unwrap_or(&row.path);
+        match rows.iter().find(|entry| entry.path == path) {
             Some(entry) if !entry.hidden => Ok(()),
-            Some(_) => fail(
-                "The user hid this session from other agents. Ask them to show it or to tell you what they need from it.",
-            ),
+            Some(_) => fail(HIDDEN_SESSION),
             None => fail("This session is not among those agents may see now."),
         }
     }
@@ -506,6 +548,48 @@ impl AgentControl {
             }
         }
         rows
+    }
+
+    /// Summaries are for the person's sidebar. Only display or resolve their
+    /// titles against the owner's current agent list, keyed by host and path.
+    pub(super) async fn visible_elsewhere(
+        &self,
+        state: &HostState,
+        tabs: &[ControlTab],
+        device: Option<&Option<ControlDevice>>,
+    ) -> Vec<(SessionSummary, String)> {
+        let computers: Vec<_> = match device {
+            Some(one) => vec![one.clone()],
+            None => std::iter::once(None)
+                .chain(state.devices.iter().cloned().map(Some))
+                .collect(),
+        };
+        let mut shown = Vec::new();
+        for computer in computers {
+            if computer
+                .as_ref()
+                .is_some_and(|c| c.state != DeviceState::Online)
+            {
+                continue;
+            }
+            let rows = self.open_elsewhere(state, tabs, Some(&computer));
+            if rows.is_empty() {
+                continue;
+            }
+            let id = computer.as_ref().map(|c| c.id.as_str());
+            if let Ok(list) = self.host.stored_rows(id, None, true).await {
+                let visible: HashSet<_> = list
+                    .into_iter()
+                    .filter(|row| !row.hidden)
+                    .map(|row| row.path)
+                    .collect();
+                shown.extend(
+                    rows.into_iter()
+                        .filter(|(s, _)| visible.contains(&s.session_path)),
+                );
+            }
+        }
+        shown
     }
 
     /// `#find`: every way an agent names a session, the first match wins: a tab id; an id the tab had before a
@@ -654,7 +738,8 @@ impl AgentControl {
         // A session open in a tab no window of this app holds owns its title as much as a tab here does: a title both
         // hold is ambiguous, and a tab whose title only starts with a name that session holds whole is not the one meant.
         let away: Vec<(String, String)> = self
-            .open_elsewhere(&state, tabs, None)
+            .visible_elsewhere(&state, tabs, None)
+            .await
             .into_iter()
             .map(|(summary, computer)| {
                 let title = summary
@@ -827,7 +912,7 @@ impl AgentControl {
         }
         let load = |device_id: Option<String>| async move {
             let rows = self
-                .over_link(device_id.as_deref(), || {
+                .over_link(LinkRead::Retry, device_id.as_deref(), || {
                     self.host.stored(device_id.as_deref(), None)
                 })
                 .await;
@@ -1026,7 +1111,7 @@ impl AgentControl {
                 self.reach(home.clone()).await?;
             }
             let rows = self
-                .over_link(row.device.as_deref(), || {
+                .over_link(LinkRead::Retry, row.device.as_deref(), || {
                     self.host.stored(row.device.as_deref(), None)
                 })
                 .await?;

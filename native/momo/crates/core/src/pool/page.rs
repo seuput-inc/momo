@@ -60,6 +60,8 @@ pub(super) struct PageStream {
     pub main_full: bool,
     /// Subagent frames waiting for their batch.
     subagents: EventDrain,
+    /// The owner's live summary survives the last window unwiring from the tab.
+    roster: Option<Box<crate::hub::DesktopRoster>>,
     /// One per window wired to the tab, in wiring order.
     viewers: Vec<Viewer>,
     /// What the wired windows hold of the running calls' output.
@@ -248,6 +250,26 @@ impl LiveOutput {
 }
 
 impl PageStream {
+    pub(super) fn summary_agents(&self, facts: &mut Map<String, Value>) {
+        let rows = self
+            .roster
+            .as_ref()
+            .map(|roster| roster.rows())
+            .unwrap_or_default();
+        facts.insert("agents".into(), json!(rows));
+    }
+
+    fn clear_roster(&mut self) {
+        if self.roster.take().is_some() {
+            crate::hub::desktop::sessions_changed();
+        }
+    }
+
+    fn reset_lane(&mut self) {
+        self.live = LiveOutput::default();
+        self.clear_roster();
+    }
+
     fn next_turn(&mut self) {
         self.quota_generation = self.quota_generation.wrapping_add(1);
         self.quota_end.clear();
@@ -442,7 +464,27 @@ pub(crate) fn lane_event(
                     crate::tools::omp_ready();
                 }
             }
-            "sidecar.session" => super::peer::emit(tab, "session", &data["identity"]),
+            "sidecar.session" | "sidecar.tabSession" => {
+                let identity = &data["identity"];
+                let file = data["sessionPath"]
+                    .as_str()
+                    .or_else(|| identity["sessionFile"].as_str());
+                ctx.with(|pool| {
+                    if let Some(entry) = pool.entry_mut(tab) {
+                        let changed = |old: Option<&str>, new: Option<&str>| {
+                            old.zip(new).is_some_and(|(a, b)| !b.is_empty() && a != b)
+                        };
+                        if changed(entry.session_id.as_deref(), identity["sessionId"].as_str())
+                            || changed(entry.session_file.as_deref(), file)
+                        {
+                            entry.page.clear_roster();
+                        }
+                    }
+                });
+                if name == "sidecar.session" {
+                    super::peer::emit(tab, "session", identity);
+                }
+            }
             "sidecar.resumeHandle" => super::peer::emit(tab, "resumeHandle", &data["resumeHandle"]),
             "sidecar.bridgeState" => {
                 if data["connected"] == true {
@@ -584,7 +626,7 @@ pub(crate) fn lane_event(
                 // A process can restart on the same lane without a terminal message.
                 ctx.with(|pool| {
                     if let Some(entry) = pool.entry_mut(tab) {
-                        entry.page.live = LiveOutput::default();
+                        entry.page.reset_lane();
                     }
                 });
             }
@@ -882,6 +924,9 @@ impl Ctx {
                 && !entry.hosted_view
             {
                 entry.local_lane = lane.and_then(crate::sidecar::local_lane);
+                if lane.is_none() {
+                    entry.page.clear_roster();
+                }
             }
         });
     }
@@ -891,7 +936,7 @@ impl Ctx {
         let Some(previous) = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             if entry.page.lane != lane {
-                entry.page.live = LiveOutput::default();
+                entry.page.reset_lane();
             }
             Some(std::mem::replace(&mut entry.page.lane, lane.clone()))
         }) else {
@@ -916,6 +961,24 @@ impl Ctx {
         };
         if self.frames.subagent.contains(&ty) {
             if self.out.id() == super::DESKTOP {
+                // Track the owner's frame before the page-only visibility gate.
+                // A paired viewer receives its roster from this same publication.
+                if ty != "subagent_event"
+                    && self.with(|pool| {
+                        let now = pool.now;
+                        pool.entry_mut(tab)
+                            .filter(|entry| entry.device.is_none() && !entry.hosted_view)
+                            .is_some_and(|entry| {
+                                entry
+                                    .page
+                                    .roster
+                                    .get_or_insert_with(Default::default)
+                                    .frame(&frame, now)
+                            })
+                    })
+                {
+                    crate::hub::desktop::sessions_changed();
+                }
                 super::peer::emit(tab, "subagentFrame", &frame);
             }
             self.page_subagent(tab, frame);
@@ -936,7 +999,7 @@ impl Ctx {
         }
     }
 
-    /// A subagent frame: batched while a window shows the tab, dropped otherwise (nobody reads it).
+    /// Only a window showing the tab needs the full subagent frame.
     pub(super) fn page_subagent(&self, tab: &str, frame: Value) {
         let shown = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
@@ -996,6 +1059,16 @@ impl Ctx {
 
     /// A tab's status: the lane's own, or main's for a tab without a lane.
     pub(super) fn page_status(&self, tab: &str, payload: &Value) {
+        if matches!(
+            payload["status"].as_str(),
+            Some("starting" | "restarting" | "error" | "exited")
+        ) {
+            self.with(|pool| {
+                if let Some(entry) = pool.entry_mut(tab) {
+                    entry.page.clear_roster();
+                }
+            });
+        }
         let payload = if payload.is_object() {
             payload.clone()
         } else {
@@ -1550,6 +1623,82 @@ fn anthropic_stream_error(message: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_unshown_tabs_roster_follows_its_own_lane_without_forwarding_frames() {
+        use crate::pool::{DESKTOP, KIND, ctx_of, turn};
+        let owner = crate::hub::Local {
+            ask: |_, _, _| unreachable!(),
+            push: |_, item| assert_ne!(item["k"], "send", "no window is watching"),
+        };
+        let options = turn::desktop_options(std::path::Path::new("test"));
+        crate::hub::open_local(&KIND, DESKTOP, &options, owner).unwrap();
+        let ctx = ctx_of(DESKTOP).unwrap();
+        let tab = "unshown";
+        ctx.seed(&[json!({"tab":tab,"win":1,"status":"ready","lane":"test-a","cwd":"/project"})]);
+        let lifecycle = |status: &str| {
+            json!({"type":"subagent_lifecycle","payload":{
+                "agent":"task","index":0,"id":"worker","status":status,"description":"Initial"
+            }})
+        };
+        ctx.page_frame(
+            tab,
+            json!({"type":"subagent_progress","payload":{"progress":{"id":"bad","status":"running"}}}),
+        );
+        assert_eq!(
+            ctx.summary_facts(tab, None).await.unwrap()["agents"],
+            json!([])
+        );
+        ctx.page_frame(tab, lifecycle("started"));
+        let facts = ctx.summary_facts(tab, None).await.unwrap();
+        assert_eq!(facts["agents"][0]["status"], "running");
+        ctx.page_frame(
+            tab,
+            json!({"type":"subagent_progress","payload":{
+                "agent":"task","index":0,"assignment":"Title: Read sources\nprivate instructions",
+                "progress":{"id":"worker","status":"running","tokens":13,"currentTool":"read",
+                    "recentOutput":["private result"],"currentToolArgs":"private arguments"}
+            }}),
+        );
+        let facts = ctx.summary_facts(tab, None).await.unwrap();
+        let worker = &facts["agents"][0];
+        assert_eq!(worker["title"], "Read sources");
+        assert_eq!(worker["step"], "read");
+        assert_eq!(worker["tokens"], 13);
+        assert!(!facts.to_string().contains("private"));
+        ctx.page_frame(
+            tab,
+            json!({"type":"subagent_progress","payload":{
+                "agent":"task","index":0,"task":"private follow-up",
+                "progress":{"id":"worker","status":"running","tokens":18}
+            }}),
+        );
+        let facts = ctx.summary_facts(tab, None).await.unwrap();
+        assert_eq!(facts["agents"][0]["title"], "Read sources");
+        assert_eq!(facts["agents"][0]["tokens"], 18);
+        ctx.page_frame(
+            tab,
+            json!({"type":"subagent_lifecycle","payload":{"id":"worker","status":"completed"}}),
+        );
+        assert_eq!(
+            ctx.summary_facts(tab, None).await.unwrap()["agents"],
+            json!([])
+        );
+        ctx.page_frame(tab, lifecycle("started"));
+        ctx.page_status(tab, &json!({"status":"restarting"}));
+        assert_eq!(
+            ctx.summary_facts(tab, None).await.unwrap()["agents"],
+            json!([])
+        );
+        ctx.page_frame(tab, lifecycle("started"));
+        ctx.name_lane(tab, Some("test-b".into()));
+        assert_eq!(
+            ctx.summary_facts(tab, None).await.unwrap()["agents"],
+            json!([])
+        );
+        ctx.name_lane(tab, None);
+        (KIND.close)(DESKTOP);
+    }
 
     #[test]
     fn a_tab_envelope_reuses_the_message_buffer() {

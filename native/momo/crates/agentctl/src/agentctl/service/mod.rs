@@ -1262,6 +1262,7 @@ impl AgentControl {
             )
         };
         let nameless: Vec<usize> = {
+            let state = self.host.state();
             let mem = self.mem();
             tabs.iter()
                 .enumerate()
@@ -1273,6 +1274,7 @@ impl AgentControl {
                             .session_path
                             .as_deref()
                             .is_some_and(|path| !path.is_empty())
+                        && state.down_link(tab).is_none()
                         && !mem.names_sought.contains(&key(tab))
                 })
                 .map(|(index, _)| index)

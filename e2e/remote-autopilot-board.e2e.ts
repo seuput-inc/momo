@@ -3,8 +3,10 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { showRun } from "./autopilot-harness";
 import { controlToolCaller, exitApp } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
+import { openWorkBoardZone } from "./work-rail";
 
 // An Autopilot run on B viewed from A (a paired device): A's work board shows what B's shows. Its follow-ups (what
 // the run left for later, what later cycles closed) and the child sessions its cycle opened: those are B's tabs, which
@@ -108,11 +110,13 @@ test("a paired device's view of a run's work board shows the run's follow-ups an
 		.first()
 		.click();
 	// The run's row on A wears the name B's run gave its session now (its cycle's item), not the folder it started with.
-	await client.page
-		.locator("[data-work-board-panel]")
+	const opener = await openWorkBoardZone(client.page, "now");
+	await opener
+		.locator(`[data-board-opened="${viewId}"]`)
 		.getByText(/^Cycle \d.* · PC-B$/)
-		.first()
 		.click();
+	await showRun(host.page);
+	await showRun(client.page);
 	await expect(client.page.locator("[data-work-board-panel] [data-autopilot-state]")).toBeVisible({ timeout: 30_000 });
 	await fs.writeFile(early, "");
 	const cycle = async () => (await board(host?.page as Page, runTab)).status?.cycle;
@@ -134,6 +138,9 @@ test("a paired device's view of a run's work board shows the run's follow-ups an
 			{ timeout: 30_000 },
 		)
 		.toBeGreaterThan(0);
+	// The opened-session rows live in Now, separate from the run's own cycle details.
+	await openWorkBoardZone(host.page, "now");
+	await openWorkBoardZone(client.page, "now");
 	const opened = (page: Page) =>
 		page
 			.locator("[data-work-board-panel] [data-board-opened]")

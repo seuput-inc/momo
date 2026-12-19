@@ -5,11 +5,14 @@ use serde_json::{Value, json};
 use super::AgentControl;
 use super::host::{Deadline, HostState};
 use super::js::{one_line, trim};
+use super::resolve::{LinkRead, VisibilityFailure};
 use super::text::{
     ask_title, current_step, elapsed_text, live_activity, open_in_text, tool_activity_label,
     transcript_ending, transcript_page,
 };
-use super::types::{ControlTab, SessionStateInfo, StoredWork, TabStatus, running_agent_count};
+use super::types::{
+    ControlDevice, ControlTab, SessionStateInfo, StoredWork, TabStatus, running_agent_count,
+};
 use crate::agentctl::rules::pickup::{PickupFacts, PickupReport, pickup_of};
 
 /// `SessionState`: a session as its omp says it now.
@@ -157,6 +160,23 @@ fn todo_progress(phases: &[super::types::TodoPhase]) -> Option<String> {
     (total > 0).then(|| format!("{done}/{total}"))
 }
 
+impl HostState {
+    pub(super) fn down_link(&self, tab: &ControlTab) -> Option<&ControlDevice> {
+        self.device(tab.device.as_deref()?)
+            .filter(|link| link.state != super::types::DeviceState::Online)
+    }
+}
+
+impl ControlDevice {
+    pub(super) fn down_line(&self) -> String {
+        format!(
+            "starting: {} is {} (its link is down; this session goes on once it is back)",
+            self.name,
+            self.state.as_str()
+        )
+    }
+}
+
 impl AgentControl {
     pub(super) async fn state_data(&self, tab: &ControlTab, command: Value) -> Option<Value> {
         let response = self
@@ -171,11 +191,99 @@ impl AgentControl {
         response.success.then_some(response.data).flatten()
     }
 
-    /// `#state`: `get_state`, the last assistant text and, while a turn runs, the tail of its transcript, each with
-    /// `state_timeout_ms` and a failure read as nothing. A hidden session, or one whose omp is not up, says nothing.
+    async fn brief(&self, tab: &ControlTab) -> Option<SessionStateInfo> {
+        self.state_data(tab, json!({ "type": "get_state", "brief": true }))
+            .await
+            .and_then(|data| serde_json::from_value(data).ok())
+    }
+
+    /// Internal worker retirement needs the lane's busy flags even before
+    /// the owner's catalog catches up. No reply, task details or tool arguments
+    /// are supplied by this fallback. Agent-facing reads always use the check below.
     pub async fn session_state(&self, tab: &ControlTab) -> SessionState {
+        match self.checked_session_state(tab, LinkRead::Once).await {
+            Ok(state) => state,
+            Err(VisibilityFailure::Unconfirmed(_))
+                if tab.auto_closable && tab.device.is_some() && tab.status.is_up() =>
+            {
+                let state = self.brief(tab).await.map(|s| SessionStateInfo {
+                    is_streaming: s.is_streaming,
+                    is_compacting: s.is_compacting,
+                    is_settled: s.is_settled,
+                    queued_message_count: s.queued_message_count,
+                    agent_messages_pending: s.agent_messages_pending,
+                    ..Default::default()
+                });
+                SessionState {
+                    state,
+                    ..Default::default()
+                }
+            }
+            Err(_) => SessionState::default(),
+        }
+    }
+
+    /// The open list and the work board never wait for a link. Check again
+    /// after the read in case the host went away while confirming the page.
+    pub(super) async fn session_snapshot(&self, tab: &ControlTab) -> Option<SessionState> {
+        if self.host.state().down_link(tab).is_some() {
+            return None;
+        }
+        let result = self.checked_session_state(tab, LinkRead::Once).await;
+        result
+            .ok()
+            .filter(|_| self.host.state().down_link(tab).is_none())
+    }
+
+    /// An ordinary viewer's last-text response or a local cache does not prove
+    /// that the paired owner still permits an agent to see this conversation.
+    pub(super) async fn checked_session_state(
+        &self,
+        tab: &ControlTab,
+        mode: LinkRead,
+    ) -> Result<SessionState, VisibilityFailure> {
         if tab.hidden {
-            return SessionState::default();
+            return Ok(SessionState::default());
+        }
+        self.check_owner(tab, mode).await?;
+        self.visible_session_state(tab, mode)
+            .await
+            .map_err(VisibilityFailure::Unconfirmed)
+    }
+
+    async fn visible_session_state(
+        &self,
+        tab: &ControlTab,
+        mode: LinkRead,
+    ) -> super::fail::R<SessionState> {
+        if tab.device.is_some() && tab.status.is_up() {
+            // Retain the work/settlement flags. Release them only with the
+            // owner's subsequent confirmation of this same session.
+            let state = self.brief(tab).await;
+            let response = self
+                .transcript_command(
+                    mode,
+                    tab,
+                    json!({
+                        "type":"get_transcript_page","fromEnd":true,"limit":20
+                    }),
+                )
+                .await?;
+            let Some(page) = response
+                .success
+                .then_some(response.data)
+                .flatten()
+                .as_ref()
+                .and_then(transcript_page)
+            else {
+                return super::fail::fail("The host could not confirm this session's transcript.");
+            };
+            return Ok(SessionState {
+                state,
+                last: transcript_ending(&page.messages).last,
+                step: current_step(&page.messages),
+                subagents: running_agent_count(self.host.state().summary_of(tab)),
+            });
         }
         let run_reply = || {
             tab.last_run
@@ -186,14 +294,23 @@ impl AgentControl {
                 .map(str::to_owned)
         };
         if !tab.status.is_up() {
-            return SessionState {
-                last: run_reply(),
+            let last = run_reply();
+            if last.is_some() && Self::needs_confirmation(tab) {
+                let Some(path) = tab.session_path.as_deref().filter(|path| !path.is_empty()) else {
+                    return super::fail::fail(
+                        "The owner could not confirm visibility without a saved session.",
+                    );
+                };
+                self.stored_read(mode, &self.tab_row(tab, path)).await?;
+            }
+            return Ok(SessionState {
+                last,
                 ..SessionState::default()
-            };
+            });
         }
         let call = |command| self.state_data(tab, command);
-        let (state, last, page) = tokio::join!(
-            call(json!({ "type": "get_state", "brief": true })),
+        let (state_info, last, page) = tokio::join!(
+            self.brief(tab),
             call(json!({ "type": "get_last_assistant_text" })),
             async {
                 if tab.busy {
@@ -204,13 +321,6 @@ impl AgentControl {
                 }
             }
         );
-        let state_info = state.and_then(|data| {
-            if data.is_null() {
-                None
-            } else {
-                serde_json::from_value(data).ok()
-            }
-        });
         let page_parsed = page.and_then(|data| transcript_page(&data));
         let step = page_parsed
             .as_ref()
@@ -230,12 +340,12 @@ impl AgentControl {
             };
             last = transcript_last.filter(|text| !trim(text).is_empty());
         }
-        SessionState {
+        Ok(SessionState {
             state: state_info,
             last,
             step,
             subagents: running_agent_count(self.host.state().summary_of(tab)),
-        }
+        })
     }
 
     /// Read the same counter as the live board when a report or closure commits.
@@ -523,15 +633,8 @@ impl AgentControl {
                 };
             }
             TabStatus::Starting | TabStatus::Restarting | TabStatus::Waiting => {
-                let link = tab.device.as_deref().and_then(|id| state.device(id));
-                if let Some(link) = link
-                    && link.state != super::types::DeviceState::Online
-                {
-                    return format!(
-                        "starting: {} is {} (its link is down; this session goes on once it is back)",
-                        link.name,
-                        link.state.as_str()
-                    );
+                if let Some(link) = state.down_link(tab) {
+                    return link.down_line();
                 }
                 return match tab.start_wait {
                     Some(super::types::StartWait::Queued) => {

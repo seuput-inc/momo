@@ -211,15 +211,13 @@ test("the local rows do not move across the first remote read of a relaunch", as
 		host = await launchRemote(hostProfile);
 		client = await launchRemote(clientProfile);
 		const hostId = await connectHost(host.page, client.page, "Studio B");
-		// The client's own session, typed into so it keeps a row (an empty one has none) and survives the host tab opening.
-		const local = (await client.page.evaluate(() => window.omp.tabs.list())).find(tab => !tab.device)?.tabId ?? "";
-		await client.page.evaluate(
-			id => window.omp.rpc.commandForTab(id, { type: "bash", command: "fixture:title:Local session" }),
-			local,
-		);
+		// A title alone leaves an empty journal. Give the probe a saved local row that survives the live list read.
+		const input = client.page.locator("[data-composer-input]").first();
+		await input.fill("Local session");
+		await input.press("Enter");
+		await expect(client.page.getByText("Local fixture reply").first()).toBeVisible();
 		// A session of the host's own, so its section has rows to load on the next launch.
 		await openHostFolder(client.page, hostId, hostProfile.project);
-		const input = client.page.locator("[data-composer-input]").first();
 		await input.fill("hello from the host");
 		await input.press("Enter");
 		await expect(client.page.locator(`[data-sidebar-device="${hostId}"] [data-device-session]`).first()).toBeVisible({
@@ -239,13 +237,14 @@ test("the local rows do not move across the first remote read of a relaunch", as
 				async () =>
 					page.evaluate(() => {
 						const last = window.__deviceFrames?.at(-1);
-						return last?.online === true && last.hostRows > 0;
+						return last?.online === true && last.hostRows > 0 && last.top !== null;
 					}),
 				{ timeout: 60_000 },
 			)
 			.toBe(true);
 		await page.waitForTimeout(500); // frames after the rows are in: nothing may move then either
 		const frames = await page.evaluate(() => window.__deviceFrames ?? []);
+		expect(frames.at(-1)?.top).toEqual(expect.any(Number));
 		const tops = frames.flatMap(frame => (frame.top === null ? [] : [frame.top]));
 		expect(tops.length).toBeGreaterThan(0);
 		const changes = frames
