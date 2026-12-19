@@ -892,6 +892,8 @@ pub(in crate::pool) async fn command(
                     | "agent_control_worker"
                     | "agent_control_attachment"
                     | "get_available_models"
+                    | "get_providers"
+                    | "get_usage"
                     | "get_model_roles"
                     | "set_model"
                     | "set_goal"
@@ -1606,6 +1608,28 @@ async fn hosted_chat_worker_closes_in_core(ctx: &Ctx) {
     ctx.with(|p| p.entry_mut(tab).unwrap().device_views.clear());
     assert_eq!(dispatch(ctx, "release", &args).await.unwrap(), true);
     assert!(ctx.with(|p| p.entry(tab).is_none()));
+}
+
+#[tokio::test]
+async fn paired_app_catalog_and_usage_reads_reach_only_the_selected_device() {
+    let (_dir, ctx) = pool::desktop_resume::test_desktop();
+    ctx.with(|p| p.entry_mut("held").unwrap().device = Some("isolated".into()));
+    // rpc_on uses the regular command callback. Without a link, the paired
+    // transport must report offline rather than reading this computer's data.
+    for command in [
+        json!({"type":"get_providers"}),
+        json!({"type":"get_usage","refresh":false}),
+        json!({"type":"get_usage","refresh":true}),
+    ] {
+        let args = json!({"tabId":"held","command":command,"timeoutMs":60000});
+        let error = dispatch(&ctx, "command", &args).await.unwrap_err();
+        assert_eq!(error.code, "remote_offline", "{command}: {}", error.message);
+    }
+    for kind in ["get_provider_accounts", "login", "set_model_role"] {
+        let args = json!({"tabId":"held","command":{"type":kind}});
+        let error = dispatch(&ctx, "command", &args).await.unwrap_err();
+        assert_eq!(error.code, "unsupported", "{kind}: {}", error.message);
+    }
 }
 
 #[tokio::test]
