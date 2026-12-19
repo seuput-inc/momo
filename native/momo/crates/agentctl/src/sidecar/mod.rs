@@ -65,7 +65,7 @@ mod wsl_page;
 mod wsl_transport;
 
 pub use auto_title::{catalog_prompt_title, stamp_typed_title};
-pub use browser_rules::launch_browser;
+pub use browser_rules::{agent_browser, launch_browser};
 pub use frames::strip_vt_control_characters;
 pub use lane::{COMMAND_TIMEOUT, stock_session_tail};
 use lane::{Command, Msg, OpenParams};

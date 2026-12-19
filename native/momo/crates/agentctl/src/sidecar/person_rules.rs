@@ -98,8 +98,7 @@ pub fn person_sections(prefs: &Value) -> Value {
 mod tests {
     use super::*;
 
-    /// The words `user-profile-contracts.ts` and `reply-language-contracts.ts` render for the same prefs
-    /// (`src/main/bridge-user-profile.test.ts`, `bridge-reply-language.test.ts` hold the TypeScript side).
+    /// The words `user-profile-contracts.ts` and `reply-language-contracts.ts` render for the same prefs.
     #[test]
     fn a_chat_on_another_backend_gets_the_bridges_sections() {
         let sections = person_sections(

@@ -64,7 +64,7 @@ fn bridge_request(
         ),
         "defaultBrowser" => (
             "default_browser_set",
-            json!({"browser": sidecar::launch_browser(prefs.get("defaultBrowser")).0}),
+            json!({"browser": sidecar::agent_browser(prefs.get("defaultBrowser"))}),
         ),
         // A change goes out with the orchestration's (`rotation.rs`); here it only catches up a new bridge.
         "accountRotation" => (
@@ -268,7 +268,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_open_omp_hears_a_changed_setting_and_whether_it_is_shown() {
-        let (_profile, ctx, file) = desktop(&json!({"replyLanguage":"Korean"}));
+        let (_profile, ctx, file) = desktop(&json!({
+            "replyLanguage":"Korean","userProfile":{"name":"Fixture","experience":"junior"},
+            "autoTitleEvolve":false,"judgeAssist":false,"creditSpend":true,
+            "defaultBrowser":"chromium:brave","accountRotation":"drain",
+        }));
         let name = "session-prefs-omp";
         let (_task, mut calls) = sidecar::register_test_bridge_lane(name);
         ctx.name_lane("held", Some(name.into()));
@@ -285,6 +289,14 @@ mod tests {
             (
                 "next_prompt_set".into(),
                 json!({"suggestions":true,"inline":true})
+            )
+        );
+        changed(&ctx, &file, "defaultBrowser");
+        assert_eq!(
+            next(&mut calls).await,
+            (
+                "default_browser_set".into(),
+                json!({"browser":{"kind":"unavailable","name":"Brave"}})
             )
         );
         // Another profile's file, a setting no session follows, and one its own writer sends.
@@ -306,26 +318,32 @@ mod tests {
         assert_eq!(next(&mut calls).await.1, json!({"shown":false}));
 
         connected(&ctx, "held", true);
-        let mut methods = Vec::new();
+        let mut sent = std::collections::BTreeMap::new();
         for _ in 0..=KEYS.len() {
-            methods.push(next(&mut calls).await.0);
-        }
-        for method in [
-            "next_prompt_shown",
-            "reply_language_set",
-            "user_profile_set",
-            "next_prompt_set",
-            "auto_title_set",
-            "judge_assist_set",
-            "credit_spend_set",
-            "default_browser_set",
-            super::super::rotation::METHOD,
-        ] {
+            let (method, params) = next(&mut calls).await;
             assert!(
-                methods.iter().any(|sent| sent == method),
-                "{method}: {methods:?}"
+                sent.insert(method.clone(), params).is_none(),
+                "{method} twice"
             );
         }
+        // Whether titles are suppressed is this shell's `PI_NO_TITLE`.
+        let suppressed = sent["auto_title_set"]["suppressed"].clone();
+        assert!(suppressed.is_boolean());
+        // Each payload as its bridge method takes it (`resources/gui-bridge`): any other shape is refused there.
+        assert_eq!(
+            json!(sent),
+            json!({
+                "next_prompt_shown": {"shown":false},
+                "reply_language_set": {"language":"Korean"},
+                "user_profile_set": {"name":"Fixture","experience":"junior"},
+                "next_prompt_set": {"suggestions":true,"inline":true},
+                "auto_title_set": {"enabled":true,"evolve":false,"suppressed":suppressed},
+                "judge_assist_set": {"enabled":false},
+                "credit_spend_set": {"enabled":true},
+                "default_browser_set": {"browser":{"kind":"unavailable","name":"Brave"}},
+                "account_rotation_set": {"mode":"drain"},
+            })
+        );
         assert!(calls.try_recv().is_err());
         sidecar::unregister_test_lane(name);
     }

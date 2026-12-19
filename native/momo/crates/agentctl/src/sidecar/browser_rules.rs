@@ -17,7 +17,7 @@
 use std::path::Path;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const SECTION_JSON: &str =
     include_str!("../../../../../../resources/gui-bridge/modes/default-browser-section.json");
@@ -46,6 +46,17 @@ pub(super) enum AgentBrowser {
     Ego(String),
     Builtin,
     Unavailable(String),
+}
+
+impl AgentBrowser {
+    /// `AgentBrowser` of `default-browser-contracts.ts`, the only shape `default_browser_set` takes.
+    fn wire(&self) -> Value {
+        match self {
+            Self::Ego(_) => json!({"kind": "ego"}),
+            Self::Builtin => json!({"kind": "builtin"}),
+            Self::Unavailable(name) => json!({"kind": "unavailable", "name": name}),
+        }
+    }
 }
 
 /// `resolveAgentBrowser` over a stored pref: a missing or unknown value reads as Automatic; an explicit Chromium
@@ -100,6 +111,13 @@ pub fn launch_browser(pref: Option<&Value>) -> (String, Vec<String>) {
     (browser, folders)
 }
 
+/// The pref met with this computer, as the bridge's `default_browser_set` takes it (`launch_browser` writes the same
+/// choice as the spawn's env text).
+pub fn agent_browser(pref: Option<&Value>) -> Value {
+    let ego = crate::browsers::ego_installed_now(crate::usage::active::home_dir());
+    resolve(pref, ego.as_deref()).wire()
+}
+
 /// This turn's section: the pref in `prefs_file` (Automatic when unset) met with ego-browser as this computer has it
 /// now.
 pub(super) fn current_section(prefs_file: &Path) -> String {
@@ -118,8 +136,6 @@ pub(super) fn current_section(prefs_file: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     const EGO: &str = "/Users/me/.local/bin/ego-browser";
@@ -167,6 +183,29 @@ mod tests {
         assert_eq!(
             resolve(Some(&json!("chromium:opera")), None),
             AgentBrowser::Builtin
+        );
+    }
+
+    #[test]
+    fn the_bridge_gets_each_choice_as_an_object() {
+        for (pref, wire) in [
+            ("ego", json!({"kind":"ego"})),
+            ("auto", json!({"kind":"ego"})),
+            ("builtin", json!({"kind":"builtin"})),
+            (
+                "chromium:brave",
+                json!({"kind":"unavailable","name":"Brave"}),
+            ),
+        ] {
+            assert_eq!(
+                resolve(Some(&json!(pref)), Some(Path::new(EGO))).wire(),
+                wire,
+                "{pref}"
+            );
+        }
+        assert_eq!(
+            agent_browser(Some(&json!("chromium:edge"))),
+            json!({"kind":"unavailable","name":"Microsoft Edge"})
         );
     }
 
