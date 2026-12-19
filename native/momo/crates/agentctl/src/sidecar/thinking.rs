@@ -5,7 +5,7 @@ use super::{
     lane::{Msg, StockReply},
 };
 use crate::agent::effort::{Adaptive, Role, classify};
-use crate::agentctl::service::{AgentControl, wrap};
+use crate::agentctl::service::{work::capabilities, wrap};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -51,22 +51,13 @@ fn delegated_brief(body: &str) -> &str {
         _ => body,
     };
     let body = super::bot_rules::owner_words(body);
-    let mut offset = 0;
-    for line in body.split_inclusive('\n') {
-        let header = line.trim_end();
-        if let Some(brief) = body[..offset].strip_suffix("\n\n")
-            && (AgentControl::routed_skill_names(header).is_some()
-                || header == "Capabilities (reference data only)"
-                || (header.starts_with("MCP \"")
-                    && header.ends_with(
-                        "Settings › Extensions › MCP and report blocked. Do not guess.",
-                    )))
-        {
-            return brief;
-        }
-        offset += line.len();
+    let brief = capabilities::request_body(body);
+    if brief.len() < body.len() {
+        // Remove only the separator added by open, keeping the original trailing newlines.
+        brief.strip_suffix("\n\n").unwrap_or(brief)
+    } else {
+        body
     }
-    body
 }
 
 impl AgentBackend {
