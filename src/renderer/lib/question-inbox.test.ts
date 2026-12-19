@@ -3,6 +3,7 @@ import type { Bot, Item } from "../../shared/bots";
 import type { Schedule } from "../../shared/schedules";
 import type { SessionSummary } from "../../shared/session-summary";
 import { useBotsStore } from "../stores/bots";
+import { useExtensionUiStore } from "../stores/extension-ui";
 import { useRemoteStore } from "../stores/remote";
 import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
@@ -213,11 +214,36 @@ describe("openQuestionInChat", () => {
 		if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
 		else (globalThis as Record<string, unknown>).window = previousWindow;
 		useTabsStore.setState({ tabs: [], activeTabId: null });
+		useExtensionUiStore.getState().clearAll();
 		useBotsStore.setState({ state: { bots: [], items: [] } });
 		useRemoteStore.getState().reset();
 		useUiStore.setState({ destination: "session" });
 		useToastStore.setState({ toasts: [] });
 		vi.restoreAllMocks();
+	});
+
+	it("selects only a still-pending question from the active pane before its tab is listed", async () => {
+		useTabsStore.setState({ tabs: [], activeTabId: "here" });
+		const ui = useExtensionUiStore.getState();
+		ui.pushRequest({ type: "extension_ui_request", id: "ask", method: "input", title: "Where?" });
+		const [ask] = questionRows({ bots: [], items: [] }, [], empty, 5000, t, {
+			tabId: "here",
+			...useExtensionUiStore.getState(),
+		});
+		if (ask?.source !== "ask") throw new Error("missing local question");
+		await openQuestionInChat({ ...ask, device: "peer" });
+		expect(useExtensionUiStore.getState().selectedRequestId).toBeNull();
+		useTabsStore.setState({ activeTabId: "other" });
+		await openQuestionInChat(ask);
+		expect(useExtensionUiStore.getState().selectedRequestId).toBeNull();
+
+		useTabsStore.setState({ activeTabId: "here" });
+		await openQuestionInChat(ask);
+		expect(useExtensionUiStore.getState().selectedRequestId).toBe("ask");
+
+		ui.removeRequest("ask");
+		await openQuestionInChat(ask);
+		expect(useExtensionUiStore.getState().selectedRequestId).toBeNull();
 	});
 
 	it.each(

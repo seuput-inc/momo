@@ -4,7 +4,7 @@ import { isOwnedLocalBotTab, openBotChat } from "../components/bots/bot-launch";
 import { botPageKey, openBotPage } from "../components/bots/bot-page";
 import { botChatHome } from "../components/bots/bot-view";
 import { botOfSession, isRegisteredBotSession, useBotsStore } from "../stores/bots";
-import { type ExtensionUiStore, useExtensionUiStore } from "../stores/extension-ui";
+import { type ExtensionUiStore, isUserBlockingRequest, useExtensionUiStore } from "../stores/extension-ui";
 import { selectInlineQuestion } from "../stores/inline-questions";
 import { sessionPathOptionsForDevice } from "../stores/remote";
 import { focusedSessionRuntime, sessionRuntimeStore } from "../stores/session-runtime-context";
@@ -51,9 +51,8 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 		!entry.ghost &&
 		entry.device === device &&
 		sameSessionPath(entry.sessionPath ?? unsavedSessionKey(entry.id), session.sessionPath, pathOptions);
-	const localTab = row.localTabId
-		? tabs.tabs.find(entry => entry.id === row.localTabId && ownsQuestion(entry))
-		: undefined;
+	const local = row.localTabId ? tabs.tabs.find(entry => entry.id === row.localTabId) : undefined;
+	const localTab = local && ownsQuestion(local) ? local : undefined;
 	const tab = localTab ?? tabs.tabs.find(ownsQuestion);
 	const localDesktop = !device && !webRuntime();
 	const bots = useBotsStore.getState().state.bots;
@@ -76,17 +75,27 @@ async function openSessionAsk(row: Extract<QuestionRow, { source: "ask" | "appro
 				? row.bot
 				: (bots.find(b => b.device === undefined && b.id === tab.botChatId) ?? authoritativeFallback)
 			: undefined;
-	if (localTab && row.requestId) {
+	// A pane can receive a question before its tab is listed. Never use this fallback for a reused or ghost tab.
+	const unlisted =
+		!local &&
+		!device &&
+		row.localTabId === tabs.activeTabId &&
+		session.sessionPath === unsavedSessionKey(row.localTabId);
+	if (row.localTabId && row.requestId && (localTab || unlisted)) {
 		const unownedBotTab =
 			localDesktop &&
 			(registeredBot !== undefined || unsavedLocalBot !== undefined) &&
 			!isOwnedLocalBotTab(localTab);
 		if (!unownedBotTab) {
 			const store =
-				sessionRuntimeStore<ExtensionUiStore>(localTab.id, "extensionUi") ??
-				(localTab.id === tabs.activeTabId && !focusedSessionRuntime() ? useExtensionUiStore : null);
+				sessionRuntimeStore<ExtensionUiStore>(row.localTabId, "extensionUi") ??
+				(row.localTabId === tabs.activeTabId && !focusedSessionRuntime() ? useExtensionUiStore : null);
+			if (unlisted) {
+				const ui = store?.getState();
+				if (!ui?.pendingRequests.some(req => req.id === row.requestId && isUserBlockingRequest(ui, req))) return;
+			}
 			store?.setState({ selectedRequestId: row.requestId });
-			await focusSessionTab(localTab.id);
+			await focusSessionTab(row.localTabId);
 			return;
 		}
 	}
