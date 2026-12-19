@@ -659,6 +659,9 @@ fn explicit_servers(text: &str) -> BTreeSet<&str> {
     for line in text.split(['\r', '\n', '\u{2028}', '\u{2029}']) {
         let mut previous = None;
         for raw in line.split(char::is_whitespace).filter(|s| !s.is_empty()) {
+            let quoted = ['`', '"', '\'']
+                .into_iter()
+                .any(|q| raw.starts_with(q) && raw.ends_with(q));
             let raw = raw.trim_matches(['`', '"', '\'', '(', ')']);
             let word = raw.trim_end_matches(['.', '!', '?', '。', '！', '？', ',', ';', ':']);
             let token = identifier(word.trim_matches(['`', '"', '\'', '(', ')']));
@@ -668,15 +671,21 @@ fn explicit_servers(text: &str) -> BTreeSet<&str> {
                 names.insert(name);
             }
             if token == "mcp"
-                && let Some(name) = previous
+                && let Some((name, quoted)) = previous
                 && explicit_name(name)
+                // After identifier() handles Figma의, a remaining particle
+                // usually belongs to prose (댓글의 MCP). Configured names
+                // are matched independently, even when unquoted.
+                && (quoted || !PARTICLES.iter().any(|p| name.ends_with(p)))
             {
                 names.insert(name);
             }
-            if previous == Some("mcp") && PRESETS.iter().any(|preset| preset == token) {
+            if let Some(("mcp", _)) = previous
+                && PRESETS.iter().any(|preset| preset == token)
+            {
                 names.insert(token);
             }
-            previous = (word.len() == raw.len()).then_some(token);
+            previous = (word.len() == raw.len()).then_some((token, quoted));
         }
     }
     names
@@ -846,6 +855,32 @@ mod tests {
             assert!(
                 warning(&[], &format!("Review onboarding.\n\n{suffix}")).is_none(),
                 "{suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn capabilities_korean_prose_before_mcp_is_not_an_install_request() {
+        for request in [
+            "카드 댓글의 MCP 이름 오인식 판정",
+            "댓글의 MCP의 이름을 확인해 줘",
+            "<momo-agent-message from=\"worker\">\n탭이 사라져도 MCP 연결 유지\n</momo-agent-message>",
+            "워커 보고: 재시작 후에도 MCP의 상태가 유지됩니다.",
+            "일반 문장에서 MCP를 설명해 줘",
+        ] {
+            assert_eq!(warning(&[], request), None, "{request}");
+        }
+
+        for (request, server) in [
+            ("댓글의 Figma MCP의 도구", "figma"),
+            ("사라져도 MCP github", "github"),
+            ("전환 후에도 mcp__한글__lookup 사용", "한글"),
+            ("`회의` MCP의 도구", "회의"),
+        ] {
+            let note = warning(&[], request).unwrap();
+            assert!(
+                note.contains(&format!("\"{server}\" [not_installed]")),
+                "{request}: {note}"
             );
         }
     }
