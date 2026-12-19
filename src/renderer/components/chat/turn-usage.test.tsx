@@ -244,9 +244,22 @@ const models = useModelStore.getInitialState();
 afterEach(() => {
 	settings.showTokenUsage = false;
 	models.availableModels = [];
+	models.model = null;
 });
 
 describe("TurnMeta", () => {
+	it("uses a paired tab's matching live model while its catalog is empty", () => {
+		const usage = { ...turn, provider: "fixture", model: "local-fixture", models: [] };
+		models.model = { provider: "fixture", id: "local-fixture", name: "Local fixture" } as typeof models.model;
+		expect(render(<TurnMeta usage={usage} />)).toContain(">Local fixture<");
+		expect(render(<TurnMeta usage={{ ...usage, provider: "other" }} />)).toContain(">local-fixture<");
+		expect(render(<TurnMeta usage={{ ...usage, model: "previous" }} />)).toContain(">previous<");
+		models.availableModels = [
+			{ provider: "fixture", id: "local-fixture", name: "Catalog name" },
+		] as typeof models.availableModels;
+		expect(render(<TurnMeta usage={usage} />)).toContain(">Catalog name<");
+	});
+
 	it("pairs a bare Gemini id with its mark and preserves the full id on hover", () => {
 		const html = render(<TurnMeta usage={{ ...turn, model: "gemini-4-neon", provider: "", models: [] }} />);
 		expect(html).toContain('data-provider-mark="gemini"');

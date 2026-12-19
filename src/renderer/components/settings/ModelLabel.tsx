@@ -8,12 +8,15 @@ import { useModelStore } from "../../stores/model";
 import { ProviderMark } from "./providers/ProviderMark";
 import { type CompactModelLabel, chatModelLabel } from "./providers/provider-marks";
 
-/** Live work and replies share a catalog lookup, falling back to the recorded id. */
+/** A paired tab can report its current model before its catalog arrives. */
 export function ChatModelLabel({ provider, id }: { provider: string; id: string }) {
-	const name = useModelStore(
-		state =>
-			state.availableModels.find(model => model.id === id && (provider === "" || model.provider === provider))?.name,
-	);
+	const name = useModelStore(state => {
+		const catalog = state.availableModels.find(
+			model => model.id === id && (provider === "" || model.provider === provider),
+		);
+		if (catalog) return catalog.name;
+		if (state.model?.id === id && state.model.provider === provider) return state.model.name;
+	});
 	const label = chatModelLabel(provider, name?.trim() || id);
 	return <ModelLabel provider={label.provider} label={label} title={label.title} />;
 }
