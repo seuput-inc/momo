@@ -4849,6 +4849,76 @@ describe("Sidebar device sections", () => {
 			},
 		);
 
+		async function nativeBotList() {
+			const omp = installMockOmp([]);
+			seedStores();
+			const bot = botOf({
+				id: "ada",
+				name: "Ada",
+				folder: "/managed/ada",
+				home: "thread_home",
+				sessions: ["thread_home", "thread_side"],
+			});
+			const { available } = useBotsFeature.getState();
+			onTestFinished(() => useBotsFeature.setState({ available }));
+			useBotsFeature.setState({ available: true });
+			useBotsStore.setState({ state: { bots: [bot], items: [] } });
+			useBotsView.getState().setOpen(bot.id, true);
+			await mount(<Sidebar />);
+			await act(() => vi.dynamicImportSettled());
+			return { omp, bot };
+		}
+
+		it("opens the selected saved native side chat on a phone through its bot (#881)", async () => {
+			setPhoneScreen();
+			const { omp, bot } = await nativeBotList();
+			const runtime = vi.spyOn(web, "webRuntime");
+			onTestFinished(() => {
+				runtime.mockRestore();
+			});
+			vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({ grants: () => [] });
+			await fire(
+				container.querySelector('[data-bot-chats="ada"] [data-session-path="thread_side"] button'),
+				"onClick",
+			);
+			expect(omp.tabs.spawn).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ sessionPath: "thread_side", botHome: { id: bot.id, rotate: false } }),
+			);
+			expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		});
+
+		it("does not add a tab: row during a native bot switch and keeps an unrelated unsaved chat (#881)", async () => {
+			const { bot } = await nativeBotList();
+			const tab = {
+				id: "moving",
+				cwd: bot.folder,
+				botChatId: bot.id,
+				kind: "agent" as const,
+				status: "starting" as const,
+				unreadDone: false,
+				accountId: "one",
+			};
+			act(() =>
+				useTabsStore.setState(({ tabs }) => ({
+					tabs: [...tabs, { ...tab, sessionPath: "thread_side" }, { ...tab, id: "fresh", title: "Separate" }],
+				})),
+			);
+			const paths = () =>
+				[...container.querySelectorAll('[data-bot-chats="ada"] [data-session-path]')].map(row =>
+					row.getAttribute("data-session-path"),
+				);
+			act(() =>
+				useTabsStore.getState().applyTabStatus({ ...tab, tabId: tab.id, accountId: "two", sessionPath: null }),
+			);
+			expect(paths().sort()).toEqual(["tab:fresh", "thread_side"]);
+			act(() =>
+				useTabsStore
+					.getState()
+					.applyTabStatus({ ...tab, tabId: tab.id, accountId: "two", sessionPath: "thread_next" }),
+			);
+			expect(paths().sort()).toEqual(["tab:fresh", "thread_side"]);
+		});
+
 		it("keeps a live Direct API bot chat and its working and approval badges in Bots with an owner catalog", async () => {
 			const omp = installMockOmp([]);
 			omp.sessions.listShared = async () => ({

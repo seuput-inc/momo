@@ -6,9 +6,10 @@
 import { Fragment, type ReactNode, useMemo } from "react";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
-import { findSessionTab, sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
+import { sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { profileScopedSessions } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
+import { findBotChatTab } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
 import { sessionDisplayTitle } from "../../lib/session-title";
 import { useSummaryMap } from "../../stores/hosted-sessions";
@@ -43,6 +44,7 @@ export function RemoteBotChats({
 	const pathOptions = useMemo(() => sessionPathOptionsForPlatform(platform), [platform]);
 	const { sessions } = useSessionList("global", bot.device, { read: online });
 	const tabs = useTabsStore(s => s.tabs);
+	const closedTabs = useTabsStore(s => s.closedTabs);
 	const summaries = useSummaryMap(bot.device, pathOptions);
 	const projects = useProjectList(bot.device, online);
 	// The host section's own rows and rule (`SidebarDevices` projects these with `sidebarBotProjection`), so a worker
@@ -52,14 +54,14 @@ export function RemoteBotChats({
 			botTree(
 				bot,
 				profileScopedSessions(sessions, projects),
-				{ ...botTreeFacts(projects), tabs, summaries },
+				{ ...botTreeFacts(projects), tabs, closedTabs, summaries },
 				pathOptions,
 			),
-		[bot, sessions, projects, pathOptions, tabs, summaries],
+		[bot, sessions, projects, pathOptions, tabs, closedTabs, summaries],
 	);
 	const home = chats.find(row => sameSessionPath(row.path, bot.home, pathOptions));
 	const render = (session: SessionInfo) => {
-		const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);
+		const tab = findBotChatTab(tabs, bot, session.path, pathOptions);
 		const { selected: active, current } = selectionOf(tab?.id);
 		const rename = renameField(session, tab?.id);
 		if (rename) return rename;
@@ -106,7 +108,7 @@ export function RemoteBotChats({
 				sidebar
 				onMenu={anchor => onMenu({ anchor, bot, session: null })}
 				modified={home?.modified}
-				selected={selectionOf(findSessionTab(tabs, bot.home, bot.device, pathOptions)?.id).selected}
+				selected={selectionOf(findBotChatTab(tabs, bot, bot.home, pathOptions)?.id).selected}
 			/>
 			{!homeOnly &&
 				chats.map(chat => (

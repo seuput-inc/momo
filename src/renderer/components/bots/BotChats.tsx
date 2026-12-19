@@ -8,8 +8,9 @@
 import { House, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useState } from "react";
 import type { Bot } from "../../../shared/bots";
-import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
+import { sameSessionPath } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
+import { findBotChatTab } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { sessionDisplayTitle } from "../../lib/session-title";
@@ -43,6 +44,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 	// A paired host's bot chats there: its chats are that host's sessions.
 	const { sessions, renameSession } = useSessionList("global", bot.device);
 	const tabs = useTabsStore(s => s.tabs);
+	const closedTabs = useTabsStore(s => s.closedTabs);
 	const [query, setQuery] = useState("");
 	const [renaming, setRenaming] = useState<{ path: string; name: string } | null>(null);
 	const { askDelete, deleteDialog } = useBotChatDelete();
@@ -54,9 +56,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const needle = query.trim().toLocaleLowerCase();
 	const showHome = t("bots.chats.home").toLocaleLowerCase().includes(needle);
 	const summaries = useSummaryMap(bot.device, pathOptions);
-	const { all } = botTree(bot, sessions, { tabs, summaries }, pathOptions);
+	const { all } = botTree(bot, sessions, { tabs, closedTabs, summaries }, pathOptions);
 	const home = all.find(session => isHome(session.path));
-	const homeTab = findSessionTab(tabs, homePath, bot.device, pathOptions);
+	const homeTab = findBotChatTab(tabs, bot, homePath, pathOptions);
 	const status = (tab: typeof homeTab) =>
 		tab && (
 			<Badge size="xs" variant={tab.status === "running" ? "accent" : "default"}>
@@ -180,7 +182,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 			) : (
 				chats.map(session => {
 					const title = sessionDisplayTitle(session, "") || t("bots.chats.untitled");
-					const tab = findSessionTab(tabs, session.path, bot.device, pathOptions);
+					const tab = findBotChatTab(tabs, bot, session.path, pathOptions);
 					if (renaming?.path === session.path)
 						return (
 							<Input

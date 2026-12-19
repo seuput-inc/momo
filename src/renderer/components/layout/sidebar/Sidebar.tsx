@@ -1032,14 +1032,26 @@ export function Sidebar({
 	// This computer's projects and its bots' trees by the one projection a paired device's section of it uses
 	// (`sidebarBotProjection`): a bot's folder is no project (its chats list under the bot in the Bots section), and a
 	// worker leaves its project only while the Bots section draws it under its bot's chat.
+	const closedTabs = useTabsStore(s => s.closedTabs);
 	const localBotFacts = useMemo<BotTreeFacts>(
 		() => ({
 			archived: archivedSessions,
+			tabs: profileTabs,
+			closedTabs,
+			summaries: summaryByPath,
 			...(projectList.gone ? { gone: projectList.gone } : {}),
 			...(projectList.botsRoot ? { botsRoot: projectList.botsRoot } : {}),
 			sessionParents,
 		}),
-		[archivedSessions, projectList.gone, projectList.botsRoot, sessionParents],
+		[
+			archivedSessions,
+			profileTabs,
+			closedTabs,
+			summaryByPath,
+			projectList.gone,
+			projectList.botsRoot,
+			sessionParents,
+		],
 	);
 	const botProjection = useMemo(
 		() =>
@@ -1252,12 +1264,10 @@ export function Sidebar({
 				? { ...session, cwd: recordedCwd }
 				: session;
 		const owner = tabForSession(session);
-		// Registered local bot chats route through the bot-chat entry point when unopened, dormant
-		// (`asleep`), or shared/hosted — even if that shared tab is currently active — so Main adjudicates
-		// ownership and gives them a dedicated bot lane. Unregistered sessions fall through to ordinary tab open.
-		const localBot =
-			reopened.device === undefined && !webRuntime() ? botOfSession(localBots, reopened.path) : undefined;
-		if (localBot && !isOwnedLocalBotTab(owner)) {
+		// The web host resolves a native bot ID through the bot service too. Ordinary spawn and
+		// switching an empty tab cannot claim a bot journal. Desktop also adjudicates shared/asleep tabs.
+		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
+		if (localBot && (webRuntime() ? !owner && isNativeSessionId(reopened.path) : !isOwnedLocalBotTab(owner))) {
 			logSelection(
 				{
 					list: "local",

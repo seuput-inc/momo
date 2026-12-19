@@ -235,6 +235,7 @@ const bot = z.object({
 	chatHome: optionalText,
 	legacyPeerRequest: optionalText,
 	sessions: texts,
+	sessionAliases: z.optional(z.record(text, text)),
 	paused: z.boolean(),
 	model: z.nullable(text),
 	autoApprove: z.boolean(),

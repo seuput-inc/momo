@@ -310,6 +310,26 @@ describe("a paired host's bot's chats", () => {
 	});
 	const projects = { projects: [], removed: [], worktrees: {} };
 
+	it("draws a proven worker in the bot folder once and keeps an independent chat there (#881)", () => {
+		const home = "thread_home";
+		const worker = row("thread_worker", "/bots/ada", { openedBySession: home, title: "Checks" });
+		const other = row("thread_other", worker.cwd, { title: worker.title });
+		const link = { session: worker.path, openedBySession: home };
+		const ada = bot("ada", {
+			device: "desk",
+			folder: worker.cwd,
+			home,
+			sessions: [home, other.path],
+			workerLinks: [link, link],
+		});
+		const rows = [row(home, worker.cwd, { title: "Checks home" }), worker, other];
+		const tree = botTree(ada, rows, {});
+		expect(tree.chats.map(chat => chat.path)).toEqual([home, other.path]);
+		expect(tree.children.get(home)).toEqual([worker]);
+		expect(tree.all.filter(chat => chat.path === worker.path)).toHaveLength(1);
+		expect(botTree(ada, rows, {}, undefined, "Checks").chats).toContain(worker);
+	});
+
 	it("keeps registered native side chats when the host catalog omits bots, and merges a journal by its view path", () => {
 		const ada = bot("ada", {
 			device: "desk",

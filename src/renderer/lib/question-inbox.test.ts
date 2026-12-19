@@ -7,6 +7,7 @@ import { useRemoteStore } from "../stores/remote";
 import { useTabsStore } from "../stores/tabs";
 import { useToastStore } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
+import * as web from "../web/runtime";
 import { type QuestionRow, questionRows } from "./question-inbox";
 import { groupQuestions, openQuestionInChat } from "./question-inbox-view";
 
@@ -217,6 +218,91 @@ describe("openQuestionInChat", () => {
 		useUiStore.setState({ destination: "session" });
 		useToastStore.setState({ toasts: [] });
 		vi.restoreAllMocks();
+	});
+
+	it.each([undefined, "peer"])(
+		"opens the exact registered native chat for a web or paired ask on %s (#881)",
+		async device => {
+			if (!device) {
+				vi.spyOn(web, "webRuntime");
+				vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({});
+			} else {
+				vi.spyOn(useRemoteStore, "getState").mockReturnValue({
+					...useRemoteStore.getState(),
+					state: {
+						...useRemoteStore.getState().state!,
+						hosts: [{ deviceId: device, name: "Desk", state: "online", platform: "darwin" }],
+					},
+				});
+			}
+			const path = "thread_side";
+			const target = { ...bot, device, sessions: [path] };
+			const [ask] = questionRows(
+				{ bots: [target], items: [] },
+				[{ device, summaries: [{ ...session, sessionPath: path }] }],
+				empty,
+				5000,
+				t,
+			);
+			const open = vi.fn(async () => null);
+			(globalThis as Record<string, unknown>).window = { omp: { tabs: { spawn: open } } };
+			await openQuestionInChat(ask!);
+			expect(open).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					sessionPath: path,
+					botHome: { id: bot.id, rotate: false },
+					...(device && { device }),
+				}),
+			);
+		},
+	);
+
+	it.each(["peer", undefined])(
+		"does not focus an unrelated tab on %s for a stale web question (#881)",
+		async device => {
+			vi.spyOn(web, "webRuntime");
+			vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({});
+			const path = "thread_side";
+			const target = { ...bot, sessions: [path] };
+			const [ask] = questionRows(
+				{ bots: [target], items: [] },
+				[{ summaries: [{ ...session, sessionPath: path }] }],
+				empty,
+				5000,
+				t,
+			);
+			if (ask?.source !== "approval") throw new Error("missing approval");
+			useTabsStore.setState({
+				tabs: [
+					{
+						id: "other",
+						status: "ready",
+						device,
+						cwd: bot.folder,
+						kind: "agent",
+						unreadDone: false,
+						sessionPath: device ? path : "thread_other",
+					},
+				],
+			});
+			const spawn = vi.fn(async () => null);
+			(globalThis as Record<string, unknown>).window = { omp: { tabs: { spawn, setActive: async () => true } } };
+			await openQuestionInChat({ ...ask, localTabId: "other" });
+			expect(spawn).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({ sessionPath: path, botHome: { id: bot.id, rotate: false } }),
+			);
+		},
+	);
+
+	it("keeps the web question of an ordinary native worker off bot chat IPC (#881)", async () => {
+		vi.spyOn(web, "webRuntime");
+		vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({});
+		const [ask] = questionRows({ bots: [bot], items: [{ ...item, session: "thread_worker" }] }, [], empty, 5000, t);
+		const spawn = vi.fn(async (_args: unknown) => null);
+		(globalThis as Record<string, unknown>).window = { omp: { tabs: { spawn } } };
+		await openQuestionInChat(ask!);
+		expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionPath: "thread_worker" }));
+		expect(spawn.mock.calls[0]?.[0]).not.toHaveProperty("botHome");
 	});
 
 	it("routes shared local bot tabs through Main openBotChat for both item and ask rows, while focusing owned live bot tabs directly", async () => {

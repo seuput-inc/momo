@@ -3,6 +3,7 @@ import { create } from "zustand";
 import type { Bot, BotsRequest, BotsState, ItemChangeRequest } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
 import { type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
+import { registeredBotPath } from "../lib/bot-session";
 import { translate } from "../lib/i18n";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
@@ -419,16 +420,11 @@ export function botNamed(bots: readonly Bot[], name: string, device?: string): B
 
 /** Whether `session` is one of `bot`'s registered chat paths (`home`, `chatHome`, or `sessions`). */
 export function isRegisteredBotSession(
-	bot: Pick<Bot, "home" | "chatHome" | "sessions">,
+	bot: Pick<Bot, "home" | "chatHome" | "sessions" | "sessionAliases">,
 	session: string | undefined | null,
 	options?: SessionPathMatchOptions,
 ): boolean {
-	return Boolean(
-		session &&
-			(sameSessionPath(bot.home, session, options) ||
-				sameSessionPath(bot.chatHome, session, options) ||
-				bot.sessions.some(candidate => sameSessionPath(candidate, session, options))),
-	);
+	return Boolean(session && registeredBotPath(bot, session, options));
 }
 
 /** The bot `session` (a session file on `device`, absent = this computer) is a chat of. */

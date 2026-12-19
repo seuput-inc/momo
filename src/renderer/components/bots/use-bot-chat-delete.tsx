@@ -2,8 +2,9 @@ import { useState } from "react";
 import type { Bot } from "../../../shared/bots";
 import { nativeDeleteTargetOf } from "../../../shared/native-session";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
+import { findBotChatTab, replacementChat } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
-import { syncBotFeed, useBotsStore } from "../../stores/bots";
+import { botOfSession, syncBotFeed, useBotsStore } from "../../stores/bots";
 import { summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
@@ -16,14 +17,17 @@ import { toastFailure } from "./bot-launch";
 
 export function isChatBusy(sessionPath: string, device: string | undefined): boolean {
 	const pathOptions = sessionPathOptionsForDevice(device);
-	const tab = findSessionTab(useTabsStore.getState().tabs, sessionPath, device, pathOptions);
+	const { tabs } = useTabsStore.getState();
+	const bot = botOfSession(useBotsStore.getState().state.bots, sessionPath, device, pathOptions);
+	const path = (bot && replacementChat(bot, sessionPath)) ?? sessionPath;
+	const tab = bot ? findBotChatTab(tabs, bot, path, pathOptions) : findSessionTab(tabs, path, device, pathOptions);
 	if (tab) {
 		if (tab.status === "running" || tab.compacting === true) return true;
 		const runtime = sessionRuntimeStore<SessionStore>(tab.id, "session")?.getState();
 		if (runtime?.isStreaming || runtime?.isCompacting) return true;
 	}
 	const summary = summariesOf(useHostedSessionsStore.getState(), device).find(entry =>
-		sameSessionPath(entry.sessionPath, sessionPath, pathOptions),
+		sameSessionPath(entry.sessionPath, path, pathOptions),
 	);
 	return summary?.status === "running" || !!summary?.ask;
 }

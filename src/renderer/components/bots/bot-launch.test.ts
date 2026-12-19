@@ -6,6 +6,7 @@ const tabsState = vi.hoisted(() => ({
 		kind: string;
 		cwd: string;
 		sessionPath?: string;
+		previousChatPaths?: readonly string[];
 		device?: string;
 		status?: string;
 		needsAccount?: boolean;
@@ -45,6 +46,47 @@ describe("openBotHome", () => {
 		tabsState.openTab.mockClear();
 		focusSessionTab.mockClear();
 		botsState.bots = [];
+	});
+
+	it("focuses the tab whose native ID changed while the bot list catches up (#881)", async () => {
+		const bot = { id: "b1", folder: "/bot", home: "thread_home", sessions: ["thread_home", "thread_side"] };
+		tabsState.tabs = [
+			{ id: "home", kind: "agent", cwd: bot.folder, sessionPath: "thread_new", previousChatPaths: [bot.home] },
+			{ id: "side", kind: "agent", cwd: bot.folder, previousChatPaths: ["thread_side"] },
+		];
+		expect(await openBotHome(bot)).toBe("home");
+		expect(await openBotChat(bot, "thread_side")).toBe("side");
+		expect(tabsState.openTab).not.toHaveBeenCalled();
+	});
+
+	it("finds a stale tab or reopens only the registered replacement on its host (#881)", async () => {
+		const bot = {
+			id: "b1",
+			device: "far",
+			folder: "/bot",
+			home: "thread_home",
+			sessions: ["thread_home", "thread_B"],
+			sessionAliases: { thread_A: "thread_B" },
+		};
+		tabsState.tabs = [{ id: "held", device: "far", kind: "agent", cwd: bot.folder, sessionPath: "thread_A" }];
+		expect(await openBotChat(bot, "thread_B")).toBe("held");
+		expect(tabsState.openTab).not.toHaveBeenCalled();
+		tabsState.tabs = [];
+		await openBotChat(bot, "thread_A");
+		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ sessionPath: "thread_B", device: "far", botHome: { id: "b1", rotate: false } }),
+		);
+	});
+
+	it("opens a paired worker under a bot chat as the worker itself (#881)", async () => {
+		const bot = { id: "b1", device: "far", folder: "/bot", home: "thread_home", sessions: ["thread_home"] };
+		await openBotChat(bot, "thread_worker");
+		expect(tabsState.openTab).toHaveBeenCalledExactlyOnceWith({
+			cwd: bot.folder,
+			kind: "agent",
+			sessionPath: "thread_worker",
+			device: "far",
+		});
 	});
 
 	it("focuses a paired bot's home tab already open without asking its host's homeChat", async () => {

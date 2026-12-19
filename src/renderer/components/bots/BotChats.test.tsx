@@ -10,6 +10,7 @@ import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-lis
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { BotChats } from "./BotChats";
+import { isChatBusy } from "./use-bot-chat-delete";
 
 function reactProps<T extends object>(node: Element | null): T {
 	if (!node) throw new Error("Missing element");
@@ -126,6 +127,221 @@ afterEach(async () => {
 	resetSessionListFeeds();
 	resetBotsForTest();
 	vi.unstubAllGlobals();
+});
+
+describe("native chat identity during a switch (#881)", () => {
+	const first = "thread_first";
+	const next = "thread_next";
+	const separate = "thread_manual";
+	const native = { ...bot, folder: "/bots/native", home: first, sessions: [first, separate] };
+	const tab = {
+		id: "moving",
+		cwd: native.folder,
+		kind: "agent",
+		status: "starting",
+		unreadDone: false,
+		sessionPath: first,
+		accountId: "one",
+	} as const;
+	const render = async (target: Bot) => {
+		await act(async () =>
+			root.render(
+				<I18nProvider>
+					<BotChats bot={target} />
+				</I18nProvider>,
+			),
+		);
+	};
+	const titles = () =>
+		[...document.querySelectorAll('[data-bot-chat="side"] [data-list-row-title]')].map(row => row.textContent);
+	const untitled = () => translate("bots.chats.untitled");
+	afterEach(() => useTabsStore.getState().reset());
+
+	it.each([undefined, "desk"])("keeps Home and independent chats across tab-first changes on %s", async device => {
+		const target = { ...native, device };
+		const status = (sessionPath: string, accountId: string) =>
+			useTabsStore.getState().applyTabStatus({
+				...tab,
+				tabId: tab.id,
+				device,
+				sessionPath,
+				accountId,
+				title: "Notes",
+			});
+		useTabsStore.setState({
+			tabs: [
+				{ ...tab, device, stripHidden: true },
+				{ ...tab, device, id: "manual", sessionPath: separate, title: "Notes" },
+			],
+		});
+		await render(target);
+		expect(titles()).toEqual(["Notes"]);
+		act(() => status(next, "two"));
+		expect(titles()).toEqual(["Notes"]);
+		const moved = { ...target, home: next, sessions: [next, separate] };
+		await render(moved);
+		expect(titles()).toEqual(["Notes"]);
+		act(() => status(first, "one"));
+		expect(titles()).toEqual(["Notes"]);
+		await render(target);
+		expect(titles()).toEqual(["Notes"]);
+		// Two explicitly registered conversations always win over an earlier change on the same tab.
+		await render({ ...target, sessions: [first, next, separate] });
+		expect(titles()).toEqual(["Notes", untitled()]);
+		expect(useTabsStore.getState().tabs.map(t => [t.id, t.stripHidden])).toEqual([
+			["moving", true],
+			["manual", undefined],
+		]);
+	});
+
+	it.each([undefined, "desk"])("keeps a side chat while its provisional ID is replaced on %s", async device => {
+		const pending = "momo-pending-123";
+		const target = { ...native, device, sessions: [first, pending, separate] };
+		useTabsStore.setState({ tabs: [{ ...tab, device, sessionPath: pending }] });
+		await render(target);
+		act(() =>
+			useTabsStore
+				.getState()
+				.applyTabStatus({ ...tab, device, tabId: tab.id, sessionPath: next, title: "Proposal" }),
+		);
+		expect(titles()).toEqual([untitled(), "Proposal"]);
+		await render({ ...target, sessions: [first, next, separate] });
+		expect(titles()).toEqual([untitled(), "Proposal"]);
+	});
+
+	it.each([undefined, "desk"])(
+		"does not turn a provisional ID into an extra chat when both IDs arrive on %s",
+		async device => {
+			const pending = "momo-pending-switch";
+			const manual = "momo-pending-separate";
+			const target = { ...native, device, sessions: [first, pending, next, manual] };
+			useTabsStore.setState({ tabs: [{ ...tab, device, sessionPath: pending }] });
+			await render(target);
+			// No evidence yet. The two empty sessions are independent.
+			expect(titles()).toHaveLength(3);
+			act(() =>
+				useTabsStore
+					.getState()
+					.applyTabStatus({ ...tab, tabId: tab.id, device, sessionPath: next, title: "Confirmed" }),
+			);
+			expect(titles()).toEqual([untitled(), "Confirmed"]);
+			await render({ ...target, home: pending });
+			expect(titles()).toEqual([untitled(), untitled()]);
+			await render({ ...target, home: next });
+			expect(titles()).toEqual([untitled(), untitled()]);
+		},
+	);
+
+	it.each([undefined, "desk"])("keeps the same Home across a file and a native backend on %s", async device => {
+		const stock = "/s/stock.jsonl";
+		const target = { ...native, device, home: stock, sessions: [stock, separate] };
+		useTabsStore.setState({ tabs: [{ ...tab, device, sessionPath: stock, backend: { kind: "omp" } }] });
+		await render(target);
+		act(() =>
+			useTabsStore.getState().applyTabStatus({
+				...tab,
+				tabId: tab.id,
+				device,
+				sessionPath: first,
+				accountId: "two",
+				backend: { kind: "provider_cli", provider: "codex" },
+			}),
+		);
+		expect(titles()).toEqual([untitled()]);
+		await render({ ...native, device });
+		act(() =>
+			useTabsStore
+				.getState()
+				.applyTabStatus({ ...tab, tabId: tab.id, device, sessionPath: stock, backend: { kind: "omp" } }),
+		);
+		expect(titles()).toEqual([untitled()]);
+	});
+
+	it("keeps a handoff through a missing path and lets a normal file switch stand alone", async () => {
+		const file = "/s/stock.jsonl";
+		const target = { ...native, home: file, sessions: [file, separate] };
+		useTabsStore.setState({ tabs: [{ ...tab, sessionPath: file, backend: { kind: "omp" } }] });
+		await render(target);
+		const change = (sessionPath: string | null, accountId: string, backend: SessionTab["backend"]) =>
+			act(() =>
+				useTabsStore
+					.getState()
+					.applyTabStatus({ ...tab, tabId: tab.id, sessionPath, accountId, backend, title: "Live" }),
+			);
+		const cli = { kind: "provider_cli", provider: "codex" } as const;
+		change(null, "two", cli);
+		change(first, "two", cli);
+		expect(titles()).toEqual([untitled()]);
+		await render(native);
+		change(null, "one", { kind: "omp" });
+		change(file, "one", { kind: "omp" });
+		expect(titles()).toEqual([untitled()]);
+		await render(target);
+		change("/s/other.jsonl", "one", { kind: "omp" });
+		expect(titles()).toEqual(["Live", untitled()]);
+	});
+
+	it.each([undefined, "desk"])(
+		"uses the host replacement when the feed arrives before its tab on %s",
+		async device => {
+			const status = { ...tab, device, title: "Notes" };
+			useTabsStore.setState({ tabs: [status] });
+			const target = { ...native, device, home: next, sessions: [next, separate] };
+			await render(target);
+			// A host without proof must not hide an independent chat.
+			expect(titles()).toEqual(["Notes", untitled()]);
+			const moved = { ...target, sessionAliases: { [first]: next } };
+			await render(moved);
+			expect(titles()).toEqual([untitled()]);
+			await render({ ...moved, home: separate });
+			expect(titles()).toEqual(["Notes"]);
+			act(() =>
+				useTabsStore
+					.getState()
+					.applyTabStatus({ ...tab, tabId: tab.id, device, sessionPath: next, title: "Notes" }),
+			);
+			expect(titles()).toEqual(["Notes"]);
+			const back = { ...native, device, home: separate, sessionAliases: { [next]: first } };
+			await render(back);
+			expect(titles()).toEqual(["Notes"]);
+			act(() =>
+				useTabsStore
+					.getState()
+					.applyTabStatus({ ...tab, tabId: tab.id, device, sessionPath: first, title: "Notes" }),
+			);
+			expect(titles()).toEqual(["Notes"]);
+		},
+	);
+
+	it("keeps the busy guard on the registered row while a running tab changes ID", () => {
+		useBotsStore.setState({ state: { bots: [native], items: [] } });
+		useTabsStore.setState({ tabs: [{ ...tab, sessionPath: separate }] });
+		useTabsStore
+			.getState()
+			.applyTabStatus({ ...tab, tabId: tab.id, sessionPath: next, accountId: "two", status: "running" });
+		expect(isChatBusy(separate, undefined)).toBe(true);
+		expect(isChatBusy(first, undefined)).toBe(false);
+	});
+
+	it("does not merge a new, unstarted chat with an older ID left on the same tab", async () => {
+		useTabsStore.setState({ tabs: [{ ...tab, unstarted: true }] });
+		await render(native);
+		act(() =>
+			useTabsStore.getState().applyTabStatus({ ...tab, tabId: tab.id, sessionPath: next, title: "Separate" }),
+		);
+		expect(titles()).toEqual(["Separate", untitled()]);
+	});
+
+	it.each([undefined, "desk"])("keeps the known title of a closed chat on its own device %s", async device => {
+		const target = { ...native, device, sessions: [first, separate, next] };
+		const closed = { ...tab, device, sessionPath: separate, title: "Release checklist" };
+		useTabsStore.setState({ tabs: [], closedTabs: [closed, { ...closed, device: "other", title: "Private" }] });
+		await render(target);
+		expect(titles()).toEqual([untitled(), "Release checklist"]);
+		await render({ ...target, sessions: [first, next], sessionAliases: { [separate]: next } });
+		expect(titles()).toEqual(["Release checklist"]);
+		expect(useTabsStore.getState().tabs).toEqual([]);
+	});
 });
 
 describe("BotChats delete guard", () => {
