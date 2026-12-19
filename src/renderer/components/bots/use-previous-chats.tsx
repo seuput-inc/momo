@@ -155,6 +155,7 @@ export function usePreviousChats() {
 							}}
 							leading={<History aria-hidden className="size-(--sc-icon-sm)" />}
 							title={chat.title || label}
+							meta={chat.title && label}
 							size="sm"
 							onClick={() => setChoices([chat])}
 						/>

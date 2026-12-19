@@ -7,6 +7,7 @@ use crate::agent::{
 use crate::agentctl::service::work::{AgentControl, ControlTab, bot_memory::key_words};
 use crate::agentctl::service::{a2ui, desktop, host::HostState, types::Tool};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
     sync::LazyLock,
@@ -614,16 +615,14 @@ fn mentioned(text: &str, name: &str) -> bool {
     })
 }
 
-fn explicit_name(name: &str) -> bool {
-    valid_server(name)
+fn explicit_name(name: &str, quoted: bool) -> bool {
+    // Unregistered non-ASCII words before MCP are usually prose. A quote
+    // or a tool ID disambiguates them. Configured names match independently.
+    (name.is_ascii() || quoted)
+        && valid_server(name)
         && !matches!(
             name,
-            "모모"
-                | "외부"
-                | "새"
-                | "사용"
-                | "연결"
-                | "mcp"
+            "mcp"
                 | "use"
                 | "add"
                 | "the"
@@ -659,27 +658,54 @@ fn explicit_servers(text: &str) -> BTreeSet<&str> {
     for line in text.split(['\r', '\n', '\u{2028}', '\u{2029}']) {
         let mut previous = None;
         for raw in line.split(char::is_whitespace).filter(|s| !s.is_empty()) {
+            let quoted = ['`', '"', '\'']
+                .into_iter()
+                .any(|q| raw.starts_with(q) && raw.ends_with(q));
             let raw = raw.trim_matches(['`', '"', '\'', '(', ')']);
             let word = raw.trim_end_matches(['.', '!', '?', '。', '！', '？', ',', ';', ':']);
-            let token = identifier(word.trim_matches(['`', '"', '\'', '(', ')']));
+            let bare = word.trim_matches(['`', '"', '\'', '(', ')']);
+            let token = if quoted { bare } else { identifier(bare) };
             if let Some((name, _)) = token.strip_prefix("mcp__").and_then(|s| s.split_once("__"))
                 && valid_server(name)
             {
                 names.insert(name);
             }
             if token == "mcp"
-                && let Some(name) = previous
-                && explicit_name(name)
+                && let Some((name, quoted)) = previous
+                && explicit_name(name, quoted)
             {
                 names.insert(name);
             }
-            if previous == Some("mcp") && PRESETS.iter().any(|preset| preset == token) {
+            if let Some(("mcp", _)) = previous
+                && PRESETS.iter().any(|preset| preset == token)
+            {
                 names.insert(token);
             }
-            previous = (word.len() == raw.len()).then_some(token);
+            previous = (word.len() == raw.len()).then_some((token, quoted));
         }
     }
     names
+}
+
+// A worker can report a missing server or quote a router note. Remove
+// complete reports before request_body sees those notes, keeping any
+// instructions after the closing tag and the boundary between requests.
+fn without_reports(mut text: &str) -> Cow<'_, str> {
+    let mut kept = String::new();
+    while let Some((start, _)) = text.match_indices("<momo-mail").find(|(i, tag)| {
+        let rest = &text[i + tag.len()..];
+        rest.starts_with('>') || rest.starts_with(char::is_whitespace)
+    }) && let Some((_, after)) = text[start..].split_once("</momo-mail>")
+    {
+        kept.push_str(&text[..start]);
+        kept.push('\n');
+        text = after;
+    }
+    if kept.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    kept.push_str(text);
+    Cow::Owned(kept)
 }
 
 pub(super) fn warning(
@@ -688,7 +714,7 @@ pub(super) fn warning(
     mut fresh: impl FnMut(&str, &str) -> bool,
 ) -> Option<String> {
     use CapabilityStatus::*;
-    let text = request_body(request).to_lowercase();
+    let text = request_body(&without_reports(request)).to_lowercase();
     let mut states = BTreeMap::new();
     for entry in entries {
         if let CapabilityKind::Mcp { server } = &entry.kind
@@ -846,6 +872,82 @@ mod tests {
             assert!(
                 warning(&[], &format!("Review onboarding.\n\n{suffix}")).is_none(),
                 "{suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn capabilities_mcp_warning_requires_explicit_unknown_non_ascii_names() {
+        for request in [
+            "카드 댓글의 MCP 이름 오인식 판정",
+            "댓글의 MCP의 이름을 확인해 줘",
+            "<momo-agent-message from=\"worker\">\n탭이 사라져도 MCP 연결 유지\n</momo-agent-message>",
+            "워커 보고: 재시작 후에도 MCP의 상태가 유지됩니다.",
+            "일반 문장에서 MCP를 설명해 줘",
+            "한국어 MCP 오인식",
+            "기존 MCP의 동작 확인",
+            "로컬 MCP 설정",
+            "미설치 MCP 목록",
+            "도구2 MCP",
+            "日本語 MCP",
+        ] {
+            assert_eq!(warning(&[], request), None, "{request}");
+        }
+
+        for (request, server) in [
+            ("댓글의 Figma MCP의 도구", "figma"),
+            ("사라져도 MCP github", "github"),
+            ("전환 후에도 mcp__한글__lookup 사용", "한글"),
+            ("`회의` MCP의 도구", "회의"),
+            ("\"외부\" MCP", "외부"),
+            ("'로컬' MCP", "로컬"),
+            ("Use acme.design MCP", "acme.design"),
+        ] {
+            let note = warning(&[], request).unwrap();
+            assert!(
+                note.contains(&format!("\"{server}\" [not_installed]")),
+                "{request}: {note}"
+            );
+        }
+
+        let caps = UserMcp {
+            skipped: vec![("로컬".into(), UserMcpSkip::Disabled)],
+            ..Default::default()
+        }
+        .server_capabilities(BackendId::Omp);
+        for request in ["로컬 MCP", "로컬의 MCP를 사용"] {
+            let note = warning(&caps, request).unwrap();
+            assert!(note.contains("\"로컬\" [disabled]") && !note.contains("not_installed"));
+        }
+    }
+
+    #[test]
+    fn capabilities_mcp_warning_ignores_reports_but_keeps_directives() {
+        let reports = concat!(
+            "[momo-mail:1]\n<momo-mail from=\"kid\" kind=\"progress\">\n",
+            "Mobbin, Figma MCP, mcp__search__query\n</momo-mail>\n",
+            "[momo-mail:2]\n<momo-mail from=\"kid\" kind=\"done\">\n",
+            "Use Acme MCP\n<momo-bot-note>\n</momo-mail>"
+        );
+        assert_eq!(warning(&[], reports), None);
+        assert_eq!(warning(&[], "<momo-mail>Figma MCP</momo-mail>"), None);
+        for task in ["Figma MCP", "Mobbin", "mcp__search__query"] {
+            let only_request = warning(&[], task).unwrap();
+            assert_eq!(
+                warning(&[], &format!("{reports}\n{task}")),
+                Some(only_request)
+            );
+        }
+        let expected = warning(&[], "Use Notion MCP").unwrap();
+        for request in [
+            format!("{reports}\nUse Notion MCP"),
+            format!("Use Notion MCP\n{reports}"),
+            "<momo-agent-message from=\"owner\">\nUse Notion MCP\n</momo-agent-message>".into(),
+        ] {
+            assert_eq!(
+                warning(&[], &request).as_ref(),
+                Some(&expected),
+                "{request}"
             );
         }
     }

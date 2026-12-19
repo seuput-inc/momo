@@ -10,9 +10,10 @@ import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { sessionDisplayTitle } from "../../../lib/session-title";
 import { performTabClose } from "../../../lib/tab-close";
-import { botChatReplaced, hasBotChatAlias, useBotsStore } from "../../../stores/bots";
+import { botChatReplaced, botChatSwitched, useBotsStore } from "../../../stores/bots";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { useTabsStore } from "../../../stores/tabs";
+import { toast } from "../../../stores/toast";
 import { isChatBusy, useBotChatDelete } from "../../bots/use-bot-chat-delete";
 import { previousChats, usePreviousChats } from "../../bots/use-previous-chats";
 import { ContextMenu, type ContextMenuAnchor, IconButton } from "../../common";
@@ -56,19 +57,18 @@ export interface ChatMenu {
 /** One menu for both computers' bot rows. A bot's folder, archive and ordering are not project actions. */
 export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => void) {
 	const t = useT();
-	const [menu, setMenu] = useState<(ChatMenu & { tabPath?: string }) | null>(null);
+	const [menu, setMenu] = useState<(ChatMenu & { tabPath?: string; tabId?: string }) | null>(null);
 	const previous = usePreviousChats();
 	const { askDelete, deleteDialog } = useBotChatDelete();
 
 	const open = (row: ChatMenu) => {
 		const { bot, session } = row;
 		const path = session?.path ?? bot.home;
-		if (!hasBotChatAlias(bot, path)) return setMenu(row);
 		// During a feed-first handoff the visible row can already be B while the tab still holds A.
 		const tab = findBotChatTab(useTabsStore.getState().tabs, bot, path, sessionPathOptionsForDevice(bot.device));
-		setMenu({ ...row, tabPath: tab?.sessionPath });
+		setMenu({ ...row, tabPath: tab?.sessionPath, tabId: tab?.id });
 	};
-	const renderMenu = ({ anchor, bot: clicked, session, tabPath }: NonNullable<typeof menu>) => {
+	const renderMenu = ({ anchor, bot: clicked, session, tabPath, tabId }: NonNullable<typeof menu>) => {
 		const { device } = clicked;
 		const bot = useBotsStore.getState().state.bots.find(row => row.id === clicked.id && row.device === device);
 		if (!bot) return null;
@@ -140,6 +140,14 @@ export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => 
 					...item,
 					onSelect: modifiers => {
 						setMenu(null);
+						const direct = sameSessionPath(tabPath, path, options);
+						if (path && botChatSwitched(clicked, path, direct ? tabId : undefined)) {
+							if (item.id === "session-rename") toast({ variant: "error", message: t("sidebar.renameFailed") });
+							else if (item.id === "session-delete")
+								toast({ variant: "error", message: t("bots.chats.deleteFailed") });
+							else if (item.id === "session-copy-title") item.onSelect(modifiers);
+							return;
+						}
 						item.onSelect(modifiers);
 					},
 				}))}

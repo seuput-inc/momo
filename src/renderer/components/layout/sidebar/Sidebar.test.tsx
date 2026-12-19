@@ -5284,6 +5284,46 @@ describe("Sidebar device sections", () => {
 			await flush();
 		}
 
+		it.each([false, true])("keeps a rejected sidebar draft for retry (paired=%s, #882)", async paired => {
+			const { omp, input, typeDraft } = await startDriftedRename(paired);
+			typeDraft();
+			omp.sessions.rename.mockRejectedValueOnce(new Error("offline"));
+			await blurRenameInput(input);
+			expect(draftInput() === input).toBe(true);
+			expect(draftInput()?.getAttribute("value")).toBe("Draft");
+			await commitRenameInput("Draft", "Saved");
+			expect(omp.sessions.rename).toHaveBeenCalledTimes(2);
+			expect(draftInput()).toBeNull();
+		});
+
+		async function startAutomaticTitle(omp: MockOmp) {
+			const pending = Promise.withResolvers<string | null>();
+			omp.rpc.commandForTab.mockImplementationOnce(async () => {
+				return {
+					type: "response",
+					command: "regenerate_session_title",
+					success: true,
+					data: { title: await pending.promise },
+				};
+			});
+			await fire(container.querySelector("[data-auto-title]"), "onClick");
+			return (title: string | null) => act(async () => pending.resolve(title));
+		}
+
+		it("a late automatic title cannot close another device's editor (#882)", async () => {
+			const { omp } = await startDriftedRename(true);
+			const finish = await startAutomaticTitle(omp);
+			await pressDraftKey("Escape");
+			act(() => sessionListFeed("global").store.setState({ sessions: LIST }));
+			await rightClick(rowFor("Session /work/alpha/one.jsonl"), 55, 76);
+			await fire(menuItem(translate("sidebar.rename")), "onClick");
+			const next = container.querySelector(".omp-sidebar-session-rename input")!;
+			typeDraftName(next);
+			await finish("Old reply");
+			expect(container.querySelector(".omp-sidebar-session-rename input") === next).toBe(true);
+			expect(next.getAttribute("value")).toBe("Draft");
+		});
+
 		it.each([false, true])(
 			"leaves a changed bot title alone on untouched blur (paired=%s, d6 #881)",
 			async paired => {
@@ -5356,6 +5396,33 @@ describe("Sidebar device sections", () => {
 				}>(input).onKeyDown({ key, preventDefault: vi.fn(), currentTarget: input }),
 			);
 		};
+
+		it.each(["blur", "Enter"])("does not submit a draft on %s during automatic naming (#882)", async via => {
+			const { omp, input, typeDraft } = await startDriftedRename(true);
+			typeDraft();
+			omp.sessions.rename.mockRejectedValueOnce(new Error("offline"));
+			const finish = await startAutomaticTitle(omp);
+			if (via === "blur") await blurRenameInput(input);
+			else await pressDraftKey(via);
+			expect(draftInput()?.getAttribute("value")).toBe("Draft");
+			await finish("Generated");
+			expect(omp.sessions.rename).not.toHaveBeenCalled();
+			expect(draftInput()).toBeNull();
+		});
+
+		it("allows retry of a rejected draft after automatic naming fails (#882)", async () => {
+			const { omp, input, typeDraft } = await startDriftedRename(false);
+			typeDraft();
+			omp.sessions.rename.mockRejectedValueOnce(new Error("offline"));
+			const finish = await startAutomaticTitle(omp);
+			await blurRenameInput(input);
+			await finish(null);
+			await pressDraftKey("Enter");
+			expect(draftInput()?.getAttribute("value")).toBe("Draft");
+			await pressDraftKey("Enter");
+			expect(omp.sessions.rename).toHaveBeenCalledTimes(2);
+			expect(draftInput()).toBeNull();
+		});
 
 		it.each([false, true])(
 			"retains a blocked bot draft and allows retry after the tab catches up (paired=%s, d4 #881)",
@@ -5482,6 +5549,26 @@ describe("Sidebar device sections", () => {
 					expect(menuItemLabels()).toContain(translate("sidebar.menu.closeSession"));
 					await fire(menuItem(translate("sidebar.menu.closeSession")), "onClick");
 					expect(omp.tabs.close).toHaveBeenCalledWith("t-bot-open", undefined, { rejectIfBusy: true });
+					expect(omp.sessions.delete).not.toHaveBeenCalled();
+				},
+			);
+
+			it.each(["menu", "confirm"])(
+				`blocks stale %s actions while the tab is ahead of the feed (paired=${paired}, #882)`,
+				async phase => {
+					const { w, omp } = await openAda(paired);
+					const old = w.botRows[1]!;
+					await rightClick(rowFor(old.title!), 55, 76);
+					if (phase === "confirm") await fire(menuItem(translate("common.delete")), "onClick");
+					act(() =>
+						useTabsStore.setState(({ tabs }) => ({
+							tabs: tabs.map(tab => (tab.id === "t-bot-open" ? { ...tab, sessionPath: "thread_new" } : tab)),
+						})),
+					);
+					if (phase === "confirm") await confirmRowDelete();
+					else await fire(menuItem(translate("common.delete")), "onClick");
+					expect(document.querySelector('[role="dialog"]')).toBeNull();
+					expect(omp.tabs.close).not.toHaveBeenCalled();
 					expect(omp.sessions.delete).not.toHaveBeenCalled();
 				},
 			);

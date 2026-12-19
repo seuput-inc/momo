@@ -8870,6 +8870,7 @@ export const ko: Record<string, string> = {
 	"bots.chats.untitled": "새 채팅",
 	"bots.chats.noMatch": "맞는 채팅이 없어요.",
 	"bots.chats.menu": "채팅 작업",
+	"bots.chats.noHistory": "이전 대화가 비어 있거나 기록 파일을 찾을 수 없어요.",
 	"bots.chats.previous": "이전 대화 보기",
 	"bots.chats.openChat": "열기",
 	"bots.chats.rename": "이름 바꾸기",

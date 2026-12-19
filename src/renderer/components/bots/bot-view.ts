@@ -620,7 +620,10 @@ function unlistedChat(bot: Bot, path: string, previous?: SessionInfo): RowSessio
 		path,
 		cwd: bot.folder,
 		device: bot.device,
-		title: previous?.title ?? null,
+		title:
+			bot.sessionTitles && Object.hasOwn(bot.sessionTitles, path)
+				? bot.sessionTitles[path]!
+				: (previous?.title ?? null),
 		autoTitle: previous?.autoTitle,
 		firstMessage: previous?.firstMessage ?? "",
 		messageCount: 0,
@@ -690,7 +693,7 @@ function buildBotTree<T extends RowSession>(
 			continue;
 		const chat = unlistedChat(bot, (tab && byTab.get(tab.id)) ?? tab?.sessionPath ?? path);
 		chat.id = tab?.sessionId ?? path;
-		chat.title = tab?.title || facts.summaries?.get(path)?.title || closedTitles.get(id) || null;
+		chat.title = tab?.title || facts.summaries?.get(path)?.title || chat.title || closedTitles.get(id) || null;
 		chat.liveTabId = tab?.id;
 		rows.set(id, chat);
 		all.push(chat);

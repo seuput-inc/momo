@@ -484,12 +484,16 @@ impl AgentControl {
         worker_items: &HashMap<String, WorkerItems>,
     ) -> Value {
         let profile = self.bots().profile().map(Path::to_owned);
-        // No old id may shadow a current chat of another bot.
-        let registered: HashSet<_> = bots
-            .iter()
-            .flat_map(|b| b.home.iter().chain(&b.sessions))
-            .cloned()
-            .collect();
+        // No old id may shadow a current chat. Never share a title across conflicting owners.
+        let mut registered = HashMap::new();
+        for (owner, bot) in bots.iter().enumerate() {
+            for id in bot.home.iter().chain(&bot.sessions) {
+                let entry = registered.entry(id.clone()).or_insert(Some(owner));
+                if *entry != Some(owner) {
+                    *entry = None;
+                }
+            }
+        }
         let bots_json: Vec<Value> = bots
             .into_iter()
             .map(|mut bot| {
@@ -528,7 +532,7 @@ impl AgentControl {
                             };
                             !old.is_empty()
                                 && !current.is_empty()
-                                && !registered.contains(old)
+                                && !registered.contains_key(old)
                                 && !deleted(old)
                                 && *ready.get_or_insert_with(|| {
                                     !deleted(current)
@@ -564,6 +568,29 @@ impl AgentControl {
                             .map(|pin| pin.path.as_str())
                             .or_else(|| live_sessions.first().map(|path| path.as_str()));
                         fields.insert("home".into(), json!(replacement));
+                    }
+                    // The ordinary catalog omits native bot chats. Resolve only registered
+                    // ids from this profile's journal headers, never scan transcripts.
+                    if let Some(profile) = profile.as_deref() {
+                        let home = fields.get("home").and_then(Value::as_str);
+                        let mut titles = serde_json::Map::new();
+                        for id in live_sessions {
+                            if home == Some(id.as_str())
+                                || registered[id].is_none()
+                                || !crate::schedules::rules::native_session_id(id)
+                                || id.starts_with("momo-journal:")
+                            {
+                                continue;
+                            }
+                            if let Some(title) =
+                                crate::sessions::bot_chat_journals(profile, &bot.folder, id).title
+                            {
+                                titles.insert(id.clone(), Value::String(title));
+                            }
+                        }
+                        if !titles.is_empty() {
+                            fields.insert("sessionTitles".into(), Value::Object(titles));
+                        }
                     }
                     if let Some(peer) = &peer_create {
                         let pending = if bot.home.is_none() {

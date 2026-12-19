@@ -154,6 +154,86 @@ async fn a_paired_worker_finishes_after_receipt_and_wakes_its_sleeping_bot_once(
 }
 
 #[tokio::test]
+async fn closed_bot_titles_survive_restart_only_for_owned_registered_ids() {
+    use crate::agent::{
+        BackendId, DirectApiProvider, ProviderCliKind, ResumeHandle,
+        journal::{JournalHeader, JournalStore},
+    };
+    let root = Scratch::new();
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..bot_files(&root)
+    };
+    let make = |state| rig_files(state, Caps::default(), &files, main_of(|_, _| None)).0;
+    let host = make(json!({}));
+    let store = JournalStore::new(root.0.join("agent-journals"));
+    let cli = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let api = BackendId::DirectApi(DirectApiProvider::OpenAi);
+    let direct = "direct:a39c920c-1d09-4789-a681-e44c2d110880";
+    let pending = "momo-pending-abc";
+    let mut bot = BotRecord {
+        id: "ada".into(),
+        name: "Ada".into(),
+        folder: root.0.display().to_string(),
+        home: Some("home".into()),
+        ..Default::default()
+    };
+    for (backend, id, title) in [
+        (cli, "home", "Home has a fixed name"),
+        (cli, "confirmed", "Saved title"),
+        (api, direct, "First request"),
+        (cli, pending, "Pending title"),
+        (cli, "foreign", "Wrong folder"),
+        (cli, "deleted", "Deleted chat"),
+        (cli, "hidden", "[momo-restart-turn]"),
+    ] {
+        let journal = ResumeHandle::new(backend, id).journal_id().unwrap();
+        let mut header = JournalHeader::new(journal, backend);
+        header.cwd = Some(if id == "foreign" {
+            root.0.join("another")
+        } else {
+            root.0.clone()
+        });
+        let key = if id == direct {
+            "firstPromptTitle"
+        } else {
+            header.metadata.insert("catalogNativeId".into(), id.into());
+            "sessionTitle"
+        };
+        header.metadata.insert(key.into(), title.into());
+        store.create_new(&header).unwrap();
+        bot.sessions.push(id.into());
+    }
+    host.bots().add(bot);
+    host.host.port().close();
+    drop(host);
+
+    let host = make(json!({"deleted":{"byPath":[{"path":"deleted","at":2.0}],"byId":{}}}));
+    let local = host
+        .items_query(json!({"protocol":2,"device":null,"action":"itemsFeed"}))
+        .await
+        .unwrap();
+    for snapshot in [local, peer_feed(&host, None), host.bots_state()] {
+        assert_eq!(
+            snapshot["bots"][0]["sessionTitles"],
+            json!({"confirmed":"Saved title", (direct):"First request", (pending):"Pending title"})
+        );
+    }
+    // A matching folder alone cannot settle a conflicting registration.
+    host.bots().add(BotRecord {
+        id: "other".into(),
+        name: "Other".into(),
+        folder: root.0.join("another").display().to_string(),
+        sessions: vec!["confirmed".into()],
+        ..Default::default()
+    });
+    for bot in host.bots_state()["bots"].as_array().unwrap() {
+        assert!(bot["sessionTitles"].get("confirmed").is_none());
+    }
+    host.host.port().close();
+}
+
+#[tokio::test]
 async fn switched_bot_only_publishes_an_open_or_saved_target() {
     use crate::agent::{BackendId, DirectApiProvider, journal::JournalStore};
     let root = Scratch::new();

@@ -48,6 +48,12 @@ describe("protocol 2 across host versions", () => {
 		expect(parseItemsV2Reply(feed, changed)).toEqual(changed);
 	});
 
+	it("keeps registered chat titles in a paired host seed (#882)", () => {
+		const seed = projectLegacyItemsV2(feed, old([]));
+		const changed = { ...seed, bots: [{ ...bot, sessions: ["thread_B"], sessionTitles: { thread_B: "계획 검토" } }] };
+		expect(parseItemsV2Reply(feed, changed)).toEqual(changed);
+	});
+
 	it("keeps known usage and drops new fields from snapshots, updates and live activity", () => {
 		const seed = projectLegacyItemsV2(feed, old([{ ...item(1), status: "working", usageTotal: 42 }]));
 		if (seed.kind !== "seed") throw new Error("expected seed");

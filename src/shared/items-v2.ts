@@ -228,14 +228,15 @@ const worker = z.object({
 	live: z.optional(workerLive),
 });
 // One damaged link in a saved seed must not discard the bot or the whole launch cache.
-const sessionAliases = z.transform((value: unknown): Record<string, string> | undefined => {
-	if (!value || typeof value !== "object" || Array.isArray(value)) return;
-	return Object.fromEntries(
-		Object.entries(value).filter(
-			([from, to]) => sessionKey.safeParse(from).success && sessionKey.safeParse(to).success,
-		),
-	);
-});
+const sessionMap = (valueSchema: typeof sessionKey | typeof text) =>
+	z.transform((value: unknown): Record<string, string> | undefined => {
+		if (!value || typeof value !== "object" || Array.isArray(value)) return;
+		return Object.fromEntries(
+			Object.entries(value).filter(
+				([from, to]) => sessionKey.safeParse(from).success && valueSchema.safeParse(to).success,
+			),
+		);
+	});
 const bot = z.object({
 	id: key,
 	name: text,
@@ -244,7 +245,8 @@ const bot = z.object({
 	chatHome: optionalText,
 	legacyPeerRequest: optionalText,
 	sessions: texts,
-	sessionAliases: z.optional(sessionAliases),
+	sessionAliases: z.optional(sessionMap(sessionKey)),
+	sessionTitles: z.optional(sessionMap(text)),
 	paused: z.boolean(),
 	model: z.nullable(text),
 	autoApprove: z.boolean(),

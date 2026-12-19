@@ -750,14 +750,36 @@ pub(crate) fn bot_journal_resume(profile: &Path, reference: &str) -> Option<Resu
 pub(crate) struct BotChatJournals {
     pub(crate) owned: Vec<ResumeHandle>,
     pub(crate) foreign: bool,
+    /// Only an unambiguous journal may name a registered chat.
+    pub(crate) title: Option<String>,
+}
+
+fn bot_chat_header_matches(
+    header: &JournalHeader,
+    backend: BackendId,
+    id: &str,
+    folder: &str,
+) -> bool {
+    header.backend == backend
+        && header.version == JOURNAL_FORMAT_VERSION
+        && header
+            .metadata
+            .get("catalogNativeId")
+            .is_none_or(|native| native == id)
+        && header
+            .cwd
+            .as_deref()
+            .and_then(Path::to_str)
+            .is_some_and(|cwd| crate::agentctl::runtime::same_bot_cwd(cwd, folder))
 }
 
 pub(crate) fn bot_chat_journals(profile: &Path, folder: &str, id: &str) -> BotChatJournals {
     let store = JournalStore::new(profile.join("agent-journals"));
     let mut owned = Vec::new();
-    // Each journal file the id names, and whether a backend verified it as the chat's. The Direct API
-    // providers share one file name, so only the provider its header names verifies it.
-    let mut named: HashMap<String, bool> = HashMap::new();
+    let mut title = None;
+    // Read each header once. All Direct API providers name the same file, but only
+    // the provider its header names verifies it.
+    let mut named = HashMap::new();
     for &backend in crate::agent::registry::DEFAULT_PREFERENCE_ORDER {
         if matches!(backend, BackendId::DirectApi(_)) != id.starts_with("direct:") {
             continue;
@@ -765,28 +787,17 @@ pub(crate) fn bot_chat_journals(profile: &Path, folder: &str, id: &str) -> BotCh
         let Some(journal) = AdapterRegistry::journal_id(backend, id) else {
             continue;
         };
-        let header = match store.header(&journal) {
-            Ok(None) => continue,
-            Ok(Some(header)) => Some(header),
-            Err(_) => None,
-        };
-        let verified = named.entry(journal).or_insert(false);
-        let Some(header) = header.filter(|header| {
-            header.backend == backend
-                && header.version == JOURNAL_FORMAT_VERSION
-                && header
-                    .metadata
-                    .get("catalogNativeId")
-                    .is_none_or(|native| native == id)
-                && header
-                    .cwd
-                    .as_deref()
-                    .and_then(Path::to_str)
-                    .is_some_and(|cwd| crate::agentctl::runtime::same_bot_cwd(cwd, folder))
-        }) else {
+        let (read, verified) = named
+            .entry(journal)
+            .or_insert_with_key(|journal| (store.header(journal), false));
+        let Ok(Some(header)) = read else {
             continue;
         };
+        if !bot_chat_header_matches(header, backend, id, folder) {
+            continue;
+        }
         *verified = true;
+        title = header.display_title().cloned();
         let mut handle = ResumeHandle::new(backend, id);
         handle.cwd = Some(folder.into());
         if let Some(account) = header.metadata.get("accountId") {
@@ -794,8 +805,12 @@ pub(crate) fn bot_chat_journals(profile: &Path, folder: &str, id: &str) -> BotCh
         }
         owned.push(handle);
     }
+    let foreign = named
+        .values()
+        .any(|(read, verified)| !verified && !matches!(read, Ok(None)));
     BotChatJournals {
-        foreign: named.values().any(|verified| !verified),
+        title: title.filter(|_| !foreign && owned.len() == 1),
+        foreign,
         owned,
     }
 }
@@ -945,6 +960,60 @@ pub(super) struct DeletedJournal {
     pub(super) pending_journal_ref: Option<String>,
 }
 
+/// A promotion normally retires the old file. A missing file can also mean
+/// another bot registered a new chat or wrote it on a different backend.
+/// Check the registry in both directions before following the alias.
+fn verified_pending_alias<'a>(
+    store: &JournalStore,
+    header: &'a JournalHeader,
+) -> Option<(&'a str, String, String)> {
+    let (pending, reference, id) = pending_alias(header)?;
+    let profile = store.root().parent()?;
+    let records = BotStorage::records_at(&profile.join("bots.json"))?;
+    let mut owners = records.iter().filter(|bot| bot.has_session(pending));
+    if let Some(owner) = owners.next() {
+        let folder = header.cwd.as_deref()?.to_str()?;
+        let confirmed = header.metadata.get("catalogNativeId")?;
+        if owners.next().is_some()
+            || !crate::agentctl::runtime::same_bot_cwd(folder, &owner.folder)
+            || records
+                .iter()
+                .any(|bot| bot.id != owner.id && bot.has_session(confirmed))
+        {
+            return None;
+        }
+        let journals = bot_chat_journals(profile, folder, pending);
+        if journals.foreign
+            || journals
+                .owned
+                .iter()
+                .any(|old| old.backend != header.backend)
+        {
+            return None;
+        }
+    }
+    if let Some(old) = store.header(&id).ok()? {
+        let folder = header.cwd.as_deref()?.to_str()?;
+        if !bot_chat_header_matches(&old, header.backend, pending, folder)
+            || old
+                .metadata
+                .get("accountId")
+                .is_some_and(|account| header.metadata.get("accountId") != Some(account))
+        {
+            return None;
+        }
+    } else if !store
+        .path_for(&id)
+        .ok()?
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        // A link or unreadable header is not evidence of a retired file.
+        return None;
+    }
+    Some((pending, reference, id))
+}
+
 /// A worker may have closed on the provisional id just as its CLI committed
 /// the named journal. Only follow a unique, same-backend promotion whose native
 /// id independently derives the journal filename.
@@ -969,7 +1038,11 @@ pub(super) fn promotion(
         };
         let backend = header.backend;
         if expected.is_some_and(|expected| expected != backend)
-            || pending_alias(&header).is_none_or(|(old, _, _)| old != pending)
+            || header
+                .metadata
+                .get("previousPendingId")
+                .is_none_or(|old| old != pending)
+            || verified_pending_alias(&store, &header).is_none()
         {
             continue;
         }
@@ -1011,7 +1084,7 @@ fn delete_with_aliases(
     });
     let pending = header
         .as_ref()
-        .and_then(pending_alias)
+        .and_then(|header| verified_pending_alias(store, header))
         .map(|(native, reference, pending_id)| {
             store.delete_with_header(&pending_id, Some(backend), source)?;
             Ok::<_, crate::agent::AgentError>((native.to_owned(), reference))
@@ -1867,6 +1940,45 @@ mod tests {
                 .is_err()
         );
         assert_eq!(title(), "User name");
+    }
+
+    #[test]
+    fn deleting_a_bot_chat_preserves_another_bots_pending_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        // SQLite's NOFOLLOW also rejects the macOS /var symlink.
+        let root = &dir.path().canonicalize().unwrap();
+        let store = JournalStore::new(root.join("agent-journals"));
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let pending = "momo-pending-bot-fixture";
+        let confirmed = "550e8400-e29b-41d4-a716-446655440257";
+        let old_id = cli_journal_id(backend, pending);
+        let mut old = JournalHeader::new(&old_id, backend);
+        old.cwd = Some(root.join("bots/other"));
+        store.create_new(&old).unwrap();
+        let id = cli_journal_id(backend, confirmed);
+        let mut chat = JournalHeader::new(&id, backend);
+        chat.cwd = Some(root.join("bots/helper"));
+        chat.metadata
+            .insert("catalogNativeId".into(), confirmed.into());
+        chat.metadata
+            .insert("previousPendingId".into(), pending.into());
+        store.create_new(&chat).unwrap();
+        let history = crate::agent::prompt_history::Store::open(
+            &root.join(crate::agent::prompt_history::FILE),
+        )
+        .unwrap();
+        history.record("keep", None, Some(pending), 1.0).unwrap();
+
+        // A delete requested by the provisional id must not redirect to the other bot either.
+        let redirect = promoted_native(root, backend, pending).unwrap();
+        let deleted =
+            delete_with_aliases(&store, &id, backend, JournalDeleteSource::Store, None).unwrap();
+        assert!(!store.path_for(&id).unwrap().exists());
+        assert_eq!(store.header(&old_id).unwrap(), Some(old));
+        assert!(redirect.is_none());
+        assert!(deleted.pending_native_id.is_none());
+        assert!(deleted.pending_journal_ref.is_none());
+        assert_eq!(history.recent(10, None).unwrap()[0].prompt, "keep");
     }
 
     #[test]

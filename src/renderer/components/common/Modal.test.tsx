@@ -91,6 +91,35 @@ describe("Modal", () => {
 		expect(document.getElementById(titleId ?? "")?.textContent).toBe("Handoff");
 	});
 
+	it("wraps Shift+Tab from Close to the last visible tab stop (#882)", async () => {
+		vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+			activeElement = this;
+		});
+		await mount(
+			<Modal open onClose={() => {}} title="Previous chat">
+				<button type="button" data-last>
+					Retry
+				</button>
+				<button type="button" tabIndex={-1}>
+					Off list
+				</button>
+				<div hidden>
+					<button type="button">Hidden</button>
+				</div>
+				<button type="button" inert>
+					Inert
+				</button>
+			</Modal>,
+		);
+		document.querySelector<HTMLElement>("[data-dialog-close]")!.focus();
+		const event = Object.assign(new Event("keydown", { bubbles: true, cancelable: true }), {
+			key: "Tab",
+			shiftKey: true,
+		});
+		document.dispatchEvent(event);
+		expect(activeElement === document.querySelector("[data-last]")).toBe(true);
+	});
+
 	it("registers focus and Escape when an initially closed dialog opens", async () => {
 		const close = vi.fn();
 		vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
