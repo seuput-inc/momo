@@ -4,7 +4,7 @@
  * section decided by the packaged gating rules (`modes/pstack-core.ts`, imported by the fake, not copied):
  * - on by default: the spawn carries the pack root, the skill list shows the pstack skills (hidden from the model's
  *   list, readable by `skill://`), no stock-named `tdd`/`teach`, and a Code session's main agent has the section;
- * - an Autopilot run leaves the full section out; Solo delegation flips its delegation paragraph;
+ * - Solo delegation flips its delegation paragraph;
  * - the switch off (pref `pstack`): no pack root, no pstack skills, no section;
  * - the ECC pack (`resources/momo-builtin/ecc`) rides its own switch (pref `ecc`): its root and its listed index skill
  *   with every other ECC skill hidden, gone when off. What the real omp does with that root is
@@ -17,8 +17,7 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { z } from "zod";
 import { AGENT_POWERS_MIGRATION_PREF, AGENT_POWERS_MIGRATION_VERSION } from "../src/shared/agent-control";
-import { cleanupAp, command, launchAp, mainTab, makeApProfile, startRun, waitForStatus } from "./autopilot-harness";
-import { exitApp, launchApp, recordsOfType } from "./harness";
+import { command, exitApp, launchApp, recordsOfType } from "./harness";
 
 const Inspected = z.object({ entries: z.array(z.object({ id: z.string(), label: z.string() })) });
 const EntryText = z.object({ text: z.string() });
@@ -110,7 +109,6 @@ test("on by default: the pack loads, its skills are listed, a Code session's mai
 		expect(section).toContain("<pstack>");
 		expect(section).toContain("## Routing gate");
 		expect(section).toContain("skill://poteto-mode/playbooks/bug-fix.md");
-		expect(section).not.toContain("<pstack-autopilot>");
 	} finally {
 		await exitApp(app);
 	}
@@ -146,26 +144,6 @@ test("the switch off: no pack root, no pstack skills, no section", async () => {
 		expect(await sectionOf(page, tab)).toBeUndefined();
 	} finally {
 		await exitApp(app);
-	}
-});
-
-test("an Autopilot run gets the condensed section, never the full one", async () => {
-	test.setTimeout(180_000);
-	const profile = await makeApProfile({ script: { cycleMs: 60_000 }, env: { MOMO_TEST_PSTACK: "1" } });
-	const { app, page } = await launchAp(profile);
-	try {
-		const main = await mainTab(page);
-		const before = await sectionOf(page, main);
-		expect(before).toContain("<pstack>");
-		const run = await startRun(page, main);
-		await waitForStatus(page, run, status => status.active === true, "the run is active");
-		const section = await sectionOf(page, run);
-		expect(section).toContain("<pstack-autopilot>");
-		expect(section).toContain("HARD LIMITS outrank");
-		expect(section).not.toContain("## Routing gate");
-	} finally {
-		await exitApp(app);
-		await cleanupAp(profile);
 	}
 });
 

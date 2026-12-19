@@ -8,7 +8,7 @@
  * Model: formal/checkout-claims (TLA+, every interleaving of these events with main's pass; `.momo/skills/
  * checkout-claims-verify`). Property test: src/main/checkout-claims.test.ts. Pure: no omp import, so main bundles it.
  */
-import { isInside, normalizePath } from "./autopilot-guard-core";
+import { isInside, normalizePath } from "./checkout-effects";
 import type { CheckoutStatus } from "./checkout-peers-contracts";
 
 /** The most claims a session holds (a long session with no company never has them retired). */

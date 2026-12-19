@@ -28,7 +28,6 @@ import { cx, formatAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { openExternal } from "../../../lib/open-external";
 import { useTabRpc } from "../../../lib/tab-rpc";
-import { useUiStore } from "../../../stores/ui";
 import {
 	Button,
 	type ContextMenuItem,
@@ -154,13 +153,6 @@ export function CommitHistory({ sourceSelector }: { sourceSelector?: ReactNode }
 		fetcher: () => unwrapRpc<RpcGitLog>(rpc.command(logCmd()), t("rpc.failed")),
 		deps: [rpc, applied, branch, refresh],
 	});
-
-	const focusCommit = useUiStore(state => state.changesFocusCommit);
-	useEffect(() => {
-		if (!focusCommit || !log) return;
-		setSelected(log.commits.find(entry => entry.sha.startsWith(focusCommit))?.sha ?? focusCommit);
-		useUiStore.getState().setChangesFocusCommit(null);
-	}, [focusCommit, log]);
 
 	useEffect(() => {
 		const timer = setTimeout(() => setApplied(query.trim()), 250);

@@ -11,7 +11,7 @@
 //! rules read it there (`pool::feed_remote`: status with its turn, the host's run, the asks a re-attach re-sends with
 //! their kinds, `shownElsewhere`, `viewEnded`, `sessionDeleted`, the stream and its page sends, and every other event
 //! main's pool once fed from `RemoteSidecar`). Only then is main told (`remote.tab.out`), so main's own readers of a
-//! tab (`ipc.ts`, the summaries, autopilot, the host-tool executor) hear it after the pool did, as a lane's: main's
+//! tab (`ipc.ts`, the summaries, the host-tool executor) hear it after the pool did, as a lane's: main's
 //! copy of the stream is what main reads of a lane's ([`crate::remote::events::slim::main_copy`]). Main keeps a thin client per tab
 //! (`src/main/remote/core-remote-tab.ts`) that mirrors the tab's state from those messages and sends its calls here.
 //!

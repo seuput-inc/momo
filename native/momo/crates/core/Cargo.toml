@@ -23,8 +23,6 @@ momo-base = { path = "../base" }
 # The remote devices and the web edge, re-exported the same way (`lib.rs`); the hooks they ask for are set in
 # `server::registry`.
 momo-remote = { path = "../remote" }
-# Autopilot's runs, re-exported the same way.
-momo-autopilot = { path = "../autopilot" }
 # ai-memory, memory care, the stock helper, SSH, VMs and the rest of `crates/services`, re-exported the same way.
 momo-services = { path = "../services" }
 # The agents, their accounts, processes, preferences and memory (`crates/agent`), re-exported the same way; the hooks
@@ -89,7 +87,6 @@ libc = "0.2"
 momo-remote = { path = "../remote", features = ["test-support"] }
 # The test hooks and helpers of the lower layer this crate's own tests use.
 momo-base = { path = "../base", features = ["test-support"] }
-momo-autopilot = { path = "../autopilot", features = ["test-support"] }
 momo-services = { path = "../services", features = ["test-support"] }
 momo-agent = { path = "../agent", features = ["test-support"] }
 momo-agentctl = { path = "../agentctl", features = ["test-support"] }

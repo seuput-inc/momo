@@ -1,6 +1,6 @@
 /**
  * Momo's own per-turn system-prompt sections (reply language, profile, reply style, visuals, pstack, ECC, the
- * checkout and Autopilot rules, …). Stock keeps what `before_agent_start` added only while a turn runs (its per-turn
+ * shared checkout rules, …). Stock keeps what `before_agent_start` added only while a turn runs (its per-turn
  * override is dropped when the turn ends, and a rebuild of the base prompt replaces it), so `session.systemPrompt`
  * lacks them before the first turn and again after a rebuild.
  *

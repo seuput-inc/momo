@@ -21,7 +21,7 @@
 			"variant"
 		],
 		"excluded": {
-			"afk": "an unattended hours-long run that commits to a local branch and leaves a report is Autopilot (and pstack's autonomous-run playbook); a second unattended runner would skip Autopilot's guard, board and permissions.",
+			"afk": "pstack's autonomous-run playbook covers unattended work.",
 			"upskill": "mining past sessions for skills, hooks and automations is ai-memory's learning (memory_auto_improve, consolidation); it also reads Claude Code and Codex transcript folders (~/.claude/projects, ~/.codex), not omp's ~/.omp/agent/sessions."
 		},
 		"otherSources": {

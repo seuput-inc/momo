@@ -77,7 +77,7 @@ export const useProjectOrigins = create<ProjectOriginsState>((set, get) => {
 				.catch(() => {
 					// No answer is not "git cannot place it": a null would read a worktree as a removed folder (the sidebar
 					// hides those rows) until the folder list changed. Keep what was known and ask again by itself
-					// (nightly 39536816829: a phone whose host restarted showed its Autopilot children as bare folders).
+					// (nightly 39536816829: a phone whose host restarted showed linked worktrees as bare folders).
 					if (!batch.some(current)) return;
 					const timer = setTimeout(() => {
 						retries.delete(timer);

@@ -192,9 +192,6 @@ fn offered() {
     );
     assert_eq!(armed(), Vec::<u64>::new());
     assert!(world(|w| w.listeners.is_empty()));
-    let settled = items("goalSettled");
-    assert_eq!(settled.len(), 1);
-    assert_eq!(settled[0]["outcome"], "none");
 }
 
 #[tokio::test]
@@ -294,11 +291,6 @@ async fn a_tab_moved_during_the_pause_is_not_started_again() {
     assert!(world(|w| w.commands.is_empty()));
     assert!(items("continuationFailed").is_empty());
     assert!(items("setCutOff").is_empty());
-    let settled: Vec<Value> = items("goalSettled")
-        .into_iter()
-        .map(|item| item["outcome"].clone())
-        .collect();
-    assert_eq!(settled, ["cancelled"]);
     assert_eq!(armed(), Vec::<u64>::new());
     assert!(world(|w| w.listeners.is_empty()));
 }

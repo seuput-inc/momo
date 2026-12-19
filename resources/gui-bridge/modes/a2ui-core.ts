@@ -572,8 +572,8 @@ export function a2uiErrorText(errors: readonly A2uiError[]): string {
 }
 
 /**
- * Why nobody can press an event button in this session, or undefined when someone can. An unattended run (Autopilot
- * turns `ask` off) or a session without a window would leave the call waiting forever.
+ * Why nobody can press an event button in this session, or undefined when someone can. A session without `ask` or
+ * without a window would leave the call waiting forever.
  */
 export function a2uiUnanswerable(activeTools: readonly string[], canAsk: boolean): A2uiError | undefined {
 	const why = !activeTools.includes("ask")

@@ -8,7 +8,6 @@
  */
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { guard } from "./health";
-import { autopilotRunning } from "./modes/autopilot-core";
 import { getLatestTodoPhasesFromEntries, getLatestTodoSnapshotIdentity } from "./omp/pi-coding-agent/tools/todo";
 import { staleTodoMessage, type TodoStaleEntry, todoStaleness } from "./todo-stale-core";
 
@@ -19,7 +18,6 @@ export function install(pi: ExtensionAPI): void {
 		const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
 		if (!session?.getActiveToolNames().includes("todo")) return undefined;
 		const branch = ctx.sessionManager.getBranch();
-		if (autopilotRunning(branch)) return undefined;
 		const stale = todoStaleness({
 			branch: branch as readonly TodoStaleEntry[],
 			snapshotId: getLatestTodoSnapshotIdentity(branch)?.sourceEntryId,

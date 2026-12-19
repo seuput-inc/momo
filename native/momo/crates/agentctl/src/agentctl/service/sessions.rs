@@ -2,7 +2,7 @@
 //!
 //! Owns these TypeScript methods (service.ts): `#list`, `#listStored`, `#storedStep`, `#paceOf`, `#currentRow`,
 //! `#sessionSummary`, `#result`, `#resultUntil`, `#read` and `#readStored` here; `#openCommands`, `#resolveModel`,
-//! `#openMany`, `#openOne`, `#openText`, `#ensureStarted` and the public `openSessions` in `open`; `#stop`,
+//! `#openMany`, `#openOne`, `#openText`, `#ensureStarted` in `open`; `#stop`,
 //! `#stopStored`, `#personTurn`, `#abort`, `#within`, `#deleteWhenIdle`, `#journalClose`, `#dropWorktree`,
 //! `#whenGone`, `#closeTab`, `#rememberClosed` and `#fated` in `stop`. `#cost`, `#split`, `#tabRow`,
 //! `#transcript` and `#deleteThrowaway` are the work family's.

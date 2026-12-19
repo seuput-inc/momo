@@ -672,17 +672,6 @@ html[data-input="touch"] [role="tablist"] > [role="tab"] {
 html[data-input="touch"] [role="tablist"] > [role="presentation"] {
 	min-height: var(--sc-row-touch);
 }
-html[data-input="touch"] [data-autopilot-run-actions] {
-	gap: 10px;
-	--hit-gap-x: 10px;
-	--hit-gap-y: 10px;
-}
-
-html[data-shell="phone"] [data-autopilot-run-actions] {
-	gap: 14px;
-	--hit-gap-x: 14px;
-	--hit-gap-y: 14px;
-}
 
 /* Each address sits in 7 px above and below, inside its own row: the first one's reach stops short of the setting's
    info glyph above the list. */
@@ -1092,10 +1081,6 @@ html[data-shell="phone"] [data-metric-value] {
 html[data-input="touch"] [data-github-toolbar] {
 	row-gap: 14px;
 	--hit-gap-y: 14px;
-}
-html[data-input="touch"] [data-autopilot-start-row] {
-	gap: 20px;
-	--hit-gap-x: 20px;
 }
 html[data-input="touch"] [data-debug-examples] {
 	gap: 14px;

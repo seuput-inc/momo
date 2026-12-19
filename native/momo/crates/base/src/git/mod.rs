@@ -475,14 +475,6 @@ struct RoutineHeadParams {
 }
 
 #[derive(Deserialize)]
-struct AutopilotStatusParams {
-    git: Runner,
-    root: String,
-    base: String,
-    branch: String,
-}
-
-#[derive(Deserialize)]
 struct CheckoutStatusParams {
     git: Runner,
     toplevel: String,
@@ -545,17 +537,6 @@ pub fn register(registry: &mut Registry) {
     });
     with_git!(registry, "git.routineHead", RoutineHeadParams { git, repo, branch, mark }
         => triggers::routine_head(&git, &repo, &branch, &mark));
-    handle!(registry, "git.autopilotBranchStatus", |call| async move {
-        let AutopilotStatusParams {
-            git,
-            root,
-            base,
-            branch,
-        } = call.params()?;
-        Reply::json(
-            &triggers::branch_status(&Git::new(git, call.scope), &root, &base, &branch).await?,
-        )
-    });
     at!(registry, "git.repoRoot", read::repo_root);
     at!(registry, "git.status", read::status);
     handle!(registry, "git.fingerprint", |call| async move {

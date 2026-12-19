@@ -148,7 +148,7 @@ export const FEATURES = {
 	contextInspector: "Context inspector (per-entry tokens)",
 	contextEntry: "Context inspector entry preview",
 	promptOrigin: "Prompt origins (from another device)",
-	typedPrompts: "Prompts a person typed, told to the omp (memory recall, answering first)",
+	typedPrompts: "Prompts a person typed, told to the omp (turn origin, answering first)",
 	answerFirst: "A person's message that joins a running turn is answered in text before the next tool call",
 	recentModels: "Recent models in the model picker",
 	modelChoice: "The person's model on the composer while a fallback model runs the session",
@@ -161,7 +161,6 @@ export const FEATURES = {
 	streamMetadata: "Stock read grouping and live token rate",
 	agentBrowser: "Agent browsing in the Preview panel (stock browser relay)",
 	agentControl: "Momo control tools (confirmation cards)",
-	autopilot: "Autopilot (guarded, unattended Goal loop)",
 	desktopSlot: "Desktop slot (one session drives the screen at a time)",
 	phoneImages: "HEIC photos from a phone converted for the model",
 	sessionOwner: "Opening a session only once another omp let go of it",
@@ -781,40 +780,6 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 			[UTILS]: ["getBlobsDir()"],
 		},
 	},
-	/**
-	 * modes/autopilot.ts: the tool set (`ask`/`eval`/`debug` off, the `autopilot` tool on), the session-only
-	 * `tools.approvalMode` override, the cycle ledger in the journal, usage from the session stats, the todo
-	 * list for stall classification, and the extension API's zod for the tool schema. One id for every run control
-	 * (arm, configure, note, ship actions, cycle amendments, disarm): they write and read one run's ledger, and an
-	 * unattended run is not armed on an omp where any of them (its stop included) cannot answer.
-	 */
-	autopilot: {
-		pkg: ["AgentRegistry.global()", "MAIN_AGENT_ID", "z.object()", "z.enum()", "z.array()", "z.literal()"],
-		session: [
-			"subscribe()",
-			"settings",
-			"isStreaming",
-			"getEnabledToolNames()",
-			"getAllToolNames()",
-			"setActiveToolsByName()",
-			"getMountedToolCommandNames()|getMountedXdevToolNames()",
-			"setActiveToolPresentation()",
-			"getGoalModeState()",
-			"getTodoPhases()",
-			"getSessionStats()",
-			"sessionManager.getBranch()",
-			"sessionManager.appendCustomEntry()",
-		],
-		modules: {
-			[`${AGENT}/config/registry`]: [
-				"lookup()",
-				"Setting.prototype.get()",
-				"Setting.prototype.provenance()",
-				"Setting.prototype.override()",
-				"Setting.prototype.clearOverride()",
-			],
-		},
-	},
 	/** modes/output-style.ts: the same public hook as the reply language. */
 	outputStyle: {},
 	/**
@@ -865,7 +830,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	/** modes/pstack.ts: the always-on pstack section reads the main session's tool set. */
 	pstack: {
 		pkg: ["AgentRegistry.global()", "MAIN_AGENT_ID"],
-		session: ["getActiveToolNames()", "sessionManager.getBranch()"],
+		session: ["getActiveToolNames()"],
 	},
 	/** modes/ecc-hint.ts: the public `before_agent_start` hook and the context's `cwd` only. */
 	eccHint: {},
@@ -945,7 +910,6 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	/** modes/background-checks.ts: reads stock `async.enabled` by id (absent from omp 19.4.10: the tested omp's text). */
 	backgroundChecks: {
 		pkg: ["Settings.instance"],
-		session: ["sessionManager.getBranch()"],
 		modules: {
 			[`${AGENT}/config/registry`]: ["lookup()"],
 		},

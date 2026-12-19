@@ -56,15 +56,10 @@ struct Observed {
     row: PoolRow,
     window: String,
     opener: Option<String>,
-    tag: Option<String>,
     #[serde(default)]
     peers: Vec<String>,
     #[serde(default)]
-    stopping: bool,
-    #[serde(default)]
     parent_known: bool,
-    #[serde(default)]
-    autopilot: bool,
     #[serde(default)]
     prompted: bool,
     #[serde(default)]
@@ -124,16 +119,14 @@ impl Observed {
         tab.user_touched = self.prompted || row.has_draft;
         // A handoff or a reopen can set an opener on a person's own session.
         // Only the pool's original creation flag survives as proof of a worker.
-        tab.agent_worker = row.agent_opened && !self.autopilot && self.tag.is_none();
+        tab.agent_worker = row.agent_opened;
         tab.auto_closable = tab.agent_worker && self.opener.is_some();
         tab.restored = tab.auto_closable && !self.parent_known;
         Hosted {
             tab,
             window: self.window,
             opener: self.opener,
-            tag: self.tag,
             peers: row.checkout_peers.unwrap_or(self.peers),
-            stopping: self.stopping,
         }
     }
 }

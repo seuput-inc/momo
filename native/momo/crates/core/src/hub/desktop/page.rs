@@ -33,7 +33,6 @@ pub(crate) fn uses_model(command: &Value) -> bool {
     let kind = &command["type"];
     match kind.as_str() {
         Some("switch_leaf") => command["summarize"] == true,
-        Some("set_autopilot") => matches!(command["action"].as_str(), Some("start" | "resume")),
         Some("set_goal") => {
             command["action"] == "resume"
                 || command["objective"]
@@ -597,9 +596,6 @@ mod tests {
         assert!(!uses_model(&json!({"type":"set_goal","objective":"  "})));
         assert!(uses_model(&json!({"type":"set_goal","objective":"go"})));
         assert!(uses_model(&json!({"type":"switch_leaf","summarize":true})));
-        assert!(uses_model(
-            &json!({"type":"set_autopilot","action":"resume"})
-        ));
         let mut event = json!({"device":"device","dir":"invoke","ch":config()["ipc"]["BENCH_RUN"]});
         let mut request = json!([{"models":["a","b","c"],"runs":2}]);
         assert!(charge(&event, &mut request).is_err());

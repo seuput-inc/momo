@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -517,14 +517,14 @@ export async function clickCommandPalette(page: Page, activate: ActivateControl 
 /** Open the session's modes from the command palette, also reachable on touch screens. */
 export async function openSessionMode(
 	page: Page,
-	mode: "goal" | "autopilot" | "modes",
+	mode: "goal" | "modes",
 	activate: ActivateControl = clickControl,
 ): Promise<void> {
 	await clickCommandPalette(page, activate);
 	const palette = page.locator('[role="dialog"]:has([data-palette-index])');
 	await palette.getByRole("combobox").fill(mode);
 	await activate(palette.locator(`[data-command-name="${mode}"]`));
-	await expect(page.locator("[data-composer-modes-section]")).toBeVisible();
+	await expect(page.locator("[data-composer-modes-section] textarea")).toBeVisible();
 }
 
 /**
@@ -875,4 +875,70 @@ export async function hitSizes(locator: Locator): Promise<HitSize[]> {
 			];
 		}),
 	);
+}
+
+export async function makeSessionProfile(options: {
+	language?: "en" | "ko";
+	theme?: "light" | "dark";
+	env?: Record<string, string>;
+}) {
+	const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "momo-session-")));
+	const project = path.join(root, "project");
+	const desktop = path.join(root, "desktop");
+	const agent = path.join(root, "agent");
+	const record = path.join(root, "rpc.jsonl");
+	await Promise.all([project, desktop, agent].map(dir => mkdir(dir)));
+	await writeFile(
+		path.join(desktop, "prefs.json"),
+		JSON.stringify({
+			language: options.language ?? "en",
+			themeName: options.theme ?? "light",
+			firstRunComplete: true,
+			lastProject: project,
+		}),
+	);
+	return {
+		root,
+		project,
+		desktop,
+		agent,
+		record,
+		env: { MOMO_TEST_SESSION_FILES: "1", MOMO_TEST_RECORD: record, ...options.env },
+	};
+}
+type SessionProfile = Awaited<ReturnType<typeof makeSessionProfile>>;
+
+/** Launch on the profile's userData; resolves once the first sidecar is ready. */
+export async function launchSession(profile: SessionProfile): Promise<{ app: ElectronApplication; page: Page }> {
+	const app = await launchApp({
+		project: profile.project,
+		desktop: profile.desktop,
+		agent: profile.agent,
+		profile: profile.root,
+		env: profile.env,
+	});
+	const page = await app.firstWindow();
+	await page.setViewportSize({ width: 1280, height: 860 });
+	await page.waitForFunction(() => window.omp?.rpc != null);
+	await expect
+		.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status, { timeout: 60_000 })
+		.toBe("ready");
+	return { app, page };
+}
+
+export async function cleanupSession(profile: SessionProfile): Promise<void> {
+	await copyFile(profile.record, test.info().outputPath("rpc.jsonl")).catch(() => {});
+	await rm(profile.root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+}
+
+export async function command(page: Page, tabId: string, body: Record<string, unknown>) {
+	return page.evaluate(([id, cmd]) => window.omp.rpc.commandForTab(id as string, cmd as never), [
+		tabId,
+		body,
+	] as const) as Promise<{ success: boolean; data?: unknown; error?: string; code?: string }>;
+}
+
+export async function mainTab(page: Page): Promise<string> {
+	const tabs = await page.evaluate(() => window.omp.tabs.list());
+	return tabs.find(tab => tab.active)?.tabId ?? tabs[0]?.tabId ?? "";
 }

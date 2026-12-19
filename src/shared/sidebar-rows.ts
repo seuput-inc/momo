@@ -120,8 +120,6 @@ export interface SidebarFacts {
 	workspace: string | null;
 	titleOf: (session: RowSession) => string;
 	hasContent: (session: SessionInfo) => boolean;
-	/** An Autopilot run's own session (`child: false`) or one of its children, keyed by run. */
-	runOf: (session: RowSession) => { key: string; child: boolean } | null;
 	archived: ReadonlySet<string>;
 	/** Session files and tab ids another section shows (a child nested under its opener elsewhere): no row here. */
 	nested: ReadonlySet<string>;
@@ -180,8 +178,6 @@ export interface SidebarRows {
 	children: ReadonlyMap<string, readonly RowSession[]>;
 	/** An opened session's path → the session that started its chain. */
 	rootOf: ReadonlyMap<string, string>;
-	/** An Autopilot child's path → its run's folder. */
-	runParent: ReadonlyMap<string, string>;
 	/** The listed code rows whose folder is gone (never the finished Momo worktrees, which no row lists). */
 	folderMissing: ReadonlySet<string>;
 	/**
@@ -536,7 +532,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const projectOf = (cwd: string) => folderOf(cwd).project;
 	const strayFolder = (cwd: string) => folderOf(cwd).unnamed && projectOf(cwd) === undefined;
 	const stray = (session: RowSession) => {
-		const folder = folderOf(runParent.get(session.path) ?? session.cwd);
+		const folder = folderOf(session.cwd);
 		return folder.unnamed && (!inUse(session) || folder.project === undefined);
 	};
 	const finished = (session: RowSession) => {
@@ -595,23 +591,6 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		botFolderOf(facts.botRows, session, facts.botsRoot) === undefined && isChatSession(session, facts.workspace);
 	const code = sessions.filter(session => !isChat(session));
 
-	const runs = new Map<string, string>();
-	const runRows = new Set<string>();
-	const runChildren: Array<[path: string, run: string]> = [];
-	for (const session of code) {
-		const run = facts.runOf(session);
-		if (run?.child) runChildren.push([session.path, run.key]);
-		else if (run) {
-			runs.set(run.key, session.cwd);
-			runRows.add(session.path);
-		}
-	}
-	const runParent = new Map<string, string>();
-	for (const [path, run] of runChildren) {
-		const folder = runs.get(run);
-		if (folder) runParent.set(path, folder);
-	}
-
 	// What a record names, and whether an agent's brief may be read: never when the computer says nothing of a row (an
 	// older host), nor for one a paired device's agent opened (its opener is on that device).
 	const recorded = new Map<string, string>();
@@ -629,7 +608,6 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		new Map(Object.entries(facts.order.sessionParents ?? {})),
 		facts.pathOptions,
 	);
-	for (const path of runParent.keys()) rootOf.delete(path);
 	for (const session of code)
 		if (botChatFolder(facts.botRows, session.path) !== undefined) rootOf.delete(session.path);
 	// A bot's chat is no row of any project (a viewer draws it only in the Bots section, `withoutBotFolders`), so a
@@ -660,12 +638,11 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			spelled.set(root, session.cwd);
 	}
 	const keyOf = (path: string) => spelled.get(path) ?? path;
-	// The group a session is a row of: an Autopilot child goes where its run goes; a linked worktree's session is a row
-	// of its project.
+	// A linked worktree's session is a row of its project.
 	const groupOf = (session: RowSession): string => {
 		const botFolder = botFolderOf(facts.botRows, session, facts.botsRoot);
 		if (botFolder !== undefined) return botFolder;
-		const project = projectOf(runParent.get(session.path) ?? session.cwd);
+		const project = projectOf(session.cwd);
 		return project === undefined ? session.cwd : keyOf(project);
 	};
 
@@ -677,7 +654,6 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			rootOf.has(session.path) ||
 			botChatFolder(facts.botRows, session.path) !== undefined ||
 			facts.botWorkers?.has(session.path) ||
-			runParent.has(session.path) ||
 			finished(session) ||
 			stray(session)
 		)
@@ -741,7 +717,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	};
 	// A row sleeps when it has done nothing for `SESSION_SLEEP_AFTER_MS` (Orca's Hide sleeping sweeps a workspace with
 	// no live terminal or agent, workspace-row-filters.ts:118-125). Never one that waits on the person or works (nor a
-	// child of it does), a pinned one, one a tab uses, the one in front of the viewer, or an Autopilot run's row.
+	// child of it does), a pinned one, one a tab uses, or the one in front of the viewer.
 	const sleepBefore =
 		facts.order.hideSleeping === true && facts.now !== undefined ? facts.now - SESSION_SLEEP_AFTER_MS : null;
 	const asleep = (session: RowSession) =>
@@ -751,8 +727,6 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		!pinnedSessions.has(session.path) &&
 		!inUse(session) &&
 		facts.current?.(session) !== true &&
-		!runRows.has(session.path) &&
-		!runParent.has(session.path) &&
 		!(children.get(session.path) ?? []).some(child => activityOf(child) !== null);
 
 	const removed = new Set(facts.removed);
@@ -807,32 +781,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const latest = new Map<string, number>();
 	const ordered = orderByManual(
 		[...drafts].map(([key, draft]): RowGroup => {
-			// The project's own order; an Autopilot run's children follow its row in that order.
-			const sorted = inListOrder(draft.sessions, key);
-			const byParent = new Map<string, RowSession[]>();
-			for (const row of sorted) {
-				const parent = runParent.get(row.path);
-				if (parent === undefined) continue;
-				const bucket = byParent.get(parent);
-				if (bucket) bucket.push(row);
-				else byParent.set(parent, [row]);
-			}
-			const rows: RowSession[] = [];
-			for (const row of sorted) {
-				if (runParent.has(row.path)) continue;
-				rows.push(row);
-				// Only the first row of a run's folder gets the children.
-				const bucket = byParent.get(row.cwd);
-				if (!bucket) continue;
-				for (const child of bucket) rows.push(child);
-				byParent.delete(row.cwd);
-			}
-			// Keep the relative order of orphaned children, even across different runs.
-			if (byParent.size)
-				for (const row of sorted) {
-					const parent = runParent.get(row.path);
-					if (parent !== undefined && byParent.has(parent)) rows.push(row);
-				}
+			const rows = inListOrder(draft.sessions, key);
 			const section = facts.order.projectGroup?.(key);
 			return {
 				cwd: key,
@@ -903,7 +852,6 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			archived,
 			children,
 			rootOf,
-			runParent,
 			folderMissing,
 			held: heldPaths,
 		},

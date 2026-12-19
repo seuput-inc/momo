@@ -565,7 +565,6 @@ fn build_report(p: &Parsed) -> Result<Built, String> {
 }
 
 const SCHEDULE_ACTIONS: &[&str] = &["create", "list", "cancel"];
-const AUTOPILOT_ACTIONS: &[&str] = &["start", "status", "stop"];
 
 fn build_schedule(p: &Parsed) -> Result<Built, String> {
     let action = p.pos(0).unwrap_or_default();
@@ -608,30 +607,6 @@ fn build_schedule(p: &Parsed) -> Result<Built, String> {
     }
     p.args_into(&mut a, &["prompt"]);
     Ok(tool("momo_schedule", a))
-}
-
-fn build_autopilot(p: &Parsed) -> Result<Built, String> {
-    let action = p.pos(0).unwrap_or_default();
-    one_of(Some(action), AUTOPILOT_ACTIONS, "action")?;
-    one_of(p.str("ship"), &["commit", "push", "release"], "ship")?;
-    let mut a = Map::new();
-    a.insert("action".into(), action.into());
-    p.args_into(&mut a, &["folder", "device", "guide", "ship", "now"]);
-    if let Some(session) = p.pos(1) {
-        a.insert("session".into(), session.into());
-    }
-    let branch = p.str("branch");
-    if p.bool("new-branch") {
-        let mut b = Map::new();
-        b.insert("kind".into(), "new".into());
-        if let Some(name) = branch {
-            b.insert("name".into(), name.into());
-        }
-        a.insert("branch".into(), b.into());
-    } else if let Some(name) = branch {
-        a.insert("branch".into(), json!({ "kind": "existing", "name": name }));
-    }
-    Ok(tool("momo_autopilot", a))
 }
 
 /// A `bot` or `item` action's positionals after the action and the flags it takes; anything else is a usage error.
@@ -1487,30 +1462,6 @@ pub static SPECS: &[Spec] = &[
         exclusive: &[],
     },
     Spec {
-        name: "autopilot",
-        usage: "autopilot start|status|stop [SESSION] [--folder F] [--device D] [--guide TEXT] [--ship commit|push|release] [--branch NAME [--new-branch]] [--now]",
-        summary: "Endless repo improvement (momo_autopilot); `stop` and `status` name a session.",
-        flags: &[
-            ("folder", S),
-            ("device", S),
-            ("guide", S),
-            ("ship", S),
-            ("branch", S),
-            ("new-branch", B),
-            ("now", B),
-        ],
-        min: 1,
-        max: 2,
-        build: build_autopilot,
-        scope: OutsideCli,
-        tool: "momo_autopilot",
-        positionals: &["start|status|stop", "[SESSION]"],
-        actions: AUTOPILOT_ACTIONS,
-        aliases: &[],
-        files: &[],
-        exclusive: &[],
-    },
-    Spec {
         name: "bot",
         usage: "bot [ACTION] [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | restart-self | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | hand BOT SESSION TEXT|-|--text-file PATH|-",
         summary: "Bots: a folder whose sessions are its chats (momo_bot). restart-self interrupts and reloads the calling bot chat only. --model \"\" clears it, --stale-days 0 is never.",
@@ -2176,30 +2127,6 @@ mod tests {
                 ),
             ),
             (
-                &[
-                    "autopilot",
-                    "start",
-                    "--folder",
-                    "/r",
-                    "--ship",
-                    "push",
-                    "--branch",
-                    "x",
-                    "--new-branch",
-                ],
-                tool(
-                    "momo_autopilot",
-                    json!({ "action": "start", "folder": "/r", "ship": "push", "branch": { "kind": "new", "name": "x" } }),
-                ),
-            ),
-            (
-                &["autopilot", "stop", "s", "--now"],
-                tool(
-                    "momo_autopilot",
-                    json!({ "action": "stop", "now": true, "session": "s" }),
-                ),
-            ),
-            (
                 &["app", "list", "--area", "theme"],
                 tool("momo_app_list", json!({ "area": "theme" })),
             ),
@@ -2793,25 +2720,8 @@ mod tests {
         // Every command of before is still here, with the five the checks crate answers.
         let names: Vec<&str> = SPECS.iter().map(|spec| spec.name).collect();
         for name in [
-            "sessions",
-            "open",
-            "send",
-            "wait",
-            "state",
-            "result",
-            "read",
-            "answer",
-            "stop",
-            "show",
-            "compare",
-            "merge",
-            "report",
-            "schedule",
-            "autopilot",
-            "bot",
-            "item",
-            "app",
-            "call",
+            "sessions", "open", "send", "wait", "state", "result", "read", "answer", "stop",
+            "show", "compare", "merge", "report", "schedule", "bot", "item", "app", "call",
             "events",
         ] {
             assert!(names.contains(&name), "{name}");

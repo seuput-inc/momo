@@ -3,9 +3,7 @@
  *
  * Why: Vitest's test and hook timeouts are timers on the test's own thread, so a call that never returns there (an
  * `execFileSync` whose child's pipe another process still holds) outlasts every timeout. The file never reports and
- * the CI job runs into its limit with nothing naming the test (win-platform 1/3 on 26 Nov 2026: runs 45780054382,
- * 45787638027, 45791480854 and 45796773006 each cancelled after 20 min with no line for
- * `src/main/autopilot-restart-resume.test.ts`). A thread of its own sees the test thread stop beating, writes the
+ * the CI job runs into its limit. A separate thread sees the test thread stop beating, writes the
  * test and the synchronous step it was in to stderr, and ends the process, so Vitest fails that file and goes on.
  *
  * `watchBlockedThread` is wired from `vitest.setup.ts` for the node project (a `forks` worker, whose test thread is the

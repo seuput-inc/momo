@@ -110,7 +110,6 @@ export function boardCounts(input: {
 	agents: number;
 	agentsWorking: number;
 	jobs: number;
-	/** The turn runs, or an Autopilot run does. */
 	turnWorking: boolean;
 }): BoardCounts {
 	const attention = sessionAttention({ asks: input.asks, childrenWaiting: input.childrenWaiting });

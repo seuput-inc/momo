@@ -61,7 +61,6 @@ const SOURCES: &[&str] = &[
     "hub",
     "core-loss",
     "tab-layout",
-    "autopilot",
     "app-update",
     "omp-update",
     "ai-memory",

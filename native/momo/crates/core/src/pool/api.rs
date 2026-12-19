@@ -1999,21 +1999,6 @@ impl Ctx {
         })
     }
 
-    pub(super) fn worktree_bindings(&self) -> Value {
-        self.with(|pool| {
-            let list: Vec<Value> = pool
-                .entries
-                .iter()
-                .filter(|entry| entry.device.is_none() && !entry.hosted_view)
-                .filter_map(|entry| entry.worktree.as_ref())
-                .map(|worktree| {
-                    json!({"path": worktree["path"], "branch": worktree["branch"], "baseCwd": worktree["baseCwd"]})
-                })
-                .collect();
-            Value::Array(list)
-        })
-    }
-
     pub(super) fn session_file_of(&self, tab: &str) -> Value {
         self.with(|pool| opt(pool.entry(tab).and_then(|entry| entry.session_file.clone())))
     }

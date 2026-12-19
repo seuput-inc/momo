@@ -100,15 +100,6 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
         "quotaResume",
         "Main waits for every usage limit by itself (turn-resume.ts); the click-to-book resume is gone.",
     ),
-    (
-        "autopilotShip",
-        "Autopilot shipping nobody picked is decided per repository at each start; other levels per run.",
-    ),
-    ("autopilotNotify", "Autopilot notifications were removed."),
-    (
-        "autopilotBranch",
-        "The Autopilot sheet shows only the folder's own branch; the remembered choice is gone.",
-    ),
     ("ompAutoUpdate", "One switch, `toolsAutoUpdate` (MERGES)."),
     ("cliAutoUpdate", "One switch, `toolsAutoUpdate` (MERGES)."),
     (

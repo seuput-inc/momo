@@ -967,13 +967,7 @@ impl AgentControl {
             }
         };
         let what = what(&queued.open, self);
-        let open = self.open_many(
-            &caller,
-            &tabs,
-            std::slice::from_ref(&queued.open),
-            None,
-            None,
-        );
+        let open = self.open_many(&caller, &tabs, std::slice::from_ref(&queued.open), None);
         let open = async {
             match &queued.plan {
                 Some(plan) => ptc::resume_queued(plan, open).await,

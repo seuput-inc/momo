@@ -30,30 +30,22 @@ export function elapsedLabel(ms: number): string {
  * The board stays a glance in every environment: a waiting question, the running work and a failure stay above the
  * fold even beside a long plan. The plan folds its own rest (todoBoard), so it has no entry here.
  */
-export const SECTION_CAP = { asks: 3, running: 4, children: 3, followups: 3 } as const;
+export const SECTION_CAP = { asks: 3, running: 4, children: 3 } as const;
 
-/**
- * The first `cap` of `items`, then one row naming how many more there are; a tap on it lists the rest. `total` counts
- * items not loaded yet as hidden too, and `onExpand` is told of the tap so it can load them; when that load fails the
- * row comes back, so the person can try again.
- */
+/** A tap on the count below the first rows shows the remaining items. */
 export function CappedRows<T>({
 	items,
 	cap,
-	total = items.length,
-	onExpand,
 	children,
 }: {
 	items: readonly T[];
 	cap: number;
-	total?: number;
-	onExpand?: () => void | Promise<unknown>;
 	children: (item: T) => ReactNode;
 }) {
 	const t = useT();
 	const [all, setAll] = useState(false);
-	const shown = all || Math.max(items.length, total) <= cap ? items : items.slice(0, cap);
-	const hidden = all ? 0 : Math.max(items.length, total) - shown.length;
+	const shown = all || items.length <= cap ? items : items.slice(0, cap);
+	const hidden = items.length - shown.length;
 	return (
 		<>
 			{shown.map(children)}
@@ -63,12 +55,7 @@ export function CappedRows<T>({
 					<button
 						className="omp-work-board-more"
 						data-board-more={hidden}
-						onClick={event =>
-							revealAndFocus(event.currentTarget, () => {
-								setAll(true);
-								Promise.resolve(onExpand?.()).catch(() => setAll(false));
-							})
-						}
+						onClick={event => revealAndFocus(event.currentTarget, () => setAll(true))}
 						type="button"
 					>
 						{t("workBoard.moreTodos", { count: hidden })}
@@ -288,19 +275,13 @@ export interface RowTag {
 	tone: "attention" | "danger";
 }
 
-/**
- * One row: a lead mark, a label that truncates, a muted figure and an optional second line. A row that is not itself a
- * button may end in its own button (`action`: a backlog item's ✕, a follow-up's pin, a pull request's link). `wrap`
- * shows the whole label over as many lines as it needs, for a row a tap opened. A row with neither, whose tooltip says
- * more, opens in place on a tap (Orca's dashboard row): the whole label, then the tooltip's lines under it.
- */
+/** A row without a click handler expands in place to show its full label and tooltip. */
 export function BoardRow({
 	lead,
 	label,
 	meta,
 	sub,
 	onClick,
-	action,
 	title,
 	data,
 	exiting = false,
@@ -320,9 +301,10 @@ export function BoardRow({
 	/** Needs you's rows say what kind of thing they are, in a word of fixed width before the label ("Ask", "Check"). */
 	tag?: RowTag;
 	wrap?: boolean;
-} & ({ onClick?: () => void; action?: never } | { onClick?: never; action?: ReactNode })) {
+	onClick?: () => void;
+}) {
 	const [open, setOpen] = useState(false);
-	const expands = !onClick && !action && Boolean(title);
+	const expands = !onClick && Boolean(title);
 	const whole = wrap || (expands && open);
 	const body = (
 		<>
@@ -375,7 +357,6 @@ export function BoardRow({
 			) : (
 				<div className="omp-work-board-row" title={title} {...data}>
 					{body}
-					{action}
 				</div>
 			)}
 		</li>

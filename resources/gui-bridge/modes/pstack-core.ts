@@ -4,15 +4,13 @@
  * `resources/momo-builtin/pstack/`.
  *
  * Off (no text) for: the switch off or a project-less chat session (main sets `MOMO_PSTACK=0`) and every subagent
- * (they get the `pstack-agent` wrapper). Autopilot sessions get the condensed section instead: its protocol and HARD
- * LIMITS outrank the playbooks. A session without the `task` tool (Solo delegation) gets the variant whose delegation
- * paragraph says to do the work itself.
+ * (they get the `pstack-agent` wrapper). A session without the `task` tool (Solo delegation)
+ * gets the variant whose delegation paragraph says to do the work itself.
  *
  * No omp imports (not even types): the GUI's vitest loads this file directly.
  */
 import { type PromptSectionHost, registerPromptSection } from "../prompt-sections";
-import { autopilotRunning } from "./autopilot-core";
-import { PSTACK_AUTOPILOT_SECTION, PSTACK_SECTION, PSTACK_SECTION_SOLO } from "./pstack-text";
+import { PSTACK_SECTION, PSTACK_SECTION_SOLO } from "./pstack-text";
 
 /** Env `MOMO_PSTACK` main sets at spawn: `1` on, anything else off. */
 export const PSTACK_ENV = "MOMO_PSTACK";
@@ -22,25 +20,21 @@ export interface PstackGate {
 	enabled: boolean;
 	/** `ctx.agent.kind`: `main` or a subagent. */
 	kind: string;
-	/** The branch journals a running or stopping Autopilot run (parent or child). */
-	autopilot: boolean;
 	/** The `task` tool is not available to this session. */
 	solo: boolean;
 }
 
-export type PstackVariant = "full" | "solo" | "autopilot";
+export type PstackVariant = "full" | "solo";
 
 /** Which text this session gets; undefined for none. */
 export function pstackVariant(gate: PstackGate): PstackVariant | undefined {
 	if (!gate.enabled || gate.kind !== "main") return undefined;
-	if (gate.autopilot) return "autopilot";
 	return gate.solo ? "solo" : "full";
 }
 
 const TEXTS: Readonly<Record<PstackVariant, string>> = {
 	full: PSTACK_SECTION,
 	solo: PSTACK_SECTION_SOLO,
-	autopilot: PSTACK_AUTOPILOT_SECTION,
 };
 
 /** The section text for `variant`, byte-identical on every call (the provider's prompt cache holds). */
@@ -70,7 +64,6 @@ export function install(pi: PstackHost): void {
 			pstackVariant({
 				enabled: true,
 				kind: ctx.agent.kind,
-				autopilot: autopilotRunning(ctx.sessionManager.getBranch()),
 				solo: session ? !session.getActiveToolNames().includes("task") : false,
 			}),
 		);

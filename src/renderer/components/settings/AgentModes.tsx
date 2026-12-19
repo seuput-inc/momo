@@ -32,7 +32,7 @@ function AdvisorModelRow({ active, sidecarReady }: { active: boolean | undefined
 	);
 }
 
-/** The goal, rule and advisor switches; starting goal mode / autopilot or opening Agents lives in the composer and palette. */
+/** The goal, rule and advisor switches; starting goal mode or opening Agents lives in the composer and palette. */
 export function AgentModes() {
 	const t = useT();
 	const { values, advisorActive, loadState, sidecarReady } = useSettingsData();

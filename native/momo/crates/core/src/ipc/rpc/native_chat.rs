@@ -224,15 +224,6 @@ async fn chat(profile: &Path) {
                 started = true;
                 let tabs = crate::pool::ipc_tabs_for_window(None, 9).await.unwrap();
                 assert_eq!(tabs[0]["cwd"], json!(profile), "{tabs}");
-                let pilot = super::ipc_command(
-                    page(),
-                    vec![json!({"command":{"type":"get_autopilot","id":"status"}})],
-                )
-                .await
-                .unwrap()
-                .unwrap();
-                assert_eq!(pilot["success"], true, "{pilot}");
-                assert_eq!(pilot["id"], "status");
                 // Exercise the same pageGui path as a renderer, including a
                 // window-scoped read and a checkout command on the active tab.
                 for kind in ["get_desktop_slot", "get_git_status"] {

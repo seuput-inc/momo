@@ -1,5 +1,4 @@
 //! `momo_session_open`: `#openCommands`, `#resolveModel`, `#openMany`, `#openOne`, `#openText`, `#ensureStarted`
-//! and the public `openSessions`.
 
 use crate::relock::Relock;
 use std::path::{Path, PathBuf};
@@ -24,9 +23,8 @@ use crate::agentctl::service::text::{
     folder_key, label, open_in_text, response_data, start_failure, unreached_text, with_dispatch,
 };
 use crate::agentctl::service::types::{
-    ChildWorktree, ControlDevice, ControlTab, DeviceState, ItemOpen, ModelInfo, OpenArgs, OpenOne,
-    OpenedChild, RpcResponse, SpawnRequest, SpawnWorktree, StoredSession, WorktreeArg,
-    WorktreeRemoval,
+    ControlDevice, ControlTab, DeviceState, ItemOpen, ModelInfo, OpenArgs, OpenOne, RpcResponse,
+    SpawnRequest, SpawnWorktree, StoredSession, WorktreeArg, WorktreeRemoval,
 };
 use crate::agentctl::service::util::Flight;
 use crate::agentctl::service::work::ReviewTarget;
@@ -421,7 +419,6 @@ impl AgentControl {
         tabs: &[ControlTab],
         items: &[OpenOne],
         show: Option<&str>,
-        tag: Option<&str>,
     ) -> R<Vec<OpenResult>> {
         if items
             .iter()
@@ -432,7 +429,7 @@ impl AgentControl {
             );
         }
         if self.stopping(&caller.tab_id) {
-            return fail("Autopilot is ending: start nothing new.");
+            return fail("This session is closing: start nothing new.");
         }
         // Read for what it records (the tabs main kept the opener of), before the reservations are added.
         let _ = self.opened_by(&self.host.state(), &caller.tab_id, tabs);
@@ -456,7 +453,7 @@ impl AgentControl {
                 .zip(&reservations)
                 .map(|(item, reservation)| {
                     crate::agentctl::service::util::join::boxed(async move {
-                        let outcome = self.open_one(caller, item, reservation, tag).await;
+                        let outcome = self.open_one(caller, item, reservation).await;
                         self.opened_delete(&caller.tab_id, reservation);
                         outcome
                     })
@@ -711,7 +708,6 @@ impl AgentControl {
         caller: &ControlTab,
         args: &OpenOne,
         reservation: &str,
-        tag: Option<&str>,
     ) -> R<OpenResult> {
         let owner = if args.reopen.as_deref().is_none_or(str::is_empty)
             && caller.device.is_none()
@@ -1231,7 +1227,6 @@ impl AgentControl {
                     device,
                     session_path: session_path.clone(),
                     restore_saved: session_path.is_some() && args.restore == Some(true),
-                    tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
                     task,
                     join: joined.is_some(),
                     backend: pinned,
@@ -1386,7 +1381,6 @@ impl AgentControl {
                     spawned.prepared.as_deref(),
                     session_path.is_some(),
                     joined.as_deref(),
-                    tag,
                     bot_spawn,
                 )
                 .await
@@ -1523,7 +1517,6 @@ impl AgentControl {
         prepared: Option<&str>,
         reopened: bool,
         joined: Option<&str>,
-        tag: Option<&str>,
         bot_spawn: Option<(&str, bool)>,
     ) -> R<OpenResult> {
         self.when_ready(tab_id, &caller.tab_id, None).await?;
@@ -1814,19 +1807,6 @@ impl AgentControl {
             }
             for (what, command) in setup.iter().skip(usize::from(marked)) {
                 send.setup(what, command).await?;
-            }
-            if !crate::remote::devices::tab::is_item_tab(tab_id) {
-                self.host
-                    .before_first_prompt(&OpenedChild {
-                        tab_id: tab_id.to_owned(),
-                        caller_tab_id: caller.tab_id.clone(),
-                        worktree: worktree.as_ref().map(|worktree| ChildWorktree {
-                            path: worktree.path.clone(),
-                            branch: worktree.branch.clone(),
-                        }),
-                        tag: tag.filter(|tag| !tag.is_empty()).map(str::to_owned),
-                    })
-                    .await?;
             }
             ptc::check_write(self)?;
             self.still_open(follows)?;
@@ -2148,7 +2128,7 @@ impl AgentControl {
         let mut opened = if starting.is_empty() {
             Vec::new()
         } else {
-            self.open_many(caller, tabs, &starting, show.as_deref(), None)
+            self.open_many(caller, tabs, &starting, show.as_deref())
                 .await?
         }
         .into_iter();
@@ -2181,27 +2161,6 @@ impl AgentControl {
             text.push_str(&self.parallel_hint(caller, None));
         }
         Ok(text)
-    }
-
-    /// `openSessions`: the programmatic open (Autopilot): the same path as the tool, with a tag the tool never sets.
-    pub async fn open_sessions(
-        &self,
-        caller_tab_id: &str,
-        sessions: Vec<OpenOne>,
-        tag: Option<String>,
-    ) -> R<Vec<String>> {
-        let Some(tabs) = self.host.state().tabs(caller_tab_id) else {
-            return fail("This session's tab is gone.");
-        };
-        let Some(caller) = tabs.iter().find(|tab| tab.tab_id == caller_tab_id) else {
-            return fail("This session's tab is gone.");
-        };
-        Ok(self
-            .open_many(caller, &tabs, &sessions, None, tag.as_deref())
-            .await?
-            .into_iter()
-            .map(|entry| entry.tab_id)
-            .collect())
     }
 
     /// `#ensureStarted`: a tab that has no omp yet is started and waited for; a stopped one is the user's to restart.

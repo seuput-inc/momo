@@ -2,14 +2,12 @@
  * Prompts a person typed, as main says them: `typed_prompt {text, steer}` comes over the bridge just before the
  * prompt, steer or follow-up itself reaches the omp (src/main/local/prompt-origin.ts `noteTypedPrompt`: this
  * computer's windows and the paired phone page in ipc.ts, a paired device's prompt in remote/host-services.ts; never
- * an agent's wrapped message, Autopilot's own prompts, a relaunch's continuation or a retry). `steer` says the sender
+ * an agent's wrapped message, a relaunch's continuation or a retry). `steer` says the sender
  * meant it to join the running turn (stock `steer`, or `prompt` with `streamingBehavior: "steer"`).
  *
- * Readers find a note at the turn that delivers its text (`before_agent_start`, whose `prompt` is the text or, for a
- * batch of queued messages, the texts joined): memory recall in an Autopilot run (modes/memory-recall.ts) and the
- * answer-first companion (answer-first.ts); and at the user message itself (`message_start`): who started the run
- * (turn-origin.ts). Each takes a note once for itself; a note is dropped once every reader took it, or after
- * {@link TYPED_TTL_MS}, or past {@link TYPED_MAX} newer ones.
+ * The answer-first companion takes a note at `before_agent_start`, when its prompt text arrives, possibly as part
+ * of a queued batch. The turn origin reader takes it at `message_start` for the user message itself. A note is
+ * dropped once both readers take it, after {@link TYPED_TTL_MS}, or past {@link TYPED_MAX} newer ones.
  *
  * No omp imports: the GUI's vitest loads this file directly (src/main/bridge-answer-first.test.ts).
  */
@@ -18,8 +16,8 @@
 export const TYPED_TTL_MS = 30 * 60_000;
 export const TYPED_MAX = 16;
 
-export type TypedReader = "recall" | "answerFirst" | "turn";
-const READERS: readonly TypedReader[] = ["recall", "answerFirst", "turn"];
+const READERS = ["answerFirst", "turn"] as const;
+type TypedReader = (typeof READERS)[number];
 
 export interface TypedPrompt {
 	text: string;

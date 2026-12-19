@@ -43,7 +43,7 @@ Momo's Rust core (`trait AgentAdapter`) runs three runtime families side by side
 <td width="50%" valign="top"><b>Rich native chat UI &amp; workspace panel</b><br>Inline HTML visuals, collapsible tool and diff cards, approval cards, viewport jump rail, unread indicator, and link peek cards — paired with Files, Changes, Preview, and Terminal beside the conversation.<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/files-dark.webp"><img src="docs/media/files.webp" alt="Momo chat UI with collapsible tool and diff cards beside the Files workspace panel" width="100%"></picture></td>
 </tr>
 <tr>
-<td width="50%" valign="top"><b>Autopilot &amp; Living-Face bots</b><br>Unattended Autopilot runs audit, implement, verify, and commit in their own Git worktree guided by <code>AUTOPILOT.md</code> (<a href="docs/autopilot.md">how it works</a>). Built-in Living-Face bots give scheduled and background assistants expressive animated faces (incorporating <a href="LICENSES/MIT-momobot.txt"><code>momobot</code></a> under the MIT License).<br><a href="docs/media/autopilot.webp"><img src="docs/media/autopilot.webp" alt="Momo Autopilot run on the Work Board alongside Living-Face bot status cards" width="100%"></a></td>
+<td width="50%" valign="top"><b>Living-Face bots</b><br>Built-in Living-Face bots give scheduled and background assistants expressive animated faces (incorporating <a href="LICENSES/MIT-momobot.txt"><code>momobot</code></a> under the MIT License).</td>
 <td width="50%" valign="top"><b>Models, runtimes &amp; accounts</b><br>Configure Provider CLIs, Direct LLM API keys, and multiple subscription accounts with live usage gauges, then assign model roles in seconds.<br><picture><source media="(prefers-color-scheme: dark)" srcset="docs/media/models-dark.webp"><img src="docs/media/models.webp" alt="Momo Settings showing configured agent runtimes, provider accounts, and usage windows" width="100%"></picture></td>
 </tr>
 <tr>
@@ -92,7 +92,7 @@ bun run dev
 
 ## Docs
 
-- [Autopilot](docs/autopilot.md) · [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows dev](docs/windows-dev.md)
+- [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows dev](docs/windows-dev.md)
 - Architecture &amp; design: [AGENTS.md](AGENTS.md) · [Work board](docs/work-board-design.md) · [Work card](docs/work-card-design.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## Contributing · Security · License

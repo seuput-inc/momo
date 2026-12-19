@@ -14,13 +14,5 @@
 			"resources/gui-bridge/extensions/plugins.ts"
 		],
 		"reason": "Known duplicate: which plugin setting is a secret, redacted by the bridge (extensions/plugins.ts) and masked by the renderer (plugin-settings.ts); the renderer should import the bridge's export."
-	},
-	{
-		"rule": "AUTOPILOT_BRANCH_PREFIX = \"autopilot/\"",
-		"files": [
-			"src/shared/project-origin.ts",
-			"resources/gui-bridge/modes/autopilot-contracts.ts"
-		],
-		"reason": "Known duplicate: src/shared/project-origin.ts restates the bridge's autopilot-contracts.ts prefix; project-origin should import it."
 	}
 ]

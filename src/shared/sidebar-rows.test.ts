@@ -205,7 +205,6 @@ function world(cells: readonly Cell[], order: "as-is" | "reversed" = "as-is"): S
 		workspace: FOLDERS.chat,
 		titleOf: session => session.title ?? "",
 		hasContent: session => session.messageCount > 0,
-		runOf: () => null,
 		archived: new Set(),
 		nested: new Set(),
 		order: { pinnedSessions: [], pinnedGroups: [], groupOrder: [], sessionOrder: () => undefined },
@@ -750,30 +749,6 @@ describe("every session list reads oldest first", () => {
 
 		const pinned = sidebarRows({ ...base, sessions, order: { ...order, pinnedSessions: ["/s/a"] } });
 		expect(app(pinned)).toEqual(["/s/a", "/s/b", "/s/new"]);
-	});
-
-	it("lists an Autopilot run's children right under its row, oldest first like the list", () => {
-		const base = world([]);
-		const sessions = [
-			row("/s/later", APP, 9),
-			row("/s/child-2", "/w/child-2", 3),
-			row("/s/run", "/w/run", 1),
-			row("/s/also", "/w/run", 4),
-			row("/s/child-1", "/w/child-1", 2),
-			row("/s/earlier", APP, 0),
-		];
-		const rows = sidebarRows({
-			...base,
-			sessions,
-			folder: cwd => (cwd.startsWith("/w/") ? { project: APP, gone: false } : base.folder(cwd)),
-			runOf: session =>
-				session.cwd === "/w/run"
-					? { key: "run", child: false }
-					: session.cwd.startsWith("/w/child-")
-						? { key: "run", child: true }
-						: null,
-		});
-		expect(app(rows)).toEqual(["/s/earlier", "/s/run", "/s/child-1", "/s/child-2", "/s/also", "/s/later"]);
 	});
 });
 

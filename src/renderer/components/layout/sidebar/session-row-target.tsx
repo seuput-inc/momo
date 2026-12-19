@@ -4,16 +4,14 @@
  * (this computer's and a paired computer's section, which the phone page draws too) and the work board resolve it the
  * same way, from `stores/session-targets.ts` (`shared/session-target.ts`), by `resolveRowTarget`.
  */
-import { GitBranch, GitCommitHorizontal, MessageCircle, Rocket } from "lucide-react";
+import { GitBranch, GitCommitHorizontal, MessageCircle } from "lucide-react";
 import { type ReactNode, useLayoutEffect, useRef } from "react";
 import type { GithubBranchPr } from "../../../../shared/github";
 import {
 	AGENT_BRANCH_PREFIX,
-	AUTOPILOT_BRANCH_PREFIX,
 	LEGACY_AGENT_BRANCH_PREFIX,
 	type ProjectOrigin,
 	type WorktreeKind,
-	worktreeKindOf,
 } from "../../../../shared/project-origin";
 import type { SessionArtwork, SessionTarget, SessionTargetHead } from "../../../../shared/session-target";
 import { useT } from "../../../lib/i18n";
@@ -119,11 +117,11 @@ export function branchPrWords(
 	return checks ? `${words} · ${checks}` : words;
 }
 
-/** The worktree prefixes every agent's and Autopilot's branch shares; the row draws `…/` for them (the tooltip keeps it). */
-const SHARED_PREFIXES = [AGENT_BRANCH_PREFIX, LEGACY_AGENT_BRANCH_PREFIX, AUTOPILOT_BRANCH_PREFIX];
+/** The worktree prefixes agent branches share; the row draws `…/` for them (the tooltip keeps it). */
+const SHARED_PREFIXES = [AGENT_BRANCH_PREFIX, LEGACY_AGENT_BRANCH_PREFIX];
 
 /**
- * What a row's line shows of a branch: past a prefix nearly every agent branch shares (`momo/agent/`, an older `omp/agent/`, `autopilot/`) only
+ * What a row's line shows of a branch: past a prefix nearly every agent branch shares (`momo/agent/`, an older `omp/agent/`) only
  * `…/` and the part that tells it from its siblings. A detached head and any other branch read whole.
  */
 export function shownHead(text: string, head: SessionHead): string {
@@ -169,12 +167,12 @@ function textWidth(font: string, text: string): number | null {
 }
 
 /**
- * The head on a row's second line: its mark (an Autopilot branch's rocket, a branch, a commit) and its name past a
+ * The head on a row's second line: its mark (a branch or a commit) and its name past a
  * shared prefix (`shownHead`), whose middle gives way on a short line (`headParts`: the last segment stays); the whole
  * name is its hover title. Its box (`.omp-session-head-box`, sidebar.css) drops the whole head, mark too, once the line
  * cannot hold its mark and the name's floor, measured in the name's own font before the first paint and laid out as the
  * head's flex basis and minimum (a minimum alone did not wrap it in the Windows runners' Chromium). `worktree` names
- * what a linked worktree is for (`data-sidebar-worktree`), absent for a main checkout and a run's child.
+ * what a linked worktree is for (`data-sidebar-worktree`), absent for a main checkout.
  */
 export function SessionHeadLabel({ head, worktree }: { head: SessionHead; worktree?: WorktreeKind }) {
 	const t = useT();
@@ -214,8 +212,7 @@ export function SessionHeadLabel({ head, worktree }: { head: SessionHead; worktr
 			line.removeAttribute("data-head-out");
 		};
 	}, [floor]);
-	const Mark =
-		head.kind === "detached" ? GitCommitHorizontal : worktreeKindOf(head.name) === "autopilot" ? Rocket : GitBranch;
+	const Mark = head.kind === "detached" ? GitCommitHorizontal : GitBranch;
 	return (
 		<span className="omp-session-head-box">
 			<span aria-hidden className="omp-session-head-sentinel" />

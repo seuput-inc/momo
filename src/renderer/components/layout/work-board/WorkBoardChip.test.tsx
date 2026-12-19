@@ -4,10 +4,8 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
 import { EMPTY_TURN_METER } from "../../../lib/turn-meter";
-import { useAutopilotStore } from "../../../stores/autopilot";
 import { useMessagesStore } from "../../../stores/messages";
 import { useModelWaitTogetherStore } from "../../../stores/model-wait-together";
-import { useSessionStore } from "../../../stores/session";
 import { setFocusedSessionRuntime } from "../../../stores/session-runtime-context";
 import { useSubagentsStore } from "../../../stores/subagents";
 import { useTabsStore } from "../../../stores/tabs";
@@ -131,29 +129,6 @@ describe("WorkBoardChip, the work rail's board disclosure", () => {
 			await act(async () => {
 				useModelWaitTogetherStore.setState({ tabs: {} });
 				useMessagesStore.setState({ turnMeter: EMPTY_TURN_METER });
-			});
-		}
-	});
-
-	it("names a live Autopilot run and its cycle, never just its Goal, even with the run's plan open", async () => {
-		useSessionStore.setState({ goal: { objective: "Autopilot: keep developing" }, goalState: { status: "active" } });
-		useTodoStore.getState().setPhases([{ name: "Cycle", tasks: [{ content: "Reproduce", status: "in_progress" }] }]);
-		useAutopilotStore.getState().apply({
-			active: true,
-			state: "running",
-			cycle: 3,
-			now: { n: 3, area: "bugs", startedAt: 1 },
-			branch: "autopilot/2026-10-20",
-		});
-		try {
-			await mount();
-			const label = container.querySelector("[data-work-chip] [role=status]")?.textContent ?? "";
-			expect(label).toContain("Autopilot");
-			expect(label).toContain("Cycle 3");
-		} finally {
-			await act(async () => {
-				useAutopilotStore.getState().reset();
-				useSessionStore.getState().reset();
 			});
 		}
 	});

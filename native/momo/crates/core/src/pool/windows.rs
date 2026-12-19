@@ -1903,7 +1903,7 @@ async fn read_listing_facts(ctx: Option<Ctx>) -> R<Value> {
     let summaries = ctx.summary_facts_all(&sources).await?;
     Ok(json!({
         "lanes":lanes,"openers":ctx.session_openers(),"held":ctx.window_session_files(),
-        "bindings":ctx.worktree_bindings(),"summaries":summaries
+        "summaries":summaries
     }))
 }
 

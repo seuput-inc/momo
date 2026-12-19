@@ -554,10 +554,6 @@ pub enum Msg {
         drop_active_on_error: bool,
         result: Result<Value, Fault>,
     },
-    AgentAutopilotCycleFinalized {
-        generation: u64,
-        finalized: Box<super::agent_lane::autopilot::FinalizedCycle>,
-    },
     SetSelection {
         account_id: String,
         backend: BackendId,
@@ -2553,10 +2549,6 @@ impl Lane {
                 drop_active_on_error,
                 result,
             ),
-            Msg::AgentAutopilotCycleFinalized {
-                generation,
-                finalized,
-            } => self.on_agent_autopilot_cycle_finalized(generation, *finalized),
             Msg::SetSelection {
                 account_id,
                 backend,
@@ -2790,10 +2782,7 @@ impl Lane {
                     && (adapter_read(kind)
                         || matches!(
                             kind,
-                            "set_session_name"
-                                | "abort_and_restore_queue"
-                                | "autopilot_bridge"
-                                | "set_goal"
+                            "set_session_name" | "abort_and_restore_queue" | "set_goal"
                         ))
                 {
                     // A lifecycle Stop waits for the end of the run in the pool,
@@ -2809,10 +2798,7 @@ impl Lane {
                         &mut None,
                         false,
                     );
-                    if matches!(
-                        kind,
-                        "abort_and_restore_queue" | "autopilot_bridge" | "set_goal"
-                    ) {
+                    if matches!(kind, "abort_and_restore_queue" | "set_goal") {
                         let outbox = self.agent.take_outbox();
                         self.emit_agent_frames(&outbox);
                     }
@@ -4242,26 +4228,9 @@ impl Lane {
         if turn_began {
             self.start_agent_title(None);
         }
-        if let AgentEvent::TurnFinished { reason, .. } = &event {
+        if matches!(event, AgentEvent::TurnFinished { .. }) {
             self.agent.judge.admitted = None;
-            let (pending_finalize, immediate_update) =
-                self.agent.take_autopilot_finalize(*reason, now_ms());
-            if let Some(frame) = immediate_update {
-                self.emit_agent_frames(&[frame]);
-            }
-            if let Some(pending) = pending_finalize {
-                let inbox = self.inbox.clone();
-                let gen_id = self.generation;
-                tokio::spawn(async move {
-                    let finalized = super::agent_lane::autopilot::inspect_git_cycle(pending).await;
-                    let _ = inbox.send(Msg::AgentAutopilotCycleFinalized {
-                        generation: gen_id,
-                        finalized: Box::new(finalized),
-                    });
-                });
-            } else {
-                self.start_next_prompt();
-            }
+            self.start_next_prompt();
         }
     }
 
@@ -4317,47 +4286,6 @@ impl Lane {
         let generation = self.generation;
         for event in verdict.events {
             self.on_agent_event(generation, Some(turn_gen), event);
-        }
-    }
-
-    fn on_agent_autopilot_cycle_finalized(
-        &mut self,
-        generation: u64,
-        finalized: super::agent_lane::autopilot::FinalizedCycle,
-    ) {
-        if !self.is_live(generation) {
-            return;
-        }
-        let Some(completion) = self.agent.complete_autopilot_cycle(finalized) else {
-            self.start_next_prompt();
-            return;
-        };
-        self.emit_agent_frames(&completion.frames);
-        if !self.agent.judge.queue.is_empty() || !self.agent.asides.is_empty() {
-            self.start_next_prompt();
-        } else if completion.continue_next {
-            match self.agent.start_autopilot_cycle(
-                &self.tab,
-                &self.cwd,
-                self.applied,
-                self.generation,
-                now_ms(),
-                self.inbox.clone(),
-            ) {
-                Ok(_) => {
-                    let outbox = self.agent.take_outbox();
-                    self.emit_agent_frames(&outbox);
-                }
-                Err(fault) => {
-                    let notice = json!({
-                        "type": "notice",
-                        "level": "error",
-                        "code": fault.code,
-                        "message": fault.message,
-                    });
-                    self.emit_frame(value_frame(&notice), None);
-                }
-            }
         }
     }
 
@@ -6516,7 +6444,7 @@ impl Lane {
             && let Some(name) = &command.name
         {
             // Stock's RPC rename answers without the `session_info_update` a rename inside omp sends. Every rename of
-            // the live session ends here (the sidebar's, the title bar's, Autopilot's, a paired computer's), so this is
+            // the live session ends here (the sidebar's, the title bar's, a paired computer's), so this is
             // where the tab, its windows and a paired computer viewing it learn the name.
             let frame = json!({ "type": "session_info_update", "title": js_trim(name) });
             self.route_frame(value_frame(&frame), None);
@@ -8040,7 +7968,7 @@ mod codex_r10_lane_tests {
                 })
                 .unwrap();
             assert!(!person().await);
-            // Internal sends (including schedules and Autopilot) can carry identical
+            // Internal sends (including schedules) can carry identical
             // text and arbitrary fields. A page follow-up cannot promote that turn.
             local
                 .turn_target()
@@ -8185,7 +8113,7 @@ mod codex_r10_lane_tests {
     /// next command. A change a caller gave up on still happens.
     #[tokio::test]
     async fn an_adapter_skips_a_read_nobody_waits_for_and_still_makes_every_change() {
-        use super::super::agent_lane::autopilot::{GoalStatus, NativeGoal};
+        use super::super::agent_lane::goal::{GoalStatus, NativeGoal};
         use crate::agent::journal::PICTURE_READS;
         let dir = tempfile::tempdir().unwrap();
         let images = dir.path().join("images");
@@ -8260,7 +8188,6 @@ mod codex_r10_lane_tests {
             "set_session_name",
             "set_goal",
             "abort_and_restore_queue",
-            "autopilot_bridge",
             "restart",
             "prompt",
         ] {

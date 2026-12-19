@@ -47,8 +47,6 @@ pub struct Tuning {
     pub send_ready_wait_ms: u64,
     /// `momo_session_result` re-reads a wait at least this often (a literal 1000 in the TypeScript).
     pub result_poll_ms: u64,
-    /// `clearQueue`'s command.
-    pub clear_queue_ms: u64,
     /// A prompt handed to a session (a send, a redelivery).
     pub prompt_ms: u64,
     /// The judge's request.
@@ -97,7 +95,6 @@ impl Default for Tuning {
             ready_poll_ms: 500,
             send_ready_wait_ms: 5_000,
             result_poll_ms: 1_000,
-            clear_queue_ms: 15_000,
             prompt_ms: 30_000,
             judge_ms: 180_000,
             when_gone_ms: 10_000,

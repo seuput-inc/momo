@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::agentctl::service::sessions::worktrees::path_key;
 use crate::remote::devices::tab::is_momo_worktree_folder;
@@ -30,8 +30,6 @@ pub(super) struct List {
     pub worktrees: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     worktree_kinds: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    autopilot_runs: BTreeMap<String, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     gone: Vec<String>,
 }
@@ -42,7 +40,6 @@ pub(super) struct Catalog {
     pub sessions: Option<Vec<Value>>,
     pub owners: Vec<String>,
     scratch: HashMap<String, Vec<String>>,
-    bindings: HashMap<String, String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -80,7 +77,6 @@ pub(super) struct Folders {
     aliases: HashMap<String, String>,
     pub projects: HashMap<String, Option<String>>,
     pub kinds: HashMap<String, String>,
-    pub runs: HashMap<String, Value>,
     pub missing: HashSet<String>,
 }
 
@@ -123,26 +119,6 @@ fn has_content(row: &Value) -> bool {
                     .is_empty()
             })
         })
-}
-
-/// A branch the tab knows before git can read the new checkout. Match the page's `autopilotRunOf`.
-fn run_of(branch: &str) -> Option<Value> {
-    let name = branch.strip_prefix("autopilot/")?;
-    for (at, _) in name.match_indices("-c") {
-        if at > 0
-            && let Some((cycle, slug)) = name[at + 2..].split_once('-')
-            && !cycle.is_empty()
-            && cycle.bytes().all(|c| c.is_ascii_digit())
-            && slug.split('-').all(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            })
-        {
-            return Some(json!({"run":&name[..at], "child":true}));
-        }
-    }
-    Some(json!({"run":name, "child":false}))
 }
 
 impl List {
@@ -311,7 +287,6 @@ impl List {
         let mut times = HashMap::<String, f64>::new();
         let mut worktrees = BTreeMap::new();
         self.worktree_kinds.clear();
-        self.autopilot_runs.clear();
         let mut gone = Vec::new();
         for cwd in folders {
             let Some(project) = resolve(cwd) else {
@@ -334,15 +309,6 @@ impl List {
                 worktrees.insert(cwd.to_owned(), project.clone());
                 if let Some(kind) = inputs.folders.kinds.get(cwd) {
                     self.worktree_kinds.insert(cwd.to_owned(), kind.clone());
-                }
-                if let Some(run) = inputs
-                    .folders
-                    .runs
-                    .get(cwd)
-                    .cloned()
-                    .or_else(|| catalog.bindings.get(cwd).and_then(|b| run_of(b)))
-                {
-                    self.autopilot_runs.insert(cwd.to_owned(), run);
                 }
             }
             if let Some(&date) = newest.get(cwd) {
@@ -504,9 +470,6 @@ impl Folders {
             let linked = if tree.is_object() {
                 if let Some(kind) = tree["kind"].as_str() {
                     folders.kinds.insert(cwd.clone(), kind.to_owned());
-                }
-                if let Some(run) = tree["branch"].as_str().and_then(run_of) {
-                    folders.runs.insert(cwd.clone(), run);
                 }
                 origin["root"].as_str().map(str::to_owned)
             } else {

@@ -346,7 +346,7 @@ impl AgentControl {
         args: &SendArgs,
     ) -> R<String> {
         if self.stopping(&caller.tab_id) {
-            return fail("Autopilot is ending: start nothing new.");
+            return fail("This session is closing: start nothing new.");
         }
         self.refuse_hidden(target, caller)?;
         // A paused bot takes no message: who holds the session and what it does stay as they are.

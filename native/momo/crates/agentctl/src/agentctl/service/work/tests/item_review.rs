@@ -1009,7 +1009,7 @@ async fn a_fast_review_scores_the_holder_before_the_batch_links_its_results() {
     )
     .unwrap();
     let opened = control
-        .open_many(&state.tabs[1], &state.tabs, &[args], None, None)
+        .open_many(&state.tabs[1], &state.tabs, &[args], None)
         .await
         .unwrap();
     assert_eq!(opened[0].tab_id, "look1");

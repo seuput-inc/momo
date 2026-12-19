@@ -272,9 +272,6 @@ pub fn shipped<P: AppPorts>() -> Registry<P> {
         action("remote.rename_host", "connections", r##"Rename a paired computer this one connects to (deviceId from remote.devices): it changes its own device name. It must be online."##, json!({"type":"object","properties":{"deviceId":{"type":"string","minLength":1,"maxLength":64},"name":{"type":"string","minLength":1,"maxLength":64}},"required":["deviceId","name"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_remote_rename_host(ctx, args))),
         action("remote.rename_device", "connections", r##"Rename a device that uses this computer (deviceId from remote.devices): it is asked to rename itself, so it must be connected."##, json!({"type":"object","properties":{"deviceId":{"type":"string","minLength":1,"maxLength":64},"name":{"type":"string","minLength":1,"maxLength":64}},"required":["deviceId","name"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_remote_rename_device(ctx, args))),
         action("mobile_web.rename_device", "mobile_web", r##"Rename a phone or tablet that uses the phone page, by its current name or id."##, json!({"type":"object","properties":{"device":{"type":"string","minLength":1,"maxLength":128},"name":{"type":"string","minLength":1,"maxLength":64}},"required":["device","name"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_mobile_web_rename_device(ctx, args))),
-        action("autopilot.status", "autopilot", r##"Read an Autopilot run you started (state, cycle, branch): momo_autopilot status."##, json!({"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":200}},"required":["session"],"additionalProperties":false}), Tier::Read, |ctx, args| Box::pin(h_autopilot_status(ctx, args))),
-        action("autopilot.start", "autopilot", r##"Start an Autopilot run: momo_autopilot start, with its own confirmation card (commit, push or release) and its folder rules. ship defaults to the user's stored level; device runs it on a paired device (default the device your session runs on)."##, json!({"type":"object","properties":{"folder":{"type":"string","minLength":1,"maxLength":4096},"device":{"type":"string","minLength":1,"maxLength":200},"ship":{"type":"string","enum":["commit","push","release"]}},"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_autopilot_start(ctx, args))),
-        action("autopilot.stop", "autopilot", r##"End an Autopilot run after the cycle in flight, or with now: true stop it at once (the turn is aborted and the run paused): momo_autopilot stop."##, json!({"type":"object","properties":{"session":{"type":"string","minLength":1,"maxLength":200},"now":{"type":"boolean"}},"required":["session"],"additionalProperties":false}), Tier::Change, |ctx, args| Box::pin(h_autopilot_stop(ctx, args))),
     ];
     actions.extend(SETTINGS.iter().map(setting_action));
     Registry::new(actions)
@@ -2966,31 +2963,6 @@ async fn h_mobile_web_rename_device<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Don
         "기기 이름",
         arg(&args, "name"),
     ))
-}
-
-async fn h_autopilot_status<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
-    Ok(ActionResult::text(
-        ctx.autopilot(json!({"action": "status", "session": args.get("session")}))
-            .await?,
-    ))
-}
-
-async fn h_autopilot_start<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
-    let mut request = json!({"action": "start"});
-    for key in ["folder", "device", "ship"] {
-        if let Some(value) = args.get(key) {
-            request[key] = value.clone();
-        }
-    }
-    Ok(ActionResult::text(ctx.autopilot(request).await?))
-}
-
-async fn h_autopilot_stop<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
-    let mut request = json!({"action": "stop", "session": args.get("session")});
-    if let Some(now) = args.get("now") {
-        request["now"] = now.clone();
-    }
-    Ok(ActionResult::text(ctx.autopilot(request).await?))
 }
 
 #[cfg(test)]

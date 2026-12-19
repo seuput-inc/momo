@@ -22,7 +22,6 @@ import {
 	TITLE_TRIGGER,
 	titleEffective,
 } from "../../resources/gui-bridge/modes/auto-title-contracts";
-import { autopilotRunning } from "../../resources/gui-bridge/modes/autopilot-core";
 import {
 	BOT_ENTRY,
 	BOT_HOME_OBSERVATION,
@@ -79,7 +78,6 @@ import type {
 } from "../../src/shared/rpc-types";
 import { recordHistory } from "../history-store-fixture";
 import { tinyPdf } from "../tiny-pdf";
-import { createAutopilotFake } from "./autopilot";
 import { bridgeRequest, removeBridgeAddress } from "./bridge";
 import { createCheckoutFake } from "./checkout-peers";
 import { fixtureEnv } from "./fixture-env";
@@ -570,7 +568,6 @@ export function runRpcUi(): void {
 		...(slowModeSupported ? { slowModeScope: "session" } : {}),
 		messageCount: entries.length,
 		systemPrompt: [],
-		dumpTools: autopilot.dumpTools() ?? [],
 		contextUsage: { tokens: 74_800, contextWindow: 128_000, percent: 58 },
 	});
 	const botHome = () => {
@@ -1103,43 +1100,6 @@ export function runRpcUi(): void {
 	};
 	/** Sessions sharing a checkout (./checkout-peers.ts): main's pushes, and agent turns played through the bridge's guard. */
 	const checkout = createCheckoutFake({ write, appendMessage, endTurn, model });
-	/** Autopilot's bridge methods, frames and Goal continuation (./autopilot.ts; `MOMO_TEST_AUTOPILOT` scripts the cycles). */
-	const autopilot = createAutopilotFake({
-		write,
-		pushBridgeEvent,
-		record,
-		entries: () => entries,
-		appendCustom: (customType, data) => append({ type: "custom", customType, data }, Date.now()),
-		appendModeChange: mode => append({ type: "mode_change", mode }, Date.now()),
-		modeChanges: () =>
-			entries.flatMap(entry =>
-				entry.type === "mode_change" && typeof entry.mode === "string"
-					? [{ type: entry.type, mode: entry.mode, timestamp: entry.timestamp }]
-					: [],
-			),
-		appendMessage,
-		isStreaming: () => isStreaming,
-		setStreaming: streaming => {
-			isStreaming = streaming;
-		},
-		endTurn,
-		getGoal: () => boardGoal,
-		setGoal: goal => {
-			boardGoal = goal;
-		},
-		takeSteers: () => {
-			const steers = lanes.steering.splice(0);
-			if (steers.length > 0) emitQueue();
-			return steers;
-		},
-		stats,
-		model,
-		setUsageLimitResetAt: at => {
-			usageLimitResetAt = at;
-		},
-		cwd: () => process.cwd(),
-	});
-	autopilot.load();
 	const emitNextPromptConfig = () => pushBridgeEvent({ type: "next_prompt_config", ...nextPromptState() });
 	/**
 	 * Automatic session titles (gui-bridge modes/auto-title.ts). Only with `MOMO_TEST_AUTO_TITLE` (JSON `{latencyMs?,
@@ -1696,7 +1656,7 @@ export function runRpcUi(): void {
 	let delegationMode = process.env.MOMO_DELEGATION ?? "default";
 	/**
 	 * The bridge's `pstack` prompt section for this fake session (modes/pstack-core.ts, the packaged rules): the main
-	 * agent of a Code session gets it, an Autopilot run does not get the full one. `MOMO_TEST_PSTACK=1`
+	 * agent of a Code session gets it. `MOMO_TEST_PSTACK=1`
 	 * shows it in the context inspector; without it the fixture's inspector stays as the other suites expect.
 	 */
 	const pstackSectionText = (): string | undefined =>
@@ -1704,7 +1664,6 @@ export function runRpcUi(): void {
 			pstackVariant({
 				enabled: process.env[PSTACK_ENV] === "1",
 				kind: "main",
-				autopilot: autopilotRunning(activeBranch()),
 				solo: delegationMode === "solo",
 			}),
 		);
@@ -2387,8 +2346,6 @@ export function runRpcUi(): void {
 		// message with no reply was cut off mid-run; the turn goes on and answers. A subagent the replaced process
 		// left working in the background (`fixture background subagent`, never delivered) is revived.
 		"composer.restore_interrupted": () => {
-			const autopilotRestore = autopilot.restore();
-			if (autopilotRestore) return autopilotRestore;
 			// Like stock's hasRestorableTurn: custom entries after it (a prompt origin) are not the turn, and a clean exit
 			// record after it with nothing pending (`recordSessionExit`) reads as a turn that ended, unless the bridge
 			// closes it first as one cut before its model call (restart-core `requestCutAtExit`).
@@ -3066,7 +3023,6 @@ export function runRpcUi(): void {
 			},
 		}),
 		...(modelsData || firstRunSignIn ? modelsPageMethods : {}),
-		...autopilot.bridgeMethods,
 		...checkout.bridgeMethods,
 		...(worktreeLifecycle ? worktreeLifecycleMethods : {}),
 	};
@@ -6394,7 +6350,6 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			// Stock answers nothing to a host tool's result; the recorded frame is what tests read.
 			case "host_tool_result":
 				if (blockedTool && command.id === blockedTool.id) blockedTool.settle();
-				autopilot.hostToolResult(command);
 				break;
 			case "set_subagent_subscription":
 				subagentSubscription = text("level");
@@ -6688,14 +6643,6 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				ok({ records: btwRecords });
 				break;
 			case "goal":
-				{
-					// An Autopilot run's goal (stock's continuation, ./autopilot.ts); any other goal is the fixture's board goal.
-					const autopilotGoal = autopilot.goal(command);
-					if (autopilotGoal !== undefined) {
-						ok(autopilotGoal);
-						break;
-					}
-				}
 				if (command.op === "create" && typeof command.objective === "string") {
 					boardGoal = { objective: command.objective, status: "active" };
 					write({ type: "goal_updated", goal: boardGoal, state: { enabled: true, goal: boardGoal } });
@@ -6786,10 +6733,6 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					a2uiForms.delete(command.id);
 					ok();
 					a2uiForm(command);
-					break;
-				}
-				if (autopilot.uiResponse(command)) {
-					ok();
 					break;
 				}
 				if (typeof command.id === "string" && agentCards.has(command.id)) {
@@ -7811,7 +7754,6 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				cancelSocketRetry();
 				break;
 			case "abort":
-				if (autopilot.abort(ok)) break;
 				clearInterval(streamTimer);
 				clearInterval(workStreamTimer);
 				ok();
@@ -7819,7 +7761,6 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				if (!flow?.abort()) endTurn([]);
 				break;
 			case "prompt":
-				if (text("message") === "/retry" && autopilot.retry(data => ok(data))) break;
 				if (text("message") === "/retry") {
 					// Stock `/retry` (main's `retry` handler sends it): the failed turn runs again, here answering, or
 					// refused again while the `fixture rate limit` account has not reset.
@@ -7889,7 +7830,6 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 					personRun = typedNext !== undefined && typedNext === text("message").trim();
 					typedNext = undefined;
 				}
-				if (autopilot.childPrompt(text("message"), ok)) break;
 				prompt(text("message"), ok, Array.isArray(command.images) ? (command.images as ImageContent[]) : []);
 				break;
 			case "set_session_name": {
@@ -7934,7 +7874,6 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 			// turn in flight is journaled aborted first.
 			.on("close", () =>
 				whenReleased("holdExit", () => {
-					autopilot.hangUp();
 					recordSessionExit();
 					process.exit(0);
 				}),

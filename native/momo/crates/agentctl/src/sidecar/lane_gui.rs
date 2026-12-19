@@ -43,10 +43,9 @@ impl PageGui {
             _ => {
                 let command = serde_json::from_value(Value::from(kind)).ok()?;
                 let args: &[&str] = match command {
-                    // The coordinator, cancellable title and maintenance controls
+                    // Cancellable title and maintenance controls
                     // retain their own dispatch paths.
-                    GuiBridgeCommand::GetAutopilot
-                    | GuiBridgeCommand::RegenerateSessionTitle
+                    GuiBridgeCommand::RegenerateSessionTitle
                     | GuiBridgeCommand::AbortMaintenance => return None,
                     GuiBridgeCommand::JudgePreviewCheck => &["image"],
                     GuiBridgeCommand::JudgeAvailable

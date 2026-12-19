@@ -1867,21 +1867,14 @@ pub fn a2ui_error_text(errors: &[A2uiError]) -> String {
 }
 
 /// Matches `a2uiUnanswerable` in `a2ui-core.ts`: prevents interactive calls from blocking forever
-/// during unattended runs (Autopilot) or in headless sessions without a Momo window.
-pub fn a2ui_unanswerable(unattended: bool, has_window: bool) -> Option<A2uiError> {
-    let why = if unattended {
-        "Nobody is there to press a button: this is an unattended run."
-    } else if !has_window {
-        "Nobody can press a button here: this session has no Momo window."
-    } else {
-        return None;
-    };
-    Some(A2uiError {
+/// in headless sessions without a Momo window.
+pub fn a2ui_no_window() -> A2uiError {
+    A2uiError {
         code: "VALIDATION_FAILED".to_owned(),
         surface_id: None,
         path: "/messages".to_owned(),
-        message: format!("{why} Show the surface without an event button, or decide yourself."),
-    })
+        message: "Nobody can press a button here: this session has no Momo window. Show the surface without an event button, or decide yourself.".to_owned(),
+    }
 }
 
 /// Formats the person's marker-form answer (JSON action or fallback plain text) for the agent.
@@ -2629,19 +2622,7 @@ mod tests {
             a2ui_marker_form("call_1"),
             r#"<form data-momo-a2ui="call_1"><p>The agent is waiting for your answer in the form above.</p><textarea name="a2ui_answer" maxlength="65536"></textarea></form>"#
         );
-        assert!(
-            a2ui_unanswerable(true, true)
-                .unwrap()
-                .message
-                .contains("unattended")
-        );
-        assert!(
-            a2ui_unanswerable(false, false)
-                .unwrap()
-                .message
-                .contains("no Momo window")
-        );
-        assert!(a2ui_unanswerable(false, true).is_none());
+        assert!(a2ui_no_window().message.contains("no Momo window"));
 
         let answered = a2ui_answer_text(Some(
             r#"{"name":"deploy","surfaceId":"s1","sourceComponentId":"ok","context":{"region":"eu"}}"#,

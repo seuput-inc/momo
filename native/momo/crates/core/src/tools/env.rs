@@ -8,7 +8,7 @@
 //! (`momo_shellenv`, #189's order). [`refresh`] after an install drops the kept shell probe (POSIX) or reads the
 //! registry's PATH again (Windows).
 //!
-//! Main's own spawns (the stock helper, autopilot, the tabs' omp, git and gh, the benchmark) read the same environment:
+//! Main's own spawns (the stock helper, the tabs' omp, git and gh, the benchmark) read the same environment:
 //! `tools.spawnEnv {includeProxy?}` answers what it adds to or changes in the core's variables, `PATH` always
 //! (`src/main/spawn-env.ts` drops what main's `process.env` defines but `PATH`, as `shellSpawnEnv` did).
 //! `tools.spawnEnvOver {env}` answers the whole environment with `env` over it (`run::over_spawn_env`: selectors and

@@ -131,7 +131,7 @@ function memberShare(member: FamilyMemberEdits): Omit<FamilyPart, "title"> | nul
 
 /**
  * The family's shares of the "Changed" row, read through main (`agent_control_family_edits`): every session the
- * board's session opened, an Autopilot run's cycle children included, on any computer and in any window, and those
+ * board's session opened, on any computer and in any window, and those
  * closed after their work landed since this turn began. A member counts while it runs or waits, or when its turn
  * ended after this session's turn began. Read on mount and whenever the family's rows move (main's review push
  * carries a running child's step and state), at most every {@link FAMILY_REREAD_MS}: no timer of its own beyond that.

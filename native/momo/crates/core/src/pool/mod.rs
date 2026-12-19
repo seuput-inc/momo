@@ -26,10 +26,14 @@ pub(crate) use active::{
 mod api;
 mod bot_usage;
 pub(crate) use bot_usage::bot_usage;
+pub(crate) mod checkout;
 mod claims;
 mod close_tab;
-mod desktop_autopilot;
-pub(crate) use desktop_autopilot::create_agent;
+pub(crate) use checkout::create_agent;
+static LABELS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../tauri-shell/src/native_labels.json"))
+        .expect("native labels")
+});
 mod desktop_checkout;
 mod desktop_control;
 pub(crate) use desktop_control::discard_item_tree;
@@ -870,9 +874,6 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
             "pageGui" if matches!(item["command"]["type"].as_str(), Some("agent_control_review" | "agent_control_family_edits")) => {
                 desktop_control::page(tab, &item["command"]).await
             }
-            "pageGui" if matches!(item["command"]["type"].as_str(), Some("get_autopilot" | "set_autopilot" | "autopilot_branch_status")) => {
-                desktop_autopilot::command(item["win"].as_i64().ok_or_else(no_desktop)?,tab.to_owned(),item["command"].clone()).await
-            }
             "facts" => Ok(ctx.with(|pool| {
                 let mut rows = serde_json::Map::new();
                 for tab in item["tabs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -924,14 +925,10 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
             "acquired" => Ok(json!(false)),
             "onRunningChange" => {
                 crate::hub::desktop::work_running(ctx.any_in_flight(), peer::running_peers(&ctx));
-                if let Some(tab) = item["aborted"].as_str() {
-                    desktop_autopilot::aborted(tab).await;
-                }
                 desktop_resume::sync(&ctx).await?;
                 Ok(Value::Null)
             }
             "announce" => {
-                desktop_autopilot::activity(&item["activity"]);
                 let mut item = item;
                 ctx.prepare_control_activity(&mut item["activity"]);
                 desktop_control::push(id,&json!({"k":"announce","activity":item["activity"]}));
@@ -1308,7 +1305,6 @@ async fn open_desktop_pool(
     });
     desktop_watch::start(&ctx);
     desktop_checkout::start(&ctx);
-    desktop_autopilot::open()?;
     desktop_resume::open(profile, tools["online"].as_bool().unwrap_or(true))?;
     let mut requests = Vec::new();
     let (path, explicit) = momo_base::fs::startup_cwd(&argv, None, &cwd, &home.to_string_lossy());
@@ -1761,7 +1757,7 @@ async fn ipc_abort_in(
         stop["session"] = json!(entry.session_file);
         Ok::<_, Fault>(pool.stop_log.clone())
     })?;
-    ctx.ask("onRunningChange", json!({"aborted": tab})).await?;
+    ctx.on_running_change().await?;
     if let Some(log) = log
         && let Err(error) = log.record(stop)
     {
@@ -2412,7 +2408,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .await?,
             ))
         }),
-        // Main's own release of a tab no window asked to close (Autopilot's, worktree finalize's, a dormant Bots tab's).
+        // Main's own release of a tab no window asked to close (worktree finalize's, a dormant Bots tab's).
         "releaseTab" => later(async move {
             let released = ctx
                 .release_tab(&p.s("tab")?, None, None, false, false)
@@ -2618,7 +2614,6 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
         "sessionOpeners" => now(ctx.session_openers()),
         "remoteOpenedTabs" => later(async move { ctx.remote_opened_tabs().await }),
         "windowSessionFiles" => now(ctx.window_session_files()),
-        "worktreeBindings" => now(ctx.worktree_bindings()),
         "tabInventory" => now(ctx.tab_inventory()),
         "memoryTabs" => later(async move { ctx.memory_tabs().await }),
         "workspaceDirs" => later(async move { ctx.workspace_dirs().await }),

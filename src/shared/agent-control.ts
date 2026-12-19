@@ -39,7 +39,7 @@ export const AGENT_CONTROL_APPROVE_PREF = "agentControlApprove";
 
 /**
  * Prefs key, default ON (unset counts as on; only a stored `false` is off): an orchestrating agent may stop or close
- * sessions it did not open, merge a session's branch, create or cancel a schedule and start Autopilot without a
+ * sessions it did not open, merge a session's branch, or create or cancel a schedule without a
  * confirmation card. Permanently deleting a saved session it did not open (and every app action that deletes user
  * data) asks regardless.
  */
@@ -47,8 +47,7 @@ export const AGENT_CONTROL_MANAGE_PREF = "agentControlManage";
 
 /**
  * Prefs key, default ON (unset counts as on; only a stored `false` is off): "Give agents full control of Momo".
- * While on, no control tool or app action raises an `[Momo]` card (the `always` set, a foreign delete and
- * Autopilot release or main included), an agent may approve another session's tool approval, and it may change the
+ * While on, no control tool or app action raises an `[Momo]` card (the `always` set and a foreign delete included), an agent may approve another session's tool approval, and it may change the
  * agent-power switches themselves. Secrets stay unreadable and cards stay unanswerable whatever it says. Off: the
  * manage, approve and `always` rules apply as before.
  */
@@ -90,7 +89,6 @@ export const AGENT_CONTROL_TOOLS = {
 	compare: "momo_compare",
 	merge: "momo_merge",
 	schedule: "momo_schedule",
-	autopilot: "momo_autopilot",
 	appList: "momo_app_list",
 	app: "momo_app",
 	report: "momo_report",
@@ -555,7 +553,7 @@ export function parseWorkerResult(answer: string | null | undefined): WorkerResu
 const TASK_TITLE_MAX = 120;
 
 /**
- * What a session another session's agent opened (`momo_session_open`, an Autopilot child) is about, from the
+ * What a session another session's agent opened (`momo_session_open`) is about, from the
  * message it was opened with: the body's `Title:` line (`assignmentTitle`, the rule `task` assignments follow), else
  * its first line. Null for a person's own prompt. A message cut short (a listing's first-prompt prefix) reads too.
  */

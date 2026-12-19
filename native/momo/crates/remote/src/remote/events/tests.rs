@@ -1,5 +1,5 @@
-//! Every call the TypeScript tests made on the encoding (`captured/*.json.gz`, see `link-events-capture.ts`) replayed
-//! on the Rust: the same output text, the same tab events from a sender.
+//! Replay the current wire contract against fixtures derived from the TypeScript tests.
+//! Check both the serialized replies and the tab events each sender delivers.
 
 use std::borrow::Cow;
 use std::io::Read;

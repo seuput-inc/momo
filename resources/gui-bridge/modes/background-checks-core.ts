@@ -13,9 +13,7 @@
  * - an older omp: bash `async: true`, while stock `async.enabled` is on (the bash tool has no `async` parameter
  *   otherwise, and the section is left out).
  *
- * The section reaches every session Momo runs, subagents included (they run checks too). It is left out while an
- * Autopilot run owns the session (parent or child): its cycle report is checked against the turn's own tool calls
- * (autopilot-verify.ts), and a background job's call carries no verdict.
+ * The section reaches every session Momo runs, subagents included (they run checks too).
  *
  * The text is static per omp, so the provider's prompt cache holds across turns.
  *
@@ -41,19 +39,11 @@ ${STALE_RUN}
 Keep a run in the foreground only when the very next step needs its output, when it must be watched interactively, or when it would fight another run for the same lock, port or build directory.
 </background-checks>`;
 
-export interface BackgroundChecksGate {
-	/**
-	 * Stock `async.enabled` (an omp before 19.4.10: the bash tool takes `async` while it is on); `undefined` when the
-	 * running omp has no such setting (19.4.10+, the bash tool never takes `async`).
-	 */
-	asyncEnabled: boolean | undefined;
-	/** The branch journals a running or stopping Autopilot run. */
-	autopilot: boolean;
-}
-
-/** The section text for this session, or undefined for none. */
-export function backgroundChecksSection(gate: BackgroundChecksGate): string | undefined {
-	if (gate.autopilot) return undefined;
-	if (gate.asyncEnabled === undefined) return BACKGROUND_CHECKS_SECTION;
-	return gate.asyncEnabled ? ASYNC_BACKGROUND_CHECKS_SECTION : undefined;
+/**
+ * Stock `async.enabled` controls the section on older omps. An omp without that setting
+ * (19.4.10 and newer) always runs long commands in the background.
+ */
+export function backgroundChecksSection(asyncEnabled: boolean | undefined): string | undefined {
+	if (asyncEnabled === undefined) return BACKGROUND_CHECKS_SECTION;
+	return asyncEnabled ? ASYNC_BACKGROUND_CHECKS_SECTION : undefined;
 }

@@ -1025,7 +1025,7 @@ export interface SmolCompletion {
 
 /**
  * One request on stock roles (`smol` unless `roles` or `role` name others, tried in that order; see `resolveModel`)
- * for another bridge module (Autopilot's guide draft, the control tools' judge on `advisor` then `slow`): same
+ * for another bridge module (dictation cleanup, the control tools' judge on `advisor` then `slow`): same
  * resolution as the suggestions (never the session's model), same output ceiling, the request in stock's usage
  * ledger under `purpose`. `deadlineMs` replaces the 20 s a suggestion may take, for a caller whose answer is long.
  * Throws when no role has a model or credentials or the request fails; the caller owns its fallback.

@@ -386,7 +386,7 @@ impl TurnTicket {
     }
 
     /// Only the desktop, web and authenticated peer RPC paths opt in. Control tools,
-    /// schedules and Autopilot also use tickets, without the person's provenance.
+    /// schedules also use tickets, without the person's provenance.
     pub(crate) fn with_page_input(mut self) -> Self {
         self.page_input = true;
         self
@@ -586,7 +586,7 @@ fn agent_control_turn_requires_a_page_ticket_and_a_typed_prompt() {
     );
 }
 
-/// Host services still bound to a mirror (login, desktop slot, Autopilot,
+/// Host services still bound to a mirror (login, desktop slot,
 /// session changes and hosted views) use the pool's collaborator. This branch
 /// cannot submit a local turn, even if a tab was replaced during a wait.
 pub(crate) async fn page_service(

@@ -6,7 +6,7 @@
  *
  * start the installed app (standalone, warm from the service worker), opening a tab link, a long
  * transcript read upward then "Jump to latest", an ask answered, a tool approved, a steer sent while a turn runs,
- * the Autopilot start sheet, Changes / Files / Terminal, a session renamed and deleted from the drawer, the page
+ * the Goal start sheet, Changes / Files / Terminal, a session renamed and deleted from the drawer, the page
  * sent to the background mid-reply and back, a dropped socket, a rotation, and the soft keyboard with a Korean IME
  * composition.
  *
@@ -621,19 +621,17 @@ async function runDay(browser: Browser, rig: Rig, device: DeviceSpec): Promise<S
 		await expect(p.locator('.omp-live-step[data-outcome="true"]').last()).toBeVisible({ timeout: 20_000 });
 	});
 
-	// 5. Autopilot: the start sheet from the command palette.
-	await live.step("autopilot", async notes => {
-		await openSessionMode(p, "autopilot", control => live.tap(control));
-		const start = p.getByRole("button", { name: /^Start/ });
-		await expect(start.first()).toBeVisible();
-		notes.startVisible = await start.first().isVisible();
-		const startBox = await start.first().boundingBox();
-		notes.startOnScreen = startBox ? startBox.y + startBox.height <= (p.viewportSize()?.height ?? 0) : false;
+	// 5. Open Goal settings from the command palette.
+	await live.step("goal", async notes => {
+		await openSessionMode(p, "goal", control => live.tap(control));
+		const form = p.locator("[data-composer-modes-section]");
+		const box = await form.boundingBox();
+		notes.goalOnScreen = box ? box.y >= 0 && box.y + box.height <= (p.viewportSize()?.height ?? 0) : false;
 		// The system back gesture closes the sheet (a back layer), never the app.
 		await p.goBack().catch(() => undefined);
 		notes.backLeftApp = p.url().startsWith("about:");
 		if (notes.backLeftApp) await p.goForward();
-		notes.backClosedSheet = (await start.count()) === 0;
+		notes.backClosedSheet = (await form.count()) === 0;
 		if (!notes.backClosedSheet) await p.keyboard.press("Escape").catch(() => undefined);
 	});
 

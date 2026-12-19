@@ -24,7 +24,7 @@
 			"diagnosing-bugs": "pstack bug-fix and perf-issue",
 			"domain-modeling": "ECC context-and-decisions",
 			"implement": "pstack feature",
-			"implement-spec": "Autopilot",
+			"implement-spec": "pstack feature",
 			"improve-codebase-architecture": "Runs a remote script",
 			"pr": "pstack opening-a-pr",
 			"prototype": "pstack prototype",

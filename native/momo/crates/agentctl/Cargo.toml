@@ -27,11 +27,10 @@ workspace = true
 
 [dependencies]
 # The lower layers: the server's types, files, git and the shared runner (`lib.rs`), the remote devices and pages,
-# the services, Autopilot and the agents.
+# the services and the agents.
 momo-base = { path = "../base" }
 momo-remote = { path = "../remote" }
 momo-services = { path = "../services" }
-momo-autopilot = { path = "../autopilot" }
 momo-agent = { path = "../agent" }
 # The machine's build budget a worker's limits read (`agentctl/resources.rs`).
 momo-checks = { path = "../checks" }
@@ -68,7 +67,6 @@ libc = "0.2"
 # The test hooks and helpers of the lower layers this crate's own tests use.
 momo-base = { path = "../base", features = ["test-support"] }
 momo-services = { path = "../services", features = ["test-support"] }
-momo-autopilot = { path = "../autopilot", features = ["test-support"] }
 momo-agent = { path = "../agent", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "io-util", "sync", "test-util"] }
 # Certificates for the IMAP stand-in of `routines/imap`'s tests, made per run.

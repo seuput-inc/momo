@@ -8,7 +8,6 @@
  */
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { guard } from "./health";
-import { autopilotRunning } from "./modes/autopilot-core";
 import { emit } from "./modes/shared";
 import { getLatestTodoPhasesFromEntries, getLatestTodoSnapshotIdentity } from "./omp/pi-coding-agent/tools/todo";
 import { TODO_DRIFT_EVENT, TODO_DRIFT_MARKER, type TodoDriftState } from "./todo-drift-contracts";
@@ -34,14 +33,14 @@ export function driftOf(branch: Branch, extra: readonly TodoDriftEvent[] = []): 
 }
 
 /**
- * Whether a main-agent tool call is one the todo rules read: `todo` active, not an Autopilot run, and no `todo` call
- * beside it in the same message (that one is changing the list now; its result lands after).
+ * Whether a main-agent tool call is one the todo rules read: `todo` active and no `todo` call beside it
+ * in the same message (that one is changing the list now; its result lands after).
  */
 export function readsTodo(pi: ExtensionAPI, kind: string, branch: Branch): boolean {
 	if (kind !== "main") return false;
 	const session = pi.pi.AgentRegistry.global().get(pi.pi.MAIN_AGENT_ID)?.session;
 	if (!session?.getActiveToolNames().includes("todo")) return false;
-	return !autopilotRunning(branch) && !todoCallInFlight(branch as TodoDriftEntry[]);
+	return !todoCallInFlight(branch as TodoDriftEntry[]);
 }
 
 const NO_LIST: TodoDriftState = { changedAt: null, stale: null, received: [], receivedCount: 0 };

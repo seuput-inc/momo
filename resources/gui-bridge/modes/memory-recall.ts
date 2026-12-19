@@ -16,14 +16,11 @@
  *
  * Quiet on every failure: memory off (no state file), no token yet, the server down or slower than
  * {@link RECALL_TIMEOUT_MS}, an older server, nothing relevant. The prompt goes on unchanged and only a debug line says
- * why. Never on a subagent or another agent's message, and in an Autopilot run only for a prompt main says a person
- * typed (`typed_prompt`, ../typed-prompts.ts): the run's own prompts are the run's, not a person's.
+ * why. Never on a subagent or another agent's message.
  */
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { noteSlowSpot } from "../turn-stages-core";
-import { type TypedPrompts, typedPrompts } from "../typed-prompts";
-import { type JournalEntry, lastStateEntry } from "./autopilot-core";
 import { type JudgeSession, recallRelevance } from "./judge-assist-engine";
 import {
 	MEMORY_ENV,
@@ -64,7 +61,7 @@ interface RecallHost {
 			ctx: {
 				cwd: string;
 				agent: { kind: string };
-				sessionManager: { getSessionId(): string; getBranch(): readonly JournalEntry[] };
+				sessionManager: { getSessionId(): string; getBranch(): readonly unknown[] };
 			},
 		) => Promise<{ message: Record<string, unknown> } | undefined>,
 	): void;
@@ -139,8 +136,8 @@ async function readTermStats(stateFile: string): Promise<RecallTermStats | undef
 	}
 }
 
-/** Called once per extension instance (main and every subagent rebinding) by index.ts; `typed` is main's word on who typed. */
-export function install(pi: RecallHost, typed: TypedPrompts = typedPrompts): void {
+/** Called once per extension instance (main and every subagent rebinding) by index.ts. */
+export function install(pi: RecallHost): void {
 	const stateFile = process.env[MEMORY_ENV];
 	if (!stateFile) return;
 	const remembered = new Map<string, RecallScope>();
@@ -150,8 +147,6 @@ export function install(pi: RecallHost, typed: TypedPrompts = typedPrompts): voi
 		try {
 			const env = parseMemoryEnv(await readFile(stateFile, "utf8").catch(() => undefined));
 			if (!env) return undefined;
-			const run = lastStateEntry(ctx.sessionManager.getBranch());
-			if (run && run.state !== "ended" && typed.take(event.prompt, "recall").length === 0) return undefined;
 			const query = recallQuery(event.prompt);
 			if (!query) return undefined;
 			const signal = AbortSignal.timeout(RECALL_TIMEOUT_MS);

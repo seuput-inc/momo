@@ -160,7 +160,7 @@ export interface CommandRegistryContext {
 	openHandoffDialog: () => void;
 	openThemePicker: () => void;
 	openRunSettings: () => void;
-	openModes: (tab?: "goal" | "autopilot") => void;
+	openModes: () => void;
 	/** Agents page (Live · Definitions · Pull requests). */
 	openAgents: (tab?: AgentsTab) => void;
 	/** Insights page (Stats with a This session / All sessions scope · Usage). */
@@ -872,8 +872,7 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 	// ═══════════════════════════════════════════════════════════════════
 	// MODES
 	// ═══════════════════════════════════════════════════════════════════
-	win("goal", "modes", () => ctx.openModes("goal"));
-	win("autopilot", "modes", () => ctx.openModes("autopilot"));
+	win("goal", "modes", () => ctx.openModes());
 	// The Modes window is the native form of TUI /modes; without this row the
 	// sidecar-advertised command merges in as a dead "TUI-only" entry.
 	win("modes", "modes", () => ctx.openModes());

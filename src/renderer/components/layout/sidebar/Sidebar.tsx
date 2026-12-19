@@ -48,8 +48,8 @@ import {
 	isNonFileSessionKey,
 	nativeDeleteTargetOf,
 } from "../../../../shared/native-session";
-import { autopilotRunOf, worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
-import { indexBySessionPath, sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
+import { worktreeKindOf, worktreeLabel } from "../../../../shared/project-origin";
+import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
 import { hostedSummaries, type SessionSummary, unsavedSessionKey } from "../../../../shared/session-summary";
 import type { FooterPin } from "../../../../shared/sidebar-prefs";
 import { isLocalWindowsProject, profileScopedSessions, tabInForeignProject } from "../../../../shared/sidebar-projects";
@@ -84,7 +84,7 @@ import { isImeKeyEvent } from "../../../lib/ime";
 import { actionKbd, onEscape } from "../../../lib/keymap";
 import { useMinuteTick } from "../../../lib/now-tick";
 import { reorderProjects, withLocalProjectOrder } from "../../../lib/project-order";
-import { useProjectNames, useWorktreeKindLabels } from "../../../lib/project-origin";
+import { useProjectNames } from "../../../lib/project-origin";
 import { sessionForkOrigin } from "../../../lib/session-fork";
 import { laneState } from "../../../lib/session-lane";
 import type { RunFacts } from "../../../lib/session-run";
@@ -765,7 +765,7 @@ export function Sidebar({
 		),
 		sessions,
 	);
-	const kindLabels = useWorktreeKindLabels();
+	const agentLabel = t("project.worktree.agent");
 	// What each row's session works in (its picture and branch), asked of this computer for every row this list holds;
 	// a row whose journal moved is asked again (a turn may have switched its branch), a window coming back asks again.
 	// Only this computer's answers re-render the list (a paired host's rows read theirs in `SidebarDevices`).
@@ -871,16 +871,6 @@ export function Sidebar({
 		return openers;
 	}, [localBots]);
 	const tabForSession = useMemo(() => indexRowTabs(localTabs), [localTabs]);
-	// A tab's worktree binding can be known before git places the folder, including on a ghost tab.
-	const runTab = useMemo(() => {
-		const forFile = indexBySessionPath(localTabs, tab => tab.sessionPath);
-		const forWorktree = indexBySessionPath(localTabs, tab => tab.worktree?.path);
-		return (session: RowSession) =>
-			(session.liveTabId === undefined
-				? forFile(session.path)
-				: localTabs.find(tab => tab.id === session.liveTabId || sameSessionPath(tab.sessionPath, session.path))) ??
-			forWorktree(session.cwd);
-	}, [localTabs]);
 	// Selection only affects the row projection when keeping the current session awake.
 	const awakeTabId = hideSleeping ? activeTabId : null;
 	const rowFacts = useMemo<SidebarFacts>(
@@ -914,7 +904,7 @@ export function Sidebar({
 			folder: at => {
 				const shown = projectName(at);
 				// Git's answer, else main's list, else, for a worktree being made that git cannot place yet, the binding of a
-				// tab here (`worktree_create` names the main checkout as `baseCwd`), as `runOf` reads it below.
+				// tab here (`worktree_create` names the main checkout as `baseCwd`).
 				const project = shown.worktree
 					? shown.root
 					: (projectList.worktrees[at] ?? localTabs.find(tab => tab.worktree?.path === at)?.worktree?.baseCwd);
@@ -930,21 +920,6 @@ export function Sidebar({
 			workspace: defaultWorkspace,
 			titleOf: session => sessionDisplayTitle(session, ""),
 			hasContent: sessionHasContent,
-			// An Autopilot run opens a child session per item of a cycle (`autopilot/<run>-c<N>-<area>`, each in a
-			// worktree of its own): its row goes under the run's own row, never a group per child. Run and child meet by
-			// the main checkout and the run's name: git's answer for the folder, or, while git cannot place a worktree
-			// being made, the tab's own binding (`worktree_create` reports the main checkout as `baseCwd`).
-			runOf: session => {
-				const origin = projectName(session.cwd).worktree;
-				const fromGit = autopilotRunOf(origin?.worktree?.branch ?? null);
-				if (origin && fromGit) return { child: fromGit.child, key: `${origin.root}\n${fromGit.run}` };
-				// The tab of this session, else any tab bound to its folder: the binding names the folder's run.
-				const tab = runTab(session);
-				const fromTab = autopilotRunOf(tab?.worktree?.branch ?? null);
-				return tab?.worktree && fromTab
-					? { child: fromTab.child, key: `${tab.worktree.baseCwd}\n${fromTab.run}` }
-					: null;
-			},
 			archived: archivedIds,
 			nested: NO_SESSIONS,
 			order: {
@@ -996,7 +971,6 @@ export function Sidebar({
 			groupOrder,
 			heldByOtherWindows,
 			sessionOrder,
-			runTab,
 			tabForSession,
 			groupAliases,
 			projectGroups,
@@ -1044,12 +1018,7 @@ export function Sidebar({
 	const rows = useHeld(filtered, holdRows, ownOrder, pointing);
 	const rowsHeldBack = rows === filtered ? 0 : rowsWaiting(rows, filtered);
 	const { listed: listedSessions, sessions: allSessions, code: codeSessions, chats: chatSessions } = rows;
-	const {
-		runParent: runParentOf,
-		children: familyChildrenOf,
-		archived: archivedRows,
-		folderMissing: missingFolders,
-	} = rows;
+	const { children: familyChildrenOf, archived: archivedRows, folderMissing: missingFolders } = rows;
 	const named = useCallback(
 		(group: RowGroup): WorkspaceGroup => {
 			const shown = projectName(group.cwd);
@@ -1216,16 +1185,14 @@ export function Sidebar({
 		const lists = new Map<string, SessionList>();
 		if (query || sessionSort !== "manual") return lists;
 		const add = (key: string, rows: readonly SidebarSession[]) => {
-			const paths = rows
-				.filter(row => row.liveTabId === undefined && !row.departed && !runParentOf.has(row.path))
-				.map(row => row.path);
+			const paths = rows.filter(row => row.liveTabId === undefined && !row.departed).map(row => row.path);
 			const list: SessionList = { key, paths, pinned: pinnedSessions };
 			for (const path of paths) if (!lists.has(path)) lists.set(path, list);
 		};
 		add(CHATS_ORDER_KEY, chatSessions);
 		for (const group of allGroups) if (group.sleeping.length === 0) add(group.cwd, group.sessions);
 		return lists;
-	}, [query, sessionSort, chatSessions, allGroups, runParentOf, pinnedSessions]);
+	}, [query, sessionSort, chatSessions, allGroups, pinnedSessions]);
 	const sessionListOf = (session: SidebarSession): SessionList | null =>
 		session.liveTabId === undefined ? (sessionLists.get(session.path) ?? null) : null;
 	const reorder = useSessionReorder({
@@ -2494,8 +2461,6 @@ export function Sidebar({
 			statusLabel,
 		} = sessionRowState(session);
 		doneNow.current.set(session.path, done);
-		// An Autopilot child sits under its run's row inside the run's group (`runParentOf`).
-		const runChild = nested && variant === undefined && runParentOf.has(session.path);
 		// The sessions this one's agent opened nest under it, one indent level in, like its subagents.
 		const opened =
 			variant === "archived"
@@ -2543,9 +2508,8 @@ export function Sidebar({
 		const tabIndex = -1;
 		if (!homeChat && renamingSessionKey === key)
 			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1");
-		// What a session in a linked worktree is for (an Autopilot run, parallel work, a branch): its tooltip and
-		// screen-reader text say it. git's answer, else (a worktree being made) the tab's binding. An Autopilot child
-		// reads as its run's, under the run's row.
+		// What a session in a linked worktree is for (parallel work, a branch): its tooltip and
+		// screen-reader text say it. git's answer, else (a worktree being made) the tab's binding.
 		const chat = session.kind === "chat";
 		const shownFolder = projectName(session.cwd);
 		const origin = chat
@@ -2562,9 +2526,8 @@ export function Sidebar({
 							},
 						}
 					: null));
-		const worktreeOrigin = runChild ? null : origin;
-		const worktree = worktreeOrigin?.worktree
-			? { kind: worktreeOrigin.worktree.kind, label: worktreeLabel(worktreeOrigin, kindLabels) }
+		const worktree = origin?.worktree
+			? { kind: origin.worktree.kind, label: worktreeLabel(origin, agentLabel) }
 			: null;
 		// The picture and the second line's branch: what this computer read of the session's checkout
 		// (`stores/session-targets.ts`), until it answers what this view's git said of the folder.
@@ -2707,7 +2670,7 @@ export function Sidebar({
 								}
 							},
 						}}
-						className={cx("omp-sidebar-session-row", runChild && "omp-sidebar-session-run-child")}
+						className="omp-sidebar-session-row"
 						secondary={
 							<SessionRowLine
 								// The mark takes the age's place: the time is in the tooltip.
@@ -2767,7 +2730,6 @@ export function Sidebar({
 							// The tooltip names the account the open session runs on, read as the pointer arrives.
 							onMouseEnter: tab ? () => askTabAccount(tab.id) : undefined,
 							"data-folder-missing": folderMissing || undefined,
-							"data-session-run-child": runChild || undefined,
 							"data-flip-key": `session:${session.path}`,
 						}}
 						selected={active}

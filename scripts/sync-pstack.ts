@@ -226,7 +226,7 @@ const RULES: Rule[] = [
 		"auto-wake",
 		/^poteto-mode\/playbooks\/autonomous-run\.md$/,
 		/Pick the wake mechanism using Cursor's `\/loop` command \(a built-in, not a pstack skill\)\. An event to watch \(CI, a merge, a ref advancing\) gets a watcher subagent that wakes you on the event, with a long time-based heartbeat as fallback\. No event gets a fixed-interval heartbeat sized to when the result is worth re-checking\./,
-		"Pick the wake mechanism. Momo's Goal mode or Autopilot already wakes the session, so do not build another loop. An event to watch (CI, a merge, a ref advancing) is a `wait` on a background job or `gh_run_watch`, with a long time-based heartbeat as fallback. No event gets a fixed-interval heartbeat sized to when the result is worth re-checking (`/loop` in the omp TUI).",
+		"Pick the wake mechanism. Momo's Goal mode already wakes the session, so do not build another loop. An event to watch (CI, a merge, a ref advancing) is a `wait` on a background job or `gh_run_watch`, with a long time-based heartbeat as fallback. No event gets a fixed-interval heartbeat sized to when the result is worth re-checking (`/loop` in the omp TUI).",
 	),
 	rule("auto-ask", /^poteto-mode\/playbooks\/autonomous-run\.md$/, "`AskQuestion`", "`ask`"),
 	// Delegation for speed only when it is faster (measured 20 Oct 2026: three small independent edits fanned out to

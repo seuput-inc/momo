@@ -1,5 +1,4 @@
-//! The host's tab events on a link (was `host-services.test.ts`' cases "tab events past the link's frame cap", "an
-//! Autopilot status on the link" and the `commandsUpdate` repeat), and the read chains' keys.
+//! Host tab events, link frame limits, commands updates and read chains.
 
 use serde_json::{Map, Value, json};
 use tokio::time::{Duration, Instant};
@@ -18,8 +17,8 @@ fn link(slim: Value) -> HostTabs {
     tabs
 }
 
-fn slim_progress(autopilot: bool) -> Value {
-    json!({"events": true, "progress": true, "autopilot": autopilot})
+fn slim_progress() -> Value {
+    json!({"events": true, "progress": true})
 }
 
 fn event(tab: u64, name: &str, arg: Option<&Value>) -> TabCommand {
@@ -166,52 +165,9 @@ fn a2ui_input_survives_the_paired_tab_event_and_a_fresh_transcript_read() {
 }
 
 #[test]
-fn sends_an_autopilot_status_as_a_delta_after_the_first_to_a_device_that_asked_which_rebuilds_both()
-{
-    let status = |cycles: usize| {
-        let cycles: Vec<Value> = (0..cycles)
-            .map(|n| json!({"n": n, "summary": "요약 ".repeat(100)}))
-            .collect();
-        json!([{"type": "autopilot_update", "status": {"active": true, "state": "running", "cycles": cycles}}])
-    };
-    let now = Instant::now();
-    let mut asked = link(slim_progress(true));
-    let mut whole = link(slim_progress(false));
-    let (mut slim_sent, mut whole_sent) = (Vec::new(), Vec::new());
-    for cycles in [30, 31] {
-        slim_sent.extend(run(
-            &mut asked,
-            event(1, "events", Some(&status(cycles))),
-            now,
-        ));
-        whole_sent.extend(run(
-            &mut whole,
-            event(1, "events", Some(&status(cycles))),
-            now,
-        ));
-    }
-    let slim_batches: Vec<Value> = tab_events(&slim_sent)
-        .into_iter()
-        .map(|(_, arg)| arg.unwrap())
-        .collect();
-    assert!(slim_batches[1].to_string().len() < slim_batches[0].to_string().len() / 10);
-    let mut decoder = Decoder::new();
-    let rebuilt: Vec<Value> = slim_batches
-        .iter()
-        .map(|batch| Value::Array(decoder.events(batch.as_array().unwrap()).into_owned()))
-        .collect();
-    assert_eq!(rebuilt, [status(30), status(31)]);
-    let whole_batches: Vec<Value> = tab_events(&whole_sent)
-        .into_iter()
-        .map(|(_, arg)| arg.unwrap())
-        .collect();
-    assert_eq!(whole_batches, [status(30), status(31)]);
-}
-
-#[test]
 fn sends_a_flush_of_subagent_frames_past_the_frame_cap_as_several_tab_events_in_order_which_the_device_rebuilds()
  {
-    let mut tabs = link(slim_progress(false));
+    let mut tabs = link(slim_progress());
     let now = Instant::now();
     let raw: Vec<Value> = (1..=12)
         .map(|step| progress_frame("sa-1", step, 2_000_000))
@@ -226,7 +182,7 @@ fn sends_a_flush_of_subagent_frames_past_the_frame_cap_as_several_tab_events_in_
 
 #[test]
 fn starts_the_next_snapshot_of_a_subagent_over_whole_after_one_frame_was_too_large_to_send() {
-    let mut tabs = link(slim_progress(false));
+    let mut tabs = link(slim_progress());
     let now = Instant::now();
     let huge = progress_frame("sa-1", 1, MAX_FRAME_BYTES + 1);
     let next = progress_frame("sa-1", 2, 1_000);
@@ -240,7 +196,7 @@ fn starts_the_next_snapshot_of_a_subagent_over_whole_after_one_frame_was_too_lar
 
 #[test]
 fn holds_subagent_frames_for_one_batch_and_sends_them_before_any_other_tab_event() {
-    let mut tabs = link(slim_progress(false));
+    let mut tabs = link(slim_progress());
     let start = Instant::now();
     let frame = progress_frame("sa-1", 1, 10);
     assert!(run(&mut tabs, event(1, "subagentFrame", Some(&frame)), start).is_empty());
@@ -282,7 +238,7 @@ fn holds_subagent_frames_for_one_batch_and_sends_them_before_any_other_tab_event
 
 #[test]
 fn a_dropped_tab_sends_nothing_it_held_back_and_a_new_one_starts_its_snapshots_whole() {
-    let mut tabs = link(slim_progress(false));
+    let mut tabs = link(slim_progress());
     let now = Instant::now();
     let first = progress_frame("sa-1", 1, 1_000);
     run(&mut tabs, event(1, "subagentFrame", Some(&first)), now);
@@ -319,7 +275,7 @@ fn sends_a_commands_update_that_repeats_the_list_the_connection_last_got_no_furt
 
 fn slim_reads(extra: &[(&str, bool)]) -> Map<String, Value> {
     let mut slim = Map::new();
-    for key in ["events", "progress", "autopilot", "autopilotReads"] {
+    for key in ["events", "progress"] {
         slim.insert(key.into(), Value::Bool(true));
     }
     for (key, on) in extra {
@@ -331,9 +287,9 @@ fn slim_reads(extra: &[(&str, bool)]) -> Map<String, Value> {
 #[test]
 fn keeps_a_tabs_read_chain_while_the_device_reads_the_same_way_and_starts_it_over_when_it_reads_another()
  {
-    let status = |cycles: usize| json!({"active": true, "cycles": (0..cycles).collect::<Vec<_>>()});
-    let command = json!({"type": "get_autopilot"});
-    let slim = slim_reads(&[]);
+    let status = |count: usize| json!({"commands": (0..count).collect::<Vec<_>>()});
+    let command = json!({"type": "get_available_commands"});
+    let slim = slim_reads(&[("listReads", true)]);
     let mut decode = ReadDecoder::default();
     let first = encode_read(901, &slim, &command, Some(&status(30)), false).unwrap();
     assert!(first.get("status").is_some());
@@ -345,7 +301,7 @@ fn keeps_a_tabs_read_chain_while_the_device_reads_the_same_way_and_starts_it_ove
     assert_eq!(fresh.get("status"), Some(&status(32)));
     let other = encode_read(
         901,
-        &slim_reads(&[("rosterReads", true)]),
+        &slim_reads(&[("listReads", true), ("rosterReads", true)]),
         &command,
         Some(&status(33)),
         false,
@@ -354,7 +310,7 @@ fn keeps_a_tabs_read_chain_while_the_device_reads_the_same_way_and_starts_it_ove
     forget_reads(901);
     let after = encode_read(
         901,
-        &slim_reads(&[("rosterReads", true)]),
+        &slim_reads(&[("listReads", true), ("rosterReads", true)]),
         &command,
         Some(&status(34)),
         false,
@@ -430,8 +386,8 @@ fn host_event_shares_the_argument_across_views_with_independent_slimmers() {
         _ => panic!(),
     };
     assert_eq!(arg(&a), arg(&b), "one immutable allocation for both links");
-    let mut warm = link(slim_progress(false));
-    let mut fresh = link(slim_progress(false));
+    let mut warm = link(slim_progress());
+    let mut fresh = link(slim_progress());
     let now = Instant::now();
     run(&mut warm, event(1, "events", Some(&update)), now);
     assert!(
@@ -476,7 +432,7 @@ fn stalled_host_event_queue_bounds_stream_bytes_and_restarts_whole() {
     }
     forget_link(id);
     assert!(queued < 20, "queued {queued} half-MiB snapshots");
-    let mut tabs = link(slim_progress(false));
+    let mut tabs = link(slim_progress());
     let mut sent = vec![];
     while let Ok(command) = queue.try_recv() {
         let link::Command::HostTab(event) = command else {
@@ -506,7 +462,7 @@ fn stalled_host_event_queue_bounds_stream_bytes_and_restarts_whole() {
 fn a_full_queue_resets_only_the_affected_tab_and_keeps_control_order() {
     use super::super::link::{Command, channel};
     let (handle, mut queue) = channel();
-    let mut tabs = link(slim_progress(false));
+    let mut tabs = link(slim_progress());
     let now = Instant::now();
     let frame = progress_frame("worker", 1, 20);
     let update = json!([{"type":"message_update","message":{"timestamp":1,"content":[]}}]);
@@ -573,7 +529,7 @@ fn an_oversized_mixed_batch_keeps_approval_and_end_even_when_the_stream_cannot_f
     let Command::HostTab(cmd) = queue.try_recv().unwrap() else {
         panic!()
     };
-    let mut tabs = link(slim_progress(false));
+    let mut tabs = link(slim_progress());
     let sent = run(&mut tabs, cmd, Instant::now());
     assert_eq!(sent[0]["data"]["arg"], json!([approval, end]));
     assert!(queue.is_empty());

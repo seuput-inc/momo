@@ -1,11 +1,8 @@
 /**
- * How one shell command ended, read from the command and stock's answer alone: the one owner of a command's verdict for
- * every surface that judges one (the work card and the work board in the renderer, Autopilot's green check in the
- * bridge). Which checks it runs (`checkKinds`), whether it passed, failed, never ran, was cut off or has not answered
- * (`commandStatus`), whether a non-zero exit only answered a question (`isProbe`), and whether a later run is the same
- * check or chain run again (`coveredBy`, `retriesChain`).
- *
- * Pure and import-free: the renderer imports it, and the bridge loads it in omp (`modes/autopilot-verify.ts`).
+ * The work card and work board read a shell command and stock's answer to identify the checks it runs
+ * (`checkKinds`), whether it passed, failed, never ran, was cut off or has not answered (`commandStatus`),
+ * whether a non-zero exit only answered a question (`isProbe`), and whether a later run is the same check
+ * or chain run again (`coveredBy`, `retriesChain`).
  */
 
 export type CheckKind = "test" | "typecheck" | "lint" | "build";

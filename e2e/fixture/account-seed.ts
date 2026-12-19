@@ -60,7 +60,6 @@ export async function seedOmpAccount(desktop: string): Promise<void> {
 /** Only the settings the fake omp consumes, kept in this launch's private test profile. */
 export async function writeFixtureSettings(desktop: string, env: NodeJS.ProcessEnv): Promise<void> {
 	const keys = [
-		"MOMO_TEST_AUTOPILOT",
 		"MOMO_TEST_AUTO_TITLE",
 		"MOMO_TEST_BACKGROUND_JOB",
 		"MOMO_TEST_BOOT_DELAY_MS",

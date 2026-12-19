@@ -6936,9 +6936,7 @@ describe("Sidebar device sections", () => {
 			wtl: "/Users/kim/.omp/wt/gui-live-1111111",
 			wta: "/Users/kim/.omp/wt/gui-agent-3333333",
 			wtg: "/Users/kim/.omp/wt/gui-gone-2222222",
-			wtr: "/Users/kim/.omp/wt/gui-2026-10-17-4444444",
-			wtc: "/Users/kim/.omp/wt/gui-2026-10-17-c2-docs-5555555",
-			wtb: "/Users/kim/.omp/wt/gui-2026-10-17-c3-api-6666666",
+			wtb: "/Users/kim/.omp/wt/gui-api-6666666",
 			chat: "/default/work",
 		} as const;
 		// no: nothing holds it; rdy: a tab here in use; slp: a tab here restored asleep; gho: last run's ghost tab; els: a
@@ -6973,22 +6971,11 @@ describe("Sidebar device sections", () => {
 				[FOLDERS.wtl]: APP,
 				[FOLDERS.wta]: APP,
 				[FOLDERS.wtg]: APP,
-				[FOLDERS.wtr]: APP,
-				[FOLDERS.wtc]: APP,
 				[FOLDERS.wtb]: APP,
 			},
 			worktreeKinds: {
 				[FOLDERS.wtl]: "other",
 				[FOLDERS.wta]: "agent",
-				[FOLDERS.wtr]: "autopilot",
-				[FOLDERS.wtc]: "autopilot",
-			},
-			// What the host's git reads off each autopilot worktree's branch.
-			autopilotRuns: {
-				[FOLDERS.wtr]: { run: "2026-10-17", child: false },
-				[FOLDERS.wtc]: { run: "2026-10-17", child: true },
-				// The host filled this one from its tab's binding: git could not read the worktree yet.
-				[FOLDERS.wtb]: { run: "2026-10-17", child: true },
 			},
 			gone: [FOLDERS.scr, FOLDERS.wtg],
 		};
@@ -7049,12 +7036,12 @@ describe("Sidebar device sections", () => {
 					sessionPath: cell.path,
 					sessionId: cell.path,
 					lastRun: { stopReason: "error" as const, text: "" },
-					// A worktree git cannot read yet (`projectOrigins` says nothing of it): its tab's own binding names the run.
+					// A worktree git cannot read yet (`projectOrigins` says nothing of it): its tab's own binding names the project.
 					...(!device && cell.cwd === FOLDERS.wtb
 						? {
 								worktree: {
 									name: "api",
-									branch: "autopilot/2026-10-17-c3-api",
+									branch: "feature/api",
 									baseCwd: APP,
 									path: FOLDERS.wtb,
 								},
@@ -7111,20 +7098,7 @@ describe("Sidebar device sections", () => {
 										: cwd === FOLDERS.wtb
 											? // The folder is there but git cannot say it is a worktree yet.
 												{ project: "gui", root: FOLDERS.wtb, worktree: null }
-											: cwd === FOLDERS.wtr || cwd === FOLDERS.wtc
-												? {
-														project: "app",
-														root: APP,
-														worktree: {
-															kind: "autopilot",
-															branch:
-																cwd === FOLDERS.wtr
-																	? "autopilot/2026-10-17"
-																	: "autopilot/2026-10-17-c2-docs",
-															slug: "run",
-														},
-													}
-												: null,
+											: null,
 						]),
 					),
 				),
@@ -7351,82 +7325,6 @@ describe("Sidebar device sections", () => {
 				"/h/merge.jsonl": { status: "unmerged", token: "unmerged", signal: null },
 				"/h/broke.jsonl": { status: "failed", token: "failed", signal: "error" },
 			});
-			expect(device).toEqual(host);
-		});
-
-		// The host sends each worktree's run (`autopilotRuns`, read off its branch), so a device groups a run's children
-		// under the run's row as the host's own sidebar does.
-		it("keeps an Autopilot run's children under the run's row on a device as on the host", async () => {
-			const RUN = "/Users/kim/.omp/wt/gui-2026-10-17-1111111";
-			const DOCS = "/Users/kim/.omp/wt/gui-2026-10-17-c2-docs-2222222";
-			const list: SidebarProjectsState = {
-				projects: [{ path: APP, addedAt: 1 }],
-				removed: [],
-				worktrees: { [RUN]: APP, [DOCS]: APP },
-				worktreeKinds: { [RUN]: "autopilot", [DOCS]: "autopilot" },
-				autopilotRuns: { [RUN]: { run: "2026-10-17", child: false }, [DOCS]: { run: "2026-10-17", child: true } },
-			};
-			const rowsFor = (device?: string) =>
-				[
-					["/h/run.jsonl", RUN, "2026-02-01T00:00:00Z"],
-					["/h/plain.jsonl", APP, "2026-02-02T00:00:00Z"],
-					["/h/docs.jsonl", DOCS, "2026-02-03T00:00:00Z"],
-				].map(([path, cwd, created]) =>
-					session(path as string, cwd as string, {
-						created: created as string,
-						device,
-						...(device ? { openedBySession: null } : {}),
-					}),
-				);
-			const paths = (scope: Element | null | undefined) =>
-				[...(scope?.querySelectorAll("[data-session-path], [data-device-session]") ?? [])].map(
-					row => row.getAttribute("data-session-path") ?? row.getAttribute("data-device-session"),
-				);
-
-			const local = install();
-			local.sessions.list.mockImplementation(async () => rowsFor());
-			local.sidebarProjects.lists.local = list;
-			(local as unknown as Record<string, unknown>).projectOrigins = {
-				get: vi.fn(async (cwds: string[]) =>
-					Object.fromEntries(
-						cwds.map(cwd => [
-							cwd,
-							cwd === APP
-								? { project: "app", root: APP, worktree: null }
-								: {
-										project: "app",
-										root: APP,
-										worktree: {
-											kind: "autopilot",
-											branch: cwd === RUN ? "autopilot/2026-10-17" : "autopilot/2026-10-17-c2-docs",
-											slug: "x",
-										},
-									},
-						]),
-					),
-				),
-			};
-			useTabsStore.setState({ tabs: [], activeTabId: null, bundles: new Map() });
-			await mount(<Sidebar />);
-			await expandWorkspaceGroups();
-			const host = paths(container.querySelector(`[data-session-group="${APP}"]`) as unknown as Element | null);
-			act(() => root.unmount());
-			container.remove();
-
-			const remote = install("dev-studio");
-			remote.sessions.list.mockImplementation(async (_scope, asked) =>
-				asked === "dev-studio" ? rowsFor("dev-studio") : [],
-			);
-			remote.sidebarProjects.lists["dev-studio"] = list;
-			pairHost("online");
-			await mount(<Sidebar />);
-			const device = paths(
-				container.querySelector(
-					`[data-sidebar-device="dev-studio"] [data-device-group="${APP}"]`,
-				) as unknown as Element | null,
-			);
-
-			expect(host).toEqual(["/h/run.jsonl", "/h/docs.jsonl", "/h/plain.jsonl"]);
 			expect(device).toEqual(host);
 		});
 
@@ -8221,9 +8119,9 @@ describe("Sidebar with a split on screen", () => {
 });
 
 describe("Sidebar worktree sessions", () => {
-	const AUTOPILOT = "/home/me/.omp/wt/h1/gui-2026-10-17-1ccaba4";
+	const FEATURE = "/home/me/.omp/wt/h1/gui-upload-1ccaba4";
 	const CHILD = "/home/me/.omp/wt/h1/gui-agent-5wxp8i-23abcde";
-	const origin = (branch: string, kind: "autopilot" | "agent", slug: string) => ({
+	const origin = (branch: string, kind: "other" | "agent", slug: string) => ({
 		project: "alpha",
 		root: "/work/alpha",
 		worktree: { kind, branch, slug },
@@ -8232,8 +8130,8 @@ describe("Sidebar worktree sessions", () => {
 	function mountWithWorktrees(extra: Record<string, unknown> = {}) {
 		const omp = installMockOmp([
 			// The worktree sessions are the newest: by recency alone their groups would sit above alpha.
-			session("/wt/auto.jsonl", AUTOPILOT, {
-				title: "Cycle 3",
+			session("/wt/feature.jsonl", FEATURE, {
+				title: "Fix upload",
 				created: "2026-02-03T00:00:00Z",
 				modified: "2026-02-03T00:00:00Z",
 			}),
@@ -8248,8 +8146,8 @@ describe("Sidebar worktree sessions", () => {
 			Object.fromEntries(
 				cwds.map(cwd => [
 					cwd,
-					cwd === AUTOPILOT
-						? origin("autopilot/2026-10-17", "autopilot", "2026-10-17")
+					cwd === FEATURE
+						? origin("feature/upload", "other", "upload")
 						: cwd === CHILD
 							? origin("omp/agent/agent-5wxp8i", "agent", "agent-5wxp8i")
 							: cwd === "/work/alpha"
@@ -8273,7 +8171,6 @@ describe("Sidebar worktree sessions", () => {
 			text: row.textContent ?? "",
 			mark: row.querySelector("[data-sidebar-worktree]")?.getAttribute("data-sidebar-worktree") ?? null,
 			tooltip: row.querySelector("button[title]")?.getAttribute("title") ?? "",
-			child: row.getAttribute("data-session-run-child") === "true",
 		}));
 	const looseOf = (group: string) =>
 		[
@@ -8292,22 +8189,22 @@ describe("Sidebar worktree sessions", () => {
 		const groups = [...container.querySelectorAll("[data-workspace-group]")].map(element =>
 			(element as unknown as Element).getAttribute("data-workspace-group"),
 		);
-		expect(groups).not.toContain(AUTOPILOT);
+		expect(groups).not.toContain(FEATURE);
 		expect(groups).not.toContain(CHILD);
 		expect(groups).not.toContain("/work/alpha#agent");
 
-		// In the project's order (oldest first), the Autopilot row among the others; the parallel child below them.
+		// In the project's order (oldest first), the feature branch among the others; the parallel child below them.
 		const rows = rowsOf("/work/alpha").filter(row => !row.text.includes("New session"));
 		expect(rows.map(row => row.text)).toEqual([
 			expect.stringContaining("Session /work/alpha/two"),
 			expect.stringContaining("Session /work/alpha/one"),
-			expect.stringContaining("Cycle 3"),
+			expect.stringContaining("Fix upload"),
 		]);
-		expect(rows.map(row => row.mark)).toEqual([null, null, "autopilot"]);
-		expect(rows[2]?.tooltip).toContain("Autopilot");
+		expect(rows.map(row => row.mark)).toEqual([null, null, "other"]);
+		expect(rows[2]?.tooltip).toContain("feature/upload");
 		expect(looseOf("/work/alpha")).toEqual([expect.stringContaining("Approach A")]);
 		// The folder names stay out of the sidebar.
-		expect(container.textContent).not.toContain("gui-2026");
+		expect(container.textContent).not.toContain("gui-upload");
 		expect(container.textContent).not.toContain("gui-agent");
 	});
 
@@ -8439,17 +8336,17 @@ describe("Sidebar worktree sessions", () => {
 	});
 
 	it("names the group after the project, not the worktree, when only worktree sessions exist", async () => {
-		const omp = installMockOmp([session("/wt/auto.jsonl", AUTOPILOT, { title: "Cycle 3" })]);
+		const omp = installMockOmp([session("/wt/feature.jsonl", FEATURE, { title: "Fix upload" })]);
 		(omp as unknown as Record<string, unknown>).projectOrigins = {
 			get: vi.fn(async (cwds: string[]) =>
 				Object.fromEntries(
 					cwds.map(cwd => [
 						cwd,
-						cwd === AUTOPILOT
+						cwd === FEATURE
 							? {
 									project: "beta",
 									root: "/elsewhere/beta",
-									worktree: { kind: "autopilot", branch: "autopilot/x", slug: "x" },
+									worktree: { kind: "other", branch: "feature/x", slug: "x" },
 								}
 							: null,
 					]),
@@ -8458,7 +8355,7 @@ describe("Sidebar worktree sessions", () => {
 		};
 		seedStores();
 		await mount(<Sidebar />);
-		expect(container.querySelector(`[data-workspace-group="${AUTOPILOT}"]`)).toBeNull();
+		expect(container.querySelector(`[data-workspace-group="${FEATURE}"]`)).toBeNull();
 		const header = container.querySelector('[data-workspace-group="/elsewhere/beta"]');
 		expect(header?.textContent?.trim()).toBe("beta");
 		// A new session from its + starts in the project's own checkout.
@@ -8468,13 +8365,13 @@ describe("Sidebar worktree sessions", () => {
 		await act(async () => {
 			(header?.querySelector("button[aria-expanded]") as unknown as HTMLButtonElement | null)?.click();
 		});
-		expect(rowsOf("/elsewhere/beta").map(row => row.mark)).toEqual(["autopilot"]);
+		expect(rowsOf("/elsewhere/beta").map(row => row.mark)).toEqual(["other"]);
 	});
 
 	it("puts a worktree's session in its project's group when the project's folder is spelled through a symlink", async () => {
 		// macOS: the session says /var/…, git's main checkout (realpath'd) is /private/var/…; a subfolder keeps its own group.
 		const omp = installMockOmp([
-			session("/wt/auto.jsonl", AUTOPILOT, { title: "Cycle 3", created: "2026-02-03T00:00:00Z" }),
+			session("/wt/feature.jsonl", FEATURE, { title: "Fix upload", created: "2026-02-03T00:00:00Z" }),
 			session("/var/w/alpha/mine.jsonl", "/var/w/alpha", { title: "Own row" }),
 			session("/var/w/alpha/sub/s.jsonl", "/var/w/alpha/sub", { title: "Sub row" }),
 		]);
@@ -8484,11 +8381,11 @@ describe("Sidebar worktree sessions", () => {
 				Object.fromEntries(
 					cwds.map(cwd => [
 						cwd,
-						cwd === AUTOPILOT
+						cwd === FEATURE
 							? {
 									project: "alpha",
 									root: "/private/var/w/alpha",
-									worktree: { kind: "autopilot", branch: "autopilot/x", slug: "x" },
+									worktree: { kind: "other", branch: "feature/x", slug: "x" },
 								}
 							: cwd.startsWith("/var/w/alpha")
 								? real
@@ -8510,153 +8407,20 @@ describe("Sidebar worktree sessions", () => {
 			rowsOf("/var/w/alpha")
 				.filter(row => !row.text.includes("New session"))
 				.map(row => row.text),
-		).toEqual([expect.stringContaining("Own row"), expect.stringContaining("Cycle 3")]);
+		).toEqual([expect.stringContaining("Own row"), expect.stringContaining("Fix upload")]);
 	});
 
 	// #182: a Momo worktree is never a project of its own, so while git has not answered and main's list names no
 	// project for it, its folder stands as no group (it once did, named without its gui-…-hash dressing).
 	it("makes no group of a worktree folder while git has not answered and nothing names its project", async () => {
-		const omp = installMockOmp([session("/wt/auto.jsonl", AUTOPILOT, { title: "Cycle 3" })]);
+		const omp = installMockOmp([session("/wt/feature.jsonl", FEATURE, { title: "Fix upload" })]);
 		(omp as unknown as Record<string, unknown>).projectOrigins = {
 			get: vi.fn(() => Promise.withResolvers().promise),
 		};
 		seedStores();
 		await mount(<Sidebar />);
-		expect(container.querySelector(`[data-workspace-group="${AUTOPILOT}"]`)).toBeNull();
+		expect(container.querySelector(`[data-workspace-group="${FEATURE}"]`)).toBeNull();
 		expect(container.textContent).not.toContain("2026-10-17");
-	});
-
-	it("nests an Autopilot run's children under the run's row with their task, never as groups of their own", async () => {
-		const DOCS = "/home/me/.omp/wt/h1/gui-2026-10-17-c2-docs-aaaaaaa";
-		const TESTS = "/home/me/.omp/wt/h1/gui-2026-10-17-c2-tests-bbbbbbb";
-		const BUGS = "/home/me/.omp/wt/h1/gui-2026-10-17-c3-bugs-ccccccc";
-		const omp = installMockOmp([
-			session("/wt/run.jsonl", AUTOPILOT, { title: "Cycle 3", created: "2026-02-01T00:00:00Z" }),
-			// Children of cycle 2 the index lists: one stock named, one known only by the message it was opened with.
-			session("/wt/docs.jsonl", DOCS, { title: "Docs pass", created: "2026-02-03T00:00:00Z" }),
-			session("/wt/tests.jsonl", TESTS, {
-				title: null,
-				firstMessage: wrapAgentMessage("Title: Cover the upload retry\nWrite the test first.", "Cycle 3"),
-				created: "2026-02-04T00:00:00Z",
-			}),
-			...LIST,
-		]);
-		(omp as unknown as Record<string, unknown>).projectOrigins = {
-			get: vi.fn(async (cwds: string[]) =>
-				Object.fromEntries(
-					cwds.map(cwd => [
-						cwd,
-						cwd === AUTOPILOT
-							? origin("autopilot/2026-10-17", "autopilot", "2026-10-17")
-							: cwd === DOCS
-								? origin("autopilot/2026-10-17-c2-docs", "autopilot", "2026-10-17-c2-docs")
-								: cwd === TESTS
-									? origin("autopilot/2026-10-17-c2-tests", "autopilot", "2026-10-17-c2-tests")
-									: cwd === "/work/alpha"
-										? { project: "alpha", root: "/work/alpha", worktree: null }
-										: // The cycle-3 child's worktree is still being made: git cannot tell about it yet.
-											null,
-					]),
-				),
-			),
-		};
-		seedStores();
-		// The open cycle-3 child: no file the index lists yet, only its tab and task. `worktree_create` reports the
-		// main checkout as `baseCwd`, whichever checkout the child was cut from.
-		useTabsStore.setState({
-			tabs: [
-				...useTabsStore.getState().tabs,
-				{
-					id: "child3",
-					cwd: BUGS,
-					status: "running",
-					kind: "agent",
-					unreadDone: false,
-					task: "Fix the flaky upload test",
-					worktree: {
-						name: "2026-10-17-c3-bugs",
-						branch: "autopilot/2026-10-17-c3-bugs",
-						baseCwd: "/work/alpha",
-						path: BUGS,
-					},
-				},
-			],
-		});
-		await mount(<Sidebar />);
-
-		const groups = [...container.querySelectorAll("[data-workspace-group]")].map(element =>
-			(element as unknown as Element).getAttribute("data-workspace-group"),
-		);
-		for (const folder of [AUTOPILOT, DOCS, TESTS, BUGS]) expect(groups).not.toContain(folder);
-		// No group header is named after a run's worktree (each child's own branch is its second line).
-		for (const header of container.querySelectorAll("[data-workspace-group]"))
-			expect(header.textContent).not.toMatch(/c2-docs|c3-bugs|c2-tests/);
-
-		// In the project's group: the project's older rows, then the run's row where its creation puts it and its
-		// children right under it, oldest first like the list, one step in and with no mark of their own.
-		const rows = rowsOf("/work/alpha").filter(row => !row.text.includes("New session"));
-		expect(rows.map(row => row.child)).toEqual([false, false, false, true, true, true]);
-		expect(rows[0]?.text).toContain("Session /work/alpha/two");
-		expect(rows[1]?.text).toContain("Session /work/alpha/one");
-		expect(rows[2]?.text).toContain("Cycle 3");
-		expect(rows[2]?.mark).toBe("autopilot");
-		expect(rows[3]?.text).toContain("Docs pass");
-		expect(rows[4]?.text).toContain("Cover the upload retry");
-		expect(rows[5]?.text).toContain("Fix the flaky upload test");
-		expect(rows.slice(3, 6).map(row => row.mark)).toEqual([null, null, null]);
-	});
-
-	it("opens no group for a run's new child while git has not answered for its worktree yet", async () => {
-		// e2e/mobile-autopilot-rows.e2e.ts (flake-probe 44406294984): a cycle's child tab, opened and not written to yet,
-		// whose new worktree git had not placed: its folder got a group of its own, named "2026-10-17-c3-bugs".
-		const BUGS = "/home/me/.omp/wt/h1/gui-2026-10-17-c3-bugs-ccccccc";
-		const omp = installMockOmp([session("/wt/run.jsonl", AUTOPILOT, { title: "Cycle 3" }), ...LIST]);
-		(omp as unknown as Record<string, unknown>).projectOrigins = {
-			get: vi.fn((cwds: string[]) =>
-				cwds.includes(BUGS)
-					? new Promise(() => {})
-					: Promise.resolve(
-							Object.fromEntries(
-								cwds.map(cwd => [
-									cwd,
-									cwd === AUTOPILOT
-										? origin("autopilot/2026-10-17", "autopilot", "2026-10-17")
-										: cwd === "/work/alpha"
-											? { project: "alpha", root: "/work/alpha", worktree: null }
-											: null,
-								]),
-							),
-						),
-			),
-		};
-		seedStores();
-		useTabsStore.setState({
-			tabs: [
-				...useTabsStore.getState().tabs,
-				{
-					id: "child3",
-					cwd: BUGS,
-					status: "ready",
-					kind: "agent",
-					unreadDone: false,
-					unstarted: true,
-					worktree: {
-						name: "2026-10-17-c3-bugs",
-						branch: "autopilot/2026-10-17-c3-bugs",
-						baseCwd: "/work/alpha",
-						path: BUGS,
-					},
-				},
-			],
-		});
-		await mount(<Sidebar />);
-
-		const groups = [...container.querySelectorAll("[data-workspace-group]")].map(element =>
-			(element as unknown as Element).getAttribute("data-workspace-group"),
-		);
-		expect(groups).toContain("/work/alpha");
-		expect(groups).not.toContain(BUGS);
-		expect(container.textContent).not.toMatch(/c3-bugs/);
 	});
 });
 

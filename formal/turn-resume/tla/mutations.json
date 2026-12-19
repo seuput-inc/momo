@@ -17,7 +17,6 @@
 		"ProbeEnds",
 		"NoRetryAfterSessionChangeWhileHeld",
 		"NoSendWhileMoveInFlight",
-		"GoalHeard",
 		"NoSendAfterPersonsPrompt",
 		"NoGiveUp",
 		"LimitWaitGoesOn"
@@ -187,42 +186,6 @@
 			"replace": "cancels[t] = restGen[t] /\\ ~End_personsPrompt(rk[t])",
 			"breaks": "NoRetryAfterSessionChangeWhileHeld",
 			"config": "MC_held.cfg"
-		},
-		{
-			"name": "cancel-forgets-launch-goal",
-			"why": "Finding 1: Cancel / the resuming row's Stop drops the held launch continuation without goalSettled `cancelled`, so Autopilot (`#awaitingResume`) waits for ever and the board shows running while nothing runs.",
-			"file": "TurnResume.tla",
-			"search": "/\\ apWait' = [apWait EXCEPT ![t] = IF waiting[t] /\\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]]",
-			"replace": "/\\ apWait' = apWait",
-			"breaks": "GoalHeard",
-			"config": "MC_goal.cfg"
-		},
-		{
-			"name": "drop-forgets-launch-goal",
-			"why": "Finding 1: a new prompt or a session or branch move on a held tab drops the launch continuation in sync() without goalSettled `cancelled`.",
-			"file": "TurnResume.tla",
-			"search": "IF drop /\\ waiting[t] /\\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]",
-			"replace": "IF FALSE THEN FALSE ELSE apWait[t]",
-			"breaks": "GoalHeard",
-			"config": "MC_goal.cfg"
-		},
-		{
-			"name": "flush-forgets-moved-launch-goal",
-			"why": "Finding 1: flush() lets a held launch wait go and its tab moved: the continuation ends without telling Autopilot.",
-			"file": "TurnResume.tla",
-			"search": "IF t \\in moved /\\ waitFor[t] = LaunchO THEN FALSE ELSE apWait[t]",
-			"replace": "IF FALSE THEN FALSE ELSE apWait[t]",
-			"breaks": "GoalHeard",
-			"config": "MC_goal.cfg"
-		},
-		{
-			"name": "continuation-abort-forgets-goal",
-			"why": "Finding 2: a continuation that looks again once the omp is up (or a move's answer is in) and finds its tab moved ends without goalSettled.",
-			"file": "TurnResume.tla",
-			"search": "apWait' = [apWait EXCEPT ![t] = IF o = LaunchO THEN FALSE ELSE apWait[t]]",
-			"replace": "apWait' = apWait",
-			"breaks": "GoalHeard",
-			"config": "MC_goal.cfg"
 		},
 		{
 			"name": "run-ignores-persons-prompt",

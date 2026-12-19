@@ -9,7 +9,7 @@
  * Empty sections collapse, and a board with no section at all takes no room.
  */
 
-import { Bot, Check, Rocket, SquareTerminal, Target } from "lucide-react";
+import { Bot, Check, SquareTerminal, Target } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionSpend } from "../../../../../resources/gui-bridge/model-setup-contracts";
 import type { RpcGoalState, SubagentSnapshot, TodoTask } from "../../../../shared/rpc-types";
@@ -26,12 +26,11 @@ import { useT } from "../../../lib/i18n";
 import { actionShortcut } from "../../../lib/keymap";
 import { useModelWait } from "../../../lib/model-wait";
 import { useNowTick } from "../../../lib/now-tick";
-import { useProjectNames, useWorktreeKindLabels } from "../../../lib/project-origin";
+import { useProjectNames } from "../../../lib/project-origin";
 import { questionAttentionKind } from "../../../lib/question-inbox";
 import { costKinds, costWords } from "../../../lib/spend";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { useAgentReviewStore, useReviewOnMount } from "../../../stores/agent-review";
-import { isAutopilotTab, isLiveAutopilot, useAutopilotStore } from "../../../stores/autopilot";
 import type { ExtensionUiStore } from "../../../stores/extension-ui";
 import { selectInlineQuestion, useInlineQuestionsUi } from "../../../stores/inline-questions";
 import { useMessagesStore } from "../../../stores/messages";
@@ -55,17 +54,9 @@ import { UsageStrip } from "../../usage/UsageStrip";
 import { AccountLimit } from "../AccountLimit";
 import { childUsageText } from "../sidebar/sidebar-family";
 import { BoardRow, BoardSection, CappedRows, elapsedLabel, KindMark, SECTION_CAP, WorkTreeButton } from "./board-parts";
-import { useBoardReveal } from "./board-reveal";
 import { WorkBoardChip } from "./WorkBoardChip";
 import { boardCounts, goalMeta, isWaitingSubagent, liveSubagents, todoBoard, workingSubagents } from "./work-board";
 
-/** An Autopilot run's head line and sections: a lazy chunk, since only a run's tab draws them. */
-const AutopilotBoardHead = lazyChunk(() =>
-	import("../../autopilot/AutopilotBoard").then(module => ({ default: module.AutopilotBoardHead })),
-);
-const AutopilotBoardSections = lazyChunk(() =>
-	import("../../autopilot/AutopilotBoard").then(module => ({ default: module.AutopilotBoardSections })),
-);
 /** The opened-session rows load when a session has such children: most never do (the strip loads them ahead). */
 const NowChildren = lazy(() => import("./WorkBoardOpened").then(module => ({ default: module.NowChildren })));
 const WaitingChildren = lazy(() => import("./WorkBoardOpened").then(module => ({ default: module.WaitingChildren })));
@@ -242,8 +233,6 @@ function goalNote(
  */
 export function BoardMeters({ sheet = false }: { sheet?: boolean }) {
 	const spend = useSessionSpend();
-	// A run's head carries each metered provider's charge in its totals' tooltip, so the spend line gives way.
-	const runTotals = useAutopilotStore(state => isAutopilotTab(state) && state.status.totals !== undefined);
 	return (
 		<div
 			className={sheet ? "omp-work-board-meters omp-work-sheet-meters" : "omp-work-board-meters"}
@@ -257,7 +246,7 @@ export function BoardMeters({ sheet = false }: { sheet?: boolean }) {
 			) : (
 				<AccountLimit />
 			)}
-			{!runTotals && hasCharge(spend) ? (
+			{hasCharge(spend) ? (
 				<Suspense fallback={null}>
 					<SessionSpendLine spend={spend} />
 				</Suspense>
@@ -286,9 +275,8 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 	useReviewOnMount(tabId);
 	const boardCwd = useSessionStore(state => state.cwd);
 	const boardProject = useProjectNames(useMemo(() => (boardCwd ? [boardCwd] : []), [boardCwd]));
-	// Only a linked worktree gets a line: `acme-web · Parallel work` instead of its folder name; a run `acme-web` and its rocket.
+	// Only a linked worktree gets a line: `acme-web · Parallel work` instead of its folder name.
 	const projectLine = boardCwd ? boardProject(boardCwd) : null;
-	const kindLabels = useWorktreeKindLabels();
 
 	const turnActive = useTodoStore(state => state.turnActive);
 	const turnStartedAt = useTodoStore(state => state.turnStartedAt);
@@ -323,9 +311,6 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 	const goalState = useSessionStore(state => state.goalState);
 	const goalStatus = goalState?.status;
 	const goalDetail = useGoalDetail(goal?.objective, goalState, turnActive);
-	// An Autopilot tab's board is the run's home: its head names the run, its first sections are the run's.
-	const autopilotTab = useAutopilotStore(isAutopilotTab);
-	const autopilotRunning = useAutopilotStore(state => isLiveAutopilot(state) && state.status.state === "running");
 	const everyQuestion = useSessionQuestions(tabId);
 	// Beside a bot's Home, its Needs you holds the items' questions with their replies.
 	const questions = useMemo(
@@ -354,7 +339,6 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 	const showsLast = showsCurrent && !turnActive && lastTurn !== null;
 	const present =
 		turnActive ||
-		autopilotTab ||
 		asks.length > 0 ||
 		running > 0 ||
 		presentedAgents.length + presentedJobs.length > 0 ||
@@ -373,7 +357,7 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 		agents: agents.length,
 		agentsWorking: workingSubagents(agents).length,
 		jobs: jobs.length,
-		turnWorking: turnActive || autopilotRunning,
+		turnWorking: turnActive,
 	});
 	const needsText = counts.attention ? attentionClause(counts.attention, t) : "";
 	const turnState = retryInfo
@@ -449,7 +433,6 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 	const showsNow = runsNow || nowChildren.length > 0;
 	// What the sessions this one opened lead to (the Work tree sheet) sits in the head of the section that lists them.
 	const workTree = opened.rows.length === 0 ? null : showsNow ? "now" : "needs";
-	const showsGoal = goal !== null && !autopilotTab;
 	const lastStep = steps.at(-1);
 	const nowLead = turnActive
 		? (turnState ?? (lastStep ? lastStep.intent?.trim() || stepHeader(lastStep, t).text : ""))
@@ -462,11 +445,9 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 		freshness?.summary ??
 		plan?.active ??
 		plan?.rows[0]?.content ??
-		(showsGoal && goal
-			? goal.objective?.trim() || t("input.goal.label")
-			: t("workBoard.doneFolded", { count: plan?.done ?? 0 }));
+		(goal ? goal.objective?.trim() || t("input.goal.label") : t("workBoard.doneFolded", { count: plan?.done ?? 0 }));
 	// A finished plan with no goal leads with its "N done": that is its figure already.
-	const planFigure = plan && (plan.rows.length > 0 || showsGoal) ? `${plan.done}/${plan.total}` : undefined;
+	const planFigure = plan && (plan.rows.length > 0 || goal) ? `${plan.done}/${plan.total}` : undefined;
 
 	return (
 		<aside
@@ -478,41 +459,19 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 			{/* One line naming the board (the pulse beside it), the project of a
 			   linked worktree, then one line of meters: the subscription accounts' windows and a metered provider's
 			   charge side by side where they fit (each item's details are its tooltip). The strip names itself above.
-			   In a phone's sheet only a run's own head is left: the sheet's first line is the meters. */}
-			{(!sheet || autopilotTab) && (
+			   A phone's sheet starts with the meters. */}
+			{!sheet && (
 				<header className="omp-work-board-head" data-board-head>
-					{!sheet && <span aria-hidden className="omp-work-board-pulse" data-state={counts.pulse} />}
+					<span aria-hidden className="omp-work-board-pulse" data-state={counts.pulse} />
 					<h2 className="omp-work-board-name" data-board-name>
-						{autopilotTab ? (
-							// A run's board is named by its rocket (the user's call, 23 Oct 2026); the word is for screen readers.
-							<>
-								<Rocket aria-hidden className="inline size-(--sc-icon-sm) align-[-0.125em]" />
-								<span className="sr-only">{t("autopilot.name")}</span>
-							</>
-						) : (
-							t("workBoard.label")
-						)}
+						{t("workBoard.label")}
 					</h2>
-					{autopilotTab ? (
-						<Suspense fallback={null}>
-							<AutopilotBoardHead />
-						</Suspense>
-					) : null}
-					{projectLine?.worktree && !sheet ? (
+					{projectLine?.worktree ? (
 						<span className="omp-work-board-project" data-board-project title={projectLine.tooltip}>
-							{projectLine.worktree.worktree?.kind === "autopilot" ? (
-								// A run is its project and the rocket, as in the title bar; the word is for screen readers.
-								<>
-									{projectLine.worktree.project}
-									<Rocket aria-hidden className="ms-1 inline size-(--sc-icon-sm) align-[-0.125em]" />
-									<span className="sr-only"> · {kindLabels.autopilot}</span>
-								</>
-							) : (
-								projectLine.name
-							)}
+							{projectLine.name}
 						</span>
 					) : null}
-					{!sheet && <BoardMeters />}
+					<BoardMeters />
 				</header>
 			)}
 
@@ -553,11 +512,6 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 				</BoardSection>
 			)}
 
-			{autopilotTab && (
-				<Suspense fallback={null}>
-					<AutopilotBoardSections />
-				</Suspense>
-			)}
 			{showsNow && (
 				<BoardSection
 					action={workTree === "now" ? <WorkTreeButton /> : null}
@@ -660,7 +614,7 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 				</BoardSection>
 			)}
 
-			{(plan || showsGoal) && (
+			{(plan || goal) && (
 				<BoardSection
 					aside={freshness ? <TodoFreshnessMark form="figure" freshness={freshness} /> : undefined}
 					id="plan"
@@ -684,9 +638,9 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 							</span>
 						) : undefined
 					}
-					title={t(plan ? (showsGoal ? "workBoard.goalAndTodos" : "dock.todo") : "workBoard.goal")}
+					title={t(plan ? (goal ? "workBoard.goalAndTodos" : "dock.todo") : "workBoard.goal")}
 				>
-					{showsGoal && goal && (
+					{goal && (
 						<BoardRow
 							data={{ "data-board-goal": goalStatus ?? "" }}
 							flipKey="goal"
@@ -698,7 +652,7 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 								/>
 							}
 							meta={goalMeta(goalDetail) ?? goalNote(goalStatus, t)}
-							onClick={() => useUiStore.getState().openModes("goal")}
+							onClick={() => useUiStore.getState().openModes()}
 							title={[
 								goal.objective,
 								goalNote(goalStatus, t),
@@ -790,16 +744,12 @@ export function WorkBoard({ pane, sheet }: { pane: HTMLElement; sheet?: BoardShe
 }
 
 /**
-export { useBoardReveal };
-
-/**
  * Mount point at the end of a session pane's work rail (the composer's first line while the side panel is closed,
  * `WorkRail`, #48): the board's disclosure, which expands into the board. Beside an open side panel nothing mounts
  * (the panel's views hold the session's work: one fact, one place), and a phone's rail mounts none: its one line opens
- * the sheet that holds the board (#121). A reveal for this pane's tab opens the run's zone.
+ * the sheet that holds the board (#121).
  */
 export function WorkBoardHost() {
-	const stripReveal = useBoardReveal();
 	const slot = useRef<HTMLSpanElement>(null);
 	const [pane, setPane] = useState<HTMLElement | null>(null);
 	useLayoutEffect(() => {
@@ -809,7 +759,7 @@ export function WorkBoardHost() {
 		<>
 			<span hidden ref={slot} />
 			{pane && (
-				<WorkBoardChip reveal={stripReveal}>
+				<WorkBoardChip>
 					<WorkBoard pane={pane} />
 				</WorkBoardChip>
 			)}

@@ -7,7 +7,6 @@
 import type { DesktopSlotState } from "../../resources/gui-bridge/desktop-slot-contracts";
 import type { McpOffReason } from "../../resources/gui-bridge/extensions/mcp-contracts";
 import type { SkippedPreferred } from "../../resources/gui-bridge/model-role-contracts";
-import type { AutopilotAction, AutopilotStatus } from "../../resources/gui-bridge/modes/autopilot-contracts";
 import type { BotContext } from "../../resources/gui-bridge/modes/bots-contracts";
 import type { CheckoutPeers } from "../../resources/gui-bridge/modes/checkout-peers-contracts";
 import type { DelegationMode } from "../../resources/gui-bridge/modes/delegation-contracts";
@@ -372,13 +371,6 @@ export type RpcCommand =
 	| { id?: string; type: "get_goal" }
 	| { id?: string; type: "guided_goal"; initial?: string }
 	| { id?: string; type: "set_agents_paused"; enabled: boolean }
-	// Autopilot (Settings: Mode tab "Autopilot"): gui-bridge modes/autopilot.ts + main's coordinator (src/main/autopilot.ts)
-	| { id?: string; type: "get_autopilot"; allCycles?: boolean }
-	| ({ id?: string; type: "set_autopilot" } & AutopilotAction)
-	/** Commits the autopilot branch is ahead of / behind `base` (read-only git in the worktree). */
-	| { id?: string; type: "autopilot_branch_status"; root: string; base: string; branch: string }
-	/** Main's own calls into the bridge's autopilot module (src/main/local/autopilot.ts allow-lists the methods); never sent by a renderer. */
-	| { id?: string; type: "autopilot_bridge"; method: string; params?: unknown }
 	// The desktop slot (one session at a time drives the screen; src/main/desktop-slot.ts): main answers both, never omp.
 	| { id?: string; type: "get_desktop_slot" }
 	| { id?: string; type: "desktop_slot_stop" }
@@ -617,7 +609,7 @@ export type RpcCommand =
 			baseRef?: string | null;
 			branchPrefix?: string;
 			/**
-			 * The exact branch the worktree gets instead of `<branchPrefix><name>` (Autopilot's picker, a Linear issue's
+			 * The exact branch the worktree gets instead of `<branchPrefix><name>` (a Linear issue's
 			 * `branchName`): `new` cuts it at the create's base, `local` checks out an existing local branch, `reuse` takes
 			 * the local branch when it exists and cuts it otherwise (a work item started again), `remote` tracks
 			 * `<remote>/<name>`. Never renamed with a suffix; a name that cannot be used fails.
@@ -3456,7 +3448,6 @@ export type AgentSessionEvent =
 			resolved?: string;
 	  }
 	| { type: "goal_updated"; goal: unknown; state?: unknown }
-	| { type: "autopilot_update"; status: AutopilotStatus }
 	// Main's desktop slot changed (who drives the screen, who waits); app-wide, carried by the window's active tab.
 	| { type: "desktop_slot_update"; state: DesktopSlotState }
 	// The other live sessions in this session's worktree or repository, null when it works alone (gui-bridge modes/checkout-peers.ts).

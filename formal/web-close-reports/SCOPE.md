@@ -2,7 +2,7 @@
 
 ## The promise
 
-The core's web router keeps, per live connection of a paired web page, that connection's latest report of the tab whose Files editor holds unsaved edits; an ended connection's report never counts again; and an agent's close (`momo_session_stop {close}`, auto-close, a failed open's cleanup, Autopilot's source tab) never decides to release a tab a settled live page holds unsaved edits in, nor lets one go while the store names it dirty.
+The core's web router keeps, per live connection of a paired web page, that connection's latest report of the tab whose Files editor holds unsaved edits; an ended connection's report never counts again; and an agent's close (`momo_session_stop {close}`, auto-close, a failed open's cleanup) never decides to release a tab a settled live page holds unsaved edits in, nor lets one go while the store names it dirty.
 
 ## The harm
 

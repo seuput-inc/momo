@@ -250,12 +250,12 @@ fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble(
         "prefsFile": file,
         "observed": [
             {"row": local, "window": "2", "opener": "parent", "asks": asks,
-             "peers": ["other"], "stopping": true, "laneTab": "lane", "reconnecting": true,
+             "peers": ["other"], "laneTab": "lane", "reconnecting": true,
              "processTag": "tag", "ompPid": 21, "webEdits": "dirty"},
             {"row": {"tabId": "child", "status": "exited", "message": "a viewer's stale row"}, "window": "1"},
             {"row": {"tabId": "peer", "title": "Far", "device": "d", "status": "error", "message": "lost",
                      "sessionPath": "/s", "active": true, "facts": null, "slow": true},
-             "window": "1", "opener": "parent", "parentKnown": true, "tag": "autopilot-child",
+             "window": "1", "opener": "parent", "parentKnown": true,
              "deviceName": "Laptop", "viewing": true, "laneTab": "wrong", "ompPid": 99,
              "reconnecting": true, "sessionHeld": true, "prompted": true,
              // A legacy observation cannot supply an answer to a pending close.
@@ -269,28 +269,27 @@ fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble(
                      "busy":true, "busySince":42, "asks":asks, "hidden":true, "autoClosable":true,
                      "agentWorker":true, "restored":true, "looked":true, "drafting":true, "userTouched":true, "sessionMoved":true,
                      "laneTab":"lane", "processTag":"tag", "ompPid":21, "webEdits":"dirty"},
-             "window": "2", "opener": "parent", "peers": ["other"], "stopping":true},
+             "window": "2", "opener": "parent", "peers": ["other"]},
             {"tab": {"tabId":"peer", "title":"Far", "device":"d", "deviceName":"Laptop", "status":"error",
                      "sessionPath":"/s", "failure":"lost", "looked":true, "reconnecting":true,
                      "viewing":true, "sessionHeld":true, "userTouched":true},
-             "window":"1", "opener":"parent", "tag":"autopilot-child"}
+             "window":"1", "opener":"parent"}
         ]
     }));
     assert_eq!(observed.tabs, previous.tabs);
     assert_eq!(observed.window_of, previous.window_of);
     assert_eq!(observed.parents, previous.parents);
-    assert_eq!(observed.stopping, previous.stopping);
     assert_eq!(observed.checkout_peers, previous.checkout_peers);
 }
 
 #[test]
-fn a_live_child_is_closable_only_when_the_run_isnt_an_autopilot() {
+fn only_an_agent_worker_with_a_live_parent_is_auto_closable() {
     let observed = state(json!({
         "observed": [
             {"row": {"tabId":"child", "agentOpened":true, "status":"starting", "slow":true}, "window":"1",
              "opener":"parent", "parentKnown":true},
-            {"row": {"tabId":"run", "agentOpened":true, "status":"exited", "message":"Exit 1"}, "window":"1",
-             "opener":"parent", "autopilot":true},
+            {"row": {"tabId":"run", "status":"exited", "message":"Exit 1"}, "window":"1",
+             "opener":"parent"},
             {"row": {"tabId":"orphan", "status":"ready", "sessionPath": null}, "window":"1"},
             {"row": {"tabId":"handed", "status":"ready", "sessionPath": "/s/user.jsonl"}, "window":"1",
              "opener":"parent"},

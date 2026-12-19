@@ -88,7 +88,7 @@ describe.skipIf(!stockRoot)("sessions.owned against stock's ownership lease (ins
 		const writer = bun(
 			[
 				"-e",
-				`const { serializeTitleSlot } = await import(${JSON.stringify(titleSlot)}); await Bun.write(${JSON.stringify(sessionPath)}, serializeTitleSlot({ title: "Autopilot run", source: "auto", updatedAt: "2026-10-23T00:00:00.000Z" }) + ${JSON.stringify(`${JSON.stringify({ type: "session", id: "owned-1", cwd: dir })}\n`)});`,
+				`const { serializeTitleSlot } = await import(${JSON.stringify(titleSlot)}); await Bun.write(${JSON.stringify(sessionPath)}, serializeTitleSlot({ title: "Review changes", source: "auto", updatedAt: "2026-10-23T00:00:00.000Z" }) + ${JSON.stringify(`${JSON.stringify({ type: "session", id: "owned-1", cwd: dir })}\n`)});`,
 			],
 			env,
 		);

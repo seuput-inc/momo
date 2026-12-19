@@ -133,12 +133,6 @@ pub trait AppPorts: Send + Sync + 'static {
     /// Opens a macOS Privacy & Security pane (this computer's System Settings); fails off macOS.
     fn open_privacy_pane(&self, pane: &str) -> impl Future<Output = Result<(), PortError>> + Send;
     fn caller_title(&self, caller: &str) -> impl Future<Output = Result<String, PortError>> + Send;
-    /// `momo_autopilot` itself (its card and folder rules); the app actions go through it, never around it.
-    fn autopilot(
-        &self,
-        caller: &str,
-        args: &Value,
-    ) -> impl Future<Output = Result<String, PortError>> + Send;
 }
 
 /// `AppPorts` over a port to main: the methods of main's `AppControl` client (`app-control.ts`) answer the asks.
@@ -299,12 +293,6 @@ impl AppPorts for PortPorts {
     async fn caller_title(&self, caller: &str) -> Result<String, PortError> {
         self.port
             .ask("callerTitle", &json!({ "caller": caller }))
-            .await
-    }
-
-    async fn autopilot(&self, caller: &str, args: &Value) -> Result<String, PortError> {
-        self.port
-            .ask("autopilot", &json!({ "caller": caller, "args": args }))
             .await
     }
 }

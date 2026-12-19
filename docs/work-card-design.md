@@ -185,8 +185,8 @@ What shipped, and where the facts of what was deleted live now:
 - **The replay strips are deleted**, finished and live, with the "while you were away" chip (`chat.work.catchUp`): the strip
   repeated the head's toggle, and a card that is open lists every step. The strip of an agent lane the reader opened stays.
 - **The live card draws no goal and no todo row.** The dock above the composer and the work board carry them
-  (`WorkspaceDock` no longer yields to the card: `carriedByWork` and `stores/live-work.ts` are gone, with `GoalDockBar`'s and
-  `AutopilotDockRow`'s inline mode and `WorkTodo`). A finished card keeps its recorded todo as one read-only row.
+  (`WorkspaceDock` no longer yields to the card: `carriedByWork` and `stores/live-work.ts` are gone, with `GoalDockBar`'s
+  inline mode and `WorkTodo`). A finished card keeps its recorded todo as one read-only row.
 - **A coordination call is said in words** (`work/coordination.ts`): "Continues when one of 2 sessions reports", "…all 3
   sessions report", "Waiting on Skill packs", "Waiting on your sessions", else "Working with your sessions". Raw arguments
   are never drawn, and the stage keeps the last real surface dimmed (or never opens) instead of an argument table.

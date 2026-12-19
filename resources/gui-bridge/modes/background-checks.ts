@@ -8,17 +8,13 @@ import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { guard } from "../health";
 import { lookup } from "../omp/pi-coding-agent/config/registry";
 import { registerPromptSection } from "../prompt-sections";
-import { autopilotRunning } from "./autopilot-core";
 import { BACKGROUND_CHECKS_SECTION_ID, backgroundChecksSection } from "./background-checks-core";
 
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: ExtensionAPI): void {
-	registerPromptSection(pi, BACKGROUND_CHECKS_SECTION_ID, ctx => {
+	registerPromptSection(pi, BACKGROUND_CHECKS_SECTION_ID, () => {
 		const asyncSetting = lookup("async.enabled");
-		return backgroundChecksSection({
-			asyncEnabled: asyncSetting ? asyncSetting.get(pi.pi.Settings.instance) === true : undefined,
-			autopilot: autopilotRunning(ctx.sessionManager.getBranch()),
-		});
+		return backgroundChecksSection(asyncSetting ? asyncSetting.get(pi.pi.Settings.instance) === true : undefined);
 	});
 }
 

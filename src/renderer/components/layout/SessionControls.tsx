@@ -6,7 +6,6 @@ import {
 	GitFork,
 	ListTree,
 	Pencil,
-	Rocket,
 	Share2,
 	Wrench,
 } from "lucide-react";
@@ -17,7 +16,7 @@ import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { onEscape } from "../../lib/keymap";
-import { useProjectNames, useWorktreeKindLabels } from "../../lib/project-origin";
+import { useProjectNames } from "../../lib/project-origin";
 import { sessionForkOrigin } from "../../lib/session-fork";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useHostView } from "../../stores/remote";
@@ -219,7 +218,7 @@ export function SessionIdentity({
 	const projectNameOf = useProjectNames(
 		useMemo(() => (!isChat && cwd && device === undefined ? [cwd] : []), [isChat, cwd, device]),
 	);
-	const kindLabels = useWorktreeKindLabels();
+	const agentLabel = t("project.worktree.agent");
 	const shown = projectNameOf(!isChat && !device && cwd ? cwd : "");
 	const binding = !isChat ? tab?.worktree : undefined;
 	const origin =
@@ -229,7 +228,7 @@ export function SessionIdentity({
 			root: binding.baseCwd,
 			worktree: { kind: worktreeKindOf(binding.branch), branch: binding.branch, slug: binding.name },
 		});
-	const worktreeLabelText = origin ? worktreeLabel(origin, kindLabels) : null;
+	const worktreeLabelText = origin ? worktreeLabel(origin, agentLabel) : null;
 	const folder = device && cwd ? worktreeFolderSlug(cwd) : shown.name;
 	const tooltip = device ? (cwd ?? "") : shown.tooltip;
 	const projectName = !isChat && cwd ? (groupAliases[cwd] ?? origin?.project ?? folder) : t("sidebar.chats");
@@ -278,18 +277,8 @@ export function SessionIdentity({
 							className="omp-titlebar-worktree flex min-w-0 max-w-40 shrink-[3] items-center gap-1 px-1 text-sc-sm text-(--sc-text-muted)"
 							data-titlebar-worktree=""
 						>
-							{/* An Autopilot run is its rocket alone (the user's call, 23 Oct 2026), its word for screen readers. */}
-							{origin?.worktree?.kind === "autopilot" ? (
-								<>
-									<Rocket aria-hidden className="size-(--sc-icon-sm) shrink-0" />
-									<span className={details ? undefined : "sr-only"}>{worktreeLabelText}</span>
-								</>
-							) : (
-								<>
-									<GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0" />
-									<span className="truncate">{worktreeLabelText}</span>
-								</>
-							)}
+							<GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0" />
+							<span className="truncate">{worktreeLabelText}</span>
 						</span>
 					</Tooltip>
 					{!details && crumbSeparator}

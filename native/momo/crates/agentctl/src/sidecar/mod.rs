@@ -1708,7 +1708,6 @@ enum GuiBridgeCommand {
     JudgePreviewCheck,
     GetAdvisorStats,
     GetCheckoutPeers,
-    GetAutopilot,
     GetDirectories,
     RegenerateSessionTitle,
     AbortMaintenance,
@@ -1758,7 +1757,6 @@ impl GuiBridgeCommand {
             }
             GuiBridgeCommand::GetAdvisorStats => ("advisor_stats", empty_params()),
             GuiBridgeCommand::GetCheckoutPeers => ("checkout_peers.get", empty_params()),
-            GuiBridgeCommand::GetAutopilot => ("modes.autopilot_status", empty_params()),
             GuiBridgeCommand::GetDirectories => ("workspace.directories", None),
             GuiBridgeCommand::RegenerateSessionTitle => ("regenerate_title", None),
             GuiBridgeCommand::AbortMaintenance => ("composer.abort_maintenance", None),

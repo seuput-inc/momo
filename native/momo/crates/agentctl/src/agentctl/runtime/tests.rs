@@ -274,7 +274,6 @@ fn activity(kind: ActivityKind, tab: &str, outcome: Option<(&str, Option<&str>)>
             error_message: message.map(str::to_owned),
         }),
         parent: None,
-        announce: false,
         session: None,
     }
 }
@@ -466,8 +465,6 @@ async fn a_wake_up_whose_session_cannot_be_reached_fails_and_keeps_nothing() {
 async fn the_openers_are_the_tabs_that_opened_a_session_the_auto_close_may_close() {
     let mut kid = tab("kid", "/s/kid.jsonl");
     kid["autoClosable"] = json!(true);
-    let mut run_child = tab("run-child", "/s/run.jsonl");
-    run_child["autoClosable"] = json!(true);
     let mut from_outside = tab("by-outside", "/s/o.jsonl");
     from_outside["autoClosable"] = json!(true);
     let mut people = tab("person", "/s/p.jsonl");
@@ -475,19 +472,16 @@ async fn the_openers_are_the_tabs_that_opened_a_session_the_auto_close_may_close
     let mut st = state(vec![
         tab("boss", "/s/boss.jsonl"),
         kid,
-        run_child,
         from_outside,
         people,
     ]);
     st["parents"] = json!({
         "kid": { "callerTabId": "boss" },
-        "run-child": { "callerTabId": "boss", "tag": "autopilot-child" },
         "by-outside": { "callerTabId": "outside:cli#1" },
         "person": { "callerTabId": "boss" },
     });
     let (control, runtime, _told) = rig(7_410, st, Files::default(), |_, _| Ok(Value::Null));
-    // An outside caller has no session to collect into, and a tab the rules do not close counts for none. (The
-    // Autopilot child's `autoClosable` is false from main; here it is marked on, as main never does, and counts.)
+    // An outside caller has no session to collect into, and a tab the rules do not close counts for none.
     assert_eq!(runtime.openers(), vec!["boss".to_owned()]);
     control.host.port().close();
 }

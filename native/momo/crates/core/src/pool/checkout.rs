@@ -1,11 +1,6 @@
-//! Desktop Autopilot and its workers ask the hosted admission, checkout and seed
-//! handlers. A desktop checkout can also name a branch. The
-//! workspace root and runner never come from a page command.
-
-use super::steps::step_scope;
 use crate::git::{self, run::Git};
 use crate::run::Runner;
-use crate::server::{Call, Events, Fault, Registry};
+use crate::server::{Call, Events, Fault, Registry, Scope};
 use momo_base::paths;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -27,7 +22,7 @@ async fn call(events: &Events, method: &str, params: Value) -> Result<Value, Fau
         .ok_or_else(|| Fault::internal("Missing checkout handler"))?;
     let reply = handler(Call {
         events: events.clone(),
-        scope: step_scope(),
+        scope: Scope::detached(),
         params: serde_json::value::to_raw_value(&params).map_err(Fault::internal)?,
         bin: None,
     })
@@ -84,34 +79,11 @@ impl Drop for Reservation<'_> {
         let release = GIT.get("git.worktreeRelease").expect("checkout release");
         drop(release(Call {
             events: self.events.clone(),
-            scope: step_scope(),
+            scope: Scope::detached(),
             params: serde_json::value::to_raw_value(&json!({"id":self.id})).expect("string id"),
             bin: None,
         }));
     }
-}
-
-pub async fn branch_status(command: &Value) -> Result<Value, Fault> {
-    let root = command["root"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Fault::new("invalid_root", "Invalid root."))?;
-    let reference = |field: &str, label: &str| {
-        command[field]
-            .as_str()
-            .filter(|s| {
-                !s.is_empty()
-                    && !s.starts_with('-')
-                    && !s.contains("..")
-                    && !s.chars().any(crate::fs::order::is_js_space)
-            })
-            .ok_or_else(|| Fault::new("invalid_ref", format!("Invalid {label}.")))
-    };
-    let base = reference("base", "base branch")?;
-    let branch = reference("branch", "branch")?;
-    let git = Git::new(runner().await?, step_scope());
-    let counts = git::triggers::branch_status(&git, root, base, branch).await?;
-    serde_json::to_value(counts).map_err(Fault::internal)
 }
 
 // src/shared/worktree-branch.ts checks the same prefix in the page. An agent's
@@ -138,25 +110,43 @@ fn prefix(value: &Value) -> Result<&str, Fault> {
     }
 }
 
-pub async fn create(events: &Events, command: &Value, taken: Vec<String>) -> Result<Value, Fault> {
+pub(crate) async fn create_agent(command: &Value) -> Result<Value, Fault> {
+    let events = crate::prefs::ipc::profile_events().ok_or_else(super::no_desktop)?;
+    create(&events, command, recorded_folders().await?).await
+}
+
+pub(super) async fn recorded_folders() -> Result<Vec<String>, Fault> {
+    let profile = crate::ipc::IpcContext {
+        caller: crate::ipc::Caller {
+            key: "worktree".into(),
+            window: None,
+            conn_id: None,
+            device_id: None,
+            schedule_reservation_id: None,
+            native_window: None,
+        },
+        user_data: None,
+    };
+    Ok(crate::sessions::ipc::session_folders(profile)
+        .await?
+        .into_iter()
+        .map(|row| row.cwd)
+        .collect())
+}
+
+pub(super) async fn create(
+    events: &Events,
+    command: &Value,
+    taken: Vec<String>,
+) -> Result<Value, Fault> {
     let cwd = input(&command["baseCwd"])?;
     let name = input(&command["name"])?;
-    let (prefix, base, source) = match command["type"].as_str() {
-        Some("worktree_create")
-            if command["baseRef"] == "HEAD" && command["branchPrefix"] == "autopilot/" =>
-        {
-            ("autopilot/", Some("HEAD"), command["branch"].clone())
-        }
-        Some("worker") => {
-            let prefix = prefix(&command["branchPrefix"])?;
-            let source = if prefix.is_empty() {
-                json!({"mode":"new", "name":name})
-            } else {
-                Value::Null
-            };
-            (prefix, command["baseRef"].as_str(), source)
-        }
-        _ => return Err(Fault::invalid_params("Unexpected checkout request")),
+    let prefix = prefix(&command["branchPrefix"])?;
+    let base = command["baseRef"].as_str();
+    let source = if prefix.is_empty() {
+        json!({"mode":"new","name":name})
+    } else {
+        Value::Null
     };
     add(
         events,
@@ -169,11 +159,7 @@ pub async fn create(events: &Events, command: &Value, taken: Vec<String>) -> Res
             taken,
             wait_id: None,
             sparse: None,
-            preparation: if command["type"] == "worker" {
-                Preparation::Worker
-            } else {
-                Preparation::Inline
-            },
+            preparation: Preparation::Worker,
         },
     )
     .await
@@ -257,7 +243,7 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
     } = checkout;
     let slug = git::parse::worktree_name(name, prefix.is_empty())?;
     let runner = runner().await?;
-    let git = Git::new(runner.clone(), step_scope());
+    let git = Git::new(runner.clone(), Scope::detached());
     let plan = git::worktree::plan(&git, cwd, cwd.to_owned(), base).await?;
     let plan = serde_json::to_value(plan).map_err(Fault::internal)?;
     let primary = input(&plan["primary"])?;
@@ -305,7 +291,7 @@ pub async fn prepare(events: &Events, args: &Value) -> Result<Value, Fault> {
     let runner = runner().await?;
     let params = json!({"git":git_input(&runner),"primary":primary,"target":tree,"budgetMs":runner.timeout_ms,"admit":true,"waitId":args["requestId"]});
     let seed = call(events, "git.worktreeSeed", params).await?;
-    let setup = setup(&Git::new(runner, step_scope()), primary, tree, false).await?;
+    let setup = setup(&Git::new(runner, Scope::detached()), primary, tree, false).await?;
     Ok(json!({"seed":seed,"setup":setup}))
 }
 
@@ -319,7 +305,7 @@ const SCRIPT: &str = if cfg!(windows) {
 /// already been seeded. A relaunch retries only an unfinished setup.
 pub async fn worker_setup(primary: &str, tree: &str) -> Result<Option<Value>, Fault> {
     setup(
-        &Git::new(runner().await?, step_scope()),
+        &Git::new(runner().await?, Scope::detached()),
         primary,
         tree,
         true,
@@ -409,32 +395,14 @@ async fn hook_report(
         .stderr(Stdio::piped());
     #[cfg(windows)]
     supervisor.creation_flags(0x0800_0000);
-    let scope = step_scope();
-    if scope.cancelled() {
-        return Err(Fault::cancelled());
-    }
     let mut child = supervisor.spawn().map_err(Fault::io)?;
-    // The step may be aborted while the supervisor is still ending its process tree.
-    // Its waiter owns a scope clone until exit. Keeping stdin here also lets a dropped
-    // setup future tell the supervisor to stop, even outside a cancellable step.
-    let keepalive = child.stdin.take();
-    let mut waiter = tokio::spawn({
-        let held = scope.clone();
-        async move {
-            let output = child.wait_with_output().await;
-            drop(held);
-            output
-        }
-    });
-    let result = tokio::select! {
-        result = &mut waiter => result,
-        () = scope.on_cancel() => {
-            drop(keepalive);
-            waiter.await
-        }
-    }
-    .map_err(Fault::internal)?
-    .map_err(Fault::io)?;
+    // Keep stdin with the calling future. Dropping it stops the supervisor and
+    // its process tree while the spawned waiter reaps the child.
+    let _keepalive = child.stdin.take();
+    let result = tokio::spawn(child.wait_with_output())
+        .await
+        .map_err(Fault::internal)?
+        .map_err(Fault::io)?;
     let packet = result.stdout;
     let valid = packet.len() <= 8193 && packet.len() % 2 == 1 && packet[0] <= 1;
     let timed = valid && packet[0] == 1;
@@ -463,20 +431,6 @@ async fn hook_report(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn reject_bad_comparisons_before_starting_git() {
-        for branch in ["", "--output=x", "main..work", "a b"] {
-            let error = branch_status(&json!({"root":"/work","base":"main","branch":branch}))
-                .await
-                .unwrap_err();
-            assert_eq!(error.code, "invalid_ref");
-        }
-        assert_eq!(
-            branch_status(&json!({})).await.unwrap_err().code,
-            "invalid_root"
-        );
-    }
 
     #[test]
     fn worker_prefixes_match_the_page_and_keep_bare_names() {

@@ -621,7 +621,7 @@ function DeviceSessions({
 	const remoteTabs = useMemo(() => (host.remoteOpened ?? []).map(remoteOpenedTab), [host.remoteOpened]);
 	// The host's rows by the host's own rule (`familyRows`, as its own sidebar draws them): what the host says beside
 	// each row (`openedBySession`, `heldOnHost`), what it works on now, its project list and what its git said of each
-	// folder (`worktrees`, `worktreeKinds`, `autopilotRuns`, `gone`), and this computer's tabs on it. A tab its windows
+	// folder (`worktrees`, `worktreeKinds`, `gone`), and this computer's tabs on it. A tab its windows
 	// hold on a paired device that a session of it opened (`host.remoteOpened`, a stand-in here) nests under its opener.
 	// A device cannot ask the host's git or records. A row made from a tab before the host lists its session keeps the
 	// time this section first saw the tab, as on the host.
@@ -697,13 +697,6 @@ function DeviceSessions({
 				workspace: hostWorkspace,
 				...deviceRowLabels,
 				hasContent: sessionHasContent,
-				// The host's own reading of each worktree's branch: a run's children follow the run's row, keyed by the
-				// main checkout and the run's name as on the host.
-				runOf: session => {
-					const run = projectList.autopilotRuns?.[session.cwd];
-					const project = projectList.worktrees[session.cwd];
-					return run && project ? { child: run.child, key: `${project}\n${run.run}` } : null;
-				},
 				archived: hostArchived,
 				nested: NO_PATHS,
 				order: {

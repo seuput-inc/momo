@@ -994,7 +994,7 @@ describe("tabs store switch", () => {
 	it("closes outgoing session overlays while keeping the open destination page", async () => {
 		seedTabs();
 		useUiStore.getState().openActiveTools();
-		useUiStore.getState().openModes("goal");
+		useUiStore.getState().openModes();
 		useUiStore.getState().openInsights("usage");
 		useForkHandoffStore.getState().openHandoffDialog();
 

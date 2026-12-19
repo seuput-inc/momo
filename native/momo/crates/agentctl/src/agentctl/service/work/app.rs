@@ -1,6 +1,6 @@
 //! `momo_app` inside the service: the `AppPorts` this service gives `AppControl` (`ServicePorts`), the route of an
 //! action's command to another computer (`#rpcOn`) with the background session it may open (`#utilityTab`,
-//! `#closeUtilityTabs`, `#discardUtility`), and the `T.app`, `T.appList` and `#appAutopilot` arms.
+//! `#closeUtilityTabs`, `#discardUtility`), and the `T.app`, `T.appList` arms.
 
 use std::sync::{Arc, Weak};
 
@@ -10,8 +10,7 @@ use super::super::fail::{Fail, R, fail};
 use super::super::host::Deadline;
 use super::super::sessions::CloseHow;
 use super::super::types::{
-    AppArgs, AppListArgs, AutopilotArgs, ControlDevice, ControlTab, RpcCommand, RpcResponse,
-    SpawnRequest, Tool,
+    AppArgs, AppListArgs, ControlDevice, ControlTab, RpcCommand, RpcResponse, SpawnRequest,
 };
 use super::super::util::{Flight, join};
 use super::super::{AgentControl, Inner, TAB_GONE};
@@ -94,7 +93,7 @@ fn app_response(response: RpcResponse) -> AppResponse {
 }
 
 /// `AppPorts` of this service: what `host.ts`' `appPorts` answered, over the service's own host (main's asks and
-/// tells) and its snapshot, plus `autopilot` and `rpcOn`, which are this service's own. Holds the service weakly: the
+/// tells) and its snapshot, plus `rpcOn`, which is this service's own. Holds the service weakly: the
 /// service owns its `AppControl`.
 pub struct ServicePorts {
     service: Weak<Inner>,
@@ -281,13 +280,6 @@ impl AppPorts for ServicePorts {
             .filter(|title| !title.is_empty());
         Ok(title.unwrap_or("this session").to_owned())
     }
-
-    async fn autopilot(&self, caller: &str, args: &Value) -> Result<String, PortError> {
-        self.control()?
-            .app_autopilot(caller, args)
-            .await
-            .map_err(port_error)
-    }
 }
 
 impl AgentControl {
@@ -371,28 +363,6 @@ impl AgentControl {
             self.close_utility_tabs(&caller.tab_id).await;
         }
         result
-    }
-
-    /// `#appAutopilot`: the app action's way into `momo_autopilot`: same parse, same card.
-    pub async fn app_autopilot(&self, caller_tab_id: &str, raw: &Value) -> R<String> {
-        let (tabs, caller) = {
-            let state = self.host.state();
-            let tabs = state.tabs(caller_tab_id);
-            let caller = tabs
-                .as_deref()
-                .and_then(|tabs| self.caller_of(&state, caller_tab_id, tabs));
-            (tabs, caller)
-        };
-        let (Some(tabs), Some(caller)) = (tabs, caller) else {
-            return fail(TAB_GONE);
-        };
-        let parsed = self.host.parse_args(Tool::Autopilot, raw, false).await?;
-        let args: AutopilotArgs = serde_json::from_value(parsed).map_err(|error| {
-            Fail::other(format!(
-                "momo_autopilot: arguments as validated could not be read: {error}"
-            ))
-        })?;
-        self.autopilot(&caller, &tabs, args).await
     }
 
     /// `#rpcOn`: `momo_app`'s route to another computer (`AppPorts.rpcOn`): `command` to an omp on the computer

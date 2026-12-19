@@ -8,7 +8,7 @@
  * (c) a paired host's question across a cut link, answered on the device, then the device deletes the session;
  * (d) the phone page: a tab switch, a steer during a turn, a reload that keeps the draft;
  * (e) a 3-pane split losing sessions to deletes, across relaunches;
- * (f) theme, language and model switches, the diagnostics bundle, Autopilot on and off.
+ * (f) theme, language and model switches, and the diagnostics bundle.
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs/promises";
@@ -17,28 +17,21 @@ import * as path from "node:path";
 import { chromium, devices, type ElectronApplication, expect, type Locator, type Page, test } from "@playwright/test";
 import JSZip from "jszip";
 import { _electron as electron } from "playwright";
-import {
-	activeTools,
-	cleanupAp,
-	command,
-	launchAp,
-	mainTab,
-	makeApProfile,
-	recorded,
-	showRun,
-	startFromSheet,
-	waitForStatus,
-} from "./autopilot-harness";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import * as native from "./fixture/native-driver";
 import { ServeProxy, serveSites } from "./fixture/phone-serve";
 import {
 	animationsDone,
+	cleanupSession,
+	command,
 	controlToolCaller,
 	cssString,
 	exitApp,
 	fixtureOmp,
 	launchApp,
+	launchSession,
+	mainTab,
+	makeSessionProfile,
 	openedSessions,
 	pressShortcutUntilVisible,
 	quitApp,
@@ -1171,14 +1164,12 @@ test("daily flow e: deleting sessions out of a 3-pane split keeps the split sane
 // ── Flow (f) ────────────────────────────────────────────────────────────────────────────────────────────────────
 /**
  * Daily flow F: one session with a prompt → Settings (theme, language, persisted in prefs) → the composer model
- * picker → the diagnostics preview and the saved bundles (no planted secret in any member) → Autopilot started
- * from the command palette and ended with Stop → relaunch keeps the theme and the language.
+ * picker → the diagnostics preview and the saved bundles (no planted secret in any member) → relaunch keeps theme and language.
  */
 const FLOW_F_TOKEN = `ghp_${"a1B2c3D4e5".repeat(4).slice(0, 36)}`;
 const FLOW_F_HOME = "/Users/janedoe/secret-project";
 /** A translation key shown instead of its text: `settings.gui.language`, `about.diagnosticsShow`. */
-const FLOW_F_RAW_KEY =
-	/\b(?:settings|input|about|sidebar|common|diagnosticBundle|autopilot|chat|dock)\.[a-z]\w*(?:\.\w+)*/;
+const FLOW_F_RAW_KEY = /\b(?:settings|input|about|sidebar|common|diagnosticBundle|chat|dock)\.[a-z]\w*(?:\.\w+)*/;
 
 const flowFSettings = (page: Page) => page.locator("[data-settings-page]");
 
@@ -1214,13 +1205,12 @@ async function flowFMembers(file: string) {
 	return out;
 }
 
-test("daily flow f: settings, model, diagnostics bundle and autopilot chain without leaks, theme and language persist", async () => {
+test("daily flow f: settings, model, diagnostics bundle without leaks, theme and language persist", async () => {
 	test.setTimeout(300_000);
-	const profile = await makeApProfile({
-		script: { cycleMs: 600 },
+	const profile = await makeSessionProfile({
 		env: { MOMO_TEST_LOGIN: "1", MOMO_TEST_MODELS: "1" },
 	});
-	let { app, page } = await launchAp(profile);
+	let { app, page } = await launchSession(profile);
 	try {
 		const tabId = await mainTab(page);
 
@@ -1325,35 +1315,6 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 			await flowFCloseSettings(page);
 		});
 
-		await test.step("Autopilot starts from the command palette and ends with Stop", async () => {
-			const run = await startFromSheet(page, "en");
-			// No panel opens: the run's section of the work board comes into view, docked beside the composer or
-			// through the work rail.
-			const runSection = await showRun(page);
-			await expect(page.locator("[data-autopilot-state]").first()).toHaveAttribute(
-				"data-autopilot-state",
-				"running",
-			);
-			await expect(page.locator("[data-board-autopilot-text]").first()).toContainText(/Cycle \d/);
-			await waitForStatus(page, run.tabId, s => s.state === "running", "the run is running");
-			expect((await activeTools(page, run.tabId)).includes("autopilot")).toBe(true);
-
-			await runSection.locator("[data-autopilot-ship-stop]").click();
-			await expect(page.locator("[data-autopilot-state]").first()).toHaveAttribute("data-autopilot-state", "ended", {
-				timeout: 90_000,
-			});
-			await expect(page.locator("[data-autopilot-reason]").first()).toHaveAttribute("data-autopilot-reason", "user");
-			await expect(page.locator("[data-autopilot-chip-open]")).toHaveCount(0);
-			await expect(page.locator("[data-autopilot-dock]")).toHaveCount(0);
-			await expect(page.locator("[data-run-settings-trigger]")).not.toContainText(/Cycle \d/);
-
-			const session = await recorded(profile, "fixture_autopilot_session");
-			expect(session.map(entry => entry.action)).toEqual(expect.arrayContaining(["arm", "disarm"]));
-			const tools = await activeTools(page, run.tabId);
-			expect(tools).not.toContain("autopilot");
-			for (const name of ["ask", "eval", "debug"]) expect(tools, name).toContain(name);
-		});
-
 		await test.step("GitHub Dark and Korean are picked for the relaunch", async () => {
 			let settings = await flowFOpenSettings(page, "appearance");
 			await settings.locator('[data-theme-set="github"]').click();
@@ -1369,19 +1330,18 @@ test("daily flow f: settings, model, diagnostics bundle and autopilot chain with
 		await expectNoRuntimeErrors(profile.desktop);
 
 		await test.step("after a relaunch the theme and the language stand", async () => {
-			({ app, page } = await launchAp(profile));
+			({ app, page } = await launchSession(profile));
 			await expect.poll(() => flowFThemeName(page)).toBe("github-dark");
 			await expect(page.locator("[data-run-settings-trigger]").first()).toHaveAccessibleName(/^실행 설정/);
 			const settings = await flowFOpenSettings(page, "general");
 			await expect(settings.locator('[data-settings-section="general"]')).toContainText("일반");
 			await flowFRawKeys(page);
 			await flowFCloseSettings(page);
-			await expect(page.locator("[data-autopilot-chip-open]")).toHaveCount(0);
 		});
 		await exitApp(app);
 		await expectNoRuntimeErrors(profile.desktop);
 	} finally {
 		await exitApp(app).catch(() => {});
-		await cleanupAp(profile);
+		await cleanupSession(profile);
 	}
 });

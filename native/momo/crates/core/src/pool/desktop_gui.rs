@@ -189,7 +189,7 @@ async fn setup_hook(command: &Value, cwd: &str) -> R<Value> {
     Ok(json!({"path":file}))
 }
 
-/// Mirror only an acknowledged global save. A project, bot or Autopilot override in the
+/// Mirror only an acknowledged global save. A project or bot override in the
 /// effective value of a snapshot must never become the host's default for future chats.
 fn saved_approval(command: &Value, receipt: &Value) -> R<Option<&'static str>> {
     if command["type"] != "set_setting" || command["path"] != "tools.approvalMode" {

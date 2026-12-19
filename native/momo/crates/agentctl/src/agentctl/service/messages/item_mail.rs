@@ -59,7 +59,7 @@ impl AgentControl {
             .as_deref()
             .ok_or_else(|| Fail::Tool("No saved sender.".into()))?;
         if self.stopping(&caller.tab_id) {
-            return fail("Autopilot is ending: start nothing new.");
+            return fail("This session is closing: start nothing new.");
         }
         let state = self.host.state();
         let (id, key) = {

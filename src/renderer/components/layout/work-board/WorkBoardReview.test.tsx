@@ -95,7 +95,7 @@ async function mount(more: Array<Record<string, unknown>> = [], sheet?: "bot" | 
 }
 
 const section = () => pane.querySelector('[data-board-section="review"]');
-const buttons = () => [...pane.querySelectorAll(".omp-work-board-actions button")] as unknown as HTMLButtonElement[];
+const buttons = () => [...pane.querySelectorAll("[data-board-opened] button")] as unknown as HTMLButtonElement[];
 
 beforeEach(() => {
 	listed = [];

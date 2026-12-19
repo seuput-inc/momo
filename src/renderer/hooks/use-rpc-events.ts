@@ -13,7 +13,6 @@ import {
 	refreshSessionModes,
 	refreshSessionState,
 	retryPendingTabs,
-	syncAutopilot,
 	syncCheckoutPeers,
 	syncGoal,
 	withLatestUsage,
@@ -48,7 +47,6 @@ import { noticeToast } from "../lib/notice-toast";
 import { handleAutoOpenEvents, installPanelAutoOpen } from "../lib/panel-auto-open";
 import { backgroundThrottle } from "../lib/tab-dehydration-state";
 import { useUsageSignal } from "../lib/usage-reports";
-import { useAutopilotStore } from "../stores/autopilot";
 import { useDesktopSlotStore } from "../stores/desktop-slot";
 import { useExtensionUiStore } from "../stores/extension-ui";
 import { type MessagesStore, useMessagesStore } from "../stores/messages";
@@ -90,8 +88,6 @@ const SNAPSHOT_NEUTRAL_EVENTS: Partial<Record<AgentSessionEvent["type"], true>> 
 	// Suggestion frames change nothing get_state reports.
 	next_prompt_config: true,
 	next_prompt_update: true,
-	// The Autopilot status is a feed of its own (get_autopilot), not something a get_state snapshot reports.
-	autopilot_update: true,
 	// The desktop slot is app-wide state main owns, not something a get_state snapshot reports.
 	desktop_slot_update: true,
 	// The checkout's peers are the bridge's own feed (get_checkout_peers), not something a get_state snapshot reports.
@@ -674,10 +670,6 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							useSessionStore.setState(goalPatchFromEvent(event.goal, event.state));
 							break;
 						}
-						case "autopilot_update": {
-							useAutopilotStore.getState().apply(event.status);
-							break;
-						}
 						case "desktop_slot_update": {
 							useDesktopSlotStore.getState().apply(event.state);
 							break;
@@ -973,7 +965,6 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 								if (!wire.isStreaming) useMessagesStore.getState().clearStreaming();
 								await Promise.allSettled([
 									syncGoal("", activeTabCommand, isCurrent),
-									syncAutopilot("", activeTabCommand, isCurrent),
 									syncCheckoutPeers("", activeTabCommand, isCurrent),
 									useQueueStore.getState().refresh(),
 									useSettingsStore.getState().syncDisplaySettings(),

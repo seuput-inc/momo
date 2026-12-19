@@ -24,10 +24,43 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type BrowserType, chromium, devices, expect, type Page, test, webkit } from "@playwright/test";
 import { type ElectronApplication, _electron as electron } from "playwright";
-import { crash } from "./autopilot-harness";
 import { fixtureTailscale } from "./fixture/fake-tailscale-install";
 import { phonePaired as paired, ServeProxy, serveSites } from "./fixture/phone-serve";
+import { desktopPid } from "./fixture/shell-launch";
 import { closeBrowser, cssString, exitApp, fixtureOmp, launchBrowser } from "./harness";
+import { processesBelow, waitForProcessesToExit } from "./process-tree";
+
+/**
+ * SIGKILL of the app's main process: no quit hook, no teardown. Returns once the shell host that carried it has ended
+ * too, with the WebView2 processes below it: the host ends on its own when its main is gone, but a relaunch on the
+ * same profile before that finds the instance still running and exits at once, printing nothing.
+ */
+export async function crash(app: ElectronApplication): Promise<void> {
+	const host = app.process();
+	const below = host.pid === undefined ? [] : processesBelow(host.pid);
+	const pid = await desktopPid(app);
+	process.kill(pid, "SIGKILL");
+	await expect
+		.poll(
+			() => {
+				try {
+					process.kill(pid, 0);
+					return true;
+				} catch {
+					return false;
+				}
+			},
+			{ timeout: 20_000, message: "the killed app must be gone" },
+		)
+		.toBe(false);
+	await expect
+		.poll(() => host.exitCode !== null || host.signalCode !== null, {
+			timeout: 20_000,
+			message: "the shell host must end with its killed main",
+		})
+		.toBe(true);
+	await waitForProcessesToExit(below, 20_000);
+}
 
 const ENGINES: { name: string; type: BrowserType; device: (typeof devices)[string] }[] = [
 	{ name: "chromium", type: chromium, device: devices["Pixel 7"] },

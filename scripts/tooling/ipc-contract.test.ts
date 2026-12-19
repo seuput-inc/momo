@@ -104,7 +104,7 @@ it("classifies each RpcCommand exactly once for host and paired quota accounting
 		.split("export type RpcCommand =")[1]
 		.split("export interface RpcResponseSuccess")[0];
 	const commands = new Set(Array.from(union.matchAll(/\btype:\s*"([^"]+)"/g), match => match[1]));
-	const conditional = ["switch_leaf", "set_autopilot", "set_goal"];
+	const conditional = ["switch_leaf", "set_goal"];
 	expect([...web.freeCommands, ...web.modelCommands, ...conditional].sort()).toEqual([...commands].sort());
 	for (const name of [...web.hostOnly, ...Object.keys(web.rpcPermissions)]) expect(commands).toContain(name);
 });
@@ -166,7 +166,6 @@ it("accounts for RPC names in the native dispatchers and internal controllers", 
 		set_event_filter: "agentctl/src/sidecar/lane",
 		set_host_tools: "agentctl/src/sidecar/lane",
 		set_ask_dialog: "agentctl/src/sidecar/lane",
-		autopilot_bridge: "agentctl/src/sidecar/lane",
 		promote_queued_message: "agentctl/src/sidecar/queue_commands",
 		remove_queued_message: "agentctl/src/sidecar/queue_commands",
 	};
@@ -177,7 +176,5 @@ it("accounts for RPC names in the native dispatchers and internal controllers", 
 	// Legacy envelope, replaced by direct slot grants and revocations.
 	expect(rust("agentctl/src/sidecar/tab_commands")).toContain("fn desktop_slot_method(");
 	commands.add("desktop_slot_bridge");
-	expect([...commands].sort()).toEqual(
-		[...web.modelCommands, ...web.freeCommands, "switch_leaf", "set_autopilot", "set_goal"].sort(),
-	);
+	expect([...commands].sort()).toEqual([...web.modelCommands, ...web.freeCommands, "switch_leaf", "set_goal"].sort());
 });

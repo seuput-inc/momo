@@ -23,7 +23,7 @@ const say = (look: Look, key: string): string => {
 };
 
 // The surfaces the responsive audit opens, split by owner (A: sidebar, transcript, composer and its popovers, side
-// panels; B: Settings, Stats/Usage, Agents, Autopilot, Schedules, remote devices, model compare, Mobile web, every
+// panels; B: Settings, Stats/Usage, Agents, Schedules, remote devices, model compare, Mobile web, every
 // dialog, sheet, toast and banner). A surface opens through the stores a click would set (`window.__stores`,
 // src/renderer/dev-harness/boot.ts) or a click on the real control, then waits for `ready` (a selector) or a beat.
 
@@ -2056,7 +2056,7 @@ export const SURFACES: readonly Surface[] = [
 		area: "A",
 		title: "Session modes › Goal",
 		open: page => openSessionMode(page, "goal"),
-		ready: '[data-tab-id="goal"][aria-selected="true"]',
+		ready: "[data-composer-modes-section]",
 		parity: { session: "work", after: closeOverlay },
 	},
 	{
@@ -3201,68 +3201,6 @@ export const SURFACES: readonly Surface[] = [
 		settle: 900,
 		parity: { session: "work" },
 	},
-	{
-		id: "autopilot-start",
-		area: "B",
-		title: "Session modes › Autopilot (start sheet)",
-		open: page => openSessionMode(page, "autopilot"),
-		ready: "[data-autopilot-sheet]",
-		parity: { session: "work", after: closeOverlay },
-	},
-	{
-		id: "autopilot-board",
-		area: "B",
-		title: "Work board › an Autopilot run (docked, or the strip expanded)",
-		open: async page => {
-			await page.evaluate(() => {
-				const now = Date.now();
-				const store = window.__stores?.autopilot?.getState() as { apply: (status: unknown) => void } | undefined;
-				store?.apply({
-					active: true,
-					state: "running",
-					cycle: 3,
-					branch: "autopilot/2026-10-21",
-					baseBranch: "main",
-					now: {
-						n: 3,
-						area: "performance",
-						title: "Cache the session list's first read",
-						startedAt: now - 60_000,
-					},
-					activeMs: 1_800_000,
-					cycles: [1, 2].map(n => ({
-						n,
-						area: n === 1 ? "bugs" : "docs",
-						title: n === 1 ? "Fix the stale draft after a tab switch" : "Explain the release cadence",
-						summary: "",
-						verify: n === 1 ? "green" : "red",
-						commit: n === 1 ? "1a9f1c2deadbeef" : undefined,
-						followups: [],
-						children: [],
-						startedAt: now - (4 - n) * 600_000,
-						durationMs: 252_000,
-						tokens: 212_000,
-						usd: 0.42,
-						compactions: 0,
-					})),
-					redStreak: 2,
-					followups: ["Retry the flaky resize test once the drawer settles", "Keyboard access in settings"],
-					totals: { tokens: 424_000, usd: 0.84 },
-					ship: {
-						policy: {
-							autoPush: false,
-							autoRelease: { on: false, cadence: { kind: "agent" } },
-							remote: "origin",
-							land: true,
-						},
-						queue: [],
-					},
-				});
-			});
-			await ui(page, "revealWorkBoard", null);
-		},
-		settle: 900,
-	},
 	...DIALOG_FLAGS.map(
 		(dialog): Surface => ({
 			id: dialog.id,
@@ -3629,7 +3567,7 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "card-approval",
 		area: "A",
-		title: "Tool approval card with a long command, docked above the composer (an Autopilot run's card once its approver's 3 s have passed)",
+		title: "Tool approval card with a long command, docked above the composer",
 		open: page =>
 			request(page, {
 				id: "audit-approval",

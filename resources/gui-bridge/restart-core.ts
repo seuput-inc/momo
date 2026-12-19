@@ -268,7 +268,7 @@ export function stoppedSubagents(
  * the ones journaled before `startedAt`, this process's start (epoch ms): stock pauses an active goal when the session
  * loads, so this process's own `goal_paused` comes after. No `session_exit` is needed: stock journals none for a
  * SIGKILL or a crash, and not always when its RPC client closes stdin mid-turn, which is what a killed or quitting
- * Momo does (omp 18.11 journaled only the aborted turn: src/main/bridge-autopilot-stock.test.ts).
+ * Momo does (omp 18.11 journaled only the aborted turn).
  */
 export function goalActiveAtExit(branch: readonly JournalEntry[], startedAt: number): boolean {
 	const mode = branch.findLast(entry => entry.type === "mode_change" && journaledBefore(entry, startedAt));

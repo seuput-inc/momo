@@ -39,14 +39,11 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
 import { NEXT_PROMPT_WIDGET } from "../../lib/next-prompt";
-import { useNowTick } from "../../lib/now-tick";
 import { openExternal } from "../../lib/open-external";
-import { isLiveAutopilot, useAutopilotStore } from "../../stores/autopilot";
 import { isApprovalRequest, openUrlTarget, useExtensionUiStore } from "../../stores/extension-ui";
 import { useFocusedTabDevice } from "../../stores/remote";
 import { useRuntimeTabId, useTabCommand } from "../../stores/session-runtime-context";
 import { toast } from "../../stores/toast";
-import { approvalHeldBack } from "../autopilot/autopilot-view";
 import { Button, Card, ChoiceList, Input, Kbd, TextArea } from "../common";
 import { A2uiWaitingRow } from "../tools";
 import { ApprovalCard } from "./prompt/ApprovalCard";
@@ -573,18 +570,10 @@ export function ExtensionDialog() {
 	const arrivals = useExtensionUiStore(s => s.arrivedAt);
 	const removeRequest = useExtensionUiStore(s => s.removeRequest);
 	const loginRequestIds = useExtensionUiStore(s => s.loginRequestIds);
-	const autopilot = useAutopilotStore(isLiveAutopilot);
-	const now = useNowTick(autopilot && pending.some(isApprovalRequest));
 
 	const dialogs = useMemo(
-		() =>
-			pending.filter(
-				req =>
-					!NON_DIALOG_METHODS.has(req.method) &&
-					!Object.hasOwn(loginRequestIds, req.id) &&
-					!(autopilot && isApprovalRequest(req) && approvalHeldBack(arrivals[req.id], now)),
-			),
-		[pending, loginRequestIds, autopilot, arrivals, now],
+		() => pending.filter(req => !NON_DIALOG_METHODS.has(req.method) && !Object.hasOwn(loginRequestIds, req.id)),
+		[pending, loginRequestIds],
 	);
 	const request = (selected && dialogs.find(d => d.id === selected)) || dialogs[0] || null;
 	const arrivedAt = request ? arrivals[request.id] : undefined;

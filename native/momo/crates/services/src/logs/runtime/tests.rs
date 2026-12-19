@@ -248,7 +248,6 @@ fn sources_preserve_the_desktop_contract() {
             "hub",
             "core-loss",
             "tab-layout",
-            "autopilot",
             "app-update",
             "omp-update",
             "ai-memory",

@@ -16,12 +16,8 @@ function firstPrompt(session: Pick<SessionInfo, "firstMessage">): string {
 	return text === NO_MESSAGES ? "" : text;
 }
 
-/** The word earlier builds put in front of an Autopilot run's name; the row's rocket says it now (23 Oct 2026). */
-const RUN_PREFIX = /^(?:Autopilot|오토파일럿) · /;
-
-/** A stored session name as it shows: no `Title:` prefix, no "Autopilot · " an earlier build wrote. */
 export function shownSessionName(name: string): string {
-	return stripTitlePrefix(name.trim()).replace(RUN_PREFIX, "").trim();
+	return stripTitlePrefix(name.trim()).trim();
 }
 
 /**

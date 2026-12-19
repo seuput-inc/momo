@@ -10,7 +10,7 @@
 //!   read shows a resource at 0. Every gated run of that host and quota is refused without spawning gh until the reset
 //!   GitHub names (`gh api rate_limit`); when that read finds both quotas left (a secondary limit) the whole host waits
 //!   `SECONDARY_PAUSE_MS`, and when it fails the run's quota waits `FALLBACK_PAUSE_MS`.
-//! - **Background** (a request sent with `background: true`: routines, Autopilot's release poll, the page's automatic
+//! - **Background** (a request sent with `background: true`: routines, the page's automatic
 //!   re-reads): before its first run, the account's quota as this computer last read it, read again at most every
 //!   `QUOTA_FRESH_MS`; below `QUOTA_FLOOR` left of a quota, background requests that spend it wait for that reset while
 //!   the person's own reads still go. On github.com the reading is the one the agents' gh guard keeps

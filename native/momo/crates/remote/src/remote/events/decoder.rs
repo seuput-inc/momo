@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use super::delta::{ProgressDecoder, StatusDecoder, Unrebuilt};
+use super::delta::{ProgressDecoder, Unrebuilt};
 use super::js;
 use super::refs::{
     ArgsDecoder, EndsDecoder, OutputDecoder, ToolResultDecoder, UsageRestorer, key_of,
@@ -97,7 +97,6 @@ pub struct Decoder {
     restore: UsageRestorer,
     restore_subagent: UsageRestorer,
     progress: ProgressDecoder,
-    status: StatusDecoder,
     ends: EndsDecoder,
     tools: ToolResultDecoder,
     outputs: OutputDecoder,
@@ -214,14 +213,6 @@ impl Decoder {
         };
         let current = match js::type_of(&current) {
             Some("tool_execution_update") => then(current, |event| self.update("", event))?,
-            Some("autopilot_update") => then(current, |event| {
-                let status = self.status.decode(event.get("status"))?;
-                Ok(status.and_then(|status| {
-                    event
-                        .as_object()
-                        .map(|event| Value::Object(js::with(event, "status", status)))
-                }))
-            })?,
             _ => then(current, |event| Ok(self.decode(event)))?,
         };
         Ok(match current {

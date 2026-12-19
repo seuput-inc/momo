@@ -26,7 +26,6 @@ import { isNativeSessionId } from "../../shared/native-session";
 import type { RpcResponse } from "../../shared/rpc-types";
 import { translate } from "../lib/i18n";
 import { sessionDisplayTitle } from "../lib/session-title";
-import { useAutopilotStore } from "../stores/autopilot";
 import { useComposerStore } from "../stores/composer";
 import { useExtensionUiStore } from "../stores/extension-ui";
 import { useForkHandoffStore } from "../stores/fork-handoff";
@@ -44,7 +43,6 @@ import { attachTabSession, hydrateSession, hydrateTabSession } from "./use-rpc-e
 
 /** Clear every renderer slice owned by one session before a replacement hydrates. */
 export function resetSessionSurface(closeOverlays = true): void {
-	useAutopilotStore.getState().reset();
 	useMessagesStore.getState().reset();
 	useComposerStore.getState().reset();
 	useToolsStore.getState().reset();

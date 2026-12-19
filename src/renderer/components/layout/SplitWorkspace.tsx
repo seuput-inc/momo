@@ -1,4 +1,4 @@
-import { ChevronRight, Rocket, X, XCircle } from "lucide-react";
+import { ChevronRight, X, XCircle } from "lucide-react";
 import { type DragEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { worktreeLabel } from "../../../shared/project-origin";
@@ -19,7 +19,7 @@ import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useTabRun } from "../../hooks/use-tab-run";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { useProjectNames, useWorktreeKindLabels } from "../../lib/project-origin";
+import { useProjectNames } from "../../lib/project-origin";
 import { combinedTitle, type TitleParts } from "../../lib/session-title";
 import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { useSidebarPrefs } from "../../stores/sidebar-prefs";
@@ -191,7 +191,7 @@ export function SplitPaneHeader({ tab, parts }: { tab: SessionTab; parts: TitleP
 			[tab.kind, tab.cwd, tab.device],
 		),
 	);
-	const kindLabels = useWorktreeKindLabels();
+	const agentLabel = t("project.worktree.agent");
 	const shown = tab.kind === "chat" || !tab.cwd ? null : projectNameOf(tab.cwd);
 	// What the session does, as its summary and its sidebar row say (`sessionRun`). The header's own title wears the
 	// working cue: its turn or a compaction, or (fainter) its subagents, background work and opened sessions still
@@ -232,15 +232,7 @@ export function SplitPaneHeader({ tab, parts }: { tab: SessionTab; parts: TitleP
 							data-pane-worktree=""
 							title={shown.tooltip}
 						>
-							{/* An Autopilot run is its rocket alone, as in the title bar; the word is for screen readers. */}
-							{shown.worktree.worktree?.kind === "autopilot" ? (
-								<>
-									<Rocket aria-hidden className="size-(--sc-icon-sm) shrink-0" />
-									<span className="sr-only">{worktreeLabel(shown.worktree, kindLabels)}</span>
-								</>
-							) : (
-								<span className="truncate">{worktreeLabel(shown.worktree, kindLabels)}</span>
-							)}
+							<span className="truncate">{worktreeLabel(shown.worktree, agentLabel)}</span>
 						</span>
 					</>
 				)}

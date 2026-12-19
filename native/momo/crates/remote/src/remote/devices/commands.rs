@@ -17,15 +17,13 @@ use crate::web::store::FileBlocks;
 /// What this device can read beyond whole frames, sent in its hello: every capability this build has
 /// (`HELLO_CAPABILITIES`, `src/main/remote/client.ts`, which main's reconnecting links send). An older host ignores
 /// the ones it does not know.
-pub const HELLO_CAPABILITIES: [&str; 18] = [
+pub const HELLO_CAPABILITIES: [&str; 16] = [
     "slimEvents",
     "slimProgress",
-    "slimAutopilot",
     "slimEnds",
     "slimReadGroups",
     "slimToolResults",
     "slimEndFields",
-    "slimAutopilotReads",
     "slimListReads",
     "slimShiftedReads",
     "slimSettingsReads",
@@ -198,12 +196,10 @@ mod tests {
             [
                 "slimEvents",
                 "slimProgress",
-                "slimAutopilot",
                 "slimEnds",
                 "slimReadGroups",
                 "slimToolResults",
                 "slimEndFields",
-                "slimAutopilotReads",
                 "slimListReads",
                 "slimShiftedReads",
                 "slimSettingsReads",

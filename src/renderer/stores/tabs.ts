@@ -69,7 +69,7 @@ import type {
 } from "../../shared/ipc-types";
 import { concreteModelId, legacyModelAlias } from "../../shared/model-restore";
 import { isNonFileSessionKey } from "../../shared/native-session";
-import { pathBaseName, worktreeKindOf } from "../../shared/project-origin";
+import { isAgentBranch, pathBaseName } from "../../shared/project-origin";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
 import { findSessionTab, normalizeSessionPathKey, sameSessionPath } from "../../shared/session-path-match";
 import { failureOf } from "../../shared/session-summary";
@@ -982,17 +982,14 @@ function listedName(row: TabRow | undefined): string {
  */
 export function tabChipLabel(tab: SessionTab, tabs: readonly SessionTab[], rowOf?: TabRowOf): string {
 	// `||` everywhere: empty-string titles (never-generated auto-title slot) fall through like null. A worktree
-	// tab that is a parallel child reads as its project and kind (`acme-web · Parallel work`), an Autopilot run as its project:
+	// tab that is a parallel child reads as its project and kind (`acme-web · Parallel work`):
 	// the cwd basename is the hash-suffixed dir (gui-<name>-<hash7>), unreadable, and the worktree name is a date
 	// or a random slug. Untitled chats are global: their internal process cwd must never masquerade as a
 	// selected workspace in the tab strip.
 	const untitledBase = (entry: SessionTab) => {
 		if (entry.kind === "chat") return translate("sidebar.newSession");
 		const worktree = entry.worktree;
-		const kind = worktree ? worktreeKindOf(worktree.branch) : "other";
-		// A run is its project alone: its rocket says it is a run.
-		if (worktree && kind === "autopilot") return pathBaseName(worktree.baseCwd);
-		if (worktree && kind !== "other")
+		if (worktree && isAgentBranch(worktree.branch))
 			return `${pathBaseName(worktree.baseCwd)} · ${translate("project.worktree.agent")}`;
 		return worktree?.name || basename(entry.cwd) || translate("sidebar.newSession");
 	};

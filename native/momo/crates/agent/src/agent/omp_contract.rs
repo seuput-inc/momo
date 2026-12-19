@@ -33,7 +33,7 @@ pub enum OmpPassthroughKind {
     Retry,
     /// Authoritative steering/follow-up queue snapshot (`queue_update`).
     Queue,
-    /// Momo mode/coordination frames (`autopilot_update`, `desktop_slot_update`, `checkout_peers`, `goal_*`, `todo_*`, `ttsr_triggered`, `next_prompt_*`).
+    /// Momo mode/coordination frames (`desktop_slot_update`, `checkout_peers`, `goal_*`, `todo_*`, `ttsr_triggered`, `next_prompt_*`).
     ModeState,
     /// Non-blocking metadata/live/btw frames (`session_info_update`, `available_commands_update`, `token_rate`, `live_*`, `btw_*`, etc.).
     Metadata,
@@ -352,8 +352,7 @@ pub fn translate_omp_frame(
         ) => OmpFrameTranslation::Passthrough(OmpPassthroughKind::Retry),
         Some("queue_update") => OmpFrameTranslation::Passthrough(OmpPassthroughKind::Queue),
         Some(
-            "autopilot_update"
-            | "desktop_slot_update"
+            "desktop_slot_update"
             | "checkout_peers"
             | "goal_updated"
             | "goal_time_limit_reached"
@@ -811,7 +810,6 @@ mod tests {
             ("auto_compaction_start", OmpPassthroughKind::Compaction),
             ("auto_retry_start", OmpPassthroughKind::Retry),
             ("queue_update", OmpPassthroughKind::Queue),
-            ("autopilot_update", OmpPassthroughKind::ModeState),
             ("host_tool_call", OmpPassthroughKind::HostToolCall),
             ("session_info_update", OmpPassthroughKind::Metadata),
         ];

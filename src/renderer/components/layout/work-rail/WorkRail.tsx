@@ -31,7 +31,7 @@
  * rail marks its pane (`data-work-rail`) so the dock's twins of what it says (the todo card's peek, the island) step
  * aside without a `:has()` on the pane.
  */
-import { Bot as BotIcon, Check, ChevronUp, FileDiff, GitBranch, GitMerge, Repeat, Rocket, X } from "lucide-react";
+import { Bot as BotIcon, Check, ChevronUp, FileDiff, GitBranch, GitMerge, Repeat, X } from "lucide-react";
 import {
 	lazy,
 	type MouseEvent,
@@ -73,7 +73,6 @@ import { isClosed } from "../../bots/items/item-model";
 import { showBotItemInPanel } from "../../bots/items/item-place";
 import { PanelErrorBoundary, StatusDot, WorkingArc } from "../../common";
 import { type Repository, repositoryDiff, useRepository } from "../../panels/use-repository";
-import { useBoardReveal } from "../work-board/board-reveal";
 import { useBoardStatus } from "../work-board/board-status";
 import { devServers } from "../work-board/session-board";
 import { useRecentChecks } from "../work-board/use-turn-check";
@@ -161,13 +160,12 @@ const SWIPE_UP_PX = 24;
 
 /**
  * The compact rail: the one line, and the one sheet it opens (#121). The line ends in the chevron that says it opens
- * (tinted while something waits on the person, a run's rocket before it); the board's own words are read aloud beside
- * it. A tap or a swipe up opens the sheet, and so does "show the run" (`revealWorkBoard`), on the run's zone.
+ * (tinted while something waits on the person); the board's own words are read aloud beside
+ * it. A tap or a swipe up opens the sheet.
  */
 function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefined }) {
 	const t = useT();
 	const status = useBoardStatus();
-	const reveal = useBoardReveal();
 	const line = useRef<HTMLButtonElement>(null);
 	const swipe = useRef<number | null>(null);
 	const [sheet, setSheet] = useState(false);
@@ -181,13 +179,6 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 	useEffect(() => {
 		void useWorkBoardStore.getState().hydrate();
 	}, []);
-	const shown = useRef(reveal);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a reveal opens the sheet once, whatever `open` closes over.
-	useEffect(() => {
-		if (reveal === shown.current) return;
-		shown.current = reveal;
-		open();
-	}, [reveal]);
 	return (
 		<>
 			{/* controls-ok: the whole summary line is one tap target that opens the work sheet */}
@@ -214,7 +205,6 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 				{bot && <span className="sr-only">{t("workRail.openSheet")}</span>}
 				{children}
 				<span aria-hidden className="omp-work-rail-open">
-					{status.run && <Rocket className="omp-work-rail-icon" data-rail-run="" />}
 					<ChevronUp className="omp-work-rail-icon" />
 				</span>
 			</button>
@@ -226,7 +216,7 @@ function SummaryLine({ children, bot }: { children: ReactNode; bot: Bot | undefi
 			{pane && (
 				<PanelErrorBoundary>
 					<Suspense fallback={null}>
-						<WorkRailSheet bot={bot} onClose={() => setSheet(false)} open={sheet} pane={pane} reveal={reveal} />
+						<WorkRailSheet bot={bot} onClose={() => setSheet(false)} open={sheet} pane={pane} />
 					</Suspense>
 				</PanelErrorBoundary>
 			)}

@@ -617,19 +617,7 @@ pub(super) async fn list_known(ctx: IpcContext, folders: bool) -> Result<Value, 
         Some(profile) => scratch(&index, profile, known).await?,
         None => json!({}),
     };
-    let pool = pool_facts(ctx).await.unwrap_or_default();
-    let bindings = pool["bindings"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|binding| {
-            Some((
-                binding["path"].as_str()?.to_owned(),
-                Value::String(binding["branch"].as_str()?.to_owned()),
-            ))
-        })
-        .collect::<Map<_, _>>();
-    Ok(json!({"sessions":sessions,"owners":owners,"scratch":scratch,"bindings":bindings}))
+    Ok(json!({"sessions":sessions,"owners":owners,"scratch":scratch}))
 }
 
 pub(super) async fn pool_facts(ctx: IpcContext) -> Result<Value, Fault> {

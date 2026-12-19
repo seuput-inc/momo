@@ -91,7 +91,7 @@ pub(super) fn begin(ctx: &Ctx, tab: &str, id: &str, ask: u64) {
             {
                 params["branchPrefix"] = json!(prefix);
             }
-            let _lock = crate::autopilot::checkout::lock(&cwd).await;
+            let _lock = crate::pool::checkout::lock(&cwd).await;
             if !current() {
                 return Ok(None);
             }

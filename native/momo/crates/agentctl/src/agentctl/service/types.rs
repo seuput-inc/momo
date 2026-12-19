@@ -234,7 +234,7 @@ pub struct ControlTab {
     pub close_turn: Option<crate::close_turn::AutoCloseTurn>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_closable: bool,
-    /// The pool made it for an agent's open (its creation flag; not Autopilot's, not a tagged run's), whether or not
+    /// The pool made it for an agent's open (its creation flag), whether or not
     /// its opener's tab is here: a relaunch names the opener only once the bot's chat is back (`auto_closable` adds
     /// that it is), so a worker of a bot whose chat stays closed has this alone (#602).
     #[serde(default, skip_serializing_if = "is_false")]
@@ -502,8 +502,6 @@ pub struct SpawnRequest {
     #[serde(skip_serializing_if = "is_false")]
     pub restore_saved: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub tag: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
     pub join: bool,
@@ -540,24 +538,6 @@ pub struct Spawned {
     pub prepared: Option<String>,
 }
 
-/// A session opened by `open`, handed to `beforeFirstPrompt` before its first message is sent.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpenedChild {
-    pub tab_id: String,
-    pub caller_tab_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<ChildWorktree>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tag: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ChildWorktree {
-    pub path: String,
-    pub branch: String,
-}
-
 /// The saved session a released tab held (`TabActivity` `released`), with what only the host knows of it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -577,7 +557,7 @@ pub struct ReleasedSession {
     pub opened_by_session: Option<String>,
     #[serde(default)]
     pub opened_by_device: Option<String>,
-    /// Its opener hears that it was closed: an agent's own child, not an Autopilot run's (the run reads those itself).
+    /// Its opener hears that it was closed: an agent's own child.
     #[serde(default)]
     pub tell_opener: bool,
 }
@@ -1295,141 +1275,6 @@ pub struct MergeOutcome {
     pub predicted: bool,
 }
 
-// ---- autopilot --------------------------------------------------------------------------------------------------
-
-/// A run's whole status (`AutopilotStatus`), the fields `describeRun` reads.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunStatus {
-    #[serde(default)]
-    pub state: Option<String>,
-    #[serde(default)]
-    pub reason: Option<String>,
-    #[serde(default)]
-    pub detail: Option<String>,
-    #[serde(default)]
-    pub cycle: Option<f64>,
-    #[serde(default)]
-    pub branch: Option<String>,
-    #[serde(default)]
-    pub base_branch: Option<String>,
-    #[serde(default)]
-    pub target: Option<String>,
-    #[serde(default)]
-    pub root: Option<String>,
-    #[serde(default)]
-    pub ship: Option<RunShip>,
-    #[serde(default)]
-    pub settings: Option<RunSettings>,
-    #[serde(default)]
-    pub now: Option<RunNow>,
-    #[serde(default)]
-    pub red_streak: Option<f64>,
-    #[serde(default)]
-    pub cycles: Vec<RunCycle>,
-    #[serde(default)]
-    pub children: Vec<RunChild>,
-    #[serde(default)]
-    pub quota_reset_at: Option<f64>,
-    /// With `autopilot.start`: the run's tab.
-    #[serde(default)]
-    pub tab_id: Option<String>,
-    /// Whether the tab is a run at all (`active: false` for a tab that is no run).
-    #[serde(default)]
-    pub active: Option<bool>,
-    /// `parent` runs cycles; a `child` is a session a parent's cycle opened (absent when inactive).
-    #[serde(default)]
-    pub role: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunSettings {
-    #[serde(default)]
-    pub ship: Option<ShipPolicy>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RunShip {
-    #[serde(default)]
-    pub policy: Option<ShipPolicy>,
-    #[serde(default)]
-    pub queue: Vec<ShipQueueItem>,
-    #[serde(default)]
-    pub release: Option<ShipRelease>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ShipPolicy {
-    #[serde(default)]
-    pub auto_release: AutoRelease,
-    #[serde(default)]
-    pub auto_push: bool,
-    #[serde(default)]
-    pub remote: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct AutoRelease {
-    #[serde(default)]
-    pub on: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct ShipQueueItem {
-    #[serde(default)]
-    pub kind: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub sha: Option<String>,
-    #[serde(default)]
-    pub detail: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ShipRelease {
-    #[serde(default)]
-    pub version: String,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub run_url: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct RunNow {
-    #[serde(default)]
-    pub n: f64,
-    #[serde(default)]
-    pub area: Option<String>,
-    #[serde(default)]
-    pub title: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct RunCycle {
-    #[serde(default)]
-    pub n: f64,
-    #[serde(default)]
-    pub title: String,
-    #[serde(default)]
-    pub commit: Option<String>,
-    #[serde(default)]
-    pub reverted: bool,
-    #[serde(default)]
-    pub verify: Value,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct RunChild {
-    #[serde(default)]
-    pub status: String,
-}
-
 // ---- tool arguments (validated in TypeScript) ------------------------------------------------------------------
 
 /// `worktree`: `true`, `false` or `{branch, base}`.
@@ -1755,76 +1600,6 @@ pub enum ScheduleOn {
     },
 }
 
-/// `momo_autopilot start`'s branch choice.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum AutopilotBranch {
-    New {
-        #[serde(default)]
-        name: Option<String>,
-    },
-    Existing {
-        name: String,
-    },
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct AutopilotLimits {
-    #[serde(default)]
-    pub tokens: Option<f64>,
-    #[serde(default)]
-    pub minutes: Option<f64>,
-    #[serde(default)]
-    pub cycles: Option<f64>,
-    #[serde(default)]
-    pub usd: Option<f64>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct AutopilotAdvanced {
-    #[serde(default)]
-    pub focus: Option<Vec<String>>,
-    #[serde(default)]
-    pub cadence: Option<f64>,
-    #[serde(default)]
-    pub remote: Option<String>,
-    #[serde(default)]
-    pub limits: Option<AutopilotLimits>,
-}
-
-/// `momo_autopilot start`'s arguments.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub struct AutopilotStart {
-    #[serde(default)]
-    pub folder: Option<String>,
-    #[serde(default)]
-    pub device: Option<String>,
-    #[serde(default)]
-    pub guide: Option<String>,
-    /// `commit`, `push` or `release`.
-    #[serde(default)]
-    pub ship: Option<String>,
-    #[serde(default)]
-    pub branch: Option<AutopilotBranch>,
-    #[serde(default)]
-    pub advanced: Option<AutopilotAdvanced>,
-}
-
-/// `momo_autopilot`'s arguments, by `action`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(tag = "action", rename_all = "lowercase")]
-pub enum AutopilotArgs {
-    Start(Box<AutopilotStart>),
-    Status {
-        session: String,
-    },
-    Stop {
-        session: String,
-        #[serde(default)]
-        now: Option<bool>,
-    },
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct AppListArgs {
     #[serde(default)]
@@ -1976,7 +1751,6 @@ pub enum Tool {
     Compare,
     Merge,
     Schedule,
-    Autopilot,
     AppList,
     App,
     Report,
@@ -1990,7 +1764,7 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 25] = [
+    pub const ALL: [Tool; 24] = [
         Tool::Find,
         Tool::Ptc,
         Tool::List,
@@ -2005,7 +1779,6 @@ impl Tool {
         Tool::Compare,
         Tool::Merge,
         Tool::Schedule,
-        Tool::Autopilot,
         Tool::AppList,
         Tool::App,
         Tool::Report,
@@ -2034,7 +1807,6 @@ impl Tool {
             Tool::Compare => "momo_compare",
             Tool::Merge => "momo_merge",
             Tool::Schedule => "momo_schedule",
-            Tool::Autopilot => "momo_autopilot",
             Tool::AppList => "momo_app_list",
             Tool::App => "momo_app",
             Tool::Report => "momo_report",

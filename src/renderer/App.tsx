@@ -253,7 +253,7 @@ function FocusedSessionEffects() {
 	const titleProjectOf = useProjectNames(
 		useMemo(() => (!titleIsChat && titleCwd ? [titleCwd] : []), [titleIsChat, titleCwd]),
 	);
-	// A linked worktree says which project it belongs to (`acme-web · Autopilot`), never its folder name.
+	// A linked worktree says which project it belongs to (`acme-web · Parallel work`), never its folder name.
 	const titleWorktree = !titleIsChat && titleCwd ? titleProjectOf(titleCwd) : null;
 	const titleProject = titleWorktree?.worktree ? titleWorktree.name : null;
 

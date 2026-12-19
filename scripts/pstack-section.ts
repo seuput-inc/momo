@@ -14,10 +14,6 @@ export interface PstackSections {
 	full: string;
 	/** Main agent when delegation is off (`task` absent): the delegation paragraph says "do it yourself". */
 	solo: string;
-	/** Autopilot parent and children: principle index plus the playbooks that suit an unattended cycle. */
-	autopilot: string;
-	/** Principle skill names (`principle-*`), in index order. */
-	principles: string[];
 }
 
 /** `## Heading` blocks of a markdown file, by heading text; the body excludes the heading line and trailing blank lines. */
@@ -73,19 +69,10 @@ export function playbookSection(body: string, routes: string, playbookFiles: rea
 	return body.slice(0, listStart + 2) + routes;
 }
 
-/** Principle leaf names in the index order of poteto-mode's Principles section. */
-function principleNames(skillsDir: string): string[] {
-	return fs
-		.readdirSync(skillsDir)
-		.filter(name => name.startsWith("principle-"))
-		.sort();
-}
-
 export function assemblePstackSections(packDir: string): PstackSections {
 	const adapter = markdownSections(fs.readFileSync(path.join(packDir, "adapter.md"), "utf8"));
 	const skillsDir = path.join(packDir, "skills");
 	const mode = markdownSections(fs.readFileSync(path.join(skillsDir, "poteto-mode/SKILL.md"), "utf8"));
-	const principles = principleNames(skillsDir);
 
 	const precedence = required(adapter, "Precedence", "adapter.md");
 	const translation = required(adapter, "Adapter", "adapter.md");
@@ -93,7 +80,6 @@ export function assemblePstackSections(packDir: string): PstackSections {
 	const delegation = required(adapter, "Delegation", "adapter.md");
 	const delegationSolo = required(adapter, "Delegation when solo", "adapter.md");
 	const reply = required(adapter, "Writing the reply", "adapter.md");
-	const autopilotText = required(adapter, "Autopilot", "adapter.md");
 
 	const nonNegotiables = required(mode, "Non-negotiables", "poteto-mode SKILL.md");
 	const principleIndex = required(mode, "Principles", "poteto-mode SKILL.md");
@@ -138,22 +124,11 @@ export function assemblePstackSections(packDir: string): PstackSections {
 			"</pstack>",
 		].join("\n");
 
-	const autopilot = [
-		"<pstack-autopilot>",
-		autopilotText,
-		"",
-		"Principle skills (read the leaf with skill://<name> before you apply it):",
-		...principles.map(name => `- ${name}`),
-		"</pstack-autopilot>",
-	].join("\n");
-
 	const skillPaths = (text: string): string =>
 		text.replace(/`(playbooks|references)\/([a-z0-9-]+\.md)`/g, "`skill://poteto-mode/$1/$2`");
 	return {
 		full: skillPaths(compose(delegation)),
 		solo: skillPaths(compose(delegationSolo)),
-		autopilot,
-		principles,
 	};
 }
 
@@ -170,8 +145,5 @@ export const PSTACK_SECTION = ${JSON.stringify(sections.full)};
 
 /** The same section for a session without delegation (the \`task\` tool is off). */
 export const PSTACK_SECTION_SOLO = ${JSON.stringify(sections.solo)};
-
-/** The condensed section an Autopilot session gets instead (its protocol and HARD LIMITS outrank the playbooks). */
-export const PSTACK_AUTOPILOT_SECTION = ${JSON.stringify(sections.autopilot)};
 `;
 }

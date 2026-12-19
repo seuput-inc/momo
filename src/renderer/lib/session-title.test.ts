@@ -32,14 +32,12 @@ describe("the bridge's no-text sentinel", () => {
 	});
 });
 
-describe("a session another session's agent opened (momo_session_open, an Autopilot child)", () => {
+describe("a session another session's agent opened (momo_session_open)", () => {
 	it("reads as its task until it has a title: the Title: line, else the task's first line", () => {
 		const titled = wrapAgentMessage("Title: Fix the flaky upload test\nThe test in upload.test.ts times out.", "Run");
 		expect(sessionDisplayTitle({ title: null, firstMessage: titled }, "Untitled")).toBe("Fix the flaky upload test");
-		const plain = wrapAgentMessage("Autopilot child 1 of cycle 2: one small item.\nDetails follow.", "Run");
-		expect(sessionDisplayTitle({ title: "", firstMessage: plain }, "Untitled")).toBe(
-			"Autopilot child 1 of cycle 2: one small item.",
-		);
+		const plain = wrapAgentMessage("Check the upload flow.\nDetails follow.", "Run");
+		expect(sessionDisplayTitle({ title: "", firstMessage: plain }, "Untitled")).toBe("Check the upload flow.");
 		expect(sessionDisplayTitle({ title: "Named by stock", firstMessage: titled }, "Untitled")).toBe("Named by stock");
 	});
 
@@ -57,20 +55,6 @@ describe("a session another session's agent opened (momo_session_open, an Autopi
 		// A person's own prompt is left alone.
 		expect(sessionDisplayTitle({ title: null, firstMessage: "Fix the Title: bar" }, "Untitled")).toBe(
 			"Fix the Title: bar",
-		);
-	});
-});
-
-describe("an Autopilot run's name", () => {
-	it("drops the word an earlier build put in front of it: the row's rocket says it is a run", () => {
-		expect(sessionDisplayTitle({ title: "오토파일럿 · 길드 하우스 정리", firstMessage: "" }, "New session")).toBe(
-			"길드 하우스 정리",
-		);
-		expect(sessionDisplayTitle({ title: "Autopilot · rng-arena", firstMessage: "" }, "New session")).toBe(
-			"rng-arena",
-		);
-		expect(sessionDisplayTitle({ title: "Autopilot notes", firstMessage: "" }, "New session")).toBe(
-			"Autopilot notes",
 		);
 	});
 });

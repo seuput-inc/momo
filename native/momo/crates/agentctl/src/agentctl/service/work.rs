@@ -1,4 +1,4 @@
-//! Family 3, work: judging, merging, scheduling, Autopilot, the review board, auto-close and the app tools.
+//! Family 3, work: judging, merging, scheduling, the review board, auto-close and the app tools.
 //!
 //! This file: `#evidence`, `#compare`, `#judge`, `#merge`, `#mergeable`, `#runMerge` (service.ts 3936-4164). The
 //! rest of the family is in `work/`:
@@ -6,9 +6,8 @@
 //!   `#split` (4166-4451).
 //! - `auto`: `autoClose`, `#autoDone`, `#nudgeSilent`, `#autoCloseFacts`, `#tabRow`, `#transcript`,
 //!   `#deleteThrowaway`, `#autoCloseTab` (4496-4796).
-//! - `schedule`: `#schedule`, `#frequencyOf`, `#autopilot`, `#runStatus`, `#autopilotStart`, `#autopilotFrom`
-//!   (4802-5108).
-//! - `app`: `ServicePorts` (the `AppPorts` of this service), `#appControl`, `#appAutopilot`, `#rpcOn`,
+//! - `schedule`: `#schedule`, `#frequencyOf`.
+//! - `app`: `ServicePorts` (the `AppPorts` of this service), `#appControl`, `#rpcOn`,
 //!   `#utilityTab`, `#closeUtilityTabs`, `#discardUtility` and the `T.app` / `T.appList` arms with `#appRuns`.
 //! - `bots`, `items`: `momo_bot`, `momo_item` and the owner's `BotsRequest` (new in the core, no TypeScript
 //!   twin).

@@ -3,7 +3,7 @@
  * `bun run build` first when the UI changed), then encode `docs/media/`.
  *
  *   bun run readme:media                    all scenes
- *   bun run readme:media -- hero autopilot  only these scenes (a scene is its file name before `.scene.ts`;
+ *   bun run readme:media -- hero phone      only these scenes (a scene is its file name before `.scene.ts`;
  *                                           `hero` is both the light and the dark clip)
  *
  * Playwright runs inside the machine-wide build lock, like every other Playwright run on this Mac.

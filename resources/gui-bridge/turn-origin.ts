@@ -1,12 +1,12 @@
 /**
  * Who started the main agent's current run: the person's own typed message, or anything else (another agent's
- * message, a report mail, a schedule, Autopilot, a relaunch's continuation). Main asks it (`agent_control.turn`)
+ * message, a report mail, a schedule, a relaunch's continuation). Main asks it (`agent_control.turn`)
  * before a control tool stops, closes or deletes a session the person typed into, or one the caller did not open that
  * the person looks at: only a run the person's own message started may (src/main/agent-control/service.ts `#stop`,
  * tab-close.ts `needsPersonTurn`).
  *
  * "Typed" is main's word (`typed_prompt`, typed-prompts.ts: a window's or the paired phone page's prompt, a paired
- * device's on its host; never an agent's wrapped message, Autopilot's own prompts or a relaunch's continuation), never
+ * device's on its host; never an agent's wrapped message or a relaunch's continuation), never
  * the text. A run's prompt messages are the ones stock emits between `agent_start` and its first answer; the run is
  * the person's when one of them is a user message whose whole text a typed note names. A mail that starts a run is a
  * custom message (stock `#promptAgentInitiatedMessage`, no `before_agent_start`), so it is not the person's. A run with

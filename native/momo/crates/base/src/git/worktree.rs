@@ -910,34 +910,6 @@ async fn removable_path(roots: &[String], path: &str) -> Option<String> {
 /// git's output kept for a checkout's index listing.
 const INDEX_MAX_BYTES: usize = 64 * 1024 * 1024;
 
-/// What removing the checkout at `path` loses that its status does not show, in one clause; none when nothing.
-/// Submodule checkouts: `worktree remove --force` deletes them with every commit only they hold, while the person's
-/// `submodule.<name>.ignore` can hide their edits from status (Orca `worktree-removal-preflight.ts:295-361`).
-/// Ignored files no other copy holds (`disk::local_files`), which git deletes forced or not.
-pub async fn removal_risk(git: &Git, path: &str, primary: &str) -> Result<Option<String>, Fault> {
-    if holds_submodules(git, path).await? {
-        return Ok(Some(
-            "it holds submodule checkouts, which go with it along with any commit only they have"
-                .into(),
-        ));
-    }
-    let hidden = hidden_changes(git, path).await?;
-    if !hidden.is_empty() {
-        return Ok(Some(format!(
-            "{} file(s) git is told not to check differ from what it keeps ({})",
-            hidden.len(),
-            hidden
-                .iter()
-                .take(5)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-    }
-    let files = crate::disk::local_files::unsaved(git, path, primary).await?;
-    Ok((!files.safe()).then(|| files.describe()))
-}
-
 /// Tracked files git is told not to look at (`update-index --assume-unchanged`, `--skip-worktree`) whose bytes on disk
 /// differ from what git keeps: `git status` hides them, `git worktree remove` deletes them. A file a sparse checkout
 /// left out (skip-worktree, not on disk) is no change. One that cannot be compared counts as changed.

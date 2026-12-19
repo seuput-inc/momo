@@ -233,8 +233,6 @@ async fn snapshot_with(
             }
             entry["row"] = row;
             entry["asks"] = json!(questions(group, id));
-            entry["autopilot"] = json!(super::desktop_autopilot::run_root(id).is_some());
-            entry["stopping"] = json!(super::desktop_autopilot::stopping(id));
             observed.push(entry);
         }
     }
@@ -243,7 +241,7 @@ async fn snapshot_with(
         .await
         .unwrap_or("en");
     let korean = labels == "ko";
-    use super::desktop_autopilot::LABELS;
+    use super::LABELS;
     let texts = Value::Object(
         LABELS
             .as_object()
@@ -337,7 +335,6 @@ pub(super) fn push(id: u64, item: &Value) {
         {
             if let Some(parent) = service.host.state().parent_of(&tab) {
                 activity["parent"] = json!(parent);
-                activity["announce"] = json!(super::desktop_autopilot::run_root(&tab).is_none());
             }
             crate::control::desktop::activity(&activity);
             if let Ok(parsed) = serde_json::from_value(activity) {
