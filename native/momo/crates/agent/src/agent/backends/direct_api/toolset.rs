@@ -49,7 +49,7 @@ impl Profile {
             "gui_visualize" => role == Chat && full,
             "momo_report" => matches!(role, Worker | Review | FastHelper),
             "momo_find" | "momo_generate_image" => true,
-            "momo_recall" => self.stage == Stage::Recovery,
+            "momo_recall" => role == FastHelper || self.stage == Stage::Recovery,
             "momo_a2ui" => matches!(role, Coordinator | Chat),
             "momo_skill" => role != FastHelper,
             "momo_memory" => role == Coordinator,
