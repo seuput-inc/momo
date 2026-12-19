@@ -161,6 +161,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # Run the same tooling suite as release.yml, alongside the renderer shards.
+  tooling:
+    needs: gate
+    if: "!cancelled() && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/omp-vitest.yml
+
   # Keep the renderer matrix aligned with release.yml and release-ci-verify.mjs.
   check:
     name: check (${{ matrix.name }})

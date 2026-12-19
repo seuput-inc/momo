@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { deal } from "./shard-deal";
-import { fileSeconds } from "./vitest-sequencer";
-import { parseDurations } from "./vitest-shard-costs";
+import { fileSeconds, toolingGroup } from "./vitest-sequencer";
+import { measuredCosts, parseDurations } from "./vitest-shard-costs";
 
 const seconds = (files: ReadonlyArray<{ file: string; seconds: number }>, shard: readonly string[]) =>
 	shard.reduce((sum, file) => sum + (files.find(entry => entry.file === file)?.seconds ?? 0), 0);
 
 describe("dealing test files to shards", () => {
+	it("only sends stock suites without native dependencies to the early Ubuntu jobs", () => {
+		expect(toolingGroup("scripts/tooling/bridge-restore-subagents-stock.test.ts")).toBe("stock");
+		expect(toolingGroup("scripts/tooling/formal/formal-stock.test.ts")).toBe("remaining");
+		expect(toolingGroup("scripts/tooling/omp-runtime.test.ts")).toBe("remaining");
+		expect(toolingGroup("scripts/example.test.ts")).toBe("remaining");
+	});
+
 	// A few long files among many short ones, as in the node project.
 	const files = [
 		...[121, 88, 66, 64, 49, 40, 40, 32].map((cost, index) => ({ file: `long-${index}.test.ts`, seconds: cost })),
@@ -43,6 +50,24 @@ describe("a test file's estimated cost", () => {
 });
 
 describe("reading a vitest job's log", () => {
+	it("reads both tooling matrices into Linux costs while keeping the other projects", () => {
+		const log = [
+			"tooling / stock 1/6\tRun test\t✓  tooling  scripts/a-stock.test.ts (2 tests) 53245ms",
+			"tooling / shard 2/2\tRun test\t✓  tooling  scripts/b.test.ts (3 tests | 1 skipped) 3080ms",
+			"tooling / shard 1/2\tRun test\t✓  tooling  scripts/c.test.ts (1 test) 603ms",
+			"tooling / bins-linux\tBuild\t✓  tooling  scripts/a-stock.test.ts (2 tests) 99999ms",
+			"check (renderer 1/2)\tRun test\t✓  renderer  src/renderer/d.test.tsx (3 tests) 4020ms",
+		].join("\n");
+		expect(measuredCosts(log, { linux: { "scripts/c.test.ts": 8, "src/renderer/e.test.tsx": 3 } })).toEqual({
+			linux: {
+				"scripts/a-stock.test.ts": 53.2,
+				"scripts/b.test.ts": 3.1,
+				"src/renderer/d.test.tsx": 4,
+				"src/renderer/e.test.tsx": 3,
+			},
+		});
+	});
+
 	const ESC = "\x1b";
 	it("takes each file's time from its line, colour codes or not, in either spelling of the escape", () => {
 		const log = [

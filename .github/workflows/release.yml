@@ -15,7 +15,7 @@
 # one (Linux, macOS arm64, Windows). This is the whole release gate (what
 # `bun run gate` runs locally), all of it starting right after `prepare`:
 # `build` builds the app bundle (`out/`) once and uploads it; `static` runs
-# types, Biome and the surface policy. Two renderer shards run alongside
+# types, Biome and the surface policy. Two renderer and two tooling shards run alongside
 # Momo's own Rust (fmt, clippy, `cargo test`, with three Windows unit groups
 # and momo-core's unit tests on the Windows and macOS integration legs)
 # on Linux, Windows and macOS arm64; single-producer `bins-linux`, `bins-mac` and
@@ -297,6 +297,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  tooling:
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/omp-vitest.yml
+
   # Keep both renderer shards aligned with ci.yml.
   check:
     name: check (${{ matrix.name }})
@@ -371,6 +379,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # Only the parent-CI path needs this producer. Otherwise tooling warms its own cache.
   bins-linux:
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'parent'
@@ -1319,7 +1328,7 @@ jobs:
   # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
-    needs: [prepare, build, bins-win, static, check, readers, mac, mac-smoke, native, native-mac-targets, tauri, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
+    needs: [prepare, build, bins-win, static, check, tooling, readers, mac, mac-smoke, native, native-mac-targets, tauri, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
     if: >-
       always() &&
       !cancelled() &&
@@ -1334,8 +1343,8 @@ jobs:
       needs.win-smoke.result == 'success' &&
       needs.windows-app-set.result == 'success' &&
       (
-        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-targets.result == 'skipped') ||
-        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.native.result == 'success' && needs.native-mac-targets.result == 'success')
+        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.tooling.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-targets.result == 'skipped') ||
+        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.tooling.result == 'success' && needs.native.result == 'success' && needs.native-mac-targets.result == 'success')
       ) &&
       (
         (needs.prepare.outputs.has_prior_release == 'true' && needs.release-update-mac.result == 'success' && needs.win-update-real.result == 'success') ||
