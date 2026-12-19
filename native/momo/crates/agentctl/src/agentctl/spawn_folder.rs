@@ -152,10 +152,15 @@ async fn resolve<F: Future<Output = Result<Option<String>, Fault>>>(
     .await?
 }
 
-/// A desktop callback already read the owning entry's current cwd on the hub thread.
-pub async fn desktop(cwd: String, request: &serde_json::Value) -> Result<Option<String>, Fault> {
+/// The desktop supplies the owning entry's cwd and device and the resolved destination.
+pub async fn desktop(
+    cwd: String,
+    caller_device: Option<&str>,
+    device: Option<&str>,
+    request: &serde_json::Value,
+) -> Result<Option<String>, Fault> {
     let options = serde_json::json!({"cwd":cwd, "folder":request["folder"],
-        "device": request["device"], "sessionPath":request["sessionPath"],
+        "callerDevice":caller_device, "device":device, "sessionPath":request["sessionPath"],
         "worktree":request["worktree"].is_object()});
     resolve(
         serde_json::from_value(options).map_err(Fault::invalid_params)?,
@@ -181,6 +186,20 @@ mod tests {
             panic!("unexpected pool lookup")
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn desktop_resolves_a_mirrors_relative_folder_only_on_its_host() {
+        let cwd = r"C:\work\parent";
+        let request = json!({"folder": "../child"});
+        let resolve_on = |device| desktop(cwd.into(), Some("studio"), device, &request);
+        assert_eq!(
+            resolve_on(Some("studio")).await.unwrap().as_deref(),
+            Some(r"C:\work\child")
+        );
+        for other in [None, Some("other")] {
+            assert_eq!(resolve_on(other).await.unwrap_err().code, "spawn_folder");
+        }
     }
 
     #[tokio::test]

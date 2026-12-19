@@ -592,30 +592,6 @@ fn worker_backend(current: crate::agent::BackendId, route: &Value) -> R<crate::a
         .map_err(|message| Fault::new("needs_account", message))
 }
 
-// The folder resolver needs both endpoints for a mirror: relative paths
-// belong to the host, and a cross-device open must not inherit its cwd.
-async fn mirror_folder(
-    ctx: &Ctx,
-    peer: &crate::remote::devices::tab::RemoteTab,
-    device: Option<&str>,
-    request: &Value,
-) -> R<Option<String>> {
-    let events = ctx
-        .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
-        .ok_or_else(no_desktop)?;
-    let args = json!({"cwd":peer.cwd(),"callerDevice":peer.device(),"device":device,
-        "folder":request["folder"],"sessionPath":request["sessionPath"],
-        "worktree":request["worktree"].is_object()});
-    let call = Call {
-        events,
-        params: serde_json::value::to_raw_value(&args).map_err(Fault::internal)?,
-        bin: None,
-        scope: Scope::detached(),
-    };
-    let reply = crate::agentctl::spawn_folder::handle(call, |_, _| async { Ok(None) }).await?;
-    serde_json::from_str(reply.result.get()).map_err(Fault::internal)
-}
-
 async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     let win = window(ctx, caller)?;
     let effect = request.get("itemOpen");
@@ -650,27 +626,27 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         }
         Some(selected)
     };
-    let folder = if let Some(peer) = &mirror {
-        let folder = mirror_folder(ctx, peer, device, request).await?;
-        if !ctx.with(|p| {
+    let cwd = mirror
+        .as_ref()
+        .map(|peer| peer.cwd())
+        .or_else(|| ctx.with(|p| p.entry(caller)?.cwd.clone()))
+        .or_else(|| {
+            crate::control::desktop::outside()[caller]["cwd"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .ok_or_else(gone)?;
+    let folder =
+        crate::agentctl::spawn_folder::desktop(cwd, origin.as_deref(), device, request).await?;
+    if let Some(peer) = &mirror
+        && !ctx.with(|p| {
             p.entry(caller)
                 .and_then(pool::peer::away::owned_mirror)
                 .is_some_and(|current| std::sync::Arc::ptr_eq(&current, peer))
-        }) {
-            return Err(gone());
-        }
-        folder
-    } else {
-        let cwd = ctx
-            .with(|p| p.entry(caller)?.cwd.clone())
-            .or_else(|| {
-                crate::control::desktop::outside()[caller]["cwd"]
-                    .as_str()
-                    .map(str::to_owned)
-            })
-            .ok_or_else(gone)?;
-        crate::agentctl::spawn_folder::desktop(cwd, request).await?
-    };
+        })
+    {
+        return Err(gone());
+    }
     let role = request
         .get("workerRoute")
         .map(|r| r["role"].as_str().unwrap_or("worker").to_owned());
@@ -1608,6 +1584,7 @@ async fn mirror_caller_spawns_and_reopens_a_child_in_its_own_window() {
             for (device, folder, expected) in [
                 (None, None, "/work"),
                 (None, Some("project"), "/work/project"),
+                (Some("studio"), Some("project"), "/work/project"),
                 (Some("studio"), Some("/work/project"), "/work/project"),
             ] {
                 let request = service::types::SpawnRequest {
@@ -1628,13 +1605,10 @@ async fn mirror_caller_spawns_and_reopens_a_child_in_its_own_window() {
                 });
                 ctx.release(id).await.unwrap();
             }
-            let peer = ctx.with(|p| p.entry("mirror").unwrap().remote_tab().unwrap());
-            let relative = json!({"folder":"project"});
-            assert!(mirror_folder(&ctx, &peer, None, &relative).await.is_err());
-            assert!(
-                mirror_folder(&ctx, &peer, Some("other"), &relative)
-                    .await
-                    .is_err()
+            let cross = json!({"device":"other","folder":"project"});
+            assert_eq!(
+                spawn(&ctx, "mirror", &cross).await.unwrap_err().code,
+                "spawn_folder"
             );
             Box::pin(reopen_from_mirror(&ctx, &ctl)).await;
             ctl.host.port().close();
