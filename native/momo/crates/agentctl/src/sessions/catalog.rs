@@ -960,13 +960,38 @@ pub(super) struct DeletedJournal {
     pub(super) pending_journal_ref: Option<String>,
 }
 
-/// A promotion normally retires the old file. If it is still here, both
-/// directions of a delete must agree on its owner before following the alias.
+/// A promotion normally retires the old file. A missing file can also mean
+/// another bot registered a new chat or wrote it on a different backend.
+/// Check the registry in both directions before following the alias.
 fn verified_pending_alias<'a>(
     store: &JournalStore,
     header: &'a JournalHeader,
 ) -> Option<(&'a str, String, String)> {
     let (pending, reference, id) = pending_alias(header)?;
+    let profile = store.root().parent()?;
+    let records = BotStorage::records_at(&profile.join("bots.json"))?;
+    let mut owners = records.iter().filter(|bot| bot.has_session(pending));
+    if let Some(owner) = owners.next() {
+        let folder = header.cwd.as_deref()?.to_str()?;
+        let confirmed = header.metadata.get("catalogNativeId")?;
+        if owners.next().is_some()
+            || !crate::agentctl::runtime::same_bot_cwd(folder, &owner.folder)
+            || records
+                .iter()
+                .any(|bot| bot.id != owner.id && bot.has_session(confirmed))
+        {
+            return None;
+        }
+        let journals = bot_chat_journals(profile, folder, pending);
+        if journals.foreign
+            || journals
+                .owned
+                .iter()
+                .any(|old| old.backend != header.backend)
+        {
+            return None;
+        }
+    }
     if let Some(old) = store.header(&id).ok()? {
         let folder = header.cwd.as_deref()?.to_str()?;
         if !bot_chat_header_matches(&old, header.backend, pending, folder)

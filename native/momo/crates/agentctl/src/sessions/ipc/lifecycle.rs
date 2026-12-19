@@ -1264,6 +1264,91 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn deleting_a_chat_preserves_another_bots_unwritten_registration() {
+        verify_pending_collision(false).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_a_chat_preserves_another_bots_other_backend_registration() {
+        verify_pending_collision(true).await;
+    }
+
+    async fn verify_pending_collision(other_backend: bool) {
+        use crate::agent::ProviderCliKind;
+        use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+        let _guard = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let folder = profile.join("bots/first");
+        let other = profile.join("bots/second");
+        let store = JournalStore::new(profile.join("agent-journals"));
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let codex = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let (confirmed, pending, port_id) = if other_backend {
+            (
+                "550e8400-e29b-41d4-a716-446655440882",
+                "momo-pending-other-882",
+                77_882,
+            )
+        } else {
+            (
+                "550e8400-e29b-41d4-a716-446655440883",
+                "momo-pending-unwritten-882",
+                77_883,
+            )
+        };
+        let id = cli_journal_id(backend, confirmed);
+        let mut chat = JournalHeader::new(&id, backend);
+        chat.cwd = Some(folder.clone());
+        chat.metadata
+            .insert("catalogNativeId".into(), confirmed.into());
+        chat.metadata
+            .insert("previousPendingId".into(), pending.into());
+        store.create_new(&chat).unwrap();
+        let other_id = cli_journal_id(codex, pending);
+        if other_backend {
+            let mut saved = JournalHeader::new(&other_id, codex);
+            saved.cwd = Some(other.clone());
+            store.create_new(&saved).unwrap();
+        }
+        let file = profile.join("bots.json");
+        fs::write(
+            &file,
+            json!([
+                {"id":"first","name":"First","folder":folder,"sessions":[confirmed]},
+                {"id":"second","name":"Second","folder":other,"sessions":[pending]},
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let (port, control) = bot_control(profile, port_id);
+        let previous = INDEX.relock().replace(Binding {
+            control_port: Some(port.id()),
+            profile: Some(profile.into()),
+            bots: Some(json!({"root":profile.join("bots"),"file":file})),
+            ..Default::default()
+        });
+        let redirect = catalog::promoted_native(profile, backend, pending);
+        let result =
+            super::super::tests::worker_delete(profile, json!({"sessionPath":confirmed})).await;
+        *INDEX.relock() = previous;
+        port.close();
+        result.unwrap();
+        assert!(!store.path_for(&id).unwrap().exists());
+        assert!(control.bots().find("first").unwrap().sessions.is_empty());
+        assert_eq!(control.bots().find("second").unwrap().sessions, [pending]);
+        assert!(!deleted::has(pending, None));
+        assert!(!deleted::has(
+            &catalog::journal_ref(backend, &cli_journal_id(backend, pending)),
+            None
+        ));
+        assert_eq!(store.header(&other_id).unwrap().is_some(), other_backend);
+        assert!(redirect.unwrap().is_none());
+        let reopened = journal::bots::Bots::new(Some(file));
+        assert_eq!(reopened.find("second").unwrap().sessions, [pending]);
+    }
+
     /// The Bots panel's Chats deletes a chat no tab holds by its id alone: an empty New chat,
     /// a closed chat of every backend, and a stock chat in an isolated account. Only a chat
     /// this host's bot registry lists, with journals that verify as that bot's, may go.

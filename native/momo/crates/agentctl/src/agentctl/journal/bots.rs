@@ -376,7 +376,11 @@ impl BotStorage {
     /// The registry's records as its file holds them; None when it cannot be read, so an
     /// unreadable registry never confirms that a chat is a bot's.
     pub fn records(&self) -> Option<Vec<BotRecord>> {
-        match std::fs::read(&self.file) {
+        Self::records_at(&self.file)
+    }
+
+    pub(crate) fn records_at(file: &Path) -> Option<Vec<BotRecord>> {
+        match std::fs::read(file) {
             Ok(bytes) => serde_json::from_slice(&bytes).ok(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
             Err(_) => None,
