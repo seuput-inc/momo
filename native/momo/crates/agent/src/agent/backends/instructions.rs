@@ -5,7 +5,7 @@ use crate::agent::turn_state::DETAIL_COMPACTED;
 
 #[derive(Default)]
 struct Sections {
-    rules: String,
+    rules: Option<String>,
     memory: Option<String>,
     index: Option<String>,
 }
@@ -23,13 +23,22 @@ impl Sections {
         let memory = take(input.memory_start).map(str::to_owned);
         (
             Self {
-                rules: text.to_owned(),
+                rules: Some(text.to_owned()),
                 memory,
                 index,
             },
             once,
         )
     }
+}
+
+/// A failed or interrupted send may already be in the conversation. Forget the
+/// old value as soon as its replacement is staged, even if no finish event
+/// arrives. Only a confirmed delivery can make the value known again.
+fn changed<'a>(held: &mut Option<String>, current: Option<&'a str>) -> Option<&'a str> {
+    let value = current.filter(|_| held.as_deref() != current)?;
+    *held = None;
+    Some(value)
 }
 
 /// Owned by one CLI runtime, never persisted or transferred to another account.
@@ -42,13 +51,13 @@ pub(super) struct Instructions {
 impl Instructions {
     pub(super) fn opened(&mut self, text: Option<&str>) {
         *self = Self::default();
-        if let Some(text) = text {
-            self.held.rules = text.to_owned();
-        }
+        self.held.rules = text.map(str::to_owned);
     }
 
     pub(super) fn holds_rules(&self, text: &str) -> bool {
-        self.held.rules == text && self.held.memory.is_none() && self.held.index.is_none()
+        self.held.rules.as_deref() == Some(text)
+            && self.held.memory.is_none()
+            && self.held.index.is_none()
     }
 
     pub(super) fn cancel(&mut self) {
@@ -75,13 +84,9 @@ impl Instructions {
         let mut update = String::new();
         if resumed {
             for section in [
-                (next.rules != self.held.rules).then_some(next.rules.as_str()),
-                next.memory
-                    .as_deref()
-                    .filter(|_| next.memory != self.held.memory),
-                next.index
-                    .as_deref()
-                    .filter(|_| next.index != self.held.index),
+                changed(&mut self.held.rules, next.rules.as_deref()),
+                changed(&mut self.held.memory, next.memory.as_deref()),
+                changed(&mut self.held.index, next.index.as_deref()),
                 once,
             ]
             .into_iter()
@@ -206,6 +211,51 @@ mod tests {
         assert_eq!(send(&mut state, &after, true), "<<<\nnew\n>>>\n\ngo");
         state.observe(&delivered);
         assert_eq!(send(&mut state, &after, true), "go");
+    }
+
+    #[test]
+    fn unconfirmed_memory_is_restated_even_when_reverted_to_empty() {
+        let empty = "MEMORY.md\n<<<\n(empty)\n>>>";
+        let first = bot("rules", empty, Some("index"), None);
+        let changed = bot("rules", "B", Some("index"), None);
+        let cleared = bot("rules", empty, Some("new index"), None);
+        let delivered = finish(TurnFinishReason::Completed);
+        for reason in [
+            Some(TurnFinishReason::Interrupted),
+            Some(TurnFinishReason::Error),
+            Some(TurnFinishReason::Unknown),
+            None, // Timeout with no terminal event before the next send.
+        ] {
+            let mut state = Instructions::default();
+            send(&mut state, &first, false);
+            state.observe(&delivered);
+            assert_eq!(send(&mut state, &changed, true), "B\n\ngo");
+            if let Some(reason) = reason {
+                state.observe(&finish(reason));
+            }
+            assert_eq!(
+                send(&mut state, &cleared, true),
+                format!("{empty}\n\nnew index\n\ngo"),
+                "{reason:?}"
+            );
+            state.observe(&delivered);
+            assert_eq!(send(&mut state, &cleared, true), "go");
+        }
+    }
+
+    #[test]
+    fn unconfirmed_rules_and_index_are_retried_without_repeating_held_memory() {
+        let mut state = Instructions::default();
+        let first = bot("rules", "memory", Some("index"), None);
+        let changed = bot("other rules", "memory", Some("other index"), None);
+        send(&mut state, &first, false);
+        state.observe(&finish(TurnFinishReason::Completed));
+        assert_eq!(
+            send(&mut state, &changed, true),
+            "other rules\n\nother index\n\ngo"
+        );
+        state.cancel();
+        assert_eq!(send(&mut state, &first, true), "rules\n\nindex\n\ngo");
     }
 
     #[test]

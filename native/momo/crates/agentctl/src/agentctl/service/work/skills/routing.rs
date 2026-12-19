@@ -805,17 +805,19 @@ impl AgentControl {
             // Candidates arrive in bot, project, global, then built-in order.
             let mut names = BTreeSet::new();
             candidates.retain(|c| names.insert(c.name.clone()));
-            // Leave slash commands alone unless the command itself invokes
-            // a visible pack skill. Its arguments cannot invoke another one.
-            if let Some(command) = message.trim_start().strip_prefix('/') {
+            // Only the command itself can invoke a visible pack skill. Narrow
+            // this turn's selection without changing the session inventory.
+            let eligible = if let Some(command) = message.trim_start().strip_prefix('/') {
                 let name = command.split_whitespace().next().unwrap_or_default();
-                candidates.retain(|c| {
+                let Some(skill) = candidates.iter().find(|c| {
                     c.hint.named_only && !c.hint.manual && c.name.eq_ignore_ascii_case(name)
-                });
-                if candidates.is_empty() {
+                }) else {
                     return Default::default();
-                }
-            }
+                };
+                std::slice::from_ref(skill)
+            } else {
+                candidates.as_slice()
+            };
             let target = child.unwrap_or(&caller);
             let key = session_key(&control, target);
             let (source, _) = capabilities::source(&control, target);
@@ -857,12 +859,12 @@ impl AgentControl {
                 .get(&key)
                 .and_then(|s| s.skill.clone());
             let should_match = previous.is_none_or(|(id, digest)| {
-                candidates
+                eligible
                     .iter()
                     .any(|c| c.key() == id && c.hint.digest != digest)
             });
             let selected = if should_match {
-                choose(&control, &candidates, &Intent::new(&message))
+                choose(&control, eligible, &Intent::new(&message))
                     .filter(|(c, _)| control.skills.relock().index.session(&key).claim(c))
                     .map(|(c, detail)| {
                         c.expose(&control, target, Exposure::Routed);
