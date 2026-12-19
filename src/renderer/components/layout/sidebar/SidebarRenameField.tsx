@@ -5,7 +5,7 @@
  * (automatic or typed) lives in that omp, and a short-lived `omp` spawned for one click could neither keep the
  * origin nor be cancelled.
  */
-import { useCallback, useRef } from "react";
+import { type RefCallback, useCallback, useRef } from "react";
 import type { RpcResponse } from "../../../../shared/rpc-types";
 import { useAutoTitle } from "../../../hooks/use-auto-title";
 import { useT } from "../../../lib/i18n";
@@ -13,7 +13,22 @@ import { isImeKeyEvent } from "../../../lib/ime";
 import { onEscape } from "../../../lib/keymap";
 import { AutoTitleButton, Input } from "../../common";
 
+/** The input remounts when a project row joins a bot. Restore its caret after
+ * autoFocus so the next keystroke continues the draft instead of replacing it. */
+export function projectRenameRef(): RefCallback<HTMLInputElement> {
+	let selection: [number, number] | undefined;
+	return input => {
+		if (!input) return;
+		if (selection) input.setSelectionRange(...selection);
+		return () => {
+			const { selectionStart, selectionEnd } = input;
+			if (selectionStart != null && selectionEnd != null) selection = [selectionStart, selectionEnd];
+		};
+	};
+}
+
 interface SidebarRenameFieldProps {
+	ref?: RefCallback<HTMLInputElement>;
 	value: string;
 	onChange(value: string): void;
 	/** Enter or blur with the field's current text. */
@@ -26,6 +41,7 @@ interface SidebarRenameFieldProps {
 }
 
 export function SidebarRenameField({
+	ref,
 	value,
 	onChange,
 	onCommit,
@@ -52,6 +68,7 @@ export function SidebarRenameField({
 	};
 	return (
 		<Input
+			ref={ref}
 			aria-label={t("sidebar.rename")}
 			autoFocus
 			controlSize="sm"

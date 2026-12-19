@@ -4875,6 +4875,85 @@ describe("Sidebar device sections", () => {
 		);
 
 		for (const paired of [false, true]) {
+			it.each(["tab first", "feed first", "together", "missing", "unregistered", "bot folded", "section folded"])(
+				`follows a project rename only on a confirmed alias (%s, paired=${paired}, d5 #881)`,
+				async phase => {
+					const { w, omp } = await openAda(paired);
+					const ada = w.bots[0]!;
+					const old = w.botRows[1]!;
+					const current = "thread_current";
+					const list = (bot: Bot) => useBotsStore.setState({ state: { bots: [bot, w.bots[1]!], items: [] } });
+					const moveTab = () =>
+						useTabsStore.setState(({ tabs }) => ({
+							tabs: tabs.map(tab =>
+								tab.id === "t-bot-open" ? { ...tab, sessionPath: current, title: "Current B" } : tab,
+							),
+						}));
+					const before = { ...ada, sessions: [ada.home!] };
+					act(() => {
+						list(before);
+						if (phase === "tab first") moveTab();
+						if (phase === "bot folded") useBotsView.getState().setOpen(ada.id, false);
+						if (phase === "section folded") useBotsView.getState().setFolded(true);
+					});
+					expect(ownList(paired).paths).toContain(old.path);
+					await rightClick(rowFor(old.title!), 55, 76);
+					await fire(menuItem(translate("sidebar.rename")), "onClick");
+					const input = container.querySelector(`input[value="${old.title}"]`)!;
+					expect(input).toBeTruthy();
+					act(() =>
+						reactProps<{ onChange: (event: { target: { value: string } }) => void }>(input).onChange({
+							target: { value: "Project draft" },
+						}),
+					);
+					// linkedom has no native text selection.
+					Object.assign(input, { selectionStart: 7, selectionEnd: 7 });
+					const select = vi.fn();
+					const focus = vi.spyOn(HTMLElement.prototype, "focus").mockImplementation(function (this: HTMLElement) {
+						if (this.tagName === "INPUT") Object.assign(this, { setSelectionRange: select });
+					});
+					onTestFinished(() => {
+						focus.mockRestore();
+					});
+					useToastStore.setState({ toasts: [] });
+					act(() => {
+						list({
+							...before,
+							sessions: phase === "unregistered" ? before.sessions : [ada.home!, current],
+							sessionAliases: phase === "missing" ? undefined : { [old.path]: current },
+						});
+						if (phase !== "feed first") moveTab();
+					});
+					if (phase === "bot folded" || phase === "section folded") {
+						expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("sidebar.renameFailed"));
+						expect(omp.sessions.rename).not.toHaveBeenCalled();
+						act(() => {
+							useBotsView.getState().setFolded(false);
+							useBotsView.getState().setOpen(ada.id, true);
+						});
+						if (paired) await act(() => vi.dynamicImportSettled());
+					}
+					expect(omp.sessions.rename).not.toHaveBeenCalled();
+					if (phase === "missing" || phase === "unregistered") {
+						expect(container.querySelector('input[value="Project draft"]') === input).toBe(true);
+						expect(draftInput()).toBeNull();
+						await commitRenameInput("Project draft", "Saved A");
+						expect(omp.sessions.rename.mock.calls).toEqual([
+							paired ? [old.path, "Saved A", ada.device] : [old.path, "Saved A"],
+						]);
+						return;
+					}
+					expect(draftInput()?.getAttribute("value")).toBe("Project draft");
+					expect(focus.mock.contexts.some(node => node === draftInput())).toBe(true);
+					expect(select).toHaveBeenCalledWith(7, 7);
+					if (phase === "feed first") act(moveTab);
+					await pressDraftKey("Enter");
+					expect(omp.sessions.rename.mock.calls).toEqual([
+						paired ? [current, "Project draft", ada.device] : [current, "Project draft"],
+					]);
+					expect(draftInput()).toBeNull();
+				},
+			);
 			it.each(["confirmed", "missing", "unregistered"])(
 				`routes a drifted file and its bot row consistently (alias=%s) (paired=${paired}, d4 #881)`,
 				async phase => {

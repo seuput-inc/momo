@@ -76,10 +76,8 @@ import { useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
 import { pickRemoteDirectory, useTailscaleHint } from "../../../stores/remote";
-import type { SessionStore } from "../../../stores/session";
 import { useAllSessionLinks } from "../../../stores/session-links";
 import { sessionListFeed } from "../../../stores/session-list";
-import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
 import { requestSessionTargets, useSessionTargetsOn } from "../../../stores/session-targets";
 import { setSidebarEntry } from "../../../stores/sidebar-entries";
 import { useSidebarFolds } from "../../../stores/sidebar-folds";
@@ -136,7 +134,6 @@ import { SidebarFoldButton } from "./SidebarFoldButton";
 import { SidebarFolderMissingMark } from "./SidebarFolderMissingMark";
 import { SidebarFoldSummary } from "./SidebarFoldSummary";
 import { projectSectionFold, SidebarProjectSection } from "./SidebarProjectSection";
-import { SidebarRenameField } from "./SidebarRenameField";
 import { SessionLinksDialog, sessionLinksWords } from "./SidebarSessionLinks";
 import { SidebarGroupRows } from "./SidebarSleeping";
 import { type FamilyOpened, SidebarLooseChildren, SidebarSubagents, SidebarSubagentsToggle } from "./SidebarSubagents";
@@ -158,6 +155,11 @@ import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
 /** A host row: an indexed remote session, or an open remote tab the host has not listed yet. */
 type DeviceSession = RowSession;
+
+interface DeviceRename {
+	start(session: DeviceSession): void;
+	field(session: DeviceSession, tabId?: string): ReactNode;
+}
 
 const NO_PATHS: ReadonlySet<string> = new Set();
 const NO_KEYS: readonly string[] = [];
@@ -373,6 +375,7 @@ export function SidebarLocalHeader({
 
 export function SidebarDeviceSection({
 	host,
+	rename,
 	query,
 	selectionOf,
 	childForTab,
@@ -380,6 +383,7 @@ export function SidebarDeviceSection({
 	onNewChat,
 }: {
 	host: HostView;
+	rename: DeviceRename;
 	query: string;
 	selectionOf: RowSelectionOf;
 	/** The family row of a session here a tab of this computer holds (its live state is the tab's). */
@@ -493,6 +497,7 @@ export function SidebarDeviceSection({
 				{showRows ? (
 					<fieldset className="min-w-0" disabled={!online}>
 						<DeviceSessions
+							rename={rename}
 							childForTab={childForTab}
 							host={host}
 							onNewChat={() => onNewChat(host.deviceId)}
@@ -523,6 +528,7 @@ const deviceRowLabels = {
  * known rows show. */
 function DeviceSessions({
 	host,
+	rename,
 	query,
 	selectionOf,
 	childForTab,
@@ -531,6 +537,7 @@ function DeviceSessions({
 	read,
 }: {
 	host: HostView;
+	rename: DeviceRename;
 	query: string;
 	selectionOf: RowSelectionOf;
 	childForTab: (tab: SessionTab) => FamilyOpened;
@@ -560,7 +567,6 @@ function DeviceSessions({
 		error,
 		refresh,
 		deleteSession,
-		renameSession,
 	} = useSessionList("global", host.deviceId, {
 		read,
 	});
@@ -580,8 +586,6 @@ function DeviceSessions({
 	// Where the open row menu stood: the Move to project… list opens in its place.
 	const menuAnchor = useRef({ x: 0, y: 0 });
 	const [moveMenu, setMoveMenu] = useState<{ session: DeviceSession; x: number; y: number } | null>(null);
-	const [renamingPath, setRenamingPath] = useState<string | null>(null);
-	const [renameDraft, setRenameDraft] = useState("");
 	const allTabs = useTabsStore(state => state.tabs);
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const split = useTabsStore(state => state.split);
@@ -1045,25 +1049,6 @@ function DeviceSessions({
 		}
 	};
 
-	/** Shows a new name in the title bar of the tab that holds the session, without waiting for the list to refresh. */
-	const showName = (session: DeviceSession, name: string) => {
-		const store = sessionRuntimeStore<SessionStore>(tabFor(session)?.id ?? null, "session");
-		if (store?.getState().sessionId === session.id) store.setState({ sessionName: name });
-	};
-	const startRename = (session: DeviceSession) => {
-		setRenameDraft(sessionDisplayTitle(session, ""));
-		setRenamingPath(session.path);
-	};
-	const commitRename = (session: DeviceSession, value: string) => {
-		setRenamingPath(null);
-		const name = value.trim();
-		if (!name || name === session.title) return;
-		renameSession(session.path, name).then(
-			() => showName(session, name),
-			error => toastError({ title: t("sidebar.renameFailed"), error }),
-		);
-	};
-
 	/** Open a stored session in a new tab placed beside the focused one (this computer's rule, Sidebar.tsx). */
 	const openInSplit = async (session: DeviceSession) => {
 		const anchorTabId = useTabsStore.getState().activeTabId;
@@ -1151,7 +1136,7 @@ function DeviceSessions({
 									.closeTab(tab.id, undefined, { rejectIfBusy: true, notifyRefusal: true }),
 						}
 					: {}),
-				rename: () => startRename(session),
+				rename: () => rename.start(session),
 				...(session.path.startsWith("tab:") ? {} : { links: () => setLinksFor(session.path) }),
 				copyTitle: () => void copyText(sessionDisplayLabel(session, t("sidebar.untitled"))),
 				// The path on the host (or a Provider CLI session's ID there); a tab's row before its first write has none.
@@ -1279,38 +1264,8 @@ function DeviceSessions({
 			indexed ? t("sidebar.untitled") : t("sidebar.newSession"),
 		);
 		const title = combinedTitle(titleParts);
-		if (renamingPath === session.path) {
-			const rovingKey = `device-session:${host.deviceId}:${session.path}`;
-			const stopRenaming = () => {
-				setRenamingPath(null);
-				// The field unmounts: the row takes focus back.
-				requestAnimationFrame(() =>
-					document.querySelector<HTMLElement>(`[data-roving-item="${CSS.escape(rovingKey)}"]`)?.focus(),
-				);
-			};
-			return (
-				<div
-					className="omp-sidebar-session-rename grid content-center py-0.5 pr-1 pl-1"
-					data-flip-key={`session:${session.path}`}
-					key={session.sessionRef ?? session.path}
-				>
-					<SidebarRenameField
-						onCancel={stopRenaming}
-						onChange={setRenameDraft}
-						onCommit={(value, via) => {
-							commitRename(session, value);
-							if (via === "enter") stopRenaming();
-						}}
-						onGenerated={generated => {
-							showName(session, generated);
-							stopRenaming();
-						}}
-						tabId={tab?.id}
-						value={renameDraft}
-					/>
-				</div>
-			);
-		}
+		const field = rename.field(session, tab?.id);
+		if (field) return field;
 		// The same two lines as this computer's rows (Sidebar.tsx): the picture of the repository the host says it
 		// works in, the title, then the state, branch, family count and the one ⋯; a tab open elsewhere is said in
 		// words only.
@@ -1417,7 +1372,7 @@ function DeviceSessions({
 								event.preventDefault();
 							else if (event.key === "F2" && indexed) {
 								event.preventDefault();
-								startRename(session);
+								rename.start(session);
 							}
 						},
 					}}

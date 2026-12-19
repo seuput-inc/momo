@@ -156,7 +156,9 @@ describe("native chat identity during a switch (#881)", () => {
 	const titles = () =>
 		[...document.querySelectorAll('[data-bot-chat="side"] [data-list-row-title]')].map(row => row.textContent);
 	const untitled = () => translate("bots.chats.untitled");
-	afterEach(() => useTabsStore.getState().reset());
+	afterEach(() => {
+		act(() => useTabsStore.getState().reset());
+	});
 
 	it.each([undefined, "desk"])("keeps Home and independent chats across tab-first changes on %s", async device => {
 		const target = { ...native, device };
