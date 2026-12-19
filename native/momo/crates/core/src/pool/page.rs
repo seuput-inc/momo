@@ -1641,6 +1641,14 @@ mod tests {
                 "agent":"task","index":0,"id":"worker","status":status,"description":"Initial"
             }})
         };
+        ctx.page_frame(
+            tab,
+            json!({"type":"subagent_progress","payload":{"progress":{"id":"bad","status":"running"}}}),
+        );
+        assert_eq!(
+            ctx.summary_facts(tab, None).await.unwrap()["agents"],
+            json!([])
+        );
         ctx.page_frame(tab, lifecycle("started"));
         let facts = ctx.summary_facts(tab, None).await.unwrap();
         assert_eq!(facts["agents"][0]["status"], "running");
@@ -1668,7 +1676,10 @@ mod tests {
         let facts = ctx.summary_facts(tab, None).await.unwrap();
         assert_eq!(facts["agents"][0]["title"], "Read sources");
         assert_eq!(facts["agents"][0]["tokens"], 18);
-        ctx.page_frame(tab, lifecycle("completed"));
+        ctx.page_frame(
+            tab,
+            json!({"type":"subagent_lifecycle","payload":{"id":"worker","status":"completed"}}),
+        );
         assert_eq!(
             ctx.summary_facts(tab, None).await.unwrap()["agents"],
             json!([])

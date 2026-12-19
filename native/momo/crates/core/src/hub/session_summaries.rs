@@ -164,6 +164,13 @@ impl Roster {
         if id.is_empty() || status.is_empty() {
             return false;
         }
+        // Every published row must satisfy the peer's summary contract.
+        // A terminal event can retire an existing row with just its id.
+        if !matches!(status, "aborted" | "completed" | "cancelled")
+            && (!row["agent"].is_string() || !row["index"].is_u64())
+        {
+            return false;
+        }
         let mut fields = Map::new();
         for key in [
             "agent",
