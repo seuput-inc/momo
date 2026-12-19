@@ -1808,6 +1808,7 @@ impl Ctx {
     fn summary_facts_with(pool: &Pool, entry: &Entry, ask: Option<&str>, cwd: &str) -> Value {
         let payload = pool.tab_status(entry, cwd);
         let mut facts = Map::new();
+        entry.page.summary_agents(&mut facts);
         facts.insert("sessionPath".into(), opt(entry.session_file.clone()));
         facts.insert("tabId".into(), Value::from(entry.tab_id.clone()));
         facts.insert("cwd".into(), payload["cwd"].clone());

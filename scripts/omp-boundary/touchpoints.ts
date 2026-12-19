@@ -379,7 +379,11 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 		contract: "public",
 		summary:
 			"Subagent commands and frames: set_subagent_subscription, get_subagents, get_subagent_messages, cancel_subagent, steer_subagent, and the lifecycle/progress/event frames.",
-		files: ["src/shared/rpc-types.ts"],
+		files: [
+			"src/shared/rpc-types.ts",
+			"native/momo/crates/core/src/pool/page.rs",
+			"native/momo/crates/core/src/hub/session_summaries.rs",
+		],
 		stock: [
 			"omp://rpc.md#get_subagents",
 			"set_subagent_subscription",
@@ -388,7 +392,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"cancel_subagent",
 			"steer_subagent",
 		],
-		tests: [],
+		tests: ["e2e/session-summary-matrix.e2e.ts"],
 	},
 	{
 		id: "Q08",
