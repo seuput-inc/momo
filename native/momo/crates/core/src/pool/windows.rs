@@ -332,11 +332,15 @@ impl Ctx {
         let Some((tab, owner_win)) = owner else {
             return Ok(None);
         };
+        if owner_win == win {
+            self.use_bot_chat(&tab);
+        }
         if shares_window_tab(win, owner_win, home) {
             if !self.admit_window(win).await? {
                 return Ok(None);
             }
             if self.attach_viewer(win, &tab).await? {
+                self.use_bot_chat(&tab);
                 return Ok(Some(json!({"tabId": tab, "attached": true})));
             }
         }
@@ -515,7 +519,32 @@ impl Ctx {
             args.tab = self.with(Pool::mint_tab_id);
         }
         let id = args.tab.clone();
-        Ok(self.acquire(args, None).await?.0.then_some(id))
+        let reopening = args.session_path.is_some() && !args.agent_opened;
+        if !self.acquire(args, None).await?.0 {
+            return Ok(None);
+        }
+        if reopening {
+            self.use_bot_chat(&id);
+        }
+        Ok(Some(id))
+    }
+
+    /// Explicit opens and real turn starts are independent uses. Merely
+    /// restoring a layout or replaying lane metadata does not come here.
+    pub(super) fn use_bot_chat(&self, tab: &str) {
+        if self.out.id() != super::DESKTOP {
+            return;
+        }
+        if let Some((cwd, path)) = self.with(|pool| {
+            let e = pool.entry(tab)?;
+            if e.device.is_some() || e.hosted_view || e.agent_opened || Pool::is_worker(e) {
+                return None;
+            }
+            Some((e.cwd.clone()?, e.session_file.clone()?))
+        }) && let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT)
+        {
+            control.reopen_bot_chat(&cwd, &path);
+        }
     }
 
     pub(super) fn window_cwd(&self, win: i64) -> Option<String> {
@@ -1350,9 +1379,6 @@ impl Ctx {
                     return None;
                 }
                 let mut entry = pool.entries.remove(at);
-                if !pool.quitting {
-                    super::selection::retry_after_close(&mut entry);
-                }
                 entry.worker_setup = None;
                 super::windows_lifecycle::retiring(self.out.id(), &entry);
                 if self.out.id() == super::DESKTOP
@@ -1935,6 +1961,7 @@ pub(crate) async fn attach_catalog(win: i64, tab: String, owner: String) -> R<Va
             {
                 return Err(ended());
             }
+            ctx.use_bot_chat(&tab);
             Ok(json!({"tabId":tab,"attached":true}))
         })
     })
@@ -2067,6 +2094,7 @@ async fn open_bot_in(ctx: Option<Ctx>, win: i64, launch: Value, home: bool) -> R
         }
         if current {
             return Ok(if ctx.attach_viewer(win, &tab).await? {
+                ctx.use_bot_chat(&tab);
                 json!({"tabId":tab,"attached":true,"cwd":cwd})
             } else {
                 Value::Null

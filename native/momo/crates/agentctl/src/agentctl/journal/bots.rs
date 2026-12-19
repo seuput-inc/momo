@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{read_array, write_text};
+use crate::agentctl::runtime::same_bot_cwd;
+use crate::agentctl::service::host::HostState;
 
 /// Days an open item may go untouched before it reads as stale, unless the bot says otherwise (`ITEM_STALE_DAYS`).
 pub const STALE_DAYS: f64 = 7.0;
@@ -266,13 +268,64 @@ impl BotRecord {
         self.home.as_deref() == Some(session) || self.sessions.iter().any(|known| known == session)
     }
 
-    pub(crate) fn superseded(&self, path: &str) -> bool {
-        self.superseded_sessions.contains_key(path)
+    pub(crate) fn holds_chat(&self, state: &HostState, path: &str) -> bool {
+        state.tabs.iter().any(|tab| {
+            tab.device.is_none()
+                && !tab.agent_worker
+                && tab.session_path.as_deref() == Some(path)
+                && same_bot_cwd(&tab.cwd, &self.folder)
+        })
     }
 
-    /// A confirmed provider id wins over a delayed write targeting its
-    /// provisional id. A real switch back to a saved file remains possible.
-    pub fn confirmed_target(&self, path: &str) -> Option<String> {
+    /// An alias requires a local tab or a stored target. Never read the transcript
+    /// or grant access on the strength of this check.
+    pub(crate) fn live_alias_target(
+        &self,
+        profile: Option<&Path>,
+        state: Option<&HostState>,
+        path: &str,
+    ) -> bool {
+        use crate::agent::{
+            AdapterRegistry, BackendId, journal, registry::DEFAULT_PREFERENCE_ORDER,
+        };
+        if let Some(state) = state {
+            if state.deleted_at_path(path, None).is_some() {
+                return false;
+            }
+            if self.holds_chat(state, path) {
+                return true;
+            }
+        }
+        if Path::new(path).is_absolute() {
+            return Path::new(path).is_file();
+        }
+        let Some(profile) = profile else { return false };
+        let store = journal::JournalStore::new(profile.join("agent-journals"));
+        if path.starts_with("direct:") {
+            return store
+                .exists(journal::parse_direct_journal_id(path))
+                .unwrap_or(false);
+        }
+        DEFAULT_PREFERENCE_ORDER.iter().any(|&backend| {
+            matches!(backend, BackendId::ProviderCli(_))
+                && AdapterRegistry::journal_id(backend, path)
+                    .is_some_and(|id| store.exists(&id).unwrap_or(false))
+        })
+    }
+
+    pub(crate) fn superseded(
+        &self,
+        path: &str,
+        profile: Option<&Path>,
+        state: Option<&HostState>,
+    ) -> bool {
+        self.superseded_sessions.get(path).is_some_and(|target| {
+            self.has_session(target) && self.live_alias_target(profile, state, target)
+        })
+    }
+
+    /// A provider can confirm its provisional id before the pool installs the lane.
+    pub(crate) fn confirmed_target(&self, path: &str) -> Option<String> {
         crate::agent::journal::is_pending_native_id(path)
             .then(|| self.superseded_sessions.get(path))
             .flatten()
@@ -475,6 +528,7 @@ pub(crate) fn legacy_schedule_ids(rows: &[serde_json::Value]) -> impl Iterator<I
 }
 
 pub struct Bots {
+    dirty: bool,
     legacy_schedule_ids: Vec<String>,
     home_gates: std::collections::HashMap<String, HomeGate>,
     file: Option<PathBuf>,
@@ -511,6 +565,7 @@ impl Bots {
             })
             .collect();
         Bots {
+            dirty: false,
             file,
             bots,
             legacy_schedule_ids,
@@ -672,13 +727,24 @@ impl Bots {
     /// A chat of the bot whose folder is `cwd` was seen with its session file: it joins `sessions`, and the first one
     /// becomes the home chat (set once). Whether anything changed.
     pub fn observe(&mut self, cwd: &str, session: &str) -> bool {
+        self.observe_chat(cwd, session, None, false)
+    }
+
+    pub(crate) fn observe_chat(
+        &mut self,
+        cwd: &str,
+        session: &str,
+        state: Option<&HostState>,
+        active: bool,
+    ) -> bool {
+        let profile = self.file.as_deref().and_then(Path::parent);
         let Some(bot) = self.bots.iter_mut().find(|bot| bot.folder == cwd) else {
             return false;
         };
-        if bot.moving.is_some() || bot.superseded(session) {
+        if bot.moving.is_some() || (!active && bot.superseded(session, profile, state)) {
             return false;
         }
-        let mut changed = false;
+        let mut changed = bot.superseded_sessions.remove(session).is_some();
         if !bot.sessions.iter().any(|known| known == session) {
             bot.sessions.push(session.to_owned());
             changed = true;
@@ -696,8 +762,17 @@ impl Bots {
     /// Drops deleted session paths and pins from every bot record. When a bot's home chat was
     /// deleted, promotes the first surviving pinned or known chat, or clears `home` so the next
     /// open starts a fresh chat instead of failing on a deleted path.
-    pub fn forget_sessions(&mut self, mut deleted: impl FnMut(&str, Option<&str>) -> bool) -> bool {
+    pub fn forget_sessions(&mut self, deleted: impl FnMut(&str, Option<&str>) -> bool) -> bool {
+        self.forget_sessions_in(None, deleted)
+    }
+
+    pub(crate) fn forget_sessions_in(
+        &mut self,
+        state: Option<&HostState>,
+        mut deleted: impl FnMut(&str, Option<&str>) -> bool,
+    ) -> bool {
         use crate::agentctl::service::host::canonical_local_path_key;
+        let profile = self.file.as_deref().and_then(Path::parent);
         let mut changed = false;
         for bot in &mut self.bots {
             let mut pruned_keys: HashSet<String> = HashSet::new();
@@ -729,16 +804,16 @@ impl Bots {
                 bot.home = bot
                     .chat_pins
                     .iter()
-                    .find(|pin| !bot.superseded(&pin.path))
+                    .find(|pin| !bot.superseded(&pin.path, profile, state))
                     .map(|pin| pin.path.clone())
                     .or_else(|| bot.sessions.first().cloned());
                 changed = true;
             }
-            // Keep the old pin, but don't pick it as a replacement Home
-            // during this deletion. Neither endpoint owns the other file.
+            // Neither endpoint owns the other file. A reused Home is independent.
             let before = bot.superseded_sessions.len();
-            bot.superseded_sessions
-                .retain(|old, current| !gone(old) && !gone(current));
+            bot.superseded_sessions.retain(|old, current| {
+                bot.home.as_ref() != Some(old) && !gone(old) && !gone(current)
+            });
             changed |= before != bot.superseded_sessions.len();
         }
         if changed {
@@ -878,8 +953,17 @@ impl Bots {
         Ok(true)
     }
 
-    fn save(&self) {
-        if let Err(error) = self.save_checked() {
+    /// The existing bot pass retries the latest snapshot, never individual moves.
+    pub(crate) fn retry_save(&mut self) {
+        if self.dirty {
+            self.save();
+        }
+    }
+
+    fn save(&mut self) {
+        let saved = self.save_checked();
+        self.dirty = saved.is_err();
+        if let Err(error) = saved {
             eprintln!("[bots] not saved: {error}");
         }
     }

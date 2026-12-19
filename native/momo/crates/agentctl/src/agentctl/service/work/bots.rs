@@ -47,27 +47,6 @@ pub(super) enum BotView {
     Peer,
 }
 
-/// A feed link is only a display hint. Never open a transcript to decide
-/// whether to publish it, or infer that the caller may read the file.
-pub(super) fn saved_alias_target(profile: Option<&Path>, path: &str) -> bool {
-    use crate::agent::{AdapterRegistry, BackendId, journal, registry::DEFAULT_PREFERENCE_ORDER};
-    if Path::new(path).is_absolute() {
-        return Path::new(path).is_file();
-    }
-    let Some(profile) = profile else { return false };
-    let store = journal::JournalStore::new(profile.join("agent-journals"));
-    if path.starts_with("direct:") {
-        return store
-            .exists(journal::parse_direct_journal_id(path))
-            .unwrap_or(false);
-    }
-    DEFAULT_PREFERENCE_ORDER.iter().any(|&backend| {
-        matches!(backend, BackendId::ProviderCli(_))
-            && AdapterRegistry::journal_id(backend, path)
-                .is_some_and(|id| store.exists(&id).unwrap_or(false))
-    })
-}
-
 /// The longest bot name.
 const NAME_MAX: usize = 80;
 /// What a bot chat's omp is given to take its context.
@@ -492,13 +471,7 @@ impl AgentControl {
                 })
                 .collect(),
         );
-        let mut snapshot = self.bot_metadata(
-            bots,
-            &state,
-            BotView::Legacy,
-            &worker_items,
-            &mut Vec::new(),
-        );
+        let mut snapshot = self.bot_metadata(bots, &state, BotView::Legacy, &worker_items);
         snapshot["items"] = rows;
         snapshot
     }
@@ -509,9 +482,14 @@ impl AgentControl {
         state: &super::super::host::HostState,
         view: BotView,
         worker_items: &HashMap<String, WorkerItems>,
-        waiting: &mut Vec<String>,
     ) -> Value {
         let profile = self.bots().profile().map(Path::to_owned);
+        // No old id may shadow a current chat of another bot.
+        let registered: HashSet<_> = bots
+            .iter()
+            .flat_map(|b| b.home.iter().chain(&b.sessions))
+            .cloned()
+            .collect();
         let bots_json: Vec<Value> = bots
             .into_iter()
             .map(|mut bot| {
@@ -534,13 +512,38 @@ impl AgentControl {
                         .map(|pin| super::super::host::canonical_local_path_key(&pin.path))
                         .collect();
                     // Even a replaced pin can identify a deletion by saved id.
-                    pins.retain(|pin| !aliases.contains_key(&pin.path));
                     let deleted = |path: &str| {
                         state.deleted_at_path(path, None).is_some()
                             || (!pruned_keys.is_empty()
                                 && pruned_keys
                                     .contains(&super::super::host::canonical_local_path_key(path)))
                     };
+                    if !aliases.is_empty() {
+                        // Only publish links to listed sessions. Check each distinct target once.
+                        let mut targets: HashMap<_, Option<bool>> =
+                            bot.sessions.iter().map(|id| (id.as_str(), None)).collect();
+                        aliases.retain(|old, current| {
+                            let Some(ready) = targets.get_mut(current.as_str()) else {
+                                return false;
+                            };
+                            !old.is_empty()
+                                && !current.is_empty()
+                                && !registered.contains(old)
+                                && !deleted(old)
+                                && *ready.get_or_insert_with(|| {
+                                    !deleted(current)
+                                        && bot.live_alias_target(
+                                            profile.as_deref(),
+                                            Some(state),
+                                            current,
+                                        )
+                                })
+                        });
+                        if !aliases.is_empty() {
+                            pins.retain(|pin| !aliases.contains_key(&pin.path));
+                            fields.insert("sessionAliases".into(), json!(aliases));
+                        }
+                    }
                     let live_pin = pins
                         .iter()
                         .filter(|pin| bot.home.as_ref() == Some(&pin.path))
@@ -555,39 +558,6 @@ impl AgentControl {
                         bot.sessions.iter().filter(|path| !deleted(path)).collect();
                     if live_sessions.len() != bot.sessions.len() {
                         fields.insert("sessions".into(), json!(live_sessions));
-                    }
-                    // The feed can arrive before its tab changes id. Expose only
-                    // links to listed chats, never the registry's full history.
-                    if !aliases.is_empty() {
-                        let mut live: HashMap<_, Option<bool>> =
-                            live_sessions.iter().map(|s| (s.as_str(), None)).collect();
-                        aliases.retain(|old, current| {
-                            if old.is_empty()
-                                || current.is_empty()
-                                || live.contains_key(old.as_str())
-                                || bot.home.as_ref() == Some(old)
-                                || deleted(old)
-                            {
-                                return false;
-                            }
-                            let Some(available) = live.get_mut(current.as_str()) else {
-                                return false;
-                            };
-                            // A → B → C checks C once, even for a long chain.
-                            *available.get_or_insert_with(|| {
-                                let ready = state.tabs.iter().any(|tab| {
-                                    tab.device.is_none()
-                                        && tab.session_path.as_ref() == Some(current)
-                                }) || saved_alias_target(profile.as_deref(), current);
-                                if !ready {
-                                    waiting.push(current.clone());
-                                }
-                                ready
-                            })
-                        });
-                        if !aliases.is_empty() {
-                            fields.insert("sessionAliases".into(), json!(aliases));
-                        }
                     }
                     if bot.home.as_deref().is_some_and(deleted) {
                         let replacement = live_pin
@@ -1190,6 +1160,20 @@ impl AgentControl {
         }
     }
 
+    pub fn reopen_bot_chat(&self, cwd: &str, path: &str) {
+        let mut bots = self.bots();
+        if bots
+            .of_folder(cwd)
+            .is_some_and(|bot| bot.superseded_sessions.contains_key(path))
+            && self.host.state().deleted_at_path(path, None).is_none()
+            && !crate::sessions::deleted::has(path, None)
+            && bots.observe_chat(cwd, path, None, true)
+        {
+            drop(bots);
+            self.bots_changed();
+        }
+    }
+
     /// A tab on this computer whose folder is a bot's, seen with its session file, is that bot's chat (the first one its
     /// home); a tab a bot's chat opened (or was handed: its opener is the bot's home chat) is that bot's worker; an
     /// item's session link that names a tab names its session file once the tab has one.
@@ -1198,6 +1182,7 @@ impl AgentControl {
         let mut changed = false;
         let state = {
             let mut bots = self.bots();
+            bots.retry_save();
             // Re-read the host snapshot under the bots lock so a concurrent delete/forget_deleted
             // cannot be overwritten by a stale pre-lock tab snapshot.
             let state = self.host.state();
@@ -1216,7 +1201,9 @@ impl AgentControl {
                     && state.deleted_at_path(path, None).is_none()
                     && !crate::sessions::deleted::has(path, None)
                 {
-                    changed |= bots.observe(&tab.cwd, path);
+                    // Even a running snapshot may predate a switch. The pool
+                    // reports actual starts and explicit opens via reopen_bot_chat.
+                    changed |= bots.observe_chat(&tab.cwd, path, Some(&state), false);
                 }
             }
             // After restore the tab id may have been resolved by file alone; keep the recorded host's link.

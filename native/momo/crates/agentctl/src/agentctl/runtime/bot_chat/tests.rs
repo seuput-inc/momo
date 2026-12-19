@@ -797,6 +797,13 @@ async fn a_split_pending_home_recovers_its_confirmed_chat_without_absorbing_a_si
     control.host.port().close();
 }
 
+fn save_cli_target(profile: &Path, backend: crate::agent::BackendId, id: &str) {
+    use crate::agent::journal::{JournalHeader, JournalStore, cli_journal_id};
+    JournalStore::new(profile.join("agent-journals"))
+        .create_new(&JournalHeader::new(cli_journal_id(backend, id), backend))
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_switched_home_keeps_its_new_owner_across_reopen_and_late_events() {
     use crate::agent::{BackendId, ProviderCliKind, ResumeHandle};
@@ -824,35 +831,28 @@ async fn a_switched_home_keeps_its_new_owner_across_reopen_and_late_events() {
     let mut next = ResumeHandle::new(backend, "current");
     next.set_account_id("owner");
     assert!(
-        !host
-            .switched_home(cwd, "sibling", "current", Some(next.clone()))
-            .unwrap()
+        host.switched_home(cwd, "sibling", "current", Some(next.clone()))
+            .is_none()
     );
     assert!(
-        !host
-            .switched_home("different", "old", "current", Some(next.clone()))
-            .unwrap()
+        host.switched_home("different", "old", "current", Some(next.clone()))
+            .is_none()
     );
-    // A refused write rolls the alias guard back with Home, so a retry can still move it.
-    let before = host.bot_named(ADA).unwrap();
     let file = dir.path().join("bots.json");
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
-    assert!(
-        host.switched_home(cwd, "old", "current", Some(next.clone()))
-            .is_err()
-    );
-    assert_eq!(host.bot_named(ADA).unwrap(), before);
-    std::fs::remove_dir(&file).unwrap();
+    save_cli_target(dir.path(), backend, "current");
     assert!(
         host.switched_home(cwd, "old", "current", Some(next))
-            .unwrap()
+            .is_some()
     );
+    assert_eq!(host.bot_named(ADA).unwrap().sessions, ["current"]);
+    std::fs::remove_dir(&file).unwrap();
     // feed_desktop commits the new owner before the desktop's next control snapshot.
     host.observe_bots();
     assert_eq!(host.bots().find(ADA).unwrap().sessions, ["current"]);
     let late = ResumeHandle::new(backend, "late");
-    assert!(!host.switched_home(cwd, "old", "late", Some(late)).unwrap());
+    assert!(host.switched_home(cwd, "old", "late", Some(late)).is_none());
     let home = host.open_home_chat(ADA, false).await.unwrap();
     assert_eq!(home["path"], "current");
     assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "owner");
@@ -898,8 +898,9 @@ async fn switched_stock_home_does_not_publish_its_old_pin_or_reuse_it_on_delete(
         }],
         ..Default::default()
     });
+    header(&c, cwd, "current");
     for (old, new) in [(&a, &b), (&b, &c)] {
-        assert!(host.switched_home(cwd, old, new, None).unwrap());
+        assert!(host.switched_home(cwd, old, new, None).is_some());
     }
     let published = &host.bots_state()["bots"][0];
     assert_eq!(published["home"], c);
@@ -1085,11 +1086,17 @@ async fn switched_bot_retry_cannot_undo_a_confirmed_pending_id() {
         sessions: vec!["a".into(), p.into()],
         ..Default::default()
     });
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
     crate::agentctl::runtime::promote_bot_home(cwd, p, &confirmed);
-    assert!(
+    assert_eq!(
         host.switched_home(cwd, "a", p, Some(pending.clone()))
-            .unwrap()
+            .as_deref(),
+        Some("confirmed")
     );
+    assert_eq!(host.bot_named(ADA).unwrap().sessions, ["confirmed"]);
+    std::fs::remove_dir(&file).unwrap();
+    host.observe_bots();
     let restored = Bots::new(Some(file));
     let bot = restored.find(ADA).unwrap();
     assert_eq!(bot.sessions, ["confirmed"]);
@@ -1140,11 +1147,13 @@ async fn a_late_bot_snapshot_cannot_register_the_promoted_id_as_another_chat() {
     crate::ports::apply_state(host.host.port(), 1, &old.to_string()).unwrap();
     let mut switched = ResumeHandle::new(backend, "momo-pending-replacement");
     switched.set_account_id("second");
+    save_cli_target(dir.path(), backend, &switched.native_id);
     crate::agentctl::runtime::promote_bot_home(cwd, pending, &switched);
     host.observe_bots();
     let mut next = ResumeHandle::new(backend, "confirmed");
     next.set_account_id("second");
     // The lane promotes first. A pass before its resumeHandle reaches the pool still sees the old id.
+    save_cli_target(dir.path(), backend, &next.native_id);
     crate::agentctl::runtime::promote_bot_home(cwd, &switched.native_id, &next);
     let late = json!({"tabs":[{"tabId":"home","cwd":cwd,"status":"ready",
         "sessionPath":switched.native_id,"backend":backend,"nativeHandle":switched}]});
@@ -1552,5 +1561,172 @@ async fn windows_bot_history_binds_the_registered_thread_to_its_journal_and_enab
     for path in [native, &reference] {
         assert!(host.saved_native_bot_chat(ADA, path).is_err());
     }
+    host.host.port().close();
+}
+
+#[test]
+fn switched_bot_pin_after_deleting_an_unrelated_home_depends_on_the_open_target() {
+    use crate::agentctl::journal::bots::ChatPin;
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    let [a, b] =
+        ["pin", "unsaved"].map(|id| dir.path().join(format!("{id}.jsonl")).display().to_string());
+    header(&a, cwd, "pin");
+    for open in [false, true] {
+        let mut bots = Bots::new(None);
+        let mut bot = BotRecord {
+            id: ADA.into(),
+            name: "Ada".into(),
+            folder: cwd.into(),
+            home: Some("unrelated".into()),
+            sessions: vec![a.clone()],
+            chat_pins: vec![ChatPin {
+                path: a.clone(),
+                id: "pin".into(),
+            }],
+            ..Default::default()
+        };
+        bot.continue_session(&a, &b);
+        bots.add(bot);
+        let state = serde_json::from_value(if open {
+            json!({"tabs":[{"tabId":"b","cwd":cwd,"status":"ready","sessionPath":b}]})
+        } else {
+            json!({})
+        })
+        .unwrap();
+        assert!(bots.forget_sessions_in(Some(&state), |path, _| path == "unrelated"));
+        let bot = bots.find(ADA).unwrap();
+        assert_eq!(bot.home.as_ref(), Some(if open { &b } else { &a }));
+        assert_eq!(bot.superseded_sessions.contains_key(&a), open);
+    }
+}
+
+#[tokio::test]
+async fn switched_bot_closed_unsaved_target_reuses_original_pin() {
+    exercise_home(98581, false, &["close", "open"]).await;
+}
+
+// A always survives. With no chat left, or after removal of its account,
+// even a normal Home open may legitimately create a new conversation.
+#[tokio::test]
+async fn switched_bot_home_never_creates_a_third_chat_across_event_orders() {
+    // Every order of close, restart, delete and recovery, with Home opened
+    // at each boundary. The failed save may be lost on process exit.
+    for saved in [false, true] {
+        for index in 0..24 {
+            let mut remaining = vec!["close", "restart", "delete", "recover"];
+            let mut order = vec!["fail", "open"];
+            let mut permutation = index;
+            while !remaining.is_empty() {
+                let n = remaining.len();
+                order.push(remaining.remove(permutation % n));
+                order.push("open");
+                permutation /= n;
+            }
+            exercise_home(98600 + index as u64 + 24 * u64::from(saved), saved, &order).await;
+        }
+    }
+}
+
+async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap();
+    home_accounts(dir.path(), &[("owner", crate::agent::BackendId::Omp)]);
+    let file = dir.path().join("bots.json");
+    let (host, _, calls) = rig(
+        port,
+        json!({}),
+        Files {
+            bots: Some(dir.path().join("bots.json")),
+            ..Default::default()
+        },
+        |method, args| {
+            if method == "bots.createHome" {
+                Ok(
+                    json!({"id":"extra","path":Path::new(args["cwd"].as_str().unwrap()).join("extra.jsonl")}),
+                )
+            } else {
+                Ok(json!([]))
+            }
+        },
+    );
+    let a = dir.path().join("original.jsonl").display().to_string();
+    let b = dir.path().join("empty.jsonl").display().to_string();
+    header(&a, cwd, "original");
+    host.bots().add(BotRecord {
+        id: ADA.into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some(a.clone()),
+        sessions: vec![a.clone()],
+        chat_pins: vec![crate::agentctl::journal::bots::ChatPin {
+            path: a.clone(),
+            id: "original".into(),
+        }],
+        ..Default::default()
+    });
+    let previous = dir.path().join("previous.json");
+    let mut unavailable = order.contains(&"fail");
+    if unavailable {
+        std::fs::rename(&file, &previous).unwrap();
+        std::fs::create_dir(&file).unwrap();
+    }
+    if saved {
+        header(&b, cwd, "replacement");
+    }
+    assert!(host.switched_home(cwd, &a, &b, None).is_some());
+    let open = json!({"tabs":[{"tabId":"current","cwd":cwd,"sessionPath":b,"status":"ready"}]});
+    crate::ports::apply_state(host.host.port(), 1, &open.to_string()).unwrap();
+    let mut deleted = false;
+    for (step, event) in order.iter().enumerate() {
+        match *event {
+            "fail" => continue,
+            "restart" | "recover" => {
+                if unavailable {
+                    std::fs::remove_dir(&file).unwrap();
+                    std::fs::rename(&previous, &file).unwrap();
+                    unavailable = false;
+                }
+                if *event == "restart" {
+                    *host.bots() = Bots::new(Some(file.clone()));
+                }
+            }
+            "delete" | "close" => {
+                crate::ports::apply_state(host.host.port(), step as u64 + 2, "{}").unwrap();
+                if *event == "delete" {
+                    if saved {
+                        std::fs::remove_file(&b).unwrap();
+                    }
+                    deleted = true;
+                    host.bots().forget_sessions(|path, _| path == b);
+                }
+            }
+            "open" => {
+                let result = host.open_home_chat(ADA, false).await;
+                // An unavailable registry may refuse a change of Home.
+                if result.is_err() && unavailable {
+                    continue;
+                }
+                let path = result.unwrap()["path"].clone();
+                assert!(
+                    path == a || (!deleted && path == b),
+                    "{order:?} at {step}: {path}"
+                );
+                if !saved && host.host.state().tabs.is_empty() {
+                    assert_eq!(path, a);
+                }
+            }
+            _ => unreachable!(),
+        }
+        host.observe_bots();
+    }
+    assert!(
+        !calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| method == "bots.createHome"),
+        "{order:?}"
+    );
     host.host.port().close();
 }

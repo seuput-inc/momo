@@ -849,6 +849,9 @@ impl Ctx {
         let Some(seen) = seen else {
             return Ok(());
         };
+        if list.iter().any(|event| event["type"] == "agent_start") {
+            self.use_bot_chat(tab);
+        }
         if let Some(request) = rejection
             && Box::pin(self.retry_quota(tab, request)).await
         {

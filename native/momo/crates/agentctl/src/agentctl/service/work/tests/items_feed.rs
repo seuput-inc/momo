@@ -181,7 +181,7 @@ async fn switched_bot_only_publishes_an_open_or_saved_target() {
     };
     bot.continue_session("other", &native);
     host.bots().add(bot);
-    assert!(host.switched_home(cwd, &a, &b, None).unwrap());
+    assert!(host.switched_home(cwd, &a, &b, None).is_some());
     host.host.port().close();
     drop(host);
     let host = make();
@@ -218,6 +218,9 @@ async fn switched_bot_only_publishes_an_open_or_saved_target() {
             BackendId::DirectApi(DirectApiProvider::OpenAi),
         ))
         .unwrap();
+    // No filesystem polling on delta requests. The next full refresh sees both files.
+    assert_eq!(peer_feed(&host, Some(&closed["version"]))["kind"], "delta");
+    host.bots_changed();
     let saved = peer_feed(&host, Some(&closed["version"]));
     assert_eq!(
         saved["bots"][0]["sessionAliases"],
@@ -264,7 +267,7 @@ async fn switched_bot_publishes_one_saved_home_to_both_feeds_on_switch_and_retur
         host.bots_share();
         host.host.port().fresh().await.unwrap();
         let offset = asked.lock().unwrap().len();
-        assert!(host.switched_home(cwd, old, current, None).unwrap());
+        assert!(host.switched_home(cwd, old, current, None).is_some());
         host.host.port().fresh().await.unwrap();
         {
             let calls = asked.lock().unwrap();
@@ -323,7 +326,7 @@ async fn switched_bot_feeds_link_restored_tabs_only_to_live_chats() {
     let before = peer_feed(&host, None);
     assert!(before["bots"][0].get("sessionAliases").is_none());
     for (old, current) in [(&a, &b), (&b, &c)] {
-        assert!(host.switched_home(cwd, old, current, None).unwrap());
+        assert!(host.switched_home(cwd, old, current, None).is_some());
     }
     let switched = peer_feed(&host, Some(&before["version"]));
     assert_eq!(switched["kind"], "seed");
@@ -351,12 +354,12 @@ async fn switched_bot_feeds_link_restored_tabs_only_to_live_chats() {
         assert_eq!(records[0].home.as_ref(), Some(&c));
         assert!(records[0].superseded_sessions.is_empty());
     }
-    assert!(host.switched_home(cwd, &c, &a, None).unwrap());
+    assert!(host.switched_home(cwd, &c, &a, None).is_some());
     assert_eq!(
         peer_feed(&host, None)["bots"][0]["sessionAliases"],
         json!({(b.clone()):a, (c.clone()):a})
     );
-    assert!(host.switched_home(cwd, &other, &b, None).unwrap());
+    assert!(host.switched_home(cwd, &other, &b, None).is_some());
     let returned = peer_feed(&host, None);
     assert_eq!(returned["bots"][0]["sessions"], json!([a, b, new_chat]));
     assert_eq!(
@@ -588,13 +591,13 @@ async fn a_model_handoff_and_relaunch_keep_the_bot_worker_item_and_queued_dispat
     let next = ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), "new-bot");
     assert!(
         host.switched_home(cwd, "/s/bot.jsonl", "new-bot", Some(next))
-            .unwrap()
+            .is_some()
     );
     host.promote_local_session("/s/work.jsonl", "new-worker");
     let other = ResumeHandle::new(BackendId::ProviderCli(ProviderCliKind::Codex), "new-other");
     assert!(
         host.switched_home(cwd, "other", "new-other", Some(other))
-            .unwrap()
+            .is_some()
     );
     host.host.port().close();
     drop(host);
@@ -2250,4 +2253,104 @@ async fn backend_output_reaches_local_and_paired_item_meters() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn switched_bot_restarted_original_can_assign_and_be_home_after_a_new_turn() {
+    let root = Scratch::new();
+    let cwd = root.0.to_str().unwrap();
+    let [a, b] = ["a", "b"].map(|id| root.0.join(format!("{id}.jsonl")).display().to_string());
+    for file in [&a, &b] {
+        std::fs::write(file, "").unwrap();
+    }
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..bot_files(&root)
+    };
+    let make = |state| rig_files(state, Caps::default(), &files, main_of(|_, _| None)).0;
+    let host = make(json!({}));
+    host.bots().add(BotRecord {
+        id: "ada".into(),
+        name: "Ada".into(),
+        folder: cwd.into(),
+        home: Some(a.clone()),
+        sessions: vec![a.clone()],
+        ..Default::default()
+    });
+    host.switched_home(cwd, &a, &b, None).unwrap();
+    host.host.port().close();
+    drop(host);
+    let mut state = bot_world(cwd);
+    state["tabs"][1]["sessionPath"] = json!(a);
+    let host = make(state.clone());
+    host.observe_bots();
+    assert!(!host.item_assigner(&host.host.state().tabs[1], "ada"));
+    state["tabs"][1]["status"] = json!("running");
+    state["tabs"][1]["busy"] = json!(true);
+    crate::ports::apply_state(host.host.port(), 1, &state.to_string()).unwrap();
+    host.observe_bots();
+    // A stale running snapshot must not be mistaken for agent_start.
+    assert!(!host.item_assigner(&host.host.state().tabs[1], "ada"));
+    host.reopen_bot_chat(cwd, &a);
+    let allowed = host.item_assigner(&host.host.state().tabs[1], "ada");
+    let home = host.set_home_chat("ada", &a).await;
+    assert!(allowed && home.is_ok(), "assigner={allowed}, home={home:?}");
+    assert!(
+        peer_feed(&host, None)["bots"][0]
+            .get("sessionAliases")
+            .is_none()
+    );
+    host.host.port().close();
+}
+
+#[tokio::test]
+async fn switched_bot_shared_original_is_never_aliased_and_explicit_open_rejoins() {
+    let root = Scratch::new();
+    let cwd = root.0.to_str().unwrap();
+    let [a, b] =
+        ["original", "current"].map(|id| root.0.join(format!("{id}.jsonl")).display().to_string());
+    for path in [&a, &b] {
+        std::fs::write(path, "").unwrap();
+    }
+    let (host, _) = rig_files(
+        bot_world(cwd),
+        Caps::default(),
+        &bot_files(&root),
+        main_of(|_, _| None),
+    );
+    for (id, folder) in [("ada", cwd), ("other", "elsewhere")] {
+        host.bots().add(BotRecord {
+            id: id.into(),
+            name: id.into(),
+            folder: folder.into(),
+            home: Some(a.clone()),
+            sessions: vec![a.clone()],
+            ..Default::default()
+        });
+    }
+    assert!(host.switched_home(cwd, &a, &b, None).is_some());
+    for feed in [host.bots_state(), peer_feed(&host, None)] {
+        assert!(feed["bots"][0].get("sessionAliases").is_none());
+    }
+    host.bots().remove("other").unwrap();
+    assert_eq!(peer_feed(&host, None)["bots"][0]["sessionAliases"][&a], b);
+    let state = host.host.state();
+    let list = host
+        .bot_tool(
+            &state.tabs[0],
+            &state.tabs,
+            serde_json::from_value(json!({"action":"list"})).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !list.contains("sessionAliases")
+            && !list.contains("supersededSessions")
+            && !list.contains(&a)
+    );
+    host.reopen_bot_chat(cwd, &a);
+    let record = host.bot_named("ada").unwrap();
+    assert!(record.superseded_sessions.is_empty());
+    assert_eq!(record.sessions, [b, a]);
+    host.host.port().close();
 }

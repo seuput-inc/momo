@@ -289,8 +289,6 @@ pub fn validate_change(r: &Value) -> R<()> {
 }
 
 struct View {
-    /// A closed target can first appear on disk without a registry write.
-    waiting: Vec<String>,
     epoch: String,
     offset: u64,
     floor: u64,
@@ -303,7 +301,6 @@ impl Default for View {
     fn default() -> Self {
         Self {
             epoch: new_id("items"),
-            waiting: vec![],
             offset: 0,
             floor: 0,
             stamp: None,
@@ -322,12 +319,6 @@ pub struct Views {
 // An item write advances the store's revision. Each invalidated metadata projection adds one
 // to the wire counter and raises the oldest usable base; the two audiences never share bases.
 impl View {
-    fn saved(&self, bots: &crate::agentctl::journal::bots::Bots) -> bool {
-        self.waiting
-            .iter()
-            .any(|path| super::bots::saved_alias_target(bots.profile(), path))
-    }
-
     fn current(&self, stamp: u64, now: f64) -> bool {
         self.stamp == Some(stamp) && (self.read_at..self.expires).contains(&now)
     }
@@ -1103,11 +1094,7 @@ impl AgentControl {
         let mut items = self.items();
         let clock_changed = items.refresh_archive_clock(now);
         let revision = items.feed_revision();
-        let saved = view.saved(&bots);
-        if saved {
-            view.stamp = None;
-        }
-        if saved || clock_changed || (view.stamp.is_some() && !view.current(stamp, now)) {
+        if clock_changed || (view.stamp.is_some() && !view.current(stamp, now)) {
             self.host
                 .port()
                 .tell("itemsV2Changed", &json!({"botHomes":true}));
@@ -1128,7 +1115,6 @@ impl AgentControl {
             view.expires = expiry;
             let records = bots.all().to_owned();
             drop(bots);
-            view.waiting.clear();
             // Rooms have their own lock, never taken with the bots or items locks.
             for bot in &records {
                 if answer["counts"].get(&bot.id).is_none() {
@@ -1141,7 +1127,6 @@ impl AgentControl {
                 state,
                 if peer { BotView::Peer } else { BotView::Local },
                 &worker_items,
-                &mut view.waiting,
             );
             if !peer {
                 answer["remote"] = Value::Array(self.across().copies.sources());
@@ -1192,10 +1177,7 @@ impl AgentControl {
         let Views { local, peer } = &mut *views;
         let mut changed = self.items().refresh_archive_clock(now);
         for view in [local, peer] {
-            if view.stamp.is_some()
-                && (!view.current(stamp, now)
-                    || (!view.waiting.is_empty() && view.saved(&self.bots())))
-            {
+            if view.stamp.is_some() && !view.current(stamp, now) {
                 view.stamp = None;
                 changed = true;
             }

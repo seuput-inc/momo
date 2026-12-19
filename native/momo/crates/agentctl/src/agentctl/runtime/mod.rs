@@ -103,7 +103,7 @@ pub fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandl
         if let Some(confirmed) = bot.confirmed_target(&handle.native_id) {
             handle.native_id = confirmed;
         }
-        let answer = bots.change_peer(&id, |b| {
+        bots.change(&id, |b| {
             if b.home.as_deref() == Some(old) {
                 // Only the live handle can name the new account's checkpoint or private metadata.
                 let mut next = handle.clone();
@@ -119,11 +119,7 @@ pub fn promote_bot_home(cwd: &str, old: &str, handle: &crate::agent::ResumeHandl
             b.continue_session(old, &handle.native_id);
         });
         drop(bots);
-        if answer.is_ok() {
-            rt.control.bots_changed();
-        } else {
-            eprintln!("[bots] could not persist promoted home");
-        }
+        rt.control.bots_changed();
     }
 }
 
@@ -422,7 +418,7 @@ impl Runtime {
         let bots_pruned = {
             let mut bots = self.control.bots();
             let state = self.host().state();
-            bots.forget_sessions(|path, stock_id| {
+            bots.forget_sessions_in(Some(&state), |path, stock_id| {
                 [&live, state.as_ref()].into_iter().any(|snapshot| {
                     snapshot.deleted_at_path(path, None).is_some()
                         || stock_id.is_some_and(|id| snapshot.deleted_local_id(id).is_some())
