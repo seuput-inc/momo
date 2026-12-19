@@ -4,7 +4,7 @@ import { nativeDeleteTargetOf } from "../../../shared/native-session";
 import { findSessionTab, sameSessionPath } from "../../../shared/session-path-match";
 import { botChatTarget, replacementChat } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
-import { botOfSession, currentBotChat, syncBotFeed, useBotsStore } from "../../stores/bots";
+import { botOfSession, currentBotChat, hasBotChatAlias, syncBotFeed, useBotsStore } from "../../stores/bots";
 import { summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
@@ -19,7 +19,8 @@ export function isChatBusy(sessionPath: string, device: string | undefined): boo
 	const pathOptions = sessionPathOptionsForDevice(device);
 	const { tabs } = useTabsStore.getState();
 	const bot = botOfSession(useBotsStore.getState().state.bots, sessionPath, device, pathOptions);
-	const target = bot && botChatTarget(tabs, bot, sessionPath, pathOptions);
+	const target =
+		bot && hasBotChatAlias(bot, sessionPath) ? botChatTarget(tabs, bot, sessionPath, pathOptions) : undefined;
 	const path = target?.path ?? sessionPath;
 	const tab = target?.tab ?? findSessionTab(tabs, path, device, pathOptions);
 	return isBotRowBusy(path, device, tab);
@@ -58,15 +59,15 @@ export function useBotChatDelete() {
 	};
 	const remove = async (asked: NonNullable<typeof target>) => {
 		const current = currentBotChat(asked.bot, asked.path);
-		if (!current || (asked.inFeed && !current.inFeed)) return failed();
+		if (!current || (current.aliased && asked.inFeed && !current.inFeed)) return failed();
 		const { bot, path, tab } = current;
 		const { device } = bot;
 		const options = sessionPathOptionsForDevice(device);
-		// A registered chat outlives its tab. A reused or replacement tab needs a new confirmation.
+		// A closed tab leaves the saved file intact. Never follow the old tab into another chat.
 		if (
 			asked.tabId &&
 			tab?.id !== asked.tabId &&
-			(tab || !current.registered || useTabsStore.getState().tabs.some(other => other.id === asked.tabId))
+			((current.aliased && tab) || useTabsStore.getState().tabs.some(other => other.id === asked.tabId))
 		)
 			return failed();
 		const warnHome = () => toast({ variant: "warning", message: t("bots.chats.homeStays") });
@@ -80,7 +81,7 @@ export function useBotChatDelete() {
 		// After releasing a direct B tab, a separate A tab that was already open
 		// must not become B's owner. A new alias tab still makes the target ambiguous.
 		const previous = new Map<string, string>();
-		if (tab && bot.sessionAliases) {
+		if (tab && current.aliased) {
 			for (const other of useTabsStore.getState().tabs) {
 				if (other.device !== device || !other.sessionPath || other.ghost) continue;
 				if (sameSessionPath(replacementChat(bot, other.sessionPath, options), path, options))
@@ -88,17 +89,22 @@ export function useBotChatDelete() {
 			}
 		}
 		if (!(await useTabsStore.getState().closeDeletedSession(path, tab?.id, { rejectIfBusy: true }))) {
-			return isChatBusy(path, device) ? warnBusy() : failed();
+			if (isChatBusy(path, device)) return warnBusy();
+			if (current.aliased) failed();
+			return;
 		}
 		// Releasing the tab can yield to a new feed or a new owner. Never
 		// redirect a confirmed delete to an ID that changed during that wait.
-		const remaining = useTabsStore
-			.getState()
-			.tabs.filter(other => !sameSessionPath(previous.get(other.id), other.sessionPath, options));
+		const { tabs } = useTabsStore.getState();
+		const remaining = previous.size
+			? tabs.filter(other => !sameSessionPath(previous.get(other.id), other.sessionPath, options))
+			: tabs;
 		const after = currentBotChat(bot, path, { tabs: remaining });
-		if (!after || (current.inFeed && !after.inFeed) || (after.tab && after.tab.id !== tab?.id)) return failed();
+		if (!after) return failed();
+		if (after.aliased && ((current.inFeed && !after.inFeed) || (after.tab && after.tab.id !== tab?.id)))
+			return failed();
 		if (after.home) return warnHome();
-		if (isBotRowBusy(path, device, after.tab)) return warnBusy();
+		if (after.aliased && isBotRowBusy(path, device, after.tab)) return warnBusy();
 		await sessionListFeed("global", device).deleteSession(path, owner);
 		// Unwritten and closed chats can exist only in the bot feed. Refresh this owner even if its push was lost.
 		syncBotFeed(device ?? null, true);

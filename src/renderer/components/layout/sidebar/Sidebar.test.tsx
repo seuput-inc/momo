@@ -4649,8 +4649,10 @@ describe("Sidebar device sections", () => {
 			return world;
 		}
 
-		async function workerAlias(paired: boolean, source: "workers" | "workerLinks") {
+		async function workerAlias(paired: boolean, source: "workers" | "workerLinks", unrelated = false) {
 			const { w, omp } = await openAda(paired);
+			// Let the first port poll load before removing the open tab and adding another.
+			if (!paired) await act(() => vi.dynamicImportSettled());
 			const ada = w.bots[0]!;
 			const old = w.botRows[1]!;
 			const current = w.botRows[2]!;
@@ -4667,7 +4669,12 @@ describe("Sidebar device sections", () => {
 				const bot = {
 					...ada,
 					sessions: phase === "unregistered" ? [ada.home!] : [ada.home!, current.path],
-					sessionAliases: phase === "missing" ? undefined : { [old.path]: current.path },
+					sessionAliases:
+						phase === "missing"
+							? unrelated
+								? { "/s/earlier-home.jsonl": ada.home! }
+								: undefined
+							: { [old.path]: current.path },
 					...(source === "workers"
 						? { workers }
 						: { workerLinks: workers.map(({ session, openedBySession }) => ({ session, openedBySession })) }),
@@ -4677,7 +4684,7 @@ describe("Sidebar device sections", () => {
 			act(() => useTabsStore.setState(({ tabs }) => ({ tabs: tabs.filter(tab => tab.id !== "t-bot-open") })));
 			update("missing");
 			const nested = () => container.querySelector(`[data-bot-entry="ada"] [data-bot-worker-rows="${ada.home}"]`);
-			return { omp, old, current, worker: w.regular, nested, update };
+			return { omp, old, current, worker: w.regular, loose: w.botRows[3]!, nested, update };
 		}
 
 		async function askRowDelete(row: SessionInfo) {
@@ -4696,23 +4703,158 @@ describe("Sidebar device sections", () => {
 			);
 		}
 
+		function showSavedTab(row: SessionInfo) {
+			const tab = {
+				id: "t-current",
+				cwd: row.cwd,
+				device: row.device,
+				sessionPath: row.path,
+				title: row.title!,
+				kind: row.kind ?? ("agent" as const),
+				status: "ready" as const,
+				unreadDone: false,
+			};
+			act(() => useTabsStore.setState(({ tabs }) => ({ tabs: [...tabs, tab] })));
+			return () =>
+				act(() => useTabsStore.setState(({ tabs }) => ({ tabs: tabs.filter(entry => entry.id !== tab.id) })));
+		}
+
+		function replaceAdaChat(w: ReturnType<typeof world>) {
+			const ada = w.bots[0]!;
+			const path = w.botRows[2]!.path;
+			const updated = { ...ada, sessions: [ada.home!, path], sessionAliases: { [w.botRows[1]!.path]: path } };
+			useBotsStore.setState({ state: { bots: [updated], items: [] } });
+		}
+
 		for (const paired of [false, true]) {
+			const saved = (["worker", "loose", "current"] as const).flatMap(kind =>
+				[false, true].map(unrelated => ({ kind, unrelated })),
+			);
+			it.each(saved)(
+				`deletes the saved $kind after only its tab closes (paired=${paired}, unrelated=$unrelated, d12 #881)`,
+				async ({ kind, unrelated }) => {
+					const world = await workerAlias(paired, "workers", unrelated);
+					const { omp } = world;
+					const row = world[kind];
+					const closeTab = showSavedTab(row);
+					await askRowDelete(row);
+					const localWorker = !paired && kind === "worker";
+					const title = translate(localWorker ? "sidebar.deleteConfirm" : "bots.chats.deleteTitle");
+					const message = localWorker
+						? translate("sidebar.deleteMessage", { name: row.title! })
+						: translate("bots.chats.deleteMessage", { title: row.title! });
+					const confirm = translate(localWorker ? "common.delete" : "bots.chats.delete");
+					expect
+						.soft(document.querySelector('[role="dialog"]')?.textContent)
+						.toBe([title, message, translate("common.cancel"), confirm].join(""));
+					closeTab();
+					await confirmRowDelete();
+					expect(omp.sessions.delete.mock.calls).toEqual([paired ? [row.path, row.device] : [row.path]]);
+					expect(omp.tabs.close).not.toHaveBeenCalled();
+				},
+			);
+
+			it.each(saved)(
+				`keeps rename, close and a running session refusal on the saved $kind (paired=${paired}, unrelated=$unrelated, d12 #881)`,
+				async ({ kind, unrelated }) => {
+					const world = await workerAlias(paired, "workers", unrelated);
+					const { omp } = world;
+					const row = world[kind];
+					const localWorker = !paired && kind === "worker";
+					showSavedTab(row);
+					await rightClick(rowFor(row.title!), 55, 76);
+					// Setting Home is a Bots page action only.
+					expect(menuItemLabels()).not.toContain(translate("bots.chats.setHome"));
+					await fire(menuItem(translate("sidebar.rename")), "onClick");
+					await commitRenameInput(row.title!, "Saved");
+					expect(omp.sessions.rename.mock.calls).toEqual([
+						paired ? [row.path, "Saved", row.device] : [row.path, "Saved"],
+					]);
+					await rightClick(rowFor(row.title!), 55, 76);
+					await fire(menuItem(translate("sidebar.menu.closeSession")), "onClick");
+					expect(omp.tabs.close.mock.calls).toEqual([
+						localWorker ? ["t-current"] : ["t-current", undefined, { rejectIfBusy: true }],
+					]);
+					useToastStore.setState({ toasts: [] });
+					omp.sessions.delete.mockRejectedValueOnce(
+						new Error(codedError("session_running", "Session is currently running").message),
+					);
+					await askRowDelete(row);
+					await confirmRowDelete();
+					expect(omp.sessions.delete.mock.calls).toEqual([paired ? [row.path, row.device] : [row.path]]);
+					const refusal = useToastStore.getState().toasts.at(-1);
+					if (!localWorker) {
+						expect(refusal?.title).toBe(translate("bots.chats.deleteFailed"));
+						expect(refusal?.action).toBeUndefined();
+						return;
+					}
+					expect(refusal?.message).toBe(translate("sidebar.menu.taskRunning"));
+					expect(refusal?.action?.label).toBe(translate("sidebar.stopAndDelete"));
+					await act(async () => refusal?.action?.run());
+					await flush();
+					expect(omp.sessions.stop.mock.calls).toEqual([[row.path, undefined]]);
+					expect(omp.sessions.delete.mock.calls).toEqual([[row.path], [row.path]]);
+				},
+			);
+
+			it(`does not close the previous tab from B's menu after a return to A (paired=${paired}, d12 #881)`, async () => {
+				const { w, omp } = await openAda(paired);
+				const current = w.botRows[2]!;
+				const original = useTabsStore.getState().tabs;
+				act(() => {
+					replaceAdaChat(w);
+					useTabsStore.setState({
+						tabs: original.map(tab =>
+							tab.id === "t-bot-open" ? { ...tab, sessionPath: current.path, title: current.title! } : tab,
+						),
+					});
+				});
+				await rightClick(rowFor(current.title!), 55, 76);
+				const close = translate("sidebar.menu.closeSession");
+				expect(menuItemLabels()).toContain(close);
+				act(() => useTabsStore.setState({ tabs: original }));
+				if (menuItemLabels().includes(close)) await fire(menuItem(close), "onClick");
+				expect(omp.tabs.close).not.toHaveBeenCalled();
+			});
+
+			it.each(["sidebar.menu.closeSession", "sidebar.rename", "sidebar.menu.copyTitle", "common.delete"] as const)(
+				`never applies %s to the replacement from the previous chat menu (paired=${paired}, d12 #881)`,
+				async key => {
+					const { w, omp } = await openAda(paired);
+					const old = w.botRows[1]!;
+					const current = w.botRows[2]!;
+					const label = translate(key);
+					const copy = key === "sidebar.menu.copyTitle" ? stubClipboard() : undefined;
+					await rightClick(rowFor(old.title!), 55, 76);
+					expect(menuItemLabels()).toContain(label);
+					act(() => {
+						useTabsStore.setState(({ tabs }) => ({
+							tabs: tabs.map(tab =>
+								tab.id === "t-bot-open" ? { ...tab, sessionPath: current.path, title: current.title! } : tab,
+							),
+						}));
+						replaceAdaChat(w);
+					});
+					if (menuItemLabels().includes(label)) {
+						await fire(menuItem(label), "onClick");
+						if (copy) expect(copy).toHaveBeenCalledExactlyOnceWith(old.title);
+					}
+					expect(draftInput()).toBeNull();
+					expect(document.querySelector('[role="dialog"]')).toBeNull();
+					expect(omp.tabs.close.mock.calls).toEqual([]);
+					expect(omp.sessions.delete).not.toHaveBeenCalled();
+					expect(omp.sessions.rename).not.toHaveBeenCalled();
+				},
+			);
 			it.each(["rename", "delete"])(
 				`keeps the bot chat's pending %s on the selected row (paired=${paired}, d11 #881)`,
 				async action => {
 					const { w, omp } = await openAda(paired);
-					const ada = w.bots[0]!;
 					const old = w.botRows[1]!;
-					const current = w.botRows[2]!;
 					act(() => useTabsStore.setState(({ tabs }) => ({ tabs: tabs.filter(tab => tab.id !== "t-bot-open") })));
 					if (action === "delete") await askRowDelete(old);
 					else await rightClick(rowFor(old.title!), 55, 76);
-					const updated = {
-						...ada,
-						sessions: [ada.home!, current.path],
-						sessionAliases: { [old.path]: current.path },
-					};
-					act(() => useBotsStore.setState({ state: { bots: [updated], items: [] } }));
+					act(() => replaceAdaChat(w));
 					useToastStore.setState({ toasts: [] });
 					if (action === "delete") await confirmRowDelete();
 					else {
@@ -4728,6 +4870,20 @@ describe("Sidebar device sections", () => {
 				},
 			);
 		}
+
+		it("rechecks the local worker before Stop and delete (d12 #881)", async () => {
+			const { omp, old, update } = await workerAlias(false, "workers");
+			omp.sessions.delete.mockRejectedValueOnce(new Error(codedError("session_running", "Running").message));
+			await askRowDelete(old);
+			await confirmRowDelete();
+			const action = useToastStore.getState().toasts.at(-1)?.action;
+			expect(action?.label).toBe(translate("sidebar.stopAndDelete"));
+			update("confirmed");
+			await act(async () => action?.run());
+			expect(omp.sessions.stop).not.toHaveBeenCalled();
+			expect(omp.sessions.delete.mock.calls).toEqual([[old.path]]);
+			expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
+		});
 
 		it.each([false, true])(
 			"keeps B when its previous worker alias disappears (paired=%s, d11 #881)",
@@ -4754,19 +4910,9 @@ describe("Sidebar device sections", () => {
 			async paired => {
 				const { omp, current, update } = await workerAlias(paired, "workers");
 				update("confirmed");
-				const tab = {
-					id: "t-current",
-					cwd: current.cwd,
-					device: current.device,
-					sessionPath: current.path,
-					title: current.title!,
-					kind: "agent" as const,
-					status: "ready" as const,
-					unreadDone: false,
-				};
-				act(() => useTabsStore.setState(({ tabs }) => ({ tabs: [...tabs, tab] })));
+				const closeTab = showSavedTab(current);
 				await askRowDelete(current);
-				act(() => useTabsStore.setState(({ tabs }) => ({ tabs: tabs.filter(entry => entry.id !== tab.id) })));
+				closeTab();
 				await confirmRowDelete();
 				expect(omp.sessions.delete.mock.calls).toEqual([paired ? [current.path, current.device] : [current.path]]);
 				expect(omp.tabs.close).not.toHaveBeenCalled();

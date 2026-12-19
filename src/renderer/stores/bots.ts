@@ -456,6 +456,17 @@ export function botChatReplaced(displayed: Bot, path: string) {
 	return replacementChat(botInFeed(displayed) ?? displayed, path, sessionPathOptionsForDevice(displayed.device));
 }
 
+/** Only a confirmed link involving this row changes how its actions resolve. */
+export function hasBotChatAlias(bot: Bot, path: string | null) {
+	if (!path || !bot.sessionAliases) return false;
+	const options = sessionPathOptionsForDevice(bot.device);
+	return Object.entries(bot.sessionAliases).some(
+		([old, next]) =>
+			(sameSessionPath(path, old, options) || sameSessionPath(path, next, options)) &&
+			replacementChat(bot, old, options),
+	);
+}
+
 /** An alias-only match can mean either feed-first delivery or a return to A.
  * A direct B tab resolves that ambiguity even if A is also open. */
 export function currentBotChat(
@@ -469,12 +480,27 @@ export function currentBotChat(
 	const options = sessionPathOptionsForDevice(displayed.device);
 	const known = botInFeed(displayed);
 	const bot = known ?? displayed;
+	const aliased = hasBotChatAlias(bot, rowPath) || (bot !== displayed && hasBotChatAlias(displayed, rowPath));
+	const state = { aliased, bot, home: sameSessionPath(bot.home, editingPath, options), inFeed: !!known };
+	if (!aliased) {
+		if (!sameSessionPath(rowPath, editingPath, options)) return;
+		const tab = findSessionTab(tabs, rowPath, bot.device, options);
+		// A vanished registration and tab together are different from just closing the tab.
+		if (
+			!tab &&
+			bot !== displayed &&
+			registeredBotPath(displayed, rowPath, options) &&
+			!registeredBotPath(bot, rowPath, options)
+		)
+			return;
+		return { ...state, path: rowPath, tab };
+	}
 	const { tab, path, registered } = botChatTarget(tabs, bot, rowPath, options);
 	// Only a registered chat's editor that has visibly moved may follow an alias.
 	// Menus, worker rows and confirmations stay on the path the user saw.
 	if (!sameSessionPath(editingPath, path, options)) return;
 	const original = registeredBotPath(displayed, rowPath, options);
-	if (!registered && original) return;
+	if (original && !registered) return;
 	if (
 		!sameSessionPath(rowPath, path, options) &&
 		(!sameSessionPath(original, rowPath, options) || findSessionTab(tabs, rowPath, bot.device, options))
@@ -482,5 +508,5 @@ export function currentBotChat(
 		return;
 	if (tab && (tab.unstarted || tab.placeholder || (tab.botChatId && tab.botChatId !== bot.id))) return;
 	if (tab && !sameSessionPath(tab.sessionPath, path, options)) return;
-	return { path, registered, tab, bot, home: sameSessionPath(bot.home, path, options), inFeed: !!known };
+	return { ...state, path, tab };
 }

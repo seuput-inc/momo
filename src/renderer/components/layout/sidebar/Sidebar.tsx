@@ -1465,14 +1465,6 @@ export function Sidebar({
 		setRename({ key: sessionRowKey(session), initialName, chat: bot && { bot, path: session.path } });
 	};
 	const chatMenu = useBotChatMenu(startRename);
-	const askDeleteSession = (session: SidebarSession, bot = session.workerBot, title?: string) => {
-		if (!bot) return setPendingDelete({ kind: "session", session });
-		chatMenu.askDelete({
-			bot,
-			path: session.path,
-			title: title ?? sessionDisplayTitle(session, t("sidebar.untitled")),
-		});
-	};
 	const commitRename = (
 		session: SidebarSession,
 		tabId: string | undefined,
@@ -1483,10 +1475,12 @@ export function Sidebar({
 		const name = value.trim();
 		if (!rename) return;
 		const changed = name && name !== rename.initialName.trim();
-		const target = session.workerBot
-			? currentBotChat(session.workerBot, session.path)
-			: bot && rename.chat && currentBotChat(rename.chat.bot, rename.chat.path, { editingPath: session.path });
-		if (changed && (bot || session.workerBot) && (!target || target.home)) {
+		const target =
+			bot && rename.chat && currentBotChat(rename.chat.bot, rename.chat.path, { editingPath: session.path });
+		if (
+			changed &&
+			((bot && (!target || target.home)) || (session.workerBot && botChatReplaced(session.workerBot, session.path)))
+		) {
 			if (via === "enter" || rename.failedName !== name) {
 				setRename({ ...rename, failedName: name });
 				toast({ variant: "error", message: t("sidebar.renameFailed") });
@@ -1508,29 +1502,40 @@ export function Sidebar({
 			.catch(error => toastError({ title: t("sidebar.renameFailed"), error }));
 	};
 
+	// A local worker uses the ordinary session dialog, including its Stop and delete action.
+	const workerReplaced = (session: SidebarSession) => {
+		if (!session.workerBot || !botChatReplaced(session.workerBot, session.path)) return false;
+		setPendingDelete(null);
+		toast({ variant: "error", message: t("bots.chats.deleteFailed") });
+		return true;
+	};
+
 	/**
 	 * A delete a running turn refused (this window's tab, another window's, or a paired device's tab this computer
 	 * runs): one action stops every turn on the session (main answers once their runs ended) and runs the same
 	 * delete again, which the person already confirmed.
 	 */
-	const refuseRunning = (session: SessionInfo) => {
+	const refuseRunning = (session: SidebarSession) => {
 		setPendingDelete(null);
 		toast({
 			variant: "warning",
 			message: t("sidebar.menu.taskRunning"),
 			action: {
 				label: t("sidebar.stopAndDelete"),
-				run: () =>
+				run: () => {
+					if (workerReplaced(session)) return;
 					void window.omp.sessions.stop(session.path, undefined).then(
 						() => confirmDeleteSession(session),
 						error => toastError({ title: t("sidebar.stopFailed"), error }),
-					),
+					);
+				},
 			},
 			durationMs: 15_000,
 		});
 	};
 
-	const confirmDeleteSession = async (session: SessionInfo) => {
+	const confirmDeleteSession = async (session: SidebarSession) => {
+		if (workerReplaced(session)) return;
 		if (botRows.isHome(session.path)) {
 			setPendingDelete(null);
 			return;
@@ -1556,6 +1561,7 @@ export function Sidebar({
 				return;
 			}
 			// Main waits for that tab's omp to exit, then deletes the stored file (session-mutations.ts).
+			if (workerReplaced(session)) return;
 			await deleteSession(session.path, nativeOwner);
 			if (neighbor) refocusRow.current = { key: neighbor, leaving };
 			setPendingDelete(null);
@@ -2458,7 +2464,7 @@ export function Sidebar({
 								anonymized,
 							);
 					})(),
-				remove: then(() => askDeleteSession(session)),
+				remove: then(() => setPendingDelete({ kind: "session", session })),
 				...(targetTab
 					? {
 							openPort: port =>
@@ -2721,7 +2727,8 @@ export function Sidebar({
 									startRename(session, bot);
 								} else if (event.key === "Delete" && deletable) {
 									event.preventDefault();
-									askDeleteSession(session, bot, title);
+									if (bot) chatMenu.askDelete({ bot, path: session.path, title });
+									else setPendingDelete({ kind: "session", session });
 								} else if (
 									(event.key === "ArrowRight" || event.key === "ArrowLeft") &&
 									(summary?.agents.length ?? 0) + opened.length > 0

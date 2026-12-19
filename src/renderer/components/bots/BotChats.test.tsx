@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Bot } from "../../../shared/bots";
+import { codedError } from "../../../shared/ipc-error-codes";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { REMOTE_STATE } from "../../dev-harness/fixture-settings";
 import { I18nProvider, translate } from "../../lib/i18n";
@@ -894,6 +895,74 @@ describe("BotChats row context menu", () => {
 		);
 
 		for (const device of [undefined, "studio"]) {
+			it.each(
+				[true, false].flatMap(registered =>
+					[false, true].flatMap(unrelated =>
+						["closed", "session_running", "refused"].map(phase => ({ registered, unrelated, phase })),
+					),
+				),
+			)(
+				`keeps dev chat actions on ${device ?? "local"} ($phase, registered=$registered, unrelated=$unrelated, d12 #881)`,
+				async ({ registered, unrelated, phase }) => {
+					const file = { ...sessions[1]!, device };
+					const target = {
+						...bot,
+						device,
+						sessions: registered ? bot.sessions : [bot.home!],
+						sessionAliases: unrelated ? { "/s/earlier-home.jsonl": bot.home! } : undefined,
+					};
+					listOnDevice(device, [file]);
+					useTabsStore.setState(({ tabs }) => ({ tabs: tabs.map(tab => ({ ...tab, device })) }));
+					useBotsStore.setState({ state: { bots: [target], items: [] } });
+					const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
+					onTestFinished(() => command.mockRestore());
+					await mount(target);
+					await edit(rowOf(file.title!));
+					await save();
+					const host = device ? [device] : [];
+					expect(window.omp.sessions.rename).toHaveBeenCalledExactlyOnceWith(file.path, "Renamed", ...host);
+					act(() => listOnDevice(device, [{ ...file, title: "Renamed" }]));
+					await rightClick(rowOf("Renamed"));
+					const home = translate("bots.chats.setHome");
+					expect(menuItems().map(each => each.textContent)).toEqual([
+						translate("bots.chats.openChat"),
+						...(registered ? [home] : []),
+						translate("bots.chats.rename"),
+						translate("bots.chats.delete"),
+					]);
+					if (registered) {
+						await choose(home);
+						expect(command).toHaveBeenCalledExactlyOnceWith({ action: "update", id: bot.id, home: file.path });
+						await rightClick(rowOf("Renamed"));
+					} else expect(command).not.toHaveBeenCalled();
+					await choose(translate("bots.chats.delete"));
+					const dialog = document.querySelector('[role="dialog"]');
+					expect(dialog?.querySelector("h2")?.textContent).toBe(translate("bots.chats.deleteTitle"));
+					expect(dialog?.querySelector(".omp-dialog-body")?.textContent).toBe(
+						translate("bots.chats.deleteMessage", { title: "Renamed" }),
+					);
+					if (phase === "closed") act(() => useTabsStore.setState({ tabs: [] }));
+					else if (phase === "refused") closeDeletedSession.mockResolvedValueOnce(false);
+					else deleteRpc.mockRejectedValueOnce(codedError("session_running", "Session is currently running"));
+					await confirmDelete();
+					expect
+						.soft(closeDeletedSession)
+						.toHaveBeenCalledExactlyOnceWith(file.path, phase === "closed" ? undefined : "t-side", {
+							rejectIfBusy: true,
+						});
+					expect(deleteRpc.mock.calls).toEqual(phase === "refused" ? [] : [[file.path, ...host]]);
+					const toasts = useToastStore.getState().toasts;
+					if (phase !== "session_running") expect(toasts).toEqual([]);
+					else
+						expect(toasts).toMatchObject([
+							{
+								variant: "error",
+								title: translate("bots.chats.deleteFailed"),
+								message: translate("ipcError.session_running"),
+							},
+						]);
+				},
+			);
 			it(`keeps actions on the unregistered file after its tab is reused on ${device ?? "local"}`, async () => {
 				const target = { ...bot, device, sessions: [bot.home!] };
 				const file = sessions[1]!;
