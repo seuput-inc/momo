@@ -108,28 +108,39 @@ pub(super) fn ipc_startup_mark(_ctx: IpcContext, args: Vec<Value>) -> Handled {
         .filter(|name| RENDERER_STARTUP_MARKS.contains(name))
         .map(str::to_owned);
     Box::pin(async move {
-        let Some(mark) = mark else {
-            return Ok(None);
-        };
-        let claimed: Option<Claimed> =
-            shell_request("runtime.startupMark", &json!({ "mark": mark })).await?;
-        let Some(Claimed { elapsed }) = claimed else {
-            return Ok(None);
-        };
-        let sample = Mark {
-            written: Vec::new(),
-            mark: mark.clone(),
-            elapsed,
-            details: Map::new(),
-        };
-        let built = mark_report(sample);
-        shell_request::<Value>(
-            "runtime.startupStep",
-            &json!({ "phase": built["phase"], "step": mark, "report": built["report"] }),
-        )
-        .await?;
+        if let Some(mark) = mark {
+            write_mark(mark).await?;
+        }
         Ok(None)
     })
+}
+
+/// A launch milestone the core itself reaches (`omp-ready`). Timing only: a shell that is gone changes nothing.
+pub(crate) async fn mark(name: &str) {
+    if let Err(error) = write_mark(name.to_owned()).await {
+        eprintln!("momo-core: startup mark {name}: {}", error.message);
+    }
+}
+
+/// Write `mark` on the shell's launch clock, unless this launch already did.
+async fn write_mark(mark: String) -> Result<(), Fault> {
+    let claimed: Option<Claimed> =
+        shell_request("runtime.startupMark", &json!({ "mark": mark })).await?;
+    let Some(Claimed { elapsed }) = claimed else {
+        return Ok(());
+    };
+    let built = mark_report(Mark {
+        written: Vec::new(),
+        mark: mark.clone(),
+        elapsed,
+        details: Map::new(),
+    });
+    shell_request::<Value>(
+        "runtime.startupStep",
+        &json!({ "phase": built["phase"], "step": mark, "report": built["report"] }),
+    )
+    .await?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ mod profiles;
 mod remote_accounts;
 pub(crate) mod resources;
 pub(crate) mod rpc;
-mod runtime;
+pub(crate) mod runtime;
 mod shell;
 mod sidecar;
 pub(crate) mod tabs;

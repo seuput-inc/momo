@@ -5,6 +5,7 @@ use crate::hub::{self, Local, LocalFuture, Outcome, call_desktop};
 use crate::server::Fault;
 use serde_json::{Value, json, value::to_raw_value};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const DESKTOP: u64 = 3;
@@ -151,11 +152,14 @@ fn ask(_: u64, question: &str, payload: Value) -> LocalFuture<Result<Value, Faul
                 Ok(Value::Null)
             }
             "ompReady" => {
-                restart_tabs(&["error", "exited"]).await?;
+                let restarted = restart_tabs(&["error", "exited"]);
+                let ((), restarted) =
+                    tokio::join!(crate::ipc::runtime::mark("omp-ready"), restarted);
+                restarted?;
                 Ok(Value::Null)
             }
             "releaseHelpers" => {
-                call_desktop("stats.configurePage", json!({"launch":null,"stopped":true})).await?;
+                call_desktop("stats.configurePage", stats_off()).await?;
                 call_desktop("stats.stop", json!({"id":DESKTOP})).await?;
                 call_desktop("stock.stop", json!({"host":"desktop"})).await
             }
@@ -224,8 +228,32 @@ async fn restart_tabs(statuses: &[&str]) -> Result<(), Fault> {
     Ok(())
 }
 
+/// What the stats page is told when nothing will start it.
+pub(crate) fn stats_off() -> Value {
+    json!({"launch":null,"stopped":true})
+}
+
+/// The stats dashboard is off because no omp account is registered, not because an omp update holds it back.
+static STATS_WAIT_FOR_ACCOUNT: AtomicBool = AtomicBool::new(false);
+
+/// An omp tab is ready, so there is an omp account: a dashboard that was off for want of one starts.
+pub(crate) fn omp_ready() {
+    if STATS_WAIT_FOR_ACCOUNT.load(Ordering::Relaxed)
+        && let Some(tools) = active_instance()
+    {
+        let current = tools.clone();
+        tools.spawn_task(async move {
+            let _ = configure_stats(&current).await;
+        });
+    }
+}
+
 async fn configure_stats(tools: &Tools) -> Result<(), Fault> {
-    if !enabled(tools).await? {
+    let wanted = enabled(tools).await?;
+    STATS_WAIT_FOR_ACCOUNT.store(!wanted, Ordering::Relaxed);
+    if !wanted {
+        // No omp account, so no dashboard is coming: the page says it is off instead of still starting.
+        call_desktop("stats.configurePage", stats_off()).await?;
         return Ok(());
     }
     let Some(bin) = tools

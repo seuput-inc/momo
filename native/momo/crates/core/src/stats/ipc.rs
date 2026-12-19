@@ -282,10 +282,8 @@ mod tests {
                 events: owner.clone(),
             })
         };
-        // Main has settled its omp account check with no installation.
-        configure(json!({"launch":null,"stopped":true}))
-            .await
-            .unwrap();
+        // The omp account check settled without an account to count.
+        configure(crate::tools::stats_off()).await.unwrap();
         assert_eq!(
             fetch("/api/status").await.unwrap(),
             Some(json!({
