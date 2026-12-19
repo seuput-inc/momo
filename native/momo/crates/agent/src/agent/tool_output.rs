@@ -54,7 +54,7 @@ pub fn permits(backend: BackendId, mode: ApprovalMode) -> bool {
 pub fn schema() -> ToolSchema {
     ToolSchema {
         name: TOOL.into(),
-        description: "Read stored command output or shorten a successful Codex code-mode result.\nPass command and the completed exec_command result directly in JS. Tests, builds and lint checks retain errors and warnings. For large rg, grep, cat, git diff, git log and diff results, keep the first in full and link only exact repeats. Send stats=true alone for counts and UTF-8 bytes saved on completed successes submitted to this adapter (>=4096 bytes), with rereads separate. Print result with output replaced by returned text. Keep original on error or empty text. Never paste output into a prompt. To read, send id and optional 1-based start_line and end_line.".into(),
+        description: "Read stored command output or shorten a successful Codex code-mode result.\nPass command and the completed exec_command result directly in JS. Tests, builds and lint checks retain errors and warnings. For large rg, grep, cat, git diff, git log and diff results, keep the first in full and link only exact repeats. Send stats=true alone for counts and UTF-8 bytes saved on submitted successes, including small (<4096 bytes) and complex shell bypasses. Rereads count separately. Print result with output replaced by returned text. Keep original on error or empty text. Never paste output into a prompt. To read, send id and optional 1-based start_line and end_line.".into(),
         input_schema: json!({"type":"object","properties":{
             "stats":{"type":"boolean"},"command":{"type":"string"},"result":{"type":"object","properties":{
                 "exit_code":{"type":"integer"},"output":{"type":"string"}
@@ -72,6 +72,8 @@ enum Kind {
     Review,
     Search,
     File,
+    Small,
+    ComplexShell,
     Other,
 }
 
@@ -86,7 +88,7 @@ fn classify(command: &str) -> Kind {
         _ => command,
     };
     let Some(words) = plain_words(command) else {
-        return Kind::Other;
+        return Kind::ComplexShell;
     };
     let mut words = words.iter().map(String::as_str);
     match (words.next(), words.next()) {
@@ -144,7 +146,7 @@ struct Saved {
 #[derive(Default, Clone)]
 pub struct Archive {
     files: Arc<Mutex<VecDeque<Saved>>>,
-    // No command, output, digest, archive id or per-call rows. The five keys
+    // No command, output, digest, archive id or per-call rows. The fixed keys
     // live only as long as this adapter, independent of file eviction.
     totals: Arc<Mutex<BTreeMap<Kind, Totals>>>,
 }
@@ -167,11 +169,12 @@ impl Archive {
     }
 
     pub async fn shorten(&self, command: &str, output: &str, direct: bool) -> Option<String> {
-        if output.len() < MIN_BYTES {
-            return None;
-        }
-        let kind = classify(command);
-        let replacement = if kind == Kind::Other
+        let kind = if output.len() < MIN_BYTES {
+            Kind::Small
+        } else {
+            classify(command)
+        };
+        let replacement = if matches!(kind, Kind::Small | Kind::ComplexShell | Kind::Other)
             || output.len() > MAX_BYTES
             || output.contains('\0')
             || output.contains("tokens truncated")
@@ -210,6 +213,17 @@ impl Archive {
         let mut files = self.files.relock();
         files.retain(|s| s.expires > Instant::now());
         let count = output.lines().count();
+        // Keep net savings in the returned record even after the adapter expires.
+        // A fixed-width count includes the cost of the receipt itself.
+        let with_receipt = |short: String| {
+            const HEADER: usize = "[saved 000000 B] ".len();
+            const { assert!(MAX_BYTES < 1_000_000) };
+            let size = HEADER + short.len();
+            (size < output.len() && size <= MAX_EXCERPT).then(|| {
+                let saved = output.len() - size;
+                format!("[saved {saved:6} B] {short}")
+            })
+        };
         let instruction = |id: &str| {
             let read = if direct {
                 format!("read_file path={PREFIX}{id}")
@@ -226,7 +240,7 @@ impl Archive {
                     repeat.push_str(line);
                 }
             }
-            return (repeat.len() < output.len() && repeat.len() <= MAX_EXCERPT).then_some(repeat);
+            return with_receipt(repeat);
         }
         let mut random = [0u8; 12];
         crate::sys::random(&mut random).ok()?;
@@ -247,7 +261,8 @@ impl Archive {
         // None tells all three callers to keep the original. Still save it
         // for exact repeats, even when the diff would exceed the excerpt cap.
         let replacement = match kind {
-            Kind::Review | Kind::Search | Kind::File | Kind::Other => None,
+            Kind::Review | Kind::Search | Kind::File => None,
+            Kind::Small | Kind::ComplexShell | Kind::Other => return None,
             Kind::Check => {
                 let mut excerpt = instruction(&id);
                 let mut gap = false;
@@ -263,10 +278,7 @@ impl Archive {
                         gap = true;
                     }
                 }
-                if excerpt.len() >= output.len() || excerpt.len() > MAX_EXCERPT {
-                    return None;
-                }
-                Some(excerpt)
+                Some(with_receipt(excerpt)?)
             }
         };
         let mut file = open().ok()?;
@@ -456,7 +468,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stats_count_only_large_completed_successes_and_charge_rereads_separately() {
+    async fn stats_count_submitted_successes_and_charge_rereads_separately() {
         let archive = Archive::default();
         let raw = "가🐾 private content\n".repeat(300);
         let args =
@@ -471,13 +483,22 @@ mod tests {
         assert!(archive.call(&failed).await.is_none());
         assert!(archive.shorten("cat foo", "small", false).await.is_none());
         assert!(archive.call(&json!({"stats":true,"id":id})).await.is_none());
+        assert!(repeat.starts_with(&format!("[saved {:6} B] ", raw.len() - repeat.len())));
+        let mixed = "한".repeat(1500);
+        assert!(
+            archive
+                .shorten("cargo test && cat file", &mixed, false)
+                .await
+                .is_none()
+        );
         let snapshot = archive.call(&stats).await.unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&snapshot).unwrap(),
             json!({"search":{
                 "calls":2,"inputBytes":raw.len()*2,"shortened":1,"savedBytes":raw.len()-repeat.len(),
                 "reads":1,"readBytes":read.len()
-            }})
+            },"small":{"calls":1,"inputBytes":5,"shortened":0,"savedBytes":0,"reads":0,"readBytes":0},
+            "complexShell":{"calls":1,"inputBytes":4500,"shortened":0,"savedBytes":0,"reads":0,"readBytes":0}})
         );
         assert_eq!(archive.call(&stats).await.unwrap(), snapshot);
         assert_eq!(Archive::default().call(&stats).await.unwrap(), "{}");
@@ -499,6 +520,7 @@ mod tests {
             for _ in 0..2 {
                 let short = archive.shorten(command, &raw, false).await.unwrap();
                 assert!(short.contains("warning: inspect") && short.len() < raw.len());
+                assert!(short.starts_with(&format!("[saved {:6} B] ", raw.len() - short.len())));
             }
         }
         let archive = Archive::default();
