@@ -206,6 +206,12 @@ impl Archive {
             }
         };
         let mut file = open().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .ok()?;
+        }
         file.write_all(output.as_bytes()).ok()?;
         file.flush().ok()?;
         file.rewind().ok()?;
@@ -501,6 +507,23 @@ mod tests {
             .unwrap_or_else(|| raw.clone());
         assert_eq!(fallback, raw);
         assert!(archive.0.relock().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn archive_restricts_an_open_file_even_if_it_started_world_readable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let file = tempfile::tempfile().unwrap();
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        let archive = Archive::default();
+        archive
+            .save(&"line\n".repeat(900), false, Mode::Excerpt, || Ok(file))
+            .unwrap();
+        let files = archive.0.relock();
+        let metadata = files.back().unwrap().file.metadata().unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
     }
 
     #[tokio::test(start_paused = true)]
