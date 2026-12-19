@@ -14,10 +14,11 @@ import { findBotChatTab } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { sessionDisplayTitle } from "../../lib/session-title";
-import { currentBotChat, useBotsStore } from "../../stores/bots";
+import { currentBotChat, editingBotChat, useBotsStore } from "../../stores/bots";
 import { useSummaryMap } from "../../stores/hosted-sessions";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { useTabsStore } from "../../stores/tabs";
+import { toast } from "../../stores/toast";
 import {
 	anchorFromEvent,
 	anchorFromMenuKey,
@@ -46,7 +47,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const tabs = useTabsStore(s => s.tabs);
 	const closedTabs = useTabsStore(s => s.closedTabs);
 	const [query, setQuery] = useState("");
-	const [renaming, setRenaming] = useState<{ path: string; name: string } | null>(null);
+	const [renaming, setRenaming] = useState<{ bot: Bot; path: string; name: string } | null>(null);
+	const editing = editingBotChat(bot, renaming);
 	const { askDelete, deleteDialog } = useBotChatDelete();
 	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
 	const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; path: string | null; title: string } | null>(null);
@@ -80,7 +82,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 							icon: House,
 							onSelect: () => {
 								const target = currentBotChat(bot, listed);
-								if (!target || target.home) return;
+								if (!target) return toast({ variant: "error", message: t("bots.chats.setHomeFailed") });
+								if (target.home) return;
 								void useBotsStore
 									.getState()
 									.command({ action: "update", id: bot.id, home: target.path })
@@ -95,7 +98,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 				icon: Pencil,
 				onSelect: () => {
 					const session = all.find(row => row.path === path);
-					setRenaming({ path, name: session ? sessionDisplayTitle(session, "") : "" });
+					setRenaming({ bot, path, name: session ? sessionDisplayTitle(session, "") : "" });
 				},
 			},
 			{
@@ -149,8 +152,10 @@ export function BotChats({ bot }: { bot: Bot }) {
 				? Date.parse(b.modified) - Date.parse(a.modified)
 				: Number(!!a.modified) - Number(!!b.modified),
 		)
-		.filter(session =>
-			(sessionDisplayTitle(session, "") || t("bots.chats.untitled")).toLocaleLowerCase().includes(needle),
+		.filter(
+			session =>
+				sameSessionPath(editing, session.path, pathOptions) ||
+				(sessionDisplayTitle(session, "") || t("bots.chats.untitled")).toLocaleLowerCase().includes(needle),
 		);
 	return (
 		<div className="flex flex-col gap-2 p-4" data-bot-chats-panel={bot.id}>
@@ -186,21 +191,22 @@ export function BotChats({ bot }: { bot: Bot }) {
 				chats.map(session => {
 					const title = sessionDisplayTitle(session, "") || t("bots.chats.untitled");
 					const tab = findBotChatTab(tabs, bot, session.path, pathOptions);
-					if (renaming?.path === session.path)
+					if (renaming && sameSessionPath(editing, session.path, pathOptions))
 						return (
 							<Input
 								aria-label={t("bots.chats.rename")}
 								autoFocus
 								controlSize="sm"
-								key={session.path}
+								key={renaming.path}
 								onBlur={() => {
 									const name = renaming.name.trim();
 									setRenaming(null);
-									const target = currentBotChat(bot, session.path);
-									if (name && target && !target.home)
-										void renameSession(target.path, name).catch(toastFailure(t("rename.failed")));
+									if (!name) return;
+									const target = currentBotChat(renaming.bot, renaming.path);
+									if (!target || target.home) return toast({ variant: "error", message: t("rename.failed") });
+									void renameSession(target.path, name).catch(toastFailure(t("rename.failed")));
 								}}
-								onChange={event => setRenaming({ path: session.path, name: event.target.value })}
+								onChange={event => setRenaming({ ...renaming, name: event.target.value })}
 								onKeyDown={event => {
 									if (isImeKeyEvent(event)) return;
 									if (event.key === "Escape") setRenaming(null);

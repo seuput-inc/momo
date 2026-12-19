@@ -27,11 +27,13 @@ import { botTree, botTreeFacts } from "./bot-view";
 export function RemoteBotChats({
 	onMenu,
 	renameField,
+	editingPath,
 	bot,
 	selectionOf,
 	homeOnly,
 }: {
 	onMenu: (menu: ChatMenu) => void;
+	editingPath?: string;
 	renameField: (session: SessionInfo, tabId?: string) => ReactNode;
 	bot: Bot;
 	selectionOf: RowSelectionOf;
@@ -63,8 +65,7 @@ export function RemoteBotChats({
 	const render = (session: SessionInfo) => {
 		const tab = findBotChatTab(tabs, bot, session.path, pathOptions);
 		const { selected: active, current } = selectionOf(tab?.id);
-		const rename = renameField(session, tab?.id);
-		if (rename) return rename;
+		if (sameSessionPath(editingPath, session.path, pathOptions)) return renameField(session, tab?.id);
 		return (
 			<ListRow
 				key={session.path}
@@ -112,7 +113,7 @@ export function RemoteBotChats({
 			/>
 			{!homeOnly &&
 				chats.map(chat => (
-					<Fragment key={chat.path}>
+					<Fragment key={sameSessionPath(editingPath, chat.path, pathOptions) ? "bot-rename:" : chat.path}>
 						{chat !== home && render(chat)}
 						{children.has(chat.path) && (
 							<div className="pl-3" data-bot-worker-rows={chat.path}>

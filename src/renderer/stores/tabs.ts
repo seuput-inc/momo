@@ -68,7 +68,7 @@ import type {
 	TabStatus,
 } from "../../shared/ipc-types";
 import { concreteModelId, legacyModelAlias } from "../../shared/model-restore";
-import { isNativeSessionId, isNonFileSessionKey } from "../../shared/native-session";
+import { isNonFileSessionKey } from "../../shared/native-session";
 import { isAgentBranch, pathBaseName } from "../../shared/project-origin";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
 import { findSessionTab, normalizeSessionPathKey, sameSessionPath } from "../../shared/session-path-match";
@@ -179,8 +179,6 @@ export interface SessionTab {
 	lastRun?: IpcTabRunOutcome;
 	/** Main-owned transcript identity, available even before session_info_update. */
 	sessionPath?: string;
-	/** Session IDs seen on this live tab before a handoff. Only the bot list uses these, never the runtime or layout. */
-	previousChatPaths?: readonly string[];
 	sessionId?: string;
 	/** A run completed while this tab was in the background. */
 	unreadDone: boolean;
@@ -718,35 +716,6 @@ function projectAutoTitle(info: IpcTabStatusPayload, previous: SessionTab | unde
 	return sessionChanged || info.title === null ? undefined : previous?.autoTitle;
 }
 
-/** A handoff can pass through a null path and a provisional ID before the bot feed catches up.
- * Keep the most recent ID first. Ordinary switches between stock files and fresh sessions reset it. */
-function previousChatPaths(previous: SessionTab | undefined, info: IpcTabStatusPayload) {
-	if (
-		!previous ||
-		previous.ghost ||
-		previous.placeholder ||
-		previous.unstarted ||
-		info.unstarted ||
-		info.placeholder ||
-		(info.device !== undefined && info.device !== previous.device) ||
-		(info.botChatId && previous.botChatId && info.botChatId !== previous.botChatId)
-	)
-		return;
-	const path = info.sessionPath;
-	const prior = previous.sessionPath;
-	const history = previous.previousChatPaths;
-	if (path === undefined || prior === path) return history;
-	// The change of backend or account can already have arrived with the empty path.
-	if (!prior) return history?.filter(id => id !== path);
-	// Native tabs cannot switch_session to another transcript. Two stock files can be
-	// unrelated, so require a change of backend or account in that case.
-	const switched =
-		(info.backend && !sameValue(info.backend, previous.backend ?? { kind: "omp" })) ||
-		(info.accountId && previous.accountId && info.accountId !== previous.accountId);
-	if (!switched && !isNativeSessionId(prior) && !(path && isNativeSessionId(path))) return;
-	return [prior, ...(history ?? []).filter(id => id !== path && id !== prior)];
-}
-
 /**
  * Project a main-process tab snapshot (GET_TABS entry or TAB_STATUS push) over
  * the renderer's previous entry, keeping local flags (unreadDone,
@@ -761,7 +730,6 @@ function projectSessionTab(
 	const incoming = concreteModelId(info.modelId);
 	const keepModel = !incoming && !sessionChanged && info.accountId && info.accountId === previous?.accountId;
 	const modelId = keepModel ? previous.modelId : incoming;
-	const history = previousChatPaths(previous, info);
 	return {
 		id: info.tabId,
 		cwd: info.cwd || previous?.cwd || "",
@@ -796,7 +764,6 @@ function projectSessionTab(
 		...(info.agentOpened === true || previous?.agentOpened ? { agentOpened: true as const } : {}),
 		lastRun: sessionChanged || info.status === "running" ? undefined : (info.lastRun ?? previous?.lastRun),
 		sessionPath: info.sessionPath === undefined ? previous?.sessionPath : (info.sessionPath ?? undefined),
-		...(history?.length ? { previousChatPaths: history } : {}),
 		sessionId: info.sessionId ?? (sessionChanged ? undefined : previous?.sessionId),
 		unreadDone: sessionChanged ? false : completedInBackground || (previous?.unreadDone ?? false),
 		pendingSessionPath:

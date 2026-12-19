@@ -357,11 +357,12 @@ describe("a paired host's bot's chats", () => {
 			status: "ready",
 			unreadDone: false,
 			sessionPath: "thread_new",
-			previousChatPaths: [old.path],
 			title: "Now",
 		} as const;
-		expect(botTree(ada, [old], { tabs: [tab] }).chats).toMatchObject([
-			{ path: old.path, liveTabId: tab.id, title: tab.title },
+		expect(botTree(ada, [old], { tabs: [tab] }).chats).toHaveLength(2);
+		const moved = { ...ada, sessions: [ada.home!, tab.sessionPath], sessionAliases: { [old.path]: tab.sessionPath } };
+		expect(botTree(moved, [old], { tabs: [tab] }).chats).toMatchObject([
+			{ path: tab.sessionPath, liveTabId: tab.id, title: tab.title },
 		]);
 	});
 

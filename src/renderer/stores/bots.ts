@@ -439,25 +439,31 @@ export function botOfSession(
 		: undefined;
 }
 
-/** Re-read both sources at the time of an action. A registered row that
- * disappeared without a replacement or a witnessed handoff is no longer safe. */
+/** The draft belongs to its bot even when an old file reappears under a project. */
+export function editingBotChat(bot: Bot, edit?: { bot: Bot; path: string } | null) {
+	if (!edit || edit.bot.id !== bot.id || edit.bot.device !== bot.device) return;
+	return registeredBotPath(bot, edit.path, sessionPathOptionsForDevice(bot.device)) ?? edit.path;
+}
+
+/** A tab on A with a host alias A → B can mean either feed-first delivery or a
+ * return to A. Group for display, but never mutate until both sources agree. */
 export function currentBotChat(displayed: Bot, rowPath: string) {
 	const options = sessionPathOptionsForDevice(displayed.device);
 	const known = useBotsStore
 		.getState()
 		.state.bots.find(entry => entry.device === displayed.device && entry.id === displayed.id);
 	const bot = known ?? displayed;
-	const target = botChatTarget(useTabsStore.getState().tabs, bot, rowPath, options);
-	const { tab, path, registered } = target;
-	if (tab && (!tab.sessionPath || tab.unstarted || tab.placeholder || (tab.botChatId && tab.botChatId !== bot.id)))
-		return;
+	const { tabs } = useTabsStore.getState();
+	const { tab, path, registered } = botChatTarget(tabs, bot, rowPath, options);
+	if (!registered && registeredBotPath(displayed, rowPath, options)) return;
+	if (tab && (tab.unstarted || tab.placeholder || (tab.botChatId && tab.botChatId !== bot.id))) return;
 	if (
-		!registered &&
-		registeredBotPath(displayed, rowPath, options) &&
-		!tab?.previousChatPaths?.some(previous => sameSessionPath(previous, rowPath, options))
+		tabs.some(
+			other =>
+				sameSessionPath(botTabPath(bot, other, options), path, options) &&
+				!sameSessionPath(other.sessionPath, path, options),
+		)
 	)
 		return;
-	const groupPath = (tab && botTabPath(bot, tab, options)) ?? registered ?? rowPath;
-	const home = sameSessionPath(bot.home, path, options) || sameSessionPath(bot.home, groupPath, options);
-	return { ...target, bot, home, groupPath, inFeed: !!known };
+	return { path, tab, bot, home: sameSessionPath(bot.home, path, options), inFeed: !!known };
 }

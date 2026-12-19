@@ -10,6 +10,7 @@ import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-lis
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { BotChats } from "./BotChats";
+import { botHandoffs, handoff } from "./test-bot-handoffs";
 import { isChatBusy } from "./use-bot-chat-delete";
 
 function reactProps<T extends object>(node: Element | null): T {
@@ -177,12 +178,12 @@ describe("native chat identity during a switch (#881)", () => {
 		await render(target);
 		expect(titles()).toEqual(["Notes"]);
 		act(() => status(next, "two"));
-		expect(titles()).toEqual(["Notes"]);
+		expect(titles()).toEqual(["Notes", "Notes"]);
 		const moved = { ...target, home: next, sessions: [next, separate] };
 		await render(moved);
 		expect(titles()).toEqual(["Notes"]);
 		act(() => status(first, "one"));
-		expect(titles()).toEqual(["Notes"]);
+		expect(titles()).toEqual(["Notes", "Notes"]);
 		await render(target);
 		expect(titles()).toEqual(["Notes"]);
 		// Two explicitly registered conversations always win over an earlier change on the same tab.
@@ -204,60 +205,62 @@ describe("native chat identity during a switch (#881)", () => {
 				.getState()
 				.applyTabStatus({ ...tab, device, tabId: tab.id, sessionPath: next, title: "Proposal" }),
 		);
-		expect(titles()).toEqual([untitled(), "Proposal"]);
+		expect(titles()).toEqual(["Proposal", untitled(), untitled()]);
 		await render({ ...target, sessions: [first, next, separate] });
 		expect(titles()).toEqual([untitled(), "Proposal"]);
 	});
 
 	it.each([undefined, "desk"])(
-		"does not turn a provisional ID into an extra chat when both IDs arrive on %s",
+		"preserves co-listed provisional and confirmed IDs until the host links them on %s",
 		async device => {
 			const pending = "momo-pending-switch";
 			const manual = "momo-pending-separate";
 			const target = { ...native, device, sessions: [first, pending, next, manual] };
 			useTabsStore.setState({ tabs: [{ ...tab, device, sessionPath: pending }] });
 			await render(target);
-			// No evidence yet. The two empty sessions are independent.
-			expect(titles()).toHaveLength(3);
 			act(() =>
 				useTabsStore
 					.getState()
 					.applyTabStatus({ ...tab, tabId: tab.id, device, sessionPath: next, title: "Confirmed" }),
 			);
+			expect(titles()).toEqual([untitled(), "Confirmed", untitled()]);
+			await render({ ...target, sessions: [first, next, manual], sessionAliases: { [pending]: next } });
 			expect(titles()).toEqual([untitled(), "Confirmed"]);
-			await render({ ...target, home: pending });
-			expect(titles()).toEqual([untitled(), untitled()]);
-			await render({ ...target, home: next });
-			expect(titles()).toEqual([untitled(), untitled()]);
 		},
 	);
 
-	it.each([undefined, "desk"])("keeps the same Home across a file and a native backend on %s", async device => {
-		const stock = "/s/stock.jsonl";
-		const target = { ...native, device, home: stock, sessions: [stock, separate] };
-		useTabsStore.setState({ tabs: [{ ...tab, device, sessionPath: stock, backend: { kind: "omp" } }] });
-		await render(target);
-		act(() =>
-			useTabsStore.getState().applyTabStatus({
-				...tab,
-				tabId: tab.id,
-				device,
-				sessionPath: first,
-				accountId: "two",
-				backend: { kind: "provider_cli", provider: "codex" },
-			}),
-		);
-		expect(titles()).toEqual([untitled()]);
-		await render({ ...native, device });
-		act(() =>
-			useTabsStore
-				.getState()
-				.applyTabStatus({ ...tab, tabId: tab.id, device, sessionPath: stock, backend: { kind: "omp" } }),
-		);
-		expect(titles()).toEqual([untitled()]);
-	});
+	it.each([undefined, "desk"])(
+		"keeps both IDs until Home catches up across a file and a native backend on %s",
+		async device => {
+			const stock = "/s/stock.jsonl";
+			const target = { ...native, device, home: stock, sessions: [stock, separate] };
+			useTabsStore.setState({ tabs: [{ ...tab, device, sessionPath: stock, backend: { kind: "omp" } }] });
+			await render(target);
+			act(() =>
+				useTabsStore.getState().applyTabStatus({
+					...tab,
+					tabId: tab.id,
+					device,
+					sessionPath: first,
+					accountId: "two",
+					backend: { kind: "provider_cli", provider: "codex" },
+				}),
+			);
+			expect(titles()).toEqual([untitled(), untitled()]);
+			await render({ ...native, device });
+			expect(titles()).toEqual([untitled()]);
+			act(() =>
+				useTabsStore
+					.getState()
+					.applyTabStatus({ ...tab, tabId: tab.id, device, sessionPath: stock, backend: { kind: "omp" } }),
+			);
+			expect(titles()).toEqual([untitled(), untitled()]);
+			await render(target);
+			expect(titles()).toEqual([untitled()]);
+		},
+	);
 
-	it("keeps a handoff through a missing path and lets a normal file switch stand alone", async () => {
+	it("does not infer a replacement through a missing path or a file switch", async () => {
 		const file = "/s/stock.jsonl";
 		const target = { ...native, home: file, sessions: [file, separate] };
 		useTabsStore.setState({ tabs: [{ ...tab, sessionPath: file, backend: { kind: "omp" } }] });
@@ -271,11 +274,12 @@ describe("native chat identity during a switch (#881)", () => {
 		const cli = { kind: "provider_cli", provider: "codex" } as const;
 		change(null, "two", cli);
 		change(first, "two", cli);
-		expect(titles()).toEqual([untitled()]);
+		expect(titles()).toEqual(["Live", untitled()]);
 		await render(native);
+		expect(titles()).toEqual([untitled()]);
 		change(null, "one", { kind: "omp" });
 		change(file, "one", { kind: "omp" });
-		expect(titles()).toEqual([untitled()]);
+		expect(titles()).toEqual(["Live", untitled()]);
 		await render(target);
 		change("/s/other.jsonl", "one", { kind: "omp" });
 		expect(titles()).toEqual(["Live", untitled()]);
@@ -313,12 +317,17 @@ describe("native chat identity during a switch (#881)", () => {
 		},
 	);
 
-	it("keeps the busy guard on the registered row while a running tab changes ID", () => {
+	it("applies the busy guard to the running ID and only its host-confirmed aliases", () => {
 		useBotsStore.setState({ state: { bots: [native], items: [] } });
 		useTabsStore.setState({ tabs: [{ ...tab, sessionPath: separate }] });
 		useTabsStore
 			.getState()
 			.applyTabStatus({ ...tab, tabId: tab.id, sessionPath: next, accountId: "two", status: "running" });
+		expect(isChatBusy(separate, undefined)).toBe(false);
+		expect(isChatBusy(next, undefined)).toBe(true);
+		useBotsStore.setState({
+			state: { bots: [{ ...native, sessions: [first, next], sessionAliases: { [separate]: next } }], items: [] },
+		});
 		expect(isChatBusy(separate, undefined)).toBe(true);
 		expect(isChatBusy(first, undefined)).toBe(false);
 	});
@@ -649,28 +658,149 @@ describe("BotChats row context menu", () => {
 				kind: "agent",
 				status: "ready",
 				unreadDone: false,
-				title: "Changing",
+				title: "Switching",
 				...(moved
-					? { sessionPath: current, previousChatPaths: [old], backend, resumeHandle }
+					? { sessionPath: current, backend, resumeHandle }
 					: { sessionPath: old, backend: { kind: "omp" } }),
 			};
 			useTabsStore.setState({ tabs: [tab] });
 			useBotsStore.setState({ state: { bots: [target], items: [] } });
 			return target;
 		}
-		const chat = () => rowOf("Changing");
-		async function ask() {
-			await rightClick(chat());
+		const chat = () => rowOf("Switching");
+		async function ask(row = chat()) {
+			await rightClick(row);
 			await choose(translate("bots.chats.delete"));
 		}
+		const field = () => document.querySelector(`input[aria-label="${translate("bots.chats.rename")}"]`);
+		async function edit(row = chat()) {
+			await rightClick(row);
+			await choose(translate("bots.chats.rename"));
+			act(() =>
+				reactProps<{ onChange: (e: { target: { value: string } }) => void }>(field()).onChange({
+					target: { value: "Renamed" },
+				}),
+			);
+		}
+		async function save() {
+			await act(async () => reactProps<{ onBlur: () => void }>(field()).onBlur());
+		}
+
+		it("never deletes an independent chat after a missed unstarted status and a resync (review #881)", async () => {
+			const a = "thread_unregistered";
+			const target = { ...bot, sessions: [bot.home!] };
+			const tab = {
+				id: "resync",
+				cwd: bot.folder,
+				status: "ready",
+				kind: "agent",
+				unreadDone: false,
+				title: "Switching",
+				sessionPath: a,
+			} as const;
+			useTabsStore.setState({ tabs: [tab] });
+			await mount(target);
+			await ask();
+			Reflect.set(window.omp, "tabs", { setActive: async () => true });
+			await act(async () => {
+				await useTabsStore.getState().reconcileTabs({
+					resync: true,
+					snapshot: {
+						pushesBefore: Number.MAX_SAFE_INTEGER,
+						listed: [{ ...tab, tabId: tab.id, sessionPath: current }],
+					},
+				});
+			});
+			expect(useTabsStore.getState().tabs[0]?.sessionPath).toBe(current);
+			await confirmDelete();
+			expect.soft(deleteRpc).not.toHaveBeenCalled();
+			expect.soft(closeDeletedSession).not.toHaveBeenCalled();
+			expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
+		});
+
+		it("does not send a rename to a stale alias after returning to A (review #881)", async () => {
+			await mount(setup(undefined, "feed"));
+			await edit();
+			await save();
+			expect(window.omp.sessions.rename).not.toHaveBeenCalled();
+			expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("rename.failed"));
+		});
+
+		it("keeps the bot page input through a confirmed handoff (review #881)", async () => {
+			await mount(setup(undefined, "before"));
+			await edit();
+			const input = field();
+			await act(async () => {
+				const target = setup(undefined, "settled");
+				root.render(
+					<I18nProvider>
+						<BotChats bot={target} />
+					</I18nProvider>,
+				);
+			});
+			expect(field() === input).toBe(true);
+			expect(field()?.getAttribute("value")).toBe("Renamed");
+			await save();
+			expect(window.omp.sessions.rename).toHaveBeenCalledExactlyOnceWith(current, "Renamed");
+		});
+
+		it.each(["before", "during"])("reports an interrupted deletion %s release (review #881)", async phase => {
+			await mount(setup(undefined, "settled"));
+			await ask();
+			if (phase === "before") act(() => useTabsStore.setState({ tabs: [] }));
+			else
+				closeDeletedSession.mockImplementation(async () => {
+					setup(undefined, "before");
+					useTabsStore.setState({ tabs: [] });
+					return true;
+				});
+			await confirmDelete();
+			expect(deleteRpc).not.toHaveBeenCalled();
+			expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
+		});
+
 		for (const device of [undefined, "studio"]) {
+			it(`keeps actions on the unregistered file after its tab is reused on ${device ?? "local"}`, async () => {
+				const target = { ...bot, device, sessions: [bot.home!] };
+				const file = sessions[1]!;
+				const tab = {
+					id: "reuse",
+					cwd: bot.folder,
+					device,
+					kind: "agent",
+					status: "ready",
+					unreadDone: false,
+					sessionPath: file.path,
+				} as const;
+				useTabsStore.setState({ tabs: [tab] });
+				await mount(target);
+				act(() =>
+					useTabsStore
+						.getState()
+						.applyTabStatus({ ...tab, tabId: tab.id, sessionPath: current, title: "Switching" }),
+				);
+				expect(chat()).toBeDefined();
+				const oldRow = () => rowOf(file.title!);
+				expect(oldRow()).toBeDefined();
+				await edit(oldRow());
+				await save();
+				expect(window.omp.sessions.rename).toHaveBeenCalledExactlyOnceWith(
+					file.path,
+					"Renamed",
+					...(device ? [device] : []),
+				);
+				await ask(rowOf("Renamed") ?? oldRow());
+				await confirmDelete();
+				expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(file.path, undefined, { rejectIfBusy: true });
+				expect(deleteRpc.mock.calls).toEqual([[file.path, ...(device ? [device] : [])]]);
+			});
 			it(`uses a replacement tab only when the host confirms the handoff on ${device ?? "local"}`, async () => {
 				await mount(setup(device, "before"));
 				await ask();
 				act(() => {
 					setup(device, "settled");
 					useTabsStore.setState(({ tabs }) => ({
-						tabs: tabs.map(tab => ({ ...tab, id: "replacement", previousChatPaths: undefined })),
+						tabs: tabs.map(tab => ({ ...tab, id: "replacement" })),
 					}));
 				});
 				await confirmDelete();
@@ -678,17 +808,13 @@ describe("BotChats row context menu", () => {
 				expect(deleteRpc).toHaveBeenCalledExactlyOnceWith(current, device, { backend, resumeHandle });
 			});
 
-			it(`protects the grouped Home if the tab disappears during release on ${device ?? "local"}`, async () => {
-				const target = setup(device, "tab");
-				await mount(target);
+			it(`reports a refused tab close on ${device ?? "local"}`, async () => {
+				await mount(setup(device, "settled"));
 				await ask();
-				closeDeletedSession.mockImplementation(async () => {
-					useTabsStore.setState({ tabs: [] });
-					useBotsStore.setState({ state: { bots: [{ ...target, home: old }], items: [] } });
-					return true;
-				});
+				closeDeletedSession.mockResolvedValue(false);
 				await confirmDelete();
 				expect(deleteRpc).not.toHaveBeenCalled();
+				expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
 			});
 
 			it.each(["home", "busy", "redirected"] as const)(
@@ -736,38 +862,45 @@ describe("BotChats row context menu", () => {
 				expect(deleteRpc.mock.calls).toEqual([[current, ...(device ? [device] : [])]]);
 			});
 
-			it.each(["tab", "feed", "settled"] as const)(
-				`targets the current chat for rename, home and delete (%s first, ${device ?? "local"})`,
-				async phase => {
-					const target = setup(device, phase);
+			it.each(botHandoffs)(
+				`targets only the displayed chat for rename, home and delete ($phase, aliases=$aliases, ${device ?? "local"})`,
+				async state => {
+					const { tab, target, owner, apply } = handoff({ ...bot, device }, state);
+					const { live, listed, blocked } = state;
+					apply();
 					const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
 					try {
 						await mount(target);
 						await rightClick(chat());
-						await choose(translate("bots.chats.setHome"));
-						expect.soft(command).toHaveBeenCalledExactlyOnceWith({ action: "update", id: bot.id, home: current });
-						await rightClick(chat());
-						await choose(translate("bots.chats.rename"));
-						const field = () => document.querySelector(`input[aria-label="${translate("bots.chats.rename")}"]`);
-						act(() =>
-							reactProps<{ onChange: (e: { target: { value: string } }) => void }>(field()).onChange({
-								target: { value: "Renamed" },
-							}),
-						);
-						await act(async () => reactProps<{ onBlur: () => void }>(field()).onBlur());
-						expect
-							.soft(window.omp.sessions.rename)
-							.toHaveBeenCalledExactlyOnceWith(current, "Renamed", ...(device ? [device] : []));
+						const home = translate("bots.chats.setHome");
+						if (live === listed || blocked) await choose(home);
+						else expect(item(home)).toBeUndefined();
+						if (live === listed)
+							expect(command).toHaveBeenCalledExactlyOnceWith({ action: "update", id: bot.id, home: live });
+						else expect(command).not.toHaveBeenCalled();
+						if (blocked)
+							expect(useToastStore.getState().toasts.at(-1)?.message).toBe(
+								translate("bots.chats.setHomeFailed"),
+							);
+						await edit();
+						await save();
+						if (blocked) expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("rename.failed"));
 						await ask();
-						await confirmDelete();
-						expect
-							.soft(closeDeletedSession)
-							.toHaveBeenCalledExactlyOnceWith(current, "switch", { rejectIfBusy: true });
-						expect(deleteRpc.mock.calls).toEqual([
-							phase === "feed"
-								? [current, ...(device ? [device] : [])]
-								: [current, device, { backend, resumeHandle }],
-						]);
+						if (blocked) {
+							expect(window.omp.sessions.rename).not.toHaveBeenCalled();
+							expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
+							expect(closeDeletedSession).not.toHaveBeenCalled();
+							expect(deleteRpc).not.toHaveBeenCalled();
+						} else {
+							expect(window.omp.sessions.rename).toHaveBeenCalledExactlyOnceWith(
+								live,
+								"Renamed",
+								...(device ? [device] : []),
+							);
+							await confirmDelete();
+							expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(live, tab.id, { rejectIfBusy: true });
+							expect(deleteRpc.mock.calls).toEqual([[live, device, owner]]);
+						}
 					} finally {
 						command.mockRestore();
 					}
@@ -782,12 +915,7 @@ describe("BotChats row context menu", () => {
 						const target = setup(device, phase === "feed" ? "feed" : phase === "tab" ? "tab" : "settled");
 						if (phase === "unknown" || phase === "unrelated") {
 							useBotsStore.setState({ state: { bots: [{ ...target, sessionAliases: undefined }], items: [] } });
-							useTabsStore.setState({
-								tabs:
-									phase === "unknown"
-										? []
-										: useTabsStore.getState().tabs.map(tab => ({ ...tab, previousChatPaths: undefined })),
-							});
+							if (phase === "unknown") useTabsStore.setState({ tabs: [] });
 						}
 						if (phase === "busy")
 							useTabsStore.setState(({ tabs }) => ({ tabs: tabs.map(tab => ({ ...tab, status: "running" })) }));
@@ -799,15 +927,11 @@ describe("BotChats row context menu", () => {
 							}));
 					});
 					await confirmDelete();
-					if (phase === "tab" || phase === "settled" || phase === "feed") {
+					if (phase === "settled") {
 						expect(closeDeletedSession).toHaveBeenCalledExactlyOnceWith(current, "switch", {
 							rejectIfBusy: true,
 						});
-						expect(deleteRpc.mock.calls).toEqual([
-							phase === "feed"
-								? [current, ...(device ? [device] : [])]
-								: [current, device, { backend, resumeHandle }],
-						]);
+						expect(deleteRpc.mock.calls).toEqual([[current, device, { backend, resumeHandle }]]);
 					} else {
 						expect(closeDeletedSession).not.toHaveBeenCalled();
 						expect(deleteRpc).not.toHaveBeenCalled();

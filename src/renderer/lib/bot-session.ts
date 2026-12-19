@@ -37,10 +37,8 @@ export function registeredBotPath(bot: Registry, path: string, options?: Session
 	);
 }
 
-/** A tab may change ID before its bot's feed. Project it under the ID the feed still
- * lists. An independently registered current ID always has its own row. */
+/** Only the host can link different reopen IDs. A tab can be reused for a new chat between snapshots. */
 export function botTabPath(bot: BotIdentity, tab: SessionTab, options?: SessionPathMatchOptions): string | undefined {
-	const path = tab.sessionPath;
 	if (
 		tab.device !== bot.device ||
 		tab.ghost ||
@@ -48,20 +46,9 @@ export function botTabPath(bot: BotIdentity, tab: SessionTab, options?: SessionP
 		tab.unstarted ||
 		(tab.botChatId && tab.botChatId !== bot.id)
 	)
-		return path;
-	if (!path && tab.sessionId && isNativeSessionId(tab.sessionId)) {
-		const registered = registeredBotPath(bot, tab.sessionId, options);
-		if (registered) return registered;
-	}
-	if (!tab.previousChatPaths) return path && (replacementChat(bot, path, options) ?? path);
-	// A feed can briefly list both a provisional Home and the confirmed ID that
-	// replaced it on this tab. Home has a dedicated row until the feed moves it.
-	if (bot.home?.startsWith("momo-pending-") && tab.previousChatPaths.includes(bot.home)) return bot.home;
-	for (const candidate of [path, ...tab.previousChatPaths]) {
-		const registered = candidate && registeredBotPath(bot, candidate, options);
-		if (registered) return registered;
-	}
-	return path;
+		return;
+	if (tab.sessionPath) return replacementChat(bot, tab.sessionPath, options) ?? tab.sessionPath;
+	if (tab.sessionId && isNativeSessionId(tab.sessionId)) return registeredBotPath(bot, tab.sessionId, options);
 }
 
 export function findBotChatTab(
@@ -73,16 +60,10 @@ export function findBotChatTab(
 	if (!path) return;
 	return (
 		findSessionTab(tabs, path, bot.device, options) ??
-		tabs.find(
-			tab =>
-				!tab.ghost && tab.device === bot.device && sameSessionPath(botTabPath(bot, tab, options), path, options),
-		)
+		tabs.find(tab => sameSessionPath(botTabPath(bot, tab, options), path, options))
 	);
 }
 
-/** The list may group a live B under A until the feed catches up. Only the
- * action target goes to IPC. Conversely, a host replacement B beats a stale
- * tab still on A. Never send A's native resume handle with B. */
 export function botChatTarget(
 	tabs: readonly SessionTab[],
 	bot: BotIdentity,
@@ -90,19 +71,6 @@ export function botChatTarget(
 	options?: SessionPathMatchOptions,
 ) {
 	const registered = registeredBotPath(bot, rowPath, options);
-	const listed = registered ?? rowPath;
-	const tab =
-		findBotChatTab(tabs, bot, listed, options) ??
-		(!registered
-			? tabs.find(
-					candidate =>
-						!candidate.ghost &&
-						candidate.device === bot.device &&
-						(!candidate.botChatId || candidate.botChatId === bot.id) &&
-						candidate.previousChatPaths?.some(prior => sameSessionPath(prior, rowPath, options)),
-				)
-			: undefined);
-	const live = tab?.sessionPath;
-	const path = live ? (registeredBotPath(bot, live, options) ?? live) : listed;
-	return { path, tab, registered, ownsPath: sameSessionPath(path, live, options) };
+	const path = registered ?? rowPath;
+	return { path, registered, tab: findBotChatTab(tabs, bot, path, options) };
 }

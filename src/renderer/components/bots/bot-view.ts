@@ -588,7 +588,6 @@ function botChatPaths(bot: Bot, owners: BotRowOwners, facts: BotTreeFacts) {
 		if (current) replaced.set(key(old), current);
 	}
 	for (const tab of facts.tabs ?? []) {
-		if (tab.device !== bot.device || tab.ghost || tab.placeholder || tab.unstarted) continue;
 		const path = botTabPath(bot, tab, options);
 		if (!path) continue;
 		if (
@@ -597,20 +596,8 @@ function botChatPaths(bot: Bot, owners: BotRowOwners, facts: BotTreeFacts) {
 		)
 			continue;
 		if (path !== tab.sessionPath) byTab.set(tab.id, path);
-		if (tab.sessionPath && path !== tab.sessionPath) replaced.set(key(tab.sessionPath), path);
-		if (owners.chats.has(key(path)) && (!tab.botChatId || tab.botChatId === bot.id)) {
-			for (const prior of tab.previousChatPaths ?? []) {
-				if (
-					!owners.chats.has(key(prior)) ||
-					(prior.startsWith("momo-pending-") && prior !== bot.home && !path.startsWith("momo-pending-"))
-				) {
-					replaced.set(key(prior), path);
-				}
-			}
-		}
 		live.set(key(path), tab);
 	}
-	for (const path of live.keys()) replaced.delete(path);
 	const closedTitles = new Map<string, string>();
 	for (const closed of facts.closedTabs ?? []) {
 		if (closed.device !== bot.device || !closed.title) continue;

@@ -71,6 +71,7 @@ import { flush, requestFrame } from "../../../test-support/clock";
 import { setWebPwa, type WebPwa } from "../../../web/pwa";
 import * as web from "../../../web/runtime";
 import type { WsConnectionState } from "../../../web/ws-transport";
+import { botHandoffs, handoff } from "../../bots/test-bot-handoffs";
 import { shouldSuppressTranscriptContextMenu } from "../../chat/ChatStream";
 import { loadSidebar } from "../sidebar-chunk";
 import { TabHousekeeping } from "../TabHousekeeping";
@@ -4792,6 +4793,43 @@ describe("Sidebar device sections", () => {
 			]);
 		});
 
+		it.each([false, true])(
+			"keeps the draft on the bot row through a confirmed handoff (paired=%s, review #881)",
+			async paired => {
+				const { w, omp } = await openAda(paired);
+				const ada = w.bots[0]!,
+					old = w.botRows[1]!,
+					current = "thread_current";
+				await rightClick(rowFor(old.title!), 55, 76);
+				await fire(menuItem(translate("sidebar.rename")), "onClick");
+				const field = () => container.querySelector('[data-bot-chats="ada"] input');
+				const input = field()!;
+				expect(input).toBeTruthy();
+				act(() =>
+					reactProps<{ onChange: (e: { target: { value: string } }) => void }>(input).onChange({
+						target: { value: "Draft" },
+					}),
+				);
+				act(() => {
+					useTabsStore.setState(({ tabs }) => ({
+						tabs: tabs.map(tab => (tab.id === "t-bot-open" ? { ...tab, sessionPath: current } : tab)),
+					}));
+					useBotsStore.setState({
+						state: {
+							bots: [{ ...ada, sessions: [ada.home!, current], sessionAliases: { [old.path]: current } }],
+							items: [],
+						},
+					});
+				});
+				expect(field() === input).toBe(true);
+				expect(field()?.getAttribute("value")).toBe("Draft");
+				await commitRenameInput("Draft", "Saved");
+				expect(omp.sessions.rename.mock.calls).toEqual([
+					paired ? [current, "Saved", ada.device] : [current, "Saved"],
+				]);
+			},
+		);
+
 		for (const paired of [false, true]) {
 			it.each(["tab", "feed", "settled"])(
 				`closes the live tab with the old file still listed (%s, ${paired ? "paired" : "local"}) (#881)`,
@@ -4812,12 +4850,12 @@ describe("Sidebar device sections", () => {
 							useTabsStore.setState(({ tabs }) => ({
 								tabs: tabs.map(tab =>
 									tab.id === "t-bot-open"
-										? { ...tab, sessionPath: path, title: prev.title!, previousChatPaths: [prev.path] }
+										? { ...tab, sessionPath: path, title: phase === "tab" ? "Live" : prev.title! }
 										: tab,
 								),
 							}));
 					});
-					await rightClick(rowFor(prev.title!), 55, 76);
+					await rightClick(rowFor(phase === "tab" ? "Live" : prev.title!), 55, 76);
 					expect(menuItemLabels()).toContain(translate("sidebar.menu.closeSession"));
 					await fire(menuItem(translate("sidebar.menu.closeSession")), "onClick");
 					expect(omp.tabs.close).toHaveBeenCalledWith("t-bot-open", undefined, { rejectIfBusy: true });
@@ -4825,41 +4863,39 @@ describe("Sidebar device sections", () => {
 				},
 			);
 
-			it.each(["tab", "feed", "settled"])(
-				`routes the %s-first bot row menu on ${paired ? "the peer" : "this computer"} (#881)`,
-				async phase => {
+			it(`does not close a reused tab from the old bot menu (paired=${paired}, review #881)`, async () => {
+				const { w } = await openAda(paired);
+				const ada = w.bots[0]!;
+				const tab = {
+					id: "reuse",
+					cwd: ada.folder,
+					device: ada.device,
+					sessionPath: "thread_old",
+					title: "Old lane",
+					kind: "agent",
+					status: "ready",
+					unreadDone: false,
+				} as const;
+				act(() => useTabsStore.setState(({ tabs }) => ({ tabs: [...tabs, tab] })));
+				await rightClick(rowFor(tab.title), 55, 76);
+				expect(menuItemLabels()).toContain(translate("sidebar.menu.closeSession"));
+				act(() =>
+					useTabsStore.setState(({ tabs }) => ({
+						tabs: tabs.map(row =>
+							row.id === tab.id ? { ...tab, sessionPath: "thread_new", title: "New lane" } : row,
+						),
+					})),
+				);
+				expect(menuItemLabels()).not.toContain(translate("sidebar.menu.closeSession"));
+			});
+			it.each(botHandoffs)(
+				`routes the bot row on ${paired ? "the peer" : "this computer"} ($phase, aliases=$aliases) (#881)`,
+				async state => {
 					const { w, omp } = await openAda(paired);
-					const ada = w.bots[0]!;
-					const device = ada.device;
-					const old = "/s/prior.jsonl",
-						current = "thread_current";
-					const backend = { kind: "provider_cli", provider: "codex" } as const;
-					const resumeHandle = { backend, nativeId: current };
-					const target = {
-						...ada,
-						sessions: [...ada.sessions, phase === "tab" ? old : current],
-						...(phase !== "tab" && { sessionAliases: { [old]: current } }),
-					};
-					act(() => {
-						useBotsStore.setState({ state: { bots: [target], items: [] } });
-						useTabsStore.setState(({ tabs }) => ({
-							tabs: [
-								...tabs,
-								{
-									id: "handoff",
-									device,
-									kind: "agent",
-									status: "ready",
-									unreadDone: false,
-									title: "Switching",
-									cwd: ada.folder,
-									...(phase === "feed"
-										? { sessionPath: old }
-										: { sessionPath: current, previousChatPaths: [old], backend, resumeHandle }),
-								},
-							],
-						}));
-					});
+					const { apply, target, owner } = handoff(w.bots[0]!, state);
+					const { device } = target;
+					const { live, blocked } = state;
+					act(apply);
 					const copy = stubClipboard();
 					const row = () => rowFor("Switching");
 					expect(row().hasAttribute("data-pickable")).toBe(false);
@@ -4887,11 +4923,19 @@ describe("Sidebar device sections", () => {
 					await rightClick(row(), 55, 76);
 					await fire(menuItem(translate("sidebar.rename")), "onClick");
 					await commitRenameInput("Switching", "Renamed");
-					expect
-						.soft(omp.sessions.rename.mock.calls)
-						.toEqual([paired ? [current, "Renamed", device] : [current, "Renamed"]]);
+					expect(omp.sessions.rename.mock.calls).toEqual(
+						blocked ? [] : [paired ? [live, "Renamed", device] : [live, "Renamed"]],
+					);
+					if (blocked)
+						expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("sidebar.renameFailed"));
 					await rightClick(row(), 55, 76);
 					await fire(menuItem(translate("common.delete")), "onClick");
+					if (blocked) {
+						expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.chats.deleteFailed"));
+						expect(omp.tabs.close).not.toHaveBeenCalled();
+						expect(omp.sessions.delete).not.toHaveBeenCalled();
+						return;
+					}
 					await fire(
 						[...document.body.querySelectorAll('[role="dialog"] button')].find(
 							button => button.textContent === translate("bots.chats.delete"),
@@ -4899,11 +4943,7 @@ describe("Sidebar device sections", () => {
 						"onClick",
 					);
 					expect.soft(omp.tabs.close).toHaveBeenCalledWith("handoff", undefined, { rejectIfBusy: true });
-					expect(omp.sessions.delete.mock.calls).toEqual([
-						phase === "feed"
-							? [current, ...(device ? [device] : [])]
-							: [current, device, { backend, resumeHandle }],
-					]);
+					expect(omp.sessions.delete.mock.calls).toEqual([[live, device, owner]]);
 				},
 			);
 		}
@@ -5003,7 +5043,7 @@ describe("Sidebar device sections", () => {
 			expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
 		});
 
-		it("does not add a tab: row during a native bot switch and keeps an unrelated unsaved chat (#881)", async () => {
+		it("uses a known native ID for an empty path and keeps an unrelated unsaved chat (#881)", async () => {
 			const { bot } = await nativeBotList();
 			const tab = {
 				id: "moving",
@@ -5023,8 +5063,16 @@ describe("Sidebar device sections", () => {
 				[...container.querySelectorAll('[data-bot-chats="ada"] [data-session-path]')].map(row =>
 					row.getAttribute("data-session-path"),
 				);
+			act(() => useTabsStore.getState().applyTabStatus({ ...tab, tabId: tab.id, sessionPath: null }));
+			expect(paths().sort()).toEqual(["tab:fresh", "tab:moving", "thread_side"]);
 			act(() =>
-				useTabsStore.getState().applyTabStatus({ ...tab, tabId: tab.id, accountId: "two", sessionPath: null }),
+				useTabsStore.getState().applyTabStatus({
+					...tab,
+					tabId: tab.id,
+					accountId: "two",
+					sessionPath: null,
+					sessionId: "thread_side",
+				}),
 			);
 			expect(paths().sort()).toEqual(["tab:fresh", "thread_side"]);
 			act(() =>
@@ -5032,7 +5080,18 @@ describe("Sidebar device sections", () => {
 					.getState()
 					.applyTabStatus({ ...tab, tabId: tab.id, accountId: "two", sessionPath: "thread_next" }),
 			);
-			expect(paths().sort()).toEqual(["tab:fresh", "thread_side"]);
+			expect(paths().sort()).toEqual(["tab:fresh", "thread_next", "thread_side"]);
+			act(() =>
+				useBotsStore.setState({
+					state: {
+						bots: [
+							{ ...bot, sessions: [bot.home!, "thread_next"], sessionAliases: { thread_side: "thread_next" } },
+						],
+						items: [],
+					},
+				}),
+			);
+			expect(paths().sort()).toEqual(["tab:fresh", "thread_next"]);
 		});
 
 		it("keeps a live Direct API bot chat and its working and approval badges in Bots with an owner catalog", async () => {

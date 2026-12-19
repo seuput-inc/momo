@@ -45,20 +45,21 @@ interface Target {
 export function useBotChatDelete() {
 	const t = useT();
 	const [target, setTarget] = useState<(Target & { tabId?: string; inFeed: boolean }) | null>(null);
+	const failed = () => toast({ variant: "error", message: t("bots.chats.deleteFailed") });
 	const askDelete = (row: Target) => {
 		const current = currentBotChat(row.bot, row.path);
-		if (current)
-			setTarget({ ...row, bot: current.bot, path: current.path, tabId: current.tab?.id, inFeed: current.inFeed });
+		if (!current) return failed();
+		setTarget({ ...row, bot: current.bot, path: current.path, tabId: current.tab?.id, inFeed: current.inFeed });
 	};
 	const remove = async (asked: NonNullable<typeof target>) => {
 		const current = currentBotChat(asked.bot, asked.path);
-		if (!current || (asked.inFeed && !current.inFeed)) return;
-		const { bot, path, tab, ownsPath, groupPath } = current;
+		if (!current || (asked.inFeed && !current.inFeed)) return failed();
+		const { bot, path, tab } = current;
 		const { device } = bot;
 		const options = sessionPathOptionsForDevice(device);
 		if (asked.tabId && tab?.id !== asked.tabId) {
 			const replacement = replacementChat(bot, asked.path, options);
-			if (!ownsPath || !sameSessionPath(path, replacement, options)) return;
+			if (!tab || !sameSessionPath(path, replacement, options)) return failed();
 		}
 		const warnHome = () => toast({ variant: "warning", message: t("bots.chats.homeStays") });
 		const warnBusy = () => toast({ variant: "warning", message: t("bots.chats.running") });
@@ -67,17 +68,21 @@ export function useBotChatDelete() {
 		// The handle may still describe the previous provider ID even after the path changed.
 		const handle = tab?.resumeHandle;
 		const staleHandle = handle && typeof handle === "object" && "nativeId" in handle && handle.nativeId !== path;
-		const owner = nativeDeleteTargetOf(path, ownsPath && !staleHandle ? tab : undefined);
+		const owner = nativeDeleteTargetOf(path, !staleHandle ? tab : undefined);
 		if (!(await useTabsStore.getState().closeDeletedSession(path, tab?.id, { rejectIfBusy: true }))) {
-			if (isChatBusy(path, device)) warnBusy();
-			return;
+			return isChatBusy(path, device) ? warnBusy() : failed();
 		}
 		// Releasing the tab can yield to a new feed or a new owner. Never
 		// redirect a confirmed delete to an ID that changed during that wait.
 		const after = currentBotChat(bot, path);
-		if (!after || (current.inFeed && !after.inFeed) || after.path !== path || (after.tab && after.tab.id !== tab?.id))
-			return;
-		if (after.home || sameSessionPath(after.bot.home, groupPath, options)) return warnHome();
+		if (
+			!after ||
+			(current.inFeed && !after.inFeed) ||
+			!sameSessionPath(after.path, path, options) ||
+			(after.tab && after.tab.id !== tab?.id)
+		)
+			return failed();
+		if (after.home) return warnHome();
 		if (isChatBusy(path, device)) return warnBusy();
 		await sessionListFeed("global", device).deleteSession(path, owner);
 		// Unwritten and closed chats can exist only in the bot feed. Refresh this owner even if its push was lost.

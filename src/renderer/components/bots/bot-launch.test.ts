@@ -6,7 +6,7 @@ const tabsState = vi.hoisted(() => ({
 		kind: string;
 		cwd: string;
 		sessionPath?: string;
-		previousChatPaths?: readonly string[];
+		sessionId?: string;
 		device?: string;
 		status?: string;
 		needsAccount?: boolean;
@@ -49,11 +49,17 @@ describe("openBotHome", () => {
 		botsState.bots = [];
 	});
 
-	it("focuses the tab whose native ID changed while the bot list catches up (#881)", async () => {
-		const bot = { id: "b1", folder: "/bot", home: "thread_home", sessions: ["thread_home", "thread_side"] };
+	it("focuses a confirmed alias or matching native ID while a path is missing (#881)", async () => {
+		const bot = {
+			id: "b1",
+			folder: "/bot",
+			home: "thread_home",
+			sessions: ["thread_home", "thread_side"],
+			sessionAliases: { thread_new: "thread_home" },
+		};
 		tabsState.tabs = [
-			{ id: "home", kind: "agent", cwd: bot.folder, sessionPath: "thread_new", previousChatPaths: [bot.home] },
-			{ id: "side", kind: "agent", cwd: bot.folder, previousChatPaths: ["thread_side"] },
+			{ id: "home", kind: "agent", cwd: bot.folder, sessionPath: "thread_new" },
+			{ id: "side", kind: "agent", cwd: bot.folder, sessionId: "thread_side" },
 		];
 		expect(await openBotHome(bot)).toBe("home");
 		expect(await openBotChat(bot, "thread_side")).toBe("side");
@@ -90,7 +96,7 @@ describe("openBotHome", () => {
 		});
 	});
 
-	it("requests the new live ID when Main must adjudicate a shared chat before its feed updates (#881)", async () => {
+	it("opens the requested file when no host alias links it to a shared tab (#881)", async () => {
 		const bot = { id: "b1", folder: "/bot", home: "thread_home", sessions: ["thread_home", "/s/old.jsonl"] };
 		tabsState.tabs = [
 			{
@@ -99,7 +105,6 @@ describe("openBotHome", () => {
 				cwd: bot.folder,
 				shared: true,
 				sessionPath: "thread_B",
-				previousChatPaths: ["/s/old.jsonl"],
 			},
 		];
 		await openBotChat(bot, "/s/old.jsonl");
@@ -107,7 +112,7 @@ describe("openBotHome", () => {
 			localBot: bot.id,
 			cwd: bot.folder,
 			kind: "agent",
-			sessionPath: "thread_B",
+			sessionPath: "/s/old.jsonl",
 		});
 	});
 

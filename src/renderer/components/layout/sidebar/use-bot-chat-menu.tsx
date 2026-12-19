@@ -3,8 +3,9 @@ import { useState } from "react";
 import type { Bot } from "../../../../shared/bots";
 import type { SessionInfo } from "../../../../shared/ipc-types";
 import { isNativeSessionId, isSessionRef } from "../../../../shared/native-session";
-import { findSessionTab, sameSessionPath } from "../../../../shared/session-path-match";
+import { sameSessionPath } from "../../../../shared/session-path-match";
 import type { RowSession } from "../../../../shared/sidebar-rows";
+import { botChatTarget } from "../../../lib/bot-session";
 import { copyText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { sessionDisplayTitle } from "../../../lib/session-title";
@@ -52,7 +53,7 @@ export interface ChatMenu {
 }
 
 /** One menu for both computers' bot rows. A bot's folder, archive and ordering are not project actions. */
-export function useBotChatMenu(startRename: (session: SessionInfo) => void) {
+export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => void) {
 	const t = useT();
 	const [menu, setMenu] = useState<ChatMenu | null>(null);
 	const { askDelete, deleteDialog } = useBotChatDelete();
@@ -67,9 +68,11 @@ export function useBotChatMenu(startRename: (session: SessionInfo) => void) {
 		const name = home ? t("bots.chats.homeOf", { name: bot.name }) : sessionDisplayTitle(session, "");
 		const title = name || t("bots.chats.untitled");
 		const { tabs } = useTabsStore.getState();
-		const tab =
-			findSessionTab(tabs, path, device, options) ??
-			tabs.find(row => !row.ghost && row.device === device && row.id === session?.liveTabId);
+		const tab = path?.startsWith("tab:")
+			? tabs.find(row => !row.ghost && !row.sessionPath && row.device === device && row.id === session?.liveTabId)
+			: path
+				? botChatTarget(tabs, bot, path, options).tab
+				: undefined;
 		// A registered native id can be deleted even without a tab. A tab id alone has no session to delete.
 		const editable = !home && path !== null && isSessionRef(path);
 		const items = sessionMenuItems({
@@ -92,9 +95,11 @@ export function useBotChatMenu(startRename: (session: SessionInfo) => void) {
 			actions: {
 				closeTab: tab ? () => performTabClose(tab, { rejectIfBusy: true }) : undefined,
 				rename:
-					!home && canRenameBotChat(session.path, !!tab) ? () => startRename({ ...session, device }) : undefined,
+					!home && canRenameBotChat(session.path, !!tab)
+						? () => startRename({ ...session, device }, clicked)
+						: undefined,
 				copyTitle: () => void copyText(title),
-				remove: editable ? () => askDelete({ bot, path, title }) : undefined,
+				remove: editable ? () => askDelete({ bot: clicked, path, title }) : undefined,
 			},
 			t,
 			altHint: false,
