@@ -860,6 +860,9 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 			// banner or label stays (TAB_STATUS).
 			if (payload.status === "starting" && !payload.slow && !payload.queued) {
 				retryPendingTabs.delete(statusTabId);
+				// A new start answers for itself: with the last run's misses still counted, its first slow answer raised
+				// the banner at once (#877).
+				missedProbes.delete(statusTabId);
 				// A paired host may still run the omp the page shows: transcript, cards and state stay on screen, and
 				// its `ready` reads only what was missed. A plain `starting` (any new omp) clears them, except in the window's
 				// boot read: it finds the stores as this page painted them (a restored tab's or a ghost's seeded rows, while

@@ -3067,9 +3067,13 @@ mod tests {
 
     #[tokio::test]
     async fn retry_quota_marks_an_image_only_request() {
-        let image = json!({"type":"image","mimeType":"image/png","data":"c3ludGhldGlj"});
-        let history = quota_handoff(87202, vec![json!({"role":"user","content":[image]})]).await;
-        assert_eq!(history, json!([{"role":"user","content":"[Image]"}]));
+        // Inline bytes, or the address `get_messages` leaves in place of a saved picture's (#877).
+        let saved = format!("momo-image:sha256:{}:4194304:3145728", "a".repeat(64));
+        for (id, data) in [(87202, "c3ludGhldGlj"), (87203, saved.as_str())] {
+            let image = json!({"type":"image","mimeType":"image/png","data":data});
+            let history = quota_handoff(id, vec![json!({"role":"user","content":[image]})]).await;
+            assert_eq!(history, json!([{"role":"user","content":"[Image]"}]));
+        }
     }
 
     #[tokio::test(start_paused = true)]

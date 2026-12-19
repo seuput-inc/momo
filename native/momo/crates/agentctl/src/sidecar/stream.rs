@@ -68,18 +68,25 @@ impl Decoded {
     }
 }
 
+/// What a line that may carry bookkeeping names.
+const MARKS: [&[u8]; 4] = [
+    b"inputTransformations",
+    b"requestControls",
+    b"contextSnapshot",
+    b"turn_end",
+];
+
+fn names_bookkeeping(raw: &[u8]) -> bool {
+    MARKS
+        .iter()
+        .any(|mark| memchr::memmem::find(raw, mark).is_some())
+}
+
 /// omp's line without the request bookkeeping nobody reads (`without_frame_bookkeeping`): main, its listeners and the
 /// link take every frame and answer as the pool does, so main keeps no copy of the rule. The line as omp wrote it when
 /// there is none; only a line naming a bookkeeping key or a `turn_end` is parsed.
 pub fn without_bookkeeping(raw: Vec<u8>) -> Vec<u8> {
-    const MARKS: [&[u8]; 4] = [
-        b"inputTransformations",
-        b"requestControls",
-        b"contextSnapshot",
-        b"turn_end",
-    ];
-    let named = |mark: &[u8]| raw.windows(mark.len()).any(|window| window == mark);
-    if !MARKS.iter().any(|mark| named(mark)) {
+    if !names_bookkeeping(&raw) {
         return raw;
     }
     serde_json::from_slice::<Value>(&raw)
@@ -93,7 +100,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::super::frames::Decoder;
-    use super::{Stream, without_bookkeeping};
+    use super::{MARKS, Stream, names_bookkeeping, without_bookkeeping};
 
     fn update(timestamp: u64, kind: &str, text: &str) -> Value {
         let message = json!({
@@ -114,6 +121,55 @@ mod tests {
         let mut frame = Decoder::default().line(raw).unwrap();
         frame.prepare();
         stream.frame(&mut frame)
+    }
+
+    /// The search for a bookkeeping key finds what a window-by-window scan finds, wherever the key sits.
+    #[test]
+    fn a_bookkeeping_key_is_found_where_a_byte_scan_finds_it() {
+        let scan = |raw: &[u8]| {
+            MARKS
+                .iter()
+                .any(|mark| raw.windows(mark.len()).any(|window| window == *mark))
+        };
+        let mut lines: Vec<Vec<u8>> = ["", "t", "turn_en", "TURN_END", "turn_\nend", "턴 끝"]
+            .iter()
+            .map(|text| text.as_bytes().to_vec())
+            .collect();
+        lines.push(vec![0xff; 300]);
+        for mark in MARKS {
+            for at in [0, 1, 15, 16, 31, 32, 63, 64, 255] {
+                for tail in [0, 1, 40] {
+                    // A near miss right before the key: its first half.
+                    let mut line = vec![b'x'; at];
+                    line.extend_from_slice(&mark[..mark.len() / 2]);
+                    let cut = line.len() + mark.len() - 1;
+                    line.extend_from_slice(mark);
+                    line.extend(std::iter::repeat_n(b'x', tail));
+                    lines.push(line[..cut].to_vec());
+                    lines.push(line);
+                }
+            }
+        }
+        let found = lines.iter().filter(|line| scan(line)).count();
+        assert!(found > 0 && found < lines.len());
+        for line in lines {
+            assert_eq!(names_bookkeeping(&line), scan(&line), "{line:?}");
+        }
+        // Only the line that names a key loses it. A huge line without one keeps its bytes.
+        let kept = format!(
+            r#"{{ "type": "message_end", "data": "{}" }}"#,
+            "A".repeat(1 << 20)
+        );
+        assert_eq!(
+            without_bookkeeping(kept.clone().into_bytes()),
+            kept.into_bytes()
+        );
+        let ended =
+            br#"{"type":"message_end","message":{"role":"assistant","requestControls":{}}}"#;
+        assert_eq!(
+            without_bookkeeping(ended.to_vec()),
+            br#"{"type":"message_end","message":{"role":"assistant"}}"#
+        );
     }
 
     #[test]

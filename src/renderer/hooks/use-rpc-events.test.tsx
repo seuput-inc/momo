@@ -1290,6 +1290,34 @@ describe("useRpcEvents context usage sync", () => {
 			expect(session.getState().sidecarError).toBe(translate("events.sidecarNoResponse"));
 		});
 
+		it("does not count an earlier run's missed probes against the one a restart started (#877)", async () => {
+			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+			const session = seedReadyTab("t-restarted");
+			// Only the boot checks ask here: the heartbeat's own interval never comes round.
+			await mount(<RpcEventsProbe heartbeatMs={60_000} />);
+			await flush();
+			const states = () => commandForTab.mock.calls.filter(([, command]) => command.type === "get_state").length;
+			const ready = async () => {
+				const asked = states();
+				emitTabStatus({ status: "ready", cwd: "/alpha" }, "t-restarted");
+				await flush();
+				await flush();
+				expect(states()).toBeGreaterThan(asked);
+			};
+			failGetState(commandForTab, () => true);
+			await ready();
+			expect(session.getState().sidecarError).toBeNull();
+
+			emitTabStatus({ status: "starting", cwd: "/alpha" }, "t-restarted");
+			await flush();
+			await ready();
+			expect(session.getState().sidecarError).toBeNull();
+
+			// The new run counts from zero, so a second miss of its own still shows the banner.
+			await ready();
+			expect(session.getState().sidecarError).toBe(translate("events.sidecarNoResponse"));
+		});
+
 		it("takes the unresponsive banner down once the omp's frames arrive again, and leaves any other error", async () => {
 			const { emitTabStatus, emitTabBatch, commandForTab } = installTabRoutedMockOmp();
 			const session = seedReadyTab("t-back");
