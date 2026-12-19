@@ -71,6 +71,7 @@ import { flush, requestFrame } from "../../../test-support/clock";
 import { setWebPwa, type WebPwa } from "../../../web/pwa";
 import * as web from "../../../web/runtime";
 import type { WsConnectionState } from "../../../web/ws-transport";
+import { BotChats } from "../../bots/BotChats";
 import { botHandoffs, handoff } from "../../bots/test-bot-handoffs";
 import { shouldSuppressTranscriptContextMenu } from "../../chat/ChatStream";
 import { loadSidebar } from "../sidebar-chunk";
@@ -4648,7 +4649,7 @@ describe("Sidebar device sections", () => {
 			return world;
 		}
 
-		function setPhoneScreen() {
+		function setWebScreen(view: "web" | "phone") {
 			const platform = document.documentElement.dataset.platform;
 			const media = window.matchMedia;
 			onTestFinished(() => {
@@ -4660,7 +4661,7 @@ describe("Sidebar device sections", () => {
 			document.documentElement.dataset.platform = "web";
 			Object.assign(window, {
 				matchMedia: (query: string) => ({
-					matches: query === PHONE_QUERY || query === TOUCH_QUERY,
+					matches: view === "phone" && (query === PHONE_QUERY || query === TOUCH_QUERY),
 					addEventListener() {},
 					removeEventListener() {},
 				}),
@@ -4680,7 +4681,7 @@ describe("Sidebar device sections", () => {
 		});
 
 		it("keeps Home and bot chats out of touch archive actions", async () => {
-			setPhoneScreen();
+			setWebScreen("phone");
 			await openAda(false);
 			expect(rowFor("Regular repo work").closest(".omp-swipe")).not.toBeNull();
 			const chats = container.querySelector('[data-bot-chats="ada"]')!;
@@ -4834,7 +4835,21 @@ describe("Sidebar device sections", () => {
 					reactProps<{ onChange: (event: unknown) => void }>(filter).onChange({ target, currentTarget: target }),
 				);
 				await flush();
-				await fire(container.querySelector("[data-previous-chat] button"), "onClick");
+				const hit = container.querySelector("[data-previous-chat] button");
+				expect(hit?.getAttribute("data-roving-item")).toContain(old.path);
+				expect(hit?.getAttribute("aria-label")).toContain(translate("bots.chats.previous"));
+				expect(hit?.getAttribute("aria-label")).toContain("Ada drifted chat");
+				const focus = vi.fn();
+				Object.assign(hit!, { focus });
+				await act(async () =>
+					reactProps<{ onKeyDown: (event: unknown) => void }>(filter).onKeyDown({
+						key: "Enter",
+						nativeEvent: { isComposing: false },
+						preventDefault: vi.fn(),
+					}),
+				);
+				expect(focus).toHaveBeenCalledOnce();
+				await fire(hit, "onClick");
 			} else {
 				if (via === "home") {
 					const home = container.querySelector('[data-bot-chats="ada"] [data-sidebar-row-menu]')!;
@@ -5219,7 +5234,7 @@ describe("Sidebar device sections", () => {
 		it.each(["local", "paired", "phone"])(
 			"pins a host-resolved Home when the catalog omits its session on %s",
 			async view => {
-				if (view === "phone") setPhoneScreen();
+				if (view === "phone") setWebScreen(view);
 				const paired = view === "paired";
 				const { w } = await mountWorld("win32", paired, true);
 				const bot = w.bots[0]!;
@@ -5247,6 +5262,72 @@ describe("Sidebar device sections", () => {
 			},
 		);
 
+		it.each(["web", "phone"] as const)(
+			"targets B from both surfaces when the catalog still lists only A on %s (d9 #881)",
+			async view => {
+				setWebScreen(view);
+				const history = window.history;
+				Object.assign(window, {
+					history: { pushState: vi.fn(), back: () => window.dispatchEvent(new Event("popstate")) },
+				});
+				const old = session("/s/a.jsonl", "/repo", { sessionRef: "/s/a.jsonl", title: "Earlier" });
+				const current = "/s/b.jsonl";
+				const bot = botOf({
+					id: "ada",
+					name: "Ada",
+					folder: "/bots/ada",
+					home: "/s/home.jsonl",
+					sessions: ["/s/home.jsonl", current],
+					sessionAliases: { [old.path]: current },
+				});
+				const omp = installMockOmp([old]);
+				seedStores();
+				useTabsStore.setState(({ tabs }) => ({ tabs: [{ ...tabs[0]!, sessionPath: "/s/other.jsonl" }] }));
+				const { available } = useBotsFeature.getState();
+				const command = vi.spyOn(useBotsStore.getState(), "command").mockResolvedValue({} as never);
+				const runtime = vi.spyOn(web, "webRuntime");
+				onTestFinished(() => {
+					Object.assign(window, { history });
+					useBotsFeature.setState({ available });
+					command.mockRestore();
+					runtime.mockRestore();
+				});
+				useBotsFeature.setState({ available: true });
+				useBotsStore.setState({ state: { bots: [bot], items: [] } });
+				useBotsView.getState().setOpen(bot.id, true);
+				await mount(
+					<>
+						<Sidebar />
+						<BotChats bot={bot} />
+					</>,
+				);
+				vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({ grants: () => [] });
+				const row = () => container.querySelector(`[data-bot-chats="ada"] [data-session-path="${current}"]`);
+				// Check the outgoing request without opening a tab for the following actions.
+				omp.tabs.spawn.mockResolvedValueOnce(null);
+				await fire(row()!.querySelector("button"), "onClick");
+				expect
+					.soft(omp.tabs.spawn)
+					.toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionPath: current, cwd: bot.folder }));
+				await rightClick(container.querySelector('[data-bot-chats-panel] [data-bot-chat="side"]'), 30, 50);
+				await fire(menuItem(translate("bots.chats.setHome")), "onClick");
+				expect(command).toHaveBeenCalledExactlyOnceWith({ action: "update", id: bot.id, home: current });
+				await openRowMenu(row());
+				await fire(menuItem(translate("sidebar.rename")), "onClick");
+				await commitRenameInput(old.title!, "Renamed");
+				expect(omp.sessions.rename).toHaveBeenCalledExactlyOnceWith(current, "Renamed");
+				await openRowMenu(row());
+				await fire(menuItem(translate("common.delete")), "onClick");
+				await fire(
+					[...document.body.querySelectorAll('[role="dialog"] button')].find(
+						button => button.textContent === translate("bots.chats.delete"),
+					) ?? null,
+					"onClick",
+				);
+				expect(omp.sessions.delete).toHaveBeenCalledExactlyOnceWith(current);
+			},
+		);
+
 		async function nativeBotList() {
 			const omp = installMockOmp([]);
 			seedStores();
@@ -5268,7 +5349,7 @@ describe("Sidebar device sections", () => {
 		}
 
 		it("opens the selected saved native side chat on a phone through its bot (#881)", async () => {
-			setPhoneScreen();
+			setWebScreen("phone");
 			const { omp, bot } = await nativeBotList();
 			const runtime = vi.spyOn(web, "webRuntime");
 			onTestFinished(() => {

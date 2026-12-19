@@ -109,7 +109,7 @@ export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => 
 		return (
 			<ContextMenu
 				ariaLabel={title}
-				items={[...previous.menuItems(bot, path), ...items].map(item => ({
+				items={[...previous.menusFor(bot)(path), ...items].map(item => ({
 					...item,
 					onSelect: modifiers => {
 						setMenu(null);
@@ -125,7 +125,7 @@ export function useBotChatMenu(startRename: (session: SessionInfo, bot: Bot) => 
 	return {
 		open: setMenu,
 		matches: (bot: Bot, rows: readonly SessionInfo[], query: string) =>
-			query ? previous.matches(previousChats(bot, rows), query) : [],
+			query ? previous.matches(previousChats(bot, rows), query, true) : [],
 		askDelete,
 		overlays: (
 			<>

@@ -1,16 +1,19 @@
 import { History } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { Suspense, useState } from "react";
 import type { Bot } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
-import { normalizeSessionPathKey, sameSessionPath } from "../../../shared/session-path-match";
+import { normalizeSessionPathKey, type SessionPathMatchOptions } from "../../../shared/session-path-match";
 import { replacementChat } from "../../lib/bot-session";
+import { lazyChunk } from "../../lib/chunk-load";
 import { useT } from "../../lib/i18n";
 import { sessionDisplayTitle } from "../../lib/session-title";
 import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { sessionListFeed } from "../../stores/session-list";
 import { type ContextMenuItem, ListRow, Sheet, TimeAgo } from "../common";
 
-const SessionPeekSheet = lazy(() => import("../board/SessionPeekSheet").then(m => ({ default: m.SessionPeekSheet })));
+const SessionPeekSheet = lazyChunk(() =>
+	import("../board/SessionPeekSheet").then(m => ({ default: m.SessionPeekSheet })),
+);
 
 interface PreviousChat {
 	path: string;
@@ -35,6 +38,26 @@ export function PreviousChatPeek({
 	);
 }
 
+// The sidebar searches every bot on each keystroke. The feed replaces the
+// array on change, so all bots on one host can share its path index.
+const indexes = new WeakMap<
+	readonly SessionInfo[],
+	{ device?: string; windows?: boolean; rows: Map<string, SessionInfo> }
+>();
+
+function historyIndex(sessions: readonly SessionInfo[], device?: string, options?: SessionPathMatchOptions) {
+	const cached = indexes.get(sessions);
+	if (cached && cached.device === device && cached.windows === options?.windows) return cached.rows;
+	const rows = new Map<string, SessionInfo>();
+	for (const row of sessions) {
+		if (row.device && row.device !== device) continue;
+		rows.set(normalizeSessionPathKey(row.path, options), row);
+		if (row.viewPath) rows.set(normalizeSessionPathKey(row.viewPath, options), row);
+	}
+	indexes.set(sessions, { device, windows: options?.windows, rows });
+	return rows;
+}
+
 // The feed groups reopen IDs. Stored transcript reads take the catalog's path,
 // never the current tab, a live lane's sessionRef or the replacement ID.
 export function previousChats(bot: Bot, sessions: readonly SessionInfo[]): PreviousChat[] {
@@ -42,13 +65,8 @@ export function previousChats(bot: Bot, sessions: readonly SessionInfo[]): Previ
 	const options = sessionPathOptionsForDevice(bot.device);
 	const keys = Object.keys(bot.sessionAliases);
 	if (!keys.length) return [];
-	const byKey = new Map<string, SessionInfo>();
+	const byKey = historyIndex(sessions, bot.device, options);
 	const key = (value: string) => normalizeSessionPathKey(value, options);
-	for (const row of sessions) {
-		if (row.device && row.device !== bot.device) continue;
-		byKey.set(key(row.path), row);
-		if (row.viewPath) byKey.set(key(row.viewPath), row);
-	}
 	const chats = new Map<string, PreviousChat>();
 	for (const old of keys) {
 		const current = replacementChat(bot, old, options);
@@ -57,7 +75,7 @@ export function previousChats(bot: Bot, sessions: readonly SessionInfo[]): Previ
 		const stored = row?.path ?? old;
 		// A journal-shaped alias alone does not grant access to a bot-owned journal.
 		const listedJournal = row?.catalogHistory && !row.botChatId && stored.startsWith("momo-journal:");
-		if (!stored.endsWith(".jsonl") && !listedJournal) continue;
+		if (!/\.jsonl$/i.test(stored) && !listedJournal) continue;
 		chats.set(key(stored), {
 			current,
 			session: row,
@@ -74,13 +92,25 @@ export function usePreviousChats() {
 	const t = useT();
 	const [choices, setChoices] = useState<PreviousChat[]>([]);
 	const label = t("bots.chats.previous");
-	const menuItems = (bot: Bot, path: string | null, history?: PreviousChat[]): ContextMenuItem[] => {
-		if (!path || !bot.sessionAliases) return [];
+	const menusFor = (bot: Bot, history?: PreviousChat[]) => {
 		const options = sessionPathOptionsForDevice(bot.device);
-		const chats = (
-			history ?? previousChats(bot, sessionListFeed("global", bot.device).store.getState().sessions)
-		).filter(chat => sameSessionPath(chat.current, path, options));
-		return chats.length ? [{ id: "previous", label, icon: History, onSelect: () => setChoices(chats) }] : [];
+		const key = (path: string) => normalizeSessionPathKey(path, options);
+		const rows =
+			history ??
+			(bot.sessionAliases
+				? previousChats(bot, sessionListFeed("global", bot.device).store.getState().sessions)
+				: []);
+		const byCurrent = new Map<string, PreviousChat[]>();
+		for (const chat of rows) {
+			const id = key(chat.current);
+			const list = byCurrent.get(id);
+			if (list) list.push(chat);
+			else byCurrent.set(id, [chat]);
+		}
+		return (path: string | null): ContextMenuItem[] => {
+			const chats = path && byCurrent.get(key(path));
+			return chats ? [{ id: "previous", label, icon: History, onSelect: () => setChoices(chats) }] : [];
+		};
 	};
 	const close = () => setChoices([]);
 	const [first] = choices;
@@ -100,7 +130,7 @@ export function usePreviousChats() {
 				))}
 			</Sheet>
 		) : null;
-	const matches = (history: PreviousChat[], needle: string) =>
+	const matches = (history: PreviousChat[], needle: string, sidebar = false) =>
 		!needle
 			? []
 			: history
@@ -113,11 +143,18 @@ export function usePreviousChats() {
 						<ListRow
 							key={chat.path}
 							rowProps={{ "data-previous-chat": true }}
+							buttonProps={{
+								"aria-label": chat.title ? `${label} · ${chat.title}` : label,
+								...(sidebar && {
+									"data-roving-item": `session:previous:${chat.device ?? ""}:${chat.path}`,
+									tabIndex: -1,
+								}),
+							}}
 							leading={<History aria-hidden className="size-(--sc-icon-sm)" />}
 							title={chat.title || label}
 							size="sm"
 							onClick={() => setChoices([chat])}
 						/>
 					));
-	return { menuItems, overlay, matches };
+	return { menusFor, overlay, matches };
 }

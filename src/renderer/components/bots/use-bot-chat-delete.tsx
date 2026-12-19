@@ -10,7 +10,7 @@ import { sessionPathOptionsForDevice } from "../../stores/remote";
 import type { SessionStore } from "../../stores/session";
 import { sessionListFeed } from "../../stores/session-list";
 import { sessionRuntimeStore } from "../../stores/session-runtime-context";
-import { useTabsStore } from "../../stores/tabs";
+import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
 import { ConfirmDialog } from "../common";
 import { toastFailure } from "./bot-launch";
@@ -22,6 +22,11 @@ export function isChatBusy(sessionPath: string, device: string | undefined): boo
 	const target = bot && botChatTarget(tabs, bot, sessionPath, pathOptions);
 	const path = target?.path ?? sessionPath;
 	const tab = target?.tab ?? findSessionTab(tabs, path, device, pathOptions);
+	return isBotRowBusy(path, device, tab);
+}
+
+export function isBotRowBusy(path: string, device: string | undefined, tab: SessionTab | undefined) {
+	const pathOptions = sessionPathOptionsForDevice(device);
 	if (tab) {
 		if (tab.status === "running" || tab.compacting === true) return true;
 		const runtime = sessionRuntimeStore<SessionStore>(tab.id, "session")?.getState();

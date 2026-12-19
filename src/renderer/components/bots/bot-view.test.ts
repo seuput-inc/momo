@@ -341,6 +341,37 @@ describe("a paired host's bot's chats", () => {
 		).toHaveLength(2);
 	});
 
+	it("keeps only display information from an aliased file while the current file is missing (d9 #881)", () => {
+		const current = "/s/current.jsonl";
+		const old = {
+			...row("/s/old.jsonl", "/repo", { title: "Earlier", id: "old", sessionRef: "/s/old.jsonl" }),
+			viewPath: "/s/old.jsonl",
+			ownerTabId: "old-owner",
+			liveTabId: "old-tab",
+			liveRef: "momo-live:old",
+			backendKind: "codex",
+			historyOnly: true,
+		};
+		const ada = bot("ada", {
+			device: "desk",
+			folder: "/bots/ada",
+			sessions: [current],
+			sessionAliases: { [old.path]: current },
+		});
+		const [chat] = botTree(ada, [old], {}).chats;
+		expect(chat).toMatchObject({ path: current, id: current, cwd: ada.folder, device: ada.device, title: old.title });
+		for (const field of [
+			"sessionRef",
+			"viewPath",
+			"ownerTabId",
+			"liveTabId",
+			"liveRef",
+			"backendKind",
+			"historyOnly",
+		])
+			expect(chat).not.toHaveProperty(field);
+	});
+
 	it("keeps the live tab on a grouped row when the previous file is still indexed (#881)", () => {
 		const old = row("/s/older.jsonl", "/bots/ada", { title: "Earlier" });
 		const ada = bot("ada", {

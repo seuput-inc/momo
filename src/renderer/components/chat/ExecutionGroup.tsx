@@ -14,7 +14,7 @@ import { openExternal } from "../../lib/open-external";
 import { asRecord } from "../../lib/wire-value";
 import { xdevWriteTarget } from "../../lib/xdev";
 import { useSessionStore } from "../../stores/session";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
@@ -146,6 +146,7 @@ export function ExecutionGroup({
 	const checkoutPeers = useSessionStore(state => state.checkoutPeers);
 	const tabs = useTabsStore(state => state.tabs);
 	const runtimeTabId = useRuntimeTabId();
+	const readOnly = useSessionRuntime()?.readOnly;
 	// The goal the turn worked under, kept by its first call once it finishes: the session's goal is only the latest
 	// one, and a finished card must never take a goal set after it.
 	const goalKey = toolCallIds[0] === undefined ? undefined : `${runtimeTabId ?? ""}\u0000${toolCallIds[0]}`;
@@ -698,8 +699,9 @@ export function ExecutionGroup({
 					</>
 				),
 				sentence: t("chat.work.filesChanged", { count: outcome.files.length }),
-				title: t("chat.work.openChanges"),
-				onSelect: () => setPanelTab("diff"),
+				// The Changes panel belongs to the active tab. A journal can show its recorded edits here.
+				title: t(readOnly ? "chat.work.steps" : "chat.work.openChanges"),
+				onSelect: () => (readOnly ? show() : setPanelTab("diff")),
 			});
 		}
 		const shared = changed

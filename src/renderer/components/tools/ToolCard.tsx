@@ -15,7 +15,7 @@ import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { selectDesktopSlotPosition, useDesktopSlotStore } from "../../stores/desktop-slot";
 import { useSessionStore } from "../../stores/session";
-import { useRuntimeTabId } from "../../stores/session-runtime-context";
+import { useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { BotCardsInRun, BotToolCard, botCardOf, useCardHidden } from "../chat/bots/bot-card-kind";
@@ -416,7 +416,8 @@ export function ToolCard({
 	// A bot's offer, a request to a bot, an item change or a tool it added draws as its card once the call ended; inside
 	// a work run it stays a row, as the run shows its cards under it (`RunBotCards`).
 	const inRun = useContext(BotCardsInRun);
-	const botCard = inRun ? null : botCardOf(toolName, args);
+	const readOnly = useSessionRuntime()?.readOnly;
+	const botCard = inRun || readOnly ? null : botCardOf(toolName, args);
 	const botCardHidden = useCardHidden(botCard);
 	if (botCard && !isPartial && !isAborted && (!failed || botCard === "botRequests")) {
 		if (botCardHidden) return null;

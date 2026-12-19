@@ -9,7 +9,7 @@ import type { SessionInfo } from "../../../shared/ipc-types";
 import { sameSessionPath, sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import { profileScopedSessions } from "../../../shared/sidebar-projects";
 import { useSessionList } from "../../hooks/use-session-list";
-import { findBotChatTab } from "../../lib/bot-session";
+import { indexBotChatTabs } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
 import { sessionDisplayTitle } from "../../lib/session-title";
 import { useSummaryMap } from "../../stores/hosted-sessions";
@@ -61,9 +61,10 @@ export function RemoteBotChats({
 			),
 		[bot, sessions, projects, pathOptions, tabs, closedTabs, summaries],
 	);
+	const tabFor = indexBotChatTabs(tabs, bot, pathOptions);
 	const home = chats.find(row => sameSessionPath(row.path, bot.home, pathOptions));
 	const render = (session: SessionInfo) => {
-		const tab = findBotChatTab(tabs, bot, session.path, pathOptions);
+		const tab = tabFor(session.path);
 		const { selected: active, current } = selectionOf(tab?.id);
 		if (sameSessionPath(editingPath, session.path, pathOptions)) return renameField(session, tab?.id);
 		return (
@@ -109,7 +110,7 @@ export function RemoteBotChats({
 				sidebar
 				onMenu={anchor => onMenu({ anchor, bot, session: null })}
 				modified={home?.modified}
-				selected={selectionOf(findBotChatTab(tabs, bot, bot.home, pathOptions)?.id).selected}
+				selected={selectionOf(tabFor(bot.home)?.id).selected}
 			/>
 			{!homeOnly &&
 				chats.map(chat => (

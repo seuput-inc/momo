@@ -603,6 +603,25 @@ function botChatPaths(bot: Bot, owners: BotRowOwners, facts: BotTreeFacts) {
 	return { live, byTab, replaced, closedTitles };
 }
 
+// A previous file can supply a label and dates until this chat is indexed.
+// Never copy its catalog identity, opening references or live owner into the new row.
+function unlistedChat(bot: Bot, path: string, previous?: SessionInfo): RowSession {
+	return {
+		id: path,
+		path,
+		cwd: bot.folder,
+		device: bot.device,
+		title: previous?.title ?? null,
+		autoTitle: previous?.autoTitle,
+		firstMessage: previous?.firstMessage ?? "",
+		messageCount: 0,
+		size: 0,
+		status: "unknown",
+		created: previous?.created ?? "",
+		modified: previous?.modified ?? "",
+	};
+}
+
 /** The ordinary owner catalog deliberately excludes native bot lanes and journals (sessions/catalog.rs).
  * The owning bot feed lists their actual reopen IDs, oldest first, including on a paired computer.
  * Use the tab while the feed catches up and prefer a listed row when one exists. Never infer a CLI ID
@@ -624,20 +643,20 @@ function buildBotTree<T extends RowSession>(
 	const previous = new Set<string>();
 	for (const row of listing.chats) {
 		const view = row.viewPath && owners.chats.has(key(row.viewPath)) ? row.viewPath : row.path;
-		const path = (row.liveTabId && byTab.get(row.liveTabId)) || replaced.get(key(view)) || view;
-		const chat = path === row.path ? row : { ...row, path };
+		const replacement = replaced.get(key(view));
+		const path = replacement || (row.liveTabId && byTab.get(row.liveTabId)) || view;
+		const chat = replacement ? unlistedChat(bot, path, row) : path === row.path ? row : { ...row, path };
 		if (botFolderOf(owners, chat, facts.botsRoot) === undefined) continue;
 		const id = key(path);
-		const prior = replaced.has(key(view));
 		if (listing.archived.has(path)) continue;
-		if (rows.has(id) && (prior || (!previous.has(id) && !chat.catalogHistory))) continue;
-		if (prior) previous.add(id);
+		if (rows.has(id) && (replacement || (!previous.has(id) && !chat.catalogHistory))) continue;
+		if (replacement) previous.add(id);
 		else previous.delete(id);
 		// A previous transcript can still be indexed. Its grouping key must
 		// not detach the live tab or replace its title with the old file's.
 		const tab = live.get(id);
-		if (tab && (byTab.has(tab.id) || replaced.has(key(view)))) {
-			const newerFile = tab.sessionPath && replaced.has(key(tab.sessionPath)) && !replaced.has(key(view));
+		if (tab && (byTab.has(tab.id) || replacement)) {
+			const newerFile = tab.sessionPath && replaced.has(key(tab.sessionPath)) && !replacement;
 			rows.set(id, {
 				...chat,
 				liveTabId: tab.id,
@@ -660,20 +679,10 @@ function buildBotTree<T extends RowSession>(
 			(!tab && !isNativeSessionId(path))
 		)
 			continue;
-		const chat: RowSession = {
-			id: tab?.sessionId ?? path,
-			path: (tab && byTab.get(tab.id)) ?? tab?.sessionPath ?? path,
-			cwd: bot.folder,
-			device: bot.device,
-			title: tab?.title || facts.summaries?.get(path)?.title || closedTitles.get(id) || null,
-			firstMessage: "",
-			messageCount: 0,
-			size: 0,
-			status: "unknown",
-			created: "",
-			modified: "",
-			liveTabId: tab?.id,
-		};
+		const chat = unlistedChat(bot, (tab && byTab.get(tab.id)) ?? tab?.sessionPath ?? path);
+		chat.id = tab?.sessionId ?? path;
+		chat.title = tab?.title || facts.summaries?.get(path)?.title || closedTitles.get(id) || null;
+		chat.liveTabId = tab?.id;
 		rows.set(id, chat);
 		all.push(chat);
 	}

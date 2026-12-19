@@ -50,6 +50,8 @@ export function isSessionReplaced(response: RpcResponse): boolean {
 }
 
 export interface SessionRuntime {
+	/** A stored transcript has no tab to act on, even inside a live pane. */
+	readOnly?: true;
 	tabId: string;
 	command: TabCommand;
 	stores: Map<RuntimeStoreKey, StoreApi<unknown>>;

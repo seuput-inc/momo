@@ -12,6 +12,7 @@ import { useToastStore } from "../../stores/toast";
 import { BotChats } from "./BotChats";
 import { botHandoffs, handoff } from "./test-bot-handoffs";
 import { isChatBusy } from "./use-bot-chat-delete";
+import { previousChats } from "./use-previous-chats";
 
 function reactProps<T extends object>(node: Element | null): T {
 	if (!node) throw new Error("Missing element");
@@ -1114,6 +1115,37 @@ describe("BotChats row context menu", () => {
 		sessionListFeed("global", device).store.setState({ sessions: listing });
 	}
 
+	it("resolves live tabs once across 50 bot chat rows on a status change (#881)", async () => {
+		const rows = Array.from({ length: 50 }, (_, i) => ({
+			...sessions[1]!,
+			id: String(i),
+			path: `/s/${i}.jsonl`,
+			title: `Chat [${i}]`,
+		}));
+		const target = {
+			...bot,
+			home: rows[0]!.path,
+			sessions: rows.map(row => row.path),
+			sessionAliases: { "/s/old.jsonl": rows[1]!.path },
+		};
+		listOnDevice(undefined, rows);
+		const tabs = rows.slice(0, 10).map(row => ({
+			...useTabsStore.getState().tabs[0]!,
+			id: row.id,
+			sessionPath: row.path,
+		}));
+		const read = vi.fn(() => "/s/old.jsonl");
+		Object.defineProperty(tabs[1]!, "sessionPath", { get: read });
+		useTabsStore.setState({ tabs });
+		useBotsStore.setState({ state: { bots: [target], items: [] } });
+		await mount(target);
+		read.mockClear();
+		act(() => useTabsStore.setState({ tabs: tabs.map((tab, i) => (i === 2 ? { ...tab, status: "running" } : tab)) }));
+		expect(rowOf("Chat [1]")?.textContent).toContain(translate("bots.chats.open"));
+		expect(rowOf("Chat [2]")?.textContent).toContain(translate("bots.chats.replying"));
+		expect(read.mock.calls.length).toBeLessThan(rows.length);
+	});
+
 	it.each([undefined, "studio"])("hides unavailable native history on %s (d8 #881)", async device => {
 		const owned = "momo-journal:codex:owned";
 		listOnDevice(device, [
@@ -1272,4 +1304,25 @@ describe("BotChats row context menu", () => {
 		expect(preventDefault).toHaveBeenCalled();
 		expect(item(translate("bots.chats.delete"))).toBeDefined();
 	});
+});
+
+it("indexes previous chats once per device listing across bots and queries (#881)", () => {
+	const rows = Array.from({ length: 2500 }, (_, i) => ({ ...sessions[1]!, path: `/s/old${i}.jsonl` }));
+	const bots = Array.from({ length: 20 }, (_, i) => ({
+		...bot,
+		id: String(i),
+		sessionAliases: { [rows[i]!.path]: bot.home! },
+	}));
+	const read = vi.fn(() => "/s/old2000.jsonl");
+	Object.defineProperty(rows[2000]!, "path", { get: read });
+	for (const owner of [...bots, ...bots]) expect(previousChats(owner, rows)[0]?.session).toBe(rows[Number(owner.id)]);
+	expect(read).toHaveBeenCalledTimes(1);
+	const updated = { ...rows[0]!, title: "Changed" };
+	expect(previousChats(bots[0]!, [updated])[0]?.title).toBe("Changed");
+});
+
+it("reads an uppercase Windows JSONL alias by its listed spelling (#881)", () => {
+	const row = { ...sessions[1]!, path: "D:\\Sessions\\A.JSONL" };
+	const owner = { ...bot, sessionAliases: { "d:/sessions/a.jsonl": bot.home! } };
+	expect(previousChats(owner, [row])[0]?.path).toBe(row.path);
 });

@@ -47,7 +47,7 @@ import { FileCard } from "../components/tools/media/FileCard";
 import { ChatMedia } from "../components/tools/media/ToolMedia";
 import { useNearViewport } from "../hooks/use-near-viewport";
 import { useRemoteStore } from "../stores/remote";
-import { useRuntimeTabId } from "../stores/session-runtime-context";
+import { useRuntimeTabId, useSessionRuntime } from "../stores/session-runtime-context";
 import { useTabsStore } from "../stores/tabs";
 import { toastError } from "../stores/toast";
 import { useUiStore } from "../stores/ui";
@@ -417,6 +417,8 @@ function MarkdownLink({ href, children, node: _node, ...props }: ComponentPropsW
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
 	const linkMenu = useLinkMenu(tabId);
+	// Only a live session can resolve its own local:// URLs.
+	if (useSessionRuntime()?.readOnly && href && /^local:/i.test(href)) return <>{children}</>;
 	const mentionedPath = (props as Record<string, unknown>)["data-path"];
 	if (typeof mentionedPath === "string" && !href)
 		return (

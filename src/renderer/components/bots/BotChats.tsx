@@ -6,11 +6,11 @@
  * agents opened lists under it in the sidebar's family rows.
  */
 import { House, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
-import { type KeyboardEvent, useState } from "react";
+import { type KeyboardEvent, useMemo, useState } from "react";
 import type { Bot } from "../../../shared/bots";
-import { sameSessionPath } from "../../../shared/session-path-match";
+import { indexBySessionPath, sameSessionPath } from "../../../shared/session-path-match";
 import { useSessionList } from "../../hooks/use-session-list";
-import { findBotChatTab } from "../../lib/bot-session";
+import { indexBotChatTabs } from "../../lib/bot-session";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { onEscape } from "../../lib/keymap";
@@ -39,7 +39,7 @@ import { BotHomeRow } from "./BotHomeRow";
 import { toastFailure } from "./bot-kit";
 import { openBotChat, openBotHome } from "./bot-launch";
 import { botChatHome, botTree } from "./bot-view";
-import { isChatBusy, useBotChatDelete } from "./use-bot-chat-delete";
+import { isBotRowBusy, isChatBusy, useBotChatDelete } from "./use-bot-chat-delete";
 import { previousChats, usePreviousChats } from "./use-previous-chats";
 
 export function BotChats({ bot }: { bot: Bot }) {
@@ -58,7 +58,8 @@ export function BotChats({ bot }: { bot: Bot }) {
 	} | null>(null);
 	const editing = editingBotChat(bot, renaming);
 	const previous = usePreviousChats();
-	const history = previousChats(bot, sessions);
+	const history = useMemo(() => previousChats(bot, sessions), [bot, sessions]);
+	const previousItems = previous.menusFor(bot, history);
 	const { askDelete, deleteDialog } = useBotChatDelete();
 	// The right-clicked row: a chat by its path and title, or the Home (`path: null`).
 	const [menu, setMenu] = useState<{ anchor: ContextMenuAnchor; path: string | null; title: string } | null>(null);
@@ -71,7 +72,9 @@ export function BotChats({ bot }: { bot: Bot }) {
 	const summaries = useSummaryMap(bot.device, pathOptions);
 	const { all } = botTree(bot, sessions, { tabs, closedTabs, summaries }, pathOptions);
 	const home = all.find(session => isHome(session.path));
-	const homeTab = findBotChatTab(tabs, bot, homePath, pathOptions);
+	const tabFor = indexBotChatTabs(tabs, bot, pathOptions);
+	const listedPath = indexBySessionPath(bot.sessions, path => path, pathOptions);
+	const homeTab = tabFor(homePath);
 	const status = (tab: typeof homeTab) =>
 		tab && (
 			<Badge size="xs" variant={tab.status === "running" ? "accent" : "default"}>
@@ -95,12 +98,12 @@ export function BotChats({ bot }: { bot: Bot }) {
 		void renameSession(target.path, name).catch(toastFailure(t("rename.failed")));
 	};
 	/** One menu for a chat's ⋯ and its right click. */
-	const chatItems = (path: string, title: string): ContextMenuItem[] => {
+	const chatItems = (path: string, title: string, busy = isChatBusy(path, bot.device)): ContextMenuItem[] => {
 		// Set as home chat takes a chat the bot lists, by the path its registry holds.
-		const listed = bot.sessions.find(known => sameSessionPath(known, path, pathOptions));
+		const listed = listedPath(path);
 		return [
 			{ id: "open", label: t("bots.chats.openChat"), icon: MessageSquare, onSelect: () => openChat(path) },
-			...previous.menuItems(bot, path, history),
+			...previousItems(path),
 			...(listed
 				? [
 						{
@@ -134,7 +137,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 				label: t("bots.chats.delete"),
 				icon: Trash2,
 				danger: true,
-				disabled: isChatBusy(path, bot.device),
+				disabled: busy,
 				disabledReason: t("bots.chats.running"),
 				onSelect: () => askDelete({ bot, path, title }),
 			},
@@ -148,7 +151,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 			icon: MessageSquare,
 			onSelect: () => void openBotHome(bot).catch(() => {}),
 		},
-		...previous.menuItems(bot, homePath, history),
+		...previousItems(homePath),
 		{
 			id: "rename",
 			label: t("bots.chats.rename"),
@@ -220,7 +223,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 			) : (
 				chats.map(session => {
 					const title = sessionDisplayTitle(session, "") || t("bots.chats.untitled");
-					const tab = findBotChatTab(tabs, bot, session.path, pathOptions);
+					const tab = tabFor(session.path);
 					if (renaming && sameSessionPath(editing, session.path, pathOptions))
 						return (
 							<Input
@@ -246,7 +249,7 @@ export function BotChats({ bot }: { bot: Bot }) {
 							actions={
 								<MenuButton
 									icon={<MoreHorizontal />}
-									items={chatItems(session.path, title)}
+									items={chatItems(session.path, title, isBotRowBusy(session.path, bot.device, tab))}
 									label={t("bots.chats.menu")}
 									size="sm"
 								/>
