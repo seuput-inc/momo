@@ -336,9 +336,25 @@ pub(super) fn device_name(ctx: &Ctx, device: &str) -> String {
 
 // Managed tabs use their own receipt protocol. Only workerReportResult
 // crosses their side channel (item.rs), never an ordinary tool result.
-fn forwarded(rtab: &str, name: &str) -> bool {
+fn accepts(rtab: &str, name: &str) -> bool {
     matches!(name, "momo_sessions" | "momo_session_open")
         && !crate::remote::devices::tab::is_item_tab(rtab)
+}
+
+fn forwarded(rtab: &str, name: &str, args: &Value) -> bool {
+    // A mirror cannot create the host's worktree. Keep the whole batch
+    // together so one controller owns its reservations and results.
+    if name == "momo_session_open" {
+        let worktree = |s: &Value| s["worktree"] == true || s["worktree"].is_object();
+        if worktree(args)
+            || args["sessions"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(worktree))
+        {
+            return false;
+        }
+    }
+    accepts(rtab, name)
 }
 
 fn followup(name: &str) -> bool {
@@ -531,7 +547,7 @@ pub(in crate::pool) async fn run(
                 ids.into_iter()
                     .all(|id| !ctx.with(|pool| pool.has(id)) && device_target(view, ctl, id))
             });
-        if call.local_session.is_some() || (!forwarded(rtab, name) && !child) {
+        if call.local_session.is_some() || (!forwarded(rtab, name, &args) && !child) {
             return Ok(None);
         }
         if !ctx.with(|p| {
@@ -618,7 +634,7 @@ pub(in crate::pool) fn receive(ctx: &Ctx, tab: &str, payload: &Value) {
         return;
     };
     let Some(name) = payload["toolName"].as_str().filter(|s| {
-        forwarded(tab, s) || (followup(s) && !crate::remote::devices::tab::is_item_tab(tab))
+        accepts(tab, s) || (followup(s) && !crate::remote::devices::tab::is_item_tab(tab))
     }) else {
         return;
     };
@@ -686,8 +702,8 @@ mod tests {
     #[test]
     fn a_host_cannot_choose_another_device_control_or_bypass_report_checks() {
         for tool in ["momo_sessions", "momo_session_open"] {
-            assert!(forwarded("r2", tool));
-            assert!(!forwarded("item-0123456789abcdef0123456789abcdef", tool));
+            assert!(accepts("r2", tool));
+            assert!(!accepts("item-0123456789abcdef0123456789abcdef", tool));
         }
         for tool in [
             "momo_report",
@@ -696,8 +712,19 @@ mod tests {
             "gui_terminal_read",
             "other",
         ] {
-            assert!(!forwarded("r2", tool));
+            assert!(!accepts("r2", tool));
         }
+    }
+
+    #[test]
+    fn worktree_opens_stay_on_the_host_including_the_whole_batch() {
+        let sends = |args: Value| forwarded("r2", "momo_session_open", &args);
+        let plain = json!({"message":"read","worktree":false});
+        let tree = json!({"message":"edit","worktree":true});
+        assert!(!sends(tree.clone()));
+        assert!(!sends(json!({"sessions":[plain,tree]})));
+        assert!(!sends(json!({"worktree":{"base":"HEAD"}})));
+        assert!(sends(json!({"sessions":[plain,{"message":"check"}]})));
     }
 
     #[tokio::test]
