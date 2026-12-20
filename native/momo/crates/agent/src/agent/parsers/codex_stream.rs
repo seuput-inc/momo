@@ -627,7 +627,7 @@ impl CodexStreamParser {
 }
 
 /// Codex's context-compaction item (`contextCompaction` on the app-server, `context_compaction` on `exec --json`).
-fn is_compaction_item(item_type: &str) -> bool {
+pub(in crate::agent) fn is_compaction_item(item_type: &str) -> bool {
     matches!(item_type, "contextCompaction" | "context_compaction")
 }
 

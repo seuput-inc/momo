@@ -32,6 +32,15 @@ function chat(branch: JournalEntry[]) {
 	};
 }
 
+it("selects Codex tool descriptions by exact name before printing", async () => {
+	const worker = chat([]);
+	await worker.mark({ worktree: true });
+	const prompt = worker.prompt();
+	expect(prompt).toContain("ALL_TOOLS.map(t => t.name)");
+	expect(prompt).toContain("ALL_TOOLS.find(t => t.name === name)");
+	expect(prompt).toContain("never print the whole catalog");
+});
+
 it("guides Codex workers to wait for long checks and narrow large reads", async () => {
 	const worker = chat([]);
 	await worker.mark({ worktree: true });
@@ -41,8 +50,12 @@ it("guides Codex workers to wait for long checks and narrow large reads", async 
 		"30000",
 		"120000",
 		"write_stdin",
+		"disk reservations",
+		"same JS call",
 		"momo_output",
 		"{command, result}",
+		"rg/grep",
+		"rg --no-ignore",
 		"query",
 		"start_line",
 		"end_line",

@@ -1457,6 +1457,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn repo_search_skips_replays_but_preserves_source_and_explicit_paths() {
+        let ws = tempfile::tempdir().unwrap();
+        fs::copy("../../../../.ignore", ws.path().join(".ignore")).unwrap();
+        let replay = "native/momo/crates/agentctl/src/agentctl/service/captured.json";
+        let catalog = "native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json";
+        for path in [
+            replay,
+            "native/momo/crates/agentctl/src/agentctl/app/captured/list.json",
+            "native/momo/crates/core/src/pool/run-captured.json",
+            "e2e/fixtures/work-verdict-corpus.json",
+            catalog,
+            "src/captured.json",
+        ] {
+            let file = ws.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "needle\n").unwrap();
+        }
+        let executor = LocalToolExecutor::with_root(ws.path());
+        let grep = |path| {
+            executor.execute(invoke(
+                ws.path(),
+                "grep",
+                json!({"pattern":"needle","path":path}),
+            ))
+        };
+        let hits = grep(".").await.unwrap();
+        assert_eq!(
+            hits.output,
+            format!("{catalog}:1:needle\nsrc/captured.json:1:needle\n")
+        );
+        assert_eq!(
+            grep(replay).await.unwrap().output,
+            "captured.json:1:needle\n"
+        );
+    }
+
+    #[tokio::test]
     async fn searches_respect_ignores_limits_and_confinement() {
         let ws = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
