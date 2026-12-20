@@ -327,6 +327,7 @@ async function check(root: string): Promise<void> {
 		console.log(`✓ bun install -g put ${PACKAGE}@${older.version} at ${launcher}`);
 
 		let printed = 0;
+		const detected = Promise.withResolvers<void>();
 		configureScriptProfile(join(root, "userData"), "0.0.0-lock-check");
 		const { ToolsClient } = await import("./tooling/tools/client");
 		const client = new ToolsClient({
@@ -354,6 +355,7 @@ async function check(root: string): Promise<void> {
 				workspaceDirs: () => [],
 			},
 			onState: (part, state) => {
+				if (part === "omp" && (state as OmpUpdateState).installed === older.version) detected.resolve();
 				if (part !== "setup") return;
 				const output = (state as SetupState).items.find(entry => entry.id === "omp")?.output ?? "";
 				if (output.length < printed) printed = 0;
@@ -361,13 +363,13 @@ async function check(root: string): Promise<void> {
 				printed = output.length;
 			},
 		});
-		// Setup's first pass detects the omp the passes update.
+		// Setup pushes the installed version. A synchronous state poll can time out during detection.
 		client.start();
-		const deadline = Date.now() + 120_000;
-		while (client.state().omp.installed !== older.version) {
-			if (Date.now() > deadline) fail(`setup never detected omp ${older.version}`);
-			await Bun.sleep(100);
-		}
+		const deadline = setTimeout(
+			() => detected.reject(new Error(`setup never detected omp ${older.version}`)),
+			120_000,
+		);
+		await detected.promise.finally(() => clearTimeout(deadline));
 		const pass = async () => {
 			await client.ompNow();
 			return client.state().omp;
