@@ -62,7 +62,7 @@ import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
-import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, WorkingArc } from "../common";
+import { Badge, Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, WorkingArc } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
 import { ChatModelLabel } from "../settings/ModelLabel";
 import { modelRefOf } from "../settings/providers/provider-marks";
@@ -395,7 +395,14 @@ function WorkerRow({
 				<WorkerStatusIcon worker={worker} />
 			</span>
 			<span className="min-w-0 flex-1">
-				<span className="block truncate text-sc-sm font-medium text-(--sc-text)">{title}</span>
+				<span className="flex items-center gap-2">
+					<span className="truncate text-sc-sm font-medium text-(--sc-text)">{title}</span>
+					{worker.throwaway === true && (
+						<Badge size="xs" variant="info">
+							{t("bots.inspector.workerLookup")}
+						</Badge>
+					)}
+				</span>
 				<span className="mt-px block truncate text-sc-xs text-(--sc-text-muted)" data-bot-worker-sub>
 					{stateWord}
 					{stateWord && compactModel ? " · " : null}

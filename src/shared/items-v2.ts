@@ -221,6 +221,7 @@ const worker = z.object({
 	since: text,
 	state: z.enum(["working", "idle", "closed"]),
 	tabId: optionalText,
+	throwaway: z.optional(z.boolean()),
 	itemId: optionalText,
 	itemNumber: z.optional(number),
 	itemTitle: optionalText,

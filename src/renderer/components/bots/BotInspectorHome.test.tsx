@@ -916,6 +916,35 @@ describe("the bot Home's items in progress (#79)", () => {
 		vi.useRealTimers();
 	});
 
+	it.each([false, true])("marks only unlinked throwaway workers as Lookup (sheet=%s, #917)", async sheet => {
+		useBotsStore.setState({ hostLive: () => true });
+		const running = { ...runner, state: "working" as const, throwaway: true };
+		const lookup = {
+			...running,
+			session: "/s/check.jsonl",
+			tabId: "check",
+			cwd: "/check",
+			branch: null,
+			title: "Check logs",
+		};
+		const plain = { ...lookup, session: "/s/plain.jsonl", tabId: "plain", title: "Write notes", throwaway: false };
+		window.omp.bots.itemsV2 = async (_host, request) =>
+			parseItemsV2Reply(request, {
+				protocol: 2,
+				bot: bot.id,
+				workers: [running, lookup, plain],
+				live: [],
+				routines: [],
+				identity: { soulExists: true, memoryExists: false },
+			});
+		const row = await show({ ...bot, workers: [running] }, [linked], sheet);
+		const workers = [...document.querySelectorAll("[data-bot-worker]")];
+		expect(workers).toHaveLength(2);
+		expect(workers.find(worker => worker.textContent?.includes("Check logs"))?.textContent).toContain("Lookup");
+		expect(workers.find(worker => worker.textContent?.includes("Write notes"))?.textContent).not.toContain("Lookup");
+		expect(row(linked.id)?.textContent).not.toContain("Lookup");
+	});
+
 	it("keeps a distinct mark and accessible state for each row, pausing the live cues when hidden", async () => {
 		const plan = item("plan-5", 5, { status: "planned" });
 		const running = { ...runner, state: "working" as const };

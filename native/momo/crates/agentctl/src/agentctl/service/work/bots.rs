@@ -476,6 +476,29 @@ impl AgentControl {
         snapshot
     }
 
+    /// The lookup flag belongs to the live tab, not to the saved session.
+    pub(super) fn bot_worker_rows(
+        &self,
+        workers: &[BotWorker],
+        tabs: &[ControlTab],
+        item_links: Option<&WorkerItems>,
+    ) -> Vec<Value> {
+        let mut rows: Vec<_> = workers
+            .iter()
+            .map(|worker| worker_json(worker, tabs, item_links))
+            .collect();
+        let mem = self.mem();
+        for row in &mut rows {
+            if row["tabId"]
+                .as_str()
+                .is_some_and(|id| mem.throwaway.contains(id))
+            {
+                row["throwaway"] = json!(true);
+            }
+        }
+        rows
+    }
+
     pub(super) fn bot_metadata(
         &self,
         bots: Vec<BotRecord>,
@@ -612,13 +635,11 @@ impl AgentControl {
                     value["specialty"] = json!(said);
                 }
                 let item_links = worker_items.get(&bot.id);
-                value["workers"] = Value::Array(
-                    workers
-                        .iter()
-                        .skip(workers.len().saturating_sub(WORKERS_KEPT))
-                        .map(|worker| worker_json(worker, &state.tabs, item_links))
-                        .collect(),
-                );
+                value["workers"] = Value::Array(self.bot_worker_rows(
+                    &workers[workers.len().saturating_sub(WORKERS_KEPT)..],
+                    &state.tabs,
+                    item_links,
+                ));
                 if view == BotView::Peer {
                     super::bots_share::peer_bot(value)
                 } else {

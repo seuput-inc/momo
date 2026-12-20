@@ -144,6 +144,8 @@ export interface BotWorker {
 	state: "working" | "idle" | "closed";
 	/** The tab holding it on the bot's host, while one does. */
 	tabId?: string;
+	/** The host opened this tab for a one-off lookup. Older hosts omit it. */
+	throwaway?: boolean;
 	/** The newest bot item linked to this worker, resolved on the bot's host. */
 	itemId?: string;
 	itemNumber?: number;
