@@ -7,10 +7,10 @@ import {
 	CARD_FORM,
 	CLEANUP_MS,
 	type Frame,
-	HELD_STEPS,
 	HOLD,
 	type Omp,
 	type Provider,
+	QUICK_STEPS,
 	runCleanups,
 	STEPS,
 	startOmp,
@@ -36,15 +36,20 @@ const stockSuite = describe.skipIf(!existsSync(omp)).concurrent;
  *
  * Every case owns its provider, omp and folders and runs beside the others, with its own `expect`.
  */
-async function busyOmp(expect: ExpectStatic): Promise<{ provider: Provider; session: Omp }> {
+async function busyOmp(
+	expect: ExpectStatic,
+	options?: { hold: typeof STEPS | typeof QUICK_STEPS },
+): Promise<{ provider: Provider; session: Omp }> {
 	const provider = await startProvider();
-	provider.release();
 	atEnd(() => provider.close());
 	const session = await startOmp(provider, undefined, expect);
 	// Stock writes the session file with its first reply; the turn under test comes after it.
 	await session.send({ type: "prompt", message: "first" });
 	await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
-	await session.send({ type: "prompt", message: STEPS });
+	await session.send({ type: "prompt", message: options?.hold ?? STEPS });
+	await provider.held;
+	if (options?.hold) return { provider, session };
+	provider.release();
 	await expect
 		.poll(
 			() => session.frames.some(frame => frame.type === "tool_execution_start" && frame.toolCallId === "call_s1"),
@@ -76,6 +81,7 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 
 		// Requests: the first prompt's reply, then the turn's first step, then the one that carries the message.
 		expect(firstWith(provider, "steer-now")).toBe(2);
+		expect(provider.bodies.at(-1)?.match(/steer-now/g)).toHaveLength(1);
 		// It rode a step the turn made anyway: three steps and the reply, no extra request.
 		expect(provider.turns).toBe(5);
 		const ends = session.frames.filter(frame => frame.type === "tool_execution_end");
@@ -85,7 +91,8 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 	}, 180_000);
 
 	it("as a follow-up, waits in the receiver's queue until the turn's last reply", async ({ expect }) => {
-		const { provider, session } = await busyOmp(expect);
+		// A follow-up won't interrupt a shell. Queue it while the first model request is held.
+		const { provider, session } = await busyOmp(expect, { hold: QUICK_STEPS });
 		await session.send({
 			type: "prompt",
 			message: wrapAgentMessage("follow-later", "Other"),
@@ -93,6 +100,7 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 		});
 		// What the person sees meanwhile: one message waiting in that session's queue.
 		expect((await session.send({ type: "get_state" })).data).toMatchObject({ queuedMessageCount: 1 });
+		provider.release();
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
 
 		// Read only after the turn's three steps and its reply.
@@ -159,8 +167,9 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 	}, 180_000);
 
 	it("as steers during a turn of tool steps, are read one per step", async ({ expect }) => {
-		const { provider, session } = await busyOmp(expect);
+		const { provider, session } = await busyOmp(expect, { hold: STEPS });
 		for (const n of [1, 2, 3]) await steer(expect, session, `step-steer-${n}`);
+		provider.release();
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);
 		expect(firsts(provider, "step-steer")).toEqual([2, 3, 4]);
 		expect(provider.turns).toBe(5);
@@ -171,13 +180,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 	}) => {
 		// An urgent aside backgrounds a running shell at the tool batch's next 250 ms peek, so asides sent one by one
 		// during a shell call can straddle a step boundary: all three are queued while the step's model request is held.
-		const provider = await startProvider();
-		atEnd(() => provider.close());
-		const session = await startOmp(provider, undefined, expect);
-		await session.send({ type: "prompt", message: "first" });
-		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(1);
-		await session.send({ type: "prompt", message: HELD_STEPS });
-		await provider.held;
+		const { provider, session } = await busyOmp(expect, { hold: STEPS });
 		for (const n of [1, 2, 3]) await aside(expect, session, `step-aside-${n}`);
 		provider.release();
 		await expect.poll(() => ended(session.frames), { timeout: 30_000 }).toBe(2);

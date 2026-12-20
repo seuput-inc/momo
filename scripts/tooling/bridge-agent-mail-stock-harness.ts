@@ -39,11 +39,11 @@ export const PARALLEL = "PARALLEL-MARK run";
  */
 export const WAIT = "WAIT-MARK run";
 
-/** A prompt whose turn takes three steps, one shell call each, then replies. */
+/** Three shell steps then a reply. The first model request waits for `release`; the first shell needs an interrupt. */
 export const STEPS = "STEPS-MARK run";
 
-/** `STEPS` with the turn's first model request held until `release` (`held` resolves); it contains `STEPS`. */
-export const HELD_STEPS = "HELD-STEPS-MARK run";
+/** Same gate, but all three shells finish on their own for messages that don't interrupt a running command. */
+export const QUICK_STEPS = `QUICK-${STEPS}`;
 
 /** A prompt whose first reply asks the person to choose A or B. */
 export const CARD = "CARD-MARK run";
@@ -163,18 +163,15 @@ export async function startProvider(): Promise<Provider> {
 				return;
 			}
 			const wait = toolNamed("wait");
-			if (shell && body.includes(HELD_STEPS) && results === 0) {
-				arrived.resolve();
-				await released.promise;
-			}
 			if (shell && body.includes(STEPS) && results < 3) {
-				// Only the first shell needs to stay busy for the sender. Still run both
-				// subsequent calls through stock, with distinct outputs and step boundaries.
-				// HELD_STEPS's first shell is backgrounded by the asides queued while its request was held, and stock
-				// hands a finished job's result over as a follow-up: a job that ended before the turn did would add a
-				// request of its own, whenever the turn's later steps took longer than it. So it outlives the test.
-				const first = body.includes(HELD_STEPS) ? "sleep 300" : "sleep 2";
-				const command = results === 0 ? first : `echo step-${results + 1}`;
+				if (results === 0) {
+					arrived.resolve();
+					await released.promise;
+				}
+				// A steer or urgent aside backgrounds the first shell. It must outlive the test: if it finishes
+				// during the last reply, stock sends its completion notice in an extra model request.
+				const interruptible = results === 0 && !body.includes(QUICK_STEPS);
+				const command = interruptible ? "sleep 300" : `echo step-${results + 1}`;
 				reply([{ id: `call_s${results + 1}`, name: shell, args: { command } }]);
 				return;
 			}
