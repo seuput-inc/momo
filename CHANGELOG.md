@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.24] - 2026-12-20
+
+Momo가 길거나 반복되는 도구 출력을 줄이고, 봇 워커 세션을 정리하기 전에 결과가 전달됐는지 확인합니다.
+
+- **봇 워커** — 재시작 후에도 마지막 작업 결과나 리뷰 판정이 전달됐는지 확인하고, 사용자가 직접 열어 보거나 메시지를 보내지 않은 유휴 워커 세션을 정리합니다. 리뷰 워커는 `throwaway`를 지정하지 않아도 됩니다. 진행 중인 항목의 일반 담당 워커는 항목이 닫히거나 워커의 커밋이 병합될 때까지 후속 요청을 받습니다. 워크트리는 병합되지 않은 커밋, 커밋하지 않은 변경 사항, Git이 무시하지 않는 미추적 파일이 모두 없을 때만 정리합니다. (#902)
+- **명령 출력** — `momo_output`이 Vitest 상세 로그에서 통과한 테스트를 개수로 요약하고, 같은 줄이 네 번 이상 연속으로 나오면 한 줄과 반복 횟수로 표시합니다. JSON은 데이터가 그대로 유지될 때만 문자열 밖의 공백을 줄이고, 경고나 오류가 감지되면 원문을 유지합니다. 처음 보는 diff는 전체를 보여 주고 해시만 기록해 같은 내용이 다시 나올 때만 링크로 줄입니다. (#904)
+- **Direct API** — 공통 도구를 먼저 배치하고 도구 목록을 일정한 순서로 정렬합니다. Anthropic 요청에는 공통 도구와 고정 시스템 지침이 끝나는 지점마다 `cache_control`을 설정합니다. 봇과 워커의 공통 지침도 세션별 정보 앞에 배치해 프롬프트 캐시를 재사용하기 쉽게 했습니다. (#905)
+- **Antigravity** — Full Access 모드에서 유효한 로컬 세션 리스가 있으면 로컬 MCP를 통해 `momo_output`을 사용할 수 있습니다. 큰 파일은 `read_file`의 `StartLine`과 `EndLine`으로 필요한 줄만 읽도록 안내합니다. (#906)
+- **Claude Code** — `PostToolUse` 훅이 16 KiB를 넘는 `Read` 텍스트와 `Grep` 검색 결과나 파일 목록을 발췌하고, `additionalContext`에 이어 읽는 방법을 안내합니다. `Read`에 `limit`을, `Grep`에 `head_limit`을 지정한 경우와 오류, 비텍스트 결과, 16 KiB 이하의 출력은 그대로 둡니다. (#907)
+- **OMP 파일 읽기와 검색** — 범위를 지정하지 않은 일반 `read`·`grep` 결과가 16 KiB를 넘으면 앞부분을 온전한 줄 단위로 발췌하고 다시 조회하는 방법을 안내합니다. 발췌한 줄의 hashline 표시는 유지하고, 범위나 `:raw`를 지정한 요청, 이미 잘린 결과와 오류는 그대로 둡니다. (#908)
+- **OMP Bash** — 아직 줄이지 않은 출력이 4 KiB를 넘고 50 KiB 이하이면 `find`·`ls`·`git status` 목록과 일부 `git log` 이력의 앞뒤를 발췌합니다. 표준 입력만 읽는 지원 필터를 거쳐도 적용됩니다. `cat`·`grep` 같은 읽기 명령의 첫 결과는 그대로 보여 줍니다. 같은 종류의 명령에서 동일한 출력이 반복되면 이전 결과와 같다는 안내와 줄 수를 표시합니다. 대화 내용을 압축하거나 지우면 반복 기록을 초기화합니다. (#910)
+
+<!-- en -->
+
+Momo now shortens long or repetitive tool output and checks that bot workers delivered their results before cleaning up their sessions.
+
+- **Bot workers** — Even after a restart, Momo checks that the latest result or review decision reached the bot before retiring idle worker sessions you haven’t viewed or messaged. Reviewers no longer need the `throwaway` flag. Regular workers stay available for follow-ups until their item closes or their commits are merged. Momo keeps worktrees with unmerged commits, uncommitted changes or untracked files that Git doesn’t ignore. (#902)
+- **Command output** — `momo_output` counts passing tests in verbose Vitest logs and folds four or more consecutive identical lines into one line with a count. It removes whitespace outside JSON strings only when the data stays intact and leaves detected warnings and errors in full. It shows each new diff in full and records its hash to replace exact repeats with links. (#904)
+- **Direct API** — Momo sorts tools consistently, putting shared tools first. Anthropic requests set `cache_control` at the end of the shared tools and again after the fixed system instructions. Shared bot and worker instructions also come before session details to help reuse cached prompts. (#905)
+- **Antigravity** — Sessions in Full Access mode with a valid local session lease can use `momo_output` through local MCP. For large files, Momo explains how to read just the lines needed with `StartLine` and `EndLine` in `read_file`. (#906)
+- **Claude Code** — The `PostToolUse` hook previews `Read` text and `Grep` matches or file lists over 16 KiB and explains how to continue in `additionalContext`. It leaves results intact when you specify `limit` for `Read` or `head_limit` for `Grep`, and preserves errors, non-text results and output of 16 KiB or less. (#907)
+- **OMP file reads and searches** — For ordinary, unbounded `read` and `grep` results over 16 KiB, Momo previews whole lines from the start and explains how to request more. It preserves hashline markers on those lines and leaves explicit ranges, `:raw` requests, previously truncated results and errors untouched. (#908)
+- **OMP Bash** — For output over 4 KiB and up to 50 KiB that hasn’t already been shortened, Momo previews the start and end of `find`, `ls` and `git status` listings and selected `git log` histories. This also works through supported filters that read only from standard input. Read commands such as `cat` and `grep` keep their first result in full. When the same kind of command returns identical output, Momo shows a repeat notice with the line count. Compacting or clearing the conversation resets repeat detection. (#910)
+
 ## [0.18.23] - 2026-12-20
 
 한도가 일찍 초기화된 계정은 바로 순환 목록에 복귀하고, 태블릿에서 키보드를 열어도 사이드바는 그대로 보입니다.
