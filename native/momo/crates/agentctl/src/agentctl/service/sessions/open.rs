@@ -886,6 +886,10 @@ impl AgentControl {
                 }),
             }
         });
+        let requested_model = args
+            .model
+            .as_deref()
+            .filter(|model| session_path.is_none() && runs_on.is_none() && model.contains('/'));
         let mut pinned = None;
         if !required.is_empty() && session_path.is_none() {
             let target = if runs_on.is_some() {
@@ -895,7 +899,7 @@ impl AgentControl {
             };
             let backend = self
                 .host
-                .spawn_backend(&caller.tab_id, runs_on.as_deref(), worker_route.as_ref())
+                .spawn_backend(&caller.tab_id, runs_on.as_deref(), worker_route.as_ref(), requested_model)
                 .await
                 // Never echo peer errors, malformed replies or account identifiers into the tool result.
                 .map_err(|error| {
@@ -1248,6 +1252,7 @@ impl AgentControl {
                     join: joined.is_some(),
                     backend: pinned,
                     worker_route,
+                    requested_model: requested_model.map(str::to_owned),
                 },
             )
             .await;
@@ -1393,9 +1398,7 @@ impl AgentControl {
                     caller,
                     args,
                     follows.as_ref(),
-                    &tab_id,
-                    &spawned.worktree,
-                    spawned.prepared.as_deref(),
+                    &spawned,
                     session_path.is_some(),
                     joined.as_deref(),
                     bot_spawn,
@@ -1529,13 +1532,13 @@ impl AgentControl {
         args: &OpenOne,
         // The item whose work it looks at (`follow_up`).
         follows: Option<&ReviewTarget>,
-        tab_id: &str,
-        worktree: &Option<crate::agentctl::service::types::TabWorktree>,
-        prepared: Option<&str>,
+        spawned: &crate::agentctl::service::types::Spawned,
         reopened: bool,
         joined: Option<&str>,
         bot_spawn: Option<(&str, bool)>,
     ) -> R<OpenResult> {
+        let tab_id = spawned.tab_id.as_str();
+        let worktree = &spawned.worktree;
         self.when_ready(tab_id, &caller.tab_id, None).await?;
         ptc::check_write(self)?;
         let mut send = self.open_commands(tab_id, &caller.tab_id);
@@ -1569,7 +1572,9 @@ impl AgentControl {
             }
             setup.push(("Marking the session as a worker", worker));
         }
-        if let Some(wanted) = args
+        if let Some(model) = &spawned.selected_model {
+            notes.push(format!("model {model}"));
+        } else if let Some(wanted) = args
             .model
             .as_deref()
             .filter(|model| !model.is_empty() && (reopened || orchestration_role(model).is_none()))
@@ -1595,7 +1600,11 @@ impl AgentControl {
                 notes.extend(self.starts_behind(&caller.tab_id, tab_id, worktree).await);
             }
         }
-        if let Some(prepared) = prepared.filter(|prepared| !prepared.is_empty()) {
+        if let Some(prepared) = spawned
+            .prepared
+            .as_deref()
+            .filter(|prepared| !prepared.is_empty())
+        {
             notes.push(prepared.to_owned());
         }
         let message = args
@@ -2355,9 +2364,8 @@ fn held_receipt(state: &HostState, work: &ItemWork, id: &str) -> String {
     work.receipt_open_as(id, holder_tab(state, work).map(|tab| tab.tab_id.as_str()))
 }
 
-/// The `set_model` that puts a child on `model`. A row the catalog names an account for carries it, so main switches
-/// the child onto that account's backend (`switchAccountForModel`): `google/…` runs on Antigravity and
-/// `openai-codex/…` on Codex even when the child opened on the default Claude Code, never as `claude_code/<that id>`.
+/// For selections resolved by the running child, preserve the catalog's account.
+/// A fresh local provider/id already bound at launch skips this command.
 fn set_model_command(model: &ModelInfo) -> Value {
     let mut command =
         json!({ "type": "set_model", "provider": model.provider, "modelId": model.id });

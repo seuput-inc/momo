@@ -775,6 +775,52 @@ fn worker_backends() -> [Value; 5] {
 }
 
 #[tokio::test]
+async fn explicit_model_is_checked_and_launched_on_the_same_backend_for_an_item() {
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    let inner = opener(receiver.clone(), Arc::default());
+    let model = "anthropic/claude-fable-5-2";
+    let (control, asked, _) = ada(&root, Mails::default(), move |method, args| {
+        if method == "spawnBackend" {
+            return Some(if args["requestedModel"] == model {
+                json!({"kind":"provider_cli","provider":"claude_code"})
+            } else {
+                json!({"kind":"provider_cli","provider":"codex"})
+            });
+        }
+        let mut answer = inner(method, args)?;
+        if method == "spawn" {
+            answer["selectedModel"] = args["request"]["requestedModel"].clone();
+        }
+        Some(answer)
+    })
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let item = add(&control, "Check selected backend", None).await;
+    let (mut args, call) = open(&item, "explicit-model");
+    args["model"] = json!(model);
+    let opened = control.run("bot1", "momo_session_open", args, call).await;
+    assert!(!opened.is_error, "{}", opened.text);
+    let calls = asked.lock().unwrap();
+    let spawn = &calls
+        .iter()
+        .find(|(method, _)| method == "spawn")
+        .unwrap()
+        .1["request"];
+    assert_eq!(
+        spawn["backend"],
+        json!({"kind":"provider_cli","provider":"claude_code"})
+    );
+    assert_eq!(spawn["requestedModel"], model);
+    assert!(spawn.get("workerRoute").is_none());
+    drop(calls);
+    assert_eq!(count(&asked, "command", Some("prompt")), 1);
+    assert_eq!(count(&asked, "command", Some("set_model")), 0);
+    receiver.lock().unwrap().take();
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn all_supported_worker_backends_reserve_and_dispatch_one_managed_item() {
     for backend in worker_backends() {
         let root = Scratch::new();

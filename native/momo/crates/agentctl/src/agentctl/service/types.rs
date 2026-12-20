@@ -488,6 +488,9 @@ pub struct SpawnRequest {
     pub resume_handle: Option<crate::agent::ResumeHandle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worker_route: Option<WorkerRoute>,
+    /// A fresh local worker's explicit provider/id, resolved by the host before launch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_open: Option<ItemOpen>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -532,6 +535,8 @@ pub struct SpawnWorktree {
 #[serde(rename_all = "camelCase")]
 pub struct Spawned {
     pub tab_id: String,
+    /// Present only when the host already bound the requested model at launch.
+    pub selected_model: Option<String>,
     #[serde(default)]
     pub worktree: Option<TabWorktree>,
     #[serde(default)]
