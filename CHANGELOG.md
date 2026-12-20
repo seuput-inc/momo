@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.18.26] - 2026-12-20
+
+페어링된 기기에서 새로 연 워커도 첫 셸 명령부터 전용 임시 폴더를 사용할 수 있습니다.
+
+- **워커 임시 폴더** — Momo가 첫 어댑터를 시작하기 전에 워커 전용 임시 폴더를 만들고 셸 환경 변수 `MOMO_SCRATCH_DIR`에 경로를 설정합니다. 항목에 연결되지 않은 일회성 워커와 모델을 직접 지정한 워커도 포함됩니다. 이전 버전의 기기가 `workerRoute`만 보내도 새 워커를 인식합니다. 일반 사용자 채팅에는 워커용 폴더를 만들지 않으며, 봇 조정자를 시작할 때는 기존 워커의 임시 폴더나 해당 환경 변수를 전달하지 않습니다. (#919)
+
+<!-- en -->
+
+New workers on paired devices can now use their own scratch folders from the first shell command.
+
+- **Worker scratch folders** — Before starting the first adapter, Momo creates a dedicated folder for the worker and sets the shell environment variable `MOMO_SCRATCH_DIR` to its path. This includes one-off workers without a linked item and workers launched with a specific model. Momo also recognizes new workers when an older device sends only `workerRoute`. Regular user chats receive no worker scratch folder, and bot coordinators start without inheriting a worker’s scratch folder or its environment variable. (#919)
+
 ## [0.18.25] - 2026-12-20
 
 Momo가 워커의 임시 파일과 작업이 끝난 워크트리를 자동으로 정리하고, 지정한 모델을 사용할 수 있는 계정으로 워커를 시작합니다.
