@@ -467,6 +467,7 @@ pub struct JournalSnapshot {
     /// Epoch-ms timestamp of each entry in `messages` (same length as `messages`).
     pub message_timestamps: Vec<u64>,
     pub usage_records: Vec<TokenUsage>,
+    usage_timestamps: Vec<u64>,
     pub total_usage: TokenUsage,
     pub metadata: BTreeMap<String, String>,
     pub last_seq: u64,
@@ -513,6 +514,7 @@ impl JournalSnapshot {
             messages: Vec::new(),
             message_timestamps: Vec::new(),
             usage_records: Vec::new(),
+            usage_timestamps: Vec::new(),
             total_usage: TokenUsage::default(),
             metadata: BTreeMap::new(),
             last_seq: 0,
@@ -1460,14 +1462,14 @@ impl JournalStore {
         for mail in snapshot.mail.values() {
             encode_stored(&self.root, &mut buf, &mail.entry()?)?;
         }
-        for usage in &snapshot.usage_records {
+        for (index, usage) in snapshot.usage_records.iter().enumerate() {
             seq += 1;
             encode_stored(
                 &self.root,
                 &mut buf,
                 &JournalEntry::Usage {
                     seq,
-                    timestamp_ms: ts,
+                    timestamp_ms: snapshot.usage_timestamps.get(index).copied().unwrap_or(ts),
                     usage: usage.clone(),
                 },
             )?;
@@ -2356,7 +2358,12 @@ fn apply_entry(
                 snapshot.message_timestamps.push(timestamp_ms);
             }
         }
-        JournalEntry::Usage { seq, usage, .. } => {
+        JournalEntry::Usage {
+            seq,
+            usage,
+            timestamp_ms,
+        } => {
+            snapshot.usage_timestamps.push(timestamp_ms);
             snapshot.last_seq = snapshot.last_seq.max(seq);
             accumulate_usage(&mut snapshot.total_usage, &usage);
             snapshot.usage_records.push(usage);
@@ -2492,7 +2499,7 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
                 }
             };
             if msg.role == ConversationRole::Assistant
-                && let Some(reply) = msg.reply
+                && let Some(mut reply) = msg.reply
             {
                 if let Some(model) = reply.model.as_deref().and_then(concrete_model) {
                     val["model"] = Value::String(model.to_owned());
@@ -2500,6 +2507,7 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
                 if let Some(level) = reply.thinking_level {
                     val["thinkingLevel"] = Value::String(level);
                 }
+                reply.usage.remove("recorded");
                 if !reply.usage.is_empty() {
                     val["usage"] = Value::Object(reply.usage);
                 }
@@ -2750,6 +2758,11 @@ pub struct CliTranscriptJournal {
     persisted_count: usize,
     context_reading: ContextReading,
     context_dirty: bool,
+    // Keep the original times when a pending or continued journal moves to its new id.
+    calls: Vec<(u64, TokenUsage)>,
+    persisted_calls: usize,
+    usage_baseline: Option<TokenUsage>,
+    baseline_dirty: bool,
     history: Vec<ConversationMessage>,
     message_timestamps: Vec<u64>,
     pending: Vec<PendingCliItem>,
@@ -2804,6 +2817,10 @@ impl CliTranscriptJournal {
             persisted_count: 0,
             context_reading: ContextReading::default(),
             context_dirty: false,
+            calls: Vec::new(),
+            persisted_calls: 0,
+            usage_baseline: None,
+            baseline_dirty: false,
             history: Vec::new(),
             message_timestamps: Vec::new(),
             pending: Vec::new(),
@@ -2862,6 +2879,35 @@ impl CliTranscriptJournal {
                     .get(PROVIDER_HANDOFF_KEY)
                     .map(String::as_str)
                     == Some("1");
+                journal.usage_baseline = snapshot
+                    .metadata
+                    .get(Self::USAGE_BASELINE)
+                    .and_then(|value| serde_json::from_str(value).ok())
+                    .or_else(|| {
+                        // Before per-call records, Claude's last saved reply held the cumulative cost.
+                        if backend != BackendId::ProviderCli(ProviderCliKind::ClaudeCode)
+                            || !snapshot.usage_records.is_empty()
+                        {
+                            return None;
+                        }
+                        let cost = snapshot.messages.iter().rev().find_map(|message| {
+                            let fields = &message.reply.as_ref()?.usage;
+                            if fields.contains_key("recorded") {
+                                return None;
+                            }
+                            fields.get("cost")?.get("total")?.as_f64()
+                        })?;
+                        Some(TokenUsage {
+                            cost_usd: Some(cost),
+                            ..Default::default()
+                        })
+                    });
+                journal.calls = snapshot
+                    .usage_timestamps
+                    .into_iter()
+                    .zip(snapshot.usage_records)
+                    .collect();
+                journal.persisted_calls = journal.calls.len();
                 journal.history = snapshot.messages;
                 journal.message_timestamps = snapshot.message_timestamps;
                 journal.persisted_count = journal.history.len();
@@ -2871,6 +2917,28 @@ impl CliTranscriptJournal {
             journal.native_id = Some(native_id.to_owned());
         }
         Ok(journal)
+    }
+
+    const USAGE_BASELINE: &str = "momo-usage-baseline";
+
+    pub(super) fn usage_baseline(&self) -> Option<(&str, &TokenUsage)> {
+        Some((self.native_id.as_deref()?, self.usage_baseline.as_ref()?))
+    }
+
+    /// The following usage event flushes the counter alongside the call it accounts for.
+    pub(super) fn set_usage_baseline(
+        &mut self,
+        native_id: &str,
+        total: TokenUsage,
+        turn_gen: Option<u64>,
+    ) {
+        if !self.is_stale(turn_gen)
+            && self.native_id.as_deref() == Some(native_id)
+            && self.usage_baseline.as_ref() != Some(&total)
+        {
+            self.usage_baseline = Some(total);
+            self.baseline_dirty = true;
+        }
     }
 
     fn codex_turn(&self, turn_id: &str) -> Option<String> {
@@ -2994,6 +3062,9 @@ impl CliTranscriptJournal {
             self.journal_id = Some(jid);
             self.native_id = Some(trimmed.to_owned());
             self.persisted_count = 0;
+            self.persisted_calls = 0;
+            self.usage_baseline = None;
+            self.baseline_dirty = false;
             self.context_dirty = self.context_reading != ContextReading::default();
             self.handoff_dirty = self.handoff_pending;
             // The new journal gets the whole conversation and, mid-turn, the open turn's records so far.
@@ -3173,8 +3244,13 @@ impl CliTranscriptJournal {
                 Ok(())
             }
             AgentEvent::Usage { usage } => {
-                if let Some(fields) = super::message_usage::message_usage_json(self.backend, usage)
-                {
+                let fields = super::message_usage::message_usage_json(self.backend, usage);
+                if self.store.is_some() && (fields.is_some() || usage.cost_usd == Some(0.0)) {
+                    // The projection below describes the latest call for the context panel.
+                    // Accounting must survive even when the call produces no assistant text.
+                    self.calls.push((now_unix_ms(), usage.clone()));
+                }
+                if let Some(fields) = fields {
                     // A final cost event can follow the last tool result.
                     let reply = self
                         .pending
@@ -3186,6 +3262,9 @@ impl CliTranscriptJournal {
                         })
                         .unwrap_or(&mut self.next_reply);
                     reply.usage.extend(fields);
+                    if self.store.is_some() {
+                        reply.usage.insert("recorded".into(), Value::Bool(true));
+                    }
                 }
                 let prior = self.context_reading;
                 self.context_reading.observe(usage);
@@ -3558,6 +3637,8 @@ impl CliTranscriptJournal {
         if self.persisted_count >= self.history.len()
             && self.pending_checkpoints.is_empty()
             && !self.context_dirty
+            && !self.baseline_dirty
+            && self.persisted_calls == self.calls.len()
             && !self.handoff_dirty
         {
             return Ok(());
@@ -3586,6 +3667,25 @@ impl CliTranscriptJournal {
                 seq,
                 timestamp_ms,
                 message: self.history[index].clone(),
+            });
+            seq = seq.saturating_add(1);
+        }
+        for (timestamp_ms, usage) in &self.calls[self.persisted_calls..] {
+            entries.push(JournalEntry::Usage {
+                seq,
+                timestamp_ms: *timestamp_ms,
+                usage: usage.clone(),
+            });
+            seq = seq.saturating_add(1);
+        }
+        if self.baseline_dirty
+            && let Some(total) = &self.usage_baseline
+        {
+            entries.push(JournalEntry::Metadata {
+                seq,
+                timestamp_ms: now_unix_ms(),
+                key: Self::USAGE_BASELINE.into(),
+                value: serde_json::to_string(total)?,
             });
             seq = seq.saturating_add(1);
         }
@@ -3642,6 +3742,8 @@ impl CliTranscriptJournal {
         }
         self.next_seq = seq;
         self.persisted_count = self.history.len();
+        self.persisted_calls = self.calls.len();
+        self.baseline_dirty = false;
         self.context_dirty = false;
         self.handoff_dirty = false;
         self.pending_checkpoints.clear();
@@ -4890,6 +4992,113 @@ mod tests {
             Some(Arc::clone(store)),
             Some(CRASH_NATIVE_ID),
         )
+    }
+
+    #[test]
+    fn billing_keeps_each_call_and_the_late_charge_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let mut journal = open_cli(&store);
+        journal.record_user("start", &[], None, Some(1)).unwrap();
+        journal
+            .observe_event(
+                &AgentEvent::TextDelta {
+                    text: "answer".to_owned(),
+                    block_index: None,
+                },
+                Some(1),
+            )
+            .unwrap();
+        for (output_tokens, cost_usd) in [(42, None), (42, None), (0, Some(0.25))] {
+            journal
+                .observe_event(
+                    &AgentEvent::Usage {
+                        usage: TokenUsage {
+                            output_tokens,
+                            cost_usd,
+                            ..Default::default()
+                        },
+                    },
+                    Some(1),
+                )
+                .unwrap();
+        }
+        journal
+            .observe_event(
+                &AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: crate::agent::types::TurnFinishReason::Completed,
+                    resume_handle: None,
+                },
+                Some(1),
+            )
+            .unwrap();
+        let snapshot = store
+            .load(&cli_journal_id(crash_backend(), CRASH_NATIVE_ID))
+            .unwrap();
+        assert_eq!(snapshot.usage_records.len(), 3);
+        assert_eq!(snapshot.total_usage.output_tokens, 84);
+        assert_eq!(snapshot.total_usage.cost_usd, Some(0.25));
+        assert_eq!(
+            snapshot.messages[1].reply.as_ref().unwrap().usage["recorded"],
+            true
+        );
+        assert_eq!(open_cli(&store).omp_messages()[1]["usage"]["output"], 42);
+    }
+
+    #[test]
+    fn billing_cost_resumes_from_legacy_replies_then_uses_the_saved_counter() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let id = cli_journal_id(crash_backend(), CRASH_NATIVE_ID);
+        store
+            .create_new(&JournalHeader::new(&id, crash_backend()))
+            .unwrap();
+        let mut message = ConversationMessage::assistant("legacy");
+        let mut reply = ReplyMeta::default();
+        reply.usage.insert("cost".into(), json!({"total":20.5}));
+        message.reply = Some(Box::new(reply));
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Message {
+                    seq: 1,
+                    timestamp_ms: 1,
+                    message,
+                },
+            )
+            .unwrap();
+
+        let mut journal = open_cli(&store);
+        assert_eq!(journal.usage_baseline().unwrap().1.cost_usd, Some(20.5));
+        journal.record_user("start", &[], None, Some(2)).unwrap();
+        let counter = |value| TokenUsage {
+            cost_usd: Some(value),
+            ..Default::default()
+        };
+        journal.set_usage_baseline(CRASH_NATIVE_ID, counter(23.), Some(2));
+        journal.set_usage_baseline(CRASH_NATIVE_ID, counter(24.), Some(1));
+        journal.set_usage_baseline("other", counter(88.), Some(2));
+        journal
+            .observe_event(
+                &AgentEvent::Usage {
+                    usage: counter(2.5),
+                },
+                Some(2),
+            )
+            .unwrap();
+        journal.flush_checkpoint(CRASH_NATIVE_ID).unwrap();
+        let mut reopened = open_cli(&store);
+        assert_eq!(reopened.usage_baseline().unwrap().1.cost_usd, Some(23.));
+        let snapshot = store.load(&id).unwrap();
+        assert_eq!(snapshot.total_usage.cost_usd, Some(2.5));
+        reopened.continue_as("next", 0).unwrap();
+        assert!(reopened.usage_baseline().is_none());
+        let moved = store
+            .load(&cli_journal_id(crash_backend(), "next"))
+            .unwrap();
+        assert_eq!(snapshot.usage_records, moved.usage_records);
+        assert_eq!(snapshot.usage_timestamps, moved.usage_timestamps);
     }
 
     // A busy blocking pool can leave a successfully submitted checkpoint in memory

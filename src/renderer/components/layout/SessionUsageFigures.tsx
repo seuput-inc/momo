@@ -1,7 +1,7 @@
 import type { BotUsageDay } from "../../../shared/rpc-types";
-import { formatCost, formatDuration, formatElapsed, formatPercent, formatTokens } from "../../lib/format";
+import { formatDuration, formatElapsed, formatPercent, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { usageSplit } from "./session-metrics";
+import { usageCost, usageSplit } from "./session-metrics";
 
 interface UsageDays {
 	today: BotUsageDay;
@@ -11,7 +11,7 @@ interface UsageDays {
 export default function SessionUsageFigures({ today, yesterday }: UsageDays) {
 	const t = useT();
 	const rows: [string, (day: BotUsageDay) => string, string?][] = [
-		[t("sessionStatus.cost"), day => formatCost(day.cost, 2)],
+		[t("sessionStatus.cost"), usageCost],
 		[t("sessionStatus.tokens"), day => formatTokens(day.tokens), t("sessionStatus.historyHint")],
 		[t("sessionStatus.cache"), day => formatPercent(day.cacheHitPercent, 0)],
 		[

@@ -1366,6 +1366,12 @@ impl AppServerTurnTracker {
         Vec::new()
     }
 
+    fn usage_generation(&self, turn_id: Option<&str>) -> Option<u64> {
+        turn_id
+            .and_then(|id| self.by_turn_id.get(id).copied())
+            .unwrap_or_else(|| self.in_flight.flatten())
+    }
+
     fn resolve_event(&mut self, raw_line: &str, event: &AgentEvent) -> Option<u64> {
         // A compaction belongs to the turn it runs in (the lane drops a replaced turn's late one); any other session
         // state is the session's.
@@ -1419,14 +1425,7 @@ impl AppServerTurnTracker {
                         .and_then(|item| item.turn_gen)
                 }
             }
-            AgentEvent::Usage { .. } => {
-                if let Some(ref tid) = line_turn_id
-                    && let Some(&known) = self.by_turn_id.get(tid)
-                {
-                    return known;
-                }
-                self.in_flight.flatten()
-            }
+            AgentEvent::Usage { .. } => self.usage_generation(line_turn_id.as_deref()),
             _ => {
                 if let Some(ref tid) = line_turn_id
                     && let Some(&known) = self.by_turn_id.get(tid)
@@ -2581,7 +2580,9 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
     let runtime_bg = Arc::clone(runtime);
     let task_handle = tokio::spawn(async move {
         let mut bot_approvals = super::codex_bot::BotApprovals::default();
-        let mut parser = CodexStreamParser::new();
+        let mut parser = CodexStreamParser::from_usage_baseline(
+            runtime_bg.journal.transcript().usage_baseline(),
+        );
         let tx_bg = runtime_bg.event_tx.clone();
         let mut synced_resume_id: Option<String> = None;
 
@@ -2638,9 +2639,36 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                                     let _ = tx_bg.send((None, AgentEvent::failed(&error))).await;
                                 }
                             }
+                            // A first total without a last call establishes a baseline but
+                            // produces no billable event to flush it.
+                            if events.is_empty()
+                                && let Some((id, total)) = parser.changed_total()
+                            {
+                                let turn_id = extract_turn_id_from_line(&line);
+                                let generation = runtime_bg
+                                    .app_server_turns
+                                    .relock()
+                                    .usage_generation(turn_id.as_deref());
+                                let result = {
+                                    let mut journal = runtime_bg.journal.transcript();
+                                    journal.set_usage_baseline(id, total.clone(), generation);
+                                    journal.flush_to_disk()
+                                };
+                                if let Err(error) = result {
+                                    let _ =
+                                        tx_bg.send((generation, AgentEvent::failed(&error))).await;
+                                }
+                            }
                             for event in events {
                                 let event_gen =
                                     runtime_bg.resolve_app_server_turn_gen(&line, &event);
+                                if let Some((id, total)) = parser.changed_total() {
+                                    runtime_bg.journal.transcript().set_usage_baseline(
+                                        id,
+                                        total.clone(),
+                                        event_gen,
+                                    );
+                                }
                                 if let Err(error) = runtime_bg.observe_event(&event, event_gen) {
                                     let _ =
                                         tx_bg.send((event_gen, AgentEvent::failed(&error))).await;
@@ -4781,6 +4809,7 @@ url = "http://127.0.0.1:9/mcp"
         skip_command: bool,
         mcp_approval: bool,
         resumed_turns: Vec<Value>,
+        token_updates: Vec<Value>,
     }
 
     /// A stand-in for `codex app-server` 0.172.0: every turn asks to run one command outside
@@ -4892,6 +4921,11 @@ url = "http://127.0.0.1:9/mcp"
                     };
                     out.push(json!({ "id": id, "result": { "turn": { "id": turn } } }));
                     out.push(json!({ "method": "turn/started", "params": { "threadId": thread, "turn": { "id": turn } } }));
+                    for update in state.lock().unwrap().token_updates.drain(..) {
+                        out.push(json!({"method":"thread/tokenUsage/updated","params":{
+                            "threadId":thread, "turnId":turn, "tokenUsage":update
+                        }}));
+                    }
                     if turn == "t1" {
                         out.push(json!({ "id": "uin-1", "method": "item/tool/requestUserInput", "params": { "threadId": thread, "turnId": turn, "itemId": "q", "questions": [], "isBlocking": true, "autoResolutionMs": null } }));
                     }
@@ -5496,6 +5530,50 @@ echo '{"type":"turn.completed"}'
             assert_eq!(last(json!([good, tail])), None);
         }
         assert_eq!(last(json!([])), None);
+    }
+
+    #[tokio::test]
+    async fn codex_cold_resume_bills_only_calls_after_the_journaled_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen_tx, _seen) = mpsc::unbounded_channel();
+        let update = |total| json!({"total":{"inputTokens":total},"last":{"inputTokens":500}});
+        let spec = SessionSpec::new("usage", "/repo");
+        let mut handle = None;
+        for (updates, expected) in [
+            (vec![json!({"total":{"inputTokens":1000}})], 0),
+            (vec![update(1000), update(1500)], 500),
+            (vec![update(1500), update(2000)], 500),
+        ] {
+            state.lock().unwrap().token_updates = updates;
+            let adapter = loopback_codex(&state, &seen_tx)
+                .with_journal_store(Arc::new(JournalStore::new(dir.path())));
+            let mut session = match handle {
+                None => adapter.start(spec.clone()).await,
+                Some(previous) => adapter.resume(previous, spec.clone()).await,
+            }
+            .unwrap();
+            let mut events = session.take_events().unwrap();
+            send_text(&adapter, &session, "go").await;
+            let mut tokens = 0;
+            loop {
+                match next_event(&mut events, |_| true).await {
+                    AgentEvent::Usage { usage } => tokens += usage.input_tokens,
+                    AgentEvent::ApprovalRequested { request_id, .. } => adapter
+                        .respond_approval(
+                            &session,
+                            &request_id,
+                            ApprovalDecision::Deny { reason: None },
+                        )
+                        .await
+                        .unwrap(),
+                    AgentEvent::TurnFinished { .. } => break,
+                    _ => {}
+                }
+            }
+            handle = Some(adapter.hibernate(&mut session).await.unwrap());
+            assert_eq!(tokens, expected);
+        }
     }
 
     #[tokio::test]

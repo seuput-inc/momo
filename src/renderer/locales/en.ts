@@ -6192,7 +6192,7 @@ export const en: Record<string, string> = {
 	"sessionStatus.today": "Today",
 	"sessionStatus.yesterday": "Yesterday",
 	"sessionStatus.workers": "Workers",
-	"sessionStatus.split": "Main {main} · Workers ({count}) {workers}",
+	"sessionStatus.split": "Bot chats {main} · Workers ({count}) {workers}",
 	"sessionStatus.tokens": "Tokens",
 	"sessionStatus.historyHint": "Includes compacted history",
 	"sessionStatus.cost": "Cost",

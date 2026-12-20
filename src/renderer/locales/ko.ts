@@ -6178,7 +6178,7 @@ export const ko: Record<string, string> = {
 	"sessionStatus.today": "오늘",
 	"sessionStatus.yesterday": "전날",
 	"sessionStatus.workers": "하위 세션",
-	"sessionStatus.split": "본 세션 {main} · 하위 {count}개 {workers}",
+	"sessionStatus.split": "봇 채팅 {main} · 하위 {count}개 {workers}",
 	"sessionStatus.tokens": "토큰",
 	"sessionStatus.historyHint": "압축된 기록 포함",
 	"sessionStatus.cost": "비용",
