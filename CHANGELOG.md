@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.25] - 2026-12-20
+
+Momo가 워커의 임시 파일과 작업이 끝난 워크트리를 자동으로 정리하고, 지정한 모델을 사용할 수 있는 계정으로 워커를 시작합니다.
+
+- **워크트리 정리** — 다른 세션에서 워커 브랜치를 병합했거나 같은 변경을 모두 반영한 경우에도 깨끗한 워크트리를 회수합니다. 스쿼시 병합으로 원본 커밋이 워커 브랜치에만 남으면 그 브랜치를 보존합니다. 마감된 항목에 연결된 과거 워커가 작업을 시작하지 않은 채 대기 상태로 남아 있으면 저장된 기록을 확인해 정리합니다. 진행 중인 항목의 일반 담당 워커는 병합 후에도 후속 요청을 받습니다. `.godot/`을 재생성 가능한 캐시에 추가하고, Windows에서 긴 경로도 처리하도록 `git worktree remove`에 `core.longpaths=true`를 적용했습니다. (#913)
+- **워커 임시 폴더** — 세션마다 별도의 `MOMO_SCRATCH_DIR`을 만들고, 세션을 닫거나 새 대화로 전환하면 정리합니다. 새 폴더를 만들 때는 소유 프로세스가 종료된 폴더도 찾아 정리합니다. 삭제 전에 경로를 다시 확인하고 심볼릭 링크나 Windows 정션을 따라가지 않습니다. 읽기 전용이 아닌 Direct API 워커는 별도 승인 없이 임시 폴더 바로 아래의 검증된 폴더를 한 번에 하나씩 삭제할 수 있습니다. Momo는 이 제한을 우회하려는 삭제 명령을 셸에 넘기기 전에 차단합니다. `momo_item show`에서 묶음 질문의 공통 설명도 다시 볼 수 있습니다. (#914)
+- **워커 모델 선택** — `momo_session_open`으로 새 로컬 워커에 `provider/id`를 지정하면 실행 전에 등록 계정을 Provider CLI, OMP, Direct API 순으로 확인합니다. 한도와 가용성을 반영해 계정을 선택하고, 격리된 홈 폴더를 사용할 수 없는 계정은 건너뜁니다. 실행 시에는 확인한 백엔드 안에서 계정을 다시 선택하고 카탈로그에 등록된 표기로 모델명을 반환합니다. (#915)
+- **토큰 사용량** — Codex 워커가 `ALL_TOOLS`에서 필요한 설명만 조회하고 긴 작업은 `yield_time_ms`를 늘려 기다리도록 안내합니다. Momo 저장소의 `.ignore`는 기본 재귀 검색에서 리플레이·코퍼스 JSON 파일 59개를 제외합니다. `desktop_tools.json`은 계속 검색되며, 제외한 파일도 경로를 직접 지정하거나 `rg --no-ignore`로 검색할 수 있습니다. Codex 워커를 다시 불러올 때는 계정과 스레드가 같고 마지막 턴이 압축 없이 완료됐으며 지침이 그대로인 경우에만 중복 전송을 생략합니다. (#916)
+- **봇 할 일 목록** — 로컬과 페어링된 기기의 초기 목록 및 실시간 `botHome` 업데이트에 `throwaway` 상태를 함께 전달합니다. 항목에 연결되지 않은 일회성 워커에만 **조회** 배지를 표시합니다. (#917)
+- **복원 테스트** — `bridge-restore-fixture.ts`에서 EOF로 종료하는 `onTestFinished` 훅의 제한 시간을 45초로 늘렸습니다. 강제 종료까지 30초를 기다리는 동안 CI에서 10초 만에 테스트가 실패하던 문제를 고쳤습니다. (#912)
+
+<!-- en -->
+
+Momo now handles cleanup of worker scratch folders and worktrees automatically and matches the requested model to an eligible account.
+
+- **Worktree cleanup** — Momo reclaims clean worktrees even when another session merged the worker branch or applied all the same changes. After a squash merge, it keeps the worker branch to preserve the original commits. Momo checks saved history to retire older workers that remain asleep on closed items without having started work. Regular workers on open items remain available for follow-ups after a merge. Momo now treats `.godot/` as a rebuildable cache and sets `core.longpaths=true` for `git worktree remove` to handle long paths on Windows. (#913)
+- **Worker scratch folders** — Each worker session gets its own `MOMO_SCRATCH_DIR`. Momo cleans it up when you close the session or start a new conversation. When creating a folder, Momo also checks for and removes folders left by processes that have exited. It rechecks paths before deletion and never follows symlinks or Windows junctions. Outside read-only mode, Direct API workers can delete one verified immediate subfolder at a time without separate approval. Momo blocks deletion commands that try to bypass this check before they reach the shell. `momo_item show` again displays the shared context for grouped questions. (#914)
+- **Worker model selection** — When you specify a `provider/id` for a new local worker in `momo_session_open`, Momo checks registered Provider CLI accounts first, followed by OMP and Direct API accounts. It considers quota and availability and skips accounts whose isolated home directory is unusable. At launch, Momo selects an account within the confirmed backend and returns the model name as listed in the catalog. (#915)
+- **Token use** — Codex workers now get guidance to look up only the descriptions they need in `ALL_TOOLS` and use longer `yield_time_ms` intervals for long jobs. The Momo repository’s `.ignore` excludes 59 replay and corpus JSON files from default recursive searches. Searches still include `desktop_tools.json`. You can search excluded files by path or with `rg --no-ignore`. When restoring a Codex worker, Momo skips resending instructions only if the account, thread and instructions match and the last turn completed without compaction. (#916)
+- **Bot task list** — The initial list and live `botHome` updates now carry the `throwaway` flag on local and paired devices. Only one-off workers without a linked item show the **Lookup** badge. (#917)
+- **Restore tests** — The `onTestFinished` hook for EOF shutdown in `bridge-restore-fixture.ts` now allows 45 seconds. This prevents CI from timing out after 10 seconds while the fixture waits 30 seconds before forcing the child process to exit. (#912)
+
 ## [0.18.24] - 2026-12-20
 
 Momo가 길거나 반복되는 도구 출력을 줄이고, 봇 워커 세션을 정리하기 전에 결과가 전달됐는지 확인합니다.
