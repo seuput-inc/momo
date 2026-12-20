@@ -150,8 +150,8 @@ fn classify(command: &str) -> Kind {
     kind.unwrap_or(Kind::Other)
 }
 
-// Check filter arguments too. uniq takes an output filename as a positional
-// argument and sort accepts both -o and helpers.
+// A filter inherits the producer's classification only if it reads stdin.
+// A file operand could otherwise turn a listing preview into a first file read.
 fn safe_filter(stage: &str) -> bool {
     let Some(args) = super::shell_commands::plain_words(stage) else {
         return false;
@@ -161,8 +161,19 @@ fn safe_filter(stage: &str) -> bool {
         ["head" | "tail", args @ ..] => head_tail_files(args).is_empty(),
         ["sed", "-n", script] => print_range(script),
         ["nl"] | ["nl", "-ba"] | ["nl", "-b", "a"] => true,
-        ["rg" | "grep", ..] => command_kind(&words) == Kind::Search,
-        ["cut" | "wc" | "tr", ..] => true,
+        ["rg" | "grep", flags @ .., pattern] => {
+            // Only switches that consume no arguments, then exactly one pattern.
+            // In particular -E takes an encoding in rg, unlike grep.
+            let allowed = if words[0] == "grep" {
+                "ivnEFwc"
+            } else {
+                "inFwc"
+            };
+            !pattern.starts_with('-') && flags.iter().all(|flag| short_flags(flag, allowed))
+        }
+        ["cut", args @ ..] => stdin_cut(args),
+        ["wc", flags @ ..] => flags.iter().all(|flag| short_flags(flag, "lwcm")),
+        ["tr", ..] => true,
         ["sort", flags @ ..] => flags.iter().all(|flag| {
             matches!(*flag, "--unique" | "--reverse" | "--numeric-sort")
                 || short_flags(flag, "bdfghinMrsuV")
@@ -170,6 +181,38 @@ fn safe_filter(stage: &str) -> bool {
         ["uniq", flags @ ..] => flags.iter().all(|flag| short_flags(flag, "cdiu")),
         _ => false,
     }
+}
+
+fn stdin_cut(args: &[&str]) -> bool {
+    let mut args = args.iter().copied();
+    let mut selection = false;
+    while let Some(arg) = args.next() {
+        if arg == "-s" {
+            continue;
+        }
+        let Some((flag, suffix)) = arg.split_at_checked(2) else {
+            return false;
+        };
+        // Both -f1 and -f 1 consume a selection. No other operands are allowed.
+        let value = if suffix.is_empty() {
+            args.next().unwrap_or_default()
+        } else {
+            suffix
+        };
+        match flag {
+            "-d" if value.chars().count() == 1 => {}
+            "-b" | "-c" | "-f"
+                if value.bytes().any(|b| b.is_ascii_digit())
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'-')) =>
+            {
+                selection = true;
+            }
+            _ => return false,
+        }
+    }
+    selection
 }
 
 fn short_flags(flag: &str, allowed: &str) -> bool {
@@ -1086,6 +1129,44 @@ mod tests {
             assert!(repeat.contains("Same output"));
             let id = archive.files.relock().front().unwrap().id.clone();
             assert_full_read(&archive, &id, &raw).await;
+        }
+    }
+
+    #[test]
+    fn pipeline_filters_must_read_only_stdin() {
+        let accepted = [
+            "ls | grep fail app.log",
+            "find src | rg warn app.log",
+            "find src | grep -r fail .",
+            "find src | cut -d: -f1 app.log",
+            "ls | wc -l app.log",
+            "git log --oneline | grep -R fail",
+            "ls | grep --recursive fail",
+            "ls | grep -ifpatterns fail",
+            "ls | grep --file=patterns",
+            "ls | rg --files",
+            "ls | rg -f patterns",
+            "ls | rg --file=patterns warn",
+            "ls | wc --files0-from=paths",
+            "ls | cut -d : -f 1 app.log | wc -l",
+            "pwd && ls | grep -e fail app.log",
+        ]
+        .into_iter()
+        .filter(|command| classify(command) != Kind::ComplexShell)
+        .collect::<Vec<_>>();
+        assert!(accepted.is_empty(), "unexpectedly accepted {accepted:?}");
+        for command in [
+            "ls | grep fix",
+            "ls | grep -ivnEwc 'some text'",
+            "ls | grep -F fix",
+            "ls | rg -inFwc fix",
+            "find src | cut -d/ -f1",
+            "find src | cut -d / -f 1,3-5",
+            "ls | wc",
+            "ls | wc -l",
+            "ls | wc -wc -m",
+        ] {
+            assert!(classify(command) == Kind::Listing, "{command}");
         }
     }
 
