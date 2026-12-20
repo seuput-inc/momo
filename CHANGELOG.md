@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.22] - 2026-12-20
+
+Momo가 파일 이름과 오류 메시지를 더 정확히 구분하고, 긴 명령 결과를 다시 읽을 때 필요한 부분만 보여 줍니다.
+
+- **파일 목록** — 파일 이름에 `error`나 `warn`이 들어 있어도 `find`·`ls`·`git status`의 긴 목록을 줄여 전달합니다. `Permission denied`나 `No such file` 같은 실제 오류, Git 충돌, 시크릿이 포함된 출력은 그대로 두고, 처음 보거나 내용이 바뀐 패치도 원문으로 보여 줍니다. (#892)
+- **출력 검색과 다시 보기** — `cat`·`rg`·`sed -n`·`head`·`tail` 같은 읽기 명령과 목록 조회를 `&&`로 연결해도 동일한 결과가 반복되면 링크로 대체합니다. 첫 조회부터 `query`를 지정하면 일치하는 줄과 주변 내용만 보여 줍니다. 검색어나 줄 범위 없이 저장된 출력을 다시 열면 최대 8,192바이트까지 미리 보여 주고 나머지를 읽는 방법을 안내합니다. (#893)
+- **명령 대기와 테스트** — 오래 걸리는 명령의 완료 여부를 워커가 짧은 간격으로 반복 확인하지 않도록 대기 안내와 도구 설명을 간결하게 다듬었습니다. 테스트에서 이미 종료된 프로세스를 확인할 때 `kill` 오류 메시지가 출력에 섞이던 문제도 고쳤습니다. (#893)
+
+<!-- en -->
+
+Momo now distinguishes file names from error messages more reliably and shows just the parts you need when revisiting long command output.
+
+- **File listings** — Momo shortens long `find`, `ls` and `git status` listings even when file names contain `error` or `warn`. It keeps output with actual errors such as `Permission denied` or `No such file`, Git conflicts or secrets intact. New and changed patches also appear in full. (#892)
+- **Searching and revisiting output** — When you combine read commands such as `cat`, `rg`, `sed -n`, `head` and `tail` with listings using `&&`, Momo replaces exact repeats with a link. Specify `query` on the first read to see just the matching lines and their context. Reopening saved output without a search term or line range shows a preview of up to 8,192 bytes and explains how to read the rest. (#893)
+- **Waiting for commands and running tests** — Shorter worker instructions and tool descriptions guide workers to check long-running commands less often. Fixed stray `kill` errors in test output when checking processes that had already exited. (#893)
+
 ## [0.18.21] - 2026-12-20
 
 Momo가 에이전트의 역할과 작업에 맞춰 모델과 추론 강도를 고르고, 긴 명령 출력에서 필요한 부분만 찾아 읽습니다.
