@@ -91,6 +91,9 @@ fn family_sums_all_five_backends_once_even_when_the_worker_files_are_gone() {
         summary(rows, days, days.today),
         json!({
             "cost":0.75,"workerCost":0.5,"tokens":525,"workerTokens":420,
+            "costKnown":true,"costPartial":true,
+            "workerCostKnown":true,"workerCostPartial":true,
+            "chatCostKnown":true,"chatCostPartial":false,
             "durationMs":1500,"workers":4,"cacheHitPercent":60.0
         })
     );
@@ -99,6 +102,64 @@ fn family_sums_all_five_backends_once_even_when_the_worker_files_are_gone() {
     assert_eq!(yesterday["workers"], 4);
     assert_eq!(yesterday["tokens"], 0);
     assert!(yesterday["cacheHitPercent"].is_null());
+}
+
+#[test]
+fn daily_coverage_survives_restart_and_distinguishes_free_missing_and_late_costs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bot-usage.json");
+    let days = days();
+    let mut book = Book::default();
+    let bill = |book: &mut Book, session: &str, backend, usage: Value| {
+        let event = Event::usage(&json!({"backend":backend,"event":{"usage":usage}})).unwrap();
+        book.observe(owner(session), event, days, "bot".into(), false);
+    };
+    let today = |book: &Book| summary(&book.bots["bot"], days, days.today);
+    let claude = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+    bill(&mut book, "claude", claude, json!({"inputTokens":10}));
+    assert_eq!(today(&book)["costKnown"], false);
+    bill(&mut book, "claude", claude, json!({"costUsd":0.25}));
+    assert_eq!(today(&book)["costKnown"], true);
+    assert_eq!(today(&book)["costPartial"], false);
+    bill(
+        &mut book,
+        "codex",
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        json!({"outputTokens":20}),
+    );
+    assert_eq!(today(&book)["chatCostPartial"], true);
+    let free =
+        Event::message(&json!({"role":"assistant","usage":{"input":30,"cost":{"total":0.0}}}))
+            .unwrap();
+    book.observe(owner("free"), free, days, "bot".into(), true);
+    book.save(&path);
+    let restored = today(&Book::load(&path));
+    assert_eq!(restored["workerCostKnown"], true);
+    assert_eq!(restored["workerCostPartial"], false);
+    assert_eq!(restored["cost"], 0.25);
+    assert_eq!(restored["costPartial"], true);
+    assert_eq!(restored["tokens"], 60);
+}
+
+#[test]
+fn legacy_positive_costs_are_preserved_and_unpriced_history_is_partial() {
+    let days = days();
+    let mut records = Records::default();
+    for (session, cost) in [("old", 0.125), ("unknown", 0.)] {
+        let value = serde_json::from_value(json!({
+            "tokens":10,"prompt":5,"cached":0,"duration":10,"cost":cost
+        }))
+        .unwrap();
+        records
+            .entry(session.into())
+            .or_default()
+            .live
+            .insert(days.today, value);
+    }
+    let day = summary(&records, days, days.today);
+    assert_eq!(day["costKnown"], true);
+    assert_eq!(day["costPartial"], true);
+    assert_eq!(day["cost"], 0.125);
 }
 
 #[test]
@@ -279,6 +340,8 @@ async fn bot_home_and_side_chat_recover_a_retired_item_and_ignore_other_bots() {
     for chat in ["home", "side"] {
         let totals = book.read(dir.path(), owner(chat), days).await.unwrap();
         assert_eq!(totals["yesterday"]["workerTokens"], 245);
+        assert_eq!(totals["yesterday"]["costKnown"], false);
+        assert_eq!(totals["yesterday"]["costPartial"], false);
         assert_eq!(totals["yesterday"]["workers"], 1);
         assert_eq!(totals["today"]["workerTokens"], 42);
     }

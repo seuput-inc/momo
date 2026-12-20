@@ -294,7 +294,7 @@ describe("WebSessionBar", () => {
 			]);
 			expect(popover?.textContent).toContain(ko ? "압축된 기록 포함" : "Includes compacted history");
 			expect(popover?.textContent).toContain(
-				ko ? "본 세션 $0.42 · 하위 14개 $2.40" : "Main $0.42 · Workers (14) $2.40",
+				ko ? "봇 채팅 $0.42 · 하위 14개 $2.40" : "Bot chats $0.42 · Workers (14) $2.40",
 			);
 			const insights = Array.from(popover?.querySelectorAll("button") ?? []).find(button =>
 				button.textContent?.includes(ko ? "통계에서 보기" : "Open in Stats"),
@@ -309,6 +309,24 @@ describe("WebSessionBar", () => {
 			useUiStore.getState().closeDestination();
 		},
 	);
+
+	it("shows partial costs and missing prices consistently in the trigger and popover", async () => {
+		const response = statsResponse();
+		const days = {
+			today: { ...today, costKnown: true, costPartial: true },
+			yesterday: { ...yesterday, cost: 0, workerCost: 0, costKnown: false },
+		};
+		response.data.botUsage = days;
+		getSessionStats.mockResolvedValue(response);
+		selectBotChat();
+		await mount();
+		const trigger = document.querySelector<HTMLButtonElement>(".omp-session-status-trigger");
+		await act(async () => trigger?.click());
+		await act(async () => vi.dynamicImportSettled());
+		const cells = document.querySelectorAll('[role="dialog"] tbody tr:first-child td');
+		expect(Array.from(cells, cell => cell.textContent)).toEqual(["~$2.82", "—"]);
+		expect(trigger?.textContent).toBe("~$2.82 (—)");
+	});
 
 	it("picks up spend that landed without a transcript entry", async () => {
 		getSessionStats.mockResolvedValueOnce(statsResponse({ ...today, cost: 0, workerCost: 0 }));

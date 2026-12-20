@@ -15,8 +15,30 @@ const unpriced = { ...paid, cost: 0, tokens: 1_500_000, workerCost: 0, workerTok
 
 describe("bot session metrics", () => {
 	it("keeps prices comparable across days and separates today's worker share", () => {
-		expect(usagePair(paid, unpriced)).toEqual({ today: "$2.82", yesterday: "$0.00", priced: true });
+		expect(usagePair(paid, unpriced)).toEqual({ today: "$2.82", yesterday: "—", priced: true });
 		expect(usageSplit(paid)).toEqual({ main: "$0.42", workers: "$2.40" });
+	});
+	it("distinguishes a reported zero from missing prices and marks a partial total", () => {
+		const free = { ...unpriced, costKnown: true };
+		const partial = { ...paid, costKnown: true, costPartial: true };
+		expect(usagePair(free, partial)).toEqual({ today: "$0.00", yesterday: "~$2.82", priced: true });
+		expect(usagePair(partial, { ...unpriced, costKnown: false })).toEqual({
+			today: "~$2.82",
+			yesterday: "—",
+			priced: true,
+		});
+	});
+	it("marks each share by its own price coverage", () => {
+		const partial = { ...paid, costPartial: true, chatCostKnown: true, workerCostKnown: true };
+		expect(usageSplit({ ...partial, chatCostPartial: true })).toEqual({ main: "~$0.42", workers: "$2.40" });
+		expect(usageSplit({ ...partial, workerCostPartial: true, chatCostKnown: false, workerCost: paid.cost })).toEqual({
+			main: "—",
+			workers: "~$2.82",
+		});
+		expect(usageSplit({ ...partial, workerCostKnown: false, workerCost: 0 })).toEqual({
+			main: "$2.82",
+			workers: "—",
+		});
 	});
 	it("uses tokens for both days and the split when today's usage has no price", () => {
 		expect(usagePair(unpriced, paid)).toEqual({ today: "1.5M", yesterday: "2.2M", priced: false });

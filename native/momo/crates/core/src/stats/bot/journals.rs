@@ -6,8 +6,10 @@ use crate::agent::journal::{
     DIRECT_RESUME_PREFIX, JOURNAL_FORMAT_VERSION, JournalHeader, JournalStore, TurnCheckpoint,
 };
 use crate::agent::message_usage::{input_includes_cache, prompt_tokens_of, total_tokens};
+use crate::agent::parsers::claude_stream::claude_cost_delta;
 use crate::agent::{
-    AdapterRegistry, BackendId, ConversationRole, DEFAULT_PREFERENCE_ORDER, TokenUsage,
+    AdapterRegistry, BackendId, ConversationRole, DEFAULT_PREFERENCE_ORDER, ProviderCliKind,
+    TokenUsage,
 };
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -24,10 +26,7 @@ impl Sample {
             tokens: total_tokens(backend, usage),
             prompt: prompt_tokens_of(backend, usage),
             cached: usage.cache_read_tokens,
-            cost: usage
-                .cost_usd
-                .filter(|c| c.is_finite() && *c > 0.0)
-                .unwrap_or_default(),
+            cost: usage.cost_usd,
         }
     }
 }
@@ -91,11 +90,18 @@ struct Message {
     reply: Option<ReplyMeta>,
 }
 
-fn reply_usage(backend: BackendId, message: Message) -> Option<TokenUsage> {
+fn reply_usage(
+    backend: BackendId,
+    message: Message,
+    prior_cost: &mut Option<f64>,
+) -> Option<TokenUsage> {
     if message.role != ConversationRole::Assistant {
         return None;
     }
     let fields = message.reply?.usage;
+    if fields.get("recorded").is_some_and(|v| v == true) {
+        return None;
+    }
     let count = |name: &str| {
         fields
             .get(name)
@@ -103,6 +109,7 @@ fn reply_usage(backend: BackendId, message: Message) -> Option<TokenUsage> {
             .unwrap_or_default()
     };
     let cached = count("cacheRead");
+    let cost = fields.get("cost").and_then(|cost| cost["total"].as_f64());
     // message_usage_json stores uncached input. Restore the provider's convention before
     // passing this reading through the same projection as a live usage event.
     Some(TokenUsage {
@@ -115,7 +122,11 @@ fn reply_usage(backend: BackendId, message: Message) -> Option<TokenUsage> {
         cache_read_tokens: cached,
         cache_write_tokens: count("cacheWrite"),
         reasoning_tokens: count("reasoning"),
-        cost_usd: fields.get("cost").and_then(|cost| cost["total"].as_f64()),
+        cost_usd: if backend == BackendId::ProviderCli(ProviderCliKind::ClaudeCode) {
+            cost.and_then(|total| claude_cost_delta(prior_cost, total))
+        } else {
+            cost
+        },
         ..Default::default()
     })
 }
@@ -143,6 +154,7 @@ pub(super) fn read(
         let mut input = BufReader::new(file);
         let mut line = Vec::new();
         let mut start = None;
+        let mut prior_cost = None;
         loop {
             line.clear();
             let Ok(1..) = input.read_until(b'\n', &mut line) else {
@@ -173,21 +185,22 @@ pub(super) fn read(
                 }
                 continue;
             }
-            if !(since..until).contains(&at) {
-                continue;
-            }
-            // Direct API persists the raw readings as well as an assistant projection.
-            // The projection is only authoritative for providers that store it alone.
+            // New CLI journals, like Direct API, persist each raw reading. Old
+            // CLI replies without a recorded marker can coexist in that file.
             let usage = match (backend, row.kind.as_str()) {
-                (BackendId::DirectApi(_), "usage") => row.usage,
+                (_, "usage") => row.usage,
                 (BackendId::ProviderCli(_), "message") => {
-                    row.message.and_then(|m| reply_usage(backend, m))
+                    // Compute the baseline before filtering by date.
+                    row.message
+                        .and_then(|m| reply_usage(backend, m, &mut prior_cost))
                 }
                 _ => None,
             };
-            if let Some(usage) = usage {
+            if (since..until).contains(&at)
+                && let Some(usage) = usage
+            {
                 let sample = Sample::usage(session, at, backend, &usage);
-                if sample.tokens != 0 || sample.cost != 0.0 {
+                if sample.bill().is_some() {
                     rows.push(sample);
                 }
             }
@@ -201,7 +214,7 @@ mod tests {
     use super::*;
     use crate::agent::journal::{JournalEntry, TurnCheckpointOutcome};
     use crate::agent::message_usage::message_usage_json;
-    use crate::agent::{ConversationMessage, DirectApiProvider, ProviderCliKind};
+    use crate::agent::{ConversationMessage, DirectApiProvider};
 
     fn seed(store: &JournalStore, backend: BackendId, session: &str) -> String {
         let id = AdapterRegistry::journal_id(backend, session).unwrap();
@@ -300,7 +313,7 @@ mod tests {
                 .find(|row| row.session == session && row.tokens > 0)
                 .unwrap();
             assert_eq!((row.tokens, row.prompt, row.cached), (tokens, prompt, 30));
-            assert_eq!(row.cost, if session == "direct:api" { 0.125 } else { 0.0 });
+            assert_eq!(row.cost, (session == "direct:api").then_some(0.125));
         }
         assert!(
             read(dir.path(), &sessions, 0, 100)
@@ -308,6 +321,89 @@ mod tests {
                 .all(|row| row.tokens == 0)
         );
         assert!(read(dir.path(), &sessions, 300, 400).is_empty());
+    }
+
+    #[test]
+    fn legacy_claude_cost_includes_only_in_range_deltas() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path().join("agent-journals"));
+        let backend = BackendId::ProviderCli(ProviderCliKind::ClaudeCode);
+        let id = AdapterRegistry::journal_id(backend, "legacy").unwrap();
+        store.create_new(&JournalHeader::new(&id, backend)).unwrap();
+        for (seq, total) in [(1, 20.5), (2, 23.), (3, 30.), (4, 0.5)] {
+            let mut message = ConversationMessage::assistant("legacy");
+            message.reply = Some(Box::new(ReplyMeta {
+                usage: serde_json::from_value(
+                    serde_json::json!({"input":10,"cost":{"total":total}}),
+                )
+                .unwrap(),
+                ..Default::default()
+            }));
+            store
+                .append_entry(
+                    &id,
+                    &JournalEntry::Message {
+                        seq,
+                        timestamp_ms: seq * 100,
+                        message,
+                    },
+                )
+                .unwrap();
+        }
+        let sessions = HashSet::from(["legacy".into()]);
+        let rows = read(dir.path(), &sessions, 200, 500);
+        assert_eq!(rows.len(), 3);
+        let mut records = super::super::Records::default();
+        let days = super::super::Days {
+            yesterday: 100,
+            today: 200,
+            now: 500,
+        };
+        super::super::merge(&mut records, rows, days, &sessions);
+        let day = super::super::summary(&records, days, 200);
+        assert_eq!(day["cost"], 10.);
+        assert_eq!(day["costKnown"], true);
+        assert_eq!(day["costPartial"], false);
+    }
+
+    #[test]
+    fn raw_cli_calls_keep_their_own_timestamps_and_skip_only_the_recorded_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = JournalStore::new(dir.path().join("agent-journals"));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let id = AdapterRegistry::journal_id(backend, "codex").unwrap();
+        seed(&store, backend, "codex");
+        let append = |entry| store.append_entry(&id, &entry).unwrap();
+        for (seq, timestamp_ms) in [(5, 400), (6, 500)] {
+            append(JournalEntry::Usage {
+                seq,
+                timestamp_ms,
+                usage: TokenUsage {
+                    input_tokens: 10,
+                    ..Default::default()
+                },
+            });
+        }
+        let mut message = ConversationMessage::assistant("second");
+        message.reply = Some(Box::new(ReplyMeta {
+            usage: serde_json::from_value(serde_json::json!({"recorded":true,"input":20})).unwrap(),
+            ..Default::default()
+        }));
+        append(JournalEntry::Message {
+            seq: 7,
+            timestamp_ms: 600,
+            message,
+        });
+        let sessions = HashSet::from(["codex".into()]);
+        let tokens = |since, until| {
+            read(dir.path(), &sessions, since, until)
+                .into_iter()
+                .map(|row| row.tokens)
+                .sum::<u64>()
+        };
+        assert_eq!(tokens(0, 500), 110);
+        assert_eq!(tokens(500, 700), 10);
+        assert_eq!(tokens(0, 700), 120);
     }
 
     #[test]

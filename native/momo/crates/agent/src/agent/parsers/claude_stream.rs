@@ -30,6 +30,8 @@ const WAKEUP_MAX_SECS: u64 = 3600;
 #[derive(Debug, Default)]
 pub struct ClaudeStreamParser {
     session_id: Option<String>,
+    // Claude Code reports the cost of the whole session, even across --resume.
+    total_cost_usd: Option<f64>,
     current_turn_id: Option<String>,
     turn_open: bool,
     last_stop_reason: Option<TurnFinishReason>,
@@ -85,9 +87,28 @@ pub struct ClaudeStreamParser {
     model: Option<String>,
 }
 
+/// Claude's result and legacy reply projections carry a session total.
+/// After a reset the new series' first charge still counts.
+pub fn claude_cost_delta(previous: &mut Option<f64>, total: f64) -> Option<f64> {
+    if !total.is_finite() || total < 0.0 {
+        return None;
+    }
+    let prior = previous.replace(total).filter(|prior| *prior <= total);
+    Some(total - prior.unwrap_or_default())
+}
+
 impl ClaudeStreamParser {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn restore_cost(&mut self, native_id: &str, total: f64) {
+        self.session_id = Some(native_id.to_owned());
+        self.total_cost_usd = Some(total);
+    }
+
+    pub(crate) fn total_cost(&self) -> Option<f64> {
+        self.total_cost_usd
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -180,6 +201,9 @@ impl ClaudeStreamParser {
         };
 
         if let Some(session_id) = non_empty_str(obj, "session_id") {
+            if self.session_id.as_deref() != Some(session_id) {
+                self.total_cost_usd = None;
+            }
             self.session_id = Some(session_id.to_owned());
         }
 
@@ -714,7 +738,7 @@ impl ClaudeStreamParser {
         let usage_obj = obj.get("usage").and_then(Value::as_object);
         let mut usage = usage_obj.map(parse_anthropic_usage).unwrap_or_default();
         if let Some(cost) = obj.get("total_cost_usd").and_then(Value::as_f64) {
-            usage.cost_usd = Some(cost);
+            usage.cost_usd = claude_cost_delta(&mut self.total_cost_usd, cost);
         }
         // `result.usage` adds up the turn's model calls; each streamed call already reached the lane on its own.
         if std::mem::take(&mut self.streamed_step_usage) {
@@ -1003,6 +1027,27 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn billing_cost_is_the_session_increment_including_after_a_reset() {
+        let mut parser = ClaudeStreamParser::new();
+        for (session, total, expected) in [
+            ("a", 20.5, 20.5),
+            ("a", 23.0, 2.5),
+            ("a", 23.0, 0.0),
+            ("a", 1.0, 1.0),
+            ("a", 1.5, 0.5),
+            ("b", 4.0, 4.0),
+        ] {
+            parser.reset_turn();
+            let line = json!({"type":"result","subtype":"success","session_id":session,
+                "total_cost_usd":total, "usage":{"output_tokens":1}})
+            .to_string();
+            let usage = usages_of(&mut parser, &[&line]);
+            assert_eq!(usage[0].cost_usd, Some(expected));
+            assert_eq!(usage[0].output_tokens, 1);
+        }
     }
 
     fn summed(usages: &[TokenUsage]) -> (u64, u64, u64, u64) {

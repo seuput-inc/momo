@@ -3164,6 +3164,13 @@ export interface SessionPortProcess {
 
 export interface BotUsageDay {
 	cost: number;
+	/** An explicit zero is known. Partial means some sessions with tokens have no price. */
+	costKnown?: boolean;
+	costPartial?: boolean;
+	chatCostKnown?: boolean;
+	chatCostPartial?: boolean;
+	workerCostKnown?: boolean;
+	workerCostPartial?: boolean;
 	tokens: number;
 	cacheHitPercent: number | null;
 	durationMs: number;

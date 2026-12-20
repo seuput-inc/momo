@@ -26,7 +26,21 @@ struct Sample {
     tokens: u64,
     prompt: u64,
     cached: u64,
-    cost: f64,
+    cost: Option<f64>,
+}
+
+impl Sample {
+    fn bill(&self) -> Option<Totals> {
+        let cost = self.cost.filter(|c| c.is_finite() && *c >= 0.);
+        (self.tokens > 0 || cost.is_some()).then_some(Totals {
+            tokens: self.tokens,
+            prompt: self.prompt,
+            cached: self.cached,
+            cost: cost.unwrap_or_default(),
+            cost_known: cost.is_some(),
+            duration: 0,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
@@ -35,6 +49,8 @@ pub(crate) struct Totals {
     prompt: u64,
     cached: u64,
     cost: f64,
+    #[serde(default, rename = "costKnown")]
+    cost_known: bool,
     duration: u64,
 }
 
@@ -44,7 +60,28 @@ impl Totals {
         self.prompt = self.prompt.saturating_add(other.prompt);
         self.cached = self.cached.saturating_add(other.cached);
         self.cost += other.cost;
+        // Older ledgers map both missing and free usage to zero.
+        self.cost_known |= other.cost_known || self.cost > 0.;
         self.duration = self.duration.saturating_add(other.duration);
+    }
+}
+
+#[derive(Default)]
+struct Coverage {
+    known: bool,
+    missing: bool,
+}
+
+impl Coverage {
+    // Claude reports the charge separately after the tokens. Resolve coverage
+    // only after collecting all of this session's readings for the day.
+    fn observe(&mut self, session: Totals) {
+        self.known |= session.cost_known;
+        self.missing |= session.tokens > 0 && !session.cost_known;
+    }
+
+    fn partial(&self) -> bool {
+        self.known && self.missing
     }
 }
 
@@ -52,6 +89,8 @@ impl Totals {
 struct Day {
     total: Totals,
     workers: Totals,
+    chat_cost: Coverage,
+    worker_cost: Coverage,
     count: usize,
 }
 
@@ -59,6 +98,10 @@ impl Day {
     fn value(self) -> Value {
         let t = self.total;
         json!({"tokens":t.tokens,"cost":t.cost,"durationMs":t.duration,
+            "costKnown":t.cost_known,
+            "costPartial":t.cost_known && (self.chat_cost.missing || self.worker_cost.missing),
+            "chatCostKnown":self.chat_cost.known, "chatCostPartial":self.chat_cost.partial(),
+            "workerCostKnown":self.worker_cost.known, "workerCostPartial":self.worker_cost.partial(),
             "cacheHitPercent":(t.prompt>0).then(||100. * t.cached as f64 / t.prompt as f64),
             "workers":self.count,"workerCost":self.workers.cost,"workerTokens":self.workers.tokens})
     }
@@ -205,6 +248,9 @@ fn summary(records: &Records, days: Days, day: u64) -> Value {
         if record.worker {
             result.count += 1;
             result.workers.add(totals);
+            result.worker_cost.observe(totals);
+        } else {
+            result.chat_cost.observe(totals);
         }
     }
     result.value()
@@ -227,24 +273,21 @@ fn merge(records: &mut Records, mut samples: Vec<Sample>, days: Days, chats: &Ha
         if sample.at >= cutoff {
             continue;
         }
+        let bill = sample.bill();
         if prior != sample.session {
             prior = sample.session;
             end = 0;
             record.history.clear();
         }
-        if sample.at >= days.yesterday && (sample.tokens > 0 || sample.cost > 0.) {
+        if sample.at >= days.yesterday
+            && let Some(bill) = bill
+        {
             let day = if sample.at < days.today {
                 days.yesterday
             } else {
                 days.today
             };
-            record.history.entry(day).or_default().add(Totals {
-                tokens: sample.tokens,
-                prompt: sample.prompt,
-                cached: sample.cached,
-                cost: sample.cost,
-                duration: 0,
-            });
+            record.history.entry(day).or_default().add(bill);
         }
         if sample.duration > 0 {
             let start = sample.at.max(end);
@@ -385,17 +428,7 @@ impl Event {
         if usage.is_empty() {
             return None;
         }
-        let sample = Sample::usage("", 0, backend, &usage);
-        if sample.tokens == 0 && sample.cost == 0. {
-            return None;
-        }
-        Some(Self::Bill(Totals {
-            tokens: sample.tokens,
-            prompt: sample.prompt,
-            cached: sample.cached,
-            cost: sample.cost,
-            duration: 0,
-        }))
+        Sample::usage("", 0, backend, &usage).bill().map(Self::Bill)
     }
     pub fn message(msg: &Value) -> Option<Self> {
         if msg["role"] != "assistant" {
@@ -408,13 +441,15 @@ impl Event {
         let tokens = u["totalTokens"]
             .as_u64()
             .unwrap_or_else(|| prompt + u["output"].as_u64().unwrap_or(0));
-        Some(Self::Bill(Totals {
+        Sample {
             tokens,
             prompt,
             cached,
-            cost: u["cost"]["total"].as_f64().unwrap_or_default(),
-            duration: 0,
-        }))
+            cost: u["cost"]["total"].as_f64(),
+            ..Default::default()
+        }
+        .bill()
+        .map(Self::Bill)
     }
 }
 

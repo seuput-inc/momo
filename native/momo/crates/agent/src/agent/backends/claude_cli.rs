@@ -427,6 +427,11 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
     runtime: &ClaudeSessionRuntime,
 ) -> Result<PumpEnd, AgentError> {
     let mut line = String::new();
+    if let Some((id, baseline)) = runtime.journal.transcript().usage_baseline()
+        && let Some(total) = baseline.cost_usd
+    {
+        parser.restore_cost(id, total);
+    }
     let mut saw_turn_finished = false;
     let mut draining = false;
     let mut last_result = None;
@@ -523,6 +528,19 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                     }
                 }
                 for event in events {
+                    if let AgentEvent::Usage { usage } = &event
+                        && usage.cost_usd.is_some()
+                        && let (Some(id), Some(total)) = (parser.session_id(), parser.total_cost())
+                    {
+                        runtime.journal.transcript().set_usage_baseline(
+                            id,
+                            crate::agent::types::TokenUsage {
+                                cost_usd: Some(total),
+                                ..Default::default()
+                            },
+                            my_gen,
+                        );
+                    }
                     if matches!(event, AgentEvent::TurnFinished { .. }) {
                         // Claude may fold a steer into this result or give it its own reply. Closing stdin
                         // lets it drain all accepted lines. Only its last result ends the steered turn.
@@ -2255,7 +2273,7 @@ cat >/dev/null
             concat!(
                 "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-restore-99\",\"model\":\"claude-sonnet-4-6\"}\n",
                 "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Restored hello from Claude!\"}]}}\n",
-                "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-restore-99\"}\n"
+                "{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":20.5,\"session_id\":\"cl-restore-99\"}\n"
             ),
         )
         .unwrap();
@@ -2332,8 +2350,9 @@ cat >/dev/null
         );
 
         // Simulate a fresh adapter instance after app restart and resume the session.
-        let adapter2 = ClaudeCliAdapter::with_binary(&script).with_journal_store(store);
-        let resumed = adapter2
+        let adapter2 =
+            ClaudeCliAdapter::with_binary(&script).with_journal_store(Arc::clone(&store));
+        let mut resumed = adapter2
             .resume(handle, SessionSpec::new("tab-cli-restore-2", dir.path()))
             .await
             .unwrap();
@@ -2349,6 +2368,39 @@ cat >/dev/null
         assert_eq!(
             messages[1]["content"][0]["text"],
             "Restored hello from Claude!"
+        );
+
+        // Each turn starts a fresh parser. Recover the prior session total from disk,
+        // then carry the new counter into the next turn of this same adapter.
+        let mut rx = resumed.take_events().unwrap();
+        for (total, expected) in [(23.0, 2.5), (1.0, 1.0), (1.5, 0.5)] {
+            let result = serde_json::json!({"type":"result","subtype":"success",
+                "session_id":"cl-restore-99","total_cost_usd":total});
+            std::fs::write(&ndjson_path, format!("{result}\n")).unwrap();
+            adapter2
+                .send_turn(&resumed, TurnInput::text("next"))
+                .await
+                .unwrap();
+            let mut charges = Vec::new();
+            loop {
+                match tokio::time::timeout(std::time::Duration::from_secs(15), rx.recv_tagged())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .1
+                {
+                    AgentEvent::Usage { usage } => charges.extend(usage.cost_usd),
+                    AgentEvent::TurnFinished { .. } => break,
+                    _ => {}
+                }
+            }
+            assert_eq!(charges, [expected]);
+        }
+        adapter2.hibernate(&mut resumed).await.unwrap();
+        let journal = crate::agent::journal::cli_journal_id(backend, "cl-restore-99");
+        assert_eq!(
+            store.load(&journal).unwrap().total_usage.cost_usd,
+            Some(24.5)
         );
     }
 

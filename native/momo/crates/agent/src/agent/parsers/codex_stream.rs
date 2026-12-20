@@ -58,6 +58,7 @@ pub struct CodexStreamParser {
     current_turn_id: Option<String>,
     /// Thread-wide counter. Survives reset_turn, but never a change of thread.
     token_total: Option<TokenUsage>,
+    total_changed: bool,
     streamed_text_len: HashMap<String, usize>,
     streamed_tool_len: HashMap<String, usize>,
     streamed_deltas: HashSet<String>,
@@ -72,6 +73,22 @@ pub struct CodexStreamParser {
 impl CodexStreamParser {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Install the journal's counter before even the first thread/resume notification.
+    /// This is not a turn start and does not publish a new resume handle.
+    pub(crate) fn from_usage_baseline(baseline: Option<(&str, &TokenUsage)>) -> Self {
+        let mut parser = Self::new();
+        if let Some((id, total)) = baseline {
+            parser.thread_id = Some(id.to_owned());
+            parser.token_total = Some(total.clone());
+        }
+        parser
+    }
+
+    pub(crate) fn changed_total(&self) -> Option<(&str, &TokenUsage)> {
+        self.total_changed
+            .then_some((self.thread_id()?, self.token_total.as_ref()?))
     }
 
     pub fn thread_id(&self) -> Option<&str> {
@@ -120,6 +137,7 @@ impl CodexStreamParser {
 
     /// Parses one JSONL line from Codex `app-server` or `exec --json` stdout.
     pub fn parse_line(&mut self, line: &str) -> Result<Vec<AgentEvent>, AgentError> {
+        self.total_changed = false;
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return Ok(Vec::new());
@@ -346,11 +364,16 @@ impl CodexStreamParser {
                     .and_then(|map| map.get("tokenUsage"))
                     .and_then(Value::as_object);
                 let counts = |key| token_usage?.get(key)?.as_object().map(parse_codex_usage);
-                let total = counts("total");
-                let previous = std::mem::replace(&mut self.token_total, total);
+                // A window refresh or a last-only update cannot erase the last known total.
+                // The model's context window is not part of this counter.
+                let total = counts("total").map(|counts| TokenUsage {
+                    context_window: None,
+                    context_tokens: None,
+                    ..counts
+                });
                 // A refresh can repeat both the total and the last call. Never bill it twice.
-                let mut usage = match (&self.token_total, previous) {
-                    (Some(current), Some(prior)) if current == &prior => TokenUsage::default(),
+                let mut usage = match (&total, &self.token_total) {
+                    (Some(current), Some(prior)) if current == prior => TokenUsage::default(),
                     (current, prior) => counts("last").unwrap_or_else(|| match (current, prior) {
                         // The first total may include an entire resumed thread. It establishes
                         // a baseline only. A difference is billable but supplies no context.
@@ -375,6 +398,10 @@ impl CodexStreamParser {
                             .unwrap_or_default(),
                     }),
                 };
+                if total.is_some() && total != self.token_total {
+                    self.token_total = total;
+                    self.total_changed = true;
+                }
                 usage.context_window = token_usage
                     .and_then(|tu| {
                         tu.get("modelContextWindow")
@@ -1091,6 +1118,24 @@ mod tests {
         assert_eq!(outputs("a", 90_080, Some(40)), Some(40));
         assert_eq!(outputs("a", 90_080, Some(40)), None);
         assert_eq!(outputs("b", 120_000, None), None);
+    }
+
+    #[test]
+    fn codex_restored_total_survives_refreshes_and_is_scoped_to_one_thread() {
+        let mut first = CodexStreamParser::new();
+        let frame = |id: &str| {
+            json!({"method":"thread/tokenUsage/updated","params":{
+                "threadId":id, "tokenUsage":{"total":{"inputTokens":25},"last":{"inputTokens":25}}
+            }})
+            .to_string()
+        };
+        first.parse_line(&frame("a")).unwrap();
+        let mut parser = CodexStreamParser::from_usage_baseline(first.changed_total());
+        assert!(parser.resume_handle().is_none());
+        parser.parse_line(r#"{"method":"thread/tokenUsage/updated","params":{"threadId":"a","tokenUsage":{"modelContextWindow":100}}}"#).unwrap();
+        assert!(parser.parse_line(&frame("a")).unwrap().is_empty());
+        assert!(matches!(parser.parse_line(&frame("b")).unwrap().as_slice(),
+            [AgentEvent::Usage { usage }] if usage.input_tokens == 25));
     }
 
     #[test]

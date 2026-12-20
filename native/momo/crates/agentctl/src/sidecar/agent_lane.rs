@@ -15861,6 +15861,41 @@ the task"
     }
 
     #[test]
+    fn billing_lane_adds_only_deltas_and_keeps_equal_direct_api_charges() {
+        use crate::agent::{ClaudeStreamParser, DirectApiProvider, ProviderCliKind, TokenUsage};
+
+        let mut claude = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        let mut parser = ClaudeStreamParser::new();
+        for total in [20.5, 23.0, 23.0, 30.0] {
+            let line = json!({"type":"result","session_id":"session","total_cost_usd":total});
+            for event in parser.parse_line(&line.to_string()).unwrap() {
+                if let AgentEvent::Usage { usage } = event {
+                    claude.record_usage(&usage);
+                }
+            }
+        }
+        assert_eq!(claude.session_cost_usd, 30.0);
+        let mut api = AgentBackend::new(
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            None,
+            None,
+            None,
+        );
+        for _ in 0..2 {
+            api.record_usage(&TokenUsage {
+                cost_usd: Some(0.25),
+                ..Default::default()
+            });
+        }
+        assert_eq!(api.session_cost_usd, 0.5);
+    }
+
+    #[test]
     fn acp_window_updates_never_copy_usage_to_another_step() {
         use crate::agent::types::{ProviderCliKind, TokenUsage};
         let mut lane = AgentBackend::new(
