@@ -3740,12 +3740,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 let execute = async {
                                     if let Some((scratch, target)) = cleanup {
                                         let result = tokio::task::spawn_blocking(move || {
-                                            if !scratch.valid() {
-                                                return Err(std::io::Error::other(
-                                                    "Scratch directory changed",
-                                                ));
-                                            }
-                                            std::fs::remove_dir_all(target)
+                                            scratch.remove_copy(&target)
                                         })
                                         .await;
                                         let error = match result {

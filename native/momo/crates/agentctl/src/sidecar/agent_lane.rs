@@ -7128,6 +7128,8 @@ impl AgentBackend {
         self.transcript.clear_conversation();
         self.mcp_context = None;
         self.worker = false;
+        self.scratch = None;
+        self.control_env.remove(crate::agent::worker_scratch::ENV);
         self.plain_worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
@@ -8622,6 +8624,26 @@ mod tests {
             },
         })
         .to_string()
+    }
+
+    #[test]
+    fn worker_scratch_is_detached_from_a_new_conversation() {
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            None,
+            None,
+            None,
+        );
+        lane.mark_worker();
+        let old = lane.build_spec("t", "/repo");
+        let dir = PathBuf::from(&old.env[crate::agent::worker_scratch::ENV]);
+        lane.begin_new_session().unwrap();
+        let new = lane.build_spec("t", "/repo");
+        assert!(new.worker_scratch.is_none());
+        assert!(!new.env.contains_key(crate::agent::worker_scratch::ENV));
+        assert!(dir.exists());
+        drop(old);
+        assert!(!dir.exists());
     }
 
     #[test]
