@@ -10,7 +10,9 @@ import {
 	MODEL_REQUEST_EVENT,
 	TURN_STAGES_EVENT,
 	TURN_STAGES_LATE_ENV,
+	type TurnStagesFrame,
 } from "../../resources/gui-bridge/turn-stages-contracts";
+import { TurnStageRecorder } from "../../resources/gui-bridge/turn-stages-core";
 import { GuiBridgeClient, newBridgeAddress, removeBridgeAddress } from "./bridge-client";
 import { configDirName, OMP_COMMAND, INSTALLED_OMP as omp } from "./test-bridge-probe";
 import { removeWhenFree } from "./test-folders";
@@ -26,7 +28,7 @@ import { removeWhenFree } from "./test-folders";
  *   by `PI_STREAM_FIRST_EVENT_TIMEOUT_MS`) aborts the attempt and the Anthropic provider sends the request again
  *   (up to 10 retries, backoff 0.5 s doubling to 8 s); the user's Stop ends the run and the line says it sat in the
  *   request: provider request sent, no response, no output;
- * - a slow `before_agent_start` handler: the first output came late, and the longest wait is inside the handlers;
+ * - a slow `before_agent_start` handler: the handlers alone took long enough to make the first output late;
  * - a connection that is refused: the same retries, then the run ends errored with the provider's message.
  *
  * Each scenario runs on an omp, provider and folder of its own, side by side with the others, after a normal turn of
@@ -334,6 +336,41 @@ function expectLogLines(assert: typeof expect, lines: readonly Frame[], count: n
 	for (const frame of lines) assert(typeof frame.message).toBe("string");
 }
 
+// On a loaded runner, preparing the model call took 9896 ms after agent_start (run 50664189312).
+// Check the ranking on a controlled clock and the actual handler interval on stock.
+it.each([
+	[1, `handlers_start>handlers_end ${SLOW_HANDLER_MS}ms`],
+	[9_896, "agent_start>turn_start 9896ms"],
+] as const)("names the longest gap with %i ms of model preparation", (preparationMs, longestGap) => {
+	let now = 0;
+	const frames: TurnStagesFrame[] = [];
+	const recorder = new TurnStageRecorder({ now: () => now, lateMs: LATE_MS, emit: frame => frames.push(frame) });
+	recorder.promptStarted("hello", false);
+	now += 10;
+	recorder.handlersStart();
+	now += SLOW_HANDLER_MS;
+	recorder.handlersEnd();
+	recorder.sessionEvent({ type: "agent_start" });
+	now += preparationMs;
+	recorder.sessionEvent({ type: "turn_start" });
+	const output = { type: "message_update", message: { role: "assistant" } };
+	recorder.sessionEvent(output);
+	expect(frames).toMatchObject([
+		{ details: { outcome: "late", "at.handlers_start": 10, "at.handlers_end": 10 + SLOW_HANDLER_MS, longestGap } },
+	]);
+});
+
+function expectSlowHandlers(
+	assert: typeof expect,
+	details: Record<string, unknown>,
+	end: "first_output" | "setup_end",
+) {
+	const start = Number(details["at.handlers_start"]);
+	const finish = Number(details["at.handlers_end"]);
+	assert(finish - start).toBeGreaterThan(LATE_MS);
+	assert(Number(details[`at.${end}`])).toBeGreaterThanOrEqual(finish);
+}
+
 describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 	it.concurrent("writes no line for a normal turn and names the request of one accepted and never answered", async ({
 		expect,
@@ -383,9 +420,7 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(1);
 		const slow = details(0);
 		expect(slow).toMatchObject({ outcome: "late", call: 0, providerRequestSent: true });
-		expect(String(slow.longestGap)).toMatch(/^handlers_start>handlers_end \d+ms$/);
-		expect(Number(slow["at.handlers_end"])).toBeGreaterThanOrEqual(SLOW_HANDLER_MS);
-		expect(Number(slow["at.first_output"])).toBeGreaterThanOrEqual(Number(slow["at.handlers_end"]));
+		expectSlowHandlers(expect, slow, "first_output");
 		expectLogLines(expect, lines(), 1);
 	}, 120_000);
 
@@ -406,8 +441,7 @@ describe.skipIf(!existsSync(omp))("turn stages on stock omp", () => {
 		await expect.poll(() => lines().length, { timeout: 30_000 }).toBe(1);
 		const stopped = details(0);
 		expect(stopped).toMatchObject({ outcome: "cancelled", providerRequestSent: false });
-		expect(String(stopped.longestGap)).toMatch(/^handlers_start>handlers_end \d+ms$/);
-		expect(Number(stopped["at.setup_end"])).toBeGreaterThanOrEqual(SLOW_HANDLER_MS);
+		expectSlowHandlers(expect, stopped, "setup_end");
 		expect(stopped).not.toHaveProperty("at.agent_start");
 		expect(run.frames.filter(frame => frame.type === "agent_end")).toHaveLength(agentEnds);
 		rmSync(flag);
