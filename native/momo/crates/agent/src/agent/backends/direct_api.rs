@@ -494,6 +494,47 @@ pub fn build_http_request_with_sub_provider(
     model_override: Option<&str>,
     sub_provider: Option<&str>,
 ) -> Result<DirectApiHttpRequest, AgentError> {
+    build_request(
+        provider,
+        spec,
+        messages,
+        PromptPrefix {
+            tools,
+            stable_tools: tools.len(),
+            system_bytes: spec.system_prompt.as_ref().map_or(0, String::len),
+        },
+        api_key,
+        model_override,
+        sub_provider,
+    )
+}
+
+struct PromptPrefix<'a> {
+    tools: &'a [ToolSchema],
+    stable_tools: usize,
+    system_bytes: usize,
+}
+
+impl Toolset {
+    fn prefix(&self, system_bytes: usize) -> PromptPrefix<'_> {
+        PromptPrefix {
+            tools: &self.schemas,
+            stable_tools: self.stable_count,
+            system_bytes,
+        }
+    }
+}
+
+fn build_request(
+    provider: DirectApiProvider,
+    spec: &SessionSpec,
+    messages: &[ConversationMessage],
+    prefix: PromptPrefix<'_>,
+    api_key: Option<&str>,
+    model_override: Option<&str>,
+    sub_provider: Option<&str>,
+) -> Result<DirectApiHttpRequest, AgentError> {
+    let tools = prefix.tools;
     let paired = paired_tool_history(messages);
     let messages = paired.as_deref().unwrap_or(messages);
     let backend = BackendId::DirectApi(provider);
@@ -595,7 +636,7 @@ pub fn build_http_request_with_sub_provider(
                 model,
                 spec.system_prompt.as_deref(),
                 messages,
-                tools,
+                prefix,
                 max_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS),
             );
             // Fast mode: `speed: "fast"` behind its beta, on the Claude models that serve it (`agent::speed`).
@@ -781,7 +822,7 @@ fn build_anthropic_body(
     model: &str,
     system_prompt: Option<&str>,
     messages: &[ConversationMessage],
-    tools: &[ToolSchema],
+    prefix: PromptPrefix<'_>,
     max_tokens: u32,
 ) -> Value {
     let mut obj = Map::new();
@@ -789,7 +830,22 @@ fn build_anthropic_body(
     obj.insert("max_tokens".to_owned(), Value::from(max_tokens));
     obj.insert("stream".to_owned(), Value::Bool(true));
     if let Some(system) = system_prompt.filter(|s| !s.is_empty()) {
-        obj.insert("system".to_owned(), Value::String(system.to_owned()));
+        let (standing, dynamic) = system.split_at(prefix.system_bytes);
+        let mut blocks = Vec::new();
+        if !standing.is_empty() {
+            blocks.push(
+                json!({"type":"text", "text":standing, "cache_control":{"type":"ephemeral"}}),
+            );
+        }
+        if !dynamic.is_empty() {
+            let text = dynamic.strip_prefix("\n\n").unwrap_or(dynamic);
+            if !text.is_empty() {
+                blocks.push(json!({"type":"text", "text":text}));
+            }
+        }
+        if !blocks.is_empty() {
+            obj.insert("system".to_owned(), Value::Array(blocks));
+        }
     }
 
     let mut msg_values: Vec<Value> = Vec::new();
@@ -857,8 +913,9 @@ fn build_anthropic_body(
     flush_tool_results(&mut pending_tool_results, &mut msg_values);
 
     obj.insert("messages".to_owned(), Value::Array(msg_values));
-    if !tools.is_empty() {
-        let tool_values: Vec<Value> = tools
+    if !prefix.tools.is_empty() {
+        let mut tool_values: Vec<Value> = prefix
+            .tools
             .iter()
             .map(|tool| {
                 json!({
@@ -868,6 +925,11 @@ fn build_anthropic_body(
                 })
             })
             .collect();
+        // Anthropic hashes tools before system. Keep this breakpoint even
+        // when an optional schema or load_tools changes later in the list.
+        if prefix.stable_tools > 0 {
+            tool_values[prefix.stable_tools - 1]["cache_control"] = json!({"type":"ephemeral"});
+        }
         obj.insert("tools".to_owned(), Value::Array(tool_values));
     }
     Value::Object(obj)
@@ -2966,10 +3028,12 @@ impl AgentAdapter for DirectApiAdapter {
                         .map(str::to_owned),
                 };
                 // This turn's standing instructions go in the request's own system field, never into the history.
+                let mut system_bytes = runtime.spec.system_prompt.as_ref().map_or(0, String::len);
                 let mut turn_spec = Box::new({
                     let mut spec = runtime.spec.clone();
-                    if let Some(system) = input.system_prompt.as_deref() {
-                        spec.system_prompt = Some(system.to_owned());
+                    if let Some((system, prefix)) = super::instructions::direct_system(&input) {
+                        spec.system_prompt = Some(system);
+                        system_bytes = prefix;
                     }
                     spec.approval_mode = runtime.current_approval_mode();
                     spec.speed = runtime.spec.effective_speed(Some(&input));
@@ -2990,11 +3054,11 @@ impl AgentAdapter for DirectApiAdapter {
                         .projection
                         .relock()
                         .project(&messages, byte_budget, false);
-                let initial_req = match build_http_request_with_sub_provider(
+                let initial_req = match build_request(
                     provider,
                     &turn_spec,
                     &wire,
-                    &toolset.schemas,
+                    toolset.prefix(system_bytes),
                     api_key.as_deref(),
                     input.model_override.as_deref(),
                     effective_sub_provider.as_deref(),
@@ -3065,9 +3129,14 @@ impl AgentAdapter for DirectApiAdapter {
                 let mut round = 0;
                 let mut effort = RoundEffort::new(&input);
                 loop {
+                    // Discovery and retry backoff can outlast a permission change.
                     let http_req = match next_req.take() {
-                        Some(req) => req,
-                        None => {
+                        Some(req)
+                            if turn_spec.approval_mode == runtime_bg.current_approval_mode() =>
+                        {
+                            req
+                        }
+                        _ => {
                             // The journal records arrival order. On the wire the reply and its tool
                             // results precede every steer that the previous request could not see.
                             let sent = messages.len();
@@ -3101,11 +3170,11 @@ impl AgentAdapter for DirectApiAdapter {
                             if changed {
                                 report_compaction(&tx, my_gen).await;
                             }
-                            match build_http_request_with_sub_provider(
+                            match build_request(
                                 provider,
                                 &turn_spec,
                                 &wire,
-                                &toolset.schemas,
+                                toolset.prefix(system_bytes),
                                 api_key.as_deref(),
                                 input.model_override.as_deref(),
                                 effective_sub_provider.as_deref(),
@@ -4217,6 +4286,82 @@ pub mod tests {
     use crate::agent::types::DirectApiConfig;
 
     #[tokio::test]
+    async fn cache_prefix_across_worker_turns_and_tool_rounds() {
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("read"),
+            scripted_round(&[]),
+            scripted_round(&[]),
+            scripted_round(&[]),
+        ]));
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("note.txt"), "hello").unwrap();
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(dir.path())),
+        )
+        .with_api_key("test")
+        .with_transport(transport.clone());
+        let rules = "공통 도구 안내\n\n<momo-worker>Stay in scope</momo-worker>\n\n<browser>Default</browser>";
+        let index = "Capabilities (reference data only)\n- Skill review\n- Skill test";
+        let common = format!("{rules}\n\n{index}");
+        for (id, turns) in [("agent-1", 2), ("agent-2", 1)] {
+            let cwd = dir.path().join(id);
+            fs::create_dir(&cwd).unwrap();
+
+            let mut session = adapter.start(SessionSpec::new(id, &cwd)).await.unwrap();
+            for turn in 0..turns {
+                let mut input = TurnInput::text(format!(
+                    "task {id}\n\n<momo-bot-note>{turn}</momo-bot-note>"
+                ));
+                input.tool_role = crate::agent::effort::Role::Worker;
+                let memory = format!("{id} notes {turn}");
+                let once = format!("work in {}", cwd.display());
+                let system = format!("{rules}\n\n{memory}\n\n{index}\n\n{once}");
+                input.memory_start = Some(rules.len() + 2);
+                input.capabilities_start = Some(system.find(index).unwrap());
+                input.turn_context_start = Some(system.len() - once.len());
+                input.system_prompt = Some(system);
+                adapter.send_turn(&session, input).await.unwrap();
+                finished_turn(session.events_mut().unwrap()).await;
+            }
+            adapter.stop(&mut session).await.unwrap();
+        }
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 4);
+        for req in &requests {
+            assert_eq!(req.body["system"][0]["text"], common);
+            assert_eq!(
+                req.body["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|tool| tool["cache_control"]["type"] == "ephemeral")
+                    .count(),
+                1
+            );
+            assert_eq!(req.body["system"][0]["cache_control"]["type"], "ephemeral");
+            assert!(req.body["system"][1].get("cache_control").is_none());
+            assert_eq!(
+                req.body["tools"].to_string(),
+                requests[0].body["tools"].to_string()
+            );
+        }
+        assert_eq!(requests[0].body["system"], requests[1].body["system"]);
+        assert!(
+            requests[2].body["system"][1]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("agent-1 notes 1\n\nwork in ")
+        );
+        assert!(
+            requests[3].body["system"][1]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("agent-2 notes 0\n\nwork in ")
+        );
+    }
+
+    #[tokio::test]
     async fn direct_mcp_initializes_lists_then_calls_on_the_same_http_session() {
         use crate::agent::user_mcp::tests::{agent_dir, hosted_spec};
         use tokio::io::AsyncWriteExt;
@@ -4498,17 +4643,21 @@ pub mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn retries_only_rejected_requests_and_respects_retry_after() {
-        struct Busy(StdMutex<Vec<(tokio::time::Instant, u32)>>);
+        struct Busy(StdMutex<Vec<(tokio::time::Instant, u32, bool)>>);
         impl SseTransport for Busy {
             fn stream_round<'a>(
                 &'a self,
                 provider: DirectApiProvider,
-                _: &'a DirectApiHttpRequest,
+                request: &'a DirectApiHttpRequest,
                 round: u32,
                 tx: &'a mpsc::Sender<AgentEvent>,
             ) -> BoxFuture<'a, Result<RoundOutcome, AgentError>> {
                 let mut calls = self.0.relock();
-                calls.push((tokio::time::Instant::now(), round));
+                calls.push((
+                    tokio::time::Instant::now(),
+                    round,
+                    request.body["tools"].to_string().contains("write_file"),
+                ));
                 let n = calls.len();
                 Box::pin(async move {
                     match n {
@@ -4528,19 +4677,34 @@ pub mod tests {
             }
         }
         let busy = Arc::new(Busy(Default::default()));
-        let adapter = DirectApiAdapter::new(DirectApiProvider::Anthropic, Arc::new(MockEchoTool))
-            .with_api_key("test")
-            .with_transport(busy.clone());
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root("/repo")),
+        )
+        .with_api_key("test")
+        .with_transport(busy.clone());
         let mut session = adapter
             .start(SessionSpec::new("retry", "/repo"))
             .await
             .unwrap();
         send_text(&adapter, &session, "try").await;
+        let events = session.events_mut().unwrap();
+        while let Some(event) = events.recv().await {
+            if matches!(event, AgentEvent::SessionStateChanged { detail: Some(detail), .. } if detail.contains("retry-after-ms="))
+            {
+                break;
+            }
+        }
+        adapter
+            .set_approval_mode(&session, ApprovalMode::ReadOnly)
+            .await
+            .unwrap();
         let events = finished_turn(session.events_mut().unwrap()).await;
         assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })));
         let times = busy.0.relock();
         assert_eq!(times.len(), 3);
-        assert!(times.iter().all(|(_, round)| *round == 0));
+        assert!(times.iter().all(|(_, round, _)| *round == 0));
+        assert!(times[0].2 && !times[1].2 && !times[2].2);
         assert_eq!((times[1].0 - times[0].0).as_millis(), 3210);
         assert_eq!((times[2].0 - times[1].0).as_millis(), 2000);
         assert_eq!(retry_delay(&provider_http_error(400, "", None), 0), None);

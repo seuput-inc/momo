@@ -81,6 +81,7 @@ pub(super) type SessionTools = Arc<Mutex<BTreeMap<String, Option<String>>>>;
 #[derive(Default)]
 pub(super) struct Toolset {
     pub schemas: Vec<ToolSchema>,
+    pub stable_count: usize,
     profile: Option<Profile>,
     deferred: BTreeSet<String>,
     loaded: SessionTools,
@@ -143,7 +144,18 @@ impl Toolset {
         let defer = catalog.len() > 1 && !catalog.iter().any(|t| t.name == LOAD);
         let searchable = catalog.iter().any(|t| t.name == "momo_find");
         let mut descriptions = String::new();
-        for tool in catalog {
+        // The economical opening set is common to every stage and effort.
+        // Order the optional schemas and loader hints deterministically too.
+        // This only chooses positions. Admission still uses the live profile.
+        let base = Profile {
+            stage: Stage::Start,
+            economical: true,
+            ..profile
+        };
+        let mut ordered: Vec<_> = catalog.iter().collect();
+        ordered.sort_by_key(|tool| (!base.primary(&tool.name), &tool.name));
+        self.stable_count = 0;
+        for tool in ordered {
             let name = tool.name.as_str();
             if spec.disable_tools
                 || (profile.read_only && !is_read_only_tool(name))
@@ -161,6 +173,9 @@ impl Toolset {
                 || profile.primary(name)
                 || loaded.contains_key(name)
             {
+                if base.primary(name) {
+                    self.stable_count += 1;
+                }
                 self.schemas.push(tool.clone());
             } else {
                 use std::fmt::Write as _;
@@ -239,6 +254,62 @@ mod tests {
 
     fn has(schemas: &[ToolSchema], name: &str) -> bool {
         schemas.iter().any(|tool| tool.name == name)
+    }
+
+    #[test]
+    fn cache_prefix_survives_catalog_order_stage_and_loading() {
+        let mut catalog = builtin_tool_schemas(true);
+        for name in ["mcp__notes__save", "mcp__notes__find", "momo_report"] {
+            let mut tool = catalog[0].clone();
+            tool.name = name.into();
+            catalog.push(tool);
+        }
+        let mut spec = SessionSpec::new("one", "/agent-1");
+        spec.effort = Some("low".into());
+        let mut turn = TurnInput::text("inspect");
+        turn.tool_role = Role::Worker;
+        let mut tools = Toolset::default();
+        tools.refresh(&catalog, &spec, &turn, Stage::Start);
+        let first = tools.schemas.clone();
+        let core = &first[..first.len() - 1];
+        let bytes = |schemas: &[ToolSchema]| {
+            build_http_request(
+                DirectApiProvider::OpenAi,
+                &spec,
+                &[],
+                schemas,
+                Some("test"),
+                None,
+            )
+            .unwrap()
+            .body["tools"]
+                .to_string()
+        };
+        catalog.reverse();
+        tools.refresh(&catalog, &spec, &turn, Stage::Start);
+        let reordered = tools.schemas.clone();
+        tools.refresh(&catalog, &spec, &turn, Stage::Work);
+        assert_eq!(bytes(&first), bytes(&reordered));
+        assert_eq!(tools.stable_count, core.len());
+        assert!(tools.schemas.starts_with(core));
+        assert!(
+            !tools
+                .load(
+                    &json!({"names":["mcp__notes__find"]}),
+                    &DirectMcp::default()
+                )
+                .is_error
+        );
+        tools.refresh(&catalog, &spec, &turn, Stage::Recovery);
+        assert_eq!(tools.stable_count, core.len());
+        assert!(tools.schemas.starts_with(core));
+        assert!(has(&tools.schemas, "mcp__notes__find"));
+        catalog.retain(|t| t.name != "mcp__notes__find");
+        tools.refresh(&catalog, &spec, &turn, Stage::Recovery);
+        assert!(!bytes(&tools.schemas).contains("mcp__notes__find"));
+        spec.approval_mode = ApprovalMode::ReadOnly;
+        tools.refresh(&catalog, &spec, &turn, Stage::Recovery);
+        assert!(tools.schemas.iter().all(|t| is_read_only_tool(&t.name)));
     }
 
     #[test]
