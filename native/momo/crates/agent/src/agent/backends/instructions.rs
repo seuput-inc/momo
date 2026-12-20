@@ -3,7 +3,7 @@
 use super::{AgentEvent, TurnInput};
 use crate::agent::turn_state::DETAIL_COMPACTED;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Sections {
     rules: Option<String>,
     memory: Option<String>,
@@ -11,6 +11,13 @@ struct Sections {
 }
 
 impl Sections {
+    fn digest(&self) -> String {
+        // Encode the section boundaries too. Per-turn warnings never enter this digest.
+        crate::sha256_hex(
+            &serde_json::to_vec(&(&self.rules, &self.memory, &self.index)).expect("strings"),
+        )
+    }
+
     fn split<'a>(mut text: &'a str, input: &TurnInput) -> (Self, Option<&'a str>) {
         // Offsets come only from local assembly. Strip just the separator we inserted.
         let mut take = |offset: Option<usize>| {
@@ -60,17 +67,30 @@ fn changed<'a>(held: &mut Option<String>, current: Option<&'a str>) -> Option<&'
     Some(value)
 }
 
-/// Owned by one CLI runtime, never persisted or transferred to another account.
+/// The text stays in this runtime. Only a verified Codex worker resume may supply a digest.
 #[derive(Default)]
 pub(super) struct Instructions {
     held: Sections,
     pending: Option<Sections>,
+    restored: Option<String>,
+    worker: bool,
 }
 
 impl Instructions {
     pub(super) fn opened(&mut self, text: Option<&str>) {
         *self = Self::default();
         self.held.rules = text.map(str::to_owned);
+    }
+
+    pub(super) fn restore(&mut self, digest: String) {
+        self.restored = Some(digest);
+    }
+
+    pub(super) fn pending_digest(&self) -> Option<String> {
+        self.pending
+            .as_ref()
+            .filter(|_| self.worker)
+            .map(Sections::digest)
     }
 
     pub(super) fn holds_rules(&self, text: &str) -> bool {
@@ -91,6 +111,8 @@ impl Instructions {
         prompt: String,
     ) -> String {
         self.pending = None;
+        self.worker = input.tool_role == crate::agent::effort::Role::Worker;
+        let restored = self.restored.take().filter(|_| self.worker);
         let Some(text) = text else { return prompt };
         let (mut next, once) = Sections::split(text, input);
         if !resumed {
@@ -102,6 +124,9 @@ impl Instructions {
         }
         let mut update = String::new();
         if resumed {
+            if restored.is_some_and(|digest| digest == next.digest()) {
+                self.held = next.clone();
+            }
             for section in [
                 changed(&mut self.held.rules, next.rules.as_deref()),
                 changed(&mut self.held.memory, next.memory.as_deref()),
@@ -275,6 +300,47 @@ mod tests {
         );
         state.cancel();
         assert_eq!(send(&mut state, &first, true), "rules\n\nindex\n\ngo");
+    }
+
+    #[test]
+    fn worker_resume_checks_all_sections_and_always_sends_turn_guidance() {
+        let mut first = Instructions::default();
+        let mut turn = bot("rules", "memory", Some("index"), Some("warning"));
+        turn.tool_role = crate::agent::effort::Role::Worker;
+        assert_eq!(send(&mut first, &turn, false), "go");
+        let digest = first.pending_digest().unwrap();
+        let mut restored = Instructions::default();
+        restored.restore(digest.clone());
+        assert_eq!(send(&mut restored, &turn, true), "warning\n\ngo");
+        for mut changed in [
+            bot("Rules", "memory", Some("index"), None),
+            bot("rules", "new", Some("index"), None),
+            bot("rules", "memory", Some("new"), None),
+        ] {
+            changed.tool_role = turn.tool_role;
+            let mut resumed = Instructions::default();
+            resumed.restore(digest.clone());
+            assert_eq!(
+                send(&mut resumed, &changed, true),
+                format!("{}\n\ngo", changed.system_prompt.unwrap())
+            );
+        }
+        for clear in [true, false] {
+            let mut resumed = Instructions::default();
+            resumed.restore(digest.clone());
+            if clear {
+                resumed.opened(None);
+            } else {
+                resumed.observe(&AgentEvent::SessionStateChanged {
+                    state: SessionLifecycleState::Running,
+                    detail: Some(DETAIL_COMPACTED.into()),
+                });
+            }
+            assert_eq!(
+                send(&mut resumed, &turn, true),
+                "rules\n\nmemory\n\nindex\n\nwarning\n\ngo"
+            );
+        }
     }
 
     #[test]

@@ -47,6 +47,8 @@ pub const JOURNAL_FORMAT_VERSION: u32 = 1;
 /// Canonical prefix used in [`ResumeHandle::native_id`] for Direct API session journals.
 pub const DIRECT_RESUME_PREFIX: &str = "direct:";
 
+const CODEX_DELIVERY: &str = "momo-codex-delivery-v1";
+
 const MAX_JOURNAL_ID_LEN: usize = 128;
 
 /// Formats a journal identifier as a canonical `direct:<journal_id>` resume handle ID.
@@ -2363,6 +2365,9 @@ fn apply_entry(
             seq, key, value, ..
         } => {
             snapshot.last_seq = snapshot.last_seq.max(seq);
+            if key == ContextReading::JOURNAL_KEY {
+                snapshot.metadata.remove(CODEX_DELIVERY);
+            }
             if key == "momo-folded-mail" {
                 if let Ok(keys) = serde_json::from_str::<Vec<String>>(&value) {
                     for key in keys {
@@ -2403,6 +2408,7 @@ fn apply_entry(
                     if let Some(mail) = turn_id.as_ref().and_then(|id| snapshot.mail.get_mut(id)) {
                         mail.accepted = true;
                     }
+                    snapshot.metadata.remove(CODEX_DELIVERY);
                     snapshot.open_turn = Some(OpenTurnCheckpoint {
                         turn_id,
                         turn_gen,
@@ -2411,6 +2417,7 @@ fn apply_entry(
                     });
                 }
                 Some(TurnCheckpoint::Finished { outcome, .. }) => {
+                    snapshot.metadata.remove(CODEX_DELIVERY);
                     snapshot.open_turn = None;
                     snapshot.last_turn_outcome = Some(outcome);
                 }
@@ -2712,6 +2719,8 @@ impl CliWrites {
 /// closes the running turn (aborted) before it opens the new one, and anything the replaced turn's generation reports
 /// afterwards ([`Self::observe_event`]'s `turn_gen`) is dropped, never written into the new turn.
 pub struct CliTranscriptJournal {
+    // Last completed Codex turn and its standing sections, both hashed.
+    codex_delivery: Option<(String, String)>,
     account_id: Option<String>,
     backend: BackendId,
     cwd: PathBuf,
@@ -2777,6 +2786,7 @@ impl CliTranscriptJournal {
         initial_native_id: Option<&str>,
     ) -> Result<Self, AgentError> {
         let mut journal = Self {
+            codex_delivery: None,
             account_id: None,
             backend,
             cwd,
@@ -2830,6 +2840,16 @@ impl CliTranscriptJournal {
                 if journal.model.is_none() {
                     journal.model = snapshot.last_model().map(str::to_owned);
                 }
+                if !snapshot.recovered_corrupt_tail
+                    && snapshot.discarded_lines == 0
+                    && snapshot.open_turn.is_none()
+                    && snapshot.last_turn_outcome == Some(TurnCheckpointOutcome::Completed)
+                {
+                    journal.codex_delivery = snapshot
+                        .metadata
+                        .get(CODEX_DELIVERY)
+                        .and_then(|value| serde_json::from_str(value).ok());
+                }
                 journal.context_reading = snapshot.context_reading().unwrap_or_default();
                 journal.media_from = snapshot
                     .metadata
@@ -2851,6 +2871,36 @@ impl CliTranscriptJournal {
             journal.native_id = Some(native_id.to_owned());
         }
         Ok(journal)
+    }
+
+    fn codex_turn(&self, turn_id: &str) -> Option<String> {
+        let native = self.native_id.as_deref()?;
+        if self.backend != BackendId::ProviderCli(ProviderCliKind::Codex)
+            || is_pending_native_id(native)
+            || turn_id.is_empty()
+        {
+            return None;
+        }
+        Some(crate::sha256_hex(
+            &serde_json::to_vec(&(&self.account_id, native, turn_id)).ok()?,
+        ))
+    }
+
+    pub(super) fn confirm_codex_delivery(
+        &mut self,
+        turn_id: &str,
+        digest: impl FnOnce() -> Option<String>,
+    ) {
+        if self.turn_open && self.store.is_some() {
+            self.codex_delivery = self
+                .codex_turn(turn_id)
+                .and_then(|id| Some((id, digest()?)));
+        }
+    }
+
+    pub(super) fn codex_instructions(&self, turn_id: &str) -> Option<String> {
+        let (id, digest) = self.codex_delivery.as_ref()?;
+        (id == &self.codex_turn(turn_id)?).then(|| digest.clone())
     }
 
     /// The explicit selection or, on resume without one, the last model in this conversation.
@@ -2940,6 +2990,7 @@ impl CliTranscriptJournal {
                 }
                 self.retired_native_ids.extend(self.native_id.take());
             }
+            self.codex_delivery = None;
             self.journal_id = Some(jid);
             self.native_id = Some(trimmed.to_owned());
             self.persisted_count = 0;
@@ -2991,6 +3042,7 @@ impl CliTranscriptJournal {
     ) -> Result<(), AgentError> {
         self.commit_pending_items();
         self.finish_turn(TurnCheckpointOutcome::Aborted);
+        self.codex_delivery = None;
         self.turn_gen = turn_gen;
         self.next_reply = ReplyMeta::default();
         let index = self.history.len();
@@ -3141,9 +3193,10 @@ impl CliTranscriptJournal {
                 self.flush_to_disk()
             }
             AgentEvent::SessionStateChanged { detail, .. }
-                if self.turn_open
+                if (self.turn_open || self.codex_delivery.is_some())
                     && detail.as_deref() == Some(super::turn_state::DETAIL_COMPACTED) =>
             {
+                self.codex_delivery = None;
                 self.context_reading.on_compacted(now_unix_ms());
                 self.context_dirty = true;
                 self.flush_to_disk()
@@ -3561,6 +3614,23 @@ impl CliTranscriptJournal {
                 message_count: self.history.len(),
                 total_usage: TokenUsage::default(),
                 turn: Some(turn.clone()),
+            });
+            seq = seq.saturating_add(1);
+        }
+        // Write after Finished. A partial batch, later input, or compaction invalidates the old receipt.
+        if matches!(
+            self.pending_checkpoints.last(),
+            Some(TurnCheckpoint::Finished {
+                outcome: TurnCheckpointOutcome::Completed,
+                ..
+            })
+        ) && let Some(delivery) = &self.codex_delivery
+        {
+            entries.push(JournalEntry::Metadata {
+                seq,
+                timestamp_ms: now_unix_ms(),
+                key: CODEX_DELIVERY.into(),
+                value: serde_json::to_string(delivery)?,
             });
             seq = seq.saturating_add(1);
         }
@@ -5719,6 +5789,56 @@ mod tests {
             reason,
             resume_handle: None,
         }
+    }
+
+    #[test]
+    fn codex_delivery_is_bound_to_the_last_completed_turn_and_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(JournalStore::new(dir.path()));
+        let open = |account: &str, native: &str| {
+            CliTranscriptJournal::new(
+                BackendId::ProviderCli(ProviderCliKind::Codex),
+                dir.path().into(),
+                None,
+                Some(Arc::clone(&store)),
+                Some(native),
+            )
+            .with_account(Some(account.into()))
+        };
+        let delivered = || {
+            let mut journal = open("a", "thread");
+            journal.record_user("task", &[], None, Some(1)).unwrap();
+            journal.confirm_codex_delivery("t1", || Some("digest".into()));
+            journal
+                .observe_event(&turn_end(TurnFinishReason::Completed), Some(1))
+                .unwrap();
+            journal.flush_checkpoint("thread").unwrap();
+        };
+        delivered();
+        let mut journal = open("a", "thread");
+        assert_eq!(journal.codex_instructions("t1").as_deref(), Some("digest"));
+        assert_eq!(journal.codex_instructions("t2"), None);
+        assert_eq!(open("b", "thread").codex_instructions("t1"), None);
+        assert_eq!(open("a", "other").codex_instructions("t1"), None);
+        journal
+            .observe_event(
+                &AgentEvent::SessionStateChanged {
+                    state: crate::agent::SessionLifecycleState::Running,
+                    detail: Some(crate::agent::turn_state::DETAIL_COMPACTED.into()),
+                },
+                None,
+            )
+            .unwrap();
+        journal.flush_checkpoint("thread").unwrap();
+        assert_eq!(open("a", "thread").codex_instructions("t1"), None);
+        delivered();
+        let mut interrupted = open("a", "thread");
+        interrupted.record_user("next", &[], None, Some(2)).unwrap();
+        interrupted
+            .observe_event(&turn_end(TurnFinishReason::Interrupted), Some(2))
+            .unwrap();
+        interrupted.flush_checkpoint("thread").unwrap();
+        assert_eq!(open("a", "thread").codex_instructions("t1"), None);
     }
 
     /// B1: a message sent while a turn runs replaces it (every CLI runs it as a new turn). The new turn gets its own

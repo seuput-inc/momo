@@ -198,7 +198,16 @@ impl CliJournal {
                 AgentEvent::TurnFinished { .. } | AgentEvent::SessionStateChanged { .. }
             )
         {
-            self.instructions.relock().observe(event);
+            let mut instructions = self.instructions.relock();
+            if let AgentEvent::TurnFinished {
+                reason: super::types::TurnFinishReason::Completed,
+                turn_id: Some(id),
+                ..
+            } = event
+            {
+                transcript.confirm_codex_delivery(id, || instructions.pending_digest());
+            }
+            instructions.observe(event);
         }
         transcript.observe_event(event, turn_gen)
     }

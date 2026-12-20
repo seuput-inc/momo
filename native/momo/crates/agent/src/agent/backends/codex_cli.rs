@@ -37,6 +37,7 @@ use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
 use crate::agent::journal::{CliTranscriptJournal, JournalStore, TurnCheckpointOutcome};
 use crate::agent::parsers::codex_stream::{
     CodexServerRequest, CodexStreamParser, codex_error_fields, codex_request_key,
+    is_compaction_item,
 };
 use crate::agent::types::{
     AgentCapabilities, AgentError, AgentEvent, ApprovalDecision, ApprovalMode, BackendId,
@@ -2139,6 +2140,21 @@ impl CodexSessionRuntime {
         Ok(id)
     }
 
+    /// A persisted digest alone cannot prove the provider still has this turn.
+    fn last_uncompacted_turn(result: &Value) -> Option<&str> {
+        let turn = result["thread"]["turns"].as_array()?.last()?;
+        let items = turn["items"].as_array()?;
+        if turn["status"] != "completed"
+            || !items.iter().any(|item| item["type"] == "userMessage")
+            || items
+                .iter()
+                .any(|item| item["type"].as_str().is_none_or(is_compaction_item))
+        {
+            return None;
+        }
+        turn["id"].as_str()
+    }
+
     /// Opens (`thread/start`) or resumes (`thread/resume`) this session's thread on the leased
     /// shared `codex app-server` under the session's policy, checked against the server's reply.
     async fn open_app_server_thread(&self) -> Result<Option<ResumeHandle>, AgentError> {
@@ -2196,6 +2212,13 @@ impl CodexSessionRuntime {
         let handle = existing_resume;
         if let Some(handle) = &handle {
             self.set_resume_handle(handle.clone())?;
+            if handle.is_worker()
+                && handle.account_id() == self.spec.account_id.as_deref()
+                && let Some(turn) = Self::last_uncompacted_turn(&result)
+                && let Some(digest) = self.journal.transcript().codex_instructions(turn)
+            {
+                self.journal.instructions.relock().restore(digest);
+            }
         }
         Ok(handle)
     }
@@ -4757,6 +4780,7 @@ url = "http://127.0.0.1:9/mcp"
         steer_error: Option<Value>,
         skip_command: bool,
         mcp_approval: bool,
+        resumed_turns: Vec<Value>,
     }
 
     /// A stand-in for `codex app-server` 0.172.0: every turn asks to run one command outside
@@ -4807,7 +4831,7 @@ url = "http://127.0.0.1:9/mcp"
                         _ => json!({ "type": "dangerFullAccess" }),
                     };
                     out.push(json!({ "id": id, "result": {
-                        "thread": { "id": thread },
+                        "thread": { "id": thread, "turns": state.lock().unwrap().resumed_turns },
                         "approvalPolicy": params["approvalPolicy"],
                         "approvalsReviewer": params["approvalsReviewer"],
                         "sandbox": sandbox,
@@ -5454,6 +5478,91 @@ echo '{"type":"turn.completed"}'
         .await;
         assert_eq!(state.lock().unwrap().ran, 0);
         adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[test]
+    fn worker_resume_requires_the_last_intact_completed_turn() {
+        let last = |turns: Value| {
+            CodexSessionRuntime::last_uncompacted_turn(&json!({"thread":{"turns":turns}}))
+                .map(str::to_owned)
+        };
+        let good = json!({"id":"t1","status":"completed","items":[{"type":"userMessage"}]});
+        assert_eq!(last(json!([good])).as_deref(), Some("t1"));
+        for tail in [
+            json!({"id":"t2","status":"completed","items":[]}),
+            json!({"id":"t2","status":"interrupted","items":[{"type":"userMessage"}]}),
+            json!({"id":"t2","status":"completed","items":[{"type":"userMessage"},{"type":"contextCompaction"}]}),
+        ] {
+            assert_eq!(last(json!([good, tail])), None);
+        }
+        assert_eq!(last(json!([])), None);
+    }
+
+    #[tokio::test]
+    async fn cold_worker_resume_skips_only_the_confirmed_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = || {
+            loopback_codex(&state, &seen_tx)
+                .with_journal_store(Arc::new(JournalStore::new(dir.path())))
+        };
+        let mut spec = SessionSpec::new("worker", "/repo");
+        spec.hosted = true;
+        let rules = "r".repeat(15_234);
+        let mut task = TurnInput::text("task");
+        task.system_prompt = Some(rules.clone());
+        task.tool_role = crate::agent::effort::Role::Worker;
+        let first = adapter();
+        let mut session = first.start(spec.clone()).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        first.send_turn(&session, task.clone()).await.unwrap();
+        let opened = next_seen(&mut seen, |f| {
+            f["method"] == "thread/start" && f["params"]["developerInstructions"].is_string()
+        })
+        .await;
+        assert_eq!(
+            opened["params"]["developerInstructions"]
+                .as_str()
+                .unwrap()
+                .len(),
+            rules.len()
+        );
+        next_seen(&mut seen, |f| f["method"] == "turn/start").await;
+        let AgentEvent::ApprovalRequested { request_id, .. } = next_event(&mut events, |e| {
+            matches!(e, AgentEvent::ApprovalRequested { .. })
+        })
+        .await
+        else {
+            unreachable!()
+        };
+        first
+            .respond_approval(
+                &session,
+                &request_id,
+                ApprovalDecision::Deny { reason: None },
+            )
+            .await
+            .unwrap();
+        next_event(&mut events, |e| {
+            matches!(e, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        let mut handle = first.hibernate(&mut session).await.unwrap();
+        handle
+            .metadata
+            .insert(ResumeHandle::WORKER_KEY.into(), "1".into());
+        state.lock().unwrap().resumed_turns =
+            vec![json!({"id":"t1","status":"completed","items":[{"type":"userMessage"}]})];
+        let second = adapter();
+        let mut resumed = second.resume(handle, spec).await.unwrap();
+        next_seen(&mut seen, |f| f["method"] == "thread/resume").await;
+        second.send_turn(&resumed, task).await.unwrap();
+        let sent = next_seen(&mut seen, |f| f["method"] == "turn/start").await;
+        let text = sent["params"]["input"][0]["text"].as_str().unwrap();
+        second.stop(&mut resumed).await.unwrap();
+        assert_eq!(text.len(), "task".len());
+        assert_eq!(text, "task");
     }
 
     /// A worker's contract on an Ask (`app-server`) session: turn 1 runs (never refused for its instructions), on a
