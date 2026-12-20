@@ -327,11 +327,11 @@ describe("Subagent view transcript", () => {
 		expect(cards.at(-1)?.getAttribute("data-state")).toBe("running");
 	});
 
-	it("opens the running agent's work card on the transcript's own step list: thoughts fold into the next step's row", async () => {
+	it("opens the running agent's work card with a separate reasoning row before the command", async () => {
 		const last = pages.at(-1)!;
 		const at = Number(last.timestamp);
 		pages = [
-			...pages.slice(0, -1),
+			pages[0]!,
 			{
 				role: "assistant",
 				timestamp: at - 2,
@@ -356,9 +356,13 @@ describe("Subagent view transcript", () => {
 		const card = all(".omp-execution-group").at(-1);
 		expect(card?.getAttribute("data-state")).toBe("running");
 		await act(async () => card?.querySelector(".omp-execution-group-header")?.click());
-		const lint = card?.querySelector("[data-tool-call-id='c-lint']");
-		expect(lint?.querySelector("button")?.textContent).toContain("1 thought");
-		expect(card?.querySelector(".omp-execution-group-body .omp-thinking-block")).toBeNull();
+		const steps = all(".omp-process-group .omp-thinking-block, [data-tool-call-id='c-lint']");
+		expect(steps).toHaveLength(2);
+		const [thought, lint] = steps;
+		expect(lint?.querySelector("button")?.textContent).toContain("bun run lint");
+		expect(lint?.textContent).not.toContain("1 thought");
+		await act(async () => thought?.querySelector(".omp-thinking-header")?.click());
+		expect(thought?.textContent).toContain("Lint before the suite.");
 	});
 
 	it("shows the same tool cards as the main transcript in full detail, with the edit's diff stats and a running call", async () => {
