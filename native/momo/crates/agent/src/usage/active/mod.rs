@@ -645,6 +645,18 @@ where
         };
         let at = crate::clock::now_ms();
         mark_with_transient(&user_data, &target.account_id, at, hold, transient_failure);
+        // A request already in flight at rejection time cannot prove recovery.
+        // Some readers timestamp the reply. Stock may supply an even older cache time.
+        let mut outcome = outcome;
+        match &mut outcome {
+            Outcome::Reading(reading) => reading.fetched_at_ms = reading.fetched_at_ms.min(now),
+            Outcome::Stock { readings, .. } => {
+                for reading in readings {
+                    reading.fetched_at_ms = reading.fetched_at_ms.min(now);
+                }
+            }
+            _ => {}
+        }
         apply(registry, book, &target, outcome, at);
         // Drop the in-flight guard AFTER pace and UsageBook are updated so coalesced waiters
         // observe the freshly recorded reading immediately upon waking.

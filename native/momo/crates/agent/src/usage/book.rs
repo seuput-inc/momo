@@ -45,13 +45,119 @@ struct Failure {
     at_ms: u64,
 }
 
+/// Before #898 the book stored only a deadline. Keep those books readable:
+/// a new measured report, never the persisted reading alone, can retire that hold.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum Cooldown {
+    Legacy(u64),
+    Rejected {
+        until: u64,
+        blocked_at_ms: u64,
+        key: Option<String>,
+        model: Option<String>,
+    },
+}
+
+impl Cooldown {
+    fn blocked_at(&self) -> u64 {
+        match self {
+            Self::Legacy(_) => 0,
+            Self::Rejected { blocked_at_ms, .. } => *blocked_at_ms,
+        }
+    }
+
+    fn until(&self) -> u64 {
+        match self {
+            Self::Legacy(end) | Self::Rejected { until: end, .. } => *end,
+        }
+    }
+
+    /// Return false when a later live reading proves the route usable. A low,
+    /// unchanged response just after a rejection can still be a provider cache hit.
+    fn reconcile(&mut self, update: &Update, pool: Option<&str>) -> bool {
+        let blocked = self.blocked_at();
+        let (until, model) = match self {
+            Self::Legacy(end) => (end, None),
+            Self::Rejected {
+                until, key, model, ..
+            } => {
+                if key.as_deref().is_some_and(|key| key != update.key) {
+                    return true;
+                }
+                (until, model.as_deref())
+            }
+        };
+        let at = update.reading.fetched_at_ms;
+        if at <= blocked || update.previous.is_some_and(|old| old.fetched_at_ms >= at) {
+            return true;
+        }
+        let applies = |w: &UsageWindow| {
+            super::rotation::applies_to(w, pool, model)
+                || (model.is_none() && w.kind == WindowKind::Model)
+        };
+        let mut reset = 0;
+        let mut measured = false;
+        let mut recovered = false;
+        for w in update.reading.windows.iter().filter(|w| applies(w)) {
+            if w.resets_at_ms.is_some_and(|end| end <= at) {
+                continue;
+            }
+            if w.exhausted() {
+                let Some(end) = w.resets_at_ms else {
+                    return true;
+                };
+                reset = reset.max(end);
+            } else if w.used.is_none() {
+                return true;
+            }
+            if update.only_window.is_some_and(|id| id != w.id) {
+                continue;
+            }
+            measured = true;
+            let old = update
+                .previous
+                .and_then(|r| r.windows.iter().find(|v| v.id == w.id));
+            if let Some(old) = old {
+                let room_restored = old.used.zip(w.used).is_some_and(|(before, after)| {
+                    old.resets_at_ms == Some(*until)
+                        && super::rotation::hot_window(w.kind, before)
+                        && !super::rotation::hot_window(w.kind, after)
+                });
+                recovered |= old.exhausted()
+                    || room_restored
+                    || (old.resets_at_ms == Some(*until) && w.resets_at_ms > old.resets_at_ms);
+            }
+        }
+        if !measured {
+            return true;
+        }
+        if reset > 0 {
+            *until = reset;
+            return true;
+        }
+        // Absent an observed reset, give a fresh full read the same safety
+        // interval as an explicit rejection without a provider reset hint.
+        !recovered
+            && (update.only_window.is_some()
+                || at.saturating_sub(blocked) < super::rotation::DEFAULT_COOLDOWN_MS)
+    }
+}
+
+struct Update<'a> {
+    key: &'a str,
+    reading: &'a Reading,
+    previous: Option<&'a Reading>,
+    only_window: Option<&'a str>,
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BookDoc {
     #[serde(default)]
     readings: BTreeMap<String, Stored>,
     #[serde(default)]
-    cooldowns: BTreeMap<String, BTreeMap<String, u64>>,
+    cooldowns: BTreeMap<String, BTreeMap<String, Cooldown>>,
     #[serde(default)]
     failures: BTreeMap<String, Failure>,
     #[serde(default)]
@@ -59,6 +165,106 @@ struct BookDoc {
     /// Last-assigned Unix ms per `account_id` for `even` (LRU) rotation across spawns/switches.
     #[serde(default)]
     assignments: BTreeMap<String, u64>,
+}
+
+/// A provider-wide hold or one Antigravity pool. Unrelated providers stay untouched.
+fn scope_pool<'a>(scope: &'a str, reading: &Reading) -> Option<Option<&'a str>> {
+    if scope == reading.provider {
+        Some(None)
+    } else if reading.source == UsageSource::AntigravityCli {
+        scope.strip_prefix("antigravity:").map(Some)
+    } else {
+        None
+    }
+}
+
+impl BookDoc {
+    fn active_cooldowns(&self, now_ms: u64) -> BTreeMap<String, BTreeMap<String, u64>> {
+        self.cooldowns
+            .iter()
+            .filter_map(|(acct, scopes)| {
+                let live: BTreeMap<_, _> = scopes
+                    .iter()
+                    .filter(|(_, hold)| hold.until() > now_ms)
+                    .map(|(key, hold)| (key.clone(), hold.until()))
+                    .collect();
+                (!live.is_empty()).then(|| (acct.clone(), live))
+            })
+            .collect()
+    }
+
+    fn store_reading(
+        &mut self,
+        account: &str,
+        key: String,
+        mut reading: Reading,
+        only_window: Option<&str>,
+        now: u64,
+    ) {
+        let previous = self.readings.get(&key).map(|s| &s.reading);
+        let at = reading.fetched_at_ms;
+        if at > 0 && previous.is_some_and(|old| old.fetched_at_ms > at) {
+            return;
+        }
+        if let Some(old) = previous {
+            // A late reply must not replace the baseline for the next live comparison.
+            if self.cooldowns.get(account).is_some_and(|scopes| {
+                scopes.iter().any(|(scope, hold)| {
+                    hold.until() > now
+                        && at <= hold.blocked_at()
+                        && scope_pool(scope, &reading).is_some()
+                })
+            }) {
+                return;
+            }
+            // A partial update cannot erase a still active, exhausted window.
+            for w in &old.windows {
+                if w.exhausted()
+                    && w.resets_at_ms.is_some_and(|end| end > now)
+                    && !reading.windows.iter().any(|v| v.id == w.id)
+                {
+                    reading.windows.push(w.clone());
+                }
+            }
+        }
+        if at > 0
+            && let Some(scopes) = self.cooldowns.get_mut(account)
+        {
+            let update = Update {
+                key: &key,
+                reading: &reading,
+                previous,
+                only_window,
+            };
+            scopes.retain(|scope, hold| {
+                let Some(pool) = scope_pool(scope, &reading) else {
+                    return true;
+                };
+                hold.until() > now && hold.reconcile(&update, pool)
+            });
+            if scopes.is_empty() {
+                self.cooldowns.remove(account);
+            }
+        }
+        // Undated stock reports still belong in history, but cannot prove recovery.
+        if at == 0 {
+            reading.fetched_at_ms = now;
+        }
+        sample(
+            &mut self.samples,
+            &key,
+            &reading.windows,
+            reading.fetched_at_ms,
+        );
+        self.failures.remove(account);
+        self.readings.insert(
+            key,
+            Stored {
+                account_id: account.to_owned(),
+                reading,
+            },
+        );
+    }
 }
 
 #[derive(Default)]
@@ -140,10 +346,32 @@ impl BookStore {
         self.state
             .get_or_init(|| {
                 // A missing or unreadable book starts empty: it only holds what the next reads measure again.
-                let doc = std::fs::read(&self.file)
+                let mut doc: BookDoc = std::fs::read(&self.file)
                     .ok()
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
                     .unwrap_or_default();
+                // The last save is an upper bound on a legacy rejection's time.
+                // Do not trust cached reports that predate that save.
+                let saved = std::cell::LazyCell::new(|| {
+                    self.file
+                        .metadata()
+                        .map(|m| crate::fs::disk::mtime_ms(&m) as u64)
+                        .unwrap_or_else(|_| crate::clock::now_ms())
+                });
+                for hold in doc
+                    .cooldowns
+                    .values_mut()
+                    .flat_map(|scopes| scopes.values_mut())
+                {
+                    if let Cooldown::Legacy(end) = hold {
+                        *hold = Cooldown::Rejected {
+                            until: *end,
+                            blocked_at_ms: *saved,
+                            key: None,
+                            model: None,
+                        };
+                    }
+                }
                 Mutex::new(State {
                     doc,
                     ..Default::default()
@@ -315,6 +543,10 @@ impl UsageBook {
         self.mutate(|doc| {
             doc.readings.retain(|_, stored| {
                 stored.account_id != account_id
+                    || readings.iter().any(|r| {
+                        r.provider == stored.reading.provider
+                            && r.credential == stored.reading.credential
+                    })
                     || registered.is_some_and(|providers| {
                         providers.contains(&stored.reading.provider)
                             && !readings
@@ -322,26 +554,9 @@ impl UsageBook {
                                 .any(|r| r.provider == stored.reading.provider)
                     })
             });
-            doc.failures.remove(account_id);
-            for mut reading in readings {
-                // A report without its read time (`fetchedAt` 0 or missing) was read now.
-                if reading.fetched_at_ms == 0 {
-                    reading.fetched_at_ms = now_ms;
-                }
+            for reading in readings {
                 let key = omp_key(account_id, &reading.provider, reading.credential.as_deref());
-                sample(
-                    &mut doc.samples,
-                    &key,
-                    &reading.windows,
-                    reading.fetched_at_ms,
-                );
-                doc.readings.insert(
-                    key,
-                    Stored {
-                        account_id: account_id.to_owned(),
-                        reading,
-                    },
-                );
+                doc.store_reading(account_id, key, reading, None, now_ms);
             }
             trim(&mut doc.samples, now_ms);
         });
@@ -358,24 +573,22 @@ impl UsageBook {
         now_ms: u64,
     ) {
         self.mutate(|doc| {
-            let stored = doc
+            let mut reading = doc
                 .readings
-                .entry(account_id.to_owned())
-                .or_insert_with(|| Stored {
-                    account_id: account_id.to_owned(),
-                    reading: Reading {
-                        provider: provider.to_owned(),
-                        credential: None,
-                        plan: None,
-                        windows: Vec::new(),
-                        fetched_at_ms: now_ms,
-                        source,
-                        credits: None,
-                        active: false,
-                    },
+                .get(account_id)
+                .map(|s| s.reading.clone())
+                .unwrap_or_else(|| Reading {
+                    provider: provider.to_owned(),
+                    credential: None,
+                    plan: None,
+                    windows: Vec::new(),
+                    fetched_at_ms: now_ms,
+                    source,
+                    credits: None,
+                    active: false,
                 });
-            match stored
-                .reading
+            let id = window.id.clone();
+            match reading
                 .windows
                 .iter_mut()
                 .find(|known| known.id == window.id)
@@ -385,13 +598,17 @@ impl UsageBook {
                     let used = window.used.or(known.used);
                     *known = UsageWindow { used, ..window };
                 }
-                None => stored.reading.windows.push(window),
+                None => reading.windows.push(window),
             }
-            stored.reading.fetched_at_ms = now_ms;
-            stored.reading.source = source;
-            let windows = stored.reading.windows.clone();
-            doc.failures.remove(account_id);
-            sample(&mut doc.samples, account_id, &windows, now_ms);
+            reading.fetched_at_ms = now_ms;
+            reading.source = source;
+            doc.store_reading(
+                account_id,
+                account_id.to_owned(),
+                reading,
+                Some(&id),
+                now_ms,
+            );
             trim(&mut doc.samples, now_ms);
         });
     }
@@ -406,15 +623,7 @@ impl UsageBook {
                     .get(account_id)
                     .and_then(|stored| stored.reading.plan.clone());
             }
-            sample(&mut doc.samples, account_id, &reading.windows, now_ms);
-            doc.failures.remove(account_id);
-            doc.readings.insert(
-                account_id.to_owned(),
-                Stored {
-                    account_id: account_id.to_owned(),
-                    reading,
-                },
-            );
+            doc.store_reading(account_id, account_id.to_owned(), reading, None, now_ms);
             trim(&mut doc.samples, now_ms);
         });
     }
@@ -459,14 +668,51 @@ impl UsageBook {
     }
 
     pub fn cool_down(&self, account: &str, provider: &str, until: u64) {
+        self.block(account, provider, until, crate::clock::now_ms(), None, None);
+    }
+
+    pub(super) fn reject(
+        &self,
+        current: &UsageEntry,
+        scope: &str,
+        model: Option<&str>,
+        until: u64,
+        now: u64,
+    ) {
+        let key = current.credential.as_ref().map(|_| current.key.clone());
+        self.block(
+            &current.account_id,
+            scope,
+            until,
+            now,
+            key,
+            model.map(str::to_owned),
+        );
+    }
+
+    fn block(
+        &self,
+        account: &str,
+        scope: &str,
+        until: u64,
+        now: u64,
+        key: Option<String>,
+        model: Option<String>,
+    ) {
         self.mutate(|doc| {
-            let end = doc
-                .cooldowns
-                .entry(account.into())
-                .or_default()
-                .entry(provider.into())
-                .or_default();
-            *end = (*end).max(until);
+            let scopes = doc.cooldowns.entry(account.into()).or_default();
+            let until = scopes
+                .get(scope)
+                .map_or(until, |old| old.until().max(until));
+            scopes.insert(
+                scope.into(),
+                Cooldown::Rejected {
+                    until,
+                    blocked_at_ms: now,
+                    key,
+                    model,
+                },
+            );
         });
     }
 
@@ -487,19 +733,7 @@ impl UsageBook {
 
     /// Snapshot of active cooldowns (`account_id -> scope -> until_ms`) strictly after `now_ms`.
     pub fn active_cooldowns(&self, now_ms: u64) -> BTreeMap<String, BTreeMap<String, u64>> {
-        self.lock()
-            .doc
-            .cooldowns
-            .iter()
-            .filter_map(|(acct, scopes)| {
-                let live: BTreeMap<String, u64> = scopes
-                    .iter()
-                    .filter(|(_, end)| **end > now_ms)
-                    .map(|(k, v)| (k.clone(), *v))
-                    .collect();
-                (!live.is_empty()).then(|| (acct.clone(), live))
-            })
-            .collect()
+        self.lock().doc.active_cooldowns(now_ms)
     }
 
     /// Every enabled registered account, measured or not, in `sort` order. Readings of accounts no longer registered
@@ -537,7 +771,7 @@ impl UsageBook {
                 .retain(|sample| registered.contains_key(account_of(&sample.key)));
         }
         doc.cooldowns.retain(|id, scopes| {
-            scopes.retain(|_, end| *end > now_ms);
+            scopes.retain(|_, hold| hold.until() > now_ms);
             registered.contains_key(id.as_str()) && !scopes.is_empty()
         });
         doc.assignments
@@ -656,10 +890,11 @@ impl UsageBook {
                 .cooldowns
                 .get(&entry.account_id)
                 .and_then(|p| p.get(&entry.provider))
-                .copied()
+                .map(Cooldown::until)
                 .filter(|end| *end > now_ms);
         }
         if request.is_none() {
+            let cooldowns = doc.active_cooldowns(now_ms);
             let next: Vec<_> = entries
                 .iter()
                 .map(|e| {
@@ -668,7 +903,7 @@ impl UsageBook {
                         &entries,
                         accounts,
                         &doc.assignments,
-                        &doc.cooldowns,
+                        &cooldowns,
                         now_ms,
                     )
                     .map(|c| c.account_id.clone())
@@ -1083,6 +1318,40 @@ mod tests {
     }
 
     #[test]
+    fn early_reset_migrates_numeric_deadlines_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(BOOK_FILE);
+        let now = crate::clock::now_ms();
+        let end = now + 86_400_000;
+        std::fs::write(
+            &file,
+            serde_json::json!({"cooldowns":{"a":{"codex":end}}}).to_string(),
+        )
+        .unwrap();
+        let saved = crate::fs::disk::mtime_ms(&file.metadata().unwrap()) as u64;
+        let update = |at, percent| {
+            crate::usage::normalize::codex_reading(
+            &serde_json::json!({"secondary":{"usedPercent":percent,"windowDurationMins":10080,"resetsAt":end}}),
+            at
+        ).unwrap()
+        };
+        let book = UsageBook::new(dir.path());
+        book.record_reading("a", update(saved, 0), saved + 1);
+        assert_eq!(book.active_cooldowns(saved)["a"]["codex"], end);
+        book.record_reading("a", update(saved + 2, 100), saved + 2);
+        drop(book);
+        let book = UsageBook::new(dir.path());
+        assert_eq!(book.active_cooldowns(saved)["a"]["codex"], end);
+        book.record_reading("a", update(saved + 3, 10), saved + 3);
+        drop(book);
+        assert!(
+            UsageBook::new(dir.path())
+                .active_cooldowns(saved)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn shutdown_flushes_the_process_book_before_the_first_batch() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1096,7 +1365,7 @@ mod tests {
         flush().unwrap();
         let bytes = std::fs::read(&book.store.file).expect("shutdown left the book pending");
         let saved: BookDoc = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(saved.cooldowns["a"]["codex"], 200);
+        assert_eq!(saved.cooldowns["a"]["codex"].until(), 200);
     }
 
     #[test]

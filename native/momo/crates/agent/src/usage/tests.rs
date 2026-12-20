@@ -1005,6 +1005,250 @@ fn wire_shape_is_camel_case_with_tagged_state() {
     assert!(entry.get("peak").is_none());
 }
 
+fn codex_limits(week: u64, five: u64, reset: u64, at: u64) -> Reading {
+    codex_reading(
+        &json!({
+            "primary":{"usedPercent":five,"windowDurationMins":300,"resetsAt":NOW+59*60_000},
+            "secondary":{"usedPercent":week,"windowDurationMins":10080,"resetsAt":reset},
+        }),
+        at,
+    )
+    .unwrap()
+}
+
+fn codex_pick(book: &UsageBook, at: u64, error: Option<Value>) -> Value {
+    super::rotation::decide(
+        book,
+        &[account("a", CODEX, "A")],
+        &super::rotation::Request {
+            account_id: "a".into(),
+            error,
+            ..Default::default()
+        },
+        crate::accounts::RotationStrategy::Quota,
+        at,
+    )
+}
+
+fn reject_codex(book: &UsageBook) {
+    let reset = NOW + 3 * DAY;
+    let error = json!({"code":"usageLimitExceeded","resetsAtMs":reset});
+    assert_eq!(
+        codex_pick(book, NOW, Some(error)),
+        json!({"action":"stop","resetAtMs":reset})
+    );
+}
+
+#[test]
+fn early_reset_reopens_a_rejected_week_on_the_first_live_read() {
+    for week in [0, 10, 18] {
+        let (_dir, book) = fresh_book();
+        book.record_reading("a", codex_limits(100, 0, NOW + 3 * DAY, NOW - 1), NOW);
+        reject_codex(&book);
+        let mut reading = codex_limits(week, 5, NOW + 165 * HOUR, NOW + 1);
+        reading.source = UsageSource::CodexUsage;
+        book.record_reading("a", reading, NOW + 2);
+        assert_eq!(codex_pick(&book, NOW + 2, None)["action"], "stay");
+        assert!(book.active_cooldowns(NOW).is_empty());
+        // Another spent account can actually select the recovered sibling in both modes.
+        book.record_reading("b", codex_limits(100, 0, NOW + DAY, NOW + 1), NOW + 2);
+        let accounts = [account("a", CODEX, "A"), account("b", CODEX, "B")];
+        let req = super::rotation::Request {
+            account_id: "b".into(),
+            ..Default::default()
+        };
+        for mode in [
+            crate::accounts::RotationStrategy::Quota,
+            crate::accounts::RotationStrategy::Drain,
+        ] {
+            let next = super::rotation::decide(&book, &accounts, &req, mode, NOW + 2);
+            assert_eq!(next["accountId"], "a");
+        }
+    }
+}
+
+#[test]
+fn early_reset_replaces_the_old_week_with_the_still_spent_five_hours() {
+    let (_dir, book) = fresh_book();
+    book.record_reading("a", codex_limits(100, 0, NOW + 3 * DAY, NOW - 1), NOW);
+    reject_codex(&book);
+    book.record_reading(
+        "a",
+        codex_limits(16, 100, NOW + 165 * HOUR, NOW + 1),
+        NOW + 2,
+    );
+    let reset = NOW + 59 * 60_000;
+    assert_eq!(
+        codex_pick(&book, NOW + 2, None),
+        json!({"action":"stop","resetAtMs":reset})
+    );
+    let overview = book.overview(&[account("a", CODEX, "A")], Default::default(), NOW + 2);
+    assert_eq!(overview.entries[0].cooldown_until_ms, Some(reset));
+    assert_eq!(codex_pick(&book, reset, None)["action"], "stay");
+}
+
+#[test]
+fn early_reset_never_trusts_pre_rejection_or_replayed_usage() {
+    let (_dir, book) = fresh_book();
+    book.record_reading("a", codex_limits(100, 0, NOW + 3 * DAY, NOW - 2), NOW);
+    reject_codex(&book);
+    for at in [NOW - 1, NOW] {
+        book.record_reading("a", codex_limits(0, 0, NOW + 165 * HOUR, at), NOW + 2);
+        assert_eq!(codex_pick(&book, NOW + 2, None)["action"], "stop");
+    }
+    book.record_reading("a", codex_limits(0, 0, NOW + 165 * HOUR, NOW + 3), NOW + 4);
+    assert_eq!(codex_pick(&book, NOW + 4, None)["action"], "stay");
+    let (_dir, book) = fresh_book();
+    let cached = |at| codex_limits(12, 5, NOW + 165 * HOUR, at);
+    book.record_reading("a", cached(NOW - 1), NOW);
+    reject_codex(&book);
+    book.record_reading("a", cached(NOW + 1), NOW + 2);
+    assert_eq!(codex_pick(&book, NOW + 2, None)["action"], "stop");
+}
+
+#[test]
+fn early_reset_keeps_antigravity_pools_separate() {
+    use super::rotation::{Request, decide};
+    use crate::accounts::RotationStrategy;
+    let (_dir, book) = fresh_book();
+    let accounts = [account(
+        "a",
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        "A",
+    )];
+    let pick = |model: &str, error: bool, now| {
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "a".into(),
+                model: Some(model.into()),
+                error: error.then(|| json!({"code":"account_quota_exhausted"})),
+                ..Default::default()
+            },
+            RotationStrategy::Drain,
+            now,
+        )
+    };
+    book.record_reading("a", antigravity_reading(1., 1.), NOW);
+    for model in ["gemini-pro", "claude-opus"] {
+        assert_eq!(pick(model, true, NOW)["action"], "stop");
+    }
+    let mut update = antigravity_reading(0.1, 1.);
+    update.fetched_at_ms += 1;
+    book.record_reading("a", update, NOW + 1);
+    assert_eq!(pick("gemini-pro", false, NOW + 1)["action"], "stay");
+    assert_eq!(pick("claude-opus", false, NOW + 1)["action"], "stop");
+    let scopes = &book.active_cooldowns(NOW)["a"];
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes["antigravity:claude_gpt"], NOW + 4 * HOUR);
+}
+
+#[test]
+fn early_reset_requires_the_rejected_omp_sign_in_and_model() {
+    use super::rotation::{Request, decide};
+    use crate::accounts::RotationStrategy;
+    let (_dir, book) = fresh_book();
+    let accounts = [account("a", BackendId::Omp, "A")];
+    let report = |credential: &str, at: u64, used: f64| {
+        json!({
+            "provider":"google-ai-ultra","account":credential,"fetchedAt":at,"limits":[
+                {"id":"gemini-pro:tokens","usedFraction":used,"windowId":"allowance","resetsAt":NOW+DAY},
+                {"id":"gemini-flash:tokens","usedFraction":1.0,"windowId":"allowance","resetsAt":NOW+HOUR}
+            ]
+        })
+    };
+    let pick = |model: &str, error: bool, now| {
+        decide(
+            &book,
+            &accounts,
+            &Request {
+                account_id: "a".into(),
+                provider: Some("google-ai-ultra".into()),
+                model: Some(model.into()),
+                error: error.then(|| json!({"code":"account_quota_exhausted"})),
+                ..Default::default()
+            },
+            RotationStrategy::Quota,
+            now,
+        )
+    };
+    book.ingest_stock("a", stock_readings(&[report("one", NOW, 1.)]), NOW);
+    assert_eq!(pick("gemini-pro", true, NOW)["action"], "stop");
+    book.ingest_stock(
+        "a",
+        stock_readings(&[report("one", NOW, 0.), report("two", NOW + HOUR / 2, 0.)]),
+        NOW + HOUR / 2,
+    );
+    assert_eq!(
+        book.active_cooldowns(NOW)["a"]["google-ai-ultra"],
+        NOW + DAY
+    );
+    book.ingest_stock(
+        "a",
+        stock_readings(&[report("one", NOW + HOUR / 2 + 1, 0.1)]),
+        NOW + HOUR / 2 + 1,
+    );
+    assert!(book.active_cooldowns(NOW).is_empty());
+    assert_eq!(
+        pick("gemini-pro", false, NOW + HOUR / 2 + 1)["action"],
+        "stay"
+    );
+    assert_eq!(
+        pick("gemini-flash", false, NOW + HOUR / 2 + 1)["action"],
+        "stop"
+    );
+}
+
+#[test]
+fn early_reset_claude_stream_updates_only_the_reported_window() {
+    let (_dir, book) = fresh_book();
+    let accounts = [account("a", CLAUDE, "A")];
+    let record = |kind, utilization, reset, at| {
+        let event = json!({"type":"rate_limit_event","rate_limit_info":{
+            "rateLimitType":kind, "utilization":utilization, "resetsAt":reset
+        }});
+        book.record_window(
+            "a",
+            "claude_code",
+            UsageSource::ClaudeStream,
+            claude_rate_limit_window(&event).unwrap(),
+            at,
+        );
+    };
+    record("seven_day", 1., NOW + DAY, NOW - 2);
+    record("seven_day_opus", 1., NOW + HOUR, NOW - 1);
+    let request = super::rotation::Request {
+        account_id: "a".into(),
+        model: Some("claude-opus-4".into()),
+        error: Some(json!({"code":"usage_limit_reached"})),
+        ..Default::default()
+    };
+    super::rotation::decide(
+        &book,
+        &accounts,
+        &request,
+        crate::accounts::RotationStrategy::Quota,
+        NOW,
+    );
+    record("seven_day", 0., NOW + 7 * DAY, NOW + 1);
+    assert_eq!(book.active_cooldowns(NOW)["a"]["claude_code"], NOW + HOUR);
+    record("seven_day_opus", 0.1, NOW + 7 * DAY, NOW + 2);
+    assert!(book.active_cooldowns(NOW).is_empty());
+}
+
+#[test]
+fn early_reset_keeps_a_spent_window_missing_from_a_partial_read() {
+    let (_dir, book) = fresh_book();
+    book.record_reading("a", codex_limits(100, 100, NOW + 3 * DAY, NOW - 1), NOW);
+    reject_codex(&book);
+    let mut partial = codex_limits(0, 0, NOW + 165 * HOUR, NOW + 1);
+    partial.windows.retain(|w| w.kind == WindowKind::Weekly);
+    book.record_reading("a", partial, NOW + 2);
+    assert_eq!(book.active_cooldowns(NOW)["a"]["codex"], NOW + 59 * 60_000);
+    assert_eq!(codex_pick(&book, NOW + 2, None)["action"], "stop");
+}
+
 #[test]
 fn account_rotation_uses_whole_account_windows_and_one_explicit_cooldown() {
     use super::rotation::{Request, decide};
