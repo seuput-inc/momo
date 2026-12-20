@@ -748,12 +748,24 @@ async fn usage_reads_take_the_proxy_momo_is_set_to() {
     );
 }
 
+fn write_agy(dir: &Path, script: &str) -> std::path::PathBuf {
+    #[cfg(unix)]
+    {
+        momo_base::test_script::write_script(dir, "agy", script);
+        dir.join("agy")
+    }
+    #[cfg(windows)]
+    {
+        let path = dir.join("agy.cmd");
+        std::fs::write(&path, script).unwrap();
+        path
+    }
+}
+
 /// An isolated Antigravity account imported from this computer: its sign-in is in Momo's vault and no session is open,
 /// so no token file exists until the read leases it; after the read all four pools are in and the file is gone again.
 #[tokio::test]
 async fn isolated_antigravity_with_no_open_session_reads_all_four_pools_and_leaves_no_token_file() {
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
     let profile_dir = tempfile::tempdir().unwrap();
@@ -817,12 +829,7 @@ if not "%HOME%\.gemini"=="%ANTIGRAVITY_GEMINI_DIR%" exit /b 1
 type "%~dp0usage.json"
 "#
     .replace('\n', "\r\n");
-    let agy = bin
-        .path()
-        .join(if cfg!(windows) { "agy.cmd" } else { "agy" });
-    std::fs::write(&agy, script).unwrap();
-    #[cfg(unix)]
-    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agy = write_agy(bin.path(), &script);
     let discovery = crate::agent::backends::detect::DiscoveryEnv {
         path_dirs: vec![bin.path().to_path_buf()],
         extra_dirs: Vec::new(),
@@ -1550,7 +1557,6 @@ fn antigravity_live_session_or_refresh_token_does_not_false_positive_auth_expire
 #[cfg(unix)]
 #[tokio::test]
 async fn antigravity_usage_probe_retries_mid_rotation_401_and_recovers() {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
     let profile_dir = tempfile::tempdir().unwrap();
@@ -1586,9 +1592,7 @@ read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
         marker = marker.display(),
         envelope = envelope.display()
     );
-    let agy = bin.path().join("agy");
-    std::fs::write(&agy, script).unwrap();
-    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agy = write_agy(bin.path(), &script);
     let discovery = crate::agent::backends::detect::DiscoveryEnv {
         path_dirs: vec![bin.path().to_path_buf()],
         extra_dirs: Vec::new(),
@@ -2083,7 +2087,6 @@ async fn codex_oauth_refresh_dedupes_recovers_rotations_and_blocks_false_sign_ou
 #[cfg(unix)]
 #[tokio::test]
 async fn antigravity_invalid_grant_recovers_when_token_rotates_mid_read() {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;
 
     let profile_dir = tempfile::tempdir().unwrap();
@@ -2121,9 +2124,7 @@ read -r line && echo '{{"id":2,"result":{{"sessions":[]}}}}'
         marker = marker.display(),
         envelope = envelope.display()
     );
-    let agy = bin.path().join("agy");
-    std::fs::write(&agy, script).unwrap();
-    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agy = write_agy(bin.path(), &script);
     let discovery = crate::agent::backends::detect::DiscoveryEnv {
         path_dirs: vec![bin.path().to_path_buf()],
         extra_dirs: Vec::new(),

@@ -401,38 +401,43 @@ pub async fn pump_claude_stream<R: AsyncBufRead + Unpin>(
 /// How [`pump_claude_stream_inner`] ended a stream that did not fail.
 struct PumpEnd {
     handle: Option<ResumeHandle>,
-    saw_turn_finished: bool,
     /// The turn ended while Claude Code still waited on a background task: its process is ended now.
     end_child: bool,
 }
 
-/// Sends `event` of turn `my_gen`, recording it in the session's journal first.
-async fn forward_claude_event(
-    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
-    my_gen: Option<u64>,
-    runtime: &ClaudeSessionRuntime,
-    event: AgentEvent,
-) -> bool {
-    if let Err(error) = runtime.observe_event(&event, my_gen) {
-        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
+impl TurnEndGuard {
+    /// Remember delivery outside the pump. A new turn can cancel the reader after
+    /// the result but before EOF, or cancel the subsequent wait for process exit.
+    async fn forward(&mut self, runtime: &ClaudeSessionRuntime, event: AgentEvent) -> bool {
+        let finished = matches!(event, AgentEvent::TurnFinished { .. });
+        if let Err(error) = runtime.observe_event(&event, self.my_gen) {
+            let _ = self
+                .tx
+                .send((self.my_gen, AgentEvent::failed(&error)))
+                .await;
+        }
+        let sent = self.tx.send((self.my_gen, event)).await.is_ok();
+        if finished {
+            self.armed = false;
+        }
+        sent
     }
-    tx.send((my_gen, event)).await.is_ok()
 }
 
 async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
     mut reader: R,
     parser: &mut ClaudeStreamParser,
-    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
-    my_gen: Option<u64>,
+    guard: &mut TurnEndGuard,
     runtime: &ClaudeSessionRuntime,
 ) -> Result<PumpEnd, AgentError> {
+    let my_gen = guard.my_gen;
+    let tx = &runtime.event_tx;
     let mut line = String::new();
     if let Some((id, baseline)) = runtime.journal.transcript().usage_baseline()
         && let Some(total) = baseline.cost_usd
     {
         parser.restore_cost(id, total);
     }
-    let mut saw_turn_finished = false;
     let mut draining = false;
     let mut last_result = None;
     let mut synced_resume_id: Option<String> = None;
@@ -486,10 +491,9 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                             },
                         ))
                         .await;
-                    forward_claude_event(tx, my_gen, runtime, held).await;
+                    guard.forward(runtime, held).await;
                     return Ok(PumpEnd {
                         handle: parser.resume_handle(),
-                        saw_turn_finished: true,
                         end_child: true,
                     });
                 }
@@ -550,15 +554,13 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
                             last_result = Some(event);
                             continue;
                         }
-                        saw_turn_finished = true;
                     } else if matches!(event, AgentEvent::TurnStarted { .. }) {
                         // A second reply has begun. EOF before its result is a disconnect.
                         last_result = None;
                     }
-                    if !forward_claude_event(tx, my_gen, runtime, event).await {
+                    if !guard.forward(runtime, event).await {
                         return Ok(PumpEnd {
                             handle: parser.resume_handle(),
-                            saw_turn_finished,
                             end_child: false,
                         });
                     }
@@ -572,12 +574,10 @@ async fn pump_claude_stream_inner<R: AsyncBufRead + Unpin>(
     // The stream ended before Claude Code replied to its background tasks: the turn ends as its last `result` said.
     runtime.close_input(my_gen).await;
     if let Some(held) = parser.take_held_finish().or(last_result) {
-        saw_turn_finished = true;
-        forward_claude_event(tx, my_gen, runtime, held).await;
+        guard.forward(runtime, held).await;
     }
     Ok(PumpEnd {
         handle: parser.resume_handle(),
-        saw_turn_finished,
         end_child: false,
     })
 }
@@ -1030,11 +1030,10 @@ impl AgentAdapter for ClaudeCliAdapter {
                 let mut stream_interrupted = false;
                 let mut stream_timed_out = false;
                 let mut stream_errored = false;
-                let mut saw_turn_finished = false;
                 let mut end_child = false;
 
                 tokio::select! {
-                    result = pump_claude_stream_inner(reader, &mut parser, &tx, my_gen, &runtime_bg) => {
+                    result = pump_claude_stream_inner(reader, &mut parser, &mut end_guard, &runtime_bg) => {
                         match result {
                             Ok(end) => {
                                 if let Some(handle) = end.handle
@@ -1047,7 +1046,6 @@ impl AgentAdapter for ClaudeCliAdapter {
                                         ))
                                         .await;
                                 }
-                                saw_turn_finished = end.saw_turn_finished;
                                 end_child = end.end_child;
                             }
                             Err(error) => {
@@ -1123,7 +1121,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                                 String::new()
                             }
                         };
-                        if post_eof_timed_out && !saw_turn_finished && !stream_errored {
+                        if post_eof_timed_out && end_guard.armed && !stream_errored {
                             stream_errored = true;
                             let detail = if tail.is_empty() {
                                 format!(
@@ -1156,19 +1154,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 {
                     let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
                 }
-                if interrupted {
-                    let ev = AgentEvent::TurnFinished {
-                        turn_id: input.turn_id,
-                        reason: TurnFinishReason::Interrupted,
-                        resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
-                    };
-                    if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
-                    }
-                    let _ = tx.send((my_gen, ev)).await;
-                } else if let Some(status) = exit_status
-                    && !status.success()
-                {
+                if let Some(status) = exit_status.filter(|status| !status.success()) {
                     let _ = tx
                         .send((
                             my_gen,
@@ -1179,51 +1165,38 @@ impl AgentAdapter for ClaudeCliAdapter {
                             },
                         ))
                         .await;
-                    if !saw_turn_finished {
-                        let ev = AgentEvent::TurnFinished {
-                            turn_id: input.turn_id,
-                            reason: TurnFinishReason::Error,
-                            resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
-                        };
-                        if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                            let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
-                        }
-                        let _ = tx.send((my_gen, ev)).await;
-                    }
-                } else if !saw_turn_finished {
-                    // Never leave a turn hanging if stdout closed cleanly (exit 0 / EOF) or timed
-                    // out without Claude Code emitting a terminal `result` event.
-                    if !stream_errored {
-                        let detail = if stderr_tail.is_empty() {
-                            "claude CLI stream closed before completing the turn".to_owned()
-                        } else {
-                            format!(
-                                "claude CLI stream closed before completing the turn: {stderr_tail}"
-                            )
-                        };
-                        let _ = tx
-                            .send((
-                                my_gen,
-                                AgentEvent::Error {
-                                    code: "stream_disconnected".to_owned(),
-                                    message: detail,
-                                    retryable: true,
-                                },
-                            ))
-                            .await;
-                    }
+                } else if end_guard.armed && !interrupted && !stream_errored {
+                    let detail = if stderr_tail.is_empty() {
+                        "claude CLI stream closed before completing the turn".to_owned()
+                    } else {
+                        format!(
+                            "claude CLI stream closed before completing the turn: {stderr_tail}"
+                        )
+                    };
+                    let _ = tx
+                        .send((
+                            my_gen,
+                            AgentEvent::Error {
+                                code: "stream_disconnected".to_owned(),
+                                message: detail,
+                                retryable: true,
+                            },
+                        ))
+                        .await;
+                }
+                if end_guard.armed {
                     let ev = AgentEvent::TurnFinished {
                         turn_id: input.turn_id,
-                        reason: TurnFinishReason::Error,
+                        reason: if interrupted {
+                            TurnFinishReason::Interrupted
+                        } else {
+                            TurnFinishReason::Error
+                        },
                         resume_handle: runtime_bg.journal.current_resume_handle().map(Box::new),
                     };
-                    if let Err(error) = runtime_bg.observe_event(&ev, my_gen) {
-                        let _ = tx.send((my_gen, AgentEvent::failed(&error))).await;
-                    }
-                    let _ = tx.send((my_gen, ev)).await;
+                    end_guard.forward(&runtime_bg, ev).await;
                 }
                 runtime_bg.active_cancel.finish(turn_gen);
-                end_guard.armed = false;
             });
             *runtime.active_turn_task.relock() = Some(handle);
             drop(launching);
@@ -1405,6 +1378,8 @@ impl AgentAdapter for ClaudeCliAdapter {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use crate::agent::backends::test_steps::{downgrade_after_result, write_fake_cli};
     use std::io::Cursor;
 
     use super::*;
@@ -1818,16 +1793,14 @@ mod tests {
         };
         #[cfg(not(windows))]
         let script = {
-            use std::os::unix::fs::PermissionsExt;
-            let path = dir.path().join("fake-claude-eph.sh");
             let escaped = ndjson_path.display().to_string().replace('\'', "'\''");
-            std::fs::write(
-                &path,
-                format!("#!/bin/sh\ntest -z \"$CLAUDE_CODE_EFFORT_LEVEL\" || exit 1\ncat >/dev/null\ncat '{escaped}'\n"),
+            write_fake_cli(
+                dir.path(),
+                "fake-claude-eph.sh",
+                &format!(
+                    "#!/bin/sh\ntest -z \"$CLAUDE_CODE_EFFORT_LEVEL\" || exit 1\ncat >/dev/null\ncat '{escaped}'\n"
+                ),
             )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
         };
         let adapter = ClaudeCliAdapter::with_binary(&script).with_journal_store(Arc::clone(&store));
         let mut spec = SessionSpec::new("momo-suggest-1", dir.path());
@@ -2113,15 +2086,11 @@ mod tests {
         };
         #[cfg(not(windows))]
         let script = {
-            use std::os::unix::fs::PermissionsExt;
-            let path = dir.path().join("fake-claude-fail.sh");
-            std::fs::write(
-                &path,
+            write_fake_cli(
+                dir.path(),
+                "fake-claude-fail.sh",
                 "#!/bin/sh\ni=0\nwhile [ $i -lt 2500 ]; do\n  echo \"CLAUDE-STDERR-NOISE-$i-0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\" >&2\n  i=$((i+1))\ndone\necho FINAL-FATAL-DIAGNOSTIC >&2\nexit 42\n",
             )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
         };
 
         let adapter = ClaudeCliAdapter::with_binary(&script);
@@ -2162,15 +2131,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_running_claude_tool_and_steers_share_one_process_and_one_turn() {
-        use std::os::unix::fs::PermissionsExt;
         for separate in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let bin = dir.path().join("claude");
             if separate {
                 std::fs::write(dir.path().join("separate"), "").unwrap();
             }
-            std::fs::write(
-                &bin,
+            let bin = write_fake_cli(
+                dir.path(),
+                "claude",
                 r#"#!/bin/sh
 set -e
 IFS= read -r first
@@ -2188,9 +2156,7 @@ echo '{"type":"assistant","message":{"content":[{"type":"text","text":"updated"}
 echo '{"type":"result","subtype":"success"}'
 cat >/dev/null
 "#,
-            )
-            .unwrap();
-            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             let adapter = ClaudeCliAdapter::with_binary(bin);
             let (mut session, mut events) =
                 start_session(&adapter, SessionSpec::new("claude-steer", dir.path())).await;
@@ -2290,16 +2256,12 @@ cat >/dev/null
         };
         #[cfg(not(windows))]
         let script = {
-            use std::os::unix::fs::PermissionsExt;
-            let path = dir.path().join("fake-claude-ok.sh");
             let escaped = ndjson_path.display().to_string().replace('\'', "'\\''");
-            std::fs::write(
-                &path,
-                format!("#!/bin/sh\nIFS= read -r line\ncat '{escaped}'\n"),
+            write_fake_cli(
+                dir.path(),
+                "fake-claude-ok.sh",
+                &format!("#!/bin/sh\nIFS= read -r line\ncat '{escaped}'\n"),
             )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
         };
 
         let adapter1 =
@@ -2390,7 +2352,11 @@ cat >/dev/null
                     .1
                 {
                     AgentEvent::Usage { usage } => charges.extend(usage.cost_usd),
-                    AgentEvent::TurnFinished { .. } => break,
+                    AgentEvent::TurnFinished { reason, .. } => {
+                        assert_eq!(reason, TurnFinishReason::Completed, "total {total}");
+                        break;
+                    }
+                    AgentEvent::Error { message, .. } => panic!("{message}"),
                     _ => {}
                 }
             }
@@ -2414,11 +2380,11 @@ cat >/dev/null
         }
         #[cfg(not(windows))]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let path = dir.join("fake-claude-silent.sh");
-            std::fs::write(&path, "#!/bin/sh\nIFS= read -r line\nexit 0\n").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
+            write_fake_cli(
+                dir,
+                "fake-claude-silent.sh",
+                "#!/bin/sh\nIFS= read -r line\nexit 0\n",
+            )
         }
     }
 
@@ -2520,19 +2486,15 @@ cat >/dev/null
         };
         #[cfg(not(windows))]
         let logging = {
-            use std::os::unix::fs::PermissionsExt;
-            let path = dir.path().join("fake-claude-logging.sh");
-            std::fs::write(
-                &path,
-                format!(
+            write_fake_cli(
+                dir.path(),
+                "fake-claude-logging.sh",
+                &format!(
                     "#!/bin/sh\nprintf '%s\n' \"$*\" >> '{}'\nIFS= read -r line\ncat '{}'\n",
                     argv_log.display(),
                     ndjson.display()
                 ),
             )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
         };
 
         let restarted =
@@ -2702,14 +2664,22 @@ cat >/dev/null
         let runtime_bg = Arc::clone(&runtime);
         let pump_task = tokio::spawn(async move {
             let mut parser = ClaudeStreamParser::new();
-            pump_claude_stream_inner(
+            let mut guard = TurnEndGuard {
+                tx,
+                my_gen: Some(3),
+                turn_id: None,
+                armed: true,
+            };
+            let end = pump_claude_stream_inner(
                 BufReader::new(reader),
                 &mut parser,
-                &tx,
-                Some(3),
+                &mut guard,
                 &runtime_bg,
             )
             .await
+            .unwrap();
+            assert!(!guard.armed);
+            end
         });
 
         writer
@@ -2748,8 +2718,7 @@ cat >/dev/null
         );
 
         drop(writer);
-        let end = pump_task.await.unwrap().unwrap();
-        assert!(end.saw_turn_finished);
+        let end = pump_task.await.unwrap();
         assert_eq!(
             end.handle,
             Some(ResumeHandle::new(
@@ -2762,67 +2731,21 @@ cat >/dev/null
     #[cfg(unix)]
     #[tokio::test]
     async fn set_approval_mode_updates_permission_flag_on_next_turn() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let argv_log = dir.path().join("claude-args.log");
-        let bin = dir.path().join("claude");
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nIFS= read -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-perm-1\"}}'\necho '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-perm-1\"}}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{}\"\nIFS= read -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"cl-perm-1\"}}'\necho '{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}'\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"cl-perm-1\"}}'\ncase \"$*\" in *bypass*) exec sleep 30 ;; esac\n",
             argv_log.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = write_fake_cli(dir.path(), "claude", &script);
 
         let adapter = ClaudeCliAdapter::with_binary(bin);
-        let mut spec = SessionSpec::new("tab-claude-perm", dir.path());
-        spec.approval_mode = ApprovalMode::FullAccess;
-        let (mut session, mut events) = start_session(&adapter, spec).await;
-
-        let mut turn1 = TurnInput::text("turn 1");
-        turn1.turn_gen = Some(1);
-        adapter.send_turn(&session, turn1).await.unwrap();
-        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
-            .await
-            .unwrap()
-        {
-            if matches!(
-                ev,
-                AgentEvent::TurnFinished {
-                    reason: TurnFinishReason::Completed,
-                    ..
-                }
-            ) {
-                break;
-            }
-        }
-        // Let Turn 1's child reap before starting Turn 2 so `TurnCancelSlot::begin()` does not
-        // interrupt Turn 1's tail.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-        // B4: Downgrade live session from FullAccess -> Ask and verify next turn uses `default`.
-        adapter
-            .set_approval_mode(&session, ApprovalMode::Ask)
-            .await
-            .unwrap();
-        let mut turn2 = TurnInput::text("turn 2");
-        turn2.turn_gen = Some(2);
-        adapter.send_turn(&session, turn2).await.unwrap();
-        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
-            .await
-            .unwrap()
-        {
-            if matches!(
-                ev,
-                AgentEvent::TurnFinished {
-                    reason: TurnFinishReason::Completed,
-                    ..
-                }
-            ) {
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        adapter.stop(&mut session).await.unwrap();
+        downgrade_after_result(
+            &adapter,
+            SessionSpec::new("tab-claude-perm", dir.path()),
+            ApprovalMode::Ask,
+        )
+        .await;
 
         let logged = std::fs::read_to_string(&argv_log).unwrap();
         let lines: Vec<&str> = logged.lines().collect();
@@ -2837,16 +2760,13 @@ cat >/dev/null
     #[cfg(unix)]
     #[tokio::test]
     async fn downgrading_mid_turn_terminates_active_claude_child() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("claude.pid");
-        let bin = dir.path().join("claude");
         let script = format!(
             "#!/bin/sh\necho $$ > \"{}\"\nsleep 30\n",
             pid_file.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = write_fake_cli(dir.path(), "claude", &script);
 
         let adapter = ClaudeCliAdapter::with_binary(bin);
         let mut spec = SessionSpec::new("tab-claude-midturn", dir.path());
@@ -2882,12 +2802,11 @@ cat >/dev/null
     #[cfg(unix)]
     #[tokio::test]
     async fn premature_eof_without_result_emits_disconnect_error_and_turn_finished() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("fake-claude-drop.sh");
         // Emits init + partial text, then exits 0 WITHOUT a terminal `result` frame.
-        std::fs::write(
-            &bin,
+        let bin = write_fake_cli(
+            dir.path(),
+            "fake-claude-drop.sh",
             concat!(
                 "#!/bin/sh\n",
                 "cat >/dev/null\n",
@@ -2895,9 +2814,7 @@ cat >/dev/null
                 "echo '{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}}'\n",
                 "exit 0\n"
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let adapter = ClaudeCliAdapter::with_binary(bin);
         let (mut session, mut rx) =
@@ -2933,12 +2850,13 @@ cat >/dev/null
     #[cfg(unix)]
     #[tokio::test]
     async fn stalled_claude_stream_times_out_kills_child_and_finishes_turn() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         const LANE: &str = "tab-claude-stall";
-        let bin = dir.path().join("fake-claude-stall.sh");
-        std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = write_fake_cli(
+            dir.path(),
+            "fake-claude-stall.sh",
+            "#!/bin/sh\nexec sleep 30\n",
+        );
 
         let adapter = ClaudeCliAdapter::with_binary(bin).with_stream_timeouts(
             Duration::from_millis(200),
@@ -2987,7 +2905,6 @@ cat >/dev/null
     #[cfg(unix)]
     #[tokio::test]
     async fn a_reply_after_a_background_task_is_one_turn_that_ends_with_its_last_result() {
-        use std::os::unix::fs::PermissionsExt;
         let capture = include_str!("fixtures/claude/background_task.ndjson");
         let lines: Vec<&str> = capture.lines().collect();
         let first_result = lines
@@ -2999,17 +2916,15 @@ cat >/dev/null
         let after = dir.path().join("after.ndjson");
         std::fs::write(&before, lines[..=first_result].join("\n") + "\n").unwrap();
         std::fs::write(&after, lines[first_result + 1..].join("\n") + "\n").unwrap();
-        let bin = dir.path().join("fake-claude-background.sh");
-        std::fs::write(
-            &bin,
-            format!(
+        let bin = write_fake_cli(
+            dir.path(),
+            "fake-claude-background.sh",
+            &format!(
                 "#!/bin/sh\nIFS= read -r line\ncat \"{}\"\nsleep 0.3\ncat \"{}\"\n",
                 before.display(),
                 after.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let adapter = ClaudeCliAdapter::with_binary(bin);
         let (mut session, mut rx) = start_session(
@@ -3054,19 +2969,16 @@ cat >/dev/null
     /// bound, and collects its turn: the text, the warnings, the end, whether the lane read it as working meanwhile.
     #[cfg(unix)]
     async fn run_fake_claude_turn(tab: &str, script: &str) -> FakeTurn {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("claude.pid");
-        let bin = dir.path().join("fake-claude.sh");
-        std::fs::write(
-            &bin,
-            format!(
+        let bin = write_fake_cli(
+            dir.path(),
+            "fake-claude.sh",
+            &format!(
                 "#!/bin/sh\nIFS= read -r line\necho $$ > \"{}\"\n{script}\n",
                 pid_file.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         // Background tasks share the tool bound here (`with_stream_timeouts`): shorter than the stream's, so only the
         // wait after the reply can time out.
         let adapter = ClaudeCliAdapter::with_binary(bin).with_stream_timeouts(

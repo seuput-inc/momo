@@ -3614,21 +3614,9 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
     // `status == "error"` with a non-empty error message immediately (never `"pending"`).
     let bin_dir = tempfile::tempdir().unwrap();
     #[cfg(windows)]
-    let fail_script = {
-        let p = bin_dir.path().join("codex.cmd");
-        fs::write(&p, "@echo off\r\nexit /b 7\r\n").unwrap();
-        p
-    };
-    #[cfg(not(windows))]
-    let fail_script = {
-        use std::os::unix::fs::PermissionsExt as _;
-        let p = bin_dir.path().join("codex");
-        fs::write(&p, "#!/bin/sh\nexit 7\n").unwrap();
-        let mut perms = fs::metadata(&p).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&p, perms).unwrap();
-        p
-    };
+    create_fake_cli_bin(bin_dir.path(), "codex", "@echo off\nexit /b 7\n");
+    #[cfg(unix)]
+    create_fake_cli_bin(bin_dir.path(), "codex", "#!/bin/sh\nexit 7\n");
     let fast_fail_env = DiscoveryEnv {
         path_dirs: vec![bin_dir.path().to_path_buf()],
         extra_dirs: Vec::new(),
@@ -3642,7 +3630,6 @@ async fn codex_r4_omp_raw_ids_case_insensitive_azure_scrub_cleanup_tombstone_and
         },
     };
     let reg_fast = Arc::new(isolated_registry(profile.path()).with_discovery_env(fast_fail_env));
-    let _ = fail_script;
     let start_res = reg_fast
         .add_cli_start(AddCliStartRequest {
             backend: BackendId::ProviderCli(ProviderCliKind::Codex),
@@ -5968,16 +5955,14 @@ fn default_user_data_dir_is_isolated_under_cfg_test() {
 #[cfg(unix)]
 #[tokio::test]
 async fn verify_transient_failure_keeps_ready_status_and_recovery_clears_usage_auth_failure() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let profile_dir = tempfile::tempdir().unwrap();
     let bin_dir = tempfile::tempdir().unwrap();
     let mode_file = bin_dir.path().join("mode");
     fs::write(&mode_file, "ok").unwrap();
-    let claude = bin_dir.path().join("claude");
-    fs::write(
-        &claude,
-        format!(
+    create_fake_cli_bin(
+        bin_dir.path(),
+        "claude",
+        &format!(
             r#"#!/bin/sh
 mode=$(cat '{}')
 if [ "$mode" = "transient" ]; then
@@ -5988,9 +5973,7 @@ echo '{{"loggedIn":true,"email":"owner@example.invalid","subscriptionType":"max"
 "#,
             mode_file.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let host_home = tempfile::tempdir().unwrap();
     let host_claude = host_home.path().join(".claude");

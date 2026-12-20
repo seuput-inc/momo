@@ -235,6 +235,16 @@ mod test_steps {
     use crate::agent::adapter::{AgentAdapter, AgentEventStream, AgentSession};
     use crate::agent::types::{SessionSpec, TurnInput};
 
+    #[cfg(unix)]
+    pub(super) fn write_fake_cli(
+        dir: &std::path::Path,
+        name: &str,
+        script: &str,
+    ) -> std::path::PathBuf {
+        momo_base::test_script::write_script(dir, name, script);
+        dir.join(name)
+    }
+
     /// Starts a session from `spec` and takes its event stream.
     pub(super) async fn start_session(
         adapter: &impl AgentAdapter,
@@ -255,6 +265,43 @@ mod test_steps {
             .send_turn(session, TurnInput::text(text))
             .await
             .unwrap();
+    }
+
+    /// The first CLI reports success but keeps stdout open. Downgrading must reap it
+    /// without sending a second finish that the next turn could consume.
+    #[cfg(unix)]
+    pub(super) async fn downgrade_after_result(
+        adapter: &impl AgentAdapter,
+        mut spec: SessionSpec,
+        mode: crate::agent::types::ApprovalMode,
+    ) {
+        use crate::agent::types::{AgentEvent, ApprovalMode, TurnFinishReason};
+
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let (mut session, mut events) = start_session(adapter, spec).await;
+        for generation in [1, 2] {
+            if generation == 2 {
+                adapter.set_approval_mode(&session, mode).await.unwrap();
+            }
+            let mut input = TurnInput::text(format!("turn {generation}"));
+            input.turn_gen = Some(generation);
+            adapter.send_turn(&session, input).await.unwrap();
+            loop {
+                let (tag, event) =
+                    tokio::time::timeout(Duration::from_secs(10), events.recv_tagged())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                if let AgentEvent::TurnFinished { reason, .. } = event {
+                    assert_eq!(
+                        (tag, reason),
+                        (Some(generation), TurnFinishReason::Completed)
+                    );
+                    break;
+                }
+            }
+        }
+        adapter.stop(&mut session).await.unwrap();
     }
 
     /// Whether a shared server pool's `(active, draining)` count, read by `stats`, comes to `want` within 5 s.

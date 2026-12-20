@@ -2265,18 +2265,15 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn npm_cli_whose_interpreter_sits_beside_it_runs_under_bare_launchd_path() {
-        use std::os::unix::fs::PermissionsExt;
+        use momo_base::test_script::write_script;
         let bin = tempfile::tempdir().unwrap();
-        let interpreter = bin.path().join("momo-fake-node");
-        fs::write(
-            &interpreter,
-            b"#!/bin/sh\necho ran-by-sibling-interpreter\n",
-        )
-        .unwrap();
-        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(
+            bin.path(),
+            "momo-fake-node",
+            "#!/bin/sh\necho ran-by-sibling-interpreter\n",
+        );
+        write_script(bin.path(), "codex", "#!/usr/bin/env momo-fake-node\n");
         let cli = bin.path().join("codex");
-        fs::write(&cli, b"#!/usr/bin/env momo-fake-node\n").unwrap();
-        fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
 
         let spec = CliCommandSpec::new(cli, vec!["--version".to_owned()], false);
         let env = BTreeMap::from([(

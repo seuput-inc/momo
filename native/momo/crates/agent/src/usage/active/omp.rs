@@ -534,12 +534,12 @@ mod tests {
     /// A stand-in omp at `path`: `--version` leaves `marker` and prints `version`, `usage` prints `usage`.
     #[cfg(unix)]
     fn write_omp(path: &Path, version: &str, usage: &str, marker: &Path) {
-        use std::os::unix::fs::PermissionsExt;
         let json = path.with_extension("usage.json");
         std::fs::write(&json, usage).unwrap();
-        std::fs::write(
-            path,
-            format!(
+        momo_base::test_script::write_script(
+            path.parent().unwrap(),
+            path.file_name().unwrap().to_str().unwrap(),
+            &format!(
                 "#!/bin/sh\n\
                  if [ \"$1\" = --version ]; then touch '{}'; printf '%s\\n' '{version}'; exit 0; fi\n\
                  if [ \"$*\" = 'usage --json --no-extensions' ]; then cat '{}'; exit 0; fi\n\
@@ -547,9 +547,7 @@ mod tests {
                 marker.display(),
                 json.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
 
     /// The owner's failure end to end through a stand-in omp: the read asks its version only because the Google AI
