@@ -786,24 +786,30 @@ fn compact_json(output: &str, value: &Value) -> Option<String> {
 // Inspect decoded keys and individual messages, even on a single JSON line.
 // References to expected failures in descriptions aren't failure reports.
 fn unsafe_json(value: &Value) -> bool {
-    fn flagged(s: &str) -> bool {
+    fn flagged(s: &str, descriptive: bool) -> bool {
         let clean = momo_base::vt::strip_vt_control_characters(s);
         private(&clean)
             || clean.split(['\n', '\r']).any(|line| {
-                let expected;
-                let line = if line.contains("should fail") {
-                    expected = line.replace("should fail", "").replace("deprecated ", "");
-                    &expected
-                } else {
-                    line
-                };
+                if descriptive && line.contains("should fail") {
+                    static EXPECTED: std::sync::LazyLock<regex::Regex> =
+                        std::sync::LazyLock::new(|| {
+                            regex::Regex::new(r"\bshould fail\b").expect("expected failure phrase")
+                        });
+                    return diagnostic(&EXPECTED.replace_all(line, ""), Kind::File);
+                }
                 diagnostic(line, Kind::File)
             })
     }
     match value {
-        Value::Object(fields) => fields.iter().any(|(k, v)| flagged(k) || unsafe_json(v)),
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            flagged(key, false)
+                || match (key.as_str(), value) {
+                    ("name" | "description" | "title", Value::String(text)) => flagged(text, true),
+                    _ => unsafe_json(value),
+                }
+        }),
         Value::Array(items) => items.iter().any(unsafe_json),
-        Value::String(s) => flagged(s),
+        Value::String(s) => flagged(s, false),
         _ => false,
     }
 }
@@ -1170,8 +1176,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expected_failure_text_never_masks_json_warnings_or_keys() {
+        let mut hidden = Vec::new();
+        for field in [
+            json!({"note":"deprecated API; requests should fail after 2027-01"}),
+            json!({"message":"deprecated option should fail"}),
+            json!({"deprecated flag should fail":true}),
+            json!({"description":"deprecated option (should fail)"}),
+            json!({"title":"warning: this should fail"}),
+            json!({"name":"this should fail on deprecated API"}),
+            json!({"description":"should failure be ignored?"}),
+            json!({"should fail":true}),
+            json!({"message":"this should fail"}),
+            json!({"name":["this should fail"]}),
+        ] {
+            let raw = serde_json::to_string_pretty(&vec![&field; 200]).unwrap();
+            assert!(raw.len() >= MIN_BYTES);
+            let archive = Archive::default();
+            for _ in 0..2 {
+                let replacement = archive.shorten("cat response.json", &raw, false).await;
+                if replacement.is_some() || !archive.files.relock().is_empty() {
+                    hidden.push(field);
+                    break;
+                }
+            }
+        }
+        assert!(hidden.is_empty(), "{hidden:?}");
+    }
+
+    #[tokio::test]
     async fn full_json_above_excerpt_limit_preserves_values_and_net_receipt() {
-        let value = json!({"cases": vec![json!({"description":"deprecated option (should fail)", "text":" a  b 🐈 ", "n":42}); 200]});
+        let value = json!({"cases": vec![json!({
+            "description":"invalid option (should fail)",
+            "name":"blank input should fail",
+            "title":"should fail when missing",
+            "text":" a  b 🐈 ", "n":42
+        }); 200]});
         let raw = serde_json::to_string_pretty(&value).unwrap();
         for command in [
             "cat file",
