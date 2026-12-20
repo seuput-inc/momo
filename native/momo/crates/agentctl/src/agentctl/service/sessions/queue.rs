@@ -192,8 +192,8 @@ pub(in crate::agentctl::service) fn planned(
     }
 }
 
-const START: &str = "Start independent work together with momo_session_open { sessions: [...] }.";
-const BACKLOG: &str = "For intentional backlog, set snooze_until or after.";
+const START: &str = "Start all independent ready items in parallel this turn with momo_session_open { sessions: [...] }.";
+const BACKLOG: &str = "For intentional backlog, set snooze_until.";
 
 struct Ready {
     ids: Vec<String>,

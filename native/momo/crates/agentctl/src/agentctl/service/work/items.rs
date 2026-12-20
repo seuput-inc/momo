@@ -1403,12 +1403,12 @@ impl AgentControl {
         }
         self.items_changed(context_changed(&found, &changed, now));
         let mut result = format!("Item {}", item_line(&changed).trim_start_matches("- "));
-        if changed.status == "done"
-            && found.status != "done"
-            && let Some(hint) = episode::proposal(&changed, &self.items(), now, false)
-        {
-            result.push('\n');
-            result.push_str(&hint);
+        if changed.status == "done" && found.status != "done" {
+            if let Some(hint) = episode::proposal(&changed, &self.items(), now, false) {
+                result.push('\n');
+                result.push_str(&hint);
+            }
+            result.push_str(&self.parallel_hint(caller, None));
         }
         Ok(result)
     }

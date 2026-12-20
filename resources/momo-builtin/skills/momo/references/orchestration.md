@@ -4,7 +4,7 @@ The coordinator's and the child's rules, and the turnaround defaults every brief
 
 ## Dispatch independent workers
 
-In a bot chat, register the confirmed plan on the board with one `momo_item` per task. In the same turn, start all independent ready items in parallel with one direct `momo_session_open { sessions: [...] }` call. Give each entry its own `item`, `folder` and `message`. Use `after` only when a task needs another item’s code or merge, or overlapping file ownership requires waiting.
+In bot chats, register each task with `momo_item` and assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately.
 
 ## Batch other calls with `momo_ptc`
 

@@ -46,6 +46,7 @@ struct Section {
     extensions: String,
     intro: String,
     rules: Vec<String>,
+    ready_hint: String,
     soul: String,
     no_soul: String,
     soul_max: usize,
@@ -287,8 +288,8 @@ fn brief_line(value: Option<&Value>) -> String {
     js_slice(&text, 400).to_owned()
 }
 
-/// One item of the digest, as the bridge's `brief` and `item` render it: `- #N title [status]`, and what it asks.
-fn digest_item(value: &Value) -> Option<String> {
+/// One item of the digest, as the bridge's `brief` and `itemList` render it: `- #N title [status]`, and what it asks.
+fn digest_item(value: &Value, ready: &mut usize) -> Option<String> {
     let number = value.get("number").and_then(Value::as_u64)?;
     let title = brief_line(value.get("title"));
     let mut status = brief_line(value.get("status"));
@@ -307,6 +308,7 @@ fn digest_item(value: &Value) -> Option<String> {
         } else if value["queued"] == true {
             status.push_str(" · queued");
         } else if value["ready"] == true && value["assigned"] != true {
+            *ready += 1;
             status.push_str(" · ready");
         }
     }
@@ -378,21 +380,20 @@ fn digest_item(value: &Value) -> Option<String> {
 /// and its host MCP scope).
 pub(super) fn digest(context: &Value) -> String {
     const LIST_MAX: usize = 50;
-    let list = |key: &str| -> Vec<String> {
-        context
+    let list = |key: &str| {
+        let mut ready = 0;
+        let lines: Vec<_> = context
             .get(key)
             .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(digest_item)
-                    .take(LIST_MAX)
-                    .collect()
-            })
-            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| digest_item(item, &mut ready))
+            .take(LIST_MAX)
+            .collect();
+        (lines, ready)
     };
-    let items = list("items");
-    let needs_you = list("needsYou");
+    let (mut items, ready) = list("items");
+    let (needs_you, _) = list("needsYou");
     let live: Vec<String> = context
         .get("live")
         .and_then(Value::as_array)
@@ -406,6 +407,9 @@ pub(super) fn digest(context: &Value) -> String {
         .unwrap_or_default();
     let host = brief_line(context.get("host"));
     let paused = context.pointer("/bot/paused").and_then(Value::as_bool) == Some(true);
+    if !paused && ready >= 2 {
+        items.push(section_text().ready_hint.clone());
+    }
     let scope = match context.get("hostMcp") {
         None | Some(Value::Null) => String::new(),
         Some(Value::Array(names)) => {
@@ -673,7 +677,11 @@ mod tests {
             "cross-review with a `review` worker",
             "momo_merge",
             "status: \"planned\"",
-            "Use `after` only",
+            "Parallel by default.",
+            "all independent ready items",
+            "never one at a time",
+            "newly ready",
+            "Use `after` only for a required merge or file conflict.",
             "momo_session_open { sessions: [...] }",
             "same turn",
             "Immediate board sync on worker done",
@@ -692,6 +700,14 @@ mod tests {
         let cases: Value = serde_json::from_str(include_str!("bot_rules_cases.json")).unwrap();
         let planned = &cases["planned"];
         assert_eq!(digest(&planned["context"]), planned["digest"]);
+        let mut context = planned["context"].clone();
+        let hint = "Start all independent ready items in parallel this turn.";
+        assert!(digest(&context).contains(hint));
+        context["bot"]["paused"] = true.into();
+        assert!(!digest(&context).contains(hint));
+        context["bot"]["paused"] = false.into();
+        context["items"].as_array_mut().unwrap().pop();
+        assert!(!digest(&context).contains(hint));
     }
 
     /// The bridge's `botDigest` for the same context (bots-core.ts): a bot chat on another backend gets the items,

@@ -152,19 +152,28 @@ export function botSection(bot: BotContext["bot"], soul: string | null): string 
 	].join("\n");
 }
 
+const READY = "planned · ready";
+
 function itemStatus(entry: BotItemBrief & PlannedState): string {
 	if (entry.status !== "planned") return entry.status;
 	if (entry.snoozed) return "planned · snoozed";
 	if (entry.blockedBy) return `planned · after #${entry.blockedBy}`;
 	if (entry.queued) return "planned · queued";
-	return entry.ready && !entry.assigned ? "planned · ready" : "planned";
+	return entry.ready && !entry.assigned ? READY : "planned";
 }
 
-function item(entry: BotItemBrief): string {
-	const ask = entry.question
-		? ` — asks: ${entry.question.text}${entry.question.options.length ? ` (${entry.question.options.join(" / ")})` : ""}`
-		: "";
-	return `- #${entry.number} ${entry.title} [${itemStatus(entry)}]${ask}`;
+function itemList(entries: BotItemBrief[], suggestBatch = false): string {
+	let ready = 0;
+	const lines = entries.map(entry => {
+		const ask = entry.question
+			? ` — asks: ${entry.question.text}${entry.question.options.length ? ` (${entry.question.options.join(" / ")})` : ""}`
+			: "";
+		const status = itemStatus(entry);
+		if (entry.status === "planned" && status === READY) ready++;
+		return `- #${entry.number} ${entry.title} [${status}]${ask}`;
+	});
+	if (suggestBatch && ready >= 2) lines.push(SECTION.readyHint);
+	return lines.join("\n");
 }
 
 /**
@@ -174,8 +183,8 @@ function item(entry: BotItemBrief): string {
 export function botDigest(context: BotContext): string {
 	const parts = [
 		context.bot.paused ? "You are paused: nothing wakes you until the owner resumes you." : "",
-		context.items.length ? `Open items:\n${context.items.map(item).join("\n")}` : "No open items.",
-		context.needsYou.length ? `Waiting on the owner:\n${context.needsYou.map(item).join("\n")}` : "",
+		context.items.length ? `Open items:\n${itemList(context.items, !context.bot.paused)}` : "No open items.",
+		context.needsYou.length ? `Waiting on the owner:\n${itemList(context.needsYou)}` : "",
 		context.live.length ? `Your other chats at work now: ${context.live.join("; ")}.` : "",
 		context.host ? `Host: ${context.host}.` : "",
 		scopeLine(context.hostMcp),
