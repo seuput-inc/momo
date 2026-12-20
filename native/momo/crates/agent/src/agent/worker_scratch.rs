@@ -44,6 +44,22 @@ impl Scratch {
         self.0.parent().is_some_and(directory) && directory(&self.0)
     }
 
+    // Fail closed if a scratch deletion did not match the native operation. In
+    // particular, AutoApprove must not hand a rejected traversal to the shell.
+    pub(crate) fn mentions_deletion(&self, command: &str) -> bool {
+        let lower = command.to_ascii_lowercase();
+        (lower.contains(&ENV.to_ascii_lowercase())
+            || lower.contains(&self.path().to_ascii_lowercase()))
+            && lower
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .any(|word| {
+                    matches!(
+                        word,
+                        "rm" | "remove-item" | "ri" | "rmdir" | "rd" | "del" | "erase"
+                    )
+                })
+    }
+
     // A single literal copy name. Never authorize a shell, aliases, multiple operands,
     // substitutions, wildcards or traversal through an intermediate link.
     pub(crate) fn target(&self, command: &str) -> Option<PathBuf> {
@@ -64,6 +80,9 @@ impl Scratch {
                 "$env:MOMO_SCRATCH_DIR",
             )
         };
+        if arg.starts_with('\'') && arg.contains(var) {
+            return None;
+        }
         let arg = arg
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
@@ -109,6 +128,22 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_scratch_replaced_by_a_link_never_authorizes_a_delete() {
+        let scratch = Scratch::new().unwrap();
+        let sibling = Scratch::new().unwrap();
+        let outside = sibling.0.join("copy");
+        fs::create_dir(&outside).unwrap();
+        fs::remove_dir(&scratch.0).unwrap();
+        if momo_base::fs::disk::test_symlink(&sibling.0, &scratch.0) {
+            let command = "rm -rf $MOMO_SCRATCH_DIR/copy";
+            assert!(scratch.target(command).is_none());
+            assert!(scratch.mentions_deletion(command));
+            drop(scratch);
+            assert!(outside.exists());
+        }
+    }
 
     #[test]
     fn worker_scratch_cleanup_accepts_only_one_owned_directory() {

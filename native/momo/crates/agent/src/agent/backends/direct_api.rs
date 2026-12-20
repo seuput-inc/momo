@@ -3566,6 +3566,17 @@ impl AgentAdapter for DirectApiAdapter {
                                 &call.name,
                                 "MCP tool is unavailable for this turn.".into(),
                             ))
+                        } else if cleanup.is_none()
+                            && call.name == "run_command"
+                            && let Some(scratch) = &runtime_bg.spec.worker_scratch
+                            && call.arguments["command"]
+                                .as_str()
+                                .is_some_and(|cmd| scratch.mentions_deletion(cmd))
+                        {
+                            Some(policy_denied_tool_result(
+                                "worker_scratch", "policy_denied", &call.name,
+                                "Use a standalone deletion of one directory directly under MOMO_SCRATCH_DIR.".into(),
+                            ))
                         } else if read || cleanup.is_some() || toolset.is_loader(&call.name) {
                             None
                         } else {
