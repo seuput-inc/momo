@@ -307,10 +307,15 @@ describe("earlier calls on the branch", () => {
 });
 
 describe("the tool description", () => {
-	it("names every component and fits about 1,200 tokens", () => {
+	it("names every component and keeps the interactive example and safety rules within 3,500 bytes", () => {
 		const description = a2uiToolDescription();
 		for (const name of A2UI_COMPONENT_NAMES) expect(description).toContain(`${name}(`);
-		expect(description.length).toBeLessThanOrEqual(4_800);
+		expect(description).toContain("Never request passwords or other secrets");
+		expect(description).toContain("only in the creating turn");
+		expect(description).toContain("sendDataModel");
+		const example = JSON.parse(description.split("\nExample: ")[1]);
+		expect(check(example)).toMatchObject({ errors: [], interactive: true });
+		expect(Buffer.byteLength(description)).toBeLessThanOrEqual(3_500);
 	});
 
 	it("says when to draw a surface instead of a markdown table, and keeps owner approvals on momo_item", () => {

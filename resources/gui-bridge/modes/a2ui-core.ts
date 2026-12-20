@@ -609,51 +609,40 @@ const EXAMPLE = [
 	{
 		version: "1.0",
 		createSurface: {
-			surfaceId: "deploy_confirm",
+			surfaceId: "city",
 			components: [
-				{ id: "root", component: "Column", children: ["env", "ok"] },
+				{ id: "root", component: "Column", children: ["c", "go"] },
+				{ id: "c", component: "TextField", label: "City", value: { "@path": "/city" } },
 				{
-					id: "env",
-					component: "ChoicePicker",
-					label: "Region",
-					options: [
-						{ label: "EU", value: "eu" },
-						{ label: "US", value: "us" },
-					],
-					value: { "@path": "/region" },
-				},
-				{
-					id: "ok",
+					id: "go",
 					component: "Button",
-					variant: "primary",
-					child: "ok_label",
-					action: { event: { name: "deploy", context: { region: { "@path": "/region" } } } },
+					child: "t",
+					action: { event: { name: "search", context: { city: { "@path": "/city" } } } },
 				},
-				{ id: "ok_label", component: "Text", text: "Deploy v2.3 to production" },
+				{ id: "t", component: "Text", text: "Search" },
 			],
-			dataModel: { region: ["eu"] },
+			dataModel: { city: "" },
 		},
 	},
 ];
 
-/** The tool's description: when to use it, the rules, Momo's catalog in one line per component, one example. */
 /**
  * When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of falling
  * back to a markdown table. A bot's owner-approval question still goes through `momo_item`. `momo_a2ui` says the same
  * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
  */
 export const A2UI_USE_HINT =
-	"Use it unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use momo_item for owner approvals and this tool for lookups and status.";
+	"Use unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use this for status and lookups, momo_item for owner approvals.";
 
 export function a2uiToolDescription(): string {
 	return [
-		"Show inline Momo UI on desktop and phone for choices, confirmations and other visuals. Use ask for one quick question and gui_visualize or an svg block for free drawing.",
+		"Show inline choices, confirmations or visuals on desktop and phone. Use ask for a quick question, gui_visualize or an SVG block for drawing.",
 		A2UI_USE_HINT,
-		'A2UI v1.0 messages each have "version":"1.0" and one of createSurface, updateComponents, updateDataModel, deleteSurface. Use a flat list with one "root" id. Containers reference child ids (letters, digits, _). Bind with {"@path":"/json/pointer"}. Inputs write to the surface data model.',
-		'A Button action {"event":{"name","context":{...}}} waits for a press and returns the action with resolved context. Add sendDataModel:true to createSurface for the whole model. Without an event button the call returns immediately.',
-		"Surface ids must be unique per session. Update only in the creating turn. In later turns create a new surface. Never request passwords or other secrets. Answers stay in the session.",
+		'Use "version":"1.0" plus one of createSurface, updateComponents, updateDataModel, deleteSurface per message. Flat components, one "root". Reference child ids (letters, digits, _). Inputs write to dataModel via {"@path":"/json/pointer"}.',
+		"Event buttons wait for a press and return the action with resolved context. Set createSurface.sendDataModel=true for the whole model. Without an event button the call returns immediately.",
+		"Use a unique surfaceId per session. Update only in the creating turn. Create a new surface later. Never request passwords or other secrets. Answers stay in session.",
 		`Components (* required): ${A2UI_COMPONENT_NAMES.map(componentLine).join("; ")}.`,
-		`Functions ({"@call": name, "args": {...}} in values and in a component's "@checks": [{"condition", "message"}]): ${Object.keys(FUNCTIONS).join(", ")}, @index.`,
+		`Functions in values or @checks [{condition,message}] via {"@call":name,"args":{...}}: ${Object.keys(FUNCTIONS).join(", ")}, @index.`,
 		`Example: ${JSON.stringify(EXAMPLE)}`,
 	].join("\n");
 }

@@ -343,37 +343,26 @@ fn build_catalog_index() -> CatalogIndex {
     let example = json!([{
         "version": "1.0",
         "createSurface": {
-            "surfaceId": "deploy_confirm",
+            "surfaceId": "city",
             "components": [
-                { "id": "root", "component": "Column", "children": ["env", "ok"] },
-                {
-                    "id": "env",
-                    "component": "ChoicePicker",
-                    "label": "Region",
-                    "options": [{ "label": "EU", "value": "eu" }, { "label": "US", "value": "us" }],
-                    "value": { "@path": "/region" }
-                },
-                {
-                    "id": "ok",
-                    "component": "Button",
-                    "variant": "primary",
-                    "child": "ok_label",
-                    "action": { "event": { "name": "deploy", "context": { "region": { "@path": "/region" } } } }
-                },
-                { "id": "ok_label", "component": "Text", "text": "Deploy v2.3 to production" }
+                { "id": "root", "component": "Column", "children": ["c", "go"] },
+                { "id": "c", "component": "TextField", "label": "City", "value": { "@path": "/city" } },
+                { "id": "go", "component": "Button", "child": "t",
+                  "action": { "event": { "name": "search", "context": { "city": { "@path": "/city" } } } } },
+                { "id": "t", "component": "Text", "text": "Search" }
             ],
-            "dataModel": { "region": ["eu"] }
+            "dataModel": { "city": "" }
         }
     }]);
     let description = [
-        "Show inline Momo UI on desktop and phone for choices, confirmations and other visuals.",
+        "Show inline choices, confirmations or visuals on desktop and phone.",
         A2UI_USE_HINT,
-        r#"A2UI v1.0 messages each have "version":"1.0" and one of createSurface, updateComponents, updateDataModel, deleteSurface. Use a flat list with one "root" id. Containers reference child ids (letters, digits, _). Bind with {"@path":"/json/pointer"}. Inputs write to the surface data model."#,
-        r#"A Button action {"event":{"name","context":{...}}} waits for a press and returns the action with resolved context. Add sendDataModel:true to createSurface for the whole model. Without an event button the call returns immediately."#,
-        "Surface ids must be unique per session. Update only in the creating turn. In later turns create a new surface. Never request passwords or other secrets. Answers stay in the session.",
+        r#"Use "version":"1.0" plus one of createSurface, updateComponents, updateDataModel, deleteSurface per message. Flat components, one "root". Reference child ids (letters, digits, _). Inputs write to dataModel via {"@path":"/json/pointer"}."#,
+        "Event buttons wait for a press and return the action with resolved context. Set createSurface.sendDataModel=true for the whole model. Without an event button the call returns immediately.",
+        "Use a unique surfaceId per session. Update only in the creating turn. Create a new surface later. Never request passwords or other secrets. Answers stay in session.",
         &format!("Components (* required): {}.", component_lines.join("; ")),
         &format!(
-            r#"Functions ({{"@call": name, "args": {{...}}}} in values and in a component's "@checks": [{{"condition", "message"}}]): {}, @index."#,
+            r#"Functions in values or @checks [{{condition,message}}] via {{"@call":name,"args":{{...}}}}: {}, @index."#,
             function_names.join(", ")
         ),
         &format!("Example: {example}"),
@@ -391,7 +380,7 @@ fn build_catalog_index() -> CatalogIndex {
 
 /// When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of a markdown
 /// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-core.ts`). A bot's owner-approval question stays on `momo_item`.
-pub const A2UI_USE_HINT: &str = "Use it unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use momo_item for owner approvals and this tool for lookups and status.";
+pub const A2UI_USE_HINT: &str = "Use unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use this for status and lookups, momo_item for owner approvals.";
 
 /// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
 pub fn a2ui_tool_schema() -> ToolSchema {
