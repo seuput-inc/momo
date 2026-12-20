@@ -203,7 +203,17 @@ impl Scratch {
     // A rejected deletion must not fall back to an AutoApprove shell. Look for
     // both shell commands and common deletion functions used from scripts.
     pub(crate) fn mentions_deletion(&self, command: &str) -> bool {
-        let normalize = |s: &str| s.to_ascii_lowercase().replace('\\', "/");
+        let normalize = |s: &str| {
+            let mut normalized = String::with_capacity(s.len());
+            for c in s.chars() {
+                match c {
+                    '/' | '\\' if normalized.ends_with('/') => continue,
+                    '/' | '\\' => normalized.push('/'),
+                    _ => normalized.push(c.to_ascii_lowercase()),
+                }
+            }
+            normalized
+        };
         let lower = normalize(command);
         (lower.contains(&ENV.to_ascii_lowercase()) || lower.contains(&normalize(&self.path())))
             && lower
@@ -334,6 +344,20 @@ mod tests {
         assert!(keep.exists());
         assert!(scratch.remove_copy(&keep).is_err());
         assert!(scratch.remove_copy(&scratch.0).is_err());
+    }
+
+    #[test]
+    fn worker_scratch_blocks_escaped_literal_paths_in_scripts() {
+        let scratch = Scratch::new().unwrap();
+        let escaped = scratch.path().replace(['/', '\\'], r"\\");
+        for command in [
+            format!(r#"shutil.rmtree("{escaped}")"#),
+            format!(r#"fs.rmSync("{escaped}")"#),
+            format!(r#"std::fs::remove_dir_all("{escaped}")"#),
+        ] {
+            assert!(scratch.mentions_deletion(&command), "{command}");
+            assert!(scratch.target(&command).is_none());
+        }
     }
 
     #[test]
