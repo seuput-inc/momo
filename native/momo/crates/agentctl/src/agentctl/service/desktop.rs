@@ -233,6 +233,35 @@ impl HostPort {
     }
 }
 
+/// Measure the MCP wire form (inputSchema, no desktop label) with output storage enabled.
+/// Run with --nocapture for the per-tool breakdown, including tools outside this budget.
+#[test]
+fn large_host_schemas_fit_in_16_kib() {
+    let (mut tools, gui) = super::split_host_tools(
+        serde_json::from_value(TOOLS["hostTools"].clone()).unwrap(),
+        serde_json::from_value(TOOLS["guiTools"].clone()).unwrap(),
+    );
+    tools.extend(gui);
+    tools.push(crate::agent::tool_output::schema());
+    let sizes: std::collections::BTreeMap<_, _> = tools
+        .iter()
+        .map(|tool| (tool.name.as_str(), serde_json::to_vec(tool).unwrap().len()))
+        .collect();
+    let large = sizes["momo_schedule"]
+        + sizes["momo_session_open"]
+        + sizes["momo_a2ui"]
+        + sizes["momo_bot"];
+    println!(
+        "{sizes:#?}\n{} tools, {} bytes including array delimiters",
+        tools.len(),
+        serde_json::to_vec(&tools).unwrap().len()
+    );
+    assert!(
+        large <= 16 * 1024,
+        "four largest schemas grew to {large} bytes"
+    );
+}
+
 #[tokio::test]
 async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
     use crate::agent::types::{BackendId, DirectApiProvider};
