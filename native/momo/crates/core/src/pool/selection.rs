@@ -1528,7 +1528,149 @@ fn journal_owner(registry: &AccountRegistry, handle: &ResumeHandle) -> Option<St
         .then_some(id)
 }
 
-pub(super) fn worker_launch(route: &Value) -> Value {
+/// The capability check and the actual spawn both resolve on the execution host.
+/// A named catalog row must start on its owning account. A lane's set_model
+/// cannot change backends. Live-only stock models still need the child's RPC.
+pub(super) fn worker_start(
+    registry: &AccountRegistry,
+    current: BackendId,
+    request: &Value,
+) -> R<super::windows::Acquire> {
+    use super::windows::Acquire;
+    if let Some(selector) = request["requestedModel"].as_str()
+        && let Some(start) = explicit_worker(registry, selector, None)?
+    {
+        return Ok(start);
+    }
+    // Only pin the backend for a role. The actual launch still ranks its
+    // eligible siblings by quota and records the assignment exactly once.
+    let selected = select_launch(registry, &worker_launch(&request["workerRoute"]))?;
+    let backend = match selected["accountId"].as_str() {
+        Some(id) => {
+            registry
+                .resolve_session(id)
+                .map_err(|message| Fault::new("needs_account", message))?
+                .backend
+        }
+        None => current,
+    };
+    Ok(Acquire {
+        backend: Some(backend),
+        ..Default::default()
+    })
+}
+
+/// Probe without recording an assignment. At lane creation the backend is
+/// pinned and the rotation lock covers the final pick and its assignment.
+fn explicit_worker(
+    registry: &AccountRegistry,
+    selector: &str,
+    pinned: Option<BackendId>,
+) -> R<Option<super::windows::Acquire>> {
+    use crate::accounts::{AccountModelRef, AccountStatus};
+    use crate::agent::BackendKind;
+
+    let Some((provider, id)) = selector.split_once('/') else {
+        return Ok(None);
+    };
+    let mut accounts = registry.list().map_err(failed)?.accounts;
+    let mut candidates = Vec::new();
+    let mut matched = false;
+    for account in &mut accounts {
+        // Rotation also considers implicit siblings. Keep only the requested
+        // provider's route, even on an OMP profile offering the id twice.
+        account.cached_models.retain(|model| {
+            model.provider.eq_ignore_ascii_case(provider)
+                && model.id.eq_ignore_ascii_case(id)
+                && concrete_model(&model.id).is_some()
+        });
+        let Some(model) = account.cached_models.first() else {
+            continue;
+        };
+        matched = true;
+        if !account.enabled
+            || account.status != AccountStatus::Ready
+            || pinned.is_some_and(|backend| account.backend != backend)
+            || !registry
+                .resolve_session(&account.id)
+                .is_ok_and(|binding| binding.backend == account.backend)
+        {
+            continue;
+        }
+        candidates.push((
+            account.backend,
+            AccountModelRef {
+                account_id: account.id.clone(),
+                model_id: model.id.clone(),
+                sub_provider: model.sub_provider.clone().or_else(|| {
+                    (account.backend == BackendId::Omp).then(|| model.provider.clone())
+                }),
+                speed: Default::default(),
+                effort: None,
+            },
+        ));
+    }
+    if !matched {
+        return Ok(None);
+    }
+    let mut worker = WorkerPool {
+        pinned,
+        ..Default::default()
+    };
+    if let Some(ctx) = super::ctx_of(super::DESKTOP) {
+        ctx.with(|pool| pool.worker_load(&mut worker));
+    }
+    let book = crate::usage::book_for_dir(registry.user_data());
+    let strategy = registry
+        .orchestration_get()
+        .map_err(failed)?
+        .config
+        .rotation_strategy;
+    // Prefer provider subscriptions, then stock profiles, then direct keys.
+    // Keep all ids in the snapshot: a committed launch prunes the usage book
+    // for removed accounts. Mask other routes only in this local copy.
+    for kind in [
+        BackendKind::ProviderCli,
+        BackendKind::Omp,
+        BackendKind::DirectApi,
+    ] {
+        let models: Vec<_> = candidates
+            .iter()
+            .filter(|(backend, _)| backend.kind() == kind)
+            .map(|(_, model)| model)
+            .collect();
+        if models.is_empty() {
+            continue;
+        }
+        for account in &mut accounts {
+            account.enabled = models.iter().any(|m| m.account_id == account.id);
+        }
+        if let Some(choice) = worker.launch(&book, &accounts, &models, strategy, pinned.is_some()) {
+            let account = accounts
+                .iter()
+                .find(|a| a.id == choice.account_id && a.enabled)
+                .ok_or_else(|| failed("Worker account changed"))?;
+            let model = account
+                .cached_models
+                .first()
+                .ok_or_else(|| failed("Worker model changed"))?;
+            let name = format!("{}/{}", model.provider, model.id);
+            return Ok(Some(super::windows::Acquire {
+                backend: Some(account.backend),
+                account_id: Some(choice.account_id),
+                model_id: Some(choice.model_id),
+                sub_provider: choice.sub_provider,
+                worker_route: Some(json!({"requestedModel":name})),
+                ..Default::default()
+            }));
+        }
+    }
+    Err(failed(
+        "No eligible account has available quota for the requested model.",
+    ))
+}
+
+fn worker_launch(route: &Value) -> Value {
     let role = route["role"].as_str().unwrap_or("worker");
     json!({"fresh":true,"restoredAccount":{"role":role,"workerRoute":route}})
 }
@@ -1577,6 +1719,21 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
     let saved = &item["restoredAccount"];
     let handle = serde_json::from_value::<ResumeHandle>(item["resumeHandle"].clone()).ok();
     let recorded = saved["accountId"].as_str();
+    // Only the local worker opener supplies a fresh account binding and
+    // selector together. Recheck after worktree setup, before the lane starts.
+    if item["fresh"] == true
+        && item["agentOpened"] == true
+        && handle.is_none()
+        && recorded.is_some()
+        && let Some(selector) = saved["workerRoute"]["requestedModel"].as_str()
+    {
+        let backend =
+            serde_json::from_value(item["backend"].clone()).map_err(Fault::invalid_params)?;
+        let start = explicit_worker(registry, selector, Some(backend))?
+            .ok_or_else(|| failed("The requested worker model is no longer available."))?;
+        return Ok(json!({"accountId":start.account_id,"model":start.model_id,
+            "subProvider":start.sub_provider,"spawnRotation":"already_selected"}));
+    }
     // A handle saved before turns carried their owner (a relaunch marker reopening a worker no layout row names):
     // its thread lives in the home of the account its journal names, never another one of the same backend.
     let owner = handle.as_ref().and_then(|handle| {
@@ -1813,6 +1970,215 @@ pub(super) mod tests {
         json!({"id":id,"kind":"provider_cli","backend":backend,"label":"Codex CLI","enabled":true,
             "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":format!("codex/{id}"),"env_var":"CODEX_HOME"},
             "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1})
+    }
+
+    fn explicit_accounts(dir: &std::path::Path, ids: &[&str]) -> std::sync::Arc<AccountRegistry> {
+        let registry = crate::accounts::registry_for_dir(dir);
+        let accounts: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let mut row = codex_account(id);
+                row["modelsSource"] = json!("live");
+                row["cachedModels"] =
+                    json!([{"id":"gpt-test","provider":"openai-codex","name":"Test"}]);
+                match *id {
+                    "broken" => row["storageSpec"]["relative_dir"] = json!("codex/broken/home"),
+                    "key" => {
+                        row["kind"] = json!("direct_api");
+                        row["backend"] = json!(BackendId::DirectApi(DirectApiProvider::OpenAi));
+                        row["storageSpec"] =
+                            json!({"kind":"encrypted_secret","secret_ref":"fixture"});
+                    }
+                    "other" => row["cachedModels"][0]["provider"] = json!("other"),
+                    _ => {}
+                }
+                row
+            })
+            .collect();
+        std::fs::write(
+            registry.accounts_file(),
+            json!({"version":2,"revision":1,"accounts":accounts}).to_string(),
+        )
+        .unwrap();
+        registry
+    }
+
+    #[test]
+    fn explicit_model_skips_an_unresolvable_isolated_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = explicit_accounts(dir.path(), &["broken", "valid"]);
+        std::fs::create_dir_all(dir.path().join("accounts/codex")).unwrap();
+        std::fs::write(dir.path().join("accounts/codex/broken"), "not a directory").unwrap();
+        assert_eq!(registry.list().unwrap().accounts[0].id, "broken");
+        assert!(registry.resolve_session("broken").is_err());
+        let request = json!({"requestedModel":"openai-codex/gpt-test"});
+        let start = worker_start(&registry, BackendId::Omp, &request).unwrap();
+        assert_eq!(start.account_id.as_deref(), Some("valid"));
+    }
+
+    #[test]
+    fn explicit_model_prefers_available_subscriptions_and_respects_cooldowns() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = explicit_accounts(dir.path(), &["key", "other", "first", "second"]);
+        let book = crate::usage::book_for_dir(dir.path());
+        let until = crate::clock::now_ms() + 60_000;
+        let probe = || {
+            worker_start(
+                &registry,
+                BackendId::Omp,
+                &json!({"requestedModel":"openai-codex/gpt-test"}),
+            )
+        };
+        book.cool_down("first", "codex", until);
+        assert_eq!(probe().unwrap().account_id.as_deref(), Some("second"));
+        book.cool_down("second", "codex", until);
+        assert_eq!(probe().unwrap().account_id.as_deref(), Some("key"));
+        book.cool_down("key", "openai", until);
+        assert!(probe().is_err());
+        assert!(book.assignments_snapshot().is_empty());
+    }
+
+    #[test]
+    fn explicit_model_launch_keeps_the_preflight_backend_and_skips_lane_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = explicit_accounts(dir.path(), &["first", "second", "key"]);
+        let start = worker_start(
+            &registry,
+            BackendId::Omp,
+            &json!({"requestedModel":"OPENAI-CODEX/GPT-TEST"}),
+        )
+        .unwrap();
+        let item = json!({"tab":"child","fresh":true,"agentOpened":true,"backend":start.backend,
+            "restoredAccount":{"accountId":start.account_id,"model":start.model_id,"workerRoute":start.worker_route}});
+        let book = crate::usage::book_for_dir(dir.path());
+        assert!(book.assignments_snapshot().is_empty());
+        book.record_assignment("key", crate::clock::now_ms());
+        let selected = select_launch(&registry, &item).unwrap();
+        assert_eq!(selected["spawnRotation"], "already_selected");
+        assert_eq!(
+            item["restoredAccount"]["workerRoute"]["requestedModel"],
+            "openai-codex/gpt-test"
+        );
+        assert_eq!(selected["accountId"], "first");
+        assert!(book.assignments_snapshot().contains_key("first"));
+        assert!(book.assignments_snapshot().contains_key("key"));
+        // The next launch takes the least recently assigned sibling even
+        // before any account reaches a limit.
+        assert_eq!(
+            select_launch(&registry, &item).unwrap()["accountId"],
+            "second"
+        );
+        let until = crate::clock::now_ms() + 60_000;
+        book.cool_down("first", "codex", until);
+        assert_eq!(
+            select_launch(&registry, &item).unwrap()["accountId"],
+            "second"
+        );
+        book.cool_down("second", "codex", until);
+        assert!(select_launch(&registry, &item).is_err());
+    }
+
+    #[test]
+    fn explicit_worker_starts_on_the_catalog_account_even_with_a_codex_pool() {
+        use crate::agent::ProviderCliKind::{Antigravity, ClaudeCode, Codex};
+        let dir = tempfile::tempdir().unwrap();
+        let registry = crate::accounts::registry_for_dir(dir.path());
+        let mut codex = codex_account("codex");
+        codex["modelsSource"] = json!("live");
+        codex["cachedModels"] =
+            json!([{"provider":"openai-codex","id":"gpt-6.3-astra","name":"GPT"}]);
+        let claude = json!({
+            "id":"claude","kind":"provider_cli","backend":BackendId::ProviderCli(ClaudeCode),
+            "label":"Claude Code","enabled":true,"status":{"state":"ready"},
+            "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":"claude_code/claude","env_var":"CLAUDE_CONFIG_DIR"},
+            "createdAtMs":1,"updatedAtMs":1,"modelsSource":"live",
+            "cachedModels":[{"id":"claude-fable-5-2","name":"Fable","provider":"anthropic"}]
+        });
+        let mut expired = claude.clone();
+        expired["id"] = json!("expired");
+        expired["storageSpec"]["relative_dir"] = json!("claude_code/expired");
+        expired["status"] = json!({"state":"needs_auth"});
+        let mut agy = codex_account("agy");
+        agy["backend"] = json!(BackendId::ProviderCli(Antigravity));
+        agy["storageSpec"] = json!({"kind":"managed_cli_home","isolated":true,
+            "relative_dir":"antigravity/agy","env_var":"ANTIGRAVITY_GEMINI_DIR"});
+        agy["cachedModels"] = json!([{"provider":"google","id":"gemini-4-neon","name":"Gemini"}]);
+        let omp = json!({
+            "id":"omp","kind":"omp","backend":BackendId::Omp,"label":"OMP","enabled":true,
+            "storageSpec":{"kind":"omp_profile","isolated":true,"relative_dir":"omp/fixture"},
+            "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,"modelsSource":"live",
+            "cachedModels":[{"id":"model","provider":"custom","name":"Custom"}]
+        });
+        std::fs::write(
+            registry.accounts_file(),
+            json!({
+                "version":2,"revision":1,"accounts":[codex,expired,claude,agy,omp]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            registry
+                .orchestration_update(
+                    serde_json::from_value(json!({
+                        "worker":{"accountId":"codex","modelId":"gpt-6.3-astra"}
+                    }))
+                    .unwrap()
+                )
+                .ok
+        );
+        let current = BackendId::ProviderCli(Antigravity);
+        let role = worker_start(
+            &registry,
+            current,
+            &json!({"workerRoute":{"role":"worker","slot":0}}),
+        )
+        .unwrap();
+        assert_eq!(role.backend, Some(BackendId::ProviderCli(Codex)));
+        assert!(role.account_id.is_none() && role.model_id.is_none());
+        let api = registry
+            .add_api(crate::accounts::AddApiRequest {
+                backend: BackendId::DirectApi(DirectApiProvider::OpenRouter),
+                label: "router".into(),
+                api_key: "test-router".into(),
+                custom_base_url: None,
+            })
+            .account
+            .unwrap();
+        let router = &api.cached_models[0];
+        for (provider, model, account, backend, sub) in [
+            (
+                "anthropic",
+                "claude-fable-5-2",
+                "claude",
+                BackendId::ProviderCli(ClaudeCode),
+                None,
+            ),
+            (
+                "openai-codex",
+                "gpt-6.3-astra",
+                "codex",
+                BackendId::ProviderCli(Codex),
+                None,
+            ),
+            ("google", "gemini-4-neon", "agy", current, None),
+            ("custom", "model", "omp", BackendId::Omp, Some("custom")),
+            (
+                router.provider.as_str(),
+                router.id.as_str(),
+                api.id.as_str(),
+                api.backend,
+                router.sub_provider.as_deref(),
+            ),
+        ] {
+            let request = json!({"requestedModel":format!("{provider}/{model}")});
+            let start = worker_start(&registry, current, &request).unwrap();
+            assert_eq!(start.backend, Some(backend), "{request}");
+            assert_eq!(start.account_id.as_deref(), Some(account));
+            assert_eq!(start.model_id.as_deref(), Some(model));
+            assert_eq!(start.sub_provider.as_deref(), sub);
+            assert_eq!(registry.resolve_session(account).unwrap().backend, backend);
+        }
     }
 
     /// #609: a worker reopened from its relaunch marker (no layout row names its account) with a handle saved before

@@ -706,6 +706,46 @@ async fn an_open_naming_a_provider_model_switches_the_child_onto_that_providers_
     control.host.port().close();
 }
 
+#[tokio::test]
+async fn explicit_provider_model_bypasses_the_codex_worker_at_spawn() {
+    let wanted = "anthropic/claude-fable-5-2";
+    let (control, asked) = rig(
+        79_315,
+        vec![tab("home", "/s/home"), tab("child", "/s/child")],
+        json!({}),
+        move |method, args| match method {
+            "spawn" if args["request"]["requestedModel"] == wanted => {
+                Ok(json!({"tabId":"child","selectedModel":wanted}))
+            }
+            // Without the selector the desktop starts its configured Codex worker.
+            "spawn" => Ok(json!({"tabId":"child"})),
+            "command" if args["command"]["type"] == "get_available_models" => Ok(json!({
+                "success":true,"data":{"models":[
+                    {"provider":"anthropic","id":"claude-fable-5-2","accountId":"claude"}
+                ]}
+            })),
+            "command" if args["command"]["type"] == "set_model" => Ok(json!({
+                "success":false,"error":"account `claude` belongs to backend `claude_code` (expected `codex`)"
+            })),
+            other => main_of(other, args),
+        },
+    );
+    let result = control
+        .run("home", "momo_session_open", json!({"model":wanted}), None)
+        .await;
+    assert!(!result.is_error, "{}", result.text);
+    assert!(result.text.contains(wanted), "{}", result.text);
+    let spawn = &names(&asked, "spawn")[0]["request"];
+    assert_eq!(spawn["requestedModel"], wanted);
+    assert!(spawn.get("workerRoute").is_none());
+    assert!(
+        child_commands(&asked, "child")
+            .iter()
+            .all(|cmd| cmd["type"] != "set_model")
+    );
+    control.host.port().close();
+}
+
 /// The commands main was asked to run on `tab_id`, in order.
 fn child_commands(asked: &Asked, tab_id: &str) -> Vec<Value> {
     names(asked, "command")

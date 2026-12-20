@@ -1175,12 +1175,17 @@ impl Host {
         caller_tab_id: &str,
         device: Option<&str>,
         worker_route: Option<&super::types::WorkerRoute>,
+        requested_model: Option<&str>,
     ) -> R<Option<crate::agent::BackendId>> {
         match device {
             None => {
+                let mut args = json!({ "callerTabId": caller_tab_id, "workerRoute": worker_route });
+                if let Some(model) = requested_model {
+                    args["requestedModel"] = model.into();
+                }
                 self.ask::<Option<crate::agent::BackendId>>(
                     "spawnBackend",
-                    json!({ "callerTabId": caller_tab_id, "workerRoute": worker_route }),
+                    args,
                 )
                 .await
             }

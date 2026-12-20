@@ -461,10 +461,14 @@ async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> {
             return discard(ctx, &args["worktree"]).await;
         }
         "spawnBackend" => {
-            return Ok(json!(worker_backend(
-                backend(ctx, caller)?,
-                &args["workerRoute"]
-            )?));
+            return Ok(json!(
+                pool::selection::worker_start(
+                    &crate::accounts::shared_registry(),
+                    backend(ctx, caller)?,
+                    args
+                )?
+                .backend
+            ));
         }
         "spawn" => return spawn(ctx, caller, &args["request"]).await,
         _ => return Err(unsupported(method)),
@@ -551,16 +555,6 @@ fn backend(ctx: &Ctx, caller: &str) -> R<crate::agent::BackendId> {
     .ok_or_else(gone)
 }
 
-fn worker_backend(current: crate::agent::BackendId, route: &Value) -> R<crate::agent::BackendId> {
-    let selected = pool::selection::launch_account(&pool::selection::worker_launch(route))?;
-    let Some(id) = selected["accountId"].as_str() else {
-        return Ok(current);
-    };
-    crate::accounts::resolve_session_isolation(id)
-        .map(|v| v.backend)
-        .map_err(|message| Fault::new("needs_account", message))
-}
-
 async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     let win = window(ctx, caller)?;
     let effect = request.get("itemOpen");
@@ -582,19 +576,25 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         Some(_) => crate::agent::BackendId::Omp,
         None => backend(ctx, caller)?,
     };
-    let backend = if device.is_some() {
-        paired
+    let start = if device.is_some() {
+        let backend = paired
             .map(|_| {
                 serde_json::from_value(request["backend"].clone()).map_err(Fault::invalid_params)
             })
-            .transpose()?
+            .transpose()?;
+        Acquire {
+            backend,
+            ..Default::default()
+        }
     } else {
-        let selected = worker_backend(current, &request["workerRoute"])?;
-        if !request["backend"].is_null() && request["backend"] != json!(selected) {
+        let selected =
+            pool::selection::worker_start(&crate::accounts::shared_registry(), current, request)?;
+        if !request["backend"].is_null() && request["backend"] != json!(selected.backend) {
             return Ok(json!({"backendChanged":"The session backend changed."}));
         }
-        Some(selected)
+        selected
     };
+    let backend = start.backend;
     let cwd = mirror
         .as_ref()
         .map(|peer| peer.cwd())
@@ -755,6 +755,9 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         return Err(error);
     }
     let mut reply = json!({"tabId":tab});
+    if let Some(route) = &start.worker_route {
+        reply["selectedModel"] = route["requestedModel"].clone();
+    }
     if let Some(tree) = request.get("worktree") {
         let slug = paired
             .and_then(|(_, effect)| effect["effectKey"].as_str()?.get(..8))
@@ -794,11 +797,12 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         opener,
         worktree: reply.get("worktree").cloned(),
         role,
-        backend,
         backend_preflight: true,
-        worker_route: request.get("workerRoute").filter(|r| !r.is_null()).cloned(),
+        worker_route: start
+            .worker_route
+            .or_else(|| request.get("workerRoute").filter(|r| !r.is_null()).cloned()),
         task: request["task"].as_str().map(str::to_owned),
-        ..Default::default()
+        ..start
     };
     match ctx.acquire(acquire, None).await {
         Ok((true, _)) => Ok(reply),
