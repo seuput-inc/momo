@@ -10,7 +10,7 @@ describe("a bot Home's item order (#323)", () => {
 		const rows = ITEM_STATUSES.map(status => row(status, status));
 		const order = homeItemOrder(rows).map(item => item.status);
 		expect(order.slice(0, 4)).toEqual(["needs_you", "working", "waiting", "planned"]);
-		// Done and canceled are one group, read by when they closed.
+		// Done and canceled are one group, ordered by descending number.
 		expect(order.slice(4).sort()).toEqual(["canceled", "done"]);
 		// A status ranks over any number, and one this build does not know sorts last.
 		expect(
@@ -62,18 +62,14 @@ describe("a bot Home's item order (#323)", () => {
 		expect(compareHomeItems(rows[0], rows[0])).toBe(0);
 	});
 
-	it("reads the closed ones by the latest closed first, then the higher number", () => {
+	it("orders done and canceled by descending number even if a lower number closed later (#899)", () => {
 		const rows = [
-			row("309", "done", 309, "2026-12-10T01:00:00Z"),
-			row("314", "done", 314, "2026-12-10T02:00:00Z"),
-			row("gone", "canceled", 312, "2026-12-10T02:30:00Z"),
-			row("315", "done", 315, "2026-12-10T03:00:00Z"),
-			row("310", "done", 310, "2026-12-10T03:00:00Z"),
-			// No close time: its last change stands in; with neither it reads last.
-			{ id: "moved", number: 300, status: "done", updatedAt: "2026-12-10T02:45:00Z" },
-			row("bare", "done", 999),
+			row("892", "done", 892, "2026-12-10T03:00:00Z"),
+			row("893-b", "canceled", 893, "2026-12-10T02:00:00Z"),
+			row("894", "done", 894, "2026-12-10T01:00:00Z"),
+			row("893-a", "done", 893),
 		];
-		const expected = ["315", "310", "moved", "gone", "314", "309", "bare"];
+		const expected = ["894", "893-a", "893-b", "892"];
 		expect(ids(homeItemOrder(rows))).toEqual(expected);
 		expect(ids(homeItemOrder([...rows].reverse()))).toEqual(expected);
 	});

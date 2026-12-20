@@ -217,7 +217,7 @@ describe("the side panel's bot Home", () => {
 		expect(document.querySelector("[data-inspector-needs] [data-choice]")).toBeNull();
 	});
 
-	it("orders items in progress, waiting, planned, then done: every open one, the three latest done, the earlier ones folded into a list that scrolls in itself (#76)", async () => {
+	it("orders items in progress, waiting, planned, then done: every open one, the three highest done numbers, the rest folded into a list that scrolls in itself (#76)", async () => {
 		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
 		// More open items than any cut would keep, given out of order; 58 done over two archive pages, canceled between.
 		const opened = Array.from({ length: 12 }, (_, i) =>
@@ -262,7 +262,7 @@ describe("the side panel's bot Home", () => {
 		// The question stays under Needs you, never among them.
 		expect(doc.querySelector('[data-inspector-open-item="ask-3"]')).toBeNull();
 
-		// Under them the three latest done, the latest first; a canceled one (closed-54, closed-43, …) is never listed.
+		// Under them the three highest done numbers; a canceled one (closed-54, closed-43, …) is never listed.
 		const done = closed.filter(row => row.status === "done").reverse();
 		expect(done).toHaveLength(59);
 		const recent = done.slice(0, 3);
@@ -287,7 +287,7 @@ describe("the side panel's bot Home", () => {
 		expect(more?.getAttribute("aria-expanded")).toBe("false");
 		expect(doc.querySelector("[data-inspector-done-earlier]")).toBeNull();
 
-		// Opened, they scroll inside their own list (a height limit and its own vertical scroll), the latest first.
+		// Opened, they scroll inside their own list (a height limit and its own vertical scroll), highest number first.
 		expect(pages).toEqual([undefined]);
 		await click("[data-inspector-done-more]");
 		expect(pages).toEqual([undefined, expect.objectContaining({ number: 214 })]);
@@ -385,7 +385,7 @@ describe("the side panel's bot Home", () => {
 		expect(doc.querySelector("[data-inspector-done-more]")).toBeNull();
 	});
 
-	it("orders the open items by status, then by number, and the done ones by the latest done first (#323)", async () => {
+	it("orders the open items by status, then by number, and the done ones by descending number (#323, #899)", async () => {
 		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
 		const closed = (id: string, number: number, title: string, minute: number, status: Item["status"] = "done") =>
 			item(id, number, { title, status, closedAt: stamp(minute), updatedAt: stamp(minute) });
@@ -434,12 +434,12 @@ describe("the side panel's bot Home", () => {
 			"wait-10",
 			"plan-b",
 			"plan-a",
-			// The three latest done, the latest first, then the earlier ones behind the fold.
-			"done-new-z",
-			"done-new-m",
+			// #41 closed last but stays behind the fold below #42.
 			"done-new-a",
-			"done-old-b",
+			"done-new-m",
 			"done-old-a",
+			"done-new-z",
+			"done-old-b",
 		]);
 		expect(doc.querySelector("[data-inspector-needs] [data-inspector-needs-you]")).not.toBeNull();
 		expect(doc.body.textContent).not.toContain("Abandoned");
@@ -1873,7 +1873,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		}
 	});
 
-	it("groups running workers, other work in progress, review, waiting, planned, then the latest done items (#323, #899)", async () => {
+	it("groups running workers, other work in progress, review, waiting, planned, then done items by descending number (#323, #899)", async () => {
 		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
 		const session = (id: string) => `/s/${id}.jsonl`;
 		const work = (id: string, number: number, status: Item["status"] = "working") =>
@@ -1937,10 +1937,10 @@ describe("the bot Home's items in progress (#79)", () => {
 			"review-319",
 			"wait-321",
 			"plan-322",
-			// Done at the same time: the higher number first.
+			// #314 closed before #310 but has a higher number.
 			"done-315",
-			"done-310",
 			"done-314",
+			"done-310",
 		]);
 		expect(rows.slice(6, 8).map(row => row.getAttribute("data-inspector-item-state"))).toEqual(["review", "review"]);
 		// When a worker finishes, its row moves down into the review group in number order.
