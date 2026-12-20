@@ -193,6 +193,9 @@ impl RevokedWorker {
 pub struct ItemWork {
     pub generation: u64,
     pub requested_by: String,
+    /// A review can itself hold an unassigned item. Keep its role across restarts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     #[serde(default)]
@@ -535,7 +538,7 @@ impl Items {
         former_ids: &[String],
         session: Option<&str>,
         same_session: impl Fn(&str) -> bool,
-        delivered: bool,
+        release_working: impl Fn(&ItemWork) -> bool,
     ) -> Option<bool> {
         let mut finished = None;
         for item in &self.items {
@@ -559,11 +562,11 @@ impl Items {
             });
             // A delivered finish frees only this exact working session. A pending
             // cancel, a question or a conflicting durable identity always vetoes it.
-            let reported = delivered
-                && same
+            let reported = same
                 && item.status == "working"
                 && item.question.is_none()
-                && work.authorized();
+                && work.authorized()
+                && release_working(work);
             if !(same || provisional)
                 || !(reported
                     || item.status == "done"

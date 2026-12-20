@@ -645,26 +645,32 @@ impl AgentControl {
             if bot && !finished {
                 continue;
             }
-            // The bot may still be processing other work. Its current dispatch
-            // receipt is collection even for an item it has yet to mark done.
+            // A delivered result counts as collection. An ordinary holder still
+            // needs to accept follow-ups until its item closes or its commits land.
             if cleanup.is_none()
                 && facts.result == Verdict::Ok
                 && facts.ended == Ended::Ok
                 && facts.stored
                 && finished
             {
-                cleanup = if item_finished == Some(false) {
-                    if !bot || self.worker_item_released(tab, true) != Some(true) {
-                        continue;
-                    }
-                    Some(Cleanup::WorkingItem)
-                } else {
-                    Some(Cleanup::Reported)
-                };
+                cleanup = Some(Cleanup::Reported);
                 facts.throwaway = true;
             }
-            if item_finished == Some(false) && !matches!(cleanup, Some(Cleanup::WorkingItem)) {
-                continue;
+            if item_finished == Some(false) {
+                if !bot || cleanup.is_none() {
+                    continue;
+                }
+                let throwaway = self.mem().throwaway.contains(&tab.tab_id);
+                if self.worker_item_released(tab, |work| throwaway || work.review) != Some(true) {
+                    if tab.worktree.is_none()
+                        || self.worker_item_released(tab, |_| true) != Some(true)
+                    {
+                        continue;
+                    }
+                    // Apply the normal NothingLanded rule, including cached git results.
+                    facts.throwaway = false;
+                }
+                cleanup = Some(Cleanup::WorkingItem);
             }
             if finished && cleanup.is_some() {
                 facts.collected = true;
@@ -702,9 +708,11 @@ impl AgentControl {
                     // A worker whose landed, clean worktree goes with its tab retires whole: its saved session
                     // goes too once git removed the worktree (`auto_close_tab_closing`). Not a problem verdict: that
                     // session holds the only trace of the failure.
-                    let cleanup = cleanup.filter(|_| delete_session).or_else(|| {
-                        (remove_worktree && facts.result == Verdict::Ok).then_some(Cleanup::Landed)
-                    });
+                    let cleanup = if remove_worktree && facts.result == Verdict::Ok {
+                        cleanup.or(Some(Cleanup::Landed))
+                    } else {
+                        cleanup.filter(|_| delete_session)
+                    };
                     if self.still_opened_by(caller, tab) {
                         self.auto_close_tab(caller, tab, remove_worktree, cleanup)
                             .await?;
@@ -1421,7 +1429,7 @@ impl AgentControl {
 
     // Item state can change while reading costs, waiting for the window, or removing the checkout.
     fn can_retire(&self, tab: &ControlTab, cleanup: Option<Cleanup>) -> bool {
-        match self.worker_item_released(tab, matches!(cleanup, Some(Cleanup::WorkingItem))) {
+        match self.worker_item_released(tab, |_| matches!(cleanup, Some(Cleanup::WorkingItem))) {
             Some(false) => false,
             Some(true) => true,
             None => !matches!(cleanup, Some(Cleanup::ItemClosed | Cleanup::WorkingItem)),

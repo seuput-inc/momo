@@ -85,7 +85,7 @@ impl World {
         crate::ports::apply_state(self.control.host.port(), version, &world).unwrap();
     }
 
-    fn change(&self, edit: impl FnOnce(&mut Value)) {
+    pub(super) fn change(&self, edit: impl FnOnce(&mut Value)) {
         edit(&mut self.world.lock().unwrap());
         self.show();
     }
@@ -885,6 +885,9 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
     for (case, kind, status, retire) in [
         ("review", "review", None, true),
         ("done", "done", Some("working"), true),
+        ("review-holder", "done", Some("working"), true),
+        ("no-commits", "done", Some("working"), false),
+        ("throwaway", "done", Some("working"), true),
         ("closed", "done", Some("done"), true),
         ("question", "question", None, false),
         ("blocked", "blocked", Some("working"), false),
@@ -945,7 +948,12 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
         }
         let world = World::new(&control, state);
         if let Some(status) = status {
-            finished_item(&control, "test", status, work("/s/work.jsonl", "work1"));
+            let mut holder = work("/s/work.jsonl", "work1");
+            holder.review = case == "review-holder";
+            finished_item(&control, "test", status, holder);
+        }
+        if case == "throwaway" {
+            control.mem().throwaway.insert("work1".into());
         }
         if !kind.is_empty() {
             let report = control

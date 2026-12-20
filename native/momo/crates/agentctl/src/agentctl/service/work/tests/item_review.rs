@@ -58,12 +58,13 @@ type ClosesAt = Arc<Mutex<Option<(&'static str, AgentControl, String)>>>;
 /// Ada with item #1 held by `work1`; every further spawn is the reviewer's tab, which main accepts for no item. The
 /// bot's folder, its id, the item's id.
 async fn assigned(root: &Scratch) -> (AgentControl, Asked, String, String, String) {
-    assigned_closing(root, ClosesAt::default()).await
+    assigned_closing(root, ClosesAt::default(), json!({})).await
 }
 
 async fn assigned_closing(
     root: &Scratch,
     closes: ClosesAt,
+    mut worker: Value,
 ) -> (AgentControl, Asked, String, String, String) {
     let receiver: Arc<Mutex<Option<AgentControl>>> = Arc::default();
     let opens_worker = worker_main(receiver.clone());
@@ -85,6 +86,11 @@ async fn assigned_closing(
                     .unwrap();
             }
             drop(closes);
+            match method {
+                "landing" => return Some(json!({"hasWork":false,"landed":true,"clean":true})),
+                "removeSafeWorktree" => return Some(json!({"removal":"removed"})),
+                _ => {}
+            }
             let ordinary = match method {
                 "spawn" => assigning.lock().unwrap().is_none(),
                 "command" => match args["command"]["type"].as_str() {
@@ -108,7 +114,9 @@ async fn assigned_closing(
     let folder = control.bot_named("Ada").unwrap().folder;
     show(&control, &world(&folder, json!({}), json!({})));
     let item = added(&control, &bot, "#1", "Stream the journal").await;
-    let opened = open(&control, json!({ "item": item, "worktree": false }), None).await;
+    worker["item"] = json!(item);
+    worker["worktree"] = json!(false);
+    let opened = open(&control, worker, None).await;
     assert!(!opened.is_error, "{}", opened.text);
     receiver.lock().unwrap().take();
     // The child's transcript holds its first brief.
@@ -877,7 +885,7 @@ async fn a_review_whose_item_closed_while_it_opened_is_not_started_or_linked() {
     ] {
         let root = Scratch::new();
         let closes = ClosesAt::default();
-        let (control, asked, _, _, item) = assigned_closing(&root, closes.clone()).await;
+        let (control, asked, _, _, item) = assigned_closing(&root, closes.clone(), json!({})).await;
         done(&control, "work1", "Built.").await;
         *closes.lock().unwrap() = Some((at, control.clone(), item.clone()));
         let opened = open(
@@ -1079,7 +1087,43 @@ async fn uses_after_review(root: &Scratch, control: &AgentControl) -> u64 {
 }
 
 #[tokio::test]
-async fn a_review_role_without_throwaway_delivers_its_decision_then_retires() {
+async fn a_review_that_holds_the_item_retires_without_throwaway() {
+    let root = Scratch::new();
+    let (control, asked, folder, _, item) =
+        assigned_closing(&root, ClosesAt::default(), json!({"model":"review"})).await;
+    let state = world(
+        &folder,
+        json!({
+            "autoClosable":true,"agentWorker":true,"worktree":null,
+            "lastRun":{"id":1,"stopReason":"stop","reply":"APPROVE"},
+            "closeTurn":{"pool":1,"entry":2,"turn":1}
+        }),
+        json!({}),
+    );
+    let world = super::retire::World::new(&control, state);
+    assert_eq!(control.items().get(&item).unwrap().status, "working");
+    control.auto_close("bot1").await.unwrap();
+    assert!(control.mailbox.dispatch_finished("work1", "bot1"));
+    let (result, closed) = tokio::join!(control.auto_close("bot1"), world.close_on_view(&asked));
+    result.unwrap();
+    assert_eq!(closed.as_deref(), Some("work1"));
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "deleteStored" && args["session"]["path"] == WORK)
+    );
+}
+
+#[tokio::test]
+async fn a_review_retires_but_the_working_holder_accepts_followups_until_item_done() {
+    for tree in [false, true] {
+        follow_up_after_review(tree).await;
+    }
+}
+
+async fn follow_up_after_review(tree: bool) {
     let root = Scratch::new();
     let (control, asked, folder, _, item) = assigned(&root).await;
     done(&control, "work1", "Ready.").await;
@@ -1091,15 +1135,23 @@ async fn a_review_role_without_throwaway_delivers_its_decision_then_retires() {
     .await;
     assert!(!opened.is_error, "{}", opened.text);
     control.mailbox.seed("look1", 1);
-    let state = world(
+    let mut state = world(
         &folder,
-        json!({}),
+        json!({
+            "autoClosable":true,"agentWorker":true,
+            "lastRun":{"id":1,"stopReason":"stop","reply":"Ready.\nResult: ok"},
+            "closeTurn":{"pool":1,"entry":2,"turn":1}
+        }),
         json!({
             "autoClosable":true,"agentWorker":true,
             "lastRun":{"id":1,"stopReason":"stop","reply":"APPROVE"},
             "closeTurn":{"pool":1,"entry":3,"turn":1}
         }),
     );
+    if !tree {
+        state["tabs"][3]["worktree"] = Value::Null;
+    }
+    assert_eq!(control.items().get(&item).unwrap().status, "working");
     let world = super::retire::World::new(&control, state);
     control.auto_close("bot1").await.unwrap();
     assert!(control.mailbox.dispatch_finished("look1", "bot1"));
@@ -1108,7 +1160,8 @@ async fn a_review_role_without_throwaway_delivers_its_decision_then_retires() {
             .lock()
             .unwrap()
             .iter()
-            .any(|(method, _)| method == "deleteStored")
+            .any(|(method, args)| method == "deleteStored"
+                || (method == "view" && args["event"]["how"] == "close"))
     );
     let (result, closed) = tokio::join!(control.auto_close("bot1"), world.close_on_view(&asked));
     result.unwrap();
@@ -1133,5 +1186,49 @@ async fn a_review_role_without_throwaway_delivers_its_decision_then_retires() {
             .session
             .as_deref(),
         Some(WORK)
+    );
+    asked.lock().unwrap().clear();
+    let sent_again = control
+        .run(
+            "bot1",
+            "momo_session_send",
+            json!({"session":"work1","message":"Change it."}),
+            None,
+        )
+        .await;
+    assert!(!sent_again.is_error, "{}", sent_again.text);
+    assert_eq!(sent(&asked, "work1", "prompt").len(), 1);
+    control.mailbox.seed("work1", 2);
+    world.change(|state| {
+        state["tabs"][3]["lastRun"] =
+            json!({"id":2,"stopReason":"stop","reply":"Updated.\nResult: ok"});
+        state["tabs"][3]["closeTurn"]["turn"] = json!(2);
+    });
+    done(&control, "work1", "Updated.").await;
+    control.auto_close("bot1").await.unwrap();
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "view" && args["event"]["how"] == "close")
+    );
+    let (finish, closed) = tokio::join!(
+        control.run(
+            "bot1",
+            "momo_item",
+            json!({"action":"done","item":item}),
+            None
+        ),
+        world.close_on_view(&asked)
+    );
+    assert!(!finish.is_error, "{}", finish.text);
+    assert_eq!(closed.as_deref(), Some("work1"));
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "deleteStored" && args["session"]["path"] == WORK)
     );
 }

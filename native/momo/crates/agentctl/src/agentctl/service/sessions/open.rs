@@ -1136,6 +1136,7 @@ impl AgentControl {
                         .commit_work(
                             id,
                             ItemWork {
+                                review: specialist == Some("review"),
                                 device: device.clone().flatten(),
                                 released: false,
                                 revoked: false,

@@ -311,17 +311,21 @@ pub(super) fn link_tab<'a>(state: &'a HostState, target: &str) -> Option<&'a Con
 
 impl AgentControl {
     pub(super) fn worker_item_finished(&self, tab: &ControlTab) -> Option<bool> {
-        self.worker_item_released(tab, false)
+        self.worker_item_released(tab, |_| false)
     }
 
-    pub(super) fn worker_item_released(&self, tab: &ControlTab, delivered: bool) -> Option<bool> {
+    pub(super) fn worker_item_released(
+        &self,
+        tab: &ControlTab,
+        release_working: impl Fn(&ItemWork) -> bool,
+    ) -> Option<bool> {
         self.items().worker_item_finished(
             tab.device.as_deref(),
             &tab.tab_id,
             &tab.former_ids,
             tab.session_path.as_deref(),
             |saved| same_worker_session(tab, saved),
-            delivered,
+            release_working,
         )
     }
 }
