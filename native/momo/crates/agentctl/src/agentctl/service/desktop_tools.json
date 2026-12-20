@@ -290,7 +290,7 @@
           },
           "throwaway": {
             "type": "boolean",
-            "description": "One-off, incompatible with reopen. After reporting success or failure Momo closes and deletes the saved session only when idle, untouched and safe, including on paired devices."
+            "description": "One-off including failures. No reopen. Bot reviews retire by default. Requires delivery, idle, untouched, no pending asks and a clean merged checkout."
           },
           "item": {
             "type": "string",

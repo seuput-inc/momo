@@ -44,6 +44,7 @@ const UNREPLIED: &str =
 pub(super) struct SavedEnding {
     pub empty: bool,
     pub assistant: bool,
+    pub dispatch: u64,
     pub ending: TranscriptEnding,
 }
 
@@ -51,6 +52,7 @@ impl SavedEnding {
     fn of(messages: &[AgentMessage]) -> SavedEnding {
         SavedEnding {
             empty: messages.is_empty(),
+            dispatch: super::super::text::journal_marks(messages).dispatch,
             assistant: messages.iter().any(|message| message.role == "assistant"),
             ending: transcript_ending(messages),
         }
@@ -124,6 +126,7 @@ enum Cleanup {
     Merged,
     ItemClosed,
     Reported,
+    WorkingItem,
     /// Its branch landed and its clean worktree went with the tab: the saved session would only name a folder that
     /// is gone (the sidebar's `📁 폴더 없음` row), so it goes too.
     Landed,
@@ -134,7 +137,7 @@ impl Cleanup {
         match self {
             Self::Throwaway => fate_by::THROWAWAY,
             Self::Merged => "Momo (its opener merged the worker’s branch)",
-            Self::Reported => "Momo (the worker delivered its result)",
+            Self::Reported | Self::WorkingItem => "Momo (the worker delivered its result)",
             Self::ItemClosed => "Momo (the bot closed its worker’s item)",
             Self::Landed => "Momo (the worker’s branch landed and its worktree was removed)",
         }
@@ -415,6 +418,13 @@ impl AgentControl {
     /// view) closes too, its session saved. Nobody is left to read it, and a test tab would otherwise stay open for
     /// good (no answer, no verdict line). A child still working is left to finish.
     pub async fn close_orphans(&self, children: Vec<String>, opener: Option<(String, String)>) {
+        // A closed bot chat can return. Leave its workers to the sweep,
+        // which verifies their saved reports before reclaiming anything.
+        if opener.as_ref().is_some_and(|(path, device)| {
+            device.is_empty() && self.bots().of_session(path).is_some()
+        }) {
+            return;
+        }
         for child in children {
             let Some(tab) = self
                 .host
@@ -473,6 +483,12 @@ impl AgentControl {
         tabs: &[ControlTab],
         only: Option<&str>,
     ) -> R<()> {
+        let bot = caller.bot_chat_id.is_some()
+            || (caller.device.is_none()
+                && caller
+                    .session_path
+                    .as_deref()
+                    .is_some_and(|path| self.bots().of_session(path).is_some()));
         let opener_idle = !caller.busy && !caller.resuming && !waits(caller);
         // opened_by reconciles the whole pool, including bot records for restored workers.
         // Do it once per pass, not once per tab on the desktop hub.
@@ -544,9 +560,7 @@ impl AgentControl {
             }
             // A message still owed to it (sent, not yet in its journal: a relaunch ended the omp that held it unread)
             // is work it has not done; the redelivery starts its next turn.
-            if let (Some(outbox), Some(path)) = (&self.send_outbox, &tab.session_path)
-                && !outbox.owed_to(path, tab.device.as_deref()).is_empty()
-            {
+            if self.owed(tab) {
                 continue;
             }
             let (mut facts, answer, saved_done) = self
@@ -557,7 +571,7 @@ impl AgentControl {
             if item_finished == Some(true) {
                 facts.collected = true;
             }
-            if matches!(cleanup, Some(Cleanup::Throwaway))
+            if (bot || matches!(cleanup, Some(Cleanup::Throwaway)))
                 && self
                     .mailbox
                     .state(&tab.tab_id, &caller.tab_id)
@@ -589,47 +603,76 @@ impl AgentControl {
             if self.moved(tab) {
                 continue;
             }
-            // An opener that already merged the branch or closed the item needs no late synthetic done report.
-            let reported = if matches!(cleanup, Some(Cleanup::Merged | Cleanup::ItemClosed)) {
-                false
-            } else {
-                self.auto_done(
-                    caller,
-                    tabs,
-                    tab,
-                    &facts,
-                    &answer,
-                    item_finished == Some(false),
-                )
-                .await?
-            };
-            // A report is read on the opener's next turn. Do not dispose of the
-            // evidence on the pass that just woke it, or while it owes an answer.
-            if reported || item_finished == Some(false) {
+            // A bot may close an item or merge while its worker is still
+            // running. Neither operation is a delivery receipt for that turn.
+            let restoring = tab.restored && tab.last_run.is_none();
+            let collected = matches!(cleanup, Some(Cleanup::Merged | Cleanup::ItemClosed));
+            let review =
+                bot && facts.answered && super::super::messages::review_decision(&answer).is_some();
+            if bot
+                && (collected || restoring)
+                && !saved_done
+                && !self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id)
+                && !(facts.answered
+                    && facts.ended == Ended::Ok
+                    && (review || parse_worker_result(Some(&answer)).is_some()))
+            {
                 continue;
+            }
+            if (bot || !(collected || restoring)) && !saved_done {
+                let reported = self
+                    .auto_done(
+                        caller,
+                        tabs,
+                        tab,
+                        &facts,
+                        &answer,
+                        item_finished == Some(false) || review,
+                    )
+                    .await?;
+                if reported && !collected && !restoring {
+                    continue;
+                }
             }
             let mail = self.mailbox.state(&tab.tab_id, &caller.tab_id);
             if mail.as_ref().is_some_and(|s| s.waiting) {
                 continue;
             }
-            // A busy opener may keep working through many one-off requests. Its receipt
-            // of this dispatch's done report counts as collection on the next pass.
-            let delivered = mail.is_some_and(|s| s.last.kind == MailKind::Done)
-                && self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id);
-            // A successful one-off assignment needs no explicit throwaway flag.
-            // Review, failure and fallback wakeups do not authorize deletion.
+            let delivered = mail.as_ref().is_some_and(|s| {
+                s.last.kind == MailKind::Done || (bot && s.last.kind == MailKind::Review)
+            }) && self.mailbox.dispatch_finished(&tab.tab_id, &caller.tab_id);
+            let finished = saved_done || delivered;
+            if bot && !finished {
+                continue;
+            }
+            // A delivered result counts as collection. An ordinary holder still
+            // needs to accept follow-ups until its item closes or its commits land.
             if cleanup.is_none()
                 && facts.result == Verdict::Ok
                 && facts.ended == Ended::Ok
                 && facts.stored
-                && (saved_done || delivered)
+                && finished
             {
                 cleanup = Some(Cleanup::Reported);
                 facts.throwaway = true;
             }
-            if matches!(cleanup, Some(Cleanup::Reported))
-                || (delivered && matches!(cleanup, Some(Cleanup::Throwaway)))
-            {
+            if item_finished == Some(false) {
+                if !bot || cleanup.is_none() {
+                    continue;
+                }
+                let throwaway = self.mem().throwaway.contains(&tab.tab_id);
+                if self.worker_item_released(tab, |work| throwaway || work.review) != Some(true) {
+                    if tab.worktree.is_none()
+                        || self.worker_item_released(tab, |_| true) != Some(true)
+                    {
+                        continue;
+                    }
+                    // Apply the normal NothingLanded rule, including cached git results.
+                    facts.throwaway = false;
+                }
+                cleanup = Some(Cleanup::WorkingItem);
+            }
+            if finished && cleanup.is_some() {
                 facts.collected = true;
             }
             // Without a branch the same rules decide every prerequisite for closing. An open
@@ -665,9 +708,11 @@ impl AgentControl {
                     // A worker whose landed, clean worktree goes with its tab retires whole: its saved session
                     // goes too once git removed the worktree (`auto_close_tab_closing`). Not a problem verdict: that
                     // session holds the only trace of the failure.
-                    let cleanup = cleanup.filter(|_| delete_session).or_else(|| {
-                        (remove_worktree && facts.result == Verdict::Ok).then_some(Cleanup::Landed)
-                    });
+                    let cleanup = if remove_worktree && facts.result == Verdict::Ok {
+                        cleanup.or(Some(Cleanup::Landed))
+                    } else {
+                        cleanup.filter(|_| delete_session)
+                    };
                     if self.still_opened_by(caller, tab) {
                         self.auto_close_tab(caller, tab, remove_worktree, cleanup)
                             .await?;
@@ -730,6 +775,8 @@ impl AgentControl {
                 && !now.viewing
                 && now.status == tab.status
                 && now.busy == tab.busy
+                && !now.setup_pending
+                && now.cut_off.is_none()
                 && !now.user_touched
                 && !now.hidden
                 && !now.recovering()
@@ -758,12 +805,11 @@ impl AgentControl {
         tab: &ControlTab,
         facts: &AutoCloseFacts,
         answer: &str,
-        open_item: bool,
+        report_answer: bool,
     ) -> R<bool> {
         if !facts.opened_by_agent
             || !facts.idle
             || !facts.settled
-            || (tab.restored && tab.last_run.is_none())
             || self.host.state().parent_of(&tab.tab_id) != Some(caller.tab_id.as_str())
         {
             return Ok(false);
@@ -774,7 +820,18 @@ impl AgentControl {
         if (!facts.throwaway && facts.ended != Ended::Ok) || facts.user_touched {
             return Ok(false);
         }
-        if tab.restored {
+        if tab.restored && tab.last_run.is_none() && !self.mailbox.knows(&tab.tab_id) {
+            let saved = self.saved_ending(tab).await;
+            if saved.empty
+                || saved.ending.person_prompted
+                || saved.ending.waiting
+                || !saved.ending.replied
+            {
+                return Ok(false);
+            }
+            self.mailbox.seed(&tab.tab_id, saved.dispatch);
+        }
+        if tab.restored && tab.last_run.is_some() {
             if !self.mailbox.knows(&tab.tab_id) {
                 let marks = self.journal_marks(&tab.tab_id).await;
                 self.mailbox.seed(&tab.tab_id, marks.dispatch);
@@ -842,7 +899,7 @@ impl AgentControl {
         }
         // An item needs the same dispatch receipt and worker event even without a Result line.
         // The bot still owns review and closure. This only records the end of the worker turn.
-        if facts.throwaway || verdict || open_item {
+        if facts.throwaway || verdict || report_answer {
             self.report(
                 tab,
                 tabs,
@@ -1022,7 +1079,7 @@ impl AgentControl {
         Ok(true)
     }
 
-    async fn branch_landing(&self, tab: &ControlTab) -> Option<BranchLanding> {
+    pub(super) async fn branch_landing(&self, tab: &ControlTab) -> Option<BranchLanding> {
         let worktree = tab.worktree.as_ref()?;
         let Ok(landing) = self
             .host
@@ -1071,7 +1128,7 @@ impl AgentControl {
                 || run_reply.is_none()
                 || parse_worker_result(session_last).is_none())
         {
-            Some(if asleep {
+            Some(if asleep || (tab.restored && tab.last_run.is_none()) {
                 self.saved_ending(tab).await
             } else {
                 SavedEnding::of(&self.transcript(tab, false).await)
@@ -1086,10 +1143,11 @@ impl AgentControl {
         // Asleep tabs already supplied their entire history. A failed read is
         // not evidence that nobody typed into a restored session.
         let restored_touched = tab.restored
-            && ((asleep && transcript.as_ref().is_none_or(|read| read.empty))
+            && (((asleep || tab.last_run.is_none())
+                && transcript.as_ref().is_none_or(|read| read.empty))
                 || ending.as_ref().is_some_and(|e| e.person_prompted));
         let saved_done = tab.restored
-            && ending.as_ref().is_some_and(|e| e.reported_done)
+            && ending.as_ref().is_some_and(|e| e.delivered)
             && !self.mailbox.knows(&tab.tab_id);
         // A turn that ended with no word or call after the message it was handed never took it (its backend ended the
         // turn before the reply, #185): the last answer is an earlier message's, never told as this one's.
@@ -1152,14 +1210,15 @@ impl AgentControl {
                 // them; between the two the pool shows the tab idle on the ended turn. That ending is no answer to them
                 // (#626): judged then, it was told as the latest dispatch's (a "never replied" problem), and the real
                 // answer of the turn that followed was never told.
-                idle: asleep
-                    || down
-                    || state.is_some_and(|s| {
-                        !s.is_streaming
-                            && !s.is_compacting
-                            && s.queued_message_count.unwrap_or_default() == 0.0
-                            && s.agent_messages_pending != Some(true)
-                    }),
+                idle: !(tab.restored && ending.as_ref().is_some_and(|e| e.waiting))
+                    && (asleep
+                        || down
+                        || state.is_some_and(|s| {
+                            !s.is_streaming
+                                && !s.is_compacting
+                                && s.queued_message_count.unwrap_or_default() == 0.0
+                                && s.agent_messages_pending != Some(true)
+                        })),
                 settled: asleep || state.and_then(|state| state.is_settled) != Some(false),
                 answered: !trim(last.unwrap_or("")).is_empty(),
                 ended: if failed { Ended::Failed } else { Ended::Ok },
@@ -1167,7 +1226,10 @@ impl AgentControl {
                     _ if unreplied && !failed => Verdict::Problem,
                     Some(WorkerResult::Ok) => Verdict::Ok,
                     Some(WorkerResult::Problem { .. }) => Verdict::Problem,
-                    None if mailbox_done || ending.as_ref().is_some_and(|e| e.reported_done) => {
+                    None if mailbox_done
+                        || saved_done
+                        || ending.as_ref().is_some_and(|e| e.reported_done) =>
+                    {
                         Verdict::Ok
                     }
                     None => Verdict::Missing,
@@ -1208,13 +1270,11 @@ impl AgentControl {
         .await
     }
 
-    /// `#deleteThrowaway`: a throwaway child's saved session goes with its tab, on the computer it is saved on (the
-    /// sidebar's delete), and its opener gets one quiet line saying so. Not when a tab holds the session again (the
-    /// person reopened it meanwhile) or the delete failed: then it stays like any closed child. Resolves true when
-    /// it was deleted.
-    async fn delete_throwaway(
+    /// A worker session goes only after the conditional close, on its own
+    /// computer. A reopened tab keeps the session. An orphan has no chat to notify.
+    async fn delete_worker(
         &self,
-        caller: &ControlTab,
+        caller: Option<&ControlTab>,
         tab: &ControlTab,
         path: &str,
         cleanup: Cleanup,
@@ -1256,10 +1316,11 @@ impl AgentControl {
             }
         }
         self.fates().deleted(
-            self.fated(tab, caller.saved_identity()),
+            self.fated(tab, caller.and_then(ControlTab::saved_identity)),
             cleanup.reason(),
             None,
         );
+        let Some(caller) = caller else { return true };
         let text = format!("Deleted {} after its work ended.", label(tab));
         let id = format!("throwaway:{}:{path}", tab.device.as_deref().unwrap_or(""));
         let _ = self
@@ -1280,6 +1341,44 @@ impl AgentControl {
             )
             .await;
         true
+    }
+
+    /// An unlinked review has no item to bring it to the stored pass.
+    /// Use the tab's own checkout binding, never its borrowed working folder.
+    pub(super) async fn retire_unlinked_orphan(&self, tab: &ControlTab) {
+        let Some(path) = tab.session_path.as_deref() else {
+            return;
+        };
+        let still_orphan = || {
+            self.unlinked_bot_worker(tab)
+                && !self.owed(tab)
+                && self.children_of(&tab.tab_id).is_empty()
+        };
+        if self
+            .branch_landing(tab)
+            .await
+            .is_some_and(|branch| !branch.landed || !branch.clean)
+            || !still_orphan()
+            || self.moved_from(tab, |now| {
+                !now.looked && now.agent_worker && now.auto_closable == tab.auto_closable
+            })
+            || !self.mem().closing.insert(tab.tab_id.clone())
+        {
+            return;
+        }
+        if matches!(
+            self.close_resting_child(&tab.tab_id, tab).await,
+            Ok(TabClose::Closed)
+        ) {
+            self.fates().closed(self.fated(tab, None), fate_by::ORPHAN);
+            if still_orphan()
+                && (tab.worktree.is_none() || self.remove_retired_worktree(tab).await)
+                && still_orphan()
+            {
+                self.delete_worker(None, tab, path, Cleanup::Reported).await;
+            }
+        }
+        self.mem().closing.remove(&tab.tab_id);
     }
 
     /// `#autoCloseTab`.
@@ -1330,10 +1429,10 @@ impl AgentControl {
 
     // Item state can change while reading costs, waiting for the window, or removing the checkout.
     fn can_retire(&self, tab: &ControlTab, cleanup: Option<Cleanup>) -> bool {
-        match self.worker_item_finished(tab) {
+        match self.worker_item_released(tab, |_| matches!(cleanup, Some(Cleanup::WorkingItem))) {
             Some(false) => false,
             Some(true) => true,
-            None => !matches!(cleanup, Some(Cleanup::ItemClosed)),
+            None => !matches!(cleanup, Some(Cleanup::ItemClosed | Cleanup::WorkingItem)),
         }
     }
 
@@ -1349,7 +1448,7 @@ impl AgentControl {
         // report on a catalog read. Asleep tabs supplied it in auto_close_facts.
         if tab.restored && tab.status != TabStatus::Asleep {
             let saved = self.saved_ending(tab).await;
-            if saved.empty || saved.ending.person_prompted {
+            if saved.empty || saved.ending.person_prompted || saved.ending.waiting {
                 return Ok(());
             }
         }
@@ -1377,12 +1476,29 @@ impl AgentControl {
         } else {
             (None, 0.0, None)
         };
-        if self.moved(tab) || !self.children_of(&tab.tab_id).is_empty() {
+        if self.moved(tab)
+            || self
+                .host
+                .state()
+                .tabs
+                .iter()
+                .any(|now| now.tab_id == tab.tab_id && now.looked)
+            || !self.children_of(&tab.tab_id).is_empty()
+        {
             return Ok(());
         }
         // Not closed (the window kept it, the person came to it meanwhile, or its paired page holds unsaved Files
         // edits in it): nothing else changes, and a later pass tries again.
-        if !self.can_retire(tab, cleanup) {
+        if !self.can_retire(tab, cleanup)
+            || !self.still_opened_by(caller, tab)
+            || self
+                .mailbox
+                .state(&tab.tab_id, &caller.tab_id)
+                .is_some_and(|mail| {
+                    mail.waiting || mail.last.dispatch != self.mailbox.current(&tab.tab_id)
+                })
+            || self.owed(tab)
+        {
             return Ok(());
         }
         let outcome = self.close_resting_child(&caller.tab_id, tab).await?;
@@ -1401,7 +1517,7 @@ impl AgentControl {
         if let Some(cleanup) = cleanup
             && (tab.worktree.is_none() || removed)
             && self.can_retire(tab, Some(cleanup))
-            && self.delete_throwaway(caller, tab, &path, cleanup).await
+            && self.delete_worker(Some(caller), tab, &path, cleanup).await
         {
             return Ok(());
         }

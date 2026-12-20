@@ -14,6 +14,8 @@ fn agent_run(answer: &str) -> Value {
     json!([
         { "role": "user", "attribution": "agent",
           "content": "<momo-agent-message from=\"Ada chat\">\nMake the weapon GLB\n</momo-agent-message>" },
+        { "role":"assistant","content":[{"type":"toolCall","id":"finish","name":"momo_report","arguments":{"kind":"done"}}] },
+        { "role":"toolResult","toolCallId":"finish","content":"Delivered." },
         { "role": "assistant", "content": answer, "stopReason": "stop" }
     ])
 }
@@ -60,14 +62,14 @@ fn deletes(log: &Log) -> Vec<String> {
 }
 
 /// Shows main the world `world` holds now.
-struct World {
+pub(super) struct World {
     control: AgentControl,
     world: Mutex<Value>,
     version: AtomicU64,
 }
 
 impl World {
-    fn new(control: &AgentControl, world: Value) -> World {
+    pub(super) fn new(control: &AgentControl, world: Value) -> World {
         let shown = World {
             control: control.clone(),
             world: Mutex::new(world),
@@ -83,13 +85,13 @@ impl World {
         crate::ports::apply_state(self.control.host.port(), version, &world).unwrap();
     }
 
-    fn change(&self, edit: impl FnOnce(&mut Value)) {
+    pub(super) fn change(&self, edit: impl FnOnce(&mut Value)) {
         edit(&mut self.world.lock().unwrap());
         self.show();
     }
 
     /// Plays the window: the first tab a close names leaves the world, as a window's close does.
-    async fn close_on_view(&self, asked: &Asked) -> Option<String> {
+    pub(super) async fn close_on_view(&self, asked: &Asked) -> Option<String> {
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         while tokio::time::Instant::now() < deadline {
             let closing = asked.lock().unwrap().iter().find_map(|(method, args)| {
@@ -874,4 +876,174 @@ async fn one_session_file_spelled_differently_is_one_worker_session() {
     assert!(items.worker_session_finished(None, "c:/Users/admin/.codex/twice.jsonl"));
     assert!(!items.worker_session_finished(None, r"C:\Users\admin\.codex\kept.jsonl"));
     assert!(!items.worker_session_finished(None, r"C:\Users\admin\.codex\never.jsonl"));
+}
+
+/// #902: a bot's review can end with a decision, and a working item's code can
+/// already be in dev. Neither needs throwaway. A wait still belongs to the worker.
+#[tokio::test]
+async fn bot_workers_require_a_delivered_finish_before_retirement() {
+    for (case, kind, status, retire) in [
+        ("review", "review", None, true),
+        ("done", "done", Some("working"), true),
+        ("review-holder", "done", Some("working"), true),
+        ("no-commits", "done", Some("working"), false),
+        ("throwaway", "done", Some("working"), true),
+        ("closed", "done", Some("done"), true),
+        ("question", "question", None, false),
+        ("blocked", "blocked", Some("working"), false),
+        ("closed-wait", "blocked", Some("done"), false),
+        ("cancel", "done", Some("canceled"), false),
+        ("unreported", "", Some("done"), false),
+        ("restored", "", None, true),
+        ("restored-wait", "", None, false),
+        ("restored-prompt", "", None, false),
+        ("restored-new-work", "", None, false),
+    ] {
+        let root = Scratch::new();
+        let deleted: Log = Arc::default();
+        let (control, asked, _) = {
+            let deleted = deleted.clone();
+            ada(&root, Mails::default(), move |method, args| match method {
+                "deleteStored" => {
+                    deleted.lock().unwrap().push(args.clone());
+                    Some(Value::Null)
+                }
+                "storedMessages" if case == "restored-prompt" => Some(typed_run()),
+                "storedMessages" if case == "restored-wait" => Some(json!([
+                    {"role":"assistant","content":[{"type":"toolCall","id":"q","name":"mcp__momo__momo_report","arguments":{"kind":"question"}}]},
+                    {"role":"assistant","content":"Waiting.\nResult: ok","stopReason":"stop"}
+                ])),
+                "storedMessages" if case == "restored-new-work" => {
+                    let mut run = agent_run("Done.");
+                    run.as_array_mut().unwrap().push(json!({"role":"user","attribution":"agent","content":"Now do this."}));
+                    Some(run)
+                }
+                "storedMessages" => Some(json!([
+                    {"role":"user","attribution":"agent","content":"Review this."},
+                    {"role":"assistant","content":"Reviewed.\nResult: ok","stopReason":"stop"}
+                ])),
+                "landing" => Some(json!({"hasWork":case=="done","landed":true,"clean":true})),
+                "removeSafeWorktree" => Some(json!({"removal":"removed"})),
+                "exited" => Some(Value::Null),
+                _ => None,
+            })
+            .await
+        };
+        let folder = control.bot_named("Ada").unwrap().folder;
+        let mut state = bot_world(&folder);
+        state["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+        state["tabs"][1]["busy"] = json!(true);
+        let restored = case.starts_with("restored");
+        state["tabs"][3] = tab(
+            "work1",
+            json!({
+                "sessionPath":"/s/work.jsonl", "agentWorker":true, "autoClosable":true,
+                "worktree":worktree("momo/agent/review"),
+                "status":if restored {"asleep"} else {"ready"}, "restored":restored,
+                "closeTurn":{"pool":1,"entry":2,"turn":if restored {0} else {1}},
+            }),
+        );
+        if !restored {
+            state["tabs"][3]["lastRun"] = json!({"id":1,"stopReason":"stop","reply":if case=="unreported" {"Still checking."} else {"Reviewed.\nResult: ok"}});
+        }
+        let world = World::new(&control, state);
+        if let Some(status) = status {
+            let mut holder = work("/s/work.jsonl", "work1");
+            holder.review = case == "review-holder";
+            finished_item(&control, "test", status, holder);
+        }
+        if case == "throwaway" {
+            control.mem().throwaway.insert("work1".into());
+        }
+        if !kind.is_empty() {
+            let report = control
+                .run(
+                    "work1",
+                    "momo_report",
+                    json!({"kind":kind,"text":"Decision."}),
+                    None,
+                )
+                .await;
+            assert!(!report.is_error, "{case}: {}", report.text);
+        }
+        let sweep = async {
+            control.auto_close("bot1").await.unwrap();
+            control.auto_close("bot1").await.unwrap();
+        };
+        if retire {
+            let (_, closed) = tokio::join!(sweep, world.close_on_view(&asked));
+            assert_eq!(closed.as_deref(), Some("work1"), "{case}");
+            assert_eq!(deletes(&deleted), ["/s/work.jsonl"], "{case}");
+        } else {
+            sweep.await;
+            assert!(deletes(&deleted).is_empty(), "{case}");
+            assert!(
+                !asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(method, args)| method == "removeSafeWorktree"
+                        || (method == "view" && args["event"]["how"] == "close")),
+                "{case}"
+            );
+        }
+        if restored {
+            assert_eq!(
+                mails_to(&asked, "bot1")
+                    .iter()
+                    .any(|mail| mail["details"]["kind"] == "done"),
+                retire,
+                "{case}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_orphan_review_requires_a_bot_spawn_and_a_saved_delivery() {
+    use crate::agentctl::journal::bots::WorkerOrigin;
+    let root = Scratch::new();
+    let (control,asked,bot) = ada(&root, Mails::default(), |method,args| match method {
+        "storedMessages" if args["session"]["path"] == "/s/pending.jsonl" => Some(json!([
+            {"role":"assistant","content":[{"type":"toolCall","id":"end","name":"momo_report","arguments":{"kind":"done"}}]},
+            {"role":"assistant","content":"Result: ok"}
+        ])),
+        "storedMessages" => Some(agent_run("APPROVE")),
+        "deleteStored" | "exited" => Some(Value::Null),
+        _ => None
+    }).await;
+    let world = World::new(
+        &control,
+        json!({
+            "enabled":true,
+            "tabs":[
+                restored_worker("review","/s/review.jsonl",&root.0),
+                restored_worker("pending","/s/pending.jsonl",&root.0),
+                restored_worker("handed","/s/handed.jsonl",&root.0)
+            ],
+            "windowOf":{"review":"w","pending":"w","handed":"w"}
+        }),
+    );
+    for tab in &control.host.state().tabs {
+        let origin = if tab.tab_id == "handed" {
+            WorkerOrigin::Handed
+        } else {
+            WorkerOrigin::Opened
+        };
+        let worker = super::super::bots::worker_seen(tab, Some("/s/bot.jsonl"), "", Some(origin));
+        control
+            .bots()
+            .observe_worker(Some(&bot), &tab.tab_id, worker);
+    }
+    let (_, closed) = tokio::join!(control.retire_leftovers(), world.close_on_view(&asked));
+    assert_eq!(closed.as_deref(), Some("review"));
+    assert_eq!(closes_of(&asked), ["review"]);
+    let log = asked.lock().unwrap();
+    let deletes: Vec<_> = log
+        .iter()
+        .filter(|(name, _)| name == "deleteStored")
+        .collect();
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].1["session"]["path"], "/s/review.jsonl");
+    assert_eq!(deletes[0].1["onlyIfClosed"], true);
 }

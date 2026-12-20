@@ -580,6 +580,7 @@ async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
                 .commit_work(
                     &item,
                     crate::agentctl::journal::items::ItemWork {
+                        review: false,
                         generation: 1,
                         requested_by: "/s/bot.jsonl".into(),
                         device: None,
@@ -607,6 +608,15 @@ async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
                 assert!(closed.lock().unwrap().is_empty(), "open item after merge");
                 assert!(deleted.lock().unwrap().is_empty());
             }
+            let report = control
+                .run(
+                    "work1",
+                    "momo_report",
+                    json!({"kind":"done","text":"All done."}),
+                    None,
+                )
+                .await;
+            assert!(!report.is_error, "{tag}: {}", report.text);
             let done = control
                 .run(
                     "bot1",
@@ -869,6 +879,7 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_
                 .commit_work(
                     &item,
                     crate::agentctl::journal::items::ItemWork {
+                        review: false,
                         generation: 1,
                         requested_by: "/s/bot.jsonl".into(),
                         device: Some("mac-mini".into()),
