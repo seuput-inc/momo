@@ -67,18 +67,25 @@ const call: AgentMessage = {
 
 let root: Root | undefined;
 let respond: Mock<(response: ExtensionUIResponse, tabId?: string) => Promise<void>>;
+const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
+const readImage = vi.fn(async (_path: string) => ({ ok: true, mime: "image/png", dataUrl, size: 8 }));
 
 afterEach(async () => {
 	await act(async () => root?.unmount());
 	root = undefined;
+	readImage.mockClear();
 	useMessagesStore.getState().reset();
 	useToolsStore.getState().reset();
 	useExtensionUiStore.getState().clearAll();
 });
 
-async function show(transcript: AgentMessage[], { live, pending }: { live: boolean; pending: boolean }) {
+async function show(
+	transcript: AgentMessage[],
+	{ live, pending }: { live: boolean; pending: boolean },
+	toolCallId = "call_1",
+) {
 	respond = vi.fn(async () => {});
-	Object.assign(window, { omp: { ui: { respondExtensionUi: respond } } });
+	Object.assign(window, { omp: { ui: { respondExtensionUi: respond }, fs: { readImage } } });
 	await act(async () => {
 		useMessagesStore.setState({ messages: transcript });
 		useToolsStore.getState().hydrateMessages(transcript, { turnIsLive: true });
@@ -87,7 +94,7 @@ async function show(transcript: AgentMessage[], { live, pending }: { live: boole
 				type: "extension_ui_request",
 				method: "form",
 				id: "form-1",
-				html: a2uiMarkerForm("call_1"),
+				html: a2uiMarkerForm(toolCallId),
 			});
 		}
 	});
@@ -97,7 +104,7 @@ async function show(transcript: AgentMessage[], { live, pending }: { live: boole
 	await act(async () =>
 		root?.render(
 			<I18nProvider>
-				<A2uiCard live={live} toolCallId="call_1" />
+				<A2uiCard live={live} toolCallId={toolCallId} />
 			</I18nProvider>,
 		),
 	);
@@ -131,6 +138,31 @@ async function click(element: Element | null | undefined): Promise<void> {
 const send = (container: Element) => [...container.querySelectorAll("button")].find(b => b.textContent === "Send");
 const off = (element: Element | undefined) =>
 	(element as HTMLInputElement | undefined)?.disabled === true || element?.getAttribute("aria-disabled") === "true";
+
+it("reads an extensionless report image through the workspace for a path or file URL", async () => {
+	const path = `/Users/sample/Library/Application Support/momo/agent-attachments/${"ab".repeat(32)}`;
+	const messages = [
+		v({ createSurface: { surfaceId: "report", catalogId: A2UI_CATALOG_ID } }),
+		v({
+			updateComponents: {
+				surfaceId: "report",
+				components: [
+					{ id: "root", component: "Row", children: ["path", "uri"] },
+					{ id: "path", component: "Image", url: path },
+					{ id: "uri", component: "Image", url: `file://${encodeURI(path)}` },
+				],
+			},
+		}),
+	];
+	const report: AgentMessage = {
+		role: "assistant",
+		content: [{ type: "toolCall", id: "report", name: "mcp__momo__momo_a2ui", arguments: { messages } }],
+		timestamp: 1,
+	};
+	const card = await show([report], { live: true, pending: false }, "report");
+	expect(readImage.mock.calls.map(([file]) => file)).toEqual([path, path]);
+	expect([...card.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual([dataUrl, dataUrl]);
+});
 
 describe("A2uiCard answers", () => {
 	it("folds each transcript once across the chat card and its work step, including while streaming", async () => {

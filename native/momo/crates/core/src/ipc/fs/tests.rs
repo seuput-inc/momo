@@ -17,6 +17,47 @@ fn ctx(profile: &std::path::Path) -> IpcContext {
 }
 
 #[tokio::test]
+async fn desktop_phone_and_paired_host_read_the_same_report_image() {
+    let profile = tempdir().unwrap();
+    let store = profile.path().join("agent-attachments");
+    let png = b"\x89PNG\r\n\x1a\n";
+    std::fs::create_dir(&store).unwrap();
+    let file = store.join(momo_base::sha256_hex(png));
+    std::fs::write(&file, png).unwrap();
+    let desktop = ctx(profile.path());
+    let mut phone = desktop.clone();
+    phone.caller.window = Some(-406);
+    phone.caller.conn_id = Some("phone".into());
+    phone.caller.device_id = Some("paired".into());
+    phone.caller.native_window = Some(false);
+    let mut request = json!({"tabId":"~scratch","path":file,"userData":"ignored"});
+    for page in [desktop.clone(), phone] {
+        let direct = read_image(page, vec![request.clone()])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(direct["dataUrl"], "data:image/png;base64,iVBORw0KGgo=");
+    }
+    let (events, _tx, _rx) = crate::server::Events::capture();
+    let peer = |params| {
+        serve_peer(
+            workspace::READ_IMAGE,
+            Some(profile.path().join("notes").to_string_lossy().into_owned()),
+            params,
+            1,
+            &desktop,
+            events.clone(),
+        )
+    };
+    let first = peer(request.clone()).await.unwrap();
+    assert_eq!(first["dataUrl"], "data:image/png;base64,iVBORw0KGgo=");
+    request["known"] = json!({"mtimeMs":first["mtimeMs"],"size":first["size"]});
+    let cached = peer(request).await.unwrap();
+    assert_eq!(cached["unchanged"], true);
+    assert!(cached["dataUrl"].is_null());
+}
+
+#[tokio::test]
 async fn a_missing_image_tab_never_reads_a_matching_path_on_the_relay() {
     let profile = tempdir().unwrap();
     let file = profile.path().join("shot.png");

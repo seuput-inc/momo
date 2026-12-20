@@ -254,7 +254,7 @@ async fn read_file(ctx: IpcContext, args: Vec<Value>, op: Read) -> crate::ipc::B
             } else {
                 String::new()
             };
-            op.local(root, p, locale).await
+            op.local(root, ctx.user_data, p, locale).await
         }
     };
     Ok((Some(value), bytes))
@@ -604,7 +604,7 @@ pub(super) fn save_copy(ctx: IpcContext, args: Vec<Value>, _: Option<Vec<u8>>) -
         let (value, bin) = match workspace(&ctx, p["tabId"].as_str()).await? {
             Workspace::Local(root) if window.is_some_and(|win| win < 0) => {
                 let (value, bin) = Read::Binary
-                    .local(root, json!({"path":path}), String::new())
+                    .local(root, None, json!({"path":path}), String::new())
                     .await;
                 return Ok((Some(value), bin));
             }

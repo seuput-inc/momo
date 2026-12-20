@@ -31,7 +31,9 @@ pub(crate) async fn serve(
     use momo_base::relock::Relock;
     let invalid = || Fault::invalid_params(format!("Invalid {method} parameters"));
     match method {
-        workspace::READ_IMAGE => Ok(workspace::peer_image(cwd, params).await),
+        workspace::READ_IMAGE => {
+            Ok(workspace::peer_image(cwd, caller.user_data.clone(), params).await)
+        }
         workspace::FILE_PREVIEW => {
             Ok(super::drawn(workspace::file_preview(cwd, params).await).await)
         }
@@ -102,7 +104,7 @@ pub(crate) async fn serve(
                 .find(|op| op.method() == method)
                 .ok_or_else(invalid)?;
             let locale = super::CONFIG.relock().list_locale.clone();
-            Ok(op.local(cwd, params, locale).await.0)
+            Ok(op.local(cwd, None, params, locale).await.0)
         }
     }
 }
