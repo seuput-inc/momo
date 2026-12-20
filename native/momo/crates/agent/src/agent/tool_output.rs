@@ -556,11 +556,16 @@ fn listing_issue(line: &str) -> bool {
 // Git's status columns and labels, and bare names or paths. Leave ambiguous
 // messages (especially a diagnostic followed by a colon) to the usual check.
 fn listing_path(line: &str) -> bool {
+    // A blank index or worktree column is significant. "A failure occurred"
+    // lacks the separator after the two columns that "A  failure.ts" has.
+    static STATUS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:[MADRCT][ MADRCT]| [MADRCT]|\?\?|!!|[12]\s[.MADRCT]{2})\s")
+            .expect("Git status columns")
+    });
     static PATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"(?x)^(
                 [bcdlps-][rwxStTs-]{9}[@+.]?\s+
-                | (?:[MADRCT]{1,2}|\?\??|!!?|[12]\s[.MADRCT]{2})\s+
                 | (?:modified|deleted|new\sfile|renamed|copied|typechange):\s+
                 | [\w.@+-]+$
                 | (?:[a-zA-Z]:)?[^:\s]*[/\\][^:]*$
@@ -568,16 +573,16 @@ fn listing_path(line: &str) -> bool {
         )
         .expect("listing entry")
     });
-    PATH.is_match(line)
+    STATUS.is_match(line) || PATH.is_match(line.trim_start())
 }
 
-fn diagnostic(line: &str, kind: Kind) -> bool {
+fn diagnostic(raw: &str, kind: Kind) -> bool {
     // Only a standalone log identifies the producer of each line. A chain
     // can include a build diagnostic with a hash-like prefix.
-    if kind == Kind::History && commit_line(line) {
+    if kind == Kind::History && commit_line(raw) {
         return false;
     }
-    let line = line.trim();
+    let line = raw.trim();
     if passing_test(line)
         || (line.starts_with("test result: ok.")
             && line
@@ -614,7 +619,7 @@ fn diagnostic(line: &str, kind: Kind) -> bool {
     ]
     .iter()
     .any(|word| lower.contains(word));
-    marked && !(kind == Kind::Listing && listing_path(line))
+    marked && !(kind == Kind::Listing && listing_path(raw.trim_end()))
 }
 
 // Only the preview drops progress and blank rows. Preserve spaces in
@@ -1393,6 +1398,14 @@ mod tests {
                 "git status --short",
                 " M src/error.ts\n?? error-log.txt\nM  src/old warning.ts\n",
             ),
+            (
+                "git status --porcelain",
+                " M src/error.ts\nA  src/error.ts\n?? error.log\n!! warn.log\n",
+            ),
+            (
+                "git status --porcelain=v2",
+                "1 .M N... 100644 100644 100644 abc def src/error.ts\n",
+            ),
             ("git status", "\tmodified:   src/warning.ts\n"),
         ] {
             let archive = Archive::default();
@@ -1423,6 +1436,10 @@ mod tests {
             ("git status", "git: unable to read index"),
             ("git status", "fatal: not a git repository"),
             ("git status", "error: unable to read tree"),
+            ("git status --short", "A failure occurred"),
+            ("git status --porcelain", "A fatal error occurred"),
+            ("ls", "! error occurred"),
+            ("find src", "? warning"),
             ("ls", "⚠ unusual permissions"),
             ("find src", "src/x.ts:7: error: bad input"),
             (
