@@ -396,6 +396,7 @@ mod tests {
                 cwd: "/other".into(),
                 kind: "agent".into(),
                 fresh: false,
+                agent_opened: false,
                 worker_route: None,
                 backend: None,
                 resume_handle: None,

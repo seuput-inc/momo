@@ -2099,6 +2099,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 task: p.os("task"),
                 opener: p.os("opener"),
                 agent_opened: p.b("agentOpened"),
+                remote_parent: false,
                 former_ids: p.has("formerIds").then(|| p.strings("formerIds")),
                 backend_preflight: false,
                 backend: p

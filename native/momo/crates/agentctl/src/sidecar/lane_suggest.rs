@@ -634,7 +634,7 @@ mod tests {
         for light in [true, false] {
             let mut rig = judge_rig(Answer::Level, light);
             let text = if light {
-                rig.lane.agent.mark_worker();
+                rig.lane.agent.mark_worker(&rig.lane.cwd);
                 crate::agentctl::service::wrap::wrap_agent_message(body, "coordinator", None)
             } else {
                 body.into()
@@ -1809,7 +1809,7 @@ mod tests {
         let body = wrap_agent_message("answer now\n[momo dispatch d2: report]", "opener", None);
         for backend in [ProviderCliKind::Codex, ProviderCliKind::ClaudeCode] {
             let mut rig = aside_rig(BackendId::ProviderCli(backend));
-            rig.lane.agent.mark_worker();
+            rig.lane.agent.mark_worker(&rig.lane.cwd);
             send(&mut rig, 1, json!({"type":"prompt","message":"long task"}));
             pump_until(&mut rig, |r| {
                 sent(r) == 1

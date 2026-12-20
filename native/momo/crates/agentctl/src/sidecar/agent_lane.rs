@@ -3140,8 +3140,11 @@ impl AgentBackend {
     }
 
     // Issued before the adapter starts, even when the worker contract arrives later.
-    pub(super) fn prepare_scratch(&mut self) {
-        if self.scratch.is_none() {
+    pub(super) fn prepare_scratch(&mut self, cwd: &str) {
+        if self.scratch.is_none()
+            && !self.bot_folder(cwd)
+            && crate::agentctl::service::bot_host_mcp(cwd).is_none()
+        {
             match crate::agent::worker_scratch::Scratch::new() {
                 Ok(dir) => {
                     self.control_env
@@ -3155,8 +3158,8 @@ impl AgentBackend {
 
     /// Marks the chat a worker (`agent_control_worker`). A backend without an instruction channel gets the contract
     /// ahead of its prompts until one is delivered: its conversation keeps it from there on.
-    pub(super) fn mark_worker(&mut self) {
-        self.prepare_scratch();
+    pub(super) fn mark_worker(&mut self, cwd: &str) {
+        self.prepare_scratch(cwd);
         if !self.worker {
             self.worker = true;
             self.worker_contract_pending = !super::bot_rules::takes_instructions(self.backend);
@@ -4438,6 +4441,12 @@ impl AgentBackend {
             .unwrap_or_else(|| Arc::clone(crate::agent::ipc::shared_service().registry()))
     }
 
+    fn bot_folder(&self, cwd: &str) -> bool {
+        self.bot
+            .as_ref()
+            .is_some_and(|bot| crate::agentctl::runtime::same_bot_cwd(&bot.folder, cwd))
+    }
+
     pub(super) fn build_spec(&self, tab: &str, cwd: &str) -> SessionSpec {
         let mut spec = SessionSpec::new(tab, PathBuf::from(cwd));
         spec.hosted = true;
@@ -4468,17 +4477,18 @@ impl AgentBackend {
             spec.initial_history.clone_from(&self.handoff_history);
         }
         spec.env.clone_from(&self.control_env);
-        spec.worker_scratch.clone_from(&self.scratch);
         spec.isolated_env = self.own_isolated_env();
         spec.api_config = self.own_api_config();
         // The MCP servers the person installed and signed in to in Momo (`agent::user_mcp`), in a bot's folder only the
         // ones its owner allows; each backend reads them when it launches, so a sign-in made since counts.
         let bot_scope = crate::agentctl::service::bot_host_mcp(cwd);
-        spec.bot_coordinator = bot_scope.is_some()
-            || self
-                .bot
-                .as_ref()
-                .is_some_and(|bot| crate::agentctl::runtime::same_bot_cwd(&bot.folder, cwd));
+        spec.bot_coordinator = bot_scope.is_some() || self.bot_folder(cwd);
+        // A worker can acquire bot context after the lane opened.
+        if spec.bot_coordinator {
+            spec.env.remove(crate::agent::worker_scratch::ENV);
+        } else {
+            spec.worker_scratch.clone_from(&self.scratch);
+        }
         spec.user_mcp = Some(UserMcpSource {
             root: self.mcp_root.clone(),
             allowed: bot_scope.flatten(),
@@ -6308,7 +6318,7 @@ impl AgentBackend {
                 if !self.worker {
                     self.plain_worker = parsed["worktree"] == false;
                 }
-                self.mark_worker();
+                self.mark_worker(cwd);
                 Ok(DispatchOutcome::Immediate(json!({
                     "id": req_id,
                     "type": "response",
@@ -7581,7 +7591,7 @@ mod tests {
             assert!(sent * 10 < bytes * 9, "{expected:?}: {sent}/{bytes} bytes");
         }
         lane.judge.role = None;
-        lane.mark_worker();
+        lane.mark_worker("/repo");
         lane.choose_turn_options(&Value::Null, &mut input);
         assert_eq!(input.tool_role, Role::Worker);
     }
@@ -7722,7 +7732,7 @@ mod tests {
         );
         agent.accounts_override = Some(registry);
         let mut agent = agent.with_account(Some("fixture".into()), None, BTreeMap::new());
-        agent.mark_worker();
+        agent.mark_worker("/repo");
         for (role, tools, prompt, expected) in [
             ("design", Role::Worker, "evaluate this layout", "high"),
             ("worker", Role::Worker, "check the result", "low"),
@@ -8634,7 +8644,7 @@ mod tests {
             None,
             None,
         );
-        lane.mark_worker();
+        lane.mark_worker("/repo");
         let old = lane.build_spec("t", "/repo");
         let dir = PathBuf::from(&old.env[crate::agent::worker_scratch::ENV]);
         lane.begin_new_session().unwrap();
@@ -8644,6 +8654,29 @@ mod tests {
         assert!(dir.exists());
         drop(old);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn worker_scratch_never_reaches_a_bot_coordinator() {
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            None,
+            None,
+            None,
+        );
+        lane.mark_worker("/repo");
+        lane.bot = Some(super::super::bot_rules::BotRules {
+            name: "Ada".into(),
+            folder: "/bot".into(),
+            first_run: false,
+        });
+        let spec = lane.build_spec("tab", "/bot");
+        assert!(spec.bot_coordinator);
+        assert!(spec.worker_scratch.is_none());
+        assert!(!spec.env.contains_key(crate::agent::worker_scratch::ENV));
+        lane.begin_new_session().unwrap();
+        lane.mark_worker("/bot");
+        assert!(lane.scratch.is_none());
     }
 
     #[test]
@@ -8659,17 +8692,17 @@ mod tests {
         let mut lane = new();
         let key = "MOMO_SCRATCH_DIR";
         assert!(!lane.build_spec("tab", "/repo").env.contains_key(key));
-        lane.mark_worker();
+        lane.mark_worker("/repo");
         let path = PathBuf::from(&lane.build_spec("tab", "/repo").env[key]);
         assert!(path.is_absolute() && path.is_dir());
         std::fs::create_dir_all(path.join("copy/project")).unwrap();
-        lane.mark_worker();
+        lane.mark_worker("/repo");
         assert_eq!(
             PathBuf::from(&lane.build_spec("tab", "/repo").env[key]),
             path
         );
         let mut sibling = new();
-        sibling.mark_worker();
+        sibling.mark_worker("/repo");
         let other = PathBuf::from(&sibling.build_spec("tab", "/repo").env[key]);
         assert_ne!(path, other);
         drop(lane);
@@ -8694,7 +8727,7 @@ mod tests {
                 .insert(key.into(), "/app/accounts/profile".into());
             for worker in [false, true] {
                 if worker {
-                    lane.mark_worker();
+                    lane.mark_worker("/repo");
                 }
                 let spec = lane.build_spec("t", "/repo");
                 assert_eq!(spec.env, lane.control_env);
@@ -8726,7 +8759,7 @@ mod tests {
             lane.control_env
                 .insert("MOMO_CLI_COMMAND".into(), "momo".into());
             let chat = lane.standing_instructions().unwrap();
-            lane.mark_worker();
+            lane.mark_worker("/repo");
             let worker = lane.standing_instructions().unwrap();
             lane.worker = false;
             lane.bot = Some(super::super::bot_rules::BotRules {
@@ -10076,7 +10109,7 @@ the task"
         let claude = BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode);
         let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
         let mut backend = AgentBackend::new(claude, None, None, None);
-        backend.mark_worker();
+        backend.mark_worker("/repo");
         backend.adopt_handle(ResumeHandle::new(claude, "claude-1"));
         assert_eq!(
             backend.prompt_text("go".into()),
@@ -10177,7 +10210,7 @@ the task"
     fn an_idle_antigravity_worker_survives_a_restart_before_its_first_turn() {
         let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
         let mut backend = AgentBackend::new(agy, None, None, None);
-        backend.mark_worker();
+        backend.mark_worker("/repo");
         let saved = backend
             .take_changed_handle()
             .expect("the pool saves the mark");
@@ -13942,7 +13975,7 @@ the task"
                 lane.configure_open_approval(None, None);
                 let value = saved.unwrap_or("yolo");
                 let expected = ApprovalMode::from_setting_value(value).unwrap();
-                lane.mark_worker();
+                lane.mark_worker("/repo");
                 assert_eq!(lane.approval_setting_value(), value);
                 assert_eq!(lane.build_spec("worker", "/repo").approval_mode, expected);
                 assert_eq!(

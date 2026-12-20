@@ -668,17 +668,27 @@ async fn acquire_or_join(
         tab: format!("hosted-{id}"),
         cwd,
         kind,
-        fresh,
         title: title.map(|(text, _)| text),
         session_path: file,
         defer_start: true,
         backend,
         account_id,
         resume_handle,
-        worker_route: params.get("workerRoute").filter(|_| fresh).cloned(),
-        ..Default::default()
+        ..launch_options(params, fresh)
     };
     acquire_target(ctx, args, restored.as_ref(), path, link).await
+}
+
+fn launch_options(params: &Value, fresh: bool) -> Acquire {
+    // Older peers send just the route. A parent on a peer has no local session
+    // id, but the host needs to prepare scratch before the first adapter starts.
+    let worker_route = params.get("workerRoute").filter(|_| fresh).cloned();
+    Acquire {
+        fresh,
+        remote_parent: fresh && (params["workerScratch"] == true || worker_route.is_some()),
+        worker_route,
+        ..Default::default()
+    }
 }
 
 // The file may differ from the catalog reference used for the gate.
@@ -723,6 +733,7 @@ async fn open(
         .get("kind")
         .is_some_and(|v| v != "agent" && v != "chat")
         || params.get("fresh").is_some_and(|v| !v.is_boolean())
+        || params.get("workerScratch").is_some_and(|v| !v.is_boolean())
         || params
             .get("cwd")
             .is_some_and(|v| v.as_str().is_none_or(|s| s.contains('\0')))
@@ -1870,6 +1881,53 @@ pub(crate) async fn test_close() {
 mod tests {
     use super::*;
     use crate::remote::devices::routes::Loopback;
+
+    #[tokio::test]
+    async fn paired_worker_scratch_precedes_the_worker_command_without_a_local_opener() {
+        let instance = remote::next_id();
+        crate::hub::open_local(
+            &super::super::KIND,
+            instance,
+            &json!({}),
+            crate::hub::Local {
+                ask: |_, q, item| {
+                    if q == "spawn" {
+                        let worker = item["tab"] != "person" && item["fresh"] == true;
+                        assert_eq!(item["parentUnknown"], worker, "{item}");
+                        assert!(item["parentSession"].is_null());
+                        assert_eq!(item["agentOpened"], false);
+                    }
+                    Box::pin(async { Ok(json!(false)) })
+                },
+                push: |_, _| {},
+            },
+        )
+        .unwrap();
+        let ctx = super::super::ctx_of(instance).unwrap();
+        for (tab, params) in [
+            ("person", json!({})),
+            ("worker", json!({"workerRoute":{"role":"worker","slot":0}})),
+            (
+                "throwaway",
+                json!({"workerRoute":{"role":"worker","slot":1,"nature":"light"}}),
+            ),
+            ("explicit", json!({"workerScratch":true})),
+            (
+                "restore",
+                json!({"workerScratch":true,"workerRoute":{"slot":2}}),
+            ),
+        ] {
+            let args = Acquire {
+                win: HOST,
+                tab: tab.into(),
+                kind: "agent".into(),
+                defer_start: true,
+                ..launch_options(&params, tab != "restore")
+            };
+            assert!(ctx.acquire(args, None).await.unwrap().0);
+        }
+        super::super::close(instance);
+    }
 
     #[tokio::test]
     async fn late_window_owner_is_joined_and_other_acquire_failures_never_point_to_a_tab() {

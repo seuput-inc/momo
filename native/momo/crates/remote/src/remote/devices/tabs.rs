@@ -754,6 +754,8 @@ struct OpenParams {
     kind: String,
     fresh: bool,
     #[serde(default)]
+    agent_opened: bool,
+    #[serde(default)]
     backend: Option<Value>,
     #[serde(default)]
     resume_handle: Option<Value>,
@@ -864,6 +866,7 @@ impl super::Devices {
             cwd: field("cwd")?.to_owned(),
             kind: field("kind")?.to_owned(),
             fresh: spawn["fresh"] == true,
+            agent_opened: spawn["agentOpened"] == true && spawn["restorePending"] != true,
             backend,
             resume_handle,
             session_title: saved.get("sessionTitle").cloned(),
@@ -946,6 +949,7 @@ fn attach(
         cwd: params.cwd,
         kind: params.kind,
         fresh: params.fresh,
+        agent_opened: params.agent_opened,
         worker_route: params.worker_route,
         backend: params.backend,
         resume_handle: params.resume_handle,

@@ -44,6 +44,8 @@ pub(super) struct Acquire {
     pub device: Option<String>,
     pub task: Option<String>,
     pub opener: Option<String>,
+    /// A worker's parent lives on the requesting peer. No local opener or setup grant.
+    pub remote_parent: bool,
     /// An agent or a rule opens the tab, not the person (`Entry::agent_opened`).
     pub agent_opened: bool,
     pub former_ids: Option<Vec<String>>,
@@ -1001,7 +1003,7 @@ impl Ctx {
                         json!({
                             "tab": tab, "entry": reservation, "win": args.win, "cwd": args.cwd, "kind": args.kind, "fresh": args.fresh,
                             "device": args.device, "sessionPath": args.session_path, "worktree": args.worktree,
-                            "parentUnknown": parent.is_none() && (args.opener.is_some() || restored.is_some_and(|r| !r["openedBy"].is_null())), "parentSession": parent,
+                            "parentUnknown": parent.is_none() && (args.remote_parent || args.opener.is_some() || restored.is_some_and(|r| !r["openedBy"].is_null())), "parentSession": parent,
                             "restorePending": restored.is_some() && args.session_path.is_none(),
                             "botChat": args.bot_chat,
                             "restoredBotId": restored.and_then(|r| r.get("botChatId")),

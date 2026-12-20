@@ -6853,6 +6853,43 @@ url = "http://127.0.0.1:9/mcp"
         (asked, seen)
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "runs the installed codex app-server against a loopback model"]
+    async fn real_codex_worker_scratch_reaches_exec_command() {
+        use crate::agent::worker_scratch::{ENV, Scratch};
+        let (port, _, script) = scripted_model(false).await;
+        let home = loopback_home(port);
+        let adapter = CodexCliAdapter::with_binary(installed_codex());
+        let mut spec = SessionSpec::new("tab-scratch", home.project.clone());
+        spec.hosted = true;
+        spec.env = home.env.clone();
+        let scratch = Arc::new(Scratch::new().unwrap());
+        spec.env.insert(ENV.into(), scratch.path());
+        spec.worker_scratch = Some(scratch.clone());
+        let mut session = adapter.start(spec).await.unwrap();
+        let mut events = session.take_events().unwrap();
+        let command = if cfg!(windows) {
+            r#"[IO.File]::WriteAllText((Join-Path $PWD 'observed'), $env:MOMO_SCRATCH_DIR)"#
+        } else {
+            r#"printf '%s' "$MOMO_SCRATCH_DIR" > observed"#
+        };
+        script.lock().unwrap().push_back((command.into(), false));
+        let (_, seen) = ask_turn(
+            &adapter,
+            &session,
+            &mut events,
+            "fixture",
+            Some(ApprovalDecision::AllowOnce),
+        )
+        .await;
+        adapter.stop(&mut session).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.project.join("observed")).ok(),
+            Some(scratch.path()),
+            "{seen:?}"
+        );
+    }
+
     /// Ask on the installed CLI's `app-server`: the thread opens and cold-resumes under
     /// on-request with the person as reviewer, a declined escalation does not run, an approved
     /// one runs.

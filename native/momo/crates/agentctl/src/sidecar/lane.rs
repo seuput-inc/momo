@@ -1527,8 +1527,6 @@ impl Lane {
             events,
             open_reply: Some(open_reply),
             applied: params.seq,
-            cwd: params.cwd,
-            bot_launch,
             event_filter: params.event_filter,
             bridge_enabled: params.bridge,
             ledger_file: params.ledger_file,
@@ -1630,11 +1628,12 @@ impl Lane {
                 }
                 agent =
                     agent.with_account(params.account_id, params.sub_provider, params.isolated_env);
-                if params.worker_scratch || paired_worker || agent.worker {
-                    agent.prepare_scratch();
-                }
-                if params.resume_worker && !is_omp {
-                    agent.mark_worker();
+                if bot_launch.is_none() {
+                    if params.resume_worker && !is_omp {
+                        agent.mark_worker(&params.cwd);
+                    } else if params.worker_scratch || paired_worker || agent.worker {
+                        agent.prepare_scratch(&params.cwd);
+                    }
                 }
                 if let Some(speed) = params.speed {
                     agent = agent.with_speed(speed);
@@ -1671,6 +1670,8 @@ impl Lane {
                 }
                 agent
             },
+            cwd: params.cwd,
+            bot_launch,
             rewrite: None,
             suggest: super::suggest::Suggest {
                 enabled: params.suggestions.unwrap_or(true),
