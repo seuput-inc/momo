@@ -1942,19 +1942,13 @@ html[data-input="touch"] [data-update-notice] {
 	padding-block: var(--sc-space-0-5) var(--sc-space-1);
 }
 
-/* Work card: one frame. The head, the row of facts, the agents and notes, the outcome, the replay strip and, opened,
-   the steps all live inside it; spacing separates them, never a rule. A run that ended with a failed check or
-   command (or failed outright) edges the frame in danger. */
-/* Lines, not boxes (#48, sheets A1/A2): a work card draws no box, fill or border of its own. A settled turn is one
-   line of type (its mark, "Worked for 4m 12s", a short hairline, what it did, the step toggle); a running turn is its
-   title line over one 1 px hairline spine that holds its steps, the live mark in `--sc-working`. A failure says itself
-   in its mark and its verdict block, not in a frame. */
+/* The summary, live stage and timeline share one frame. */
 .omp-execution-group {
 	margin: var(--sc-space-1) 0 var(--sc-space-2);
 }
 
 .omp-execution-group > .omp-live-step > .omp-work-head {
-	padding-inline: 0;
+	padding-inline: var(--sc-space-3);
 }
 
 /* A settled turn is one line at every width (sheets A1, B1, C1): its mark, what it was, a short hairline, what it did
@@ -1964,8 +1958,8 @@ html[data-input="touch"] [data-update-notice] {
 	grid-template-columns: var(--sc-icon-sm) minmax(0, max-content) minmax(0, 1fr);
 	align-items: center;
 	column-gap: var(--sc-space-2);
-	min-height: var(--sc-control-sm);
-	padding-block: 0;
+	min-height: var(--sc-control-md);
+	padding-block: var(--sc-space-1);
 }
 
 .omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head > .omp-work-status {
@@ -2084,6 +2078,11 @@ html[data-input="touch"]
 		overflow: hidden;
 		clip-path: inset(50%);
 	}
+	/* On a phone the counts can use the head's reserved second line when no step detail needs it. */
+	.omp-execution-group .omp-work-sub[data-counts]::before {
+		content: attr(data-counts);
+		font-size: var(--sc-font-xs);
+	}
 }
 
 /* A running turn's agents and its live command are lines on the spine: no fill, no frame, no pill. */
@@ -2146,10 +2145,10 @@ html[data-input="touch"]
 	background: var(--sc-working);
 }
 
-/* A running turn's steps hang on one hairline spine under its mark: no fill, no frame, no pill. */
+/* A running turn's agent lanes and notes share a spine above the preview. */
 .omp-execution-group[data-state="running"]
 	> .omp-live-step
-	> :is(.omp-work-map, .omp-children-at-work, .omp-work-notes, .omp-work-stage-shell, .omp-live-work-strip) {
+	> :is(.omp-work-map, .omp-children-at-work, .omp-work-notes, .omp-live-work-strip) {
 	margin-inline-start: calc(var(--sc-icon-sm) / 2);
 	padding-inline-start: var(--sc-space-3);
 	border-inline-start: var(--sc-hairline) solid var(--sc-line-strong);
@@ -2161,7 +2160,7 @@ html[data-input="touch"]
 }
 
 .omp-execution-group .omp-work-frame[data-incoming] {
-	background: var(--sc-surface-canvas);
+	background: var(--sc-surface-elevated);
 }
 
 /* What a settled turn did reads as words, not chips; only a failure's verdict block keeps its ground. */
@@ -2329,12 +2328,73 @@ html[data-input="touch"]
 	margin-inline-start: 0;
 }
 
-/* The opened steps sit inside the card on a quiet code well. */
-/* The opened steps hang on the same hairline spine as a running turn's, on the page itself. */
+/* The steps share a single list. An open row keeps its heading and detail on the same ground. */
 .omp-execution-group-body {
-	margin: 0 0 0 calc(var(--sc-icon-sm) / 2);
-	border-inline-start: var(--sc-hairline) solid var(--sc-line-strong);
-	padding: var(--sc-space-1) 0 var(--sc-space-1) var(--sc-space-3);
+	padding: var(--sc-space-1);
+	border-top: var(--sc-hairline) solid var(--sc-line);
+}
+
+.omp-execution-group-body .omp-process-group::before {
+	content: "";
+	position: absolute;
+	inset-block: var(--sc-space-4);
+	inset-inline-start: calc(var(--sc-space-2) + var(--sc-icon-sm) / 2);
+	width: var(--sc-hairline);
+	background: var(--sc-line);
+	pointer-events: none;
+}
+
+.omp-execution-group-body :is(.omp-tool-status-icon, .omp-thinking-icon) {
+	position: relative;
+	border-radius: 50%;
+	background: var(--sc-surface-elevated);
+	box-shadow: 0 0 0 var(--sc-space-1) var(--sc-surface-elevated);
+}
+
+.omp-transcript-editorial .omp-execution-group-body .omp-thinking-block {
+	margin: 0;
+}
+
+.omp-execution-group-body .omp-thinking-header > svg:last-child {
+	margin-inline-start: auto;
+	opacity: 1;
+}
+
+.omp-execution-group-body .omp-thinking-body {
+	padding: var(--sc-space-1) var(--sc-space-2) var(--sc-space-2) calc(var(--sc-icon-sm) + var(--sc-space-4));
+}
+
+.omp-execution-group-body:empty {
+	display: none;
+}
+
+.omp-execution-group-body :is(.omp-tool-header, .omp-thinking-header, .omp-thinking-block--pulse, .omp-routed-skill) {
+	gap: var(--sc-space-2);
+	min-height: var(--sc-control-md);
+	padding-inline: var(--sc-space-2);
+}
+
+.omp-execution-group-body :is(.omp-tool-card, .omp-step-group, .omp-read-group):has(> .omp-tool-header[aria-expanded="true"]) {
+	border-radius: var(--sc-radius-md);
+	background: var(--sc-surface-canvas);
+}
+
+.omp-execution-group-body .omp-tool-header[aria-expanded="true"] .omp-tool-status-icon {
+	background: var(--sc-surface-canvas);
+	box-shadow: none;
+}
+
+.omp-execution-group-body .omp-tool-body {
+	margin-inline-end: var(--sc-space-2);
+}
+
+.omp-tool-field {
+	min-height: var(--sc-control-md);
+	padding: var(--sc-space-1) var(--sc-space-1-5);
+}
+
+html[data-input="touch"] :is(.omp-tool-field, .omp-execution-group-body :is(.omp-tool-header, .omp-thinking-header)) {
+	min-height: var(--sc-row-touch);
 }
 
 /* Reduce nested border stacking inside a work card's steps or live stage. */

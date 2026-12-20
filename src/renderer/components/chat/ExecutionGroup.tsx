@@ -1,5 +1,5 @@
 import { BookOpen, Brain, ChevronRight, type LucideIcon } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentPropsWithRef, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { checkKind, commandProgram } from "../../../../resources/gui-bridge/command-verdict-core";
 import { formatChatDuration } from "../../../shared/chat/duration";
 import { toolRunSentence } from "../../../shared/chat/tool-run-sentence";
@@ -19,7 +19,7 @@ import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { Collapse, CopyButton } from "../common";
+import { Badge, Card, Collapse, CopyButton } from "../common";
 import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer";
 import { getToolActivity } from "../tools/index";
 import type { WorkTurn } from "./chat-stream-utils";
@@ -51,6 +51,7 @@ interface ExecutionGroupProps {
 	toolCallIds: readonly string[];
 	/** The group's reasoning is streaming right now (live step preview). */
 	thinkingLive?: boolean;
+	hasReasoning?: boolean;
 	/** Timestamp of stock's empty aborted reply after this group. */
 	stoppedAt?: number;
 	todoSnapshots?: readonly TodoSnapshot[];
@@ -108,6 +109,19 @@ function rememberTurnGoal(key: string, goal: string): void {
 	if (turnGoals.size > 512) turnGoals.delete(turnGoals.keys().next().value ?? "");
 }
 
+export function WorkFrame({ className, ...props }: ComponentPropsWithRef<"section">) {
+	return (
+		<Card
+			as="section"
+			padding="none"
+			radius="lg"
+			surface="elevated"
+			className={cx("omp-execution-group min-w-0 overflow-clip", className)}
+			{...props}
+		/>
+	);
+}
+
 export function ExecutionGroup({
 	children,
 	className,
@@ -119,6 +133,7 @@ export function ExecutionGroup({
 	stepCount,
 	toolCallIds,
 	thinkingLive = false,
+	hasReasoning,
 	stoppedAt,
 	todoSnapshots,
 	notes,
@@ -408,6 +423,7 @@ export function ExecutionGroup({
 		if (runSentence) shownParts.push({ label: runSentence });
 		if (!shownParts.length) shownParts.push({ label: t("chat.work.stepCount", { total: totalSteps, plural }) });
 	}
+	if (hasReasoning && toolCount) shownParts.unshift({ label: t("chat.work.thinking") });
 	const commandFailures = verdict.failedCommands.filter(command => !checkKind(command.command));
 	// A failure whose call said nothing is named by that call, so the chip never reads a bare "Error".
 	const failedCall = verdict.error?.cause
@@ -449,6 +465,7 @@ export function ExecutionGroup({
 	const toggleDuration = headline === turnStatus ? null : duration;
 	const lanes = new Set(agents.map(agent => agent.id));
 	const shownNotes = notes?.filter(note => !settlesLanesOnly(note, lanes));
+	const counts = shownParts.map(part => part.label).join(" · ");
 	const header = (
 		// controls-ok: the omp-execution-group-header class draws the whole control
 		<button
@@ -463,7 +480,7 @@ export function ExecutionGroup({
 			onClick={() => onExpandedChange(!expanded)}
 			type="button"
 			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
-			aria-label={`${[toggleDuration, shownParts.map(part => part.label).join(" · ")].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
+			aria-label={`${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
 		>
 			{/* One line of whole parts — the run's time first, where the live clock stood, then the
 			    facts, then the meter. A card too narrow for them all drops whole parts from the end
@@ -808,14 +825,15 @@ export function ExecutionGroup({
 	const findings = hasFindings ? <WorkMetrics facts={metrics} /> : null;
 
 	return (
-		<section
-			className={cx("omp-execution-group", className)}
+		<WorkFrame
+			className={className}
 			data-state={state}
 			data-verdict={mark === "failed" ? mark : undefined}
 			ref={sectionRef}
 		>
 			<LiveStepPeek
 				mark={mark}
+				compactCounts={toolCount ? counts : undefined}
 				summaryRow={
 					hasFindings ? (
 						<>
@@ -843,10 +861,10 @@ export function ExecutionGroup({
 						{routedSkills?.map(name => (
 							<div
 								key={name}
-								className="flex min-w-0 items-center gap-2 py-1 text-sc-sm text-(--sc-text-secondary)"
+								className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
 							>
 								<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
-								<span className="shrink-0">{t("chat.work.routedSkill")}</span>
+								<Badge>{t("chat.work.routedSkill")}</Badge>
 								<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">· {name}</span>
 							</div>
 						))}
@@ -854,6 +872,6 @@ export function ExecutionGroup({
 					</div>
 				</StepRevealContext.Provider>
 			</Collapse>
-		</section>
+		</WorkFrame>
 	);
 }

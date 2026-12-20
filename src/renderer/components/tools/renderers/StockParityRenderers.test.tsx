@@ -3,7 +3,7 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
-import { getToolHeader, getToolRenderer } from "../index";
+import { getToolHeader, getToolRenderer, preloadFileChangeRenderers } from "../index";
 import { AstGrepRenderer } from "./AstGrepRenderer";
 import { WaitRenderer } from "./CoordinationRenderer";
 import { EditRenderer } from "./EditRenderer";
@@ -66,19 +66,85 @@ describe("generic renderer (stock tools/default-renderer.ts)", () => {
 		expect(treeText()).toEqual(["rewound: true", "report: {1}", "lines: 3"]);
 	});
 
-	it("says (no output) for an empty result and folds details", async () => {
+	it("omits an empty result but keeps folded details", async () => {
 		await mount(
 			<GenericRenderer
 				args={{}}
 				result={{ content: [{ type: "text", text: "" }], details: { skill: "release", meta: {} } }}
 			/>,
 		);
-		expect(container.textContent).toContain("(no output)");
+		expect(container.textContent).not.toContain("(no output)");
+		expect(container.textContent).not.toContain("Result");
 		const details = container.querySelector("details");
 		expect(details?.hasAttribute("open")).toBe(false);
 		expect(details?.textContent).toContain("skill");
 		// `meta` is the spill wrapper's record, restated as a notice, never a row.
 		expect(details?.textContent).not.toContain("meta");
+	});
+
+	it("keeps the full path available and folds each multiline value independently", async () => {
+		const path = `C:\\${"folder\\".repeat(30)}MEMORY.md`;
+		await mount(
+			<GenericRenderer
+				args={{ Path: path, Replacement: "new\ntext", Target: "old\ntext" }}
+				isPartial
+				partialResult={{ content: [] }}
+				result={null}
+			/>,
+		);
+		expect(container.querySelector("[data-path-text]")?.getAttribute("title")).toBe(path);
+		expect(container.querySelector("[data-path-text]")?.textContent).toBe(path);
+		expect(container.querySelector('button[aria-label="Copy path"]')).toBeTruthy();
+		expect(container.textContent).not.toContain("Partial result");
+		expect(container.textContent).not.toContain("(no output)");
+		const [first, second] = container.querySelectorAll<HTMLButtonElement>("dt button");
+		expect(first?.textContent).toContain("Replacement");
+		expect(second?.textContent).toContain("Target");
+		expect(container.querySelector("pre")).toBeNull();
+		await act(async () => first?.click());
+		expect(first?.getAttribute("aria-expanded")).toBe("true");
+		expect(first?.textContent).toContain("Collapse");
+		expect(second?.getAttribute("aria-expanded")).toBe("false");
+		expect(container.querySelector("pre")?.textContent).toBe("new\ntext");
+		await act(async () => first?.click());
+		expect(first?.getAttribute("aria-expanded")).toBe("false");
+	});
+
+	it("shows an ACP deletion with the remaining arguments and the provider error", async () => {
+		const args = { path: "/repo/src/a.ts", target: "remove me", replacement: "", line: 4 };
+		const name = "File src/a.ts";
+		expect(getToolHeader(name, args, "/repo")).toMatchObject({ path: "src/a.ts", labelKey: "tools.label.edit" });
+		expect(getToolRenderer("lookup", args)).toBe(GenericRenderer);
+		await preloadFileChangeRenderers();
+		const Renderer = getToolRenderer(name, args);
+		await mount(<Renderer args={args} result={{ content: [{ type: "text", text: "File changed" }] }} isError />);
+		expect(container.querySelector(".omp-tool-diff-well")?.textContent).toContain("remove me");
+		expect(container.querySelector("dl")?.textContent).toBe("line4");
+		expect(container.textContent).toContain("File changed");
+		expect(container.textContent).toContain("Failed");
+	});
+
+	it("shows partial text as it arrives", async () => {
+		await mount(
+			<GenericRenderer
+				args={{}}
+				result={null}
+				isPartial
+				partialResult={{ content: [{ type: "text", text: "progress" }] }}
+			/>,
+		);
+		expect(container.textContent).toContain("Partial result");
+		expect(container.querySelector("pre")?.textContent).toBe("progress");
+	});
+
+	it("keeps a failure visible even without a message", async () => {
+		await mount(<GenericRenderer args={{}} result={{ content: [] }} isError />);
+		expect(container.textContent).toBe("Failed");
+	});
+
+	it("omits whitespace-only MCP output", async () => {
+		await mount(<McpRenderer args={{}} result={{ content: [{ type: "text", text: "  \n" }] }} />);
+		expect(container.textContent).toBe("");
 	});
 
 	it("restates a truncated result in the UI language", async () => {

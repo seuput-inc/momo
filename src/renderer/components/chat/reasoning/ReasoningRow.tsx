@@ -46,6 +46,8 @@ export interface ReasoningRowProps {
 	text?: string;
 	/** Render the live streaming buffer instead of `text`. */
 	live?: boolean;
+	/** The timeline names its active step alongside completed steps. */
+	liveLabel?: string;
 	/** Names the block in its tab (its message and place), so its open state outlives a remount. */
 	disclosureKey?: string;
 	/** Start and end (epoch ms or ISO) of the block, for "Thought for …". */
@@ -53,7 +55,7 @@ export interface ReasoningRowProps {
 	endTime?: number | string;
 }
 
-export function ReasoningRow({ text, live = false, disclosureKey, startTime, endTime }: ReasoningRowProps) {
+export function ReasoningRow({ text, live = false, liveLabel, disclosureKey, startTime, endTime }: ReasoningRowProps) {
 	const t = useT();
 	// Finalized rows must not subscribe to the live buffer: every delta would re-render every history row.
 	const streamingThinking = useMessagesStore(s => (live ? s.streamingThinking : ""));
@@ -137,7 +139,11 @@ export function ReasoningRow({ text, live = false, disclosureKey, startTime, end
 				{headline.kind === "reasoning" ? null : <span className="sr-only">{label}: </span>}
 				<Brain aria-hidden className="omp-thinking-icon size-(--sc-icon-sm) shrink-0" />
 				{isLive ? (
-					<LiveText className="omp-thinking-state min-w-0 truncate leading-relaxed" state="turn" text={label} />
+					<LiveText
+						className="omp-thinking-state min-w-0 truncate leading-relaxed"
+						state="turn"
+						text={liveLabel ?? label}
+					/>
 				) : (
 					<span className="omp-thinking-state min-w-0 truncate leading-relaxed transition-colors group-hover/reasoning:text-(--sc-text)">
 						{headline.kind === "thoughtFor"

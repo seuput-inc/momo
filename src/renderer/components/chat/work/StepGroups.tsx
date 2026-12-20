@@ -252,6 +252,7 @@ function useShownCuts(count: number, appendOnly: boolean): readonly number[] | n
 }
 
 interface Batch {
+	timeline: boolean;
 	messages: readonly AgentMessage[];
 	readTargets: ReadonlyMap<string, ReadGroupTarget | null> | undefined;
 	rows: StepRow[];
@@ -265,6 +266,7 @@ interface Batch {
 function useBatchRows(
 	messages: readonly AgentMessage[],
 	cuts: readonly number[] | null,
+	timeline: boolean,
 	readTargets: ReadonlyMap<string, ReadGroupTarget | null> | undefined,
 ): StepRow[] {
 	const cache = useRef<Map<number, Batch>>(new Map());
@@ -276,17 +278,18 @@ function useBatchRows(
 			const kept = cache.current.get(start);
 			const batch =
 				kept &&
+				kept.timeline === timeline &&
 				(cuts !== null || kept.readTargets === readTargets) &&
 				kept.messages.length === slice.length &&
 				kept.messages.every((message, at) => message === slice[at])
 					? kept
-					: { messages: slice, readTargets, rows: groupSteps(slice, readTargets) };
+					: { messages: slice, timeline, readTargets, rows: groupSteps(slice, readTargets, timeline) };
 			next.set(start, batch);
 			return batch.rows;
 		});
 		cache.current = next;
 		return rows;
-	}, [messages, cuts, readTargets]);
+	}, [messages, cuts, readTargets, timeline]);
 }
 
 /**
@@ -297,13 +300,15 @@ function useBatchRows(
 export const StepGroups = memo(function StepGroups({
 	messages,
 	appendOnly = false,
+	timeline = false,
 }: {
 	messages: readonly AgentMessage[];
 	/** A running card: rows already shown never regroup, later calls only add rows after them. */
 	appendOnly?: boolean;
+	timeline?: boolean;
 }) {
 	const readTargets = useMessagesStore(state => state.readTargets);
-	const rows = useBatchRows(messages, useShownCuts(messages.length, appendOnly), readTargets);
+	const rows = useBatchRows(messages, useShownCuts(messages.length, appendOnly), timeline, readTargets);
 	const stageCall = useStageCall();
 	const last = rows.at(-1);
 	const leaveLast = rows.length > 1 && last?.kind === "call" && last.key === stageCall;

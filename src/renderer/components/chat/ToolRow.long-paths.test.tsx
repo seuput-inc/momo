@@ -137,12 +137,31 @@ describe("tool rows with long text", () => {
 		expectClips(row("bash")?.querySelector(".omp-tool-summary"));
 	});
 
-	it("clips the live step's heading when a tool's name carries a path", async () => {
+	it("shows a provider file title once above the live arguments, retaining the step clock", async () => {
+		useSessionStore.setState({ cwd: "C:\\work" });
+		const args = { Path: "C:\\work\\MEMORY.md", Replacement: "new\ntext" };
+		await show(
+			[["file", entry("File MEMORY.md", args, { status: "running", result: undefined, endTime: null })]],
+			<LiveStepPeek thinkingLive={false} toolCallIds={["file"]} />,
+		);
+		expect(container.querySelector(".omp-work-narrative")?.textContent).toBe("File MEMORY.md");
+		const heading = container.querySelector(".omp-live-work-heading");
+		expect(heading?.textContent).toContain("Arguments");
+		expect(heading?.textContent).not.toContain("MEMORY.md");
+		expect(heading?.querySelector(".omp-work-clock")).toBeTruthy();
+		expect(container.querySelector("[data-path-text]")?.textContent).toBe(args.Path);
+	});
+
+	it("clips a long live step heading when the narrative states a distinct intent", async () => {
 		await show(
 			[
 				[
 					"live",
-					entry(PATH_NAMED_TOOL, { path: LONG_PATH }, { status: "running", result: undefined, endTime: null }),
+					entry(
+						PATH_NAMED_TOOL,
+						{ path: LONG_PATH },
+						{ intent: "Checking settings", status: "running", result: undefined, endTime: null },
+					),
 				],
 			],
 			<LiveStepPeek thinkingLive={false} toolCallIds={["live"]} />,

@@ -51,7 +51,14 @@ import { learningActivity } from "../../lib/learning-activity";
 import { GLOB_PREVIEW_PATHS, GREP_PREVIEW_MATCHES, PREVIEW_HEIGHT_MD, PREVIEW_SCROLL_SM } from "../../lib/preview";
 import { decodeXdevPayload, xdevDispatch, xdevInnerResult, xdevWriteTarget } from "../../lib/xdev";
 import { Skeleton } from "../common";
-import { acpFileTitlePath, editArgumentPaths, editArgumentSummary, hasUriScheme, projectPath } from "./edit-args";
+import {
+	acpFileTitlePath,
+	editArgumentPaths,
+	editArgumentSummary,
+	hasUriScheme,
+	projectPath,
+	replacementEdit,
+} from "./edit-args";
 import { AskRenderer } from "./renderers/AskRenderer";
 import { AstEditRenderer } from "./renderers/AstEditRenderer";
 import { BashRenderer } from "./renderers/BashRenderer";
@@ -223,6 +230,10 @@ const editBody = idleChunk(
 	() => import("./renderers/EditRenderer").then(module => module.EditRenderer),
 	(props: ToolRendererProps) => <FileChangePlaceholder {...props} />,
 );
+const replacementBody = idleChunk(
+	() => import("./renderers/EditRenderer").then(module => module.ReplacementRenderer),
+	(props: ToolRendererProps) => <FileChangePlaceholder {...props} />,
+);
 const writeBody = idleChunk(
 	() => import("./renderers/WriteRenderer").then(module => module.WriteRenderer),
 	(props: ToolRendererProps) => <WritePlaceholder {...props} />,
@@ -232,7 +243,7 @@ const WriteRenderer = writeBody.Component;
 
 /** Loads the file-change renderers; also run in the first idle moment after start. */
 export function preloadFileChangeRenderers(): Promise<unknown> {
-	return Promise.all([editBody.preload(), writeBody.preload()]);
+	return Promise.all([editBody.preload(), replacementBody.preload(), writeBody.preload()]);
 }
 
 function lazyRenderer(
@@ -484,6 +495,7 @@ export function A2uiWaitingRow(props: { callId: string; onSkip: () => void; rema
 
 export function getToolRenderer(name: string, args?: Record<string, unknown>): ComponentType<ToolRendererProps> {
 	if (Object.hasOwn(REGISTRY, name)) return REGISTRY[name];
+	if (args && replacementEdit(args, name)) return replacementBody.Component;
 	if (a2uiToolArgs(name, args)) return A2uiChatCard;
 	if (isAgentDesktopTool(name)) return AgentDesktopRenderer;
 	return name.startsWith(MCP_TOOL_NAME_PREFIX) ? McpRenderer : GenericRenderer;
@@ -737,6 +749,18 @@ export function getToolHeader(name: string, args: Record<string, unknown>, cwd =
 		);
 		return header;
 	}
+	const edit = replacementEdit(args, name);
+	if (edit) {
+		const path = projectPath(edit.path, cwd);
+		return {
+			...header,
+			icon: Pencil,
+			labelKey: "tools.label.edit",
+			activity: "edit",
+			path,
+			target: clipCardText(path),
+		};
+	}
 	const titledPath = acpFileTitlePath(name, cwd);
 	if (titledPath) return { ...header, tool: "File", path: titledPath, target: clipCardText(titledPath) };
 	if (FILE_TARGET_TOOLS[name]) {
@@ -777,6 +801,7 @@ export function getToolActivity(
 	args: Record<string, unknown>,
 ): { activity: ToolActivity; files: number } {
 	const device = name === "write" ? xdevWriteTarget(args) : undefined;
+	if (replacementEdit(args, name)) return { activity: "edit", files: 1 };
 	const activity = TOOL_META[device || name]?.activity ?? "other";
 	if (device || activity !== "edit") return { activity, files: 1 };
 	return { activity, files: Math.max(1, editArgumentPaths(args).length) };

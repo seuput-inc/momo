@@ -1,9 +1,10 @@
 import { ArrowRightLeft, FilePlus2, Pencil, Trash2 } from "lucide-react";
+import { useState } from "react";
 import { DiffView } from "../../../lib/diff";
 import { cx, headLines, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { PREVIEW_SCROLL_LG } from "../../../lib/preview";
-import { ErrorDetail } from "../../common";
+import { Collapse, CopyButton, DisclosureButton, ErrorDetail } from "../../common";
 import { unifiedDiffStats } from "../diff-stats";
 import {
 	asOp,
@@ -14,10 +15,12 @@ import {
 	editInputSections,
 	editRawInput,
 	editRecordDiff,
+	replacementEdit,
 } from "../edit-args";
 import { PathLink } from "../media/PathLink";
 import { BodyPathLink, DiffStatChip, ToolPathTarget, type ToolRendererProps } from "../ToolCard";
 import { DiagnosticsSection, diagnosticsCount, resultDiagnostics } from "./Diagnostics";
+import { GenericRenderer, ToolArgumentPath } from "./GenericRenderer";
 import { liveDiffProps } from "./live-diff";
 import { ToolSurface } from "./ToolTextPreview";
 import { asNonEmptyString, asNumber, asRecords, asString, ToolMutedNote } from "./tool-frame";
@@ -116,6 +119,43 @@ function EditDiff({ diff, path, livePreview }: { diff: string; path: string; liv
 				variant="chat"
 			/>
 		</ToolSurface>
+	);
+}
+
+/** Keep the complete path and provider result, but show the pair together as one change. */
+export function ReplacementRenderer(props: ToolRendererProps) {
+	const t = useT();
+	const [open, setOpen] = useState(true);
+	const edit = replacementEdit(props.args);
+	if (!edit) return <GenericRenderer {...props} />;
+	const diff = editRecordDiff({ old_text: edit.target, new_text: edit.replacement });
+	const rest = Object.fromEntries(Object.entries(props.args).filter(([name]) => !edit.keys.includes(name)));
+	return (
+		<div className="omp-tool-editor omp-tool-edit flex min-w-0 flex-col gap-1">
+			{!props.livePreview && (
+				<div className="flex min-w-0 items-center gap-1 pe-2">
+					<DisclosureButton
+						chevron="end"
+						className="omp-tool-field min-w-0 flex-1 rounded-(--sc-radius-sm) text-sc-xs hover:bg-(--sc-hover)"
+						open={open}
+						onToggle={() => setOpen(!open)}
+					>
+						<ToolArgumentPath path={edit.path} />
+						{diff && <DiffStatChip stats={unifiedDiffStats(diff)} />}
+					</DisclosureButton>
+					<CopyButton label={t("tools.generic.copyPath")} text={edit.path} />
+				</div>
+			)}
+			{diff &&
+				(props.livePreview ? (
+					<EditDiff diff={diff} path={edit.path} livePreview />
+				) : (
+					<Collapse open={open}>
+						<EditDiff diff={diff} path={edit.path} />
+					</Collapse>
+				))}
+			<GenericRenderer {...props} args={rest} />
+		</div>
 	);
 }
 

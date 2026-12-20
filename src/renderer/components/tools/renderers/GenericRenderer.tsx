@@ -1,12 +1,13 @@
+import { useState } from "react";
 import { extractImageDataUrl, resultDetails, resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
-import { ZoomableImage } from "../../common";
+import { Collapse, CopyButton, DisclosureButton, PathText, SectionLabel, ZoomableImage } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
 import { JsonTree, parseJsonOutput } from "./JsonTree";
 import { stripMetaTruncation, TruncationNote } from "./output-meta";
 import { ToolTextPreview } from "./ToolTextPreview";
-import { effectiveResultFallback, HIDDEN_TOOL_ARG_KEYS, ToolDetails, ToolSectionHeading } from "./tool-frame";
+import { effectiveResultFallback, HIDDEN_TOOL_ARG_KEYS, ToolDetails } from "./tool-frame";
 
 /** String past this length (or multiline) folds behind a disclosure row. */
 const INLINE_VALUE_MAX_CHARS = 120;
@@ -16,71 +17,106 @@ export function visibleToolArgs(args: Record<string, unknown>): Record<string, u
 	return Object.fromEntries(Object.entries(args).filter(([key]) => !HIDDEN_TOOL_ARG_KEYS[key]));
 }
 
-/**
- * One value in a key/value row. Primitives render inline (short) or behind a
- * disclosure (long/multiline); objects and arrays fold into a JSON tree.
- */
-function ValueView({ name, value }: { name: string; value: unknown }) {
-	const t = useT();
-	if (value == null || typeof value === "number" || typeof value === "boolean") {
-		return (
-			<span className="whitespace-pre-wrap break-words text-[var(--sc-text-muted)]">{String(value ?? "—")}</span>
-		);
-	}
-	if (typeof value === "string" && value.length <= INLINE_VALUE_MAX_CHARS && !value.includes("\n")) {
-		return <span className="whitespace-pre-wrap break-words text-[var(--sc-text-muted)]">{value}</span>;
-	}
+/** File arguments may use the provider's Path, file_path or filePath spelling. */
+const PATH_FIELD = /^(?:path|file|file_?path)$/i;
+
+export function ToolArgumentPath({ path }: { path: string }) {
 	return (
-		<details className="group/kv">
-			<summary className="cursor-pointer list-none text-[var(--sc-text-subtle)] transition-colors hover:text-[var(--sc-text)]">
-				<span className="select-none">{t("tools.generic.expand")}</span>
-				<span className="ml-1.5 tabular-nums opacity-70">
-					{Array.isArray(value)
-						? `[…] ${value.length}`
-						: typeof value === "object"
-							? `{…} ${Object.keys(value).length}`
-							: ""}
-				</span>
-			</summary>
-			<div className="mt-1">
-				{typeof value === "string" ? (
-					<ToolTextPreview text={value} />
-				) : (
-					<JsonTree hideRootKeys={false} label={name} value={value} />
-				)}
-			</div>
-		</details>
+		<PathText path={path} tail={10} className="flex-1 [&>span:last-child]:truncate [&>span:last-child]:max-w-full" />
 	);
 }
 
-/** Object payload as key/value rows. */
-export function KeyValueView({ value }: { value: Record<string, unknown> }) {
-	const entries = Object.entries(value);
-	if (entries.length === 0) return <span className="text-[var(--sc-text-subtle)]">—</span>;
+function ArgumentRow({ name, value, edit }: { name: string; value: unknown; edit: boolean }) {
+	const t = useT();
+	const [open, setOpen] = useState(false);
+	const path = typeof value === "string" && value.length > 0 && !value.includes("\n") && PATH_FIELD.test(name);
+	const label = path
+		? t("tools.generic.path")
+		: edit && name.toLowerCase() === "target"
+			? t("tools.generic.target")
+			: edit && name.toLowerCase() === "replacement"
+				? t("tools.generic.replacement")
+				: name;
+	const fold =
+		typeof value === "string"
+			? !path && (value.length > INLINE_VALUE_MAX_CHARS || value.includes("\n"))
+			: value != null && typeof value === "object";
+	if (fold) {
+		return (
+			<div>
+				<dt>
+					<DisclosureButton
+						chevron="end"
+						className="omp-tool-field rounded-(--sc-radius-sm) font-medium hover:bg-(--sc-hover)"
+						open={open}
+						onToggle={() => setOpen(!open)}
+					>
+						<span className="min-w-0 truncate" title={name}>
+							{label}
+						</span>
+						<span className="ms-auto shrink-0 rounded-(--sc-radius-sm) bg-(--sc-hover) px-2 py-0.5 font-normal text-(--sc-text-secondary) tabular-nums">
+							{Array.isArray(value)
+								? `[…] ${value.length} · `
+								: value != null && typeof value === "object"
+									? `{…} ${Object.keys(value).length} · `
+									: ""}
+							{t(open ? "tools.generic.collapse" : "tools.generic.expand")}
+						</span>
+					</DisclosureButton>
+				</dt>
+				<dd>
+					<Collapse open={open}>
+						<div className="min-w-0 pb-2">
+							{typeof value === "string" ? (
+								<ToolTextPreview text={value} />
+							) : (
+								<JsonTree hideRootKeys={false} label={label} value={value} />
+							)}
+						</div>
+					</Collapse>
+				</dd>
+			</div>
+		);
+	}
 	return (
-		<div className="flex flex-col gap-0.5 font-mono text-omp-sm leading-[1.45]">
-			{entries.map(([key, val]) => (
-				<div key={key} className="flex items-start gap-2">
-					<span className="shrink-0 select-none text-[var(--sc-text-subtle)]">{key}</span>
-					<span className="shrink-0 select-none text-[var(--sc-line-strong)]">·</span>
-					<span className="min-w-0 flex-1">
-						<ValueView name={key} value={val} />
+		<div className="omp-tool-field flex items-center gap-2">
+			<dt className="w-24 max-w-[35%] shrink-0 wrap-anywhere font-medium" title={name}>
+				{label}
+			</dt>
+			<dd className="flex min-w-0 flex-1 items-center gap-1">
+				{path ? (
+					<>
+						<ToolArgumentPath path={value} />
+						<CopyButton label={t("tools.generic.copyPath")} text={value} />
+					</>
+				) : (
+					<span className="min-w-0 font-mono whitespace-pre-wrap wrap-anywhere text-(--sc-text-muted)">
+						{String(value ?? "—")}
 					</span>
-				</div>
-			))}
+				)}
+			</dd>
 		</div>
 	);
 }
 
-/**
- * A tool's text output as stock's default renderer shows it: `(no output)`
- * when empty, the error text on failure, a JSON tree when the text parses as
- * an object or array, markdown when the caller opts in, else plain/ANSI text.
- */
+export function KeyValueView({ value, label }: { value: Record<string, unknown>; label?: string }) {
+	// Only the paired edit fields have these meanings. A lone target can be anything.
+	const edit =
+		(typeof value.Target === "string" && typeof value.Replacement === "string") ||
+		(typeof value.target === "string" && typeof value.replacement === "string");
+	return (
+		<dl aria-label={label} className="min-w-0 divide-y divide-(--sc-line) text-sc-xs text-(--sc-text-secondary)">
+			{Object.entries(value).map(([name, item]) => (
+				<ArgumentRow edit={edit} key={name} name={name} value={item} />
+			))}
+		</dl>
+	);
+}
+
 export function ToolResultBody({ text, isError, markdown }: { text: string; isError?: boolean; markdown?: boolean }) {
 	const t = useT();
 	const output = text.trimEnd();
-	if (!output) return <div className="text-sc-xs text-(--sc-text-subtle)">{t("tools.generic.noOutput")}</div>;
+	if (!output) return null;
 	if (isError) return <ToolTextPreview isError text={output} />;
 	const json = parseJsonOutput(output);
 	if (json.ok) return <JsonTree label={t("tools.generic.result")} value={json.value} />;
@@ -105,18 +141,24 @@ export function GenericRenderer(props: ToolRendererProps) {
 	const shownArgs = visibleToolArgs(args);
 	const shownDetails = details ? Object.fromEntries(Object.entries(details).filter(([key]) => key !== "meta")) : {};
 	return (
-		<div className="flex flex-col gap-1.5">
+		<div className="flex min-w-0 flex-col gap-2">
 			{Object.keys(shownArgs).length > 0 && (
 				<div>
-					<ToolSectionHeading>{t("tools.generic.args")}</ToolSectionHeading>
-					<KeyValueView value={shownArgs} />
+					{!props.livePreview && <SectionLabel as="div">{t("tools.generic.args")}</SectionLabel>}
+					<KeyValueView label={t("tools.generic.args")} value={shownArgs} />
 				</div>
 			)}
-			{effective != null && (
+			{(image || body.trim() || truncation || isError) && (
 				<div>
-					<ToolSectionHeading className={isError ? "text-(--sc-danger)" : undefined}>
-						{isPartial ? t("tools.generic.partialResult") : t("tools.generic.result")}
-					</ToolSectionHeading>
+					<SectionLabel as="div" className="mb-1">
+						{isError ? (
+							<span className="text-(--sc-danger)">{t("tools.status.failed")}</span>
+						) : isPartial ? (
+							t("tools.generic.partialResult")
+						) : (
+							t("tools.generic.result")
+						)}
+					</SectionLabel>
 					{image ? (
 						<ZoomableImage
 							src={image}
