@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { useUiStore } from "../../stores/ui";
+import { dispatch } from "../../test-support/dom-fixture";
 import { SidebarDrawer } from "./SidebarDrawer";
 import { loadSidebar } from "./sidebar-chunk";
 
@@ -25,7 +26,7 @@ afterEach(async () => {
 	useUiStore.setState({ sidebarVisible: false });
 });
 
-it("opens only once the session list's chunk is here, with the list in it, never empty", async () => {
+it("opens only once the list arrives and stays open while typing until the backdrop is pressed", async () => {
 	const container = document.createElement("div");
 	document.body.appendChild(container);
 	root = createRoot(container as unknown as Element);
@@ -41,4 +42,18 @@ it("opens only once the session list's chunk is here, with the list in it, never
 		await loading;
 	});
 	expect(document.querySelector("[data-drawer] [data-list]")?.textContent).toBe("Sessions");
+
+	const field = document.createElement("input");
+	document.querySelector("[data-list]")?.appendChild(field);
+	await dispatch(field, new Event("mousedown", { bubbles: true }));
+	await dispatch(field, new Event("focusin", { bubbles: true }));
+	for (const key of ["a", "Process", "한", "Escape"]) {
+		await dispatch(window, Object.assign(new Event("keydown"), { key, isComposing: key !== "a" }));
+	}
+	await dispatch(field, new Event("focusout", { bubbles: true }));
+	expect(useUiStore.getState().sidebarVisible).toBe(true);
+	const backdrop = document.querySelector("[data-drawer]");
+	if (!backdrop) throw new Error("drawer closed during input");
+	await dispatch(backdrop, new Event("mousedown", { bubbles: true }));
+	expect(useUiStore.getState().sidebarVisible).toBe(false);
 });

@@ -4,7 +4,7 @@
  * page's boot before React mounts) or behind an explicit dev flag; an Electron window keeps `null` — the
  * desktop layout and its compact rules — however narrow it is made.
  *
- *   phone             width < 600, or a short landscape window (height < 500)
+ *   phone             width < 600, or a short landscape window (height < 500 before the keyboard opens)
  *   tablet-portrait   not a phone, width < 1000 (the old COMPACT_SHELL_QUERY)
  *   tablet-landscape  width ≥ 1000: the docked desktop layout
  *
@@ -73,13 +73,13 @@ function matches(query: string): boolean {
 	return typeof window.matchMedia === "function" && window.matchMedia(query).matches;
 }
 
-function compute(): Snapshot {
+function compute(keepTablet = false): Snapshot {
 	// In an Electron window only `compact` moves; it is in the snapshot so `refresh` tells its readers.
 	if (!shellActive()) return { mode: null, input: null, listDocked: false, compact: matches(TABLET_PORTRAIT_QUERY) };
 	const { shell, input } = dev();
 	const mode =
 		SHELL_MODES.find(candidate => candidate === shell) ??
-		shellModeFor(matches(PHONE_QUERY), matches(TABLET_PORTRAIT_QUERY));
+		shellModeFor(!keepTablet && matches(PHONE_QUERY), matches(TABLET_PORTRAIT_QUERY));
 	return {
 		mode,
 		input: input === "touch" || input === "mouse" ? input : matches(TOUCH_QUERY) ? "touch" : "mouse",
@@ -93,8 +93,8 @@ const listeners = new Set<() => void>();
 let attached: Snapshot | null = null;
 let detach: (() => void) | null = null;
 
-function refresh(): void {
-	const next = compute();
+function refresh(keepTablet: boolean): void {
+	const next = compute(keepTablet);
 	if (
 		attached &&
 		attached.mode === next.mode &&
@@ -113,9 +113,29 @@ function subscribe(listener: () => void): () => void {
 		attached = compute();
 		if (typeof window.matchMedia === "function") {
 			const lists = QUERIES.map(query => window.matchMedia(query));
-			for (const list of lists) list.addEventListener("change", refresh);
+			// resizes-content can cross the short-landscape breakpoint before keyboard-inset
+			// marks the keyboard open. Switching to a phone then unmounts the focused sidebar.
+			// Track width even within a breakpoint: rotating while short may change no query.
+			let width = window.innerWidth;
+			const onResize = () => {
+				if (width === window.innerWidth) return;
+				width = window.innerWidth;
+				if (attached?.mode !== "phone" && matches(PHONE_QUERY)) refresh(false);
+			};
+			const onChange = () => {
+				const keepTablet =
+					(attached?.mode === "tablet-portrait" || attached?.mode === "tablet-landscape") &&
+					(attached.input === "touch" || navigator.maxTouchPoints > 0) &&
+					width === window.innerWidth &&
+					document.activeElement?.matches("input, textarea, [contenteditable]:not([contenteditable=false])") ===
+						true;
+				refresh(keepTablet);
+			};
+			if (attached.mode !== null) window.addEventListener("resize", onResize);
+			for (const list of lists) list.addEventListener("change", onChange);
 			detach = () => {
-				for (const list of lists) list.removeEventListener("change", refresh);
+				window.removeEventListener("resize", onResize);
+				for (const list of lists) list.removeEventListener("change", onChange);
 			};
 		}
 	}

@@ -3,18 +3,11 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { bootShell } from "../../../scripts/boot-shell";
+import { useDrawerSidebarSync } from "../components/layout/AppShell";
 import { keyboardInset } from "../lib/keyboard-inset";
+import { setSidebarDrawerMode, useUiStore } from "../stores/ui";
 import { readStyles } from "../styles/stylesheet-test-source";
-import {
-	isDrawerMode,
-	LIST_DRAWER_QUERY,
-	PHONE_QUERY,
-	sessionListInDrawer,
-	shellModeFor,
-	TABLET_DRAWER_QUERY,
-	TABLET_PORTRAIT_QUERY,
-	TOUCH_QUERY,
-} from "./shell-queries";
+import { isDrawerMode, LIST_DRAWER_QUERY, sessionListInDrawer, shellModeFor } from "./shell-queries";
 import {
 	applyShellAttributes,
 	currentShellInput,
@@ -30,24 +23,34 @@ const { document, window } = parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
 globals.document = document;
 globals.window = window;
+globals.HTMLElement = window.HTMLElement;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 
-/** matchMedia answering from a width, height and pointer, the way the three shell queries read them. */
-function stubViewport(width: number, height: number, coarse: boolean): void {
-	const answers: Record<string, boolean> = {
-		[PHONE_QUERY]: width < 600 || (height < 500 && width > height),
-		[TABLET_PORTRAIT_QUERY]: width < 1000,
-		[TOUCH_QUERY]: coarse,
-		[TABLET_DRAWER_QUERY]: width < 800 || (width < 860 && coarse),
-	};
+/** matchMedia answering from a width, height and pointer, as the shell queries read them. */
+function stubViewport(width: number, height: number, coarse: boolean) {
+	const listeners = new Map<string, () => void>();
 	Object.assign(window, {
+		innerWidth: width,
+		innerHeight: height,
 		matchMedia: (query: string) => ({
-			matches: answers[query] ?? false,
-			addEventListener: () => {},
-			removeEventListener: () => {},
+			matches: evaluate(query, width, height, coarse),
+			addEventListener: (_: string, listener: () => void) => listeners.set(query, listener),
+			removeEventListener: () => listeners.delete(query),
 		}),
 		location: { search: "" },
 	});
+	return async (nextWidth: number, nextHeight: number) => {
+		const changed = [...listeners].filter(
+			([query]) => evaluate(query, width, height, coarse) !== evaluate(query, nextWidth, nextHeight, coarse),
+		);
+		width = nextWidth;
+		height = nextHeight;
+		Object.assign(window, { innerWidth: width, innerHeight: height });
+		await act(async () => {
+			window.dispatchEvent(new window.Event("resize"));
+			for (const [, listener] of changed) listener();
+		});
+	};
 }
 
 function setPlatform(platform: string | undefined): void {
@@ -201,6 +204,70 @@ describe("useShellMode", () => {
 		return <span data-mode={useShellMode() ?? "none"} />;
 	}
 
+	it("still enters a short landscape layout on a real resize, even while editing", async () => {
+		setPlatform("web");
+		const resize = stubViewport(1194, 834, true);
+		await mount(<Probe />);
+		await resize(1194, 480);
+		expect(currentShellMode()).toBe("phone");
+		await resize(1194, 834);
+		const field = document.createElement("textarea");
+		Object.defineProperty(document, "activeElement", { configurable: true, value: field });
+		try {
+			await resize(1194, 480);
+			expect(currentShellMode()).toBe("tablet-landscape");
+			// Width changes, but every media query still has the same answer.
+			await resize(1024, 480);
+			expect(currentShellMode()).toBe("phone");
+		} finally {
+			Reflect.deleteProperty(document, "activeElement");
+		}
+	});
+
+	function SidebarProbe() {
+		useShellMode();
+		useDrawerSidebarSync(useDrawerMode());
+		return null;
+	}
+
+	it.each([
+		[390, 844, "input", "phone"],
+		[834, 1194, "input", "tablet-portrait"],
+		[912, 1368, "input", "tablet-portrait"],
+		[1194, 834, "textarea", "tablet-landscape"],
+	])("keeps the sidebar open while typing on a %i×%i touch screen", async (width, height, tag, mode) => {
+		setPlatform("web");
+		const resize = stubViewport(width, height, true);
+		const field = document.createElement(tag);
+		document.body.appendChild(field);
+		const viewport = Object.assign(new window.EventTarget(), { height, offsetTop: 0, scale: 1 });
+		Object.assign(window, { visualViewport: viewport, scrollX: 0, scrollY: 0 });
+		Object.defineProperty(document, "activeElement", { configurable: true, value: field });
+		await mount(<SidebarProbe />);
+		useUiStore.setState({ sidebarVisible: true });
+		try {
+			// Safari shrinks the visual viewport alone. With resizes-content the layout follows it.
+			viewport.height = 440;
+			viewport.dispatchEvent(new window.Event("resize"));
+			expect(useUiStore.getState().sidebarVisible).toBe(true);
+			await resize(width, 440);
+			expect(document.documentElement.dataset.kb).toBe("open");
+			expect(useUiStore.getState().sidebarVisible).toBe(true);
+			expect(currentShellMode()).toBe(mode);
+			viewport.height = height;
+			await resize(width, height);
+			expect(document.documentElement.dataset.kb).toBeUndefined();
+			expect(useUiStore.getState().sidebarVisible).toBe(true);
+			expect(currentShellMode()).toBe(mode);
+		} finally {
+			field.remove();
+			Reflect.deleteProperty(document, "activeElement");
+			Reflect.deleteProperty(window, "visualViewport");
+			useUiStore.setState({ sidebarVisible: useUiStore.getInitialState().sidebarVisible });
+			setSidebarDrawerMode(false);
+		}
+	});
+
 	afterEach(async () => {
 		await act(async () => root?.unmount());
 		root = undefined;
@@ -230,24 +297,7 @@ describe("useShellMode", () => {
 describe("useCompactShell", () => {
 	it("re-renders when an Electron window is made narrower than 1000 px, and wider again", async () => {
 		setPlatform("win32");
-		let width = 1200;
-		const changeListeners = new Set<() => void>();
-		Object.assign(window, {
-			matchMedia: (query: string) => ({
-				get matches() {
-					return query === TABLET_PORTRAIT_QUERY && width < 1000;
-				},
-				addEventListener: (_: string, listener: () => void) => changeListeners.add(listener),
-				removeEventListener: (_: string, listener: () => void) => changeListeners.delete(listener),
-			}),
-			location: { search: "" },
-		});
-		const resize = async (next: number) => {
-			width = next;
-			await act(async () => {
-				for (const listener of changeListeners) listener();
-			});
-		};
+		const resize = stubViewport(1200, 800, false);
 		function CompactProbe() {
 			return <span data-compact={String(useCompactShell())} />;
 		}
@@ -257,9 +307,9 @@ describe("useCompactShell", () => {
 		await act(async () => root.render(<CompactProbe />));
 		const compact = () => container.querySelector("span")?.getAttribute("data-compact");
 		expect(compact()).toBe("false");
-		await resize(780);
+		await resize(780, 800);
 		expect(compact()).toBe("true");
-		await resize(1200);
+		await resize(1200, 800);
 		expect(compact()).toBe("false");
 		await act(async () => root.unmount());
 	});
