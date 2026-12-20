@@ -12,6 +12,7 @@
  * broker, so the first `wait` never makes it while a job runs. A `gh` the gh guard refused (gh-guard.ts) makes its call
  * an error with the refusal appended, and stock's `github` `run_watch` is refused below the quota floor.
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
@@ -19,6 +20,8 @@ import { realGh, refusedFile, wideRefusal } from "./gh-guard";
 import { guard } from "./health";
 import { SCRATCH_ENV } from "./modes/scratch-core";
 import { record } from "./modes/shared";
+import { redactSecretText } from "./redactor";
+import { plainWords } from "./turn-scope";
 import {
 	createHints,
 	NO_VERIFY_REASON,
@@ -92,6 +95,192 @@ function excerpt(tool: string, input: Record<string, unknown>, details: unknown,
 	return head.toString("utf8", 0, head.lastIndexOf("\n", budget - 1) + 1) + notice;
 }
 
+// plainWords rejects shell syntax, expansions and unmatched quotes. Count operands after
+// option values so a pipeline cannot quietly read a file or direct results to one.
+function readStage([tool, ...args]: string[], stdin: boolean): boolean {
+	const files = (from: number) => (stdin ? args.length === from : args.slice(from).every(arg => !arg.startsWith("-")));
+	switch (tool) {
+		case "cat":
+			return !stdin && args.every(arg => !arg.startsWith("-") || /^-[benstuvAET]+$/.test(arg));
+		case "sed":
+			return args[0] === "-n" && /^\d+(?:,\d+)?p$/.test(args[1]) && files(2);
+		case "head":
+		case "tail": {
+			const n = args[0];
+			if (n === "-n" || n === "-c") return /^[+-]?\d+$/.test(args[1]) && files(2);
+			return files(/^-(?:[nc][+-]?|(?:-lines|-bytes)=)?\d+$/.test(n) ? 1 : 0);
+		}
+		case "nl":
+			return args.every(arg => /^-b[atn]$/.test(arg) || (!stdin && !arg.startsWith("-")));
+		case "grep":
+		case "rg": {
+			for (let i = 0; i < args.length; i++) {
+				const arg = args[i];
+				// Require options before the pattern. A later -e would turn it into a filename.
+				if (arg === "--" || arg === "-e") return i + 1 < args.length && files(i + 2);
+				if (/^-[ABCm]$/.test(arg)) {
+					if (!/^\d+$/.test(args[++i])) return false;
+				} else if (arg.startsWith("-")) {
+					if (!stdin && tool === "grep" && /^-[irRn]+$/.test(arg)) continue;
+					if (tool === "rg" && arg.includes("E")) return false; // rg -E takes an encoding
+					if (!/^-(?:[inFvwcEoxhHsI]+|[ABCm]\d+)$/.test(arg)) return false;
+				} else return files(i + 1);
+			}
+			return false;
+		}
+		default:
+			return false;
+	}
+}
+
+function stdinFilter(words: string[]): boolean {
+	const [tool, ...args] = words;
+	switch (tool) {
+		case "sort":
+			return args.every(arg => /^-(?:[bdfghinMruV]+|-unique|-reverse|-numeric-sort)$/.test(arg));
+		case "uniq":
+			return args.every(arg => /^-[cdiu]+$/.test(arg));
+		case "wc":
+			return args.every(arg => /^-[clmwL]+$/.test(arg));
+		case "cut":
+			for (let i = 0; i < args.length; i++) {
+				const option = args[i];
+				if (option === "-s") continue;
+				if (!/^-[dbcf]/.test(option)) return false;
+				const value = option.slice(2) || args[++i];
+				if (!value || !(option[1] === "d" ? value.length === 1 : /^[\d,-]+$/.test(value))) return false;
+			}
+			return true;
+		case "tr": {
+			const flags = /^-[cds]+$/.test(args[0]) ? args[0] : "";
+			const sets = args.slice(flags ? 1 : 0);
+			return (
+				sets.length === (flags.includes("d") || flags.includes("s") ? 1 : 2) && sets.every(s => !s.startsWith("-"))
+			);
+		}
+		default:
+			return readStage(words, true);
+	}
+}
+
+function bashProducer(command: string): string | undefined {
+	const parts = command.split("&&");
+	if (parts.length > 2) return undefined;
+	if (parts.length === 2) {
+		const cd = plainWords(parts[0]);
+		if (cd?.length !== 2 || cd[0] !== "cd" || !cd[1]) return undefined;
+	}
+	const [first, ...pipes] = parts[parts.length - 1].split("|");
+	const words = plainWords(first);
+	if (!words?.length || !pipes.every(stage => stdinFilter(plainWords(stage) ?? []))) return undefined;
+	const [tool, ...args] = words;
+	if (tool === "find") return args.some(arg => /^-(?:delete|exec|ok|fprint|fls)/.test(arg)) ? undefined : tool;
+	if (tool === "ls") return tool;
+	if (tool !== "git") return readStage(words, false) ? tool : undefined;
+	const [op, ...flags] = args;
+	if (op === "status" && !flags.some(arg => /^--v|^-(?!-).*v/.test(arg))) return op;
+	if (op !== "log") return undefined;
+	for (let i = 0; i < flags.length; i++) {
+		const flag = flags[i];
+		if (flag === "-n" || flag === "--max-count") {
+			if (!/^\d+$/.test(flags[++i])) return undefined;
+		} else if (
+			!/^-(?:n?\d+|-max-count=\d+|-(?:oneline|all|no-merges|merges|first-parent|graph|abbrev-commit|no-decorate|decorate|reverse|no-color|no-patch|pretty=oneline))$/.test(
+				flag,
+			)
+		)
+			return undefined;
+	}
+	return op;
+}
+
+function protectedRow(raw: string, producer: string): boolean {
+	// nl, grep -n and uniq -c may have prefixed a diagnostic or a conflict.
+	const line = raw.trimStart().replace(/^(?:\d+[:\t ]+)+/, "");
+	if (
+		/^(?:(?:find|ls|git|rg|grep|head|tail|cat|nl|sed|cut|sort|uniq|wc|tr|kill|bash|sh):|CONFLICT\b|(?:u\s)?(?:DD|AU|UD|UA|DU|AA|UU)\s|unmerged\b|both (?:modified|added|deleted)\b|(?:added|deleted) by (?:us|them)\b|<<<<<<<|>>>>>>>)/i.test(
+			line,
+		) ||
+		/\b(?:error|fatal|warn(?:ing)?|panic)\s*:|permission\s+denied|no\s+such\s+(?:file|process)|\bunmerged\s+paths\b|diff --git |@@ |⚠|✖|━━━/i.test(
+			line,
+		)
+	)
+		return true;
+	// A commit subject can discuss warnings. Do not exempt indented or short hex-like diagnostics.
+	if (producer === "log" && /^(?:commit )?[a-f0-9]{7,64} /.test(raw)) return false;
+	if (!/error|warn|fail|panic|fatal|exception|traceback|assertion|stderr|deprecat|경고|오류|실패/i.test(line))
+		return false;
+	if (producer !== "find" && producer !== "ls" && producer !== "status") return true;
+	// Require both status columns and the separator. "A failure occurred" is not "A  failure.ts".
+	if (producer === "status" && /^(?:[MADRCT][ MADRCT]| [MADRCT]|\?\?|!!|[12] [.MADRCT]{2})\s/.test(raw)) return false;
+	return !/^(?:[bcdlps-][rwxStTs-]{9}[@+.]?\s+|(?:modified|deleted|new file|renamed|copied|typechange):\s+|[\w.@+-]+$|(?:[a-zA-Z]:)?[^:\s]*[/\\][^:]*$)/.test(
+		line.trimEnd(),
+	);
+}
+
+function bashExcerpt(
+	seen: Set<string>,
+	input: Record<string, unknown>,
+	details: unknown,
+	text: string,
+): string | undefined {
+	const bytes = Buffer.byteLength(text);
+	if (bytes <= 4096 || bytes > 50 * 1024 || typeof input.command !== "string" || input.name || input.async)
+		return undefined;
+	const producer = bashProducer(input.command);
+	if (!producer || alreadyShortened(details, text)) return undefined;
+	const info = record(details);
+	for (const data of [info, record(info.meta)]) {
+		if (
+			data.minimized ||
+			data.truncated ||
+			data.limits ||
+			data.isError ||
+			data.cancelled ||
+			data.outputIncomplete ||
+			data.timedOut ||
+			data.signal ||
+			data.backgroundJobs ||
+			data.spotlight ||
+			(data.exitCode !== undefined && data.exitCode !== 0) ||
+			(data.exit_code !== undefined && data.exit_code !== 0)
+		)
+			return undefined;
+	}
+	// Reject terminal escapes too. They can split a diagnostic or credential across runs.
+	if (
+		text.includes("\x1b") ||
+		text.includes("\0") ||
+		/^\[(?:output summarized|output incomplete|missing exit status|exit code |Momo excerpt)/im.test(text) ||
+		// Match standalone Basic payloads in base64 groups. A commit may discuss "Basic credentials".
+		/\bbasic\s+(?:(?:[a-z0-9+/]{4})+(?![a-z0-9+/])|[a-z0-9+/]+=)/i.test(text) ||
+		/\bMOMO_SESSION_LEASE\b|\bBearer\s+\S+|-----BEGIN |(?:authorization|(?:api|private)[_-]?key)["']?\s*[:=]/i.test(
+			text,
+		) ||
+		redactSecretText(text) !== text
+	)
+		return undefined;
+
+	const rows = text.split("\n");
+	if (text.endsWith("\n")) rows.pop();
+	if (rows.some(row => protectedRow(row, producer))) return undefined;
+
+	const key = `${producer}:${createHash("sha256").update(text).digest("hex")}`;
+	const repeated = seen.delete(key);
+	seen.add(key);
+	if (seen.size > 64) seen.delete(seen.values().next().value!);
+	const count = `${rows.length} line${rows.length === 1 ? "" : "s"}`;
+	if (repeated) return `[Same output as earlier in this session; ${count}]`;
+	if (!["find", "ls", "status", "log"].includes(producer)) return undefined;
+
+	const notice = `[Momo excerpt of ${count}, ${bytes} bytes. Narrow the path, range or pattern.]\n`;
+	const budget = EXCERPT_BYTES - Buffer.byteLength(notice);
+	const output = Buffer.from(text);
+	const end = output.lastIndexOf("\n", Math.floor(budget / 2) - 1) + 1;
+	const start = output.indexOf("\n", bytes - (budget - end) - 1);
+	return output.toString("utf8", 0, end) + notice + (start < 0 ? "" : output.toString("utf8", start + 1));
+}
+
 /**
  * Per project folder, this process's first connection to stock's service broker (Windows only). Stock's `wait` lists
  * the project's services before it blocks (`listServicesTolerant`), and the first list connects the process to the
@@ -121,6 +310,18 @@ function connectBroker(pi: ExtensionAPI, cwd: string): Promise<unknown> {
 
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: ExtensionAPI): void {
+	const seen = new Set<string>();
+	// A repeat notice is useful only while the earlier result is still in the model's context.
+	const reset = () => seen.clear();
+	pi.on("session_start", reset);
+	pi.on("session_switch", reset);
+	pi.on("session_branch", reset);
+	pi.on("session_tree", reset);
+	pi.on("session_compact", reset);
+	pi.on("session_clear", reset);
+	pi.on("auto_compaction_end", event => {
+		if (!event?.aborted && !event?.skipped) reset();
+	});
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "github" && event.input.op === "run_watch") {
 			// Stock's watch polls every 3 s for a minute, then every 15 s, from omp's own process: the gh guard never
@@ -149,7 +350,10 @@ export function install(pi: ExtensionAPI): void {
 		if (added.length === 0) {
 			const [part] = event.content;
 			if (event.isError || event.content.length !== 1 || part.type !== "text") return undefined;
-			const shorter = excerpt(event.toolName, event.input, event.details, part.text);
+			const shorter =
+				event.toolName === "bash"
+					? bashExcerpt(seen, event.input, event.details, part.text)
+					: excerpt(event.toolName, event.input, event.details, part.text);
 			return shorter === undefined ? undefined : { content: [{ ...part, text: shorter }] };
 		}
 		const content = [...event.content, ...added.map(line => ({ type: "text" as const, text: `\n${line}` }))];

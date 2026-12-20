@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, type ExpectStatic, it } from "vitest";
 import {
@@ -80,6 +80,38 @@ function watchedRunningMs(frames: readonly Frame[]): number {
 	return longest;
 }
 describe.skipIf(!existsSync(omp)).concurrent("waste guards, on stock omp", () => {
+	it("sends a listing excerpt and only shortens the second identical bash read", async ({ expect }) => {
+		const read = { command: "cat rows.txt | nl -ba" };
+		const script = [
+			toolCall("bash", { command: "find sample -maxdepth 1 | sort" }),
+			toolCall("bash", read),
+			toolCall("bash", read),
+		];
+		const provider = await startProvider(step =>
+			step <= script.length ? sse(script[step - 1], "tool_calls") : sse([{ content: "DONE" }], "stop"),
+		);
+		const session = await startOmp({
+			...fakeAgent(provider.url),
+			model: "fake/m1",
+			bridge: resolve("resources/gui-bridge/index.ts"),
+			assert: expect,
+		});
+		const rows = Array.from({ length: 100 }, (_, i) => `row-${i}-${"example".repeat(6)}`);
+		mkdirSync(join(session.root, "sample"));
+		for (const row of rows) writeFileSync(join(session.root, "sample", row), "");
+		writeFileSync(join(session.root, "rows.txt"), rows.join("\n"));
+		const frames = await session.turn("List files and read twice");
+		const texts = frames
+			.filter(frame => frame.type === "tool_execution_end")
+			.map(frame => (frame.result as { content: { text: string }[] }).content[0].text);
+		expect(texts).toHaveLength(3);
+		expect(texts[0].includes("[Momo excerpt")).toBe(true);
+		expect(texts[1]).toContain(rows[50]);
+		expect(texts[2].startsWith("[Same output as earlier")).toBe(true);
+		for (const [index, text] of texts.entries())
+			expect(provider.bodies[index + 1]).toContain(JSON.stringify(text).slice(1, -1));
+	}, 180_000);
+
 	it("sends large read and grep excerpts to the model and keeps the requested range", async ({ expect }) => {
 		const path = "sample.txt";
 		const script = [
