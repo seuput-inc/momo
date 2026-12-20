@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::book::window_duration_ms;
-use super::{UsageBook, UsageEntry, UsageState, UsageWindow, WindowKind, WindowStatus};
+use super::{UsageBook, UsageEntry, UsageState, UsageWindow, WindowKind};
 use crate::accounts::{
     AccountModelDescriptor, AccountModelRef, AccountStatus, OrchestrationConfig, RegisteredAccount,
     RotationStrategy,
@@ -57,7 +57,7 @@ const MIN_TIME_LEFT_MS: u64 = 60_000;
 /// locking out a sibling account.
 const STALE_EXHAUSTED_MS: u64 = 30 * 60 * 1000;
 /// Default cooldown duration (5 minutes) when an explicit quota error carries no reset hint.
-const DEFAULT_COOLDOWN_MS: u64 = 5 * 60 * 1000;
+pub(super) const DEFAULT_COOLDOWN_MS: u64 = 5 * 60 * 1000;
 /// Weight of the long (7d/daily/monthly) window vs short (5h) window when both are measured.
 const LONG_WINDOW_WEIGHT: f64 = 0.7;
 const SHORT_WINDOW_WEIGHT: f64 = 0.3;
@@ -172,31 +172,37 @@ fn group_matches_pool(group: &str, pool: &str) -> bool {
     }
 }
 
-/// Whole-account (or Antigravity pool-scoped) windows relevant to `model`.
+/// Use the same bucket boundaries for rotation and for retiring a rejection.
+/// Claude names a weekly family (7d:opus), Gemini a model (sometimes <model>:tokens).
+pub(super) fn applies_to(window: &UsageWindow, pool: Option<&str>, model: Option<&str>) -> bool {
+    if let (Some(pool), Some(group)) = (pool, window.group.as_deref())
+        && !group_matches_pool(group, pool)
+    {
+        return false;
+    }
+    if window.kind != WindowKind::Model {
+        return true;
+    }
+    let Some(model) = model else { return false };
+    let id = model.rsplit('/').next().unwrap_or(model);
+    if let Some(family) = window.id.strip_prefix("7d:") {
+        return id.split('-').any(|part| part.eq_ignore_ascii_case(family));
+    }
+    let bucket = window.id.strip_suffix(":tokens").unwrap_or(&window.id);
+    id.eq_ignore_ascii_case(bucket) || model.eq_ignore_ascii_case(bucket)
+}
+
 pub fn relevant_windows<'a>(entry: &'a UsageEntry, model: Option<&str>) -> Vec<&'a UsageWindow> {
-    let whole: Vec<&UsageWindow> = entry
+    let pool = if entry.backend == BackendId::ProviderCli(ProviderCliKind::Antigravity) {
+        antigravity_pool(model)
+    } else {
+        None
+    };
+    entry
         .windows
         .iter()
-        .filter(|w| w.kind != WindowKind::Model)
-        .collect();
-    if entry.backend == BackendId::ProviderCli(ProviderCliKind::Antigravity)
-        && whole.iter().any(|w| w.group.is_some())
-        && let Some(pool) = antigravity_pool(model)
-    {
-        let scoped: Vec<&UsageWindow> = whole
-            .iter()
-            .copied()
-            .filter(|w| {
-                w.group
-                    .as_deref()
-                    .is_none_or(|group| group_matches_pool(group, pool))
-            })
-            .collect();
-        if !scoped.is_empty() {
-            return scoped;
-        }
-    }
-    whole
+        .filter(|w| applies_to(w, pool, model))
+        .collect()
 }
 
 fn cooldown_scope(entry: &UsageEntry, model: Option<&str>) -> String {
@@ -232,8 +238,7 @@ fn cooldown_until_for(
 }
 
 fn window_is_stale_undated_exhausted(entry: &UsageEntry, window: &UsageWindow, now: u64) -> bool {
-    let at_cap = window.status == WindowStatus::Exhausted || window.used.is_some_and(|v| v >= 1.0);
-    at_cap
+    window.exhausted()
         && window.resets_at_ms.is_none()
         && entry
             .fetched_at_ms
@@ -249,10 +254,9 @@ fn is_exhausted(
     if cooldown_until_for(entry, model, cooldowns, now).is_some() {
         return true;
     }
-    relevant_windows(entry, model).into_iter().any(|w| {
-        !window_is_stale_undated_exhausted(entry, w, now)
-            && (w.status == WindowStatus::Exhausted || w.used.is_some_and(|v| v >= 1.0))
-    })
+    relevant_windows(entry, model)
+        .into_iter()
+        .any(|w| !window_is_stale_undated_exhausted(entry, w, now) && w.exhausted())
 }
 
 fn available_at_for(
@@ -263,9 +267,7 @@ fn available_at_for(
 ) -> Option<u64> {
     let mut reset = cooldown_until_for(entry, model, cooldowns, now);
     for w in relevant_windows(entry, model) {
-        if !window_is_stale_undated_exhausted(entry, w, now)
-            && (w.status == WindowStatus::Exhausted || w.used.is_some_and(|v| v >= 1.0))
-        {
+        if !window_is_stale_undated_exhausted(entry, w, now) && w.exhausted() {
             reset = Some(reset.unwrap_or_default().max(w.resets_at_ms?));
         }
     }
@@ -948,7 +950,7 @@ fn snapshot(
         let model = req.model.as_deref().and_then(crate::agent::concrete_model);
         let until = parse_error_reset(error, current, model, &book.active_cooldowns(now), now)
             .unwrap_or_else(|| now.saturating_add(DEFAULT_COOLDOWN_MS));
-        book.cool_down(&current.account_id, &cooldown_scope(current, model), until);
+        book.reject(current, &cooldown_scope(current, model), model, until, now);
     }
     Some((entries, index))
 }

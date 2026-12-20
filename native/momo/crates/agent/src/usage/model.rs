@@ -80,6 +80,12 @@ pub struct UsageWindow {
     pub group: Option<String>,
 }
 
+impl UsageWindow {
+    pub(super) fn exhausted(&self) -> bool {
+        self.status == WindowStatus::Exhausted || self.used.is_some_and(|v| v >= 1.0)
+    }
+}
+
 /// A subscription plan's tier, when the provider names one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

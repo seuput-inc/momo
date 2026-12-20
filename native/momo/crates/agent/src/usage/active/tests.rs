@@ -373,6 +373,64 @@ fn targets_carry_each_account_environment_without_touching_home() {
 }
 
 #[tokio::test]
+async fn early_reset_manual_and_background_refresh_respect_in_flight_rejections() {
+    use crate::usage::rotation::{Request, decide};
+    for force in [false, true] {
+        for in_flight in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let registry = profile(dir.path());
+            let book = book_for_dir(dir.path());
+            let now = crate::clock::now_ms();
+            let usage =
+                |percent, at| {
+                    codex::parse_usage(&json!({
+                "plan_type": "plus",
+                "rate_limit":{"secondary_window":{
+                    "used_percent":percent,"limit_window_seconds":604800,
+                    "reset_at": if percent == 100 { now + HOUR } else { now + 165 * HOUR }
+                }}
+            }), at).unwrap()
+                };
+            book.record_reading("acc_codex", usage(100, now - 10), now - 10);
+            let reject = |at| {
+                decide(
+                    &book,
+                    &registry.list().unwrap().accounts,
+                    &Request {
+                        account_id: "acc_codex".into(),
+                        error: Some(json!({"code":"usage_limit_reached"})),
+                        ..Default::default()
+                    },
+                    crate::accounts::RotationStrategy::Quota,
+                    at,
+                );
+            };
+            if !in_flight {
+                reject(now - 5);
+            }
+            let options = RefreshOptions {
+                force,
+                exclude: vec!["acc_agy".into(), "acc_claude".into()],
+            };
+            let count = refresh_with(&registry, &book, &options, |_| {
+                let at = crate::clock::now_ms();
+                if in_flight {
+                    reject(at);
+                }
+                let answer = usage(10, at + 1);
+                async move { Outcome::Reading(answer) }
+            })
+            .await;
+            assert_eq!(count, 1);
+            assert_eq!(
+                book.active_cooldowns(now).contains_key("acc_codex"),
+                in_flight
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn host_refresh_reads_every_cli_account_with_no_omp_tab() {
     const OBSERVED_AT_MS: u64 = 1_796_299_200_000; // 2026-12-03 12:00 UTC, before the fixture's quota resets.
     let dir = tempfile::tempdir().unwrap();
