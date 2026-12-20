@@ -1236,16 +1236,32 @@ mod tests {
                 raw.len() - short.len()
             );
         }
-        // A parsed Value can lose large integers and earlier copies of duplicate keys.
+        // The CLI enables serde_json's arbitrary_precision in workspace builds.
+        // Only a lossless round trip may shorten this integer.
+        let archive = Archive::default();
+        let field = r#""id":184467440737095516161"#;
+        let input = format!(r#"{{{field},"values":{raw}}}"#);
+        if let Some(short) = archive.shorten("cat file", &input, false).await {
+            let body = short.split_once('\n').unwrap().1;
+            assert_eq!(body, format!(r#"{{{field},"values":{value}}}"#));
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert_full_read(&archive, &id, &input).await;
+        } else {
+            assert!(archive.files.relock().is_empty());
+        }
+
         for fields in [
-            r#""id":184467440737095516161"#,
             r#""id":1,"id":2"#,
+            r#""id":"\u0061""#,
             r#""warning":"details""#,
         ] {
             let archive = Archive::default();
             let input = format!(r#"{{{fields},"values":{raw}}}"#);
-            assert!(archive.shorten("cat file", &input, false).await.is_none());
-            assert!(archive.files.relock().is_empty());
+            assert!(
+                archive.shorten("cat file", &input, false).await.is_none(),
+                "{fields}"
+            );
+            assert!(archive.files.relock().is_empty(), "{fields}");
         }
         let archive = Archive::default();
         assert!(
