@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.23] - 2026-12-20
+
+한도가 일찍 초기화된 계정은 바로 순환 목록에 복귀하고, 태블릿에서 키보드를 열어도 사이드바는 그대로 보입니다.
+
+- **한도 순환** — 공급사가 예정보다 일찍 한도를 초기화해 사용량에 여유가 생기면 차단 기록을 갱신하고 계정을 순환 목록에 바로 복귀시킵니다. 5시간 한도처럼 다른 한도의 사용률이 여전히 100%라면 계정은 계속 제외하고, 최신 정보를 기준으로 초기화까지 남은 시간을 표시합니다. 차단 전에 받은 응답으로는 차단을 해제하지 않습니다. (#898)
+- **태블릿 사이드바** — 화면 키보드가 올라와 화면 높이가 500px 아래로 줄어도 휴대폰 레이아웃으로 바뀌거나 사이드바가 저절로 닫히지 않습니다. 태블릿을 돌리면 이전처럼 화면 방향에 맞춰 레이아웃이 바뀌고, 사이드바는 직접 닫을 수 있습니다. (#900)
+- **봇 할일목록** — ‘진행 중’ 항목을 ‘확인 필요’ 바로 다음에 보여 줍니다. 완료·취소 항목은 닫힌 시각과 관계없이 번호가 큰 순서로 정렬합니다. (#899)
+- **명령 출력** — `find`·`ls`·`git status`·`git log`의 목록을 파이프로 걸러도 긴 결과는 자동으로 발췌하고 저장본을 검색해 다시 읽을 수 있습니다. `rg`·`grep`·`cat`의 파이프 결과는 `query`로 검색하면 일치하는 부분을 보여 주고, 동일한 출력이 반복되면 링크로 줄여 보여 줍니다. 파이프 뒤에는 표준 입력만 읽는 `head`·`tail`·`sort`·`uniq`·`nl`·`cut`·`wc`·`tr`·`grep`·`rg`·`sed -n`을 지원합니다. 오래 걸리는 명령은 에이전트가 완료 여부를 너무 자주 확인하지 않도록 대기 안내를 보강했습니다. (#895)
+- **Direct API** — 끝 줄(`end_line`)을 지정하지 않은 `read_file` 결과나 `grep` 결과가 16 KiB를 넘으면 UTF-8 문자가 잘리지 않도록 일부만 발췌해 전달합니다. 파일은 `start_line`·`end_line`으로 원하는 줄을 다시 읽고, 검색은 `path`·`glob`으로 범위를 좁히거나 `start_match`로 이어 보는 방법을 안내합니다. (#896)
+- **세션 시작** — 프로젝트 공통 지침(`AGENTS.md`)과 호스트 MCP 도구의 긴 설명을 다듬어 세션마다 모델에 보내는 고정 입력 크기를 줄였습니다. (#897)
+
+<!-- en -->
+
+Momo now puts accounts back in rotation after an early quota reset and keeps the sidebar open when you bring up the keyboard on a tablet.
+
+- **Quota rotation** — When a provider resets a quota early and usage is back below the limit, Momo updates the block record and immediately returns the account to rotation. If another window, such as the five-hour window, is still at 100%, Momo keeps the account out of rotation and updates the countdown to the next reset. Usage reports from before the block cannot clear it. (#898)
+- **Tablet sidebar** — Even if the on-screen keyboard leaves less than 500px of screen height, Momo keeps the tablet layout and leaves the sidebar open. The layout still adjusts when you rotate the tablet, and you can still close the sidebar yourself. (#900)
+- **Bot to-do list** — “Working” now appears just below “Needs you.” Completed and canceled items appear in descending order by item number, regardless of when they closed. (#899)
+- **Command output** — Momo automatically previews long listings from `find`, `ls`, `git status` and `git log` even after filtering them through a pipe. You can search and reopen the saved output. For piped `rg`, `grep` and `cat` results, `query` shows matching passages and Momo replaces exact repeats with a link. Supported filters are `head`, `tail`, `sort`, `uniq`, `nl`, `cut`, `wc`, `tr`, `grep`, `rg` and `sed -n` when they read only from standard input. Updated guidance helps agents check long-running commands less often. (#895)
+- **Direct API** — For `read_file` without `end_line` and for `grep`, results over 16 KiB now come as previews that preserve complete UTF-8 characters. Each preview explains how to read specific lines with `start_line` and `end_line`, narrow a search with `path` or `glob`, or continue with `start_match`. (#896)
+- **Session startup** — Shorter project instructions (`AGENTS.md`) and more concise descriptions of host MCP tools reduce the amount of text sent to the model at the start of each session. (#897)
+
 ## [0.18.22] - 2026-12-20
 
 Momo가 파일 이름과 오류 메시지를 더 정확히 구분하고, 긴 명령 결과를 다시 읽을 때 필요한 부분만 보여 줍니다.
