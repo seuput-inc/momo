@@ -25,12 +25,17 @@ fn changed() -> io::Error {
 
 // A shared system temp folder may already contain someone else's directory.
 fn private_root(path: &Path) -> bool {
-    if path.file_name().is_none_or(|name| name != ROOT) || !directory(path) {
-        return false;
+    let valid = path.file_name().is_some_and(|name| name == ROOT) && directory(path);
+    #[cfg(windows)]
+    {
+        valid
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        if !valid {
+            return false;
+        }
         #[cfg(target_os = "macos")]
         let uid = crate::sys::own_uid();
         #[cfg(not(target_os = "macos"))]
@@ -39,8 +44,6 @@ fn private_root(path: &Path) -> bool {
         };
         fs::symlink_metadata(path).is_ok_and(|m| m.uid() == uid && m.mode() & 0o077 == 0)
     }
-    #[cfg(windows)]
-    true
 }
 
 fn owner(slot: &Path) -> Option<u32> {
@@ -161,13 +164,14 @@ impl Scratch {
 
     fn new_in(temp: &Path) -> io::Result<Self> {
         let base = fs::canonicalize(temp)?.join(ROOT);
-        let mut dir = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let created = {
             use std::os::unix::fs::DirBuilderExt;
-            dir.mode(0o700);
-        }
-        if let Err(error) = dir.create(&base)
+            fs::DirBuilder::new().mode(0o700).create(&base)
+        };
+        #[cfg(windows)]
+        let created = fs::create_dir(&base);
+        if let Err(error) = created
             && error.kind() != io::ErrorKind::AlreadyExists
         {
             return Err(error);
