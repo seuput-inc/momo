@@ -192,6 +192,7 @@ pub const SESSION_OWNED_ENV: &[&str] = &[
     "MOMO_MEMORY",
     crate::procs::SESSION_TAG_ENV,
     "MOMO_SCRATCH",
+    crate::agent::worker_scratch::ENV,
     "MOMO_KEEP_CLI",
     GH_GUARD_ENV,
 ];

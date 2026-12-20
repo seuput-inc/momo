@@ -972,6 +972,7 @@ pub fn resolve_effective_cli_env_with_policy(
     if !spec.hosted {
         env.retain(|key, _| {
             !key.eq_ignore_ascii_case(crate::procs::SESSION_TAG_ENV)
+                && !key.eq_ignore_ascii_case(crate::agent::worker_scratch::ENV)
                 && !crate::agent::lease::is_proof(key)
         });
     }
@@ -991,6 +992,7 @@ pub fn clear_control_locators(cmd: &mut Command) {
         "MOMO_CONTROL_DIR",
         "MOMO_SOCKET",
         crate::procs::SESSION_TAG_ENV,
+        crate::agent::worker_scratch::ENV,
         crate::agent::lease::ENV,
         crate::agent::lease::RESTART_ENV,
         "MOMO_CONTROL_OFF",

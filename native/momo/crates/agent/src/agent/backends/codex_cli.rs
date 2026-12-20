@@ -183,6 +183,10 @@ pub enum SandboxFit {
 /// Compares the whole `sandbox` of a `thread/start` / `thread/resume` result with `asked`
 /// (`SandboxMode`): its type, writable roots, network and temp-folder exclusions.
 pub fn sandbox_fit(result: &Value, asked: &str) -> SandboxFit {
+    sandbox_fit_with_root(result, asked, None)
+}
+
+fn sandbox_fit_with_root(result: &Value, asked: &str, scratch: Option<&str>) -> SandboxFit {
     let sandbox = &result["sandbox"];
     let reported = sandbox.to_string();
     let no_network = sandbox["networkAccess"] == Value::Bool(false);
@@ -192,7 +196,10 @@ pub fn sandbox_fit(result: &Value, asked: &str) -> SandboxFit {
             if no_network
                 && sandbox["writableRoots"]
                     .as_array()
-                    .is_some_and(Vec::is_empty)
+                    .is_some_and(|roots| match scratch {
+                        Some(path) => roots.len() == 1 && roots[0].as_str() == Some(path),
+                        None => roots.is_empty(),
+                    })
                 && sandbox["excludeTmpdirEnvVar"] == Value::Bool(true)
                 && sandbox["excludeSlashTmp"] == Value::Bool(true) =>
         {
@@ -212,6 +219,14 @@ pub fn verify_thread_policy(
     result: &Value,
     policy: CodexThreadPolicy,
 ) -> Result<(String, SandboxFit), AgentError> {
+    verify_thread_with_root(result, policy, None)
+}
+
+fn verify_thread_with_root(
+    result: &Value,
+    policy: CodexThreadPolicy,
+    scratch: Option<&str>,
+) -> Result<(String, SandboxFit), AgentError> {
     let thread_id = result["thread"]["id"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -220,7 +235,7 @@ pub fn verify_thread_policy(
         })?;
     let got_policy = &result["approvalPolicy"];
     let got_reviewer = &result["approvalsReviewer"];
-    let fit = sandbox_fit(result, policy.sandbox);
+    let fit = sandbox_fit_with_root(result, policy.sandbox, scratch);
     if got_policy.as_str() != Some(policy.approval_policy)
         || got_reviewer.as_str() != Some(policy.approvals_reviewer)
         || matches!(fit, SandboxFit::Wider(_))
@@ -2052,6 +2067,21 @@ impl CodexSessionRuntime {
         answer["status"].as_str().map(str::to_owned)
     }
 
+    fn scratch_root(&self, policy: CodexThreadPolicy) -> Option<String> {
+        if self.spec.hosted
+            && !self.spec.bot_coordinator
+            && policy == codex_thread_policy(ApprovalMode::AutoApprove)
+        {
+            self.spec
+                .worker_scratch
+                .as_ref()
+                .filter(|s| s.valid())
+                .map(|s| s.path())
+        } else {
+            None
+        }
+    }
+
     async fn configure_thread(
         &self,
         frame: &mut Value,
@@ -2067,6 +2097,9 @@ impl CodexSessionRuntime {
                 && self.windows_sandbox_readiness().await.as_deref() == Some("notConfigured"))
         {
             set_unelevated_sandbox(frame);
+        }
+        if let Some(root) = self.scratch_root(codex_thread_policy(mode)) {
+            frame["params"]["config"]["sandbox_workspace_write"]["writable_roots"] = json!([root]);
         }
         let fingerprint = inject_momo_mcp_thread_config(frame, &self.spec, mode);
         if self.spec.bot_coordinator {
@@ -2086,7 +2119,8 @@ impl CodexSessionRuntime {
         result: &Value,
         policy: CodexThreadPolicy,
     ) -> Result<String, AgentError> {
-        let (id, fit) = verify_thread_policy(result, policy)?;
+        let (id, fit) =
+            verify_thread_with_root(result, policy, self.scratch_root(policy).as_deref())?;
         if let SandboxFit::Narrower(reported) = fit {
             let version = self.cli_version.as_deref().unwrap_or("(version unknown)");
             if policy != codex_thread_policy(ApprovalMode::Ask) {
@@ -4344,6 +4378,22 @@ url = "http://127.0.0.1:9/mcp"
                 adapter.session_transport(&tab, ApprovalMode::ReadOnly),
                 CodexTransportMode::ExecJson
             );
+        }
+    }
+
+    #[test]
+    fn worker_scratch_never_accepts_another_writable_root() {
+        let mut result = json!({"sandbox":{"type":"workspaceWrite","writableRoots":["/issued"],"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true}});
+        let fit =
+            |result: &Value| sandbox_fit_with_root(result, "workspace-write", Some("/issued"));
+        assert_eq!(fit(&result), SandboxFit::Exact);
+        assert!(matches!(
+            sandbox_fit(&result, "workspace-write"),
+            SandboxFit::Wider(_)
+        ));
+        for roots in [json!(["/issued", "/tmp"]), json!(["/other"]), json!([])] {
+            result["sandbox"]["writableRoots"] = roots;
+            assert!(matches!(fit(&result), SandboxFit::Wider(_)));
         }
     }
 

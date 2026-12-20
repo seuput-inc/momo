@@ -4528,6 +4528,34 @@ async fn the_local_and_paired_v1_snapshots_show_only_recent_items_and_events() {
 }
 
 #[tokio::test]
+async fn show_keeps_a_grouped_questions_context_after_its_event_scrolls_out() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), |_, _| None).await;
+    let tool = |args: Value| control.run("bot1", "momo_item", args, None);
+    let context = format!("{}Only the capture copies.", "가".repeat(350));
+    for args in [
+        json!({"action":"add", "title":"Clean up"}),
+        json!({"action":"set", "item":"1", "ask":context, "asks":[
+            {"question":"Delete copies?", "options":["Yes", "No"]},
+            {"question":"Keep logs?", "options":["Yes", "No"]}
+        ]}),
+    ] {
+        let out = tool(args).await;
+        assert!(!out.is_error, "{}", out.text);
+    }
+    let show = || tool(json!({"action":"show", "item":"1"}));
+    assert_eq!(show().await.text.matches(&context).count(), 1);
+    for index in 0..10 {
+        let out =
+            tool(json!({"action":"comment", "item":"1", "text":format!("Note {index}")})).await;
+        assert!(!out.is_error, "{}", out.text);
+    }
+    let out = show().await;
+    assert!(out.text.contains("Delete copies?") && out.text.contains("Keep logs?"));
+    assert_eq!(out.text.matches(&context).count(), 1, "{}", out.text);
+}
+
+#[tokio::test]
 async fn an_answer_names_its_question_and_a_resent_comment_posts_once() {
     let root = Scratch::new();
     let mails = Mails::default();

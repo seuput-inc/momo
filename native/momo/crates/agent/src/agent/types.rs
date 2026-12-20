@@ -706,6 +706,8 @@ pub struct SessionSpec {
     /// Only a local sidecar creates this session. Wire requests cannot claim a tab.
     #[serde(skip)]
     pub hosted: bool,
+    #[serde(skip)]
+    pub worker_scratch: Option<std::sync::Arc<super::worker_scratch::Scratch>>,
     /// This hosted session coordinates a registered bot from its own cwd. Set by the host only.
     #[serde(skip)]
     pub bot_coordinator: bool,
@@ -767,6 +769,7 @@ impl SessionSpec {
     pub fn new(session_id: impl Into<String>, cwd: impl Into<PathBuf>) -> Self {
         Self {
             hosted: false,
+            worker_scratch: None,
             bot_coordinator: false,
             session_id: session_id.into(),
             cwd: cwd.into(),

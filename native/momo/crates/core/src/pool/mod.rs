@@ -1043,6 +1043,7 @@ impl Ctx {
         let sections = crate::sidecar::person_sections(&settings);
         let mut params = json!({
             "tab":lane,"processTag":tag,"seq":1,"route":true,"bridge":true,
+            "workerScratch":item["parentSession"].is_string() || item["parentUnknown"] == true,
             "controlEnv":desktop_control::control_env(),
             "itemsFile":crate::agentctl::service::desktop::items_file(&profile),
             "itemWorkerTab":tab,

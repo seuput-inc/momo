@@ -3462,6 +3462,7 @@ impl AgentAdapter for DirectApiAdapter {
                         if runtime_bg.spec.hosted {
                             for key in [
                                 crate::procs::SESSION_TAG_ENV,
+                                crate::agent::worker_scratch::ENV,
                                 crate::agent::lease::ENV,
                                 crate::agent::lease::RESTART_ENV,
                             ] {
@@ -3534,6 +3535,20 @@ impl AgentAdapter for DirectApiAdapter {
                                 )
                             })
                         });
+                        // Only this native operation is automatic. Never pass an exempted string to a shell.
+                        let cleanup = if call.name == "run_command"
+                            && invocation.approval_mode != ApprovalMode::ReadOnly
+                            && !runtime_bg.spec.bot_coordinator
+                            && runtime_bg.spec.hosted
+                            && call.arguments.get("cwd").is_none()
+                            && let Some(scratch) = &runtime_bg.spec.worker_scratch
+                            && let Some(command) = call.arguments["command"].as_str()
+                            && let Some(target) = scratch.target(command)
+                        {
+                            Some((Arc::clone(scratch), target))
+                        } else {
+                            None
+                        };
                         // Enforce session approval policy before executing any non-read-only tool.
                         let policy_denial: Option<String> = if *steers.borrow() > messages.len() {
                             // Answer the rest of the batch too, without running or asking about it.
@@ -3551,7 +3566,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 &call.name,
                                 "MCP tool is unavailable for this turn.".into(),
                             ))
-                        } else if read || toolset.is_loader(&call.name) {
+                        } else if read || cleanup.is_some() || toolset.is_loader(&call.name) {
                             None
                         } else {
                             match approval_mode {
@@ -3712,7 +3727,27 @@ impl AgentAdapter for DirectApiAdapter {
                                 None
                             } else {
                                 let execute = async {
-                                    if let Some((control, tab)) = &host
+                                    if let Some((scratch, target)) = cleanup {
+                                        let result = tokio::task::spawn_blocking(move || {
+                                            if !scratch.valid() {
+                                                return Err(std::io::Error::other(
+                                                    "Scratch directory changed",
+                                                ));
+                                            }
+                                            std::fs::remove_dir_all(target)
+                                        })
+                                        .await;
+                                        let error = match result {
+                                            Ok(Ok(())) => None,
+                                            Ok(Err(e)) => Some(e.to_string()),
+                                            Err(e) => Some(e.to_string()),
+                                        };
+                                        Ok(ToolExecutionResult {
+                                            is_error: error.is_some(),
+                                            output: error
+                                                .unwrap_or_else(|| "Removed scratch copy.".into()),
+                                        })
+                                    } else if let Some((control, tab)) = &host
                                         && control
                                             .native_tools()
                                             .iter()
