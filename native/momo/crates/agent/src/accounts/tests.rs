@@ -42,20 +42,19 @@ fn test_ctx(user_data: PathBuf) -> IpcContext {
 }
 
 fn create_fake_cli_bin(dir: &std::path::Path, stem: &str, body: &str) -> PathBuf {
-    #[cfg(windows)]
-    let path = dir.join(format!("{stem}.cmd"));
-    #[cfg(not(windows))]
-    let path = dir.join(stem);
-
-    #[cfg(windows)]
-    let body = body.replace("\r\n", "\n").replace('\n', "\r\n");
-    fs::write(&path, body).expect("write fake cli");
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // A concurrent fork must not inherit a writer to the CLI we are about to execute.
+        momo_base::test_script::write_script(dir, stem, body);
+        dir.join(stem)
     }
-    path
+    #[cfg(windows)]
+    {
+        let path = dir.join(format!("{stem}.cmd"));
+        let body = body.replace("\r\n", "\n").replace('\n', "\r\n");
+        fs::write(&path, body).expect("write fake cli");
+        path
+    }
 }
 
 fn fake_signed_in_clis(bin: &std::path::Path) {
@@ -4911,8 +4910,11 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
         let before = registry.get_account(id).unwrap();
         registry.revalidate_catalogs(&[before]);
         let mut rx = registry.start_catalog(id.into(), true);
-        let result = rx.wait_for(Option::is_some).await.unwrap().clone().unwrap();
-        assert_eq!(result, Ok(()), "{binary}");
+        assert_eq!(
+            *rx.wait_for(Option::is_some).await.unwrap(),
+            Some(Ok(())),
+            "{binary} initial catalog"
+        );
         let account = registry.get_account(id).unwrap();
         assert_eq!(account.catalog.models_source, ModelsSource::Live);
         assert_eq!(
@@ -4944,14 +4946,10 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
                 .exists()
         );
         let mut fresh = registry.start_catalog(id.into(), false);
-        assert!(
-            fresh
-                .wait_for(Option::is_some)
-                .await
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .is_ok()
+        assert_eq!(
+            *fresh.wait_for(Option::is_some).await.unwrap(),
+            Some(Ok(())),
+            "{binary} unchanged CLI"
         );
         assert_eq!(fs::read_to_string(dir.join("counter")).unwrap(), "run\n");
         let script = fs::read_to_string(bin.path().join(binary))
@@ -4959,14 +4957,10 @@ read -r req && echo '{"type":"control_response","response":{"request_id":"catalo
             .replace("echo 1.5.21", "echo 1.6.0");
         create_fake_cli_bin(bin.path(), binary, &script);
         let mut changed = registry.start_catalog(id.into(), false);
-        assert!(
-            changed
-                .wait_for(Option::is_some)
-                .await
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .is_ok()
+        assert_eq!(
+            *changed.wait_for(Option::is_some).await.unwrap(),
+            Some(Ok(())),
+            "{binary} updated CLI"
         );
         let account = registry.get_account(id).unwrap();
         assert_eq!(account.catalog.models_cli_version.as_deref(), Some("1.6.0"));
