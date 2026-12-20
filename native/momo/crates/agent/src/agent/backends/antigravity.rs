@@ -526,7 +526,8 @@ fn acp_open_frame(
     let mut servers =
         acp_user_mcp_servers(&crate::agent::user_mcp::UserMcp::for_session(spec), caps);
     if let Some(cli) = crate::agent::lease::mcp_cli(spec) {
-        // ACP stdio servers get their own environment, independent of the provider's shell.
+        // Only the MCP child receives the lease. agy loads hooks from the workspace or
+        // shared profile, so never write an output hook there or give agy the lease.
         let env: Vec<_> = [crate::agent::lease::ENV, "MOMO_CONTROL_DIR", "MOMO_SOCKET"]
             .into_iter()
             .filter_map(|name| {
@@ -4749,6 +4750,40 @@ mod tests {
     use crate::agent::backends::test_steps::pool_reaches;
     use crate::agent::backends::test_steps::{send_text, start_session};
     use crate::agent::types::InstallStatus;
+
+    #[test]
+    fn antigravity_output_requires_full_access_and_the_sessions_mcp_lease() {
+        use crate::agent::{lease, tool_output};
+
+        let mut spec = SessionSpec::new("tab", ".");
+        spec.backend = Some(BackendId::ProviderCli(ProviderCliKind::Antigravity));
+        spec.hosted = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        spec.env.insert("MOMO_CLI_COMMAND".into(), "momo".into());
+        assert!(!tool_output::enabled(&spec));
+        spec.env.insert(lease::ENV.into(), "fixture-lease".into());
+        assert!(tool_output::enabled(&spec));
+        for mode in [
+            ApprovalMode::Ask,
+            ApprovalMode::AutoApprove,
+            ApprovalMode::ReadOnly,
+        ] {
+            spec.approval_mode = mode;
+            assert!(!tool_output::enabled(&spec));
+        }
+        spec.approval_mode = ApprovalMode::FullAccess;
+        spec.bot_coordinator = true;
+        assert!(!tool_output::enabled(&spec));
+        spec.bot_coordinator = false;
+        spec.disable_tools = true;
+        assert!(!tool_output::enabled(&spec));
+        spec.disable_tools = false;
+        spec.ephemeral = true;
+        assert!(!tool_output::enabled(&spec));
+        spec.ephemeral = false;
+        spec.hosted = false;
+        assert!(!tool_output::enabled(&spec));
+    }
 
     #[test]
     fn hosted_cli_sessions_advertise_the_same_momo_stdio_server_with_native_tools_intact() {

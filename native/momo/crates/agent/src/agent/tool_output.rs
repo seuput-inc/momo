@@ -33,7 +33,7 @@ pub fn supported(spec: &SessionSpec) -> bool {
         && matches!(
             spec.backend,
             Some(BackendId::ProviderCli(
-                ProviderCliKind::Codex | ProviderCliKind::ClaudeCode
+                ProviderCliKind::Codex | ProviderCliKind::ClaudeCode | ProviderCliKind::Antigravity
             ))
         )
 }
@@ -45,7 +45,7 @@ pub fn permits(backend: BackendId, mode: ApprovalMode) -> bool {
             BackendId::ProviderCli(ProviderCliKind::Codex),
             ApprovalMode::FullAccess | ApprovalMode::AutoApprove
         ) | (
-            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode | ProviderCliKind::Antigravity),
             ApprovalMode::FullAccess
         )
     )
@@ -54,7 +54,7 @@ pub fn permits(backend: BackendId, mode: ApprovalMode) -> bool {
 pub fn schema() -> ToolSchema {
     ToolSchema {
         name: TOOL.into(),
-        description: "Codex JS: send large successful {command, result} here before text(). Replace only output. Keep original on error/empty. Never paste logs. Long checks use yield_time_ms=30000 on exec_command, 120000 on empty write_stdin and outer exec/wait. For running noninteractive checks, await empty write_stdin in the same JS call. Forward progress, session id and final exit code.\nOnly exact repeats shorten diffs/patch logs. Add query to file/search results or saved id for literal hits (case insensitive, ±2 lines). Reread by id with query or 1-based start_line/end_line. Bare id previews up to 8192 bytes. stats=true alone reports bytes saved and reread.".into(),
+        description: "For Antigravity, submit only successful foreground run_command output (exit_code 0, ≥4 KiB, no secrets). Use StartLine and EndLine for large read_file calls.\nCodex JS: send large successful {command, result} here before text(). Replace only output. Keep original on error/empty. Never paste logs. Long checks use yield_time_ms=30000 on exec_command, 120000 on empty write_stdin and outer exec/wait. For running noninteractive checks, await empty write_stdin in the same JS call. Forward progress, session id and final exit code.\nOnly exact repeats shorten diffs/patch logs. Add query to file/search results or saved id for literal hits (case insensitive, ±2 lines). Reread by id with query or 1-based start_line/end_line. Bare id previews up to 8192 bytes. stats=true alone reports bytes saved and reread.".into(),
         input_schema: json!({"type":"object","properties":{
             "stats":{"type":"boolean"},"command":{"type":"string"},"result":{"type":"object","properties":{
                 "exit_code":{"type":"integer"},"output":{"type":"string"}
