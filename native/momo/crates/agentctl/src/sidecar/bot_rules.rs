@@ -206,30 +206,36 @@ fn js_slice(text: &str, units: usize) -> &str {
     text
 }
 
-/// The `<momo-bot>` section, as the bridge's `botSection` renders it.
-pub(super) fn section(bot: &BotRules, soul: Option<&str>) -> String {
+/// Shared part of the bridge's botSection, through the last coordinator rule.
+fn common_rules() -> &'static str {
+    static RULES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    RULES.get_or_init(|| {
+        let words = section_text();
+        format!(
+            "<momo-bot>\n{}\n{}\n{}",
+            words.tools,
+            words.extensions,
+            words.rules.join("\n")
+        )
+    })
+}
+
+/// Keep the identity, live SOUL.md and first-run state together at the end.
+fn identity(bot: &BotRules, soul: Option<&str>) -> String {
     let words = section_text();
-    let who = match soul.map(str::trim).filter(|soul| !soul.is_empty()) {
+    let intro = fill(
+        &words.intro,
+        &[("name", &bot.name), ("folder", &bot.folder)],
+    );
+    let mut who = match soul.map(str::trim).filter(|soul| !soul.is_empty()) {
         Some(soul) => fill(&words.soul, &[("soul", js_slice(soul, words.soul_max))]),
         None => words.no_soul.clone(),
     };
-    let mut lines = vec![
-        "<momo-bot>".to_owned(),
-        fill(
-            &words.intro,
-            &[("name", &bot.name), ("folder", &bot.folder)],
-        ),
-    ];
-    lines.push(words.tools.clone());
-    lines.push(words.extensions.clone());
-    lines.extend(words.rules.iter().cloned());
-    lines.push(if bot.first_run {
-        format!("{who}\n{}", words.first_run.join("\n"))
-    } else {
-        who
-    });
-    lines.push("</momo-bot>".to_owned());
-    lines.join("\n")
+    if bot.first_run {
+        who.push('\n');
+        who.push_str(&words.first_run.join("\n"));
+    }
+    format!("{intro}\n{who}\n</momo-bot>")
 }
 
 /// MEMORY.md as a chat loads it, under Momo's label and fenced: its first `memoryCap` lines and how many more stay on
@@ -522,19 +528,20 @@ pub(super) fn refusal(backend: &str) -> String {
 
 /// Standing bot rules and backend guidance. The lane appends the live, quoted
 /// MEMORY.md separately after all instructions.
-pub(super) fn instructions(bot: &BotRules, backend: &str) -> String {
+pub(super) fn instructions(bot: &BotRules, backend: &str) -> (String, String) {
     let words = section_text();
-    format!(
-        "{}\n{}\n{A2UI_MCP_TOOL} — {A2UI_USE_HINT}",
-        section(bot, bot.soul().as_deref()),
+    let common = format!(
+        "{}\n{A2UI_MCP_TOOL} — {A2UI_USE_HINT}\n{}",
         fill(
             &words.other_backend,
             &[
                 ("backend", backend),
                 ("refusal", &crate::agent::bot_guard::policy().refusal)
             ]
-        )
-    )
+        ),
+        common_rules()
+    );
+    (common, identity(bot, bot.soul().as_deref()))
 }
 
 /// A message the owner typed, as opposed to another session's message, a mail or a wake-up (the bridge's
@@ -619,6 +626,10 @@ mod tests {
             "items": [], "needsYou": [], "live": [],
         }))
         .unwrap()
+    }
+
+    fn section(bot: &BotRules, soul: Option<&str>) -> String {
+        format!("{}\n\n{}", common_rules(), identity(bot, soul))
     }
 
     /// Rendered by the bridge's `botSection` (bots-core.ts) for the same bots; the two renderers share
@@ -720,7 +731,7 @@ mod tests {
     fn every_chat_on_another_backend_is_told_when_to_draw_an_a2ui_card() {
         for text in [
             discovery_tools().to_owned(),
-            instructions(&ada("/x/ada", false), "Claude Code"),
+            instructions(&ada("/x/ada", false), "Claude Code").0,
         ] {
             assert_eq!(text.matches(A2UI_USE_HINT).count(), 1, "{text}");
             assert!(text.contains(A2UI_MCP_TOOL));
@@ -747,7 +758,7 @@ mod tests {
                 .is_none()
         );
         assert!(BotRules::parse(&json!({ "items": [] })).is_none());
-        let text = instructions(&ada("/x/ada", false), "Claude Code");
+        let text = instructions(&ada("/x/ada", false), "Claude Code").0;
         for required in [
             r#""${MOMO_CLI_COMMAND:-momo}" repo list"#,
             "skills list then skills get <name>",
@@ -768,7 +779,7 @@ mod tests {
         ] {
             assert!(text.contains(required), "{required}");
         }
-        assert!(text.starts_with("<momo-bot>"), "{text}");
+        assert!(text.contains(common_rules()), "{text}");
         assert!(text.contains("This chat runs on Claude Code"), "{text}");
         assert!(takes_instructions(BackendId::ProviderCli(
             ProviderCliKind::ClaudeCode
@@ -809,7 +820,7 @@ mod tests {
         if linked {
             assert_eq!(bot.soul(), None);
             assert_eq!(bot.memory(), None);
-            let text = instructions(&bot, "Claude Code");
+            let (_, text) = instructions(&bot, "Claude Code");
             assert!(!text.contains("secret plans"), "{text}");
             assert!(quoted_memory(bot.memory().as_deref()).ends_with("<<<\n(empty)\n>>>"));
         }
