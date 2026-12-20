@@ -54,7 +54,7 @@ pub fn permits(backend: BackendId, mode: ApprovalMode) -> bool {
 pub fn schema() -> ToolSchema {
     ToolSchema {
         name: TOOL.into(),
-        description: "Codex JS: send large successful {command, result} here before text(). Replace only output. Keep original on error/empty. Never paste logs. Long checks use yield_time_ms=30000 on exec_command, 120000 on empty write_stdin and exec/wait.\nOnly exact repeats shorten diffs/patch logs. Add query to file/search results or saved id for literal hits (case insensitive, ±2 lines). Reread by id with query or 1-based start_line/end_line. Bare id previews up to 8192 bytes. stats=true alone reports bytes saved and reread.".into(),
+        description: "Codex JS: send large successful {command, result} here before text(). Replace only output. Keep original on error/empty. Never paste logs. Long checks use yield_time_ms=30000 on exec_command, 120000 on empty write_stdin and outer exec/wait. For running noninteractive checks, await empty write_stdin in the same JS call. Forward progress, session id and final exit code.\nOnly exact repeats shorten diffs/patch logs. Add query to file/search results or saved id for literal hits (case insensitive, ±2 lines). Reread by id with query or 1-based start_line/end_line. Bare id previews up to 8192 bytes. stats=true alone reports bytes saved and reread.".into(),
         input_schema: json!({"type":"object","properties":{
             "stats":{"type":"boolean"},"command":{"type":"string"},"result":{"type":"object","properties":{
                 "exit_code":{"type":"integer"},"output":{"type":"string"}
@@ -99,43 +99,47 @@ impl Kind {
     }
 }
 
-/// Used only to classify completed output. Permission checks still accept a
-/// single command only. Splitting inside a quoted word leaves an unclosed
-/// quote in its first segment, so plain_words rejects the whole chain.
-fn output_commands(command: &str) -> Option<Vec<Vec<String>>> {
-    command
-        .split("&&")
-        .map(|part| {
-            let part = part.trim_end_matches([' ', '\t']);
-            let part = part
+/// Only completed output may use chains. Keep the permission parser single-command
+/// and reject any separator inside a quote (plain_words sees an unclosed quote).
+fn classify(command: &str) -> Kind {
+    let piped = command.contains('|');
+    let chained = command.contains("&&");
+    let mut kind: Option<Kind> = None;
+    for part in command.split("&&") {
+        let mut stages = part.split('|');
+        let mut source = stages.next().unwrap().trim_end_matches([' ', '\t']);
+        if !piped {
+            source = source
                 .strip_suffix("2>&1")
                 .filter(|cmd| cmd.ends_with([' ', '\t']))
-                .unwrap_or(part);
-            super::shell_commands::plain_words(part).filter(|words| !words.is_empty())
-        })
-        .collect()
-}
-
-fn classify(command: &str) -> Kind {
-    let Some(commands) = output_commands(command) else {
-        return Kind::ComplexShell;
-    };
-    // stdout has no reliable delimiter between steps. Only excerpt when
-    // every producer permits it. Never guess which bytes came from a diff.
-    let mut kind: Option<Kind> = None;
-    for command in &commands {
-        let words = command.iter().map(String::as_str).collect::<Vec<_>>();
-        if matches!(words.as_slice(), ["cd", dir] | ["cd", "--", dir] if !dir.is_empty() && *dir != "-")
+                .unwrap_or(source);
+        }
+        let Some(args) = super::shell_commands::plain_words(source) else {
+            return Kind::ComplexShell;
+        };
+        let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+        if !part.contains('|')
+            && matches!(words.as_slice(), ["cd", dir] | ["cd", "--", dir] if !dir.is_empty() && *dir != "-")
         {
             continue;
         }
+        if words.is_empty() || !stages.all(safe_filter) {
+            return Kind::ComplexShell;
+        }
         let next = command_kind(&words);
+        if piped && !(next.lookup() || matches!(next, Kind::Listing | Kind::History)) {
+            return Kind::ComplexShell;
+        }
+        // There are no reliable row boundaries between producers. Preserve the
+        // full first read when any source is a file or a search.
+        let listing = |k| k == Kind::Listing || (piped && matches!(k, Kind::History | Kind::Chain));
         kind = Some(match kind {
-            None if next == Kind::Other && commands.len() > 1 => return Kind::ComplexShell,
+            None if next == Kind::Other && chained => return Kind::ComplexShell,
+            None if piped && next.lookup() => Kind::ReadChain,
             None => next,
             Some(prev)
-                if (prev.lookup() && (next.lookup() || next == Kind::Listing))
-                    || (prev == Kind::Listing && next.lookup()) =>
+                if (prev.lookup() && (next.lookup() || listing(next)))
+                    || (listing(prev) && next.lookup()) =>
             {
                 Kind::ReadChain
             }
@@ -144,6 +148,54 @@ fn classify(command: &str) -> Kind {
         });
     }
     kind.unwrap_or(Kind::Other)
+}
+
+// Check filter arguments too. uniq takes an output filename as a positional
+// argument and sort accepts both -o and helpers.
+fn safe_filter(stage: &str) -> bool {
+    let Some(args) = super::shell_commands::plain_words(stage) else {
+        return false;
+    };
+    let words = args.iter().map(String::as_str).collect::<Vec<_>>();
+    match words.as_slice() {
+        ["head" | "tail", args @ ..] => head_tail_files(args).is_empty(),
+        ["sed", "-n", script] => print_range(script),
+        ["nl"] | ["nl", "-ba"] | ["nl", "-b", "a"] => true,
+        ["rg" | "grep", ..] => command_kind(&words) == Kind::Search,
+        ["cut" | "wc" | "tr", ..] => true,
+        ["sort", flags @ ..] => flags.iter().all(|flag| {
+            matches!(*flag, "--unique" | "--reverse" | "--numeric-sort")
+                || short_flags(flag, "bdfghinMrsuV")
+        }),
+        ["uniq", flags @ ..] => flags.iter().all(|flag| short_flags(flag, "cdiu")),
+        _ => false,
+    }
+}
+
+fn short_flags(flag: &str, allowed: &str) -> bool {
+    flag.strip_prefix('-')
+        .is_some_and(|s| !s.is_empty() && s.chars().all(|c| allowed.contains(c)))
+}
+
+fn print_range(script: &str) -> bool {
+    static PRINT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^[0-9]+(,[0-9]+)?p$").unwrap());
+    PRINT.is_match(script)
+}
+
+fn head_tail_files<'a>(args: &'a [&'a str]) -> &'a [&'a str] {
+    match args {
+        ["-n", count, rest @ ..] if count.parse::<usize>().is_ok() => rest,
+        [flag, rest @ ..]
+            if flag
+                .strip_prefix("-n")
+                .or_else(|| flag.strip_prefix('-'))
+                .is_some_and(|n| n.parse::<usize>().is_ok()) =>
+        {
+            rest
+        }
+        _ => args,
+    }
 }
 
 fn git_kind(mut args: &[&str]) -> Kind {
@@ -216,38 +268,31 @@ fn command_kind(words: &[&str]) -> Kind {
         }
         ["diff", ..] => Kind::Review,
         ["rg", args @ ..]
-            if args
-                .iter()
-                .any(|arg| *arg == "--pre" || arg.starts_with("--pre=")) =>
+            if args.iter().any(|arg| {
+                *arg == "--pre"
+                    || arg.starts_with("--pre=")
+                    || arg.starts_with("--hostname-bin")
+                    || *arg == "--search-zip"
+                    || (arg.starts_with('-') && !arg.starts_with("--") && arg.contains('z'))
+            }) =>
         {
             Kind::Other
         }
         ["rg" | "grep", _, ..] => Kind::Search,
+        ["nl", path] if !path.starts_with('-') => Kind::File,
         ["nl", "-ba", _, ..] | ["nl", "-b", "a", _, ..] => Kind::File,
         ["sed", "-n", script, files @ ..]
             if !files.is_empty() && files.iter().all(|f| !f.starts_with('-')) =>
         {
             // Numeric print ranges only. sed can also write files or execute commands.
-            static PRINT: std::sync::LazyLock<regex::Regex> =
-                std::sync::LazyLock::new(|| regex::Regex::new(r"^[0-9]+(,[0-9]+)?p$").unwrap());
-            if PRINT.is_match(script) {
+            if print_range(script) {
                 Kind::File
             } else {
                 Kind::Other
             }
         }
         ["head" | "tail", args @ ..] => {
-            let files = match args {
-                ["-n", count, rest @ ..] if count.parse::<usize>().is_ok() => rest,
-                [flag, rest @ ..]
-                    if flag
-                        .strip_prefix('-')
-                        .is_some_and(|n| n.parse::<usize>().is_ok()) =>
-                {
-                    rest
-                }
-                _ => args,
-            };
+            let files = head_tail_files(args);
             if !files.is_empty() && files.iter().all(|file| !file.starts_with('-')) {
                 Kind::File
             } else {
@@ -398,8 +443,16 @@ impl Archive {
         } else {
             let archive = self.clone();
             let raw = output.to_owned();
+            let piped = command.contains('|');
             tokio::task::spawn_blocking(move || {
-                archive.save(&raw, direct, kind, query.as_ref(), tempfile::tempfile)
+                archive.save(
+                    &raw,
+                    direct,
+                    kind,
+                    piped,
+                    query.as_ref(),
+                    tempfile::tempfile,
+                )
             })
             .await
             .ok()
@@ -421,6 +474,7 @@ impl Archive {
         output: &str,
         direct: bool,
         kind: Kind,
+        piped: bool,
         query: Option<&Value>,
         open: impl FnOnce() -> std::io::Result<File>,
     ) -> Option<String> {
@@ -429,14 +483,16 @@ impl Archive {
         // Git configuration can add a patch even without an explicit verbose
         // flag. Treat the copy as unissued until an identical repeat links it.
         let can_excerpt = kind.excerpts() && !clean.contains("diff --git ");
-        // A file or search may itself contain a patch. Never filter a first review.
-        let hits = if let Some(args) = query {
-            if clean.contains("diff --git ")
+        // Filters can leave just a hunk. Never substitute even a repeat
+        // link for a piped patch, or search a first patch review.
+        if (piped || query.is_some())
+            && (clean.contains("diff --git ")
                 || clean.contains("@@ ")
-                || (clean.contains("--- ") && clean.contains("+++ "))
-            {
-                return None;
-            }
+                || (clean.contains("--- ") && clean.contains("+++ ")))
+        {
+            return None;
+        }
+        let hits = if let Some(args) = query {
             // Reserve space for the receipt even on broad searches.
             Some(search(output, args, output.len().min(MAX_EXCERPT) / 2)?)
         } else {
@@ -504,6 +560,11 @@ impl Archive {
         let private = |text: &str| {
             let lines = text
                 .split(['\n', '\r'])
+                .flat_map(|line| {
+                    // nl, grep -n and uniq -c can prefix a bare key body.
+                    let body = without_numbers(line);
+                    std::iter::once(line).chain((body != line).then_some(body))
+                })
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             PRIVATE.is_match(text) || crate::redact::secret_lines(&lines) != lines
@@ -648,21 +709,34 @@ fn summary(line: &str) -> bool {
         || line.starts_with("===") && line.contains(" passed")
 }
 
+// Preserve the original line for storage. Only inspect past line numbers
+// and occurrence counts when checking diagnostics and secrets.
+fn without_numbers(line: &str) -> &str {
+    static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^\s*(?:[0-9]+[:\s]+)+").expect("numeric line prefixes")
+    });
+    PREFIX.find(line).map_or(line, |m| &line[m.end()..])
+}
+
 // Listing tools and Git conflicts can report trouble without a word like
 // "error". Keep these rows even when a chain also contains other producers.
 fn listing_issue(line: &str) -> bool {
     static ISSUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
             r"(?ix)
-                ^(?:find|ls|pwd|git): | \b(?:error|fatal|warn(?:ing)?|panic):
+                ^(?:
+                    (?:find|ls|pwd|git|rg|grep|head|tail|cat|nl|sed|cut|sort|uniq|wc|tr):
+                    | CONFLICT\b
+                    | (?:u\s)?(?:DD|AU|UD|UA|DU|AA|UU)\s
+                    | unmerged(?:\s|:|$)
+                    | (?:both\s(?:modified|added|deleted)|(?:added|deleted)\sby\s(?:us|them))\b
+                ) | \b(?:error|fatal|warn(?:ing)?|panic):
                 | permission\sdenied | no\ssuch\sfile
-                | \bunmerged\s+paths\b | ^unmerged(?:\s|:|$)
-                | ^(?:both\s(?:modified|added|deleted)|(?:added|deleted)\sby\s(?:us|them))\b
-                | ^(?:u\s)?(?:DD|AU|UD|UA|DU|AA|UU)\s",
+                | \bunmerged\s+paths\b",
         )
         .expect("listing diagnostics and unmerged status codes")
     });
-    ISSUE.is_match(line)
+    ISSUE.is_match(without_numbers(line))
 }
 
 // Only a standalone listing identifies these as names. Recognize ls -l,
@@ -710,7 +784,13 @@ fn diagnostic(raw: &str, kind: Kind) -> bool {
     {
         return false;
     }
-    if (kind.lookup() || matches!(kind, Kind::Listing | Kind::Chain)) && listing_issue(line) {
+    if (kind.lookup()
+        || matches!(
+            kind,
+            Kind::Listing | Kind::Chain | Kind::History | Kind::LogReview
+        ))
+        && listing_issue(line)
+    {
         return true;
     }
     let lower = line.to_ascii_lowercase();
@@ -896,6 +976,12 @@ mod tests {
             "tail -300 file",
             "cd src && pwd && nl -ba a && sed -n 1,200p b && tail -n 100 c",
             "rg -n foo src && cat file && grep bar file",
+            "nl -ba a | head",
+            "rg -n needle src | head -n 200 | tail -100",
+            "cat file | nl -ba",
+            "sed -n '1,200p' file | rg line | sed -n '2,40p'",
+            "cd src && pwd && head a | grep -i needle && tail b | cut -d: -f1 | sort -u | uniq -c | wc -l",
+            "git status --short | sort && grep abc file | tr a b",
         ] {
             let archive = Archive::default();
             assert!(archive.shorten(command, &raw, false).await.is_none());
@@ -935,7 +1021,7 @@ mod tests {
             "sed -n '1p' -f script a",
             "rg --pre helper foo src && head x",
             "tail -f file",
-            "nl -ba a | head",
+            "nl -ba a | head | tee out",
             "cat a && cargo test",
             "cat a && git diff",
             "git diff",
@@ -982,6 +1068,115 @@ mod tests {
             }
             assert!(archive.files.relock().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn pipeline_listings_shorten_and_reopen_the_exact_result() {
+        for command in [
+            "find src -maxdepth 3 | sort",
+            "ls -la | head -100 && pwd",
+            "git status --porcelain | grep src",
+            "git log --oneline -n 200 | grep fix",
+        ] {
+            let archive = Archive::default();
+            let raw = "abcdef1 fix: path/to/component.rs\n".repeat(160);
+            let first = archive.shorten(command, &raw, false).await.expect(command);
+            assert!(first.len() < raw.len() / 3);
+            let repeat = archive.shorten(command, &raw, false).await.expect(command);
+            assert!(repeat.contains("Same output"));
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert_full_read(&archive, &id, &raw).await;
+        }
+    }
+
+    #[test]
+    fn pipeline_rejects_the_entire_chain_on_any_unsafe_stage() {
+        for command in [
+            "cargo check | tail",
+            "cargo check && ls | sort",
+            "ls | sort && rm file",
+            "git diff | head",
+            "git show | tail",
+            "git log -p | grep foo",
+            "git log --output=out | head",
+            "git status -sv | head",
+            "rg --pre=helper foo | head",
+            "cat a | rg --pre helper foo",
+            "cat a | rg -z foo",
+            "rg --hostname-bin=helper foo | head",
+            "find src -exec helper + | head",
+            "find src -delete | sort",
+            "cat a | sort -uoout",
+            "ls | sort --output=out",
+            "ls | sort --compress-program=x",
+            "cat a | uniq - out",
+            "ls | sed -n 1wout",
+            "ls | sed -n 1e",
+            "ls | unknown | head",
+            "ls | tee file",
+            "ls | head >out",
+            "ls <file | sort",
+            "ls | head >>out",
+            "ls 2>&1 | head",
+            "ls | sort && pwd 2>&1",
+            "ls | head $(pwd)",
+            "ls | head `pwd`",
+            "ls | sort; pwd",
+            "ls || head",
+            "ls | | head",
+            "ls |",
+            "| head",
+            "ls |& head",
+            "ls | head\npwd",
+        ] {
+            assert!(classify(command) == Kind::ComplexShell, "{command}");
+        }
+        assert!(!super::super::shell_commands::read_only_command(
+            "ls | head"
+        ));
+    }
+
+    #[tokio::test]
+    async fn pipeline_protected_output_is_never_saved_or_linked() {
+        let rows = "abcdef1 fix: src/example.rs\n".repeat(175);
+        for marker in [
+            "warning: unused\n  --> lib.rs:5\n    continued",
+            "stderr | src/a.test.ts > setup\n    at setup:1",
+            "src/a.ts:5 lint/something ━━━\n    continued",
+            "kill: 17: No such process",
+            "grep: invalid option",
+            "sort: cannot read",
+            "UU src/file",
+            "     1\tUU src/file",
+            "21:both modified: src/file",
+            "    13\tAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "CONFLICT (content): Merge conflict in src/file",
+            "password=synthetic",
+            "diff --git a/x b/x",
+            "@@ -2 +2 @@",
+        ] {
+            let raw = format!("{rows}{marker}\n{rows}");
+            for command in [
+                "cat a | nl -ba",
+                "git status | sort",
+                "git log --oneline | head",
+            ] {
+                let archive = Archive::default();
+                for _ in 0..2 {
+                    assert!(
+                        archive.shorten(command, &raw, false).await.is_none(),
+                        "{command}: {marker}"
+                    );
+                    let args = json!({"command":command,"result":{"exit_code":0,"output":raw},"query":"missing"});
+                    assert!(archive.call(&args).await.is_none(), "{command}: {marker}");
+                }
+                assert!(archive.files.relock().is_empty());
+            }
+        }
+        let archive = Archive::default();
+        let args = json!({"command":"ls | sort","result":{"exit_code":1,"output":rows}});
+        assert!(archive.call(&args).await.is_none());
+        assert!(archive.files.relock().is_empty());
     }
 
     #[tokio::test]
@@ -1464,7 +1659,7 @@ mod tests {
         }
         assert!(archive.files.relock().is_empty());
         let fallback = archive
-            .save(&raw, false, Kind::Check, None, || {
+            .save(&raw, false, Kind::Check, false, None, || {
                 Err(std::io::ErrorKind::PermissionDenied.into())
             })
             .unwrap_or_else(|| raw.clone());
@@ -1482,7 +1677,14 @@ mod tests {
             .unwrap();
         let archive = Archive::default();
         archive
-            .save(&"line\n".repeat(900), false, Kind::Check, None, || Ok(file))
+            .save(
+                &"line\n".repeat(900),
+                false,
+                Kind::Check,
+                false,
+                None,
+                || Ok(file),
+            )
             .unwrap();
         let files = archive.files.relock();
         let metadata = files.back().unwrap().file.metadata().unwrap();
