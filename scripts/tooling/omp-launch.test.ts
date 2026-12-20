@@ -3,6 +3,10 @@ import { copyReleaseGuiEnv, guiEnvNames } from "../gui-env";
 
 import { SESSION_OWNED_ENV } from "./omp-launch";
 
+it("resolves the worker scratch directory in the native session environment list", () => {
+	expect(SESSION_OWNED_ENV).toContain("MOMO_SCRATCH_DIR");
+});
+
 it("isolates GUI settings for VM recipes and translates just those settings for a released app", () => {
 	const keys = SESSION_OWNED_ENV.filter(key => key.startsWith("MOMO_"));
 	expect(keys).toContain("MOMO_BRIDGE");
