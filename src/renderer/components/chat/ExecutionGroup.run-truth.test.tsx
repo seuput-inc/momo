@@ -48,7 +48,7 @@ async function mount(toolCallIds: string[], live: boolean, stoppedAt?: number) {
 		root?.render(
 			<I18nProvider>
 				<ExecutionGroup
-					expanded={false}
+					expanded
 					live={live}
 					onExpandedChange={() => {}}
 					stepCount={toolCallIds.length}

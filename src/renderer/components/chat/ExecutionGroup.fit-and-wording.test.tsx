@@ -113,6 +113,45 @@ async function mountGroup(entries: [string, ToolEntry][]): Promise<void> {
 }
 
 describe("work card on a narrow window (#21)", () => {
+	it("uses the whole touch head for disclosure and keeps Copy above it", async () => {
+		await mountGroup([["run", entry({ args: { command: "bun test" } })]]);
+		// mobile.css positions other buttons relative, which traps their ::after inside the button.
+		expect(container.querySelector(".omp-execution-group-header[data-row-hit]")).not.toBeNull();
+		const head = ".omp-execution-group > .omp-live-step > .omp-work-head";
+		expect(rule(stylesheet, head)).toContain("position: relative");
+		expect(rule(stylesheet, `html[data-input="touch"] ${head}`)).toContain("min-height: var(--sc-touch-target)");
+		expect(rule(stylesheet, ".omp-execution-group-header::after")).toContain("inset: 0");
+		expect(stylesheet).toMatch(/\.omp-work-head-side \.omp-work-copy \{[^}]*z-index: var\(--sc-z-raised\)/);
+	});
+
+	it("reserves the live title and preview column beside a long clock and meter", () => {
+		const medium = containerBlocks("omp-workspace (max-width: 48rem)");
+		const head = rule(medium, '.omp-execution-group[data-state="running"] > .omp-live-step > .omp-work-head');
+		expect(head).toContain("minmax(min(10rem, 40%), 1fr)");
+	});
+
+	it("folds only the redundant skill chip and its otherwise empty row", () => {
+		const card = document.createElement("div");
+		card.innerHTML = `<div class="omp-live-step" data-compact>
+			<div class="omp-work-facts"><div class="omp-work-metrics"><button data-work-finding="skills"></button></div></div>
+			<div class="omp-work-images"></div><div class="omp-work-context"></div><div class="omp-work-notes"></div>
+			<div class="omp-children-at-work"></div><div class="omp-work-map"></div>
+		</div>`;
+		const hidden = [...stylesheet.matchAll(/([^{}]*\[data-compact\][^{}]*)\{[^{}]*display:\s*none;[^{}]*\}/g)]
+			.map(match => match[1]?.replace(/\/\*[\s\S]*?\*\//g, "").trim())
+			.join(",");
+		const folded = () =>
+			[...card.querySelectorAll(hidden)].map(node => node.className || node.getAttribute("data-work-finding"));
+		expect(folded()).toEqual(["omp-work-facts", "skills"]);
+		for (const name of ["pull-request", "preview", "changes", "tests", "intermediate"]) {
+			const chip = document.createElement("button");
+			chip.setAttribute("data-work-finding", name);
+			card.querySelector(".omp-work-metrics")?.append(chip);
+			expect(folded()).toEqual(["skills"]);
+			chip.remove();
+		}
+	});
+
 	// The head's columns (whole summary parts, never a cut figure) are pinned on a real layout by the work-card case of
 	// e2e/responsive-smoke.e2e.ts.
 	it("lets the summary row drop whole parts inside the card", () => {

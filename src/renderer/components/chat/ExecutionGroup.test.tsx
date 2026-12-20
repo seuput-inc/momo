@@ -117,7 +117,25 @@ afterEach(async () => {
 	frames.clear();
 });
 
+async function toggleWork() {
+	await act(async () => container.querySelector<HTMLButtonElement>(".omp-execution-group-header")?.click());
+}
+
 describe("ExecutionGroup", () => {
+	it("previews a running replacement with line counts and mounts the diff only on request", async () => {
+		const args = { Path: "/repo/MEMORY.md", Target: "first\nsecond", Replacement: "one\ntwo\nthree" };
+		useToolsStore.setState(toolEntriesState([["change", { ...toolEntry("running"), toolName: "edit_file", args }]]));
+		await mount(["change"], true);
+		expect(container.querySelector(".omp-work-sub .omp-tool-diffstat")?.textContent).toContain("+3−2");
+		expect(container.querySelector(".omp-work-stage, .omp-execution-group-body")).toBeNull();
+		await toggleWork();
+		expect(container.querySelector(".omp-work-stage .omp-tool-diff-well")?.textContent).toContain("three");
+		expect(container.querySelector(".omp-execution-group-body")).not.toBeNull();
+		await toggleWork();
+		expect(container.querySelector(".omp-work-stage-shell[data-open=true]")).toBeNull();
+		expect(container.querySelector(".omp-live-step[data-compact]")).not.toBeNull();
+	});
+
 	it("uses singular English for a one-step running group", async () => {
 		useToolsStore.setState(toolEntriesState([["one", toolEntry("running")]]));
 		await mount(["one"], true);
@@ -228,9 +246,7 @@ describe("ExecutionGroup", () => {
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("2 steps");
 		expect(container.querySelector('[data-testid="details"]')).toBeNull();
 
-		await act(async () => {
-			(container.querySelector(".omp-execution-group-header") as unknown as { click: () => void }).click();
-		});
+		await toggleWork();
 		expect(container.querySelector('[data-testid="details"]')).not.toBeNull();
 	});
 
@@ -241,9 +257,7 @@ describe("ExecutionGroup", () => {
 		expect(headLabel()).toContain("1 failed · 1 command");
 		expect(container.querySelector('[data-testid="details"]')).toBeNull();
 
-		await act(async () => {
-			(container.querySelector(".omp-execution-group-header") as unknown as { click: () => void }).click();
-		});
+		await toggleWork();
 		expect(container.querySelector('[data-testid="details"]')).not.toBeNull();
 	});
 
@@ -258,9 +272,7 @@ describe("ExecutionGroup", () => {
 		await mount(["tool-1"]);
 		expect(container.querySelector('[data-testid="details"]')).toBeNull();
 
-		await act(async () => {
-			(container.querySelector(".omp-execution-group-header") as unknown as { click: () => void }).click();
-		});
+		await toggleWork();
 		expect(container.querySelector('[data-testid="details"]')).not.toBeNull();
 
 		await act(async () => {
@@ -285,6 +297,7 @@ describe("ExecutionGroup", () => {
 				toolEntriesState([["fresh", { ...toolEntry("running"), args: { command: "sleep 60" }, startTime }]]);
 			useToolsStore.setState(running(1_000_000 - 300));
 			await mount(["fresh"], true);
+			await toggleWork();
 			expect(container.querySelector(".omp-work-clock")).toBeNull();
 			expect(container.textContent).not.toMatch(/\dms\b/);
 			await act(async () => useToolsStore.setState(running(1_000_000 - 3_400)));
@@ -303,6 +316,7 @@ describe("ExecutionGroup", () => {
 			]),
 		);
 		await mount(["lint", "test"], true);
+		await toggleWork();
 		const rows = [...container.querySelectorAll(".omp-work-parallel-row")];
 		expect(rows.map(row => row.textContent)).toEqual([
 			expect.stringContaining("bun lint"),
@@ -324,7 +338,7 @@ describe("ExecutionGroup", () => {
 			root.render(
 				<I18nProvider>
 					<ExecutionGroup
-						expanded={false}
+						expanded
 						onExpandedChange={() => {}}
 						stepCount={2}
 						toolCallIds={["done"]}
@@ -360,9 +374,7 @@ describe("ExecutionGroup", () => {
 				<ToolCard toolCallId="tool-2" toolName="bash" args={{ command: "bun check" }} runningIndicator="dot" />
 			</>,
 		);
-		await act(async () => {
-			(container.querySelector(".omp-execution-group-header") as unknown as { click: () => void }).click();
-		});
+		await toggleWork();
 		await act(async () => {
 			for (const button of container.querySelectorAll(".omp-tool-header")) {
 				(button as unknown as { click: () => void }).click();
@@ -414,6 +426,7 @@ describe("ExecutionGroup", () => {
 			]),
 		);
 		await mount(["read-1", "bash-1"], true);
+		await toggleWork();
 		const panel = container.querySelector(".omp-live-step");
 		expect(panel?.getAttribute("aria-hidden")).toBeNull();
 		expect(panel?.getAttribute("data-surface")).toBe("read");
@@ -492,6 +505,7 @@ describe("ExecutionGroup", () => {
 			]),
 		);
 		await mount(["write", "browser", "computer"], true);
+		await toggleWork();
 		expect(container.querySelector(".omp-live-step")?.getAttribute("data-surface")).toBe("write");
 		expect(container.querySelector(".omp-live-step-scroll")?.textContent).toContain("export const live = true;");
 		for (const name of ["browser", "computer"]) {
@@ -539,6 +553,7 @@ describe("ExecutionGroup", () => {
 			]),
 		);
 		await mount([name], true);
+		await toggleWork();
 		await flushFrame();
 		expect(container.querySelector(".omp-live-step")?.getAttribute("data-surface")).toBe("computer");
 		await vi.waitFor(() =>
@@ -557,6 +572,7 @@ describe("ExecutionGroup", () => {
 			]),
 		);
 		await mount(["write", "search"], true);
+		await toggleWork();
 		expect(container.querySelector(".omp-live-step-scroll")?.textContent).toContain("line 699");
 		await act(async () => {
 			useToolsStore.setState({

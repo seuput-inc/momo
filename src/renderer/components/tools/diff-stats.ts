@@ -1,7 +1,7 @@
 import { resultDetails, resultText } from "../../lib/format";
 import { asNonEmptyString, asRecord, asString } from "../../lib/wire-value";
 import { xdevWriteTarget } from "../../lib/xdev";
-import { editRawInput, editTextPair, hasUriScheme } from "./edit-args";
+import { editRawInput, editTextPair, hasUriScheme, replacementEdit } from "./edit-args";
 import { parseChangeGroups } from "./renderers/AstEditRenderer";
 
 export interface DiffStats {
@@ -119,7 +119,9 @@ export function toolDiffStats(
 			}
 			return sum(parts);
 		}
-		default:
-			return null;
+		default: {
+			const edit = replacementEdit(args, toolName);
+			return edit ? { added: lineCount(edit.replacement), removed: lineCount(edit.target) } : null;
+		}
 	}
 }

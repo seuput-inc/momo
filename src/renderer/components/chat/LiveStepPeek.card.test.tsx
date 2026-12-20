@@ -138,6 +138,19 @@ describe("head sub line", () => {
 });
 
 describe("silent command", () => {
+	it("keeps the compact stall warning visible alongside parallel activity", async () => {
+		await tools([
+			["first", call("bash", { command: "bun test" }, { startTime: 7_000 })],
+			["second", call("bash", { command: "bun run build" }, { startTime: 8_000 })],
+		]);
+		await show(<LiveStepPeek compact thinkingLive={false} toolCallIds={["first", "second"]} />);
+		expect(sub()).toContain("2 running at once");
+		await act(async () => vi.advanceTimersByTime(12_000));
+		expect(sub()).toContain("No output for 12s");
+		expect(sub()).toContain("2 running at once");
+		expect(container.querySelector(".omp-work-stage")).toBeNull();
+	});
+
 	const silent = () => container.querySelector(".omp-work-stage .omp-work-silent");
 	it("rests its command line and clock at the stage centre until it prints, never an empty terminal", async () => {
 		await tools([["sleep", call("bash", { command: "sleep 60" }, { startTime: 8_000 })]]);
