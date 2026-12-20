@@ -613,13 +613,14 @@ mod tests {
             std::fs::write(&path, "@echo off\r\nping -n 60 127.0.0.1 >nul\r\n").unwrap();
             path
         };
-        #[cfg(not(windows))]
+        #[cfg(unix)]
         let fake = {
-            use std::os::unix::fs::PermissionsExt;
-            let path = bin.path().join("fake-omp.sh");
-            std::fs::write(&path, "#!/bin/sh\nsleep 60\n").unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
+            momo_base::test_script::write_script(
+                bin.path(),
+                "fake-omp.sh",
+                "#!/bin/sh\nsleep 60\n",
+            );
+            bin.path().join("fake-omp.sh")
         };
         let scratch = tempfile::tempdir().unwrap();
         let cwd = scratch.path().join("momo-title-run");

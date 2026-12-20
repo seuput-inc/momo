@@ -1504,17 +1504,37 @@ enum CodexStreamEnd {
     ExecFailed(Box<AgentEvent>),
 }
 
+impl CodexStreamEnd {
+    async fn forward(
+        &mut self,
+        runtime: &CodexSessionRuntime,
+        event_gen: Option<u64>,
+        event: AgentEvent,
+    ) -> bool {
+        let finished = matches!(event, AgentEvent::TurnFinished { .. });
+        let tx = &runtime.event_tx;
+        if let Err(error) = runtime.observe_event(&event, event_gen) {
+            let _ = tx.send((event_gen, AgentEvent::failed(&error))).await;
+        }
+        let sent = tx.send((event_gen, event)).await.is_ok();
+        if finished {
+            *self = Self::Sent;
+        }
+        sent
+    }
+}
+
 async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
     mut reader: R,
     parser: &mut CodexStreamParser,
-    tx: &mpsc::Sender<(Option<u64>, AgentEvent)>,
+    end: &mut CodexStreamEnd,
     mut on_raw_line: impl FnMut(&str) -> Vec<(Option<u64>, AgentEvent)>,
     mut turn_gen_for: impl FnMut(&str, &AgentEvent) -> Option<u64>,
     runtime: &CodexSessionRuntime,
     transport: CodexTransportMode,
-) -> Result<CodexStreamEnd, AgentError> {
+) -> Result<(), AgentError> {
     let mut line = String::new();
-    let mut end = CodexStreamEnd::Missing;
+    let tx = &runtime.event_tx;
     let mut synced_resume_id: Option<String> = None;
     let exec = transport == CodexTransportMode::ExecJson;
     loop {
@@ -1534,14 +1554,8 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                     .or_else(|| runtime.journal.current_resume_handle())
                     .map(Box::new);
             }
-            if matches!(event, AgentEvent::TurnFinished { .. }) {
-                end = CodexStreamEnd::Sent;
-            }
-            if let Err(error) = runtime.observe_event(&event, event_gen) {
-                let _ = tx.send((event_gen, AgentEvent::failed(&error))).await;
-            }
-            if tx.send((event_gen, event)).await.is_err() {
-                return Ok(end);
+            if !end.forward(runtime, event_gen, event).await {
+                return Ok(());
             }
         }
         match parser.parse_line(&line) {
@@ -1555,19 +1569,21 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                     }
                 }
                 for event in events {
-                    if let AgentEvent::TurnFinished { reason, .. } = &event {
-                        if exec && *reason == TurnFinishReason::Error {
-                            end = CodexStreamEnd::ExecFailed(Box::new(event));
-                            continue;
-                        }
-                        end = CodexStreamEnd::Sent;
+                    if exec
+                        && matches!(
+                            event,
+                            AgentEvent::TurnFinished {
+                                reason: TurnFinishReason::Error,
+                                ..
+                            }
+                        )
+                    {
+                        *end = CodexStreamEnd::ExecFailed(Box::new(event));
+                        continue;
                     }
                     let event_gen = turn_gen_for(&line, &event);
-                    if let Err(error) = runtime.observe_event(&event, event_gen) {
-                        let _ = tx.send((event_gen, AgentEvent::failed(&error))).await;
-                    }
-                    if tx.send((event_gen, event)).await.is_err() {
-                        return Ok(end);
+                    if !end.forward(runtime, event_gen, event).await {
+                        return Ok(());
                     }
                 }
             }
@@ -1578,7 +1594,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
             }
         }
     }
-    Ok(end)
+    Ok(())
 }
 
 /// An approval request `codex app-server` holds until the person answers it.
@@ -3079,32 +3095,31 @@ impl AgentAdapter for CodexCliAdapter {
                     let reader = BufReader::new(stdout);
                     let tx = runtime_bg.event_tx.clone();
                     let mut stream_interrupted = false;
+                    // A cancellation before EOF drops the pump, including its return value.
+                    // Keep the terminal event it already sent across that cancellation.
                     let mut end = CodexStreamEnd::Missing;
 
                     tokio::select! {
                         result = pump_codex_stream_inner(
                             reader,
                             &mut parser,
-                            &tx,
+                            &mut end,
                             |_| Vec::new(),
                             |_, _| my_gen,
                             &runtime_bg,
                             transport_mode,
                         ) => {
-                            match result {
-                                Ok(outcome) => end = outcome,
-                                Err(error) => {
-                                    let _ = tx
-                                        .send((
-                                            my_gen,
-                                            AgentEvent::Error {
-                                                code: error.code().to_owned(),
-                                                message: error.to_string(),
-                                                retryable: error.is_retryable(),
-                                            },
-                                        ))
-                                        .await;
-                                }
+                            if let Err(error) = result {
+                                let _ = tx
+                                    .send((
+                                        my_gen,
+                                        AgentEvent::Error {
+                                            code: error.code().to_owned(),
+                                            message: error.to_string(),
+                                            retryable: error.is_retryable(),
+                                        },
+                                    ))
+                                    .await;
                             }
                         }
                         _ = &mut cancel_rx => {
@@ -3495,6 +3510,9 @@ mod tests {
     use crate::agent::backends::test_steps::{pool_reaches, send_text, start_session};
 
     use tokio::io::DuplexStream;
+
+    #[cfg(unix)]
+    use crate::agent::backends::test_steps::{downgrade_after_result, write_fake_cli};
 
     #[test]
     fn first_exec_turn_with_text_and_images_keeps_stdin_positional() {
@@ -4649,21 +4667,15 @@ url = "http://127.0.0.1:9/mcp"
             .unwrap();
             path
         };
-        #[cfg(not(windows))]
-        let bin = {
-            use std::os::unix::fs::PermissionsExt;
-            let path = dir.path().join("codex");
-            std::fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.172.0\"; exit 0; fi\ncat >/dev/null\ncat '{}'\n",
-                    out.display()
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
+        #[cfg(unix)]
+        let bin = write_fake_cli(
+            dir.path(),
+            "codex",
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.172.0\"; exit 0; fi\ncat >/dev/null\ncat '{}'\n",
+                out.display()
+            ),
+        );
         let adapter = CodexCliAdapter::with_binary(bin).with_journal_store(Arc::clone(&store));
         let mut spec = SessionSpec::new("momo-suggest-codex", dir.path());
         spec.approval_mode = ApprovalMode::ReadOnly;
@@ -5080,11 +5092,10 @@ url = "http://127.0.0.1:9/mcp"
     #[cfg(unix)]
     #[tokio::test]
     async fn hosted_bot_scoped_turn_is_read_only_then_steering_is_restored() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("codex");
-        std::fs::write(
-            &bin,
+        let bin = write_fake_cli(
+            dir.path(),
+            "codex",
             r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
 cat >/dev/null
@@ -5093,9 +5104,7 @@ echo '{"type":"thread.started","thread_id":"thr-ask"}'
 echo '{"type":"turn.started","turn_id":"scoped"}'
 echo '{"type":"turn.completed"}'
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let state = Arc::new(StdMutex::new(FakeCodex {
             skip_command: true,
             ..Default::default()
@@ -5911,10 +5920,11 @@ after restart"
         );
 
         let mut parser = CodexStreamParser::new();
+        let mut end = CodexStreamEnd::Missing;
         pump_codex_stream_inner(
             BufReader::new(Cursor::new(wire)),
             &mut parser,
-            &tx,
+            &mut end,
             |raw| runtime.observe_app_server_line(raw),
             |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
             &runtime,
@@ -5986,10 +5996,11 @@ after restart"
         );
 
         let mut parser = CodexStreamParser::new();
-        let end = pump_codex_stream_inner(
+        let mut end = CodexStreamEnd::Missing;
+        pump_codex_stream_inner(
             BufReader::new(Cursor::new(wire)),
             &mut parser,
-            &tx,
+            &mut end,
             |raw| runtime.observe_app_server_line(raw),
             |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
             &runtime,
@@ -6063,10 +6074,11 @@ after restart"
         );
 
         let mut parser = CodexStreamParser::new();
-        let end = pump_codex_stream_inner(
+        let mut end = CodexStreamEnd::Missing;
+        pump_codex_stream_inner(
             BufReader::new(Cursor::new(wire)),
             &mut parser,
-            &tx,
+            &mut end,
             |raw| runtime.observe_app_server_line(raw),
             |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
             &runtime,
@@ -6157,10 +6169,11 @@ after restart"
         );
 
         let mut parser = CodexStreamParser::new();
-        let end = pump_codex_stream_inner(
+        let mut end = CodexStreamEnd::Missing;
+        pump_codex_stream_inner(
             BufReader::new(Cursor::new(wire)),
             &mut parser,
-            &tx,
+            &mut end,
             |raw| runtime.observe_app_server_line(raw),
             |raw, ev| runtime.resolve_app_server_turn_gen(raw, ev),
             &runtime,
@@ -7299,11 +7312,10 @@ url = "http://127.0.0.1:9/mcp"
     #[cfg(unix)]
     #[tokio::test]
     async fn codex_exec_reports_stderr_credits_before_an_empty_failed_turn_ends() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("codex");
-        std::fs::write(
-            &bin,
+        let bin = write_fake_cli(
+            dir.path(),
+            "codex",
             r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
 cat >/dev/null
@@ -7312,9 +7324,7 @@ echo '{"type":"turn.failed"}'
 echo "Your workspace is out of credits. Add credits to continue." >&2
 exit "$TEST_CODEX_EXIT"
 "#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let adapter = CodexCliAdapter::with_binary(bin);
         for status in ["0", "1"] {
             let mut spec = SessionSpec::new("tab-exec-credits", dir.path());
@@ -7348,66 +7358,21 @@ exit "$TEST_CODEX_EXIT"
     #[cfg(unix)]
     #[tokio::test]
     async fn set_approval_mode_updates_codex_exec_flags_on_next_turn() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let argv_log = dir.path().join("codex-args.log");
-        let bin = dir.path().join("codex");
         let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.172.0\"; exit 0; fi\nprintf '%s\\n' \"$*\" >> \"{}\"\ncat >/dev/null\necho '{{\"type\":\"thread.started\",\"thread_id\":\"thr-perm-1\"}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"ok\"}}}}'\necho '{{\"type\":\"turn.completed\"}}'\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.172.0\"; exit 0; fi\nprintf '%s\\n' \"$*\" >> \"{}\"\ncat >/dev/null\necho '{{\"type\":\"thread.started\",\"thread_id\":\"thr-perm-1\"}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"ok\"}}}}'\necho '{{\"type\":\"turn.completed\"}}'\ncase \"$*\" in *bypass*) exec sleep 30 ;; esac\n",
             argv_log.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = write_fake_cli(dir.path(), "codex", &script);
 
         let adapter = CodexCliAdapter::with_binary(bin);
-        let mut spec = SessionSpec::new("tab-codex-perm", dir.path());
-        spec.approval_mode = ApprovalMode::FullAccess;
-        let (mut session, mut events) = start_session(&adapter, spec).await;
-
-        let mut turn1 = TurnInput::text("turn 1");
-        turn1.turn_gen = Some(1);
-        adapter.send_turn(&session, turn1).await.unwrap();
-        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
-            .await
-            .unwrap()
-        {
-            if matches!(
-                ev,
-                AgentEvent::TurnFinished {
-                    reason: TurnFinishReason::Completed,
-                    ..
-                }
-            ) {
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-        // B4: Switch live Codex session from FullAccess -> ReadOnly and verify next turn uses
-        // `--sandbox read-only` instead of `--dangerously-bypass-approvals-and-sandbox`.
-        adapter
-            .set_approval_mode(&session, ApprovalMode::ReadOnly)
-            .await
-            .unwrap();
-        let mut turn2 = TurnInput::text("turn 2");
-        turn2.turn_gen = Some(2);
-        adapter.send_turn(&session, turn2).await.unwrap();
-        while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
-            .await
-            .unwrap()
-        {
-            if matches!(
-                ev,
-                AgentEvent::TurnFinished {
-                    reason: TurnFinishReason::Completed,
-                    ..
-                }
-            ) {
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        adapter.stop(&mut session).await.unwrap();
+        downgrade_after_result(
+            &adapter,
+            SessionSpec::new("tab-codex-perm", dir.path()),
+            ApprovalMode::ReadOnly,
+        )
+        .await;
 
         let logged = std::fs::read_to_string(&argv_log).unwrap();
         let lines: Vec<&str> = logged.lines().collect();
@@ -7428,18 +7393,15 @@ exit "$TEST_CODEX_EXIT"
     #[cfg(unix)]
     #[tokio::test]
     async fn an_exec_turns_process_is_counted_under_its_lane_until_it_ends() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("turn.pid");
         let gate = dir.path().join("gate");
-        let bin = dir.path().join("codex");
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.172.0\"; exit 0; fi\ncat >/dev/null\necho $$ > \"{pid}\"\nwhile [ ! -e \"{gate}\" ]; do sleep 0.02; done\necho '{{\"type\":\"thread.started\",\"thread_id\":\"thr-live-1\"}}'\necho '{{\"type\":\"turn.completed\"}}'\n",
             pid = pid_file.display(),
             gate = gate.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = write_fake_cli(dir.path(), "codex", &script);
 
         const LANE: &str = "lane-codex-exec-live";
         let adapter = CodexCliAdapter::with_binary(bin);
@@ -7487,9 +7449,7 @@ exit "$TEST_CODEX_EXIT"
     #[cfg(unix)]
     #[tokio::test]
     async fn codex_app_server_swap_ask_remember_to_ask_completes_next_turn_cleanly() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("codex");
         let spawns_log = dir.path().join("spawns.log");
         let script = format!(
             r#"#!/bin/sh
@@ -7513,8 +7473,7 @@ while IFS= read -r line; do
 done"#,
             spawns = spawns_log.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = write_fake_cli(dir.path(), "codex", &script);
 
         let adapter = CodexCliAdapter::with_binary(bin);
         let mut spec = SessionSpec::new("tab-codex-swap", dir.path());
@@ -7556,9 +7515,7 @@ done"#,
     #[cfg(unix)]
     #[tokio::test]
     async fn codex_app_server_mid_turn_policy_downgrade_emits_interrupted_and_allows_next_turn() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let bin = dir.path().join("codex");
         let spawns_log = dir.path().join("spawns.log");
         let script = format!(
             r#"#!/bin/sh
@@ -7593,8 +7550,7 @@ while IFS= read -r line; do
 done"#,
             spawns = spawns_log.display()
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = write_fake_cli(dir.path(), "codex", &script);
 
         let adapter = CodexCliAdapter::with_binary(bin);
         let mut spec = SessionSpec::new("tab-codex-mid-downgrade", dir.path());
@@ -7738,8 +7694,6 @@ done"#,
         rpc_log: &Path,
         env_log: &Path,
     ) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let bin = dir.join("codex");
         let script = format!(
             r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
@@ -7804,9 +7758,7 @@ done"#,
             rpc_log = rpc_log.display(),
             env_log = env_log.display(),
         );
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        bin
+        write_fake_cli(dir, "codex", &script)
     }
 
     #[cfg(unix)]

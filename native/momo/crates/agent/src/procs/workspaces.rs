@@ -1628,26 +1628,23 @@ mod tests {
         use crate::agent::backends::claude_cli::ClaudeCliAdapter;
         use crate::agent::types::{SessionSpec, TurnInput};
         use live_cli_reads::{chat, places, read, until_counted};
-        use std::os::unix::fs::PermissionsExt;
 
         const TAB: &str = "ui-tab-1";
         const LANE: &str = "lane-uuid-999";
         const CLAUDE: &str = "claude_code";
         let dir = tempfile::tempdir().unwrap();
         let release = dir.path().join("release");
-        let script = dir.path().join("fake-claude.sh");
-        std::fs::write(
-            &script,
-            format!(
+        momo_base::test_script::write_script(
+            dir.path(),
+            "fake-claude.sh",
+            &format!(
                 "#!/bin/sh\ncat >/dev/null\nsleep 30 </dev/null >/dev/null 2>&1 &\nwhile [ ! -f '{}' ]; do sleep 0.05; done\nkill $!\nexit 0\n",
                 release.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let folder = dir.path().to_string_lossy().into_owned();
 
-        let adapter = ClaudeCliAdapter::with_binary(&script);
+        let adapter = ClaudeCliAdapter::with_binary(dir.path().join("fake-claude.sh"));
         let mut session = adapter
             .start(SessionSpec::new(LANE, dir.path()))
             .await

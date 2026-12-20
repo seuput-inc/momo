@@ -6303,16 +6303,13 @@ mod tests {
     /// A stand-in `agy` that answers `--version`, logs every launch's argv to `args.log`, and runs `body`.
     #[cfg(unix)]
     fn fake_agy(dir: &std::path::Path, version: &str, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = dir.join("agy");
         let script = format!(
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo {version}; exit 0; fi\necho \"$*\" >> \"{}\"\n{}\n",
             dir.join("args.log").display(),
             body
         );
-        std::fs::write(&path, script).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
+        momo_base::test_script::write_script(dir, "agy", &script);
+        dir.join("agy")
     }
 
     /// Full fake `agy acp` JSON-RPC 2.0 server in pure POSIX `sh`, recording every RPC frame to `rpc.log`
@@ -8361,19 +8358,17 @@ done"#,
     #[cfg(unix)]
     #[tokio::test]
     async fn the_version_probe_ends_a_wrapper_child_that_outlives_its_timeout() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("child.pid");
         let path = dir.path().join("omp");
-        std::fs::write(
-            &path,
-            format!(
+        momo_base::test_script::write_script(
+            dir.path(),
+            "omp",
+            &format!(
                 "#!/bin/sh\necho 19.4.1\n/bin/sleep 60 &\necho $! > \"{}\"\nwait\n",
                 pid_file.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         // Long enough for the wrapper to start its child and write its pid on a loaded machine.
         let bound = std::time::Duration::from_secs(1);
         let started = std::time::Instant::now();
