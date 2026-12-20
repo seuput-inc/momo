@@ -16,7 +16,15 @@ Give adjacent independent reads (`momo_sessions`, `momo_item` list/show) the sam
 
 ## Open
 
-`momo_session_open` takes one session's fields or `sessions: [ … ]` for several at once. Each: `message`, `folder`, `model` (a role or `provider/id`), `mode` (`goal` only, and it needs a `message`, which becomes the goal; leave it out for a plain first message), `worktree` (`true`, or `{branch, base}` where `base` is `HEAD` (default), `default` (the remote's default branch) or any branch, tag or commit the repo resolves). Shared: `show` (`background` default, `focus`, `split-right`, `split-down`). It returns the ids. On a paired host's tab it opens on that host. Set `model` to the role the session does, `worker`, `review`, `design`, `fastHelper` or `image`: Momo spreads that role’s opens across the models Settings › Orchestration sets for it on that host. Leaving `model` out opens a `worker` (a `throwaway` one too). An empty `image` pool uses only ChatGPT or Antigravity subscriptions. Other empty roles follow your current model and effort. A `provider/id`, model id or stock role bypasses the pools.
+`momo_session_open` takes one session's fields or `sessions: [ … ]` for several at once. Each session takes `message`, `folder`, `model`, `mode` and `worktree`. Set `mode` to `goal` to use the required message as the goal, or omit it for a plain message. For a worktree pass `true` or `{branch, base}`. The base can be `HEAD` (default), `default` (remote default) or any resolvable branch, tag or commit. All sessions share `show` (`background` by default, `focus`, `split-right` or `split-down`). The call returns the session IDs. A paired tab opens sessions on its host.
+
+Choose the role for each session, including a `throwaway` session.
+
+- Use `worker` (default, omit `model`) for all analysis and investigation, even read-only research. This includes domain, file and form analysis, technical design, architecture, implementation feasibility, codebase integration and root causes.
+- Use `review` for code review, `design` for UI/UX and `image` for image generation.
+- Use `fastHelper` only for simple status lookups or mechanical checks. Checking whether a build passed qualifies. Explaining why it failed requires `worker`.
+
+Momo distributes sessions across each role's pool in Settings › Orchestration on that host. Empty pools inherit your model and effort except `image`, which uses only ChatGPT or Antigravity subscriptions. Stock roles and model IDs bypass pools. Give a `provider/id` or model ID only if the owner requested that exact model.
 
 For owner-requested app removal or system cleanup, open a worker with `worktree: false` in a stable folder outside bot folders and code checkouts. Pass the originating session and exact request, including targets and exclusions. In Full Access the worker verifies the owner's request there and handles those targets directly, including named folders outside its working folder. Keep other checkouts untouched. Never erase whole drives, home directories, OS trees or all users. Complete user-writable work first, verify each result and seek elevation only for actual OS denials.
 
@@ -80,9 +88,9 @@ Synthesize per session: what it found or changed, conflicts and overlaps, what i
 Never stop, close or delete a session the user or another agent opened unless the user asked. A session the user typed into, or one you did not open that they look at, allows cleanup only in a turn the user's own message started. Otherwise Momo keeps the refused call as a pending cleanup and lists it when their next message starts your turn. Make the ones still wanted then. A session you opened that the user only looks at is not held back.
 
 
-## Another folder, model and mode, shown beside
+## Open a worker beside you in another folder
 
 ```json
 momo_session_open
-{"folder": "/Users/me/work/api-server", "model": "anthropic/claude-opus-4", "mode": "goal", "message": "Add rate limiting to the public routes until every route test passes.", "show": "split-right"}
+{"folder": "/Users/me/work/api-server", "model": "worker", "mode": "goal", "message": "Add rate limiting to the public routes until every route test passes.", "show": "split-right"}
 ```

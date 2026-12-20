@@ -26,7 +26,7 @@ Use `momo_session_open` and `momo_session_send` so the host records your session
 
 ## When to open a session
 
-Open one for work that is independent and long, the user may want to watch or steer, lives in another folder, needs another model or mode, or should outlive this turn. Use `task` for short work only you need; do small things yourself.
+Open one for long independent work, work the user may watch or steer, another folder, model or mode, or work that outlives the turn. Handle small tasks yourself. Use `worker` (omit `model`) for all analysis and investigation, `review` for code review, `design` for UI/UX and `fastHelper` only for simple status lookups or mechanical checks.
 
 ## Done means
 

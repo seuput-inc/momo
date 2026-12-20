@@ -211,7 +211,7 @@
     {
       "name": "momo_session_open",
       "label": "Open Momo session",
-      "description": "Open independent workers directly in one momo_session_open { sessions: [...] } call.\nIn bot chats give each its own item, folder and message. Queued workers start automatically. See skill://momo.",
+      "description": "Open independent workers directly in one momo_session_open { sessions: [...] } call.\nBots give each an item, folder and message. Queued workers start automatically. See skill://momo.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -223,7 +223,7 @@
               "maxLength": 64
             },
             "maxItems": 16,
-            "description": "Local skills bound to the new worker's first message."
+            "description": "Local skills for the first message."
           },
           "mcp": {
             "type": "array",
@@ -233,7 +233,7 @@
               "maxLength": 80
             },
             "maxItems": 64,
-            "description": "MCP server names for the first message. Existing permissions only. Grants no access."
+            "description": "MCP server names for the first message. Grants no access."
           },
           "message": {
             "type": "string",
@@ -257,7 +257,7 @@
           },
           "model": {
             "type": "string",
-            "description": "Settings > Orchestration balances new sessions by role. Omit for worker (including throwaway) or use review, design, fastHelper or image. Empty pools inherit your model and effort except image (ChatGPT or Antigravity subscriptions only). Stock roles (task for narrow mechanical work, smol, plan), provider/id and model ids bypass pools. Never give provider/id or model id unless the owner requested that exact model, regardless of chat length."
+            "description": "Settings > Orchestration role. Omit for worker, even throwaway. Use worker for all analysis and investigation (files, forms, domains, technical design, architecture, feasibility, codebase integration, root causes), review for code review, design for UI/UX and fastHelper only for simple status lookups or mechanical checks. Empty pools inherit model and effort except image (ChatGPT or Antigravity subscriptions only). Stock roles (task for narrow mechanical edits, smol, plan) and IDs bypass pools. Use provider/id or model ID only if the owner named it, regardless of chat length."
           },
           "mode": {
             "type": "string",
@@ -294,7 +294,7 @@
           },
           "item": {
             "type": "string",
-            "description": "Bot chat item number or id. Links worker and moves planned to working. For review or throwaway checks give the finished worker's item too. Omit worktree to read its checkout. Bot model applies unless overridden."
+            "description": "Bot item number or id. Links worker, moves planned to working. For review or throwaway checks reuse the item and omit worktree to read its checkout."
           },
           "sessions": {
             "type": "array",
@@ -375,7 +375,7 @@
               },
               "additionalProperties": false
             },
-            "description": "Batch replaces single-session fields. Same fields and rules per worker."
+            "description": "Batch replaces single-session fields. Same rules per worker, including model."
           },
           "show": {
             "type": "string",
