@@ -16,7 +16,7 @@ function hooks() {
 	return {
 		handlers,
 		result: handlers[0][1],
-		switchSession: () => on.mock.calls.find(([name]) => name === "session_switch")?.[1](),
+		emit: (type: string, event = {}) => on.mock.calls.find(([name]) => name === type)?.[1]({ type, ...event }),
 	};
 }
 
@@ -62,7 +62,7 @@ describe("bash output left whole by stock", () => {
 	});
 
 	it("keys repeats by producer and exact output, scoped to the current session", () => {
-		const { result, switchSession } = hooks();
+		const { result, emit } = hooks();
 		for (const command of [
 			"cat a | nl -ba",
 			"rg -n word src",
@@ -78,9 +78,33 @@ describe("bash output left whole by stock", () => {
 		}
 		expect(result(bash("cat b"))?.content[0].text).toContain("Same output");
 		expect(hooks().result(bash("cat a"))).toBeUndefined();
-		switchSession();
+		emit("session_switch");
 		expect(result(bash("cat a"))).toBeUndefined();
 	});
+
+	it.each(["session_compact", "session_clear", "auto_compaction_end"])(
+		"delivers the full read again after %s removes earlier context",
+		type => {
+			const { result, emit } = hooks();
+			const read = bash("cat a");
+			expect(result(read)).toBeUndefined();
+			expect(result(read)?.content[0].text).toContain("Same output");
+			emit(type);
+			expect(result(read)).toBeUndefined();
+			expect(result(read)?.content[0].text).toContain("Same output");
+		},
+	);
+
+	it.each([{ aborted: true }, { aborted: false, skipped: true }])(
+		"keeps repeat detection when auto-compaction leaves context intact %j",
+		event => {
+			const { result, emit } = hooks();
+			const read = bash("cat a");
+			expect(result(read)).toBeUndefined();
+			emit("auto_compaction_end", event);
+			expect(result(read)?.content[0].text).toContain("Same output");
+		},
+	);
 
 	it("evicts the least recently seen of 64 results", () => {
 		const { result } = hooks();

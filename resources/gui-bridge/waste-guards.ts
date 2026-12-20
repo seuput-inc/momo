@@ -311,8 +311,17 @@ function connectBroker(pi: ExtensionAPI, cwd: string): Promise<unknown> {
 /** Called once per extension instance (main and every subagent rebinding) by index.ts. */
 export function install(pi: ExtensionAPI): void {
 	const seen = new Set<string>();
-	for (const event of ["session_start", "session_switch", "session_branch", "session_tree"] as const)
-		pi.on(event, () => seen.clear());
+	// A repeat notice is useful only while the earlier result is still in the model's context.
+	const reset = () => seen.clear();
+	pi.on("session_start", reset);
+	pi.on("session_switch", reset);
+	pi.on("session_branch", reset);
+	pi.on("session_tree", reset);
+	pi.on("session_compact", reset);
+	pi.on("session_clear", reset);
+	pi.on("auto_compaction_end", event => {
+		if (!event?.aborted && !event?.skipped) reset();
+	});
 	pi.on("tool_call", async (event, ctx) => {
 		if (event.toolName === "github" && event.input.op === "run_watch") {
 			// Stock's watch polls every 3 s for a minute, then every 15 s, from omp's own process: the gh guard never
