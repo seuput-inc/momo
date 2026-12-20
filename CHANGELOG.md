@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.18.27] - 2026-12-21
+
+채팅에서 작업 과정을 한눈에 보고 필요한 단계만 펼쳐 볼 수 있습니다.
+
+- **채팅 작업 상자** — 사고 과정, 도구와 스킬 사용, MCP 호출, 코드 편집을 하나의 타임라인에 모았습니다. 접으면 진행 중에는 현재 단계를 짧게, 완료 후에는 요약을 한 줄로 보여 줍니다. 중복 제목과 스킬 배지, 빈 결과, 앞에 붙던 `·`를 정리하고 변경 파일, 테스트 결과, 미리보기와 PR 링크는 접어도 볼 수 있게 했습니다. (#921)
+- **코드 변경 내역과 터치 조작** — 텍스트 교체 전후의 차이를 접거나 펼치고 파일 경로를 복사할 수 있습니다. 긴 변경 내역은 최대 160px 또는 화면 높이의 25% 중 더 작은 영역에서 스크롤합니다. 터치 화면에서는 높이 44px 이상의 작업 상자 헤더 전체를 눌러 펼칠 수 있고, 중간 너비의 창에서도 제목과 미리보기 공간을 확보했습니다. (#921)
+- **봇 상태 통계** — Claude Code의 누적 비용은 증가분만 더하고 세션을 재개할 때 이전 누적액을 복원합니다. Codex 재개 시 이미 집계한 토큰이 다시 더해지던 문제를 고쳤습니다. 세션 기록에 호출별 사용량과 시각을 보존합니다. 비용 정보가 없으면 `—`, 일부만 집계되면 `~$2.82`처럼 표시하고, 봇의 대화 항목은 ‘봇 채팅’으로 통일했습니다. (#922)
+- **봇 병렬 실행** — 모든 봇의 공통 규칙과 Ready 알림, 내장 스킬에서 서로 독립적인 준비 완료 항목을 같은 턴에 모두 병렬로 시작하도록 안내합니다. 작업을 미룰 때는 `snooze_until`을 안내하고, `after`는 먼저 병합해야 하거나 파일 충돌을 피해야 할 때만 쓰도록 했습니다. (#923)
+- **첨부 이미지** — 로컬과 페어링된 기기에서 A2UI `Image`가 확장자 없이 저장된 보고서 첨부 이미지를 불러오도록 고쳤습니다. 파일 시그니처로 PNG, JPEG, WebP, GIF를 확인합니다. 첨부 폴더의 심볼릭 링크와 Windows 정션, 폴더를 벗어나는 경로, 확장자 없는 SVG와 HTML은 계속 차단합니다. (#924)
+
+<!-- en -->
+
+You can now follow work in a single chat timeline and expand just the steps you want to see.
+
+- **Chat work cards** — Each card brings reasoning, tool and skill use, MCP calls and code edits into one timeline. A collapsed card shows a short preview of the current step and a one-line summary when work finishes. We removed repeated titles and skill badges, empty results and stray leading `·` marks. Changed files, test results, previews and pull request links remain visible when the card is collapsed. (#921)
+- **Code changes and touch controls** — You can expand or collapse a text replacement diff and copy the file path. Long diffs scroll within the smaller of 160px and 25% of the window height. On touchscreens, you can tap the entire card header, which is at least 44px tall. Medium-width windows reserve space for the title and preview. (#921)
+- **Bot usage statistics** — Momo counts only increases in Claude Code’s cumulative cost and restores the previous total when a session resumes. We fixed double-counting of tokens when resuming Codex sessions. Session journals retain usage and timestamps for individual calls. The cost display shows `—` for missing prices and prefixes partial totals with a tilde, as in `~$2.82`. The breakdown now consistently uses “Bot chats”. (#922)
+- **Parallel work for bots** — Shared rules, Ready reminders and built-in skills now tell all bots to start every independent ready item in parallel in the same turn. Backlog reminders suggest `snooze_until` for deferred work. The guidance reserves `after` for required merges or file conflicts. (#923)
+- **Image attachments** — A2UI `Image` now loads report attachments saved without file extensions on local and paired devices. Momo checks file signatures for PNG, JPEG, WebP and GIF. It continues to block symbolic links and Windows junctions in the attachment store, paths that escape the store and extensionless SVG and HTML files. (#924)
+
 ## [0.18.26] - 2026-12-20
 
 페어링된 기기에서 새로 연 워커도 첫 셸 명령부터 전용 임시 폴더를 사용할 수 있습니다.
