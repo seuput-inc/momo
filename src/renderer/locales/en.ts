@@ -3727,6 +3727,7 @@ export const en: Record<string, string> = {
 	"chat.work.waits.generic": "Waiting on your sessions",
 	"chat.work.coordinating": "Working with your sessions",
 	"chat.work.group.steps": "{count} step{plural}",
+	"chat.work.thinking": "Thinking",
 	"chat.work.thoughts": "{count} thought{plural}",
 	"tools.status.done": "Done",
 	"tools.status.running": "Running",

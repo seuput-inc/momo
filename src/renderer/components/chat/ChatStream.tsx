@@ -81,7 +81,7 @@ import {
 	workTurns,
 } from "./chat-stream-utils";
 import { TODO_STATUS_LABEL_KEY, TodoStatusIcon } from "./dock/TodoStatusIcon";
-import { ExecutionGroup } from "./ExecutionGroup";
+import { ExecutionGroup, WorkFrame } from "./ExecutionGroup";
 import { createStageCall, StageCallContext, useStageCall, WorkCardPending } from "./LiveStepPeek";
 import { drawsMessageActions, MessageBubble } from "./MessageBubble";
 import { type MailWork, MailWorkProvider, mailWorkFolds } from "./mail-work";
@@ -1602,6 +1602,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 	/** The goal the row's turn worked under, read back from the transcript (`turnGoals`). */
 	turnGoal?: string;
 }) {
+	const t = useT();
 	const changeExpanded = useCallback((next: boolean) => onExpandedChange(rowKey, next), [onExpandedChange, rowKey]);
 	const stageCall = useMemo(createStageCall, []);
 	const quietUsage = endsTurn && turn?.answer?.usage && quietMarker(turn.answer) ? turn.answer : undefined;
@@ -1612,6 +1613,18 @@ export const ProcessGroup = memo(function ProcessGroup({
 	// Non-live rows select constants, so tool and token events never re-render them.
 	const streamingMessage = useMessagesStore(s => (live ? s.streamingMessage : null));
 	const hasThinking = useMessagesStore(s => live && isRenderableMessageText(s.streamingThinking));
+	const hideThinking = useDisplayPreference("hideThinkingBlock");
+	const hasReasoning = useMemo(
+		() =>
+			!hideThinking &&
+			row.messages.some(
+				message =>
+					message.role === "assistant" &&
+					Array.isArray(message.content) &&
+					message.content.some(block => block.type === "thinking" && isRenderableMessageText(block.thinking)),
+			),
+		[hideThinking, row.messages],
+	);
 	const hasText = useMessagesStore(s => live && hasStreamingReply(s));
 	const liveTools = useToolsStore(s => (live && streamingMessage ? s.liveTools : NO_LIVE_TOOLS));
 	const liveCards = streamingMessage ? liveProcessParts(streamingMessage, liveTools).allCards : [];
@@ -1641,6 +1654,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 								superseded={superseded}
 								stepCount={row.stepCount + liveCards.length + (hasThinking ? 1 : 0)}
 								thinkingLive={hasThinking && !hasText}
+								hasReasoning={hasReasoning || (!hideThinking && hasThinking)}
 								toolCallIds={toolCallIds}
 								revealRequest={reveal}
 								todoSnapshots={row.todoSnapshots}
@@ -1649,11 +1663,11 @@ export const ProcessGroup = memo(function ProcessGroup({
 								turnGoal={turnGoal}
 							>
 								<div className="omp-process-group">
-									<StepGroups appendOnly={live} messages={row.messages} />
+									<StepGroups timeline={!hideThinking} appendOnly={live} messages={row.messages} />
 									{quietUsage && <UsageRow message={quietUsage} />}
 									{hasThinking || liveCards.length > 0 ? (
 										<div className="omp-process-group--live">
-											{hasThinking ? <ReasoningRow live /> : null}
+											{hasThinking ? <ReasoningRow live liveLabel={t("chat.thinking.live")} /> : null}
 											<StreamingCards cards={liveCards} listed={row.messages.length > 0} />
 										</div>
 									) : null}
@@ -1984,9 +1998,9 @@ export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
 				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
 					{t("chat.awaitingModel.announcement")}
 				</span>
-				<section className="omp-execution-group" data-state="running">
+				<WorkFrame data-state="running">
 					<WorkCardPending />
-				</section>
+				</WorkFrame>
 			</div>
 		);
 	} else {

@@ -140,9 +140,11 @@ describe("BashRenderer", () => {
 		await mount(run("ls -la", true));
 		expect(container.querySelector(".omp-bash-prompt")).toBeNull();
 		expect(container.textContent).toBe("listing");
-		// Nothing printed and nothing left to say: the body says so instead of opening to nothing.
+		// A silent command needs no placeholder under its row.
 		await mount(run("touch a", true, {}, ""));
-		expect(container.textContent).toBe("(no output)");
+		expect(container.firstChild).toBeNull();
+		await mount(run("touch a", true, {}, "(no output)"));
+		expect(container.firstChild).toBeNull();
 		// A clipped row, or a command whose later lines the row never shows, keeps the command in the body.
 		await mount(run("ls -la", false));
 		expect(container.querySelector(".omp-bash-prompt")?.textContent).toContain("ls -la");

@@ -21,7 +21,7 @@ import { useUiStore } from "../../stores/ui";
 import { BotCardsInRun, BotToolCard, botCardOf, useCardHidden } from "../chat/bots/bot-card-kind";
 import { useDisclosure } from "../chat/disclosure-store";
 import { stepIntent } from "../chat/work/work-steps";
-import { Collapse, DisclosureButton, Spinner, StatusDot } from "../common";
+import { Badge, Collapse, DisclosureButton, Spinner, StatusDot } from "../common";
 import { type DiffStats, toolDiffStats } from "./diff-stats";
 import { getToolHeader, getToolRenderer } from "./index";
 import { PathLink } from "./media/PathLink";
@@ -444,6 +444,9 @@ export function ToolCard({
 					runningIndicator={runningIndicator}
 					state={failed ? "error" : isAborted ? "aborted" : status === "running" ? "running" : "done"}
 				/>
+				{inRun && header.labelKey === "tools.label.mcpTool" && (
+					<Badge variant="info">{t("activeTools.source.mcp")}</Badge>
+				)}
 				{intent && !labelAfterIntent && !namedTool ? <span className="sr-only">{`${label}, `}</span> : null}
 				<span
 					className={cx(
@@ -456,7 +459,13 @@ export function ToolCard({
 					)}
 					title={intent ?? label}
 				>
-					{intent ?? label}
+					{inRun && !intent && !failed && header.labelKey && header.labelKey !== "tools.label.mcpTool" ? (
+						<Badge truncate variant={header.learning ? "accent" : "default"}>
+							{label}
+						</Badge>
+					) : (
+						(intent ?? label)
+					)}
 				</span>
 				{slotPosition !== null && !failed ? (
 					<span

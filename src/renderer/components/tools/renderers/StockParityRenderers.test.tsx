@@ -3,7 +3,7 @@ import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { I18nProvider } from "../../../lib/i18n";
-import { getToolHeader, getToolRenderer } from "../index";
+import { getToolHeader, getToolRenderer, preloadFileChangeRenderers } from "../index";
 import { AstGrepRenderer } from "./AstGrepRenderer";
 import { WaitRenderer } from "./CoordinationRenderer";
 import { EditRenderer } from "./EditRenderer";
@@ -108,6 +108,20 @@ describe("generic renderer (stock tools/default-renderer.ts)", () => {
 		expect(container.querySelector("pre")?.textContent).toBe("new\ntext");
 		await act(async () => first?.click());
 		expect(first?.getAttribute("aria-expanded")).toBe("false");
+	});
+
+	it("shows an ACP deletion with the remaining arguments and the provider error", async () => {
+		const args = { path: "/repo/src/a.ts", target: "remove me", replacement: "", line: 4 };
+		const name = "File src/a.ts";
+		expect(getToolHeader(name, args, "/repo")).toMatchObject({ path: "src/a.ts", labelKey: "tools.label.edit" });
+		expect(getToolRenderer("lookup", args)).toBe(GenericRenderer);
+		await preloadFileChangeRenderers();
+		const Renderer = getToolRenderer(name, args);
+		await mount(<Renderer args={args} result={{ content: [{ type: "text", text: "File changed" }] }} isError />);
+		expect(container.querySelector(".omp-tool-diff-well")?.textContent).toContain("remove me");
+		expect(container.querySelector("dl")?.textContent).toBe("line4");
+		expect(container.textContent).toContain("File changed");
+		expect(container.textContent).toContain("Failed");
 	});
 
 	it("shows partial text as it arrives", async () => {

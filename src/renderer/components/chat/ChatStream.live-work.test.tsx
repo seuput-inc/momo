@@ -21,6 +21,7 @@ import { ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
 import { advance, useTimeoutClock } from "../../test-support/clock";
+import { preloadFileChangeRenderers } from "../tools";
 import {
 	deliver,
 	host,
@@ -93,6 +94,63 @@ afterEach(async () => {
 	await unmount();
 	resetStream();
 	useBotsStore.getState().reset();
+});
+
+it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable timeline", async () => {
+	const steps = [
+		["bash", { command: "ls" }],
+		["read", { path: "skill://tdd/SKILL.md" }],
+		["mcp__github_get_issue", { number: 921 }],
+		["edit_file", { Path: "/repo/MEMORY.md", Target: "old line", Replacement: "new line" }],
+	] as const;
+	stream.served = [
+		{ role: "user", content: "Update notes", timestamp: 1 },
+		...steps.flatMap(([name, args], index): AgentMessage[] => [
+			{
+				role: "assistant",
+				content: [
+					...(index ? [] : [{ type: "thinking" as const, thinking: "Look at the notes." }]),
+					{ type: "toolCall", id: name, name, arguments: args },
+				],
+				stopReason: "toolUse",
+				timestamp: 2 + index * 2,
+			},
+			{
+				role: "toolResult",
+				toolName: name,
+				toolCallId: name,
+				content: "",
+				timestamp: 3 + index * 2,
+				isError: false,
+			},
+		]),
+		{ role: "assistant", content: [{ type: "text", text: "Updated." }], stopReason: "stop", timestamp: 11 },
+	];
+	await preloadFileChangeRenderers();
+	await open();
+	await act(async () => hydrateSession());
+	expect(transcript().cards).toBe(1);
+	const card = host.querySelector("section.omp-execution-group[data-card]");
+	const header = card?.querySelector<HTMLButtonElement>(".omp-execution-group-header");
+	expect(header?.textContent).toContain("Thinking · 4 tools · 1 skill");
+	if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
+	const body = card?.querySelector(".omp-execution-group-body");
+	expect(body?.querySelectorAll(".omp-tool-header")).toHaveLength(4);
+	expect(body?.textContent).toContain("tdd");
+	expect(body?.textContent).toContain("MCP");
+	const thought = body?.querySelector<HTMLButtonElement>(".omp-thinking-header");
+	expect(thought?.closest(".omp-tool-body")).toBeNull();
+	await act(async () => thought?.click());
+	expect(thought?.getAttribute("aria-expanded")).toBe("true");
+	const edit = body?.querySelector<HTMLButtonElement>("[data-tool-call-id='edit_file'] .omp-tool-header");
+	await act(async () => edit?.click());
+	const change = body?.querySelector(".omp-tool-edit");
+	expect(change?.textContent).not.toMatch(/Target|Replacement|no output|Result/);
+	expect(change?.querySelector("[data-path-text]")?.getAttribute("title")).toBe("/repo/MEMORY.md");
+	expect(change?.querySelector(".omp-tool-diff-well")?.textContent).toContain("new line");
+	const toggle = change?.querySelector<HTMLButtonElement>(".omp-tool-field");
+	await act(async () => toggle?.click());
+	expect(toggle?.getAttribute("aria-expanded")).toBe("false");
 });
 
 it.each(["generate_image", "momo_generate_image"])(

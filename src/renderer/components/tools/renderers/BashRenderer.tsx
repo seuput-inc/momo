@@ -352,7 +352,11 @@ function parseBashOutput(result: unknown): BashParsed {
 function liveOutputOf(command: string, output: string): string {
 	const echo = [`${command}\n`, `$ ${command}\n`].find(prefix => output.startsWith(prefix));
 	const shown = echo ? output.slice(echo.length) : output;
-	return shown === "(no output)" || shown === "(no output, exit code 0)" ? "" : shown;
+	return withoutEmptyOutput(shown);
+}
+
+function withoutEmptyOutput(text: string) {
+	return text === "(no output)" || text === "(no output, exit code 0)" ? "" : text;
 }
 
 /** A command that has printed nothing (yet): the live stage shows its command line alone. */
@@ -380,7 +384,7 @@ export function BashRenderer(props: ToolRendererProps) {
 		parsed.artifactId ? t("tools.bash.artifact", { id: parsed.artifactId }) : null,
 	].filter(note => note !== null);
 	const images = bashImages(effective);
-	const hasOutput = parsed.output.length > 0;
+	const hasOutput = withoutEmptyOutput(parsed.output).trim().length > 0;
 	const liveOutput = livePreview ? liveOutputOf(command, parsed.output) : parsed.output;
 	// A server the command started: offered as a quiet link once it ended, never opened by itself (panel-auto-open.ts
 	// is opt-in). Not looked for while the command streams: the link waits for its end anyway.
@@ -402,9 +406,17 @@ export function BashRenderer(props: ToolRendererProps) {
 	const prompt =
 		command !== "" &&
 		(!rowShowsCommand || parsed.timedOut || parsed.exitCode != null || parsed.wallTimeMs != null || running);
-	// A finished command that printed nothing and whose row already says it would open to nothing.
-	const nothing =
-		!prompt && !hasOutput && !livePreview && !isPartial && !isError && images.length === 0 && notes.length === 0;
+	if (
+		!prompt &&
+		!hasOutput &&
+		!livePreview &&
+		!isPartial &&
+		!isError &&
+		images.length === 0 &&
+		!notes.length &&
+		!parsed.truncation
+	)
+		return null;
 
 	return (
 		<div className="flex flex-col gap-1.5">
@@ -477,9 +489,6 @@ export function BashRenderer(props: ToolRendererProps) {
 						</div>
 					</div>
 				)}
-				{nothing ? (
-					<div className="px-2.5 py-1.5 leading-normal text-(--sc-text-muted)">{t("chat.exec.noOutput")}</div>
-				) : null}
 			</div>
 			{devServer && !isPartial && (
 				<LinkButton

@@ -174,7 +174,7 @@ function mergeThoughts(thoughts: readonly MessageItem[]): MessageItem | undefine
  * Thought rows fold into the step row after them (`thoughts`); a run that no step follows (the end, or
  * a reply) stays one merged row.
  */
-function foldThoughts<Row extends StepRow>(rows: readonly Row[]): Array<Row | MessageItem> {
+function foldThoughts<Row extends StepRow>(rows: readonly Row[], timeline = false): Array<Row | MessageItem> {
 	const out: Array<Row | MessageItem> = [];
 	let pending: MessageItem[] = [];
 	const flush = () => {
@@ -184,7 +184,7 @@ function foldThoughts<Row extends StepRow>(rows: readonly Row[]): Array<Row | Me
 	};
 	for (const row of rows) {
 		if (row.kind === "message" && row.thinkingOnly) pending.push(row);
-		else if (row.kind === "message") {
+		else if (timeline || row.kind === "message") {
 			flush();
 			out.push(row);
 		} else {
@@ -210,11 +210,12 @@ function groupingIntent(call: ToolCallContent): string | undefined {
 /**
  * A card's step rows (a running card groups each batch of messages on its own). Two or more consecutive calls of one
  * intent become a `StepGroup`; every other call stays a row of its own, reads fold wherever two or more are
- * consecutive, and thoughts fold into the step after them.
+ * consecutive. The main timeline keeps a run of thoughts on its own line. Compact lanes fold it into the next step.
  */
 export function groupSteps(
 	messages: readonly AgentMessage[],
 	readTargets?: ReadonlyMap<string, ReadGroupTarget | null>,
+	timeline = false,
 ): StepRow[] {
 	const items = splitSteps(messages);
 	const rows: StepRow[] = [];
@@ -271,5 +272,5 @@ export function groupSteps(
 		index = end;
 	}
 	flushLoose();
-	return foldThoughts(rows);
+	return foldThoughts(rows, timeline);
 }

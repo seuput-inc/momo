@@ -32,10 +32,11 @@ import { type SubagentNode, type SubagentsStore, useSubagentsStore } from "../..
 import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { selectToolEntry, type ToolEntry, type ToolsStore, useToolsStore } from "../../stores/tools";
-import { Card } from "../common";
+import { CopyButton } from "../common";
+import { replacementEdit } from "../tools/edit-args";
 import { getToolHeader, getToolRenderer, type ToolHeader } from "../tools/index";
 import { isSilentCommand } from "../tools/renderers/BashRenderer";
-import { GenericRenderer, visibleToolArgs } from "../tools/renderers/GenericRenderer";
+import { GenericRenderer, ToolArgumentPath, visibleToolArgs } from "../tools/renderers/GenericRenderer";
 import { lastNonBlankLine } from "../tools/renderers/live-lines";
 import { ToolPathTarget } from "../tools/ToolCard";
 import { ChildrenAtWork, waitsOnChildren } from "./work/ChildrenAtWork";
@@ -173,6 +174,7 @@ export function LiveStepPeek({
 	state = "running",
 	stoppedAt,
 	summaryRow,
+	compactCounts,
 	findings,
 	mark,
 	liveTail = false,
@@ -191,6 +193,7 @@ export function LiveStepPeek({
 	stoppedAt?: number;
 	/** The group's summary row (counts, output meter, step-list toggle), carried in this card's head. */
 	summaryRow?: ReactNode;
+	compactCounts?: string;
 	/** A finished run's findings (failure cause, Changes), right under the head. */
 	findings?: ReactNode;
 	/** A settled run whose result is not success. Its headline names what failed or remains. */
@@ -692,7 +695,12 @@ export function LiveStepPeek({
 								{coordinating && entry ? (
 									<CoordinationSub entry={entry} />
 								) : (
-									<div className="omp-work-sub" title={sub || undefined} aria-hidden={!sub || undefined}>
+									<div
+										className="omp-work-sub"
+										title={sub || undefined}
+										aria-hidden={!sub || undefined}
+										data-counts={sub ? undefined : compactCounts}
+									>
 										{sub || "\u00a0"}
 									</div>
 								)}
@@ -734,10 +742,7 @@ export function LiveStepPeek({
 			{!nested && (stageOpen || stagePresent) ? (
 				<div className="omp-work-stage-shell" data-open={stageOpen} aria-hidden={!stageOpen} inert={!stageOpen}>
 					<div className="omp-work-stage-clip">
-						<Card
-							padding="none"
-							radius="lg"
-							surface="elevated"
+						<div
 							className="omp-work-stage"
 							role="region"
 							aria-label={t("chat.work.surface")}
@@ -748,7 +753,7 @@ export function LiveStepPeek({
 							>
 								{stageOpen ? renderStage() : retainedSurface.current}
 							</LaneStripSlot.Provider>
-						</Card>
+						</div>
 					</div>
 				</div>
 			) : null}
@@ -853,14 +858,20 @@ export function LiveStepPeek({
 			: (header?.tool ?? t("chat.thinking.live"));
 		// The top-level narrative already identifies this call. Keep the step clock, but use the
 		// heading for its fields. Replays and nested lanes still need the call's own title.
+		const replacement = entry && replacementEdit(entry.args, entry.toolName);
 		const repeatedHeading =
 			!nested &&
 			live &&
 			id === surfaceKey &&
 			entry &&
-			Renderer === GenericRenderer &&
+			(Renderer === GenericRenderer ||
+				header?.learning ||
+				header?.path ||
+				header?.labelKey === "tools.label.mcpTool") &&
 			narrative ===
-				t("chat.work.activity", { tool: headingLabel, target: header?.path || header?.target || "" }).trim();
+				(header?.learning
+					? [headingLabel, header.target].filter(Boolean).join(" · ")
+					: t("chat.work.activity", { tool: headingLabel, target: header?.path || header?.target || "" }).trim());
 		const calmWait = kind === "wait" && !entry?.isError && entry?.status !== "error" && entry?.status !== "aborted";
 		const isPartial = entry?.status === "pending" || entry?.status === "running";
 		// A command that has printed nothing keeps the stage calm: its command line and clock sit at the top of the
@@ -890,7 +901,14 @@ export function LiveStepPeek({
 		return showSurface || id !== surfaceKey ? (
 			<div className="omp-work-surface" data-tool={kind}>
 				<div className="omp-live-work-heading">
-					{repeatedHeading ? (
+					{replacement ? (
+						<>
+							<Icon aria-hidden className="omp-live-step-icon" />
+							<ToolArgumentPath path={replacement.path} />
+							<CopyButton label={t("tools.generic.copyPath")} text={replacement.path} />
+						</>
+					) : repeatedHeading ? (
+						Renderer === GenericRenderer &&
 						Object.keys(visibleToolArgs(entry.args)).length > 0 && (
 							<span className="font-semibold">{t("tools.generic.args")}</span>
 						)

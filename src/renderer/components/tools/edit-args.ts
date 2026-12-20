@@ -140,6 +140,25 @@ export function acpFileTitlePath(name: string, cwd: string): string | undefined 
 	return path && !hasUriScheme(path) ? projectPath(path, cwd) : undefined;
 }
 
+/** A provider may send the same replacement as edit_file or as an ACP "File <path>" call. */
+export function replacementEdit(args: Record<string, unknown>, name?: string) {
+	if (name !== undefined && name !== "edit_file" && !name.startsWith("File ")) return;
+	const pathKey = typeof args.Path === "string" ? "Path" : "path";
+	const path = args[pathKey];
+	const [before, after] = typeof args.Target === "string" ? ["Target", "Replacement"] : ["target", "replacement"];
+	const target = args[before];
+	const replacement = args[after];
+	if (
+		typeof path !== "string" ||
+		!path ||
+		typeof target !== "string" ||
+		typeof replacement !== "string" ||
+		(!target && !replacement)
+	)
+		return;
+	return { path, target, replacement, keys: [pathKey, before, after] };
+}
+
 /** Resolve every file named by structured or freeform edit arguments. */
 export function editArgumentPaths(args: Record<string, unknown>): string[] {
 	const paths: string[] = [];

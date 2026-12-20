@@ -20,6 +20,12 @@ export function visibleToolArgs(args: Record<string, unknown>): Record<string, u
 /** File arguments may use the provider's Path, file_path or filePath spelling. */
 const PATH_FIELD = /^(?:path|file|file_?path)$/i;
 
+export function ToolArgumentPath({ path }: { path: string }) {
+	return (
+		<PathText path={path} tail={10} className="flex-1 [&>span:last-child]:truncate [&>span:last-child]:max-w-full" />
+	);
+}
+
 function ArgumentRow({ name, value, edit }: { name: string; value: unknown; edit: boolean }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
@@ -80,11 +86,7 @@ function ArgumentRow({ name, value, edit }: { name: string; value: unknown; edit
 			<dd className="flex min-w-0 flex-1 items-center gap-1">
 				{path ? (
 					<>
-						<PathText
-							path={value}
-							tail={10}
-							className="flex-1 [&>span:last-child]:truncate [&>span:last-child]:max-w-full"
-						/>
+						<ToolArgumentPath path={value} />
 						<CopyButton label={t("tools.generic.copyPath")} text={value} />
 					</>
 				) : (

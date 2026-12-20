@@ -3725,6 +3725,7 @@ export const ko: Record<string, string> = {
 	"chat.work.waits.generic": "하위 세션을 기다려요",
 	"chat.work.coordinating": "하위 세션과 일하는 중",
 	"chat.work.group.steps": "{count}단계",
+	"chat.work.thinking": "사고",
 	"chat.work.thoughts": "생각 {count}개",
 	"tools.status.done": "완료",
 	"tools.status.running": "실행 중",
