@@ -142,10 +142,11 @@ export function botSection(bot: BotContext["bot"], soul: string | null): string 
 	const who = soul?.trim() ? fillSection(SECTION.soul, { soul: soul.trim().slice(0, SOUL_MAX) }) : SECTION.noSoul;
 	return [
 		"<momo-bot>",
-		fillSection(SECTION.intro, { name: bot.name, folder: bot.folder }),
 		SECTION.tools,
 		SECTION.extensions,
 		...SECTION.rules,
+		"",
+		fillSection(SECTION.intro, { name: bot.name, folder: bot.folder }),
 		bot.firstRun ? `${who}\n${SECTION.firstRun.join("\n")}` : who,
 		"</momo-bot>",
 	].join("\n");

@@ -32,6 +32,25 @@ impl Sections {
     }
 }
 
+/// Direct API resends the entire system field on every request. Keep the
+/// capability index with the rules, before mutable memory and turn guidance.
+/// Return the byte boundary for providers with explicit cache breakpoints.
+pub(super) fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
+    let text = input.system_prompt.as_deref()?;
+    let (parts, once) = Sections::split(text, input);
+    let mut system = parts.rules.unwrap_or_default();
+    if let Some(index) = parts.index {
+        system.push_str("\n\n");
+        system.push_str(&index);
+    }
+    let prefix = system.len();
+    for dynamic in [parts.memory.as_deref(), once].into_iter().flatten() {
+        system.push_str("\n\n");
+        system.push_str(dynamic);
+    }
+    Some((system, prefix))
+}
+
 /// A failed or interrupted send may already be in the conversation. Forget the
 /// old value as soon as its replacement is staged, even if no finish event
 /// arrives. Only a confirmed delivery can make the value known again.

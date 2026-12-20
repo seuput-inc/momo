@@ -75,6 +75,11 @@ it("keeps the bot section in sync with the native sidecar fixtures", () => {
 	expect(botSection({ ...bot, name: "Ada {folder}", firstRun: false }, "  # Ada\n\nI build.\n")).toBe(cases.withSoul);
 	expect(botSection(bot, null)).toBe(cases.noSoul);
 	expect(botSection(bot, "x".repeat(9000))).toBe(cases.firstSoul);
+	const common = cases.withSoul.split("\n\nYou are the bot ")[0];
+	expect(common).toContain("coordinator-only");
+	expect(common).toContain("momo_session_open");
+	const other = botSection({ ...bot, name: "Ben", folder: "/x/ben" }, "Another role");
+	expect(other.startsWith(`${common}\n\nYou are the bot "Ben"`)).toBe(true);
 });
 
 it("shows the same planned item states in live and restored turn notes as the native sidecar", () => {

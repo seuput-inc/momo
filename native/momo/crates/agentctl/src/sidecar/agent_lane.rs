@@ -3648,7 +3648,7 @@ impl AgentBackend {
 
     fn context_snapshot(&self) -> context::ContextSnapshot {
         let (model_id, context_window) = self.context_model_and_window();
-        let sections = self.standing_instruction_sections();
+        let (sections, _) = self.standing_instruction_sections();
         context::build_context_snapshot(
             self.backend,
             model_id.to_owned(),
@@ -6931,13 +6931,14 @@ impl AgentBackend {
         Ok(true)
     }
 
-    /// Structured list of standing instruction sections sent through the backend's instruction channel.
-    fn standing_instruction_sections(&self) -> Vec<context::InstructionSection> {
+    /// The inspector's ordered sections and the count before session-specific context.
+    fn standing_instruction_sections(&self) -> (Vec<context::InstructionSection>, usize) {
         let backend = crate::agent::backend_display_name(self.backend);
         let mut sections: Vec<context::InstructionSection> = Vec::new();
         // Preserve the first section and its original bytes. Never fold case,
         // indentation or fragments of other instructions.
-        let mut add = |section: context::InstructionSection| {
+        let add_unique = |sections: &mut Vec<context::InstructionSection>,
+                          section: context::InstructionSection| {
             let text = section.text.trim();
             if !text.is_empty()
                 && !sections
@@ -6947,6 +6948,7 @@ impl AgentBackend {
                 sections.push(section);
             }
         };
+        let mut add = |section| add_unique(&mut sections, section);
         if self.bot.is_none()
             && self.control_env.contains_key("MOMO_CLI_COMMAND")
             && super::bot_rules::takes_instructions(self.backend)
@@ -6955,13 +6957,6 @@ impl AgentBackend {
                 label: "Momo CLI tools",
                 category: "systemContext",
                 text: super::bot_rules::discovery_tools().to_owned(),
-            });
-        }
-        if let Some(bot) = self.bot.as_ref() {
-            add(context::InstructionSection {
-                label: "Bot instructions",
-                category: "systemPrompt",
-                text: super::bot_rules::instructions(bot, backend),
             });
         }
         if self.worker && super::bot_rules::takes_instructions(self.backend) {
@@ -7010,12 +7005,34 @@ impl AgentBackend {
                 });
             }
         }
-        if let Some(text) = &self.mcp_context {
-            add(context::InstructionSection {
-                label: "MCP servers",
-                category: "systemContext",
-                text: text.clone(),
+        // Keep the worker contract and browser ahead of any bot-specific data.
+        // The two halves form the same bot section as the bridge, joined below.
+        let identity = self.bot.as_ref().map(|bot| {
+            let (common, identity) = super::bot_rules::instructions(bot, backend);
+            sections.push(context::InstructionSection {
+                label: "Bot instructions",
+                category: "systemPrompt",
+                text: common,
             });
+            identity
+        });
+        let shared = sections.len();
+        if let Some(text) = identity {
+            sections.push(context::InstructionSection {
+                label: "Bot identity",
+                category: "systemPrompt",
+                text,
+            });
+        }
+        if let Some(text) = &self.mcp_context {
+            add_unique(
+                &mut sections,
+                context::InstructionSection {
+                    label: "MCP servers",
+                    category: "systemContext",
+                    text: text.clone(),
+                },
+            );
         }
         // Mutable notes always follow the cacheable instruction prefix. They
         // are data and never take part in deduplicating instructions.
@@ -7026,26 +7043,35 @@ impl AgentBackend {
                 text: super::bot_rules::quoted_memory(bot.memory().as_deref()),
             });
         }
-        sections
+        (sections, shared)
     }
 
     /// Both prompts and steers use exactly the inspector's sections. A worker on
     /// a generic PTY gets its contract in `prompt_text` instead.
     fn turn_input(&self, text: String) -> TurnInput {
         let mut input = TurnInput::text(text);
-        let sections = self.standing_instruction_sections();
-        if let Some(last) = sections.last() {
+        let (sections, shared) = self.standing_instruction_sections();
+        if !sections.is_empty() {
             let mut system = String::with_capacity(
                 sections.iter().map(|s| s.text.len()).sum::<usize>() + 2 * (sections.len() - 1),
             );
-            for section in &sections {
+            // A stateless API sends the entire live suffix (identity, MCP
+            // state, memory) every time. CLI resume tracks MEMORY.md alone.
+            let suffix = if matches!(self.backend, BackendId::DirectApi(_)) {
+                shared
+            } else if self.bot.is_some() {
+                sections.len() - 1
+            } else {
+                sections.len()
+            };
+            for (i, section) in sections.iter().enumerate() {
                 if !system.is_empty() {
                     system.push_str("\n\n");
+                    if i == suffix {
+                        input.memory_start = Some(system.len());
+                    }
                 }
                 system.push_str(&section.text);
-            }
-            if self.bot.is_some() {
-                input.memory_start = Some(system.len() - last.text.len());
             }
             input.system_prompt = Some(system);
         }
@@ -8672,7 +8698,7 @@ mod tests {
         assert_eq!(input.system_prompt.as_deref(), Some(original));
         assert_eq!(input.prompt, "one\n  two");
         assert_eq!(input.memory_start, None);
-        let sections = lane.standing_instruction_sections();
+        let (sections, _) = lane.standing_instruction_sections();
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].label, "Reply language");
         lane.person_sections.user_profile = Some("two".into());
@@ -8680,6 +8706,63 @@ mod tests {
             lane.standing_instructions().unwrap(),
             format!("{original}\n\ntwo")
         );
+    }
+
+    #[test]
+    fn standing_instructions_share_the_worker_prefix_before_bot_context() {
+        let root = tempfile::tempdir().unwrap();
+        let prefs = root.path().join("prefs.json");
+        std::fs::write(&prefs, r#"{"defaultBrowser":"builtin"}"#).unwrap();
+        let worker = |name: &str, id: &str| {
+            let cwd = root.path().join(id);
+            std::fs::create_dir(&cwd).unwrap();
+            std::fs::write(cwd.join("SOUL.md"), format!("I am {name}")).unwrap();
+            let mut lane = AgentBackend::new(
+                BackendId::DirectApi(DirectApiProvider::Anthropic),
+                None,
+                None,
+                None,
+            );
+            lane.worker = true;
+            lane.approval_prefs = Some(prefs.clone());
+            lane.bot = Some(super::super::bot_rules::BotRules {
+                name: name.into(),
+                folder: cwd.to_string_lossy().into_owned(),
+                first_run: false,
+            });
+            lane.mcp_context = Some(format!("MCP for {id}"));
+            lane.turn_input(format!("task for {id}"))
+        };
+        let a = worker("Ada", "agent-1");
+        let b = worker("Ben", "agent-2");
+        let left = a.system_prompt.unwrap();
+        let right = b.system_prompt.unwrap();
+        let bytes = left
+            .bytes()
+            .zip(right.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        assert!(bytes > 6000, "only {bytes} shared bytes");
+        let end = a.memory_start.unwrap();
+        assert_eq!(Some(end), b.memory_start);
+        assert_eq!(&left.as_bytes()[..end], &right.as_bytes()[..end]);
+        let common = &left[..end];
+        assert!(common.ends_with("\n\n"));
+        for required in [
+            "<momo-worker>",
+            "<browser>",
+            "coordinator-only",
+            "momo_session_open",
+            "This chat runs on Anthropic API",
+        ] {
+            assert!(common.contains(required), "{required}");
+        }
+        for (text, name, id) in [(&left, "Ada", "agent-1"), (&right, "Ben", "agent-2")] {
+            assert!(!common.contains(name) && !common.contains(id));
+            assert!(text[end..].contains(&format!("I am {name}")));
+            assert!(text[end..].contains(&format!("MCP for {id}")));
+            assert_eq!(text.matches("<momo-bot>").count(), 1);
+        }
     }
 
     #[test]
@@ -8699,8 +8782,8 @@ mod tests {
         lane.person_sections.reply_language = Some("언어 설정".into());
         let first = lane.turn_input("hi".into());
         let prefix = &first.system_prompt.unwrap()[..first.memory_start.unwrap()];
-        assert!(prefix.starts_with("<momo-bot>"));
-        assert!(prefix.ends_with("언어 설정\n\n"));
+        assert!(prefix.starts_with("언어 설정\n\n"));
+        assert!(prefix.ends_with("</momo-bot>\n\n"));
         std::fs::write(folder.path().join("MEMORY.md"), "새 내용\n").unwrap();
         let next = lane.turn_input("hi".into());
         assert_eq!(first.memory_start, next.memory_start);
@@ -8709,7 +8792,7 @@ mod tests {
         let notes = &system[next.memory_start.unwrap()..];
         assert!(notes.ends_with("<<<\n새 내용\n>>>"));
         assert_eq!(
-            lane.standing_instruction_sections().last().unwrap().text,
+            lane.standing_instruction_sections().0.last().unwrap().text,
             notes
         );
     }
@@ -8751,7 +8834,7 @@ mod tests {
             owner_says(&mut backend, &adapter, &inbox, &mut rx, "/review hello").await;
         assert_eq!(said, "/review hello");
         let system = system.expect("the rules ride the instruction channel");
-        assert!(system.starts_with("<momo-bot>"), "{system}");
+        assert!(system.contains("<momo-bot>"), "{system}");
         assert!(system.contains("I keep the owner's CI green."), "{system}");
         assert!(
             system.contains("This chat runs on Anthropic API"),
@@ -13874,6 +13957,7 @@ the task"
         lane.mcp_context = Some("old MCP server".into());
         let shows_server = |lane: &AgentBackend| {
             lane.standing_instruction_sections()
+                .0
                 .iter()
                 .any(|section| section.text.contains("old MCP server"))
         };
