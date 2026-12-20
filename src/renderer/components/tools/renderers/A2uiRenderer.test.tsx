@@ -67,8 +67,9 @@ const call: AgentMessage = {
 
 let root: Root | undefined;
 let respond: Mock<(response: ExtensionUIResponse, tabId?: string) => Promise<void>>;
-const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
-const readImage = vi.fn(async (_path: string) => ({ ok: true, mime: "image/png", dataUrl, size: 8 }));
+const dataUrl =
+	"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const readImage = vi.fn(async (_path: string) => ({ ok: true, mime: "image/png", dataUrl, size: 70 }));
 
 afterEach(async () => {
 	await act(async () => root?.unmount());
