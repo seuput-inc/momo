@@ -144,7 +144,6 @@ export function botSection(bot: BotContext["bot"], soul: string | null): string 
 		"<momo-bot>",
 		SECTION.tools,
 		SECTION.extensions,
-		"- Parallel by default. Without being asked, batch all newly ready independent items immediately, never one at a time.",
 		...SECTION.rules,
 		"",
 		fillSection(SECTION.intro, { name: bot.name, folder: bot.folder }),
@@ -173,7 +172,7 @@ function itemList(entries: BotItemBrief[], suggestBatch = false): string {
 		if (entry.status === "planned" && status === READY) ready++;
 		return `- #${entry.number} ${entry.title} [${status}]${ask}`;
 	});
-	if (suggestBatch && ready >= 2) lines.push("Start all independent ready items in parallel this turn.");
+	if (suggestBatch && ready >= 2) lines.push(SECTION.readyHint);
 	return lines.join("\n");
 }
 

@@ -887,13 +887,6 @@ impl AgentControl {
         };
         let now = self.now();
         let at = iso(now.max(0.0) as u64);
-        let append_ready = |text: &mut String, added: Option<&str>| {
-            let hint = self.parallel_hint(caller, added);
-            if !hint.is_empty() {
-                text.push_str(&hint);
-                text.push_str(" Submit the whole batch this turn.");
-            }
-        };
         if args.action == "add" {
             let title = args.title.as_deref().unwrap_or("").trim().to_owned();
             if title.is_empty() {
@@ -947,7 +940,7 @@ impl AgentControl {
                 item.number, item.title, item.status
             );
             if item.status == "planned" {
-                append_ready(&mut text, Some(&item.id));
+                text.push_str(&self.parallel_hint(caller, Some(&item.id)));
             }
             return Ok(text);
         }
@@ -1415,7 +1408,7 @@ impl AgentControl {
                 result.push('\n');
                 result.push_str(&hint);
             }
-            append_ready(&mut result, None);
+            result.push_str(&self.parallel_hint(caller, None));
         }
         Ok(result)
     }

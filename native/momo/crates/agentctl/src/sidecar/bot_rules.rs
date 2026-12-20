@@ -46,6 +46,7 @@ struct Section {
     extensions: String,
     intro: String,
     rules: Vec<String>,
+    ready_hint: String,
     soul: String,
     no_soul: String,
     soul_max: usize,
@@ -212,7 +213,7 @@ fn common_rules() -> &'static str {
     RULES.get_or_init(|| {
         let words = section_text();
         format!(
-            "<momo-bot>\n{}\n{}\n- Parallel by default. Without being asked, batch all newly ready independent items immediately, never one at a time.\n{}",
+            "<momo-bot>\n{}\n{}\n{}",
             words.tools,
             words.extensions,
             words.rules.join("\n")
@@ -407,7 +408,7 @@ pub(super) fn digest(context: &Value) -> String {
     let host = brief_line(context.get("host"));
     let paused = context.pointer("/bot/paused").and_then(Value::as_bool) == Some(true);
     if !paused && ready >= 2 {
-        items.push("Start all independent ready items in parallel this turn.".to_owned());
+        items.push(section_text().ready_hint.clone());
     }
     let scope = match context.get("hostMcp") {
         None | Some(Value::Null) => String::new(),
@@ -680,7 +681,7 @@ mod tests {
             "all independent ready items",
             "never one at a time",
             "newly ready",
-            "Use `after` only",
+            "Use `after` only for a required merge or file conflict.",
             "momo_session_open { sessions: [...] }",
             "same turn",
             "Immediate board sync on worker done",

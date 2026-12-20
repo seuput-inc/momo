@@ -134,13 +134,11 @@ it("keeps coordinator batching guidance aligned with the host plan schema", () =
 		expect(text).toContain("momo_session_open { sessions: [...] }");
 		expect(text).toContain("same turn");
 		expect(text).toContain("all independent ready items");
-		expect(text).toContain("Use `after` only");
-		expect(text).toContain("`queued`");
-	}
-	for (const text of [bot, orchestration, guide("bots")]) {
 		expect(text).toContain("Parallel by default.");
 		expect(text).toContain("never one at a time");
 		expect(text).toContain("newly ready");
+		expect(text).toContain("Use `after` only for a required merge or file conflict.");
+		expect(text).toContain("`queued`");
 	}
 	for (const text of [bot, orchestration]) {
 		const rule = text.split("\n").find(line => line.includes("2+ calls"));

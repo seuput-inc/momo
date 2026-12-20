@@ -1352,12 +1352,21 @@ async fn parallel_planned_add_and_done_prompt_the_whole_batch_this_turn() {
             .find(|line| line.starts_with("Ready:"))
             .unwrap_or_else(|| panic!("{text}"));
         assert!(numbers.iter().all(|&n| hint.contains(n)), "{hint}");
-        assert!(hint.contains("whole batch this turn"), "{hint}");
     }
     for text in [added.as_str(), done.as_str(), mail] {
-        assert!(text.contains("together") && text.contains(BATCH), "{text}");
+        assert!(
+            text.contains("all independent ready items in parallel this turn")
+                && text.contains(BATCH),
+            "{text}"
+        );
+        assert_eq!(text.matches("this turn").count(), 1, "{text}");
     }
-    assert!(mail.contains("Next B"), "{mail}");
+    assert!(
+        mail.contains("Next B")
+            && mail.contains("snooze_until")
+            && !mail.contains("snooze_until or after"),
+        "{mail}"
+    );
 }
 
 #[tokio::test]
