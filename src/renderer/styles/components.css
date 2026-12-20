@@ -1952,16 +1952,21 @@ html[data-input="touch"] [data-update-notice] {
 	padding: var(--sc-space-1-5) var(--sc-space-3);
 }
 
-/* Stretch the existing disclosure over the title and live preview. Copy stays above it. */
+/* data-row-hit leaves the disclosure static so its hit area spans the whole head,
+   including the title and live preview. Copy stays above it. */
+html[data-input="touch"] .omp-execution-group > .omp-live-step > .omp-work-head {
+	min-height: var(--sc-touch-target);
+}
+
 .omp-execution-group-header::after {
 	content: "";
 	position: absolute;
 	inset: 0;
 }
 
-/* Keep individual lane, note and finding controls in place across toggles. The costly
-   output stage and timeline mount only when the disclosure opens. */
-.omp-live-step[data-compact] > :not(.omp-work-head, [role="status"], .omp-work-stage-shell) {
+/* The head already counts skills. Remove the facts row's spacing only when that was its sole chip. */
+.omp-live-step[data-compact] > .omp-work-facts [data-work-finding="skills"],
+.omp-live-step[data-compact] > .omp-work-facts:has(> .omp-work-metrics:only-child > [data-work-finding="skills"]:only-child) {
 	display: none;
 }
 
@@ -2069,12 +2074,16 @@ html[data-input="touch"]
    its own under the title. */
 @container omp-workspace (max-width: 48rem) {
 	.omp-execution-group[data-state="running"] > .omp-live-step > .omp-work-head {
-		grid-template-columns: var(--sc-icon-sm) minmax(0, 1fr) minmax(0, max-content);
+		grid-template-columns: var(--sc-icon-sm) minmax(min(10rem, 40%), 1fr) minmax(0, max-content);
 	}
 	.omp-execution-group[data-state="running"] > .omp-live-step > .omp-work-head > .omp-work-head-side {
 		grid-column: auto;
 		justify-content: flex-end;
 		margin-block-start: calc((var(--sc-work-head-line) - var(--sc-control-sm)) / 2);
+	}
+	/* Let the one-line summary drop whole counts before abbreviating every one. */
+	.omp-execution-group[data-state="running"] .omp-summary-facts {
+		display: contents;
 	}
 }
 

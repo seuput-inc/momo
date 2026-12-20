@@ -586,11 +586,11 @@ export function LiveStepPeek({
 								: "";
 	const exited = typeof resultDetails(partial)?.exitCode === "number";
 	const stalled = running && !exited && (kind === "bash" || kind === "eval") && silentSeconds > 10;
+	const stallWarning = stalled ? t("chat.work.stalled", { seconds: silentSeconds }) : "";
 	// The line is reserved all run long: with nothing live to say it names the shown step's own target
 	// or latest output rather than sitting as an empty gap.
 	const sub =
-		liveSub ||
-		(compact && stalled && t("chat.work.stalled", { seconds: silentSeconds })) ||
+		(compact && stallWarning ? [stallWarning, liveSub].filter(Boolean).join(" · ") : liveSub) ||
 		(turnIsLive && !nested && entry && surfaceKey !== "thinking" ? stepDetail(header, narrative, partial) : "");
 	const change = useMemo(
 		() =>
@@ -606,11 +606,7 @@ export function LiveStepPeek({
 	);
 	const headState: WorkState = mark ?? (state === "interrupted" ? "stopped" : state);
 	// The step's own clock, or the no-output warning for a silent command that has not exited yet.
-	const stepClock = running
-		? stalled
-			? t("chat.work.stalled", { seconds: silentSeconds })
-			: formatElapsed(now - startTime)
-		: "";
+	const stepClock = running ? stallWarning || formatElapsed(now - startTime) : "";
 	// The head counts the whole run, never restarting per step.
 	const runStart =
 		runStartedAt ?? steps.reduce((first, step) => Math.min(first, step.startedAt), Number.POSITIVE_INFINITY);

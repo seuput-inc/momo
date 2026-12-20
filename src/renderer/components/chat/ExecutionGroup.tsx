@@ -471,6 +471,7 @@ export function ExecutionGroup({
 		// controls-ok: the omp-execution-group-header class draws the whole control
 		<button
 			aria-expanded={expanded}
+			data-row-hit
 			className={cx(
 				"omp-execution-group-header omp-execution-group-header--embedded flex min-h-7 w-fit max-w-full min-w-0 items-center gap-1.5 rounded-(--sc-radius-sm) px-1.5 text-left text-sc-sm transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover)",
 				state === "failed"
