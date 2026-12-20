@@ -32,6 +32,26 @@ function chat(branch: JournalEntry[]) {
 	};
 }
 
+it("guides Codex workers to wait for long checks and narrow large reads", async () => {
+	const worker = chat([]);
+	await worker.mark({ worktree: true });
+	const prompt = worker.prompt();
+	for (const term of [
+		"yield_time_ms",
+		"30000",
+		"120000",
+		"write_stdin",
+		"momo_output",
+		"{command, result}",
+		"query",
+		"start_line",
+		"end_line",
+		"exit code",
+		"exact repeats",
+	])
+		expect(prompt).toContain(term);
+});
+
 it("routes chat, worker and bot requests through Momo's native MCP and skill tools", async () => {
 	const worker = chat([]);
 	const ordinary = worker.prompt();
