@@ -117,7 +117,7 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         ),
         schema(
             "read_file",
-            "Read UTF-8 lines (1-based, inclusive) up to max_bytes. Use grep declaration hits for symbol ranges.",
+            "Read UTF-8 up to max_bytes. Use grep hits and 1-based start_line/end_line for files or logs.",
             json!({"path":path,"start_line":positive,"end_line":positive,"max_bytes":positive}),
             &["path"],
         ),

@@ -54,7 +54,7 @@ pub fn permits(backend: BackendId, mode: ApprovalMode) -> bool {
 pub fn schema() -> ToolSchema {
     ToolSchema {
         name: TOOL.into(),
-        description: "Read stored output or shorten a successful Codex code-mode result. Pass command and the completed exec_command result directly in JS. Print result with output replaced by returned text. Keep original on error or empty text. Never paste output into a prompt. Only exact repeats shorten diffs, patch logs, rg, grep and cat. Send stats=true alone for counts and UTF-8 bytes saved, including bypasses. Rereads count separately.\nRead by id with optional 1-based start_line and end_line. Add query to search literally within that range (case insensitive, 2 context lines on each side, numbered results capped at 8192 bytes).".into(),
+        description: "Codex JS: send large successful {command, result} here before text(). Replace only output. Keep original on error/empty. Never paste logs. Long checks use yield_time_ms=30000 on exec_command, 120000 on empty write_stdin and exec/wait.\nOnly exact repeats shorten diffs/patch logs. Add query to file/search results or saved id for literal hits (case insensitive, ±2 lines). Reread by id with query or 1-based start_line/end_line. Bare id previews up to 8192 bytes. stats=true alone reports bytes saved and reread.".into(),
         input_schema: json!({"type":"object","properties":{
             "stats":{"type":"boolean"},"command":{"type":"string"},"result":{"type":"object","properties":{
                 "exit_code":{"type":"integer"},"output":{"type":"string"}
@@ -63,7 +63,7 @@ pub fn schema() -> ToolSchema {
             "query":{"type":"string","minLength":1,"maxLength":256},
             "case_sensitive":{"type":"boolean","default":false},
             "context_lines":{"type":"integer","minimum":0,"maximum":20,"default":2},
-            "max_bytes":{"type":"integer","minimum":32,"maximum":MAX_EXCERPT,"default":MAX_EXCERPT,"description":"Search result byte limit, including line numbers and truncation."}
+            "max_bytes":{"type":"integer","minimum":32,"maximum":MAX_EXCERPT,"default":MAX_EXCERPT,"description":"Byte limit for reads and search hits."}
         },"additionalProperties":false}),
     }
 }
@@ -80,12 +80,17 @@ enum Kind {
     LogReview,
     Search,
     File,
+    ReadChain,
     Small,
     ComplexShell,
     Other,
 }
 
 impl Kind {
+    fn lookup(self) -> bool {
+        matches!(self, Self::File | Self::Search | Self::ReadChain)
+    }
+
     fn excerpts(self) -> bool {
         matches!(
             self,
@@ -128,6 +133,12 @@ fn classify(command: &str) -> Kind {
         kind = Some(match kind {
             None if next == Kind::Other && commands.len() > 1 => return Kind::ComplexShell,
             None => next,
+            Some(prev)
+                if (prev.lookup() && (next.lookup() || next == Kind::Listing))
+                    || (prev == Kind::Listing && next.lookup()) =>
+            {
+                Kind::ReadChain
+            }
             Some(prev) if prev.excerpts() && next.excerpts() => Kind::Chain,
             _ => return Kind::ComplexShell,
         });
@@ -204,7 +215,45 @@ fn command_kind(words: &[&str]) -> Kind {
             Kind::Listing
         }
         ["diff", ..] => Kind::Review,
+        ["rg", args @ ..]
+            if args
+                .iter()
+                .any(|arg| *arg == "--pre" || arg.starts_with("--pre=")) =>
+        {
+            Kind::Other
+        }
         ["rg" | "grep", _, ..] => Kind::Search,
+        ["nl", "-ba", _, ..] | ["nl", "-b", "a", _, ..] => Kind::File,
+        ["sed", "-n", script, files @ ..]
+            if !files.is_empty() && files.iter().all(|f| !f.starts_with('-')) =>
+        {
+            // Numeric print ranges only. sed can also write files or execute commands.
+            static PRINT: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| regex::Regex::new(r"^[0-9]+(,[0-9]+)?p$").unwrap());
+            if PRINT.is_match(script) {
+                Kind::File
+            } else {
+                Kind::Other
+            }
+        }
+        ["head" | "tail", args @ ..] => {
+            let files = match args {
+                ["-n", count, rest @ ..] if count.parse::<usize>().is_ok() => rest,
+                [flag, rest @ ..]
+                    if flag
+                        .strip_prefix('-')
+                        .is_some_and(|n| n.parse::<usize>().is_ok()) =>
+                {
+                    rest
+                }
+                _ => args,
+            };
+            if !files.is_empty() && files.iter().all(|file| !file.starts_with('-')) {
+                Kind::File
+            } else {
+                Kind::Other
+            }
+        }
         ["cat", _, ..] => Kind::File,
         [
             "cargo" | "go" | "dotnet",
@@ -277,20 +326,48 @@ impl Archive {
             return None;
         }
         if let Some(id) = args.get("id") {
+            if args.get("result").is_some() || args.get("command").is_some() {
+                return None;
+            }
             return self.read(id.as_str()?, args).await;
-        }
-        if args.get("query").is_some() {
-            return None;
         }
         let result = &args["result"];
         if result["exit_code"].as_i64()? != 0 || !result["session_id"].is_null() {
             return None;
         }
-        self.shorten(args["command"].as_str()?, result["output"].as_str()?, false)
-            .await
+        let command = args["command"].as_str()?;
+        let output = result["output"].as_str()?;
+        // Send only the options to the blocking worker, not a second copy of result.output.
+        let query = args.get("query").map(|_| {
+            let mut options = json!({});
+            for key in [
+                "query",
+                "case_sensitive",
+                "context_lines",
+                "start_line",
+                "end_line",
+                "max_bytes",
+            ] {
+                if let Some(value) = args.get(key) {
+                    options[key] = value.clone();
+                }
+            }
+            options
+        });
+        self.submit(command, output, false, query).await
     }
 
     pub async fn shorten(&self, command: &str, output: &str, direct: bool) -> Option<String> {
+        self.submit(command, output, direct, None).await
+    }
+
+    async fn submit(
+        &self,
+        command: &str,
+        output: &str,
+        direct: bool,
+        query: Option<Value>,
+    ) -> Option<String> {
         let kind = if output.len() < MIN_BYTES {
             Kind::Small
         } else {
@@ -311,6 +388,7 @@ impl Archive {
             }
         };
         let replacement = if matches!(kind, Kind::Small | Kind::ComplexShell | Kind::Other)
+            || (query.is_some() && !kind.lookup())
             || output.len() > MAX_BYTES
             || output.contains('\0')
             || output.contains("tokens truncated")
@@ -321,7 +399,7 @@ impl Archive {
             let archive = self.clone();
             let raw = output.to_owned();
             tokio::task::spawn_blocking(move || {
-                archive.save(&raw, direct, kind, tempfile::tempfile)
+                archive.save(&raw, direct, kind, query.as_ref(), tempfile::tempfile)
             })
             .await
             .ok()
@@ -343,6 +421,7 @@ impl Archive {
         output: &str,
         direct: bool,
         kind: Kind,
+        query: Option<&Value>,
         open: impl FnOnce() -> std::io::Result<File>,
     ) -> Option<String> {
         let digest = crate::sha256_hex(output.as_bytes());
@@ -350,6 +429,19 @@ impl Archive {
         // Git configuration can add a patch even without an explicit verbose
         // flag. Treat the copy as unissued until an identical repeat links it.
         let can_excerpt = kind.excerpts() && !clean.contains("diff --git ");
+        // A file or search may itself contain a patch. Never filter a first review.
+        let hits = if let Some(args) = query {
+            if clean.contains("diff --git ")
+                || clean.contains("@@ ")
+                || (clean.contains("--- ") && clean.contains("+++ "))
+            {
+                return None;
+            }
+            // Reserve space for the receipt even on broad searches.
+            Some(search(output, args, output.len().min(MAX_EXCERPT) / 2)?)
+        } else {
+            None
+        };
         let mut files = self.files.relock();
         files.retain(|s| s.expires > Instant::now());
         let count = output.lines().count();
@@ -378,7 +470,10 @@ impl Archive {
             .find(|s| s.kind == kind && s.digest == digest)
         {
             let mut repeat = format!("Same output as before. {}", instruction(&old.id));
-            if can_excerpt {
+            if let Some(hits) = &hits {
+                repeat.push('\n');
+                repeat.push_str(hits);
+            } else if can_excerpt {
                 repeat = excerpt(&clean, kind, repeat, true);
             }
             let short = with_receipt(repeat)?;
@@ -392,7 +487,7 @@ impl Archive {
                 files
                     .iter()
                     .position(|s| !s.issued)
-                    .or_else(|| can_excerpt.then_some(0))?,
+                    .or_else(|| (can_excerpt || hits.is_some()).then_some(0))?,
             )
         } else {
             None
@@ -421,7 +516,9 @@ impl Archive {
         if clean.split(['\n', '\r']).any(|line| diagnostic(line, kind)) {
             return None;
         }
-        let replacement = if can_excerpt {
+        let replacement = if let Some(hits) = hits {
+            Some(with_receipt(format!("{}\n{hits}", instruction(&id)))?)
+        } else if can_excerpt {
             Some(with_receipt(excerpt(
                 &clean,
                 kind,
@@ -489,14 +586,28 @@ impl Archive {
             let output = if args.get("query").is_some() {
                 let mut text = String::new();
                 saved.file.read_to_string(&mut text).ok()?;
-                search(&text, &args)?
+                search(&text, &args, MAX_EXCERPT)?
             } else {
+                // A bare id/path is a preview. Keep explicit ranges lossless, even
+                // for a single long line. The workspace file reader is unchanged.
+                let preview = args["end_line"].as_u64().is_none();
+                let limit = if preview { MAX_EXCERPT } else { MAX_BYTES };
                 let result =
-                    super::tools::local_executor::read_lines(&saved.file, &id, &args, MAX_BYTES);
+                    super::tools::local_executor::read_lines(&saved.file, &id, &args, limit);
                 if result.is_error {
                     return None;
                 }
-                result.output
+                let mut text = result.output;
+                if preview && text.len() > MAX_EXCERPT {
+                    let hint = if args.get("path").is_some() {
+                        "\n[truncated; use start_line/end_line]"
+                    } else {
+                        "\n[truncated; use query or start_line/end_line]"
+                    };
+                    text.truncate(text.floor_char_boundary(MAX_EXCERPT - hint.len()));
+                    text.push_str(hint);
+                }
+                text
             };
             let mut totals = archive.totals.relock();
             let row = totals.entry(saved.kind).or_default();
@@ -521,7 +632,9 @@ fn commit_line(line: &str) -> bool {
 }
 
 fn passing_test(line: &str) -> bool {
-    line.starts_with("test ") && line.ends_with(" ... ok")
+    line.strip_prefix("test ")
+        .and_then(|s| s.strip_suffix(" ... ok"))
+        .is_some_and(|name| !name.is_empty() && !name.contains(char::is_whitespace))
 }
 
 fn summary(line: &str) -> bool {
@@ -577,6 +690,10 @@ fn listing_path(line: &str) -> bool {
 }
 
 fn diagnostic(raw: &str, kind: Kind) -> bool {
+    // A child may write between any two bytes of a passing libtest row.
+    if raw.contains("kill: ") || raw.contains("No such process") {
+        return true;
+    }
     // Only a standalone log identifies the producer of each line. A chain
     // can include a build diagnostic with a hash-like prefix.
     if kind == Kind::History && commit_line(raw) {
@@ -593,7 +710,7 @@ fn diagnostic(raw: &str, kind: Kind) -> bool {
     {
         return false;
     }
-    if matches!(kind, Kind::Listing | Kind::Chain) && listing_issue(line) {
+    if (kind.lookup() || matches!(kind, Kind::Listing | Kind::Chain)) && listing_issue(line) {
         return true;
     }
     let lower = line.to_ascii_lowercase();
@@ -674,7 +791,7 @@ fn excerpt(text: &str, kind: Kind, mut header: String, repeat: bool) -> String {
 
 /// Search only the anonymous copy. Patterns are literal, even when they
 /// contain regexp syntax. Numbering refers to the unmodified archive.
-fn search(text: &str, args: &Value) -> Option<String> {
+fn search(text: &str, args: &Value, cap: usize) -> Option<String> {
     let query = args["query"].as_str()?;
     if query.trim().is_empty() || query.contains(['\r', '\n']) || query.chars().count() > 256 {
         return None;
@@ -686,7 +803,7 @@ fn search(text: &str, args: &Value) -> Option<String> {
     let start = number("start_line", 1)?;
     let end = number("end_line", usize::MAX)?;
     let context = number("context_lines", 2)?;
-    let limit = number("max_bytes", MAX_EXCERPT)?.min(MAX_EXCERPT);
+    let limit = number("max_bytes", cap)?.min(cap);
     if start == 0 || end < start || context > 20 || limit < 32 {
         return None;
     }
@@ -760,6 +877,164 @@ fn search(text: &str, args: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    async fn assert_full_read(archive: &Archive, id: &str, raw: &str) {
+        let args = json!({"id":id,"start_line":1,"end_line":raw.lines().count()});
+        assert_eq!(archive.call(&args).await.as_deref(), Some(raw));
+    }
+
+    #[tokio::test]
+    async fn lookup_repeats_and_explicit_queries_preserve_first_and_changed_reads() {
+        let raw = format!(
+            "{}needle here\n{}",
+            "row\n".repeat(1400),
+            "end\n".repeat(1200)
+        );
+        for command in [
+            "nl -ba file.rs",
+            "sed -n '15,300p' src/lib.rs",
+            "head -n 300 file",
+            "tail -300 file",
+            "cd src && pwd && nl -ba a && sed -n 1,200p b && tail -n 100 c",
+            "rg -n foo src && cat file && grep bar file",
+        ] {
+            let archive = Archive::default();
+            assert!(archive.shorten(command, &raw, false).await.is_none());
+            assert!(
+                archive
+                    .shorten(command, &format!("{raw}changed"), false)
+                    .await
+                    .is_none()
+            );
+            let repeat = archive.shorten(command, &raw, false).await.expect(command);
+            assert!(repeat.contains("Same output") && repeat.len() < raw.len() / 10);
+            let archive = Archive::default();
+            let args = json!({"command":command,"result":{"exit_code":0,"output":raw},
+                "query":"NEEDLE","context_lines":0});
+            for _ in 0..2 {
+                let found = archive.call(&args).await.expect(command);
+                assert!(found.contains("1401: needle here") && found.len() < raw.len() / 10);
+            }
+            let broad = archive
+                .call(
+                    &json!({"command":command,"result":{"exit_code":0,"output":raw},"query":"row"}),
+                )
+                .await
+                .unwrap();
+            assert!(broad.contains("[truncated]") && broad.len() <= MAX_EXCERPT);
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert_full_read(&archive, &id, &raw).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn lookup_filters_never_override_unsafe_shell_review_or_diagnostics() {
+        let rows = "source line\n".repeat(500);
+        for command in [
+            "sed -n '1,2w output' a",
+            "sed -n '1e' a",
+            "sed -n '1p' -f script a",
+            "rg --pre helper foo src && head x",
+            "tail -f file",
+            "nl -ba a | head",
+            "cat a && cargo test",
+            "cat a && git diff",
+            "git diff",
+            "git log -p",
+            "diff a b",
+            "rg a && rm b",
+        ] {
+            let archive = Archive::default();
+            let args =
+                json!({"command":command,"result":{"exit_code":0,"output":rows},"query":"missing"});
+            assert!(archive.call(&args).await.is_none(), "{command}");
+            assert!(archive.files.relock().is_empty(), "{command}");
+        }
+        for result in [
+            json!({"exit_code":1,"output":rows}),
+            json!({"exit_code":0,"session_id":7,"output":rows}),
+        ] {
+            let archive = Archive::default();
+            assert!(
+                archive
+                    .call(&json!({"command":"cat file","result":result,"query":"source"}))
+                    .await
+                    .is_none()
+            );
+            assert!(archive.files.relock().is_empty());
+        }
+        for marker in [
+            "warning: see details\n  continued",
+            "test broken ... FAILED",
+            "w\x1b[31marning: synthetic",
+            "pass\x1b[31mword=synthetic",
+            "password=synthetic",
+            "diff --git a/x b/x",
+            "--- a/file\n+++ b/file\n@@ -1 +1 @@",
+            "kill: 29: No such process",
+            "find: unknown predicate",
+            "UU src/index.ts",
+        ] {
+            let archive = Archive::default();
+            let raw = format!("{rows}{marker}\n{rows}");
+            let args = json!({"command":"cat a && head b","result":{"exit_code":0,"output":raw},"query":"missing"});
+            for _ in 0..2 {
+                assert!(archive.call(&args).await.is_none(), "{marker}");
+            }
+            assert!(archive.files.relock().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn unbounded_archive_reads_guide_both_clients_to_a_range() {
+        let raw = format!("{}last line\n", "한글 🐈\n".repeat(4000));
+        for direct in [false, true] {
+            let archive = Archive::default();
+            archive.shorten("cargo test", &raw, direct).await.unwrap();
+            let id = archive.files.relock().front().unwrap().id.clone();
+            let args = if direct {
+                json!({"path":format!("{PREFIX}{id}")})
+            } else {
+                json!({"id":id})
+            };
+            let read = archive.read(&id, &args).await.unwrap();
+            assert!(archive.call(&json!({"id":id,"command":"cargo test","result":{"exit_code":1,"output":"failed"}})).await.is_none());
+            assert!(
+                read.len() <= MAX_EXCERPT
+                    && read.contains("start_line")
+                    && read.contains("end_line")
+            );
+            assert_eq!(read.contains("query"), !direct);
+            assert_eq!(
+                archive
+                    .read(&id, &json!({"start_line":4001,"end_line":4001}))
+                    .await
+                    .unwrap(),
+                "last line\n"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn kill_diagnostics_survive_even_when_interleaved_with_passing_test_rows() {
+        for issue in [
+            "kill: 17: No such process",
+            "test foo ... kill: 42: Operation not permitted ... ok",
+            "test foo ... warning: unexpected message ... ok",
+            "test fo okill: (12) - No such process\no ... ok",
+        ] {
+            let archive = Archive::default();
+            let rows = "test module::test ... ok\n".repeat(150);
+            let raw = format!("{rows}{issue}\n{rows}");
+            for _ in 0..2 {
+                assert!(
+                    archive.shorten("cargo test", &raw, false).await.is_none(),
+                    "{issue}"
+                );
+            }
+            assert!(archive.files.relock().is_empty());
+        }
+    }
+
     #[tokio::test]
     async fn cargo_success_with_diagnostic_test_names_shortens_first_and_repeat() {
         let archive = Archive::default();
@@ -784,7 +1059,7 @@ mod tests {
             again.contains("Same output") && again.len() < first.len() && first.len() < raw.len()
         );
         let id = archive.files.relock().front().unwrap().id.clone();
-        assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+        assert_full_read(&archive, &id, &raw).await;
 
         for issue in [
             "test broken ... FAILED",
@@ -933,7 +1208,7 @@ mod tests {
                 again.len()
             );
             assert!(again.len() < short.len() && short.len() < raw.len() / 10);
-            assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+            assert_full_read(&archive, &id, &raw).await;
             let range = json!({"id":id, "start_line":402, "end_line":402});
             assert_eq!(archive.call(&range).await.unwrap(), format!("{middle}\n"));
             assert!(Archive::default().call(&range).await.is_none());
@@ -953,7 +1228,7 @@ mod tests {
             let repeated = archive.call(&args).await.unwrap();
             let id = archive.files.relock().front().unwrap().id.clone();
             assert!(repeated.contains("Same output") && repeated.contains(&id));
-            assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+            assert_full_read(&archive, &id, &raw).await;
             eprintln!(
                 "{command}: {} -> {} -> {} bytes",
                 raw.len(),
@@ -1163,7 +1438,10 @@ mod tests {
                 "cargo build",
                 json!({"output":format!("{raw}... tokens truncated ..."),"exit_code":0}),
             ),
-            ("sed -n '3,35p' sample", json!({"output":raw,"exit_code":0})),
+            (
+                "sed -n '3,35w other' sample",
+                json!({"output":raw,"exit_code":0}),
+            ),
             (
                 "git diff | head -n 200",
                 json!({"output":raw,"exit_code":0}),
@@ -1186,7 +1464,7 @@ mod tests {
         }
         assert!(archive.files.relock().is_empty());
         let fallback = archive
-            .save(&raw, false, Kind::Check, || {
+            .save(&raw, false, Kind::Check, None, || {
                 Err(std::io::ErrorKind::PermissionDenied.into())
             })
             .unwrap_or_else(|| raw.clone());
@@ -1204,7 +1482,7 @@ mod tests {
             .unwrap();
         let archive = Archive::default();
         archive
-            .save(&"line\n".repeat(900), false, Kind::Check, || Ok(file))
+            .save(&"line\n".repeat(900), false, Kind::Check, None, || Ok(file))
             .unwrap();
         let files = archive.files.relock();
         let metadata = files.back().unwrap().file.metadata().unwrap();
@@ -1268,7 +1546,7 @@ mod tests {
             assert!(!short.contains(['\x1b', '\r']) && !short.contains("\n\n"));
             assert!(short.starts_with(&format!("[saved {:6} B] ", raw.len() - short.len())));
             let id = archive.files.relock().front().unwrap().id.clone();
-            assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+            assert_full_read(&archive, &id, &raw).await;
         }
     }
 
@@ -1417,7 +1695,7 @@ mod tests {
                 "{command}"
             );
             let id = archive.files.relock().front().unwrap().id.clone();
-            assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+            assert_full_read(&archive, &id, &raw).await;
         }
     }
 
@@ -1506,7 +1784,7 @@ mod tests {
                 let repeat = archive.shorten(command, &raw, false).await.unwrap();
                 assert!(repeat.contains("Same output"));
                 let id = archive.files.relock().front().unwrap().id.clone();
-                assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+                assert_full_read(&archive, &id, &raw).await;
             }
         }
     }
@@ -1651,7 +1929,7 @@ mod tests {
     fn search_preserves_the_first_hit_on_very_long_utf8_rows() {
         let long = "🐈".repeat(12_000);
         let raw = format!("{long}\n{long}needle{long}\n");
-        let found = search(&raw, &json!({"query":"needle","max_bytes":64})).unwrap();
+        let found = search(&raw, &json!({"query":"needle","max_bytes":64}), MAX_EXCERPT).unwrap();
         assert!(found.starts_with("2: …needle") && found.len() <= 64);
         assert!(found.ends_with("[truncated]"));
     }

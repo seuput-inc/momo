@@ -2798,7 +2798,7 @@ cat >/dev/null
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let child_pid: i32 = std::fs::read_to_string(&pid_file)
+        let child_pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
@@ -2810,13 +2810,8 @@ cat >/dev/null
             .set_approval_mode(&session, ApprovalMode::Ask)
             .await
             .unwrap();
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &child_pid.to_string()])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
         assert!(
-            !alive,
+            !crate::sys::alive(child_pid),
             "mid-turn Claude child {child_pid} must be terminated on downgrade"
         );
         adapter.stop(&mut session).await.unwrap();
@@ -2878,16 +2873,9 @@ cat >/dev/null
     async fn stalled_claude_stream_times_out_kills_child_and_finishes_turn() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let pid_file = dir.path().join("stalled.pid");
+        const LANE: &str = "tab-claude-stall";
         let bin = dir.path().join("fake-claude-stall.sh");
-        std::fs::write(
-            &bin,
-            format!(
-                "#!/bin/sh\necho $$ > \"{}\"\nexec sleep 30\n",
-                pid_file.display()
-            ),
-        )
-        .unwrap();
+        std::fs::write(&bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let adapter = ClaudeCliAdapter::with_binary(bin).with_stream_timeouts(
@@ -2896,9 +2884,13 @@ cat >/dev/null
             Duration::from_millis(200),
         );
         let (mut session, mut rx) =
-            start_session(&adapter, SessionSpec::new("tab-claude-stall", dir.path())).await;
+            start_session(&adapter, SessionSpec::new(LANE, dir.path())).await;
         send_text(&adapter, &session, "hello").await;
 
+        // The timeout may fire before the script can write a PID file.
+        // send_turn has already registered the spawned child on this lane.
+        let [pid]: [u32; 1] = crate::procs::live_cli::of_lane(LANE).try_into().unwrap();
+        assert!(crate::sys::alive(pid));
         let mut saw_timeout = false;
         let mut finish_reason = None;
         while let Some(ev) = tokio::time::timeout(Duration::from_secs(5), rx.recv())
@@ -2921,16 +2913,10 @@ cat >/dev/null
         assert_eq!(finish_reason, Some(TurnFinishReason::Error));
 
         // Confirm the stalled child process was actually terminated.
-        if let Ok(pid_str) = std::fs::read_to_string(&pid_file)
-            && let Ok(pid) = pid_str.trim().parse::<i32>()
-        {
-            let alive = std::process::Command::new("kill")
-                .args(["-0", &pid.to_string()])
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            assert!(!alive, "stalled claude child {pid} must be terminated");
-        }
+        assert!(
+            !crate::sys::alive(pid),
+            "stalled claude child {pid} must be terminated"
+        );
         adapter.stop(&mut session).await.unwrap();
     }
 
@@ -3056,10 +3042,7 @@ cat >/dev/null
         }
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        turn.process_left = std::process::Command::new("kill")
-            .args(["-0", pid.trim()])
-            .status()
-            .is_ok_and(|s| s.success());
+        turn.process_left = crate::sys::alive(pid.trim().parse().unwrap());
         turn.task_alive = adapter.turn_liveness(tab).is_some_and(|now| now.alive);
         adapter.stop(&mut session).await.unwrap();
         turn

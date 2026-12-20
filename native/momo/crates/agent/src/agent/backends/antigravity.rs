@@ -7580,7 +7580,7 @@ done"#,
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        let first_pid: i32 = std::fs::read_to_string(&pid_file)
+        let first_pid: u32 = std::fs::read_to_string(&pid_file)
             .unwrap()
             .trim()
             .parse()
@@ -7597,13 +7597,8 @@ done"#,
             })
         ));
         // B9: First child process MUST already be dead before Interrupted was delivered.
-        let alive = std::process::Command::new("kill")
-            .args(["-0", &first_pid.to_string()])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
         assert!(
-            !alive,
+            !crate::sys::alive(first_pid),
             "unresponsive ACP child {first_pid} must be terminated before Interrupted"
         );
 
