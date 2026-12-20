@@ -1948,7 +1948,25 @@ html[data-input="touch"] [data-update-notice] {
 }
 
 .omp-execution-group > .omp-live-step > .omp-work-head {
-	padding-inline: var(--sc-space-3);
+	position: relative;
+	padding: var(--sc-space-1-5) var(--sc-space-3);
+}
+
+/* Stretch the existing disclosure over the title and live preview. Copy stays above it. */
+.omp-execution-group-header::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+}
+
+/* Keep individual lane, note and finding controls in place across toggles. The costly
+   output stage and timeline mount only when the disclosure opens. */
+.omp-live-step[data-compact] > :not(.omp-work-head, [role="status"], .omp-work-stage-shell) {
+	display: none;
+}
+
+.omp-execution-group .omp-work-sub {
+	font-size: var(--sc-font-xs);
 }
 
 /* A settled turn is one line at every width (sheets A1, B1, C1): its mark, what it was, a short hairline, what it did
@@ -1959,7 +1977,7 @@ html[data-input="touch"] [data-update-notice] {
 	align-items: center;
 	column-gap: var(--sc-space-2);
 	min-height: var(--sc-control-md);
-	padding-block: var(--sc-space-1);
+	padding-block: var(--sc-space-0-5);
 }
 
 .omp-execution-group:not([data-state="running"]) > .omp-live-step > .omp-work-head > .omp-work-status {
@@ -2017,23 +2035,14 @@ html:not([data-input="touch"])
 	.omp-execution-group:not([data-state="running"])
 	> .omp-live-step
 	> .omp-work-head
-	> .omp-work-head-side {
-	position: relative;
-}
-
-html:not([data-input="touch"])
-	.omp-execution-group:not([data-state="running"])
-	> .omp-live-step
-	> .omp-work-head
 	> .omp-work-head-side
 	> .omp-work-copy {
 	position: absolute;
 	inset-block-start: 50%;
-	inset-inline-end: var(--sc-space-6);
-	z-index: var(--sc-z-raised);
+	inset-inline-end: calc(var(--sc-space-6) + var(--sc-space-3));
 	margin: 0;
 	translate: 0 -50%;
-	background: var(--sc-surface-canvas);
+	background: var(--sc-surface-elevated);
 }
 
 html:not([data-input="touch"])
@@ -2067,6 +2076,9 @@ html[data-input="touch"]
 		justify-content: flex-end;
 		margin-block-start: calc((var(--sc-work-head-line) - var(--sc-control-sm)) / 2);
 	}
+}
+
+@container omp-workspace (max-width: 32rem) {
 	.omp-execution-group[data-state="running"]
 		> .omp-live-step
 		> .omp-work-head
@@ -2325,6 +2337,7 @@ html[data-input="touch"]
 
 /* The copy button rides in the head, before the step toggle. */
 .omp-work-head-side .omp-work-copy {
+	z-index: var(--sc-z-raised);
 	margin-inline-start: 0;
 }
 
@@ -2332,6 +2345,10 @@ html[data-input="touch"]
 .omp-execution-group-body {
 	padding: var(--sc-space-1);
 	border-top: var(--sc-hairline) solid var(--sc-line);
+}
+
+.omp-execution-group-body .omp-process-group {
+	padding-block: 0;
 }
 
 .omp-execution-group-body .omp-process-group::before {
@@ -2369,9 +2386,10 @@ html[data-input="touch"]
 }
 
 .omp-execution-group-body :is(.omp-tool-header, .omp-thinking-header, .omp-thinking-block--pulse, .omp-routed-skill) {
-	gap: var(--sc-space-2);
-	min-height: var(--sc-control-md);
-	padding-inline: var(--sc-space-2);
+	gap: var(--sc-space-1-5);
+	min-height: var(--sc-control-sm);
+	padding: 0 var(--sc-space-2);
+	font-size: var(--sc-font-xs);
 }
 
 .omp-execution-group-body :is(.omp-tool-card, .omp-step-group, .omp-read-group):has(> .omp-tool-header[aria-expanded="true"]) {
@@ -2386,6 +2404,11 @@ html[data-input="touch"]
 
 .omp-execution-group-body .omp-tool-body {
 	margin-inline-end: var(--sc-space-2);
+	padding-block: var(--sc-space-0-5);
+}
+
+.omp-execution-group-body .omp-tool-body:has(.omp-tool-diff-well) {
+	max-height: min(10rem, 25vh);
 }
 
 .omp-tool-field {
@@ -2405,7 +2428,7 @@ html[data-input="touch"] :is(.omp-tool-field, .omp-execution-group-body :is(.omp
 
 /* Steps inside an open group are already inset by the group. */
 .omp-transcript-editorial .omp-execution-group-body .omp-assistant-turn--compact {
-	padding: var(--sc-space-0-5) 0 !important;
+	padding: 0 !important;
 }
 
 .omp-transcript-editorial .omp-execution-group-body .omp-read-group {

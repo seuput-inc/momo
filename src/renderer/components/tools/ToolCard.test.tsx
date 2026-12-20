@@ -211,7 +211,7 @@ describe("Skill and memory rows", () => {
 	])("restores %s with an icon, action and target", async (name, args, label, target, icon) => {
 		const { root, row } = await renderRow(finished("c", name, args, "Checking"), name, args);
 		expect(row.querySelector(".omp-tool-name")?.textContent).toBe(label);
-		expect(row.querySelector(".omp-tool-summary")?.textContent).toBe(`· ${target}`);
+		expect(row.querySelector(".omp-tool-summary")?.textContent).toBe(target);
 		expect(row.querySelector(`.lucide-${icon}`)).toBeTruthy();
 		expect(visible(row)).not.toMatch(/MCP Tool|hidden/);
 		await act(async () => root.unmount());

@@ -358,7 +358,8 @@ export function ExecutionGroup({
 	const skillCount = skillNames.size + unnamedSkills;
 	const shownParts: { label: string; icon?: LucideIcon; count?: number }[] = [];
 	const hasLearning = skillCount > 0 || memoryCalls > 0;
-	if (hasLearning && toolCount) {
+	const showToolCount = hasLearning || (state === "running" && toolCount > 1);
+	if (showToolCount && toolCount) {
 		shownParts.push({ label: t("chat.work.toolsOnly", { tools: toolCount, plural: toolCount === 1 ? "" : "s" }) });
 	}
 	if (skillCount) {
@@ -404,7 +405,7 @@ export function ExecutionGroup({
 	// Orca's run header (`NativeChatToolRun`): what the calls did, in first-use order, instead of a step count. A device
 	// call is named by its device (`write xd://lsp` is a lookup, not an edit); agent-desktop's calls are the desktop
 	// steps before it, and a read of `xd://<tool>` docs is no file read.
-	if (!hasLearning) {
+	if (!showToolCount) {
 		const runSentence = toolRunSentence(
 			groupEntries.flatMap(([, entry]) =>
 				isSkippedWork(entry) || agentDesktopCall(entry.toolName, entry.args) || isToolDocsRead(entry)
@@ -472,7 +473,6 @@ export function ExecutionGroup({
 			aria-expanded={expanded}
 			className={cx(
 				"omp-execution-group-header omp-execution-group-header--embedded flex min-h-7 w-fit max-w-full min-w-0 items-center gap-1.5 rounded-(--sc-radius-sm) px-1.5 text-left text-sc-sm transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover)",
-				state !== "running" && hasLearning && "@container/activity",
 				state === "failed"
 					? "text-(--sc-danger)"
 					: "text-(--sc-text-muted) hover:text-(--sc-text) aria-expanded:text-(--sc-text-secondary)",
@@ -485,7 +485,7 @@ export function ExecutionGroup({
 			{/* One line of whole parts — the run's time first, where the live clock stood, then the
 			    facts, then the meter. A card too narrow for them all drops whole parts from the end
 			    (the button's label still reads every one) instead of cutting each one mid-word. */}
-			<span className="omp-summary-line">
+			<span className={cx("omp-summary-line", state !== "running" && hasLearning && "@container/activity flex-1")}>
 				<span className="omp-summary-facts">
 					{toggleDuration ? (
 						<span className="omp-summary-part omp-execution-group-duration tabular-nums text-(--sc-text-subtle)">
@@ -802,7 +802,10 @@ export function ExecutionGroup({
 				},
 			});
 		}
-		if (skills.length) {
+		// A single read already names the skill on its timeline row. Keep the shortcut for
+		// multiple reads, a prompt or a subagent, whose names may be outside the timeline.
+		const singleRead = expanded && skills.length === 1 && skills[0]?.toolCallId && !skills[0].agentName;
+		if (skills.length && !singleRead) {
 			const [first, ...rest] = skills;
 			const names = skills.map(skill => skill.name).join(", ");
 			const shownAt = skills.find(skill => skill.toolCallId);
@@ -821,8 +824,8 @@ export function ExecutionGroup({
 			});
 		}
 	}
-	const hasFindings = metrics.length > 0;
-	const findings = hasFindings ? <WorkMetrics facts={metrics} /> : null;
+	const findings = metrics.length ? <WorkMetrics facts={metrics} /> : null;
+	const canCopy = metrics.length > 0 || (state !== "running" && skills.length > 0);
 
 	return (
 		<WorkFrame
@@ -832,10 +835,11 @@ export function ExecutionGroup({
 			ref={sectionRef}
 		>
 			<LiveStepPeek
+				compact={!expanded && (state === "running" || (state === "complete" && !mark))}
 				mark={mark}
 				compactCounts={toolCount ? counts : undefined}
 				summaryRow={
-					hasFindings ? (
+					canCopy ? (
 						<>
 							{copyButton}
 							{header}
@@ -864,8 +868,8 @@ export function ExecutionGroup({
 								className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
 							>
 								<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
-								<Badge>{t("chat.work.routedSkill")}</Badge>
-								<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">· {name}</span>
+								<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
+								<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
 							</div>
 						))}
 						{children}

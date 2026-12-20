@@ -588,7 +588,19 @@ const SUMMARIES: Record<string, (args: Record<string, unknown>) => string> = {
 	reject: args => argLine(args, ["reason"]),
 };
 
-const FALLBACK_ARG_KEYS = ["path", "file", "name", "pattern", "query", "command", "action", "i", "text"] as const;
+const FALLBACK_ARG_KEYS = [
+	"path",
+	"file",
+	"file_path",
+	"filePath",
+	"name",
+	"pattern",
+	"query",
+	"command",
+	"action",
+	"i",
+	"text",
+] as const;
 
 /** Header text for any tool call; unknown tools fall back to their first scalar argument. */
 export function getToolSummary(name: string, args: Record<string, unknown>): string {

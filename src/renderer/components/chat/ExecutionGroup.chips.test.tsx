@@ -356,8 +356,8 @@ describe("what the run leaned on", () => {
 		const header = container.querySelector(".omp-execution-group-header") as HTMLElement;
 		expect(header.textContent).toContain("4 tools · 2 skills · 2 memory actions");
 		await click(header);
-		expect(body()?.textContent).toContain("Skill applied automatically· release-check");
-		expect(body()?.textContent).toContain("Skill applied automatically· qa");
+		expect(body()?.textContent).toContain("Skill applied automatically release-check");
+		expect(body()?.textContent).toContain("Skill applied automatically qa");
 	});
 
 	it("shows the skill a /skill: prompt started the run with, though the run read none", async () => {

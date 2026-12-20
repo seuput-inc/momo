@@ -445,7 +445,9 @@ export function ToolCard({
 					state={failed ? "error" : isAborted ? "aborted" : status === "running" ? "running" : "done"}
 				/>
 				{inRun && header.labelKey === "tools.label.mcpTool" && (
-					<Badge variant="info">{t("activeTools.source.mcp")}</Badge>
+					<Badge size="xs" variant="info">
+						{t("activeTools.source.mcp")}
+					</Badge>
 				)}
 				{intent && !labelAfterIntent && !namedTool ? <span className="sr-only">{`${label}, `}</span> : null}
 				<span
@@ -460,7 +462,7 @@ export function ToolCard({
 					title={intent ?? label}
 				>
 					{inRun && !intent && !failed && header.labelKey && header.labelKey !== "tools.label.mcpTool" ? (
-						<Badge truncate variant={header.learning ? "accent" : "default"}>
+						<Badge size="xs" truncate variant={header.learning ? "accent" : "default"}>
 							{label}
 						</Badge>
 					) : (
@@ -493,7 +495,7 @@ export function ToolCard({
 						)}
 						title={target}
 					>
-						{header.learning ? `· ${target}` : target}
+						{target}
 					</span>
 				) : streamingSummary ? (
 					<span className="omp-tool-summary min-w-0 truncate font-mono text-(--sc-text-subtle)">

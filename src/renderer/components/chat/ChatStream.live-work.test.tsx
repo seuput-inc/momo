@@ -133,10 +133,15 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 	const card = host.querySelector("section.omp-execution-group[data-card]");
 	const header = card?.querySelector<HTMLButtonElement>(".omp-execution-group-header");
 	expect(header?.textContent).toContain("Thinking · 4 tools · 1 skill");
-	if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
+	expect(header?.getAttribute("aria-expanded")).toBe("false");
+	expect(card?.querySelector(".omp-live-step[data-compact]")).not.toBeNull();
+	expect(card?.querySelector(".omp-execution-group-body")).toBeNull();
+	await act(async () => header?.click());
+	expect(card?.querySelector(".omp-live-step[data-compact]")).toBeNull();
+	expect(card?.querySelector('[data-work-finding="skills"]')).toBeNull();
 	const body = card?.querySelector(".omp-execution-group-body");
 	expect(body?.querySelectorAll(".omp-tool-header")).toHaveLength(4);
-	expect(body?.textContent).toContain("tdd");
+	expect(body?.querySelector("[data-tool-call-id=read] .omp-tool-summary")?.textContent).toBe("tdd");
 	expect(body?.textContent).toContain("MCP");
 	const thought = body?.querySelector<HTMLButtonElement>(".omp-thinking-header");
 	expect(thought?.closest(".omp-tool-body")).toBeNull();
@@ -405,7 +410,7 @@ describe("a bot chat on this computer or a paired host", () => {
 				expect(header?.textContent).toContain("1 tool · 1 skill");
 				if (header?.getAttribute("aria-expanded") === "false") await act(async () => header.click());
 				expect(transcript().cards).toBe(1);
-				expect(transcript().cardText).toContain("Skill applied automatically· release-check");
+				expect(transcript().cardText).toContain("Skill applied automatically release-check");
 				expect(transcript().cardText).toContain("Patch skill");
 				expect(transcript().cardText).not.toContain("MCP Tool");
 			};
@@ -934,6 +939,7 @@ describe("the running card's list of calls running at once", () => {
 	it("lists no parallel calls while one runs and the next waits", async () => {
 		await open();
 		await play(frames.slice(0, first));
+		await act(async () => host.querySelector<HTMLButtonElement>(".omp-execution-group-header")?.click());
 		await advance(300);
 		expect(host.querySelector(".omp-work-parallel")).toBeNull();
 	});
@@ -949,6 +955,7 @@ describe("the running card's list of calls running at once", () => {
 				args: { path: "README.md" },
 			},
 		] as AgentSessionEvent[]);
+		await act(async () => host.querySelector<HTMLButtonElement>(".omp-execution-group-header")?.click());
 		await advance(300);
 		expect([...toolEntries().values()].map(entry => entry.status)).toEqual(["running", "running"]);
 		expect(host.querySelector(".omp-work-parallel")?.querySelectorAll("li")).toHaveLength(2);

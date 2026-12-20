@@ -7,6 +7,7 @@ import {
 	useContext,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useReducer,
 	useRef,
 	useState,
@@ -33,12 +34,13 @@ import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { selectToolEntry, type ToolEntry, type ToolsStore, useToolsStore } from "../../stores/tools";
 import { CopyButton } from "../common";
+import { toolDiffStats } from "../tools/diff-stats";
 import { replacementEdit } from "../tools/edit-args";
 import { getToolHeader, getToolRenderer, type ToolHeader } from "../tools/index";
 import { isSilentCommand } from "../tools/renderers/BashRenderer";
 import { GenericRenderer, ToolArgumentPath, visibleToolArgs } from "../tools/renderers/GenericRenderer";
 import { lastNonBlankLine } from "../tools/renderers/live-lines";
-import { ToolPathTarget } from "../tools/ToolCard";
+import { DiffStatChip, ToolPathTarget } from "../tools/ToolCard";
 import { ChildrenAtWork, waitsOnChildren } from "./work/ChildrenAtWork";
 import { CoordinationSub } from "./work/CoordinationSub";
 import { isCoordination } from "./work/coordination";
@@ -174,6 +176,7 @@ export function LiveStepPeek({
 	state = "running",
 	stoppedAt,
 	summaryRow,
+	compact = false,
 	compactCounts,
 	findings,
 	mark,
@@ -193,6 +196,8 @@ export function LiveStepPeek({
 	stoppedAt?: number;
 	/** The group's summary row (counts, output meter, step-list toggle), carried in this card's head. */
 	summaryRow?: ReactNode;
+	/** Keep the live head, without mounting the full output stage or showing extra rows. */
+	compact?: boolean;
 	compactCounts?: string;
 	/** A finished run's findings (failure cause, Changes), right under the head. */
 	findings?: ReactNode;
@@ -579,15 +584,28 @@ export function LiveStepPeek({
 							: calmWait && live
 								? t("chat.work.waiting")
 								: "";
+	const exited = typeof resultDetails(partial)?.exitCode === "number";
+	const stalled = running && !exited && (kind === "bash" || kind === "eval") && silentSeconds > 10;
 	// The line is reserved all run long: with nothing live to say it names the shown step's own target
 	// or latest output rather than sitting as an empty gap.
 	const sub =
 		liveSub ||
+		(compact && stalled && t("chat.work.stalled", { seconds: silentSeconds })) ||
 		(turnIsLive && !nested && entry && surfaceKey !== "thinking" ? stepDetail(header, narrative, partial) : "");
+	const change = useMemo(
+		() =>
+			compact && turnIsLive && entry && !liveSub && surfaceKey !== "thinking"
+				? toolDiffStats(
+						entry.toolName,
+						entry.args,
+						entry.result ?? partial,
+						entry.isError || entry.status === "error",
+					)
+				: null,
+		[compact, turnIsLive, entry, liveSub, surfaceKey, partial],
+	);
 	const headState: WorkState = mark ?? (state === "interrupted" ? "stopped" : state);
 	// The step's own clock, or the no-output warning for a silent command that has not exited yet.
-	const exited = typeof resultDetails(partial)?.exitCode === "number";
-	const stalled = running && !exited && (kind === "bash" || kind === "eval") && silentSeconds > 10;
 	const stepClock = running
 		? stalled
 			? t("chat.work.stalled", { seconds: silentSeconds })
@@ -616,8 +634,8 @@ export function LiveStepPeek({
 			: formatDuration(Math.max(0, (entry?.endTime ?? now) - startTime));
 	// Once real output opens the stage, thinking never collapses it between steps.
 	const openedStage = useRef(false);
-	if (showSurface || shownAgent !== null) openedStage.current = true;
-	const stageOpen = !nested && (shownAgent !== null || (!outcomeMode && openedStage.current));
+	if (!compact && (showSurface || shownAgent !== null)) openedStage.current = true;
+	const stageOpen = !compact && !nested && (shownAgent !== null || (!outcomeMode && openedStage.current));
 	// The stage folds through its shell's transition, so it stays mounted for exactly the `med` token after it closes.
 	const { mounted: stagePresent } = useOverlayPresence(stageOpen, "med");
 	const retainedSurface = useRef<ReactNode>(null);
@@ -655,6 +673,7 @@ export function LiveStepPeek({
 			// re-laid out the transcript every frame while a scroll mounted cards.
 			className={cx("omp-live-step", motion && wasLive.current && "omp-work-motion")}
 			ref={boxRef}
+			data-compact={compact || undefined}
 			data-following={live}
 			data-running={running}
 			// agent-desktop's screenshots fill the peek as the built-in computer use's do (components.css `data-surface`).
@@ -698,10 +717,17 @@ export function LiveStepPeek({
 									<div
 										className="omp-work-sub"
 										title={sub || undefined}
-										aria-hidden={!sub || undefined}
-										data-counts={sub ? undefined : compactCounts}
+										aria-hidden={(!sub && !change) || undefined}
+										data-counts={sub || change ? undefined : compactCounts}
 									>
-										{sub || "\u00a0"}
+										{change ? (
+											<span className="flex items-center gap-1.5">
+												<DiffStatChip stats={change} />
+												<span className="truncate">{sub}</span>
+											</span>
+										) : (
+											sub || "\u00a0"
+										)}
 									</div>
 								)}
 							</div>
