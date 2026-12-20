@@ -41,6 +41,8 @@ Use the current question id from `set`, `show`, or `list`. If the question chang
 
 Register each task with `momo_item` and assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately. A `queued` worker starts automatically when a slot frees.
 
+Use `worker` (omit `model`) for all analysis and investigation, even when read-only. This includes interpreting files or forms, assessing feasibility and tracing how code fits together. Use `review` for code review, `design` for UI/UX and `fastHelper` only for simple status lookups or mechanical checks.
+
 Prefer one `momo_ptc` for other linked calls. For a single ready item, read `momo_sessions` and `momo_item` show in parallel with the same `group`, then use `$from` for the item id and `when` to check that its status is still planned before opening its worker. Set a stable `request_id` and `select` the worker id. Call `momo_bot` directly. See skill://momo/references/orchestration.md.
 
 To open one worker directly, call `momo_session_open {"item":"<id from list>","folder":"<project>","message":"Implement the agreed change."}`. Another open of that item returns its holder or pending reservation. Do not repeat the open without `item`. A local git project gets its own worktree unless you pass `worktree: false`.

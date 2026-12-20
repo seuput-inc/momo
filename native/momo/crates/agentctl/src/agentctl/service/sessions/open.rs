@@ -2552,7 +2552,9 @@ fn pool_bypass_note(
         return None;
     }
     Some(format!(
-        "Note: passed explicit model `{model}`, bypassing the Settings › Orchestration pool. Use role names (`worker`, `review`, `design`, `fastHelper`, `image`) or omit `model` unless the owner explicitly asked for this model."
+        "Explicit model `{model}` bypassed the Settings › Orchestration pool. Use it only if the owner requested it. \
+         Omit `model` for `worker`, including all analysis and investigation. Use `review` for code review, \
+         `design` for UI/UX, `image` for images and `fastHelper` only for simple status lookups or mechanical checks."
     ))
 }
 
@@ -2595,7 +2597,14 @@ mod pool_bypass_tests {
         let note = pool_bypass_note(Some("google/gemini-4-neon"), &pooled()).unwrap();
         assert!(note.contains("`google/gemini-4-neon`"), "{note}");
         assert!(note.contains("Settings › Orchestration"), "{note}");
-        assert!(note.contains("`fastHelper`"), "{note}");
+        for rule in [
+            "`worker`, including all analysis and investigation",
+            "`review` for code review",
+            "`design` for UI/UX",
+            "`fastHelper` only for simple status lookups or mechanical checks",
+        ] {
+            assert!(note.contains(rule), "{note}");
+        }
     }
 
     #[test]

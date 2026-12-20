@@ -118,9 +118,41 @@ it("nudges only active bots with multiple ready items, even with no free slots",
 	expect(note({ ...batch, items: batch.items.slice(0, -1) })).not.toContain(hint);
 });
 
+const guide = (name: string) => readFileSync(`resources/momo-builtin/skills/momo/references/${name}.md`, "utf8");
+
+it("keeps investigations on worker and reserves fastHelper for simple checks across all bot guides", () => {
+	const open = desktop.hostTools.find(tool => tool.name === "momo_session_open")?.parameters.properties;
+	const model = open?.model?.description;
+	expect(model).toContain("Omit for worker");
+	expect(open?.sessions?.description).toContain("Same rules per worker, including model");
+	const common = cases.withSoul.split("\n\nYou are the bot ")[0];
+	const orchestration = guide("orchestration");
+	const skill = readFileSync("resources/momo-builtin/skills/momo/SKILL.md", "utf8");
+	for (const source of [common, model, skill, orchestration, guide("bots"), guide("coordinator")]) {
+		const text = source?.replaceAll("`", "");
+		expect(text).toMatch(/worker (?:\([^)]*\) )?for all analysis and investigation/);
+		expect(text).toContain("review for code review");
+		expect(text).toContain("design for UI/UX");
+		expect(text).toContain("fastHelper only for simple status lookups or mechanical checks");
+	}
+	for (const source of [common, model, orchestration]) {
+		const rule = source?.split("\n").find(line => line.includes("for all analysis and investigation"));
+		for (const term of [
+			"domain",
+			"file",
+			"form",
+			"technical design",
+			"architecture",
+			"feasibility",
+			"codebase integration",
+			"root causes",
+		])
+			expect(rule).toContain(term);
+	}
+});
+
 it("keeps coordinator batching guidance aligned with the host plan schema", () => {
 	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false }, null);
-	const guide = (name: string) => readFileSync(`resources/momo-builtin/skills/momo/references/${name}.md`, "utf8");
 	const orchestration = guide("orchestration");
 	const schema = desktop.hostTools.find(tool => tool.name === "momo_ptc")?.parameters.properties;
 	const allowed = schema?.steps?.items.properties.tool.enum;
