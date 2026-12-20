@@ -409,7 +409,13 @@ struct Landing {
 /// left), else the upstream when it holds the parent's HEAD (a stale local branch never lends the child the upstream's
 /// newer commits), else the parent's HEAD. A tip in no base's history has still landed when a base holds its changes;
 /// the work is then measured from the tip itself.
-async fn landing(git: &Git, cwd: &str, base: &Base, tip: &str) -> Result<Landing, Fault> {
+async fn landing(
+    git: &Git,
+    cwd: &str,
+    base: &Base,
+    tip: &str,
+    worker: Option<&str>,
+) -> Result<Landing, Fault> {
     let Base { head, upstream, .. } = base;
     let in_upstream = async {
         match upstream {
@@ -439,8 +445,38 @@ async fn landing(git: &Git, cwd: &str, base: &Base, tip: &str) -> Result<Landing
             diff_base: head.clone(),
         });
     }
-    for target in upstream.iter().chain([head]) {
+    // A separate integration session can switch the parent away from the default branch.
+    let mut default = None;
+    if let Some(branch) = worker
+        && let Some(reference) = crate::disk::cleanup::default_base(git, cwd).await?
+        && reference != format!("refs/heads/{branch}")
+        && let Some(oid) = resolve(git, cwd, &reference).await?
+        && &oid != head
+        && Some(&oid) != upstream.as_ref()
+    {
+        if contains(git, cwd, &oid, tip).await? {
+            return Ok(Landing {
+                landed: true,
+                squashed: false,
+                diff_base: oid,
+            });
+        }
+        default = Some(oid);
+    }
+    for target in upstream.iter().chain([head]).chain(default.iter()) {
         if merged_by_tree(git, cwd, target, tip).await? {
+            // An empty commit or reverted series also merges cleanly but proves no integration.
+            let delta = [
+                "diff",
+                "--quiet",
+                "--no-ext-diff",
+                "--merge-base",
+                target,
+                tip,
+            ];
+            if worker.is_some() && git.raw(cwd, &delta).await?.code != 1 {
+                continue;
+            }
             return Ok(Landing {
                 landed: true,
                 squashed: true,
@@ -485,7 +521,7 @@ async fn measure_from(
 ) -> Result<Measure, Fault> {
     let Landing {
         landed, diff_base, ..
-    } = landing(git, &worktree.path, &base, &tip).await?;
+    } = landing(git, &worktree.path, &base, &tip, None).await?;
     // A tip that is its own diff base (squash-landed, or the base's tip itself) is its own merge base.
     let merge_base = if same_commit(&diff_base, &tip) {
         tip.clone()
@@ -982,13 +1018,6 @@ async fn judge_landing(
         created_at(git, &worktree.base_cwd, &worktree.branch),
     )?;
     let has_work = created.is_some_and(|created| created != tip);
-    // The worker's owner and its registered checkout establish this scope.
-    // A caller can choose its own branch name, including one without a prefix.
-    let protect = if retiring_worker && has_work {
-        Protect::NonIgnored
-    } else {
-        Protect::All
-    };
     let args = [
         "status",
         "--porcelain=v1",
@@ -996,15 +1025,27 @@ async fn judge_landing(
         "--ignore-submodules=none",
     ];
     let (state, status) = tokio::join!(
-        landing(git, &worktree.base_cwd, &base, &tip),
+        landing(
+            git,
+            &worktree.base_cwd,
+            &base,
+            &tip,
+            retiring_worker.then_some(worktree.branch.as_str())
+        ),
         git.run(&worktree.path, &args, slow()),
     );
-    let state = state?;
+    let Landing {
+        landed, squashed, ..
+    } = state?;
+    let protect = if retiring_worker && has_work && !squashed {
+        Protect::NonIgnored
+    } else {
+        Protect::All
+    };
     let facts = LandingFacts {
         has_work,
-        // An equivalent tree can still leave commits unique to this worker.
-        landed: state.landed && !(retiring_worker && state.squashed),
-        squashed: state.squashed,
+        landed,
+        squashed,
         clean: or_none(status)?.is_some_and(|s| s.code == 0 && !s.truncated && s.stdout.is_empty()),
     };
     Ok((facts, Some(tip), protect))
@@ -1109,7 +1150,7 @@ impl OrphanPass {
         let (landed, squashed, commits_ahead) = if self.snapshot.merged.contains(&tip) {
             (true, false, 0)
         } else {
-            let state = landing(git, base_cwd, base, &tip).await?;
+            let state = landing(git, base_cwd, base, &tip, None).await?;
             let ahead = if state.landed || branch.is_none() {
                 0
             } else {
@@ -1562,11 +1603,11 @@ async fn removable_tip(
     git: &Git,
     worktree: &WorktreeRef,
     retiring_worker: bool,
-) -> Result<Option<(String, Protect)>, Fault> {
+) -> Result<Option<(String, Protect, bool)>, Fault> {
     let (facts, tip, protect) = judge_landing(git, worktree, retiring_worker).await?;
     Ok(tip
         .filter(|_| facts.landed && facts.clean)
-        .map(|tip| (tip, protect)))
+        .map(|tip| (tip, protect, facts.squashed)))
 }
 
 /// A repository with an archive hook must run it under the host's supervisor before removal.
@@ -1630,7 +1671,8 @@ async fn remove_landed(
     saved_dir: Option<&str>,
     retiring_worker: bool,
 ) -> Result<Option<SafeRemoval>, Fault> {
-    let Some((tip, protect)) = removable_tip(git, worktree, retiring_worker).await? else {
+    let Some((tip, protect, squashed)) = removable_tip(git, worktree, retiring_worker).await?
+    else {
         return Ok(None);
     };
     let expected = crate::disk::Expected {
@@ -1643,7 +1685,8 @@ async fn remove_landed(
     else {
         return Ok(None);
     };
-    if keep_branch {
+    // A squash preserves files but leaves unique commits. Keep both refs.
+    if keep_branch || (retiring_worker && squashed) {
         return Ok(Some(SafeRemoval {
             removal: Removal::BranchKept,
             remote: None,

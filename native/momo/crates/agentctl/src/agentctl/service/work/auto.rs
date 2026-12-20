@@ -126,7 +126,9 @@ enum Cleanup {
     Merged,
     ItemClosed,
     Reported,
-    WorkingItem,
+    WorkingItem {
+        throwaway: bool,
+    },
     /// Its branch landed and its clean worktree went with the tab: the saved session would only name a folder that
     /// is gone (the sidebar's `📁 폴더 없음` row), so it goes too.
     Landed,
@@ -137,7 +139,7 @@ impl Cleanup {
         match self {
             Self::Throwaway => fate_by::THROWAWAY,
             Self::Merged => "Momo (its opener merged the worker’s branch)",
-            Self::Reported | Self::WorkingItem => "Momo (the worker delivered its result)",
+            Self::Reported | Self::WorkingItem { .. } => "Momo (the worker delivered its result)",
             Self::ItemClosed => "Momo (the bot closed its worker’s item)",
             Self::Landed => "Momo (the worker’s branch landed and its worktree was removed)",
         }
@@ -518,6 +520,26 @@ impl AgentControl {
                 continue;
             }
             let item_finished = self.worker_item_finished(tab);
+            // A known parent can leave restored=false on a sleeping, turn-zero worker.
+            // Only an exact closed-item binding may recover it from saved history.
+            let recovered;
+            let tab = if item_finished == Some(true)
+                && tab.agent_worker
+                && !tab.restored
+                && tab.worktree.is_some()
+                && tab.status == TabStatus::Asleep
+                && tab.last_run.is_none()
+                && tab.close_turn.as_ref().is_some_and(|turn| turn.turn == 0)
+                && !self.mailbox.knows(&tab.tab_id)
+            {
+                recovered = ControlTab {
+                    restored: true,
+                    ..tab.clone()
+                };
+                &recovered
+            } else {
+                tab
+            };
             let mut cleanup = {
                 let mem = self.mem();
                 if item_finished == Some(false) {
@@ -646,7 +668,7 @@ impl AgentControl {
                 continue;
             }
             // A delivered result counts as collection. An ordinary holder still
-            // needs to accept follow-ups until its item closes or its commits land.
+            // needs to accept follow-ups until its item closes, even after a merge.
             if cleanup.is_none()
                 && facts.result == Verdict::Ok
                 && facts.ended == Ended::Ok
@@ -662,15 +684,9 @@ impl AgentControl {
                 }
                 let throwaway = self.mem().throwaway.contains(&tab.tab_id);
                 if self.worker_item_released(tab, |work| throwaway || work.review) != Some(true) {
-                    if tab.worktree.is_none()
-                        || self.worker_item_released(tab, |_| true) != Some(true)
-                    {
-                        continue;
-                    }
-                    // Apply the normal NothingLanded rule, including cached git results.
-                    facts.throwaway = false;
+                    continue;
                 }
-                cleanup = Some(Cleanup::WorkingItem);
+                cleanup = Some(Cleanup::WorkingItem { throwaway });
             }
             if finished && cleanup.is_some() {
                 facts.collected = true;
@@ -1429,10 +1445,12 @@ impl AgentControl {
 
     // Item state can change while reading costs, waiting for the window, or removing the checkout.
     fn can_retire(&self, tab: &ControlTab, cleanup: Option<Cleanup>) -> bool {
-        match self.worker_item_released(tab, |_| matches!(cleanup, Some(Cleanup::WorkingItem))) {
+        match self.worker_item_released(tab, |work| {
+            matches!(cleanup, Some(Cleanup::WorkingItem { throwaway }) if throwaway || work.review)
+        }) {
             Some(false) => false,
             Some(true) => true,
-            None => !matches!(cleanup, Some(Cleanup::ItemClosed | Cleanup::WorkingItem)),
+            None => !matches!(cleanup, Some(Cleanup::ItemClosed | Cleanup::WorkingItem { .. })),
         }
     }
 

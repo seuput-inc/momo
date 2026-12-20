@@ -883,8 +883,9 @@ async fn one_session_file_spelled_differently_is_one_worker_session() {
 #[tokio::test]
 async fn bot_workers_require_a_delivered_finish_before_retirement() {
     for (case, kind, status, retire) in [
+        ("restored-known-parent", "", Some("done"), true),
         ("review", "review", None, true),
-        ("done", "done", Some("working"), true),
+        ("done", "done", Some("working"), false),
         ("review-holder", "done", Some("working"), true),
         ("no-commits", "done", Some("working"), false),
         ("throwaway", "done", Some("working"), true),
@@ -895,6 +896,7 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
         ("cancel", "done", Some("canceled"), false),
         ("unreported", "", Some("done"), false),
         ("restored", "", None, true),
+        ("restored-looked", "", Some("done"), false),
         ("restored-wait", "", None, false),
         ("restored-prompt", "", None, false),
         ("restored-new-work", "", None, false),
@@ -939,7 +941,8 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
             json!({
                 "sessionPath":"/s/work.jsonl", "agentWorker":true, "autoClosable":true,
                 "worktree":worktree("momo/agent/review"),
-                "status":if restored {"asleep"} else {"ready"}, "restored":restored,
+                "status":if restored {"asleep"} else {"ready"}, "restored":restored && case != "restored-known-parent",
+                "looked":case=="restored-looked",
                 "closeTurn":{"pool":1,"entry":2,"turn":if restored {0} else {1}},
             }),
         );
