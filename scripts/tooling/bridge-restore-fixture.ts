@@ -209,7 +209,14 @@ interface Launch {
 }
 
 export function startTestOmp(t: RestoreTest, options: Launch) {
-	return startRestoreOmp(options, t.expect, stop => t.onTestFinished(() => stop("EOF")), 30_000);
+	// Give the child time to report exit after the EOF guard sends SIGKILL.
+	const forceAfterMs = 30_000;
+	return startRestoreOmp(
+		options,
+		t.expect,
+		stop => t.onTestFinished(() => stop("EOF"), forceAfterMs + 15_000),
+		forceAfterMs,
+	);
 }
 
 export async function startRestoreOmp(
