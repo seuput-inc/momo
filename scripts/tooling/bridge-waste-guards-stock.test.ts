@@ -80,6 +80,49 @@ function watchedRunningMs(frames: readonly Frame[]): number {
 	return longest;
 }
 describe.skipIf(!existsSync(omp)).concurrent("waste guards, on stock omp", () => {
+	it("sends large read and grep excerpts to the model and keeps the requested range", async ({ expect }) => {
+		const path = "sample.txt";
+		const script = [
+			toolCall("read", { path }),
+			toolCall("grep", { pattern: "needle", path: "part-*.txt" }),
+			toolCall("read", { path: `${path}:1-140` }),
+		];
+		const provider = await startProvider(step =>
+			step <= script.length ? sse(script[step - 1], "tool_calls") : sse([{ content: "DONE" }], "stop"),
+		);
+		const session = await startOmp({
+			...fakeAgent(provider.url),
+			model: "fake/m1",
+			bridge: resolve("resources/gui-bridge/index.ts"),
+			env: { PI_EDIT_VARIANT: "hashline" },
+			assert: expect,
+		});
+		const rows = Array.from({ length: 140 }, (_, i) => `needle-${i} ${"한글🌿".repeat(30)}`);
+		writeFileSync(join(session.root, path), rows.join("\n"));
+		for (let i = 0; i < rows.length; i += 10) {
+			writeFileSync(join(session.root, `part-${i}.txt`), rows.slice(i, i + 10).join("\n"));
+		}
+		const frames = await session.turn("Read and search, then request the range");
+		const results = frames
+			.filter(frame => frame.type === "tool_execution_end")
+			.map(frame => {
+				const result = frame.result as { content: { text: string }[] };
+				return result.content[0].text;
+			});
+		expect(results).toHaveLength(3);
+		for (const [index, text] of results.slice(0, 2).entries()) {
+			expect(Buffer.byteLength(text)).toBeLessThanOrEqual(1792);
+			expect(text).toContain("[Momo excerpt");
+			expect(provider.bodies[index + 1]).toContain(JSON.stringify(text).slice(1, -1));
+		}
+		expect(results[0]).toMatch(/^\[sample\.txt#\w+\]\n1:needle-0 /);
+		expect(results[1]).toMatch(/^# part-\d+\.txt#\w+\n\*1:needle-/);
+		expect(Buffer.byteLength(results[2])).toBeGreaterThan(40 * 1024);
+		expect(results[2]).toContain("needle-139");
+		expect(provider.bodies[2]).not.toContain("needle-139");
+		expect(provider.bodies[3]).toContain("needle-139");
+	}, 180_000);
+
 	it("refuses a ready.log that cannot match at once, without running the command", async ({ expect }) => {
 		const script = [
 			toolCall("bash", {
