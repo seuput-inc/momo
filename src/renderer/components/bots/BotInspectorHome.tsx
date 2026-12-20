@@ -62,7 +62,7 @@ import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
-import { Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, WorkingArc } from "../common";
+import { Badge, Button, EmptyState, IconButton, LinkButton, ListRow, PanelSection, WorkingArc } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
 import { ChatModelLabel } from "../settings/ModelLabel";
 import { modelRefOf } from "../settings/providers/provider-marks";
@@ -379,6 +379,10 @@ function WorkerRow({
 }) {
 	const t = useT();
 	const working = worker.state === "working";
+	// botHome updates live activity independently of the feed that identifies one-off tabs.
+	const throwaway =
+		worker.throwaway ??
+		(worker.tabId && bot.workers?.some(w => w.tabId === worker.tabId && w.device === worker.device && w.throwaway));
 	// Host-resolved item title first, then legacy item link, then session title (#71, #140).
 	const title = workerDisplayTitle(worker, itemTitle, t("bots.chats.untitled"));
 	const liveStep = working ? (callLine(worker.live) ?? phaseLabel(worker.live?.phase, t)) : null;
@@ -395,7 +399,14 @@ function WorkerRow({
 				<WorkerStatusIcon worker={worker} />
 			</span>
 			<span className="min-w-0 flex-1">
-				<span className="block truncate text-sc-sm font-medium text-(--sc-text)">{title}</span>
+				<span className="flex items-center gap-2">
+					<span className="truncate text-sc-sm font-medium text-(--sc-text)">{title}</span>
+					{throwaway === true && (
+						<Badge size="xs" variant="info">
+							{t("bots.inspector.workerLookup")}
+						</Badge>
+					)}
+				</span>
 				<span className="mt-px block truncate text-sc-xs text-(--sc-text-muted)" data-bot-worker-sub>
 					{stateWord}
 					{stateWord && compactModel ? " · " : null}

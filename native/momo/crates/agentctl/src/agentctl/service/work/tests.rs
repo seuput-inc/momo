@@ -187,6 +187,36 @@ async fn run(control: &AgentControl, tool: &str, args: Value) -> (String, bool) 
 }
 
 #[tokio::test]
+async fn bot_worker_snapshots_mark_only_live_throwaway_tabs() {
+    let root = Scratch::new();
+    let (host, _, id) = ada(&root, Mails::default(), |_, _| None).await;
+    let state = host.host.state();
+    host.bots().change(&id, |bot| {
+        for tab in &state.tabs[2..] {
+            bot.workers
+                .push(super::bots::worker_seen(tab, None, "", None));
+        }
+    });
+    host.mem().throwaway.insert("work1".into());
+    let peer = host
+        .items_query_from(&json!({"protocol": 2, "action": "itemsFeed"}))
+        .unwrap();
+    for snapshot in [host.bots_state(), peer] {
+        let workers = &snapshot["bots"][0]["workers"];
+        assert_eq!(workers[0]["tabId"], "send1");
+        assert!(workers[0].get("throwaway").is_none());
+        assert_eq!(workers[1]["tabId"], "work1");
+        assert_eq!(workers[1]["throwaway"], true);
+    }
+    host.mem().throwaway.remove("work1");
+    assert!(
+        host.bots_state()["bots"][0]["workers"][1]
+            .get("throwaway")
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn worker_session_references_round_trip_through_read_and_send() {
     for session in [
         "01a26b2f-74af-7808-8af4-398bf6e00000",
