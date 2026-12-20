@@ -2,6 +2,9 @@ use super::*;
 use crate::ipc::Caller;
 use tempfile::tempdir;
 
+// A complete 1×1 PNG, as the shell returns it.
+const PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 fn ctx(profile: &std::path::Path) -> IpcContext {
     IpcContext {
         user_data: Some(profile.to_owned()),
@@ -14,6 +17,60 @@ fn ctx(profile: &std::path::Path) -> IpcContext {
             schedule_reservation_id: None,
         },
     }
+}
+
+#[tokio::test]
+async fn desktop_phone_and_paired_host_read_the_same_report_image() {
+    use crate::agentctl::journal::attachments::AttachmentStore;
+    use crate::agentctl::service::a2ui::check_a2ui_call;
+    use base64::Engine;
+
+    let profile = tempdir().unwrap();
+    let store = profile.path().join("agent-attachments");
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(PIXEL_PNG)
+        .unwrap();
+    let hash = AttachmentStore::new(Some(store.clone()))
+        .put_now(&png.into())
+        .unwrap();
+    let file = store.join(hash);
+    let messages = json!([{"version":"1.0","createSurface":{
+        "surfaceId":"report","components":[{"id":"root","component":"Image","url":file}]
+    }}]);
+    let checked = check_a2ui_call(Some(&messages), &[]);
+    assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    let expected = format!("data:image/png;base64,{PIXEL_PNG}");
+    let desktop = ctx(profile.path());
+    let mut phone = desktop.clone();
+    phone.caller.window = Some(-406);
+    phone.caller.conn_id = Some("phone".into());
+    phone.caller.device_id = Some("paired".into());
+    phone.caller.native_window = Some(false);
+    let mut request = json!({"tabId":"~scratch","path":file,"userData":"ignored"});
+    for page in [desktop.clone(), phone] {
+        let direct = read_image(page, vec![request.clone()])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(direct["dataUrl"], expected);
+    }
+    let (events, _tx, _rx) = crate::server::Events::capture();
+    let peer = |params| {
+        serve_peer(
+            workspace::READ_IMAGE,
+            Some(profile.path().join("notes").to_string_lossy().into_owned()),
+            params,
+            1,
+            &desktop,
+            events.clone(),
+        )
+    };
+    let first = peer(request.clone()).await.unwrap();
+    assert_eq!(first["dataUrl"], expected);
+    request["known"] = json!({"mtimeMs":first["mtimeMs"],"size":first["size"]});
+    let cached = peer(request).await.unwrap();
+    assert_eq!(cached["unchanged"], true);
+    assert!(cached["dataUrl"].is_null());
 }
 
 #[tokio::test]
@@ -352,12 +409,10 @@ async fn a_file_without_a_picture_gets_the_computers_thumbnail_and_one_it_cannot
         ask["args"],
         json!({"path":files::disk::spelled(&deck.canonicalize().unwrap()),"width":480,"height":300})
     );
-    // A 1×1 PNG, as the shell answers it.
-    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     crate::ports::apply_answer(
         &port,
         ask["ask"].as_u64().unwrap(),
-        Ok(&json!({"png":png}).to_string()),
+        Ok(&json!({"png":PIXEL_PNG}).to_string()),
     );
     let drawn = drawn.await.unwrap().unwrap().unwrap();
     assert_eq!(drawn["ok"], true, "{drawn}");

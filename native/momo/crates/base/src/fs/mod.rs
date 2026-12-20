@@ -55,7 +55,7 @@ pub fn register(registry: &mut Registry) {
         "fs.readText" => |call| read::read_text(&call.params()?),
         "fs.readBinary" => |call| read::read_binary(&call.params()?),
         "fs.readRange" => |call| read::read_range(&call.params()?),
-        "fs.readImage" => |call| read::read_image(&call.params()?),
+        "fs.readImage" => |call| read::read_image(&call.params()?, None),
         "fs.resolveMedia" => |call| read::resolve_media(&call.params()?),
         "fs.stat" => |call| read::stat(&call.params()?),
         "fs.directory" => |call| read::directory(&call.params()?),

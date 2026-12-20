@@ -212,7 +212,7 @@ struct Image {
 }
 
 /// A markdown image: only signature-checked bytes are sent, never a type inferred from a suffix.
-pub fn read_image(params: &ImageParams) -> Result<Reply, Fault> {
+pub fn read_image(params: &ImageParams, requested: Option<&str>) -> Result<Reply, Fault> {
     let fail = |error: super::error::NodeError| error.fault(Codes::None);
     let meta = disk::stat(&params.path).map_err(fail)?;
     if !meta.is_file() {
@@ -242,6 +242,10 @@ pub fn read_image(params: &ImageParams) -> Result<Reply, Fault> {
     let mut body = vec![0; size as usize];
     disk::read_into(&mut file, &mut body).map_err(fail)?;
     let mime = mime::image(&body)
+        // Only an explicit SVG may use the XML prolog fallback, even through a link.
+        .filter(|&kind| {
+            kind != "image/svg+xml" || mime::viewer(&[], requested.unwrap_or(&params.path)) == kind
+        })
         .ok_or_else(|| Fault::new("unsupported_image", "Not a supported image"))?;
     Ok(Reply::json(&Image {
         mime: Some(mime),

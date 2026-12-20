@@ -75,8 +75,66 @@ pub enum Read {
     Range { offset: u64, length: u64 },
 }
 
-fn image_url(params: read::ImageParams) -> Result<Value, Fault> {
-    let reply = read::read_image(&params)?;
+/// Both the profile and the tab's working folder come from the host. Neither is a request field.
+/// Absolute pictures with a known suffix may live outside the tab (e.g. a screenshot in uploads).
+/// For a suffixless file, only the workspace and the profile's content-addressed store qualify.
+fn image_path(
+    root: Option<&str>,
+    profile: Option<&Path>,
+    path: &str,
+    raw: &str,
+    peer: bool,
+) -> Result<String, Fault> {
+    let file = Path::new(path);
+    if let Some(store) = profile.map(|p| p.join("agent-attachments"))
+        && file.starts_with(&store)
+    {
+        let name = file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(invalid_path)?;
+        if file.parent() != Some(&store)
+            || name.len() != 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            || ![store.as_path(), file]
+                .iter()
+                .all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !disk::linked(&m)))
+        {
+            return Err(invalid_path());
+        }
+        return real_file(store.to_str(), path, true);
+    }
+    let in_workspace = root.is_some_and(|root| !root.is_empty() && file.starts_with(root));
+    if file.extension().is_none() {
+        if !in_workspace {
+            return Err(escapes_workspace());
+        }
+    } else if peer && !super::mime::viewer(&[], raw).starts_with("image/") {
+        return Err(invalid_path());
+    }
+    real_file(root, path, in_workspace)
+}
+
+fn image_url(
+    root: Option<&str>,
+    profile: Option<&Path>,
+    request: &Value,
+    peer: bool,
+) -> Result<Value, Fault> {
+    let raw = checked_path(&request["path"])?;
+    let path = read_path(root, &request["path"])?;
+    let path = image_path(root, profile, &path, raw, peer)?;
+    let reply = read::read_image(
+        &read::ImageParams {
+            path,
+            known: request.get("known").filter(|_| peer).cloned(),
+            // 16 MB of base64 plus the JSON envelope fits a 16 MiB link frame.
+            cap: peer.then_some(12_000_000),
+        },
+        Some(raw),
+    )?;
     let mut result: Value = serde_json::from_str(reply.result.get()).map_err(Fault::internal)?;
     result["ok"] = true.into();
     result["dataUrl"] = match reply.bin {
@@ -91,25 +149,9 @@ fn image_url(params: read::ImageParams) -> Result<Value, Fault> {
 }
 
 /// The host supplies the attached tab's folder. Never use the requesting computer's cwd.
-pub async fn peer_image(root: Option<String>, request: Value) -> Value {
+pub async fn peer_image(root: Option<String>, profile: Option<PathBuf>, request: Value) -> Value {
     crate::server::on_pool(
-        move || {
-            let raw = request["path"].as_str().unwrap_or_default();
-            if raw.encode_utf16().count() > 4096
-                || raw.contains('\0')
-                || raw.starts_with(['/', '\\']) && raw[1..].starts_with(['/', '\\'])
-                || !super::mime::viewer(&[], raw).starts_with("image/")
-            {
-                return Err(Fault::new("invalid_path", "Invalid image path"));
-            }
-            let path = read_path(root.as_deref(), &request["path"])?;
-            image_url(read::ImageParams {
-                path,
-                known: request.get("known").cloned(),
-                // 16 MB of base64 plus the JSON envelope fits a 16 MiB link frame.
-                cap: Some(12_000_000),
-            })
-        },
+        move || image_url(root.as_deref(), profile.as_deref(), &request, true),
         "Reading a paired image panicked",
     )
     .await
@@ -144,13 +186,7 @@ pub fn preview_failure(fault: Fault) -> Value {
 pub async fn file_preview(root: Option<String>, request: Value) -> FilePreview {
     crate::server::on_pool(
         move || {
-            let raw = request["path"].as_str().unwrap_or_default();
-            if raw.encode_utf16().count() > 4096
-                || raw.contains('\0')
-                || raw.starts_with(['/', '\\']) && raw[1..].starts_with(['/', '\\'])
-            {
-                return Err(invalid_path());
-            }
+            let raw = checked_path(&request["path"])?;
             let path = read_path(root.as_deref(), &request["path"])?;
             let relative = !path::is_absolute(cfg!(windows), &expand_home(raw));
             let path = real_file(root.as_deref(), &path, relative)?;
@@ -175,6 +211,17 @@ pub async fn file_preview(root: Option<String>, request: Value) -> FilePreview {
 
 fn invalid_path() -> Fault {
     Fault::new("invalid_path", "Invalid path")
+}
+
+fn checked_path(target: &Value) -> Result<&str, Fault> {
+    let raw = target.as_str().unwrap_or_default();
+    if raw.encode_utf16().count() > 4096
+        || raw.contains('\0')
+        || raw.starts_with(['/', '\\']) && raw[1..].starts_with(['/', '\\'])
+    {
+        return Err(invalid_path());
+    }
+    Ok(raw)
 }
 
 /// The links one path may pass through, as POSIX's `SYMLOOP_MAX`.
@@ -329,6 +376,7 @@ impl Read {
     fn run(
         self,
         root: Option<&str>,
+        profile: Option<&Path>,
         payload: &Value,
         locale: &str,
         binary_cap: u64,
@@ -366,12 +414,7 @@ impl Read {
                 max_bytes: max_bytes(),
             })?,
             Self::Image => {
-                return image_url(read::ImageParams {
-                    path: target()?,
-                    known: None,
-                    cap: None,
-                })
-                .map(|image| (image, None));
+                return image_url(root, profile, payload, false).map(|image| (image, None));
             }
             Self::Binary => read::read_binary(&read::BinaryParams {
                 path: target()?,
@@ -427,7 +470,7 @@ impl Read {
                     Some((offset, length)) => Self::Range { offset, length },
                     None => Self::Binary,
                 };
-                let (mut result, bytes) = op.run(root.as_deref(), &payload, "", PEER_MAX)?;
+                let (mut result, bytes) = op.run(root.as_deref(), None, &payload, "", PEER_MAX)?;
                 result["data"] = base64::engine::general_purpose::STANDARD
                     .encode(bytes.unwrap_or_default())
                     .into();
@@ -447,11 +490,20 @@ impl Read {
     pub async fn local(
         self,
         root: Option<String>,
+        profile: Option<PathBuf>,
         payload: Value,
         locale: String,
     ) -> (Value, Option<Vec<u8>>) {
         match crate::server::on_pool(
-            move || self.run(root.as_deref(), &payload, &locale, BINARY_MAX),
+            move || {
+                self.run(
+                    root.as_deref(),
+                    profile.as_deref(),
+                    &payload,
+                    &locale,
+                    BINARY_MAX,
+                )
+            },
             "Workspace read panicked",
         )
         .await
@@ -546,11 +598,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extensionless_images_use_their_signature_locally_and_on_a_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = Some(dir.path().join("tab").to_string_lossy().into_owned());
+        let profile = dir.path().join("Application Support/momo");
+        let store = profile.join("agent-attachments");
+        std::fs::create_dir_all(&store).unwrap();
+        let cases: &[(&[u8], &str)] = &[
+            (b"\x89PNG\r\n\x1a\n", "image/png"),
+            (b"\xff\xd8\xff", "image/jpeg"),
+            (b"RIFF\x04\0\0\0WEBP", "image/webp"),
+            (b"GIF89a", "image/gif"),
+        ];
+        for &(bytes, mime) in cases {
+            let file = store.join(crate::sha256_hex(bytes));
+            std::fs::write(&file, bytes).unwrap();
+            let request = json!({"path":file});
+            let (local, _) = Read::Image
+                .local(
+                    root.clone(),
+                    Some(profile.clone()),
+                    request.clone(),
+                    String::new(),
+                )
+                .await;
+            assert_eq!(local["mime"], mime, "{local}");
+            assert_eq!(
+                local["dataUrl"],
+                format!(
+                    "data:{mime};base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )
+            );
+            let peer = peer_image(root.clone(), Some(profile.clone()), request).await;
+            assert_eq!(peer, local);
+        }
+    }
+
+    #[test]
+    fn suffixless_images_stay_in_the_tab_or_its_hosts_attachment_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profile");
+        let store = profile.join("agent-attachments");
+        let tab = dir.path().join("tab");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir(&tab).unwrap();
+        let png = b"\x89PNG\r\n\x1a\n";
+        let hash = crate::sha256_hex(png);
+        let outside = dir.path().join("agent-attachments").join(&hash);
+        std::fs::create_dir(outside.parent().unwrap()).unwrap();
+        std::fs::write(&outside, png).unwrap();
+        std::fs::write(tab.join("preview"), png).unwrap();
+        std::fs::write(store.join("not-a-hash"), png).unwrap();
+        let read = |file: &Path, peer| {
+            let request = json!({"path":file, "userData":dir.path(), "cwd":dir.path()});
+            image_url(tab.to_str(), Some(&profile), &request, peer)
+        };
+        for peer in [false, true] {
+            assert_eq!(
+                read(Path::new("preview"), peer).unwrap()["mime"],
+                "image/png"
+            );
+            for file in [
+                &outside,
+                &store.join("not-a-hash"),
+                &tab.join("../agent-attachments").join(&hash),
+            ] {
+                assert!(read(file, peer).is_err(), "{}", file.display());
+            }
+            for bytes in [
+                b"<svg onload='alert(1)'/>".as_slice(),
+                b"<?xml?><svg/>",
+                b"<html>hi",
+                b"%PDF-1.5",
+                b"\x89PNG",
+            ] {
+                let file = store.join(crate::sha256_hex(bytes));
+                std::fs::write(&file, bytes).unwrap();
+                assert_eq!(read(&file, peer).unwrap_err().code, "unsupported_image");
+            }
+        }
+        for link in [tab.join("link"), store.join(&hash)] {
+            if disk::test_symlink(&outside, &link) {
+                for peer in [false, true] {
+                    assert!(read(&link, peer).is_err());
+                }
+            }
+        }
+        std::fs::remove_dir_all(&store).unwrap();
+        if disk::test_symlink(outside.parent().unwrap(), &store) {
+            for peer in [false, true] {
+                assert!(read(&store.join(&hash), peer).is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn paired_images_check_paths_and_the_link_limit_before_reading_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let root = Some(dir.path().to_string_lossy().into_owned());
         for path in ["//other/shot.png", "shot.txt", "../outside.png"] {
-            let reply = peer_image(root.clone(), json!({"path":path})).await;
+            let reply = peer_image(root.clone(), None, json!({"path":path})).await;
             assert_eq!(reply["ok"], false);
             assert!(reply["dataUrl"].is_null());
             assert_eq!(
@@ -567,7 +715,7 @@ mod tests {
             .unwrap()
             .set_len(12_000_001)
             .unwrap();
-        let reply = peer_image(root, json!({"path":file})).await;
+        let reply = peer_image(root, None, json!({"path":file})).await;
         assert_eq!(reply["code"], "image_too_large");
     }
 
@@ -617,7 +765,7 @@ mod tests {
         ];
         for (path, mime, body) in cases {
             let (local, bytes) = Read::Binary
-                .local(root.clone(), json!({"path":path}), String::new())
+                .local(root.clone(), None, json!({"path":path}), String::new())
                 .await;
             assert_eq!(local["ok"], true, "{local}");
             assert_eq!(local["mime"], mime, "{path}");
@@ -640,7 +788,7 @@ mod tests {
             "models/../../textures/skin.mtl",
         ] {
             let (local, bytes) = Read::Binary
-                .local(root.clone(), json!({"path":outside}), String::new())
+                .local(root.clone(), None, json!({"path":outside}), String::new())
                 .await;
             assert_eq!(local["code"], "path_escapes_workspace", "{outside}");
             assert_eq!(bytes.as_deref(), Some(&[][..]));
