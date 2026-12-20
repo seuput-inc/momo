@@ -1,0 +1,9 @@
+# Keep replay fixtures out of recursive rg and Direct API searches.
+# Pass a file path to search it directly or use rg --no-ignore for a directory.
+/native/momo/crates/*/src/**/captured.json
+/native/momo/crates/*/src/**/*-captured.json
+/native/momo/crates/agentctl/src/agentctl/app/captured/*.json
+/native/momo/crates/agent/src/prefs/vectors.json
+/native/momo/crates/agentctl/src/sidecar/bot_rules_cases.json
+/native/momo/crates/remote/src/web/matrix.json
+/e2e/fixtures/work-verdict-corpus.json
