@@ -912,23 +912,41 @@ mod tests {
             fs::write(wt.join(name).join("output"), "worker output").unwrap();
         }
         assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
-        // Review/merge still requires a clean checkout. Only retirement
-        // permits output created after the work landed.
+        // An untracked file protects the checkout even after its commits land.
         fs::remove_file(wt.join("untracked/output")).unwrap();
         assert_eq!(
             merge_worker(&git, &tree, "worker").await.unwrap()["merged"],
             true
         );
+        sh(&wt, &["config", "status.showUntrackedFiles", "no"]);
         fs::write(wt.join("untracked/output"), "generated again").unwrap();
         let landing = json!(branches::worker_landing(&git, &tree).await.unwrap());
-        assert_eq!(landing["clean"], true);
+        assert_eq!(landing["clean"], false);
         assert_eq!(landing["landed"], true);
+        assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
+        assert!(
+            branches::retire_worker(&git, &tree, None)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            fs::read_to_string(wt.join("untracked/output")).unwrap(),
+            "generated again"
+        );
+        fs::remove_file(wt.join("untracked/output")).unwrap();
         assert!(
             branches::remove_safe(&git, &tree, false, None)
                 .await
                 .unwrap()
                 .is_none()
         );
+        sh(
+            &wt,
+            &["commit", "--allow-empty", "-qm", "unmerged metadata"],
+        );
+        assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());
+        sh(&base, &["merge", "--no-edit", &tree.branch]);
         let tracked = wt.join("native/momo/Cargo.toml");
         fs::write(&tracked, "new work").unwrap();
         assert!(remove_worker(&git, &tree, None).await.unwrap().is_null());

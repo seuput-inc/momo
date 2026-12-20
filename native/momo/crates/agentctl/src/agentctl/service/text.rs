@@ -19,6 +19,7 @@ use super::wrap::{
 };
 use crate::agentctl::journal::call_journal::{CallIntent, ScheduleIntent};
 use crate::agentctl::journal::pending_cleanups::{CleanupAction, PendingCleanup};
+use crate::agentctl::rules::mail::MailKind;
 
 pub const SUMMARY_CHARS: usize = 200;
 pub const SESSION_PREFIX_MIN: usize = 4;
@@ -827,6 +828,10 @@ pub struct TranscriptEnding {
     pub stop_reason: Option<String>,
     /// An `momo_report` of kind `done` to its opener since the last prompt it was given, not refused.
     pub reported_done: bool,
+    /// Successful terminal tool result for the most recent assignment.
+    pub delivered: bool,
+    /// No later assignment has answered the worker's request.
+    pub waiting: bool,
     /// A prompt the person typed (neither an agent's wrapped message nor stock's synthetic one).
     pub person_prompted: bool,
     /// Whether an assistant message (a word or a call) came after the last message it was handed, an agent's included.
@@ -837,31 +842,36 @@ pub struct TranscriptEnding {
 /// `momo_report {kind: "done"}` to the opener: as the tool itself (including MCP-prefixed names used by
 /// non-OMP backends such as `mcp__momo__momo_report`, `mcp_momo_momo_report`, `momo/momo_report`), or written to
 /// its device.
+#[cfg(test)]
 pub fn is_done_report(name: &str, args: &Value) -> bool {
+    opener_report(name, args) == Some(MailKind::Done)
+}
+
+fn opener_report(name: &str, args: &Value) -> Option<MailKind> {
     let report = Tool::Report.name();
     if name == report
-        || name.ends_with(&format!("__{report}"))
         || name.ends_with(&format!("_{report}"))
         || name.ends_with(&format!("/{report}"))
         || name.ends_with(&format!(":{report}"))
     {
-        return done_to_opener(args);
+        return report_kind(args);
     }
-    name == "write"
-        && args.get("path").and_then(Value::as_str) == Some("xd://momo_report")
-        && args
-            .get("content")
-            .and_then(Value::as_str)
-            .and_then(|content| serde_json::from_str(content).ok())
-            .as_ref()
-            .is_some_and(done_to_opener)
+    if name == "write" && args["path"] == "xd://momo_report" {
+        return report_kind(&serde_json::from_str(args["content"].as_str()?).ok()?);
+    }
+    None
+}
+
+fn report_kind(args: &Value) -> Option<MailKind> {
+    if args.get("to").is_some() {
+        return None;
+    }
+    MailKind::parse(args["kind"].as_str()?)
 }
 
 pub(super) fn done_to_opener(args: &Value) -> bool {
     // A report to a sibling (`to`) is a note, not the end of the work it was given.
-    args.as_object().is_some_and(|fields| {
-        fields.get("kind").and_then(Value::as_str) == Some("done") && !fields.contains_key("to")
-    })
+    report_kind(args) == Some(MailKind::Done)
 }
 
 pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
@@ -871,6 +881,9 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
     let mut reports: Vec<&str> = Vec::new();
     let mut turn_start = 0;
     let mut command_done = false;
+    let mut terminal = None;
+    let mut delivered = false;
+    let mut waiting = false;
     let mut refused: HashSet<&str> = HashSet::new();
     let mut replied = true;
     for (index, message) in messages.iter().enumerate() {
@@ -885,14 +898,16 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
                     continue;
                 }
                 replied = false;
-                if message.attribution.as_deref() == Some("agent") {
-                    continue;
-                }
+                terminal = None;
+                delivered = false;
+                waiting = false;
                 // New work: a done report before it no longer speaks for what the session does now.
                 reports.clear();
                 command_done = false;
                 turn_start = index + 1;
-                if parse_agent_message(text).is_none() {
+                if message.attribution.as_deref() != Some("agent")
+                    && parse_agent_message(text).is_none()
+                {
                     person_prompted = true;
                 }
             }
@@ -910,9 +925,19 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
                             arguments,
                             ..
                         } = block
-                            && is_done_report(name, arguments)
+                            && let Some(kind) = opener_report(name, arguments)
                         {
-                            reports.push(id);
+                            if kind == MailKind::Done {
+                                reports.push(id);
+                            }
+                            if matches!(kind, MailKind::Question | MailKind::Blocked) {
+                                waiting = true;
+                                delivered = false;
+                                terminal = None;
+                            } else if matches!(kind, MailKind::Done | MailKind::Review) {
+                                terminal = Some(id.as_str());
+                                delivered = false;
+                            }
                         }
                     }
                 }
@@ -931,6 +956,16 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
                     });
                 }
             }
+            "toolResult"
+                if !message.is_error
+                    && terminal.is_some_and(|id| {
+                        !id.is_empty() && message.tool_call_id.as_deref() == Some(id)
+                    }) =>
+            {
+                let result = content_text(message.content.as_ref());
+                delivered = result.starts_with("Delivered.")
+                    || result.contains("was already delivered; nothing sent again.");
+            }
             "toolResult" if message.is_error => {
                 if let Some(id) = message.tool_call_id.as_deref().filter(|id| !id.is_empty()) {
                     refused.insert(id);
@@ -943,6 +978,8 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
         last,
         stop_reason: stop_reason.filter(|reason| !reason.is_empty()),
         reported_done: command_done || reports.iter().any(|id| !refused.contains(*id)),
+        delivered: (delivered || command_done) && !waiting && replied,
+        waiting,
         person_prompted,
         replied,
     }

@@ -1077,3 +1077,61 @@ async fn uses_after_review(root: &Scratch, control: &AgentControl) -> u64 {
     let skill: Value = serde_json::from_str(&view().await.text).unwrap();
     skill["uses"].as_u64().unwrap()
 }
+
+#[tokio::test]
+async fn a_review_role_without_throwaway_delivers_its_decision_then_retires() {
+    let root = Scratch::new();
+    let (control, asked, folder, _, item) = assigned(&root).await;
+    done(&control, "work1", "Ready.").await;
+    let opened = open(
+        &control,
+        json!({"item":item,"model":"review","worktree":false}),
+        None,
+    )
+    .await;
+    assert!(!opened.is_error, "{}", opened.text);
+    control.mailbox.seed("look1", 1);
+    let state = world(
+        &folder,
+        json!({}),
+        json!({
+            "autoClosable":true,"agentWorker":true,
+            "lastRun":{"id":1,"stopReason":"stop","reply":"APPROVE"},
+            "closeTurn":{"pool":1,"entry":3,"turn":1}
+        }),
+    );
+    let world = super::retire::World::new(&control, state);
+    control.auto_close("bot1").await.unwrap();
+    assert!(control.mailbox.dispatch_finished("look1", "bot1"));
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| method == "deleteStored")
+    );
+    let (result, closed) = tokio::join!(control.auto_close("bot1"), world.close_on_view(&asked));
+    result.unwrap();
+    assert_eq!(closed.as_deref(), Some("look1"));
+    assert!(
+        asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, args)| method == "deleteStored"
+                && args["session"]["path"] == LOOK
+                && args["onlyIfClosed"] == true)
+    );
+    assert_eq!(
+        control
+            .items()
+            .get(&item)
+            .unwrap()
+            .work
+            .as_ref()
+            .unwrap()
+            .session
+            .as_deref(),
+        Some(WORK)
+    );
+}

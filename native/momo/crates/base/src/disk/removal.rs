@@ -10,7 +10,7 @@
 //! - Its work is read again right before (`work`): uncommitted and untracked files, files git is told not to check
 //!   that differ, ignored files no other copy holds (regenerable ones included), commits no remote, tag or other
 //!   branch holds, submodule checkouts, a half-done git operation, a lock. Without an approval all must be absent
-//!   (except ignored files for `keepWhen: uncommitted`, and untracked output on a retired, landed worker);
+//!   (except ignored files for `keepWhen: uncommitted`, and ignored output on a retired, landed worker);
 //!   with one (Delete anyway) they must
 //!   be exactly the approved set, file by file with its size, time and staged entry, commit by commit. Submodules, a
 //!   half-done operation and a lock are never approvable. Anything that cannot be read: kept.
@@ -322,21 +322,12 @@ fn status_paths(listed: &str) -> Vec<String> {
     paths
 }
 
-/// Only the worker retirement path can select tracked-only checks, after verifying
-/// the worker's own commits landed. No disk-care or manual request can set this.
+/// A landed worker may discard ignored build output. Untracked files
+/// always count, including in the final seal and Git's own removal check.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protect {
     All,
-    Tracked,
-}
-
-impl Protect {
-    pub(crate) fn untracked(self) -> &'static str {
-        match self {
-            Self::All => "--untracked-files=all",
-            Self::Tracked => "--untracked-files=no",
-        }
-    }
+    NonIgnored,
 }
 
 /// The work a removal of the worktree at `identity` would lose, read now. `keep_branch`: the branch stays, so its
@@ -359,7 +350,7 @@ async fn inspect(
                 "status",
                 "--porcelain=v1",
                 "-z",
-                protect.untracked(),
+                "--untracked-files=all",
                 "--ignore-submodules=none",
             ],
             64 * 1024 * 1024,
@@ -374,7 +365,7 @@ async fn inspect(
     dirty.extend(crate::git::worktree::hidden_changes(git, path).await?);
     let local = match protect {
         Protect::All => super::local_files::unsaved(git, path, &identity.primary).await?,
-        Protect::Tracked => super::local_files::LocalFiles::default(),
+        Protect::NonIgnored => super::local_files::LocalFiles::default(),
     };
     let submodules = crate::git::worktree::holds_submodules(git, path).await?;
     let operation = super::facts::in_progress(git, path)
@@ -436,17 +427,12 @@ async fn inspect(
 /// files, non-cache ignored files when they count, files git is told not to check), each with its size, time and what
 /// the index holds for it, sorted. Regenerable build and dependency caches are skipped so large `node_modules/` or
 /// `target/` trees never stall or overflow `seal`. Anything that cannot be read whole keeps it.
-async fn seal(
-    git: &Git,
-    path: &str,
-    with_ignored: bool,
-    protect: Protect,
-) -> Result<Vec<Mark>, Fault> {
+async fn seal(git: &Git, path: &str, with_ignored: bool) -> Result<Vec<Mark>, Fault> {
     let args = [
         "status",
         "--porcelain=v1",
         "-z",
-        protect.untracked(),
+        "--untracked-files=all",
         "--ignore-submodules=none",
         "--ignored=no",
     ];
@@ -641,7 +627,7 @@ async fn remove(git: &Git, request: &Request, protect: Protect) -> Result<Remove
     };
     let keep_branch = !branch_goes;
     let with_ignored = !request.ignored_ok || request.approved.is_some();
-    let sealed = seal(git, &now.path, with_ignored, protect).await?;
+    let sealed = seal(git, &now.path, with_ignored).await?;
     let work = inspect(git, &now, keep_branch, protect).await?;
     if work.submodules {
         return Err(keep(format!("{} holds submodule checkouts", now.path)));
@@ -716,24 +702,19 @@ async fn remove(git: &Git, request: &Request, protect: Protect) -> Result<Remove
             now.path
         )));
     }
-    if seal(git, &now.path, with_ignored, protect).await? != sealed {
+    if seal(git, &now.path, with_ignored).await? != sealed {
         return Err(keep(format!(
             "files in {} changed while it was judged",
             now.path
         )));
     }
     let flags: &[&str] = if force { &["--force"] } else { &[] };
-    // Git runs its own status inside unforced worktree remove. Scope the
-    // untracked exception to this invocation, keeping Git's final tracked,
-    // submodule and lock checks even if the checkout changes after the seal.
-    let env: &[(&str, &str)] = match protect {
-        Protect::All => &[],
-        Protect::Tracked => &[
-            ("GIT_CONFIG_COUNT", "1"),
-            ("GIT_CONFIG_KEY_0", "status.showUntrackedFiles"),
-            ("GIT_CONFIG_VALUE_0", "no"),
-        ],
-    };
+    // Keep Git's last check even if the repository hides untracked files.
+    let env: &[(&str, &str)] = &[
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "status.showUntrackedFiles"),
+        ("GIT_CONFIG_VALUE_0", "all"),
+    ];
     let output = crate::git::worktree::git_remove(
         git,
         &now.primary,
@@ -841,7 +822,7 @@ pub(crate) async fn remove_linked(
     let request = Request {
         expect,
         delete_branch: false,
-        ignored_ok: protect == Protect::Tracked,
+        ignored_ok: protect == Protect::NonIgnored,
         approved: None,
         saved_dir: saved_dir.map(str::to_owned),
         maker_token: None,
@@ -1354,7 +1335,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn only_a_landed_worker_drops_local_output_and_a_late_tracked_edit_still_keeps_it() {
+    async fn a_landed_worker_keeps_untracked_files_and_late_edits() {
         use crate::git::branches::{WorktreeRef, retire_worker};
 
         let root = tempfile::tempdir().unwrap();
@@ -1371,6 +1352,22 @@ pub mod tests {
         commit(&wt, "feature.txt", "worker change\n");
         assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
         run(&repo, &["merge", "-q", "--ff-only", branch]);
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert_eq!(
+            std::fs::read_to_string(wt.join("generated")).unwrap(),
+            "output"
+        );
+        std::fs::remove_file(wt.join("generated")).unwrap();
+        let late = wt.join("late.txt");
+        write_after_judging(&tree.path, move || {
+            std::fs::write(late, "new file").unwrap();
+        });
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        assert_eq!(
+            std::fs::read_to_string(wt.join("late.txt")).unwrap(),
+            "new file"
+        );
+        std::fs::remove_file(wt.join("late.txt")).unwrap();
         let file = wt.join("a.txt");
         write_after_judging(&tree.path, move || {
             std::fs::write(file, "new work\n").unwrap();

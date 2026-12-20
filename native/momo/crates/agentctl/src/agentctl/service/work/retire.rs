@@ -16,6 +16,7 @@ use super::super::text::{transcript_ending, waits};
 use super::super::types::{ControlTab, StoredSession, TabStatus};
 use super::auto::same_worker_session;
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
+use crate::agentctl::journal::bots::WorkerOrigin;
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
 
 /// How long a session kept for a reason that can change (an unlanded worktree, a transcript that could not be read,
@@ -207,12 +208,18 @@ impl AgentControl {
                 )
                 || !self.children_of(&tab.tab_id).is_empty()
                 || self.owed(&tab)
-                || self.worker_item_finished(&tab) != Some(true)
             {
                 continue;
             }
-            // A relaunch forgot who typed into it: the saved transcript tells.
-            if (tab.restored || !tab.auto_closable) && !self.transcript_spares(&tab, now).await {
+            if self.unlinked_bot_worker(&tab) {
+                if self.transcript_spares(&tab, now).await {
+                    self.retire_unlinked_orphan(&tab).await;
+                }
+                continue;
+            }
+            if self.worker_item_finished(&tab) != Some(true)
+                || !self.transcript_spares(&tab, now).await
+            {
                 continue;
             }
             // Main's state may have moved while the transcript was read: a later pass judges what it shows then.
@@ -224,8 +231,24 @@ impl AgentControl {
         children
     }
 
+    /// Only an explicit spawn record can authorize orphan cleanup. A bot
+    /// may also be handed a person's session or observe a parent link.
+    pub(super) fn unlinked_bot_worker(&self, tab: &ControlTab) -> bool {
+        tab.agent_worker
+            && tab.device.is_none()
+            && self.worker_item_finished(tab).is_none()
+            && !super::worker_opener::has_live_opener(&self.host.state(), &tab.tab_id)
+            && self.bots().all().iter().any(|bot| {
+                bot.workers.iter().any(|worker| {
+                    worker.origin == Some(WorkerOrigin::Opened)
+                        && worker.device.is_none()
+                        && same_worker_session(tab, &worker.session)
+                })
+            })
+    }
+
     /// Whether a message sent to the tab is still owed to it (not yet in its journal): work it has not done.
-    fn owed(&self, tab: &ControlTab) -> bool {
+    pub(super) fn owed(&self, tab: &ControlTab) -> bool {
         matches!(
             (&self.send_outbox, &tab.session_path),
             (Some(outbox), Some(path)) if !outbox.owed_to(path, tab.device.as_deref()).is_empty()
@@ -252,6 +275,8 @@ impl AgentControl {
             now + STORED_RECHECK_MS
         } else if saved.ending.person_prompted {
             f64::INFINITY
+        } else if !saved.ending.delivered {
+            now + STORED_RECHECK_MS
         } else {
             return true;
         };
@@ -381,8 +406,17 @@ impl AgentControl {
         if messages.is_empty() {
             return Judged::Later;
         }
-        if transcript_ending(&messages).person_prompted {
+        let ending = transcript_ending(&messages);
+        if ending.person_prompted {
             return Judged::Settled;
+        }
+        if !ending.delivered
+            || self.send_outbox.as_ref().is_some_and(|outbox| {
+                !outbox.owed_to(session, None).is_empty()
+                    || !outbox.owed_to(&row.path, None).is_empty()
+            })
+        {
+            return Judged::Later;
         }
         // Its owner may have reopened the item while the transcript was read, and again while git was asked.
         let finished = || self.items().worker_session_finished(None, session);
@@ -517,6 +551,8 @@ mod tests {
         let run = json!([
             { "role": "user", "attribution": "agent",
               "content": "<momo-agent-message from=\"Ada chat\">\nMake it\n</momo-agent-message>" },
+            { "role":"assistant","content":[{"type":"toolCall","id":"finish","name":"momo_report","arguments":{"kind":"done"}}] },
+            { "role":"toolResult","toolCallId":"finish","content":"Delivered." },
             { "role": "assistant", "content": "Made.\nResult: ok", "stopReason": "stop" }
         ]);
         let (control, asked) = saved_rig(vec![boss(), worker.clone()], run);

@@ -535,6 +535,7 @@ impl Items {
         former_ids: &[String],
         session: Option<&str>,
         same_session: impl Fn(&str) -> bool,
+        delivered: bool,
     ) -> Option<bool> {
         let mut finished = None;
         for item in &self.items {
@@ -556,10 +557,17 @@ impl Items {
                     || (crate::agent::journal::is_pending_native_id(id)
                         && session.is_some_and(|s| !crate::agent::journal::is_pending_native_id(s)))
             });
-            // A conflicting durable id, an open binding or a pending cancellation vetoes
-            // disposal, even if an older item for this session was completed.
+            // A delivered finish frees only this exact working session. A pending
+            // cancel, a question or a conflicting durable identity always vetoes it.
+            let reported = delivered
+                && same
+                && item.status == "working"
+                && item.question.is_none()
+                && work.authorized();
             if !(same || provisional)
-                || !(item.status == "done" || (item.status == "canceled" && work.released))
+                || !(reported
+                    || item.status == "done"
+                    || (item.status == "canceled" && work.released))
             {
                 return Some(false);
             }

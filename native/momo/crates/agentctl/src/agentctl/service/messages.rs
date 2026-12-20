@@ -53,7 +53,7 @@ mod item_mail;
 
 // A standalone decision or labelled verdict, never a mention of a possible
 // decision in the body of a review. Conflicting verdicts are inconclusive.
-fn review_decision(text: &str) -> Option<bool> {
+pub(super) fn review_decision(text: &str) -> Option<bool> {
     let mut verdict = None;
     for line in text.lines() {
         let line = line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '`' | '#'));
@@ -1399,7 +1399,14 @@ impl AgentControl {
             || self.mailbox.awaiting_receipt(&caller.tab_id)
             || (mail.dispatch.is_some() && mail.dispatch != self.mailbox.current(&caller.tab_id))
         {
-            let seeded = self.journal_marks(&caller.tab_id).await.dispatch;
+            // A restored worker may report its saved final verdict while
+            // asleep. Reading a live page would start a new process.
+            let seeded = if caller.status == super::types::TabStatus::Asleep {
+                // auto_done already read and seeded its saved dispatch.
+                0
+            } else {
+                self.journal_marks(&caller.tab_id).await.dispatch
+            };
             self.mailbox.seed(&caller.tab_id, seeded);
             // A report can beat the first outbox sweep after a restart.
             if recovering

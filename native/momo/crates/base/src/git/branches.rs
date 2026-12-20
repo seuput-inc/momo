@@ -985,14 +985,14 @@ async fn judge_landing(
     // The worker's owner and its registered checkout establish this scope.
     // A caller can choose its own branch name, including one without a prefix.
     let protect = if retiring_worker && has_work {
-        Protect::Tracked
+        Protect::NonIgnored
     } else {
         Protect::All
     };
     let args = [
         "status",
         "--porcelain=v1",
-        protect.untracked(),
+        "--untracked-files=all",
         "--ignore-submodules=none",
     ];
     let (state, status) = tokio::join!(
@@ -1002,7 +1002,8 @@ async fn judge_landing(
     let state = state?;
     let facts = LandingFacts {
         has_work,
-        landed: state.landed,
+        // An equivalent tree can still leave commits unique to this worker.
+        landed: state.landed && !(retiring_worker && state.squashed),
         squashed: state.squashed,
         clean: or_none(status)?.is_some_and(|s| s.code == 0 && !s.truncated && s.stdout.is_empty()),
     };
@@ -1613,7 +1614,7 @@ pub async fn remove_safe(
 }
 
 /// Called only for a retired worker, under the host's removal claim. Its
-/// managed branch must have landed before untracked output is disposable.
+/// managed branch must have landed before ignored output is disposable.
 pub async fn retire_worker(
     git: &Git,
     worktree: &WorktreeRef,
