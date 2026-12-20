@@ -394,9 +394,13 @@ struct Saved {
     expires: Instant,
 }
 
+type ReviewFingerprint = (Kind, String, Instant);
+
 #[derive(Default, Clone)]
 pub struct Archive {
     files: Arc<Mutex<VecDeque<Saved>>>,
+    // First reviews leave only a bounded fingerprint, never a copy of the patch.
+    reviews: Arc<Mutex<VecDeque<ReviewFingerprint>>>,
     // No command, output, digest, archive id or per-call rows. The fixed keys
     // live only as long as this adapter, independent of file eviction.
     totals: Arc<Mutex<BTreeMap<Kind, Totals>>>,
@@ -475,7 +479,8 @@ impl Archive {
                 kind => kind,
             }
         };
-        let replacement = if matches!(kind, Kind::Small | Kind::ComplexShell | Kind::Other)
+        let replacement = if matches!(kind, Kind::Small | Kind::ComplexShell)
+            || (kind == Kind::Other && !output.trim_start().starts_with(['{', '[']))
             || (query.is_some() && !kind.lookup())
             || output.len() > MAX_BYTES
             || output.contains('\0')
@@ -523,18 +528,33 @@ impl Archive {
     ) -> Option<String> {
         let digest = crate::sha256_hex(output.as_bytes());
         let clean = momo_base::vt::strip_vt_control_characters(output);
-        // Git configuration can add a patch even without an explicit verbose
-        // flag. Treat the copy as unissued until an identical repeat links it.
-        let can_excerpt = kind.excerpts() && !clean.contains("diff --git ");
-        // Filters can leave just a hunk. Never substitute even a repeat
-        // link for a piped patch, or search a first patch review.
-        if (piped || query.is_some())
-            && (clean.contains("diff --git ")
-                || clean.contains("@@ ")
-                || (clean.contains("--- ") && clean.contains("+++ ")))
-        {
+        let patch = clean.contains("diff --git ")
+            || clean.contains("@@ ")
+            || (clean.contains("--- ") && clean.contains("+++ "));
+        if patch && (piped || query.is_some()) {
             return None;
         }
+        let review = patch || matches!(kind, Kind::Review | Kind::LogReview);
+        if private(output) || (clean != output && private(&clean)) {
+            return None;
+        }
+        // Check before looking up repeats. No link or speculative file may
+        // hide a diagnostic, even when a later command produces the same text.
+        let json = if output.trim_start().starts_with(['{', '['])
+            && let Ok(value) = serde_json::from_str::<Value>(output)
+        {
+            let compact = compact_json(output, &value)?;
+            if private(&compact) {
+                return None;
+            }
+            Some(compact)
+        } else {
+            if kind == Kind::Other || clean.split(['\n', '\r']).any(|line| diagnostic(line, kind)) {
+                return None;
+            }
+            None
+        };
+        let can_excerpt = kind.excerpts() && !review && json.is_none();
         let hits = if let Some(args) = query {
             // Reserve space for the receipt even on broad searches.
             Some(search(output, args, output.len().min(MAX_EXCERPT) / 2)?)
@@ -546,15 +566,16 @@ impl Archive {
         let count = output.lines().count();
         // Keep net savings in the returned record even after the adapter expires.
         // A fixed-width count includes the cost of the receipt itself.
-        let with_receipt = |short: String| {
+        let receipt = |short: String, limit: usize| {
             const HEADER: usize = "[saved 000000 B] ".len();
             const { assert!(MAX_BYTES < 1_000_000) };
             let size = HEADER + short.len();
-            (size < output.len() && size <= MAX_EXCERPT).then(|| {
+            (size < output.len() && size <= limit).then(|| {
                 let saved = output.len() - size;
                 format!("[saved {saved:6} B] {short}")
             })
         };
+        let with_receipt = |short| receipt(short, MAX_EXCERPT);
         let instruction = |id: &str| {
             let read = if direct {
                 format!("read_file path={PREFIX}{id}")
@@ -579,49 +600,34 @@ impl Archive {
             old.issued = true;
             return Some(short);
         }
-        // Keep expiry order. A speculative copy may only replace another
-        // speculative copy. Commit the eviction after the new file verifies.
-        let victim = if files.len() == MAX_FILES {
-            Some(
-                files
-                    .iter()
-                    .position(|s| !s.issued)
-                    .or_else(|| (can_excerpt || hits.is_some()).then_some(0))?,
-            )
-        } else {
-            None
-        };
+        if review {
+            let mut reviews = self.reviews.relock();
+            let now = Instant::now();
+            reviews.retain(|(_, _, expires)| *expires > now);
+            if !reviews
+                .iter()
+                .any(|(k, hash, _)| *k == kind && *hash == digest)
+            {
+                if reviews.len() == MAX_FILES {
+                    reviews.pop_front();
+                }
+                reviews.push_back((kind, digest, now + TTL));
+                return None;
+            }
+        }
         let mut random = [0u8; 12];
         crate::sys::random(&mut random).ok()?;
         let id = crate::hex(&random);
-        // An archive must reproduce the original. Even a probable secret
-        // (e.g. a bare commit hash matching the base64 heuristic) opts out.
-        static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r#"(?i)\b(?:MOMO_SESSION_LEASE(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?[0-9a-f]{64}\b|authorization(?:\\*["'])?\s*:\s*(?:\\*["'])?basic[ \t]+[a-z0-9+/])"#)
-                .expect("lease or Basic header")
-        });
-        let private = |text: &str| {
-            let lines = text
-                .split(['\n', '\r'])
-                .flat_map(|line| {
-                    // nl, grep -n and uniq -c can prefix a bare key body.
-                    let body = without_numbers(line);
-                    std::iter::once(line).chain((body != line).then_some(body))
-                })
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-            PRIVATE.is_match(text) || crate::redact::secret_lines(&lines) != lines
-        };
-        if private(output) || (clean != output && private(&clean)) {
-            return None;
-        }
-        // Keep the entire diagnostic, including unmarked continuation lines
-        // and spacing. No saved copy means the same holds on exact repeats.
-        if clean.split(['\n', '\r']).any(|line| diagnostic(line, kind)) {
-            return None;
-        }
         let replacement = if let Some(hits) = hits {
             Some(with_receipt(format!("{}\n{hits}", instruction(&id)))?)
+        } else if review {
+            Some(with_receipt(format!(
+                "Same output as before. {}",
+                instruction(&id)
+            ))?)
+        } else if let Some(json) = json {
+            // Complete JSON can exceed the preview cap. Still charge the link and receipt.
+            Some(receipt(format!("{}\n{json}", instruction(&id)), MAX_BYTES)?)
         } else if can_excerpt {
             Some(with_receipt(excerpt(
                 &clean,
@@ -629,6 +635,18 @@ impl Archive {
                 instruction(&id),
                 false,
             ))?)
+        } else {
+            fold_runs(output).and_then(|body| with_receipt(format!("{}\n{body}", instruction(&id))))
+        };
+        // Keep expiry order. A speculative copy may only replace another
+        // speculative copy. Commit the eviction after the new file verifies.
+        let victim = if files.len() == MAX_FILES {
+            Some(
+                files
+                    .iter()
+                    .position(|s| !s.issued)
+                    .or_else(|| replacement.is_some().then_some(0))?,
+            )
         } else {
             None
         };
@@ -724,6 +742,115 @@ impl Archive {
     }
 }
 
+// An archive must reproduce the original. Even a probable secret
+// (e.g. a bare commit hash matching the base64 heuristic) opts out.
+fn private(text: &str) -> bool {
+    static PRIVATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)\b(?:MOMO_SESSION_LEASE(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?[0-9a-f]{64}\b|authorization(?:\\*["'])?\s*:\s*(?:\\*["'])?basic[ \t]+[a-z0-9+/])"#)
+                .expect("lease or Basic header")
+    });
+    let lines = text
+        .split(['\n', '\r'])
+        .flat_map(|line| {
+            // nl, grep -n and uniq -c can prefix a bare key body.
+            let body = without_numbers(line);
+            std::iter::once(line).chain((body != line).then_some(body))
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    PRIVATE.is_match(text) || crate::redact::secret_lines(&lines) != lines
+}
+
+// Value parsing alone can silently round numbers and collapse duplicate keys.
+// Accept the serializer's result only if every non-whitespace token is unchanged.
+fn compact_json(output: &str, value: &Value) -> Option<String> {
+    let compact = serde_json::to_string(value).ok()?;
+    let mut quoted = false;
+    let mut escaped = false;
+    let tokens = output.bytes().filter(|&byte| {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            quoted = !quoted;
+        }
+        quoted || !byte.is_ascii_whitespace()
+    });
+    if !tokens.eq(compact.bytes()) || unsafe_json(value) {
+        return None;
+    }
+    Some(compact)
+}
+
+// Inspect decoded keys and individual messages, even on a single JSON line.
+// References to expected failures in descriptions aren't failure reports.
+fn unsafe_json(value: &Value) -> bool {
+    fn flagged(s: &str, descriptive: bool) -> bool {
+        let clean = momo_base::vt::strip_vt_control_characters(s);
+        private(&clean)
+            || clean.split(['\n', '\r']).any(|line| {
+                if descriptive && line.contains("should fail") {
+                    static EXPECTED: std::sync::LazyLock<regex::Regex> =
+                        std::sync::LazyLock::new(|| {
+                            regex::Regex::new(r"\bshould fail\b").expect("expected failure phrase")
+                        });
+                    return diagnostic(&EXPECTED.replace_all(line, ""), Kind::File);
+                }
+                diagnostic(line, Kind::File)
+            })
+    }
+    match value {
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            flagged(key, false)
+                || match (key.as_str(), value) {
+                    ("name" | "description" | "title", Value::String(text)) => flagged(text, true),
+                    _ => unsafe_json(value),
+                }
+        }),
+        Value::Array(items) => items.iter().any(unsafe_json),
+        Value::String(s) => flagged(s, false),
+        _ => false,
+    }
+}
+
+fn fold_runs(text: &str) -> Option<String> {
+    let normalized = text.replace("\r\n", "\n");
+    let mut lines = normalized.split_terminator(['\n', '\r']).peekable();
+    let mut result = String::new();
+    let mut folded = false;
+    while let Some(line) = lines.next() {
+        let mut count = 1;
+        while lines.next_if_eq(&line).is_some() {
+            count += 1;
+        }
+        result.push_str(line);
+        if count >= 4 {
+            folded = true;
+            result.push_str(&format!("\n… ({count} identical lines)"));
+        } else {
+            for _ in 1..count {
+                result.push('\n');
+                result.push_str(line);
+            }
+        }
+        if lines.peek().is_some() || normalized.ends_with(['\n', '\r']) {
+            result.push('\n');
+        }
+    }
+    folded.then_some(result)
+}
+
+fn vitest_pass(line: &str, kind: Kind) -> bool {
+    if !matches!(kind, Kind::Check | Kind::Chain) || !line.starts_with("✓ ") {
+        return false;
+    }
+    static PASS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^✓ .+ > .+ \d+(?:\.\d+)?(?:ms|s)$").expect("Vitest verbose success")
+    });
+    PASS.is_match(line)
+}
+
 // Recognize Git's unindented, lowercase commit headers and oneline subjects.
 fn commit_line(line: &str) -> bool {
     let hash = line
@@ -817,48 +944,57 @@ fn diagnostic(raw: &str, kind: Kind) -> bool {
         return false;
     }
     let line = raw.trim();
+    if line.contains(['×', '✖'])
+        || line.contains("FAIL")
+        || line.starts_with("<<<<<<< ")
+        || line.starts_with(">>>>>>> ")
+    {
+        return true;
+    }
     if passing_test(line)
         || (line.starts_with("test result: ok.")
             && line
                 .split(';')
                 .nth(1)
                 .is_some_and(|s| s.trim() == "0 failed"))
-        || (line.starts_with("✓ ") && line.contains(" tests)"))
     {
         return false;
     }
-    if (kind.lookup()
-        || matches!(
-            kind,
-            Kind::Listing | Kind::Chain | Kind::History | Kind::LogReview
-        ))
-        && listing_issue(line)
-    {
+    if listing_issue(line) {
         return true;
     }
     let lower = line.to_ascii_lowercase();
-    let marked = [
-        "error",
-        "warn",
+    let hard_marker = [
         "stderr",
         "deprecat",
         "경고",
         "⚠",
-        "fail",
-        "panic",
         "fatal",
         "exception",
         "assertion",
         "traceback",
         "오류",
         "실패",
-        "✖",
-        "× ",
         " ━━━",
         "--> ",
+        "panicked at",
     ]
     .iter()
     .any(|word| lower.contains(word));
+    // Only ambiguous words in a timed success row can be part of the test name.
+    if !hard_marker
+        && !lower.contains("error:")
+        && !line.contains("WARN")
+        && !line.contains("ERROR")
+        && matches!(kind, Kind::Check | Kind::Chain)
+        && (vitest_pass(line, kind) || (line.starts_with("✓ ") && line.contains(" tests)")))
+    {
+        return false;
+    }
+    let marked = hard_marker
+        || ["error", "warn", "fail", "panic"]
+            .iter()
+            .any(|word| lower.contains(word));
     marked && !(kind == Kind::Listing && listing_path(raw.trim_end()))
 }
 
@@ -874,7 +1010,7 @@ fn excerpt(text: &str, kind: Kind, mut header: String, repeat: bool) -> String {
             continue;
         }
         positions += 1;
-        if passing_test(trimmed) {
+        if passing_test(trimmed) || vitest_pass(trimmed, kind) {
             passed += 1;
             continue;
         }
@@ -885,6 +1021,7 @@ fn excerpt(text: &str, kind: Kind, mut header: String, repeat: bool) -> String {
                 line.to_owned()
             };
         if let Some((_, last, previous)) = rows.last_mut()
+            && *last + 1 == positions
             && previous == &row
         {
             *last = positions;
@@ -905,6 +1042,10 @@ fn excerpt(text: &str, kind: Kind, mut header: String, repeat: bool) -> String {
             gap = false;
             header.push('\n');
             header.push_str(row);
+            let count = last - first + 1;
+            if count >= 4 {
+                header.push_str(&format!("\n… ({count} identical lines)"));
+            }
         } else {
             gap = true;
         }
@@ -1000,6 +1141,192 @@ fn search(text: &str, args: &Value, cap: usize) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn verbose_vitest_names_are_not_diagnostics() {
+        let raw = format!("{} Test Files  1 passed (1)\n Tests  100 passed (100)\n",
+            " ✓ |unit| src/a.test.ts > reports failure or error 3ms\n ✓ src/b.spec.ts > handles warning and panic 0ms\n".repeat(50));
+        for command in [
+            "bunx vitest run --reporter=verbose",
+            "cargo check && vitest run",
+        ] {
+            let archive = Archive::default();
+            let short = archive.shorten(command, &raw, false).await.unwrap();
+            assert!(short.contains("100 passing test rows") && short.contains("100 passed"));
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert_full_read(&archive, &id, &raw).await;
+        }
+        for issue in [
+            "warning: unused",
+            "WARN notice",
+            "TypeError: invalid",
+            "panicked at line 2",
+            "stderr",
+            "× broken",
+            "✖",
+            "FAIL",
+            "⚠",
+            "Error: bad input",
+            "panic: broken",
+        ] {
+            let archive = Archive::default();
+            let log = format!("{raw} ✓ src/a.test.ts > {issue} 5ms\n   continuation\n");
+            assert!(archive.shorten("vitest run", &log, false).await.is_none());
+            assert!(archive.files.relock().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn expected_failure_text_never_masks_json_warnings_or_keys() {
+        let mut hidden = Vec::new();
+        for field in [
+            json!({"note":"deprecated API; requests should fail after 2027-01"}),
+            json!({"message":"deprecated option should fail"}),
+            json!({"deprecated flag should fail":true}),
+            json!({"description":"deprecated option (should fail)"}),
+            json!({"title":"warning: this should fail"}),
+            json!({"name":"this should fail on deprecated API"}),
+            json!({"description":"should failure be ignored?"}),
+            json!({"should fail":true}),
+            json!({"message":"this should fail"}),
+            json!({"name":["this should fail"]}),
+        ] {
+            let raw = serde_json::to_string_pretty(&vec![&field; 200]).unwrap();
+            assert!(raw.len() >= MIN_BYTES);
+            let archive = Archive::default();
+            for _ in 0..2 {
+                let replacement = archive.shorten("cat response.json", &raw, false).await;
+                if replacement.is_some() || !archive.files.relock().is_empty() {
+                    hidden.push(field);
+                    break;
+                }
+            }
+        }
+        assert!(hidden.is_empty(), "{hidden:?}");
+    }
+
+    #[tokio::test]
+    async fn full_json_above_excerpt_limit_preserves_values_and_net_receipt() {
+        let value = json!({"cases": vec![json!({
+            "description":"invalid option (should fail)",
+            "name":"blank input should fail",
+            "title":"should fail when missing",
+            "text":" a  b 🐈 ", "n":42
+        }); 200]});
+        let raw = serde_json::to_string_pretty(&value).unwrap();
+        for command in [
+            "cat file",
+            "cat file | head",
+            "gh pr list --json title",
+            "curl https://example.test",
+            "jq . file",
+        ] {
+            let archive = Archive::default();
+            let short = archive.shorten(command, &raw, false).await.expect(command);
+            assert!(short.starts_with(&format!("[saved {:6} B] ", raw.len() - short.len())));
+            let body = short.split_once('\n').unwrap().1;
+            assert!(body.len() > MAX_EXCERPT);
+            assert_eq!(serde_json::from_str::<Value>(body).unwrap(), value);
+            assert_eq!(body, value.to_string());
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert_full_read(&archive, &id, &raw).await;
+            let stats: Value =
+                serde_json::from_str(&archive.call(&json!({"stats":true})).await.unwrap()).unwrap();
+            assert_eq!(
+                stats.as_object().unwrap().values().next().unwrap()["savedBytes"],
+                raw.len() - short.len()
+            );
+        }
+        // A parsed Value can lose large integers and earlier copies of duplicate keys.
+        for fields in [
+            r#""id":184467440737095516161"#,
+            r#""id":1,"id":2"#,
+            r#""warning":"details""#,
+        ] {
+            let archive = Archive::default();
+            let input = format!(r#"{{{fields},"values":{raw}}}"#);
+            assert!(archive.shorten("cat file", &input, false).await.is_none());
+            assert!(archive.files.relock().is_empty());
+        }
+        let archive = Archive::default();
+        assert!(
+            archive
+                .shorten("cat file", &value.to_string(), false)
+                .await
+                .is_none()
+        );
+        assert!(
+            archive
+                .shorten("cat file", &format!("{raw}junk"), false)
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn identical_runs_keep_counts_boundaries_and_original() {
+        for command in ["cat build.log", "cargo check"] {
+            let raw = format!(
+                "begin\n{}middle\n{}done\n",
+                "progress 🐾\r".repeat(350),
+                "progress 🐾\n".repeat(4)
+            );
+            let archive = Archive::default();
+            let short = archive.shorten(command, &raw, false).await.expect(command);
+            assert!(
+                short.contains("… (350 identical lines)")
+                    && short.contains("… (4 identical lines)")
+            );
+            assert_eq!(short.matches("progress").count(), 2);
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert!(short.contains(&id));
+            assert_full_read(&archive, &id, &raw).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn first_patch_and_sensitive_runs_never_write_files() {
+        let rows = "repeated line\n".repeat(500);
+        for (command, marker) in [
+            ("git diff", ""),
+            ("cargo check", "@@ -2 +3 @@"),
+            ("cat file", "diff --git a/x b/x"),
+        ] {
+            let archive = Archive::default();
+            assert!(
+                archive
+                    .shorten(command, &format!("{marker}\n{rows}"), false)
+                    .await
+                    .is_none()
+            );
+            assert!(archive.files.relock().is_empty());
+        }
+        for marker in [
+            "warning: review\n  continuation",
+            "<<<<<<< HEAD",
+            "CONFLICT (content): x",
+            "UU src/x",
+            "Authorization: Basic Zm9vOmJhcg==",
+            "password=synthetic",
+            &format!("MOMO_SESSION_LEASE={}", "ab".repeat(32)),
+        ] {
+            for raw in [
+                format!("{marker}\n").repeat(400),
+                serde_json::to_string_pretty(&vec![marker; 400]).unwrap(),
+            ] {
+                for command in ["curl https://example.test", "cat file", "cargo check"] {
+                    let archive = Archive::default();
+                    for _ in 0..2 {
+                        assert!(
+                            archive.shorten(command, &raw, false).await.is_none(),
+                            "{command}: {marker}"
+                        );
+                    }
+                    assert!(archive.files.relock().is_empty(), "{command}: {marker}");
+                }
+            }
+        }
+    }
+
     async fn assert_full_read(archive: &Archive, id: &str, raw: &str) {
         let args = json!({"id":id,"start_line":1,"end_line":raw.lines().count()});
         assert_eq!(archive.call(&args).await.as_deref(), Some(raw));
@@ -1009,8 +1336,8 @@ mod tests {
     async fn lookup_repeats_and_explicit_queries_preserve_first_and_changed_reads() {
         let raw = format!(
             "{}needle here\n{}",
-            "row\n".repeat(1400),
-            "end\n".repeat(1200)
+            "row 1\nrow 2\n".repeat(700),
+            "end 1\nend 2\n".repeat(600)
         );
         for command in [
             "nl -ba file.rs",
@@ -1402,7 +1729,7 @@ mod tests {
             } else {
                 "cargo test"
             };
-            let raw = format!("log {i}\n{}", "some output\n".repeat(500));
+            let raw = format!("log {i}\n{}", "some output\nother output\n".repeat(250));
             let args = json!({"command":command,"result":{"exit_code":0,"output":raw}});
             if i == 1 {
                 assert!(archive.call(&args).await.is_none());
@@ -1423,7 +1750,8 @@ mod tests {
                     } else {
                         ["cat file", "rg term src", "grep word file"][j % 3]
                     };
-                    let output = format!("file {i} {j}\n{}", "source line\n".repeat(400));
+                    let output =
+                        format!("file {i} {j}\n{}", "source line\nnext line\n".repeat(200));
                     assert!(
                         archive
                             .call(
@@ -1517,7 +1845,7 @@ mod tests {
     #[tokio::test]
     async fn search_and_file_repeats_never_hide_the_first_review_or_changed_text() {
         let archive = Archive::default();
-        let raw = "source line\n".repeat(500);
+        let raw = "source line\nnext line\n".repeat(250);
         for command in ["rg -n foo src", "cat src/file.rs", "git diff"] {
             assert!(archive.shorten(command, &raw, false).await.is_none());
             let changed = format!("{raw}changed\n");
@@ -1537,7 +1865,7 @@ mod tests {
     #[tokio::test]
     async fn stats_count_submitted_successes_and_charge_rereads_separately() {
         let archive = Archive::default();
-        let raw = "가🐾 private content\n".repeat(300);
+        let raw = "가🐾 private content\nother content\n".repeat(150);
         let args =
             json!({"command":"grep needle private-path","result":{"exit_code":0,"output":raw}});
         let stats = json!({"stats":true});
@@ -2149,7 +2477,7 @@ mod tests {
         let archive = Archive::default();
         let raw = format!(
             "zero\r\nA\x1b[32m.b\x1b[0m\r\nsecond\r\nthird\r\nAxb\r\na.b\r\n{}",
-            "한글 🐈\n".repeat(5000)
+            "한글 🐈\n한글 🐾\n".repeat(2500)
         );
         assert!(archive.shorten("rg needle", &raw, false).await.is_none());
         let repeat = archive.shorten("rg needle", &raw, false).await.unwrap();
