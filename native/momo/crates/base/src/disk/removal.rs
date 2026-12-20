@@ -711,9 +711,12 @@ async fn remove(git: &Git, request: &Request, protect: Protect) -> Result<Remove
     let flags: &[&str] = if force { &["--force"] } else { &[] };
     // Keep Git's last check even if the repository hides untracked files.
     let env: &[(&str, &str)] = &[
-        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_COUNT", "2"),
         ("GIT_CONFIG_KEY_0", "status.showUntrackedFiles"),
         ("GIT_CONFIG_VALUE_0", "all"),
+        // Git for Windows must also reach deep ignored output while unlinking the tree.
+        ("GIT_CONFIG_KEY_1", "core.longpaths"),
+        ("GIT_CONFIG_VALUE_1", "true"),
     ];
     let output = crate::git::worktree::git_remove(
         git,
@@ -1390,19 +1393,82 @@ pub mod tests {
         let root = tempfile::tempdir().unwrap();
         let branch = "momo/agent/fresh";
         let (repo, wt) = repo_with(root.path(), "worker", branch);
-        std::fs::write(repo.join(".git/info/exclude"), ".cache/\ntarget/\n").unwrap();
-        for name in [".cache", "target", "node_modules"] {
+        std::fs::write(
+            repo.join(".git/info/exclude"),
+            ".cache/\ntarget/\nbuild/\n.godot/\n",
+        )
+        .unwrap();
+        for name in [".cache", "target", "node_modules", "build", ".godot"] {
             std::fs::create_dir(wt.join(name)).unwrap();
             std::fs::write(wt.join(name).join("output"), "generated").unwrap();
         }
+        // Exceed MAX_PATH under an ignored folder, including with Git for Windows defaults.
+        let deep = wt.join(".godot").join("imported/".repeat(35));
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("output"), "generated").unwrap();
         let tree = WorktreeRef {
             path: s(&wt),
             branch: branch.into(),
             base_cwd: s(&repo),
         };
+        std::fs::write(wt.join("not-ignored"), "mine").unwrap();
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        std::fs::remove_file(wt.join("not-ignored")).unwrap();
         assert!(retire_worker(&git(), &tree, None).await.unwrap().is_some());
         assert!(!wt.exists());
         assert!(run(&repo, &["branch", "--list", branch]).is_empty());
+    }
+
+    #[tokio::test]
+    async fn worker_cleanup_after_another_session_squashes_the_whole_patch() {
+        use crate::git::branches::{Removal, WorktreeRef, retire_worker};
+        let root = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/squash";
+        let (repo, wt) = repo_with(root.path(), "worker", branch);
+        let tree = WorktreeRef {
+            path: s(&wt),
+            branch: branch.into(),
+            base_cwd: s(&repo),
+        };
+        commit(&wt, "feature", "first");
+        commit(&wt, "other", "second");
+        commit(&repo, "unrelated", "base moved");
+        commit(&repo, "feature", "first");
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        commit(&repo, "other", "second");
+        run(&wt, &["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(wt.join("pending"), "mine").unwrap();
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        std::fs::remove_file(wt.join("pending")).unwrap();
+        let tip = run(&wt, &["rev-parse", "HEAD"]);
+        let removed = retire_worker(&git(), &tree, None).await.unwrap().unwrap();
+        assert_eq!(removed.removal, Removal::BranchKept);
+        assert_eq!(run(&repo, &["rev-parse", branch]), tip);
+        assert!(!wt.exists());
+    }
+
+    #[tokio::test]
+    async fn worker_cleanup_on_default_after_parent_switches_branches() {
+        use crate::git::branches::{WorktreeRef, retire_worker};
+        let root = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/merged";
+        let (repo, wt) = repo_with(root.path(), "worker", branch);
+        let tree = WorktreeRef {
+            path: s(&wt),
+            branch: branch.into(),
+            base_cwd: s(&repo),
+        };
+        run(&repo, &["branch", "unrelated"]);
+        run(
+            &wt,
+            &["commit", "--allow-empty", "-qm", "unmerged metadata"],
+        );
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_none());
+        commit(&wt, "feature", "landed");
+        run(&repo, &["merge", "--ff-only", branch]);
+        run(&repo, &["switch", "unrelated"]);
+        assert!(retire_worker(&git(), &tree, None).await.unwrap().is_some());
+        assert!(!wt.exists());
     }
 
     /// Review row 13: what lands between the judging and git's removal keeps the workspace, re-proven as the last step

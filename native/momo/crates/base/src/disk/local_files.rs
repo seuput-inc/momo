@@ -47,6 +47,7 @@ const REGENERABLE_CACHE_DIRS: &[&str] = &[
     "coverage",
     ".nyc_output",
     "build",
+    ".godot",
 ];
 
 /// Ignored cache files that tools regenerate on the next run.
