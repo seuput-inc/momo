@@ -194,6 +194,10 @@ pub fn verify_no_symlink_escape(user_data: &Path, target: &Path) -> Result<PathB
                         "refusing to follow symlink inside managed accounts directory".to_owned(),
                     );
                 }
+                // Windows can report NotFound for a child of a file. Only the leaf may be a file.
+                if !meta.is_dir() && cur != target {
+                    return Err("managed account path parent is not a directory".to_owned());
+                }
                 deepest_existing = Some(cur.clone());
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
