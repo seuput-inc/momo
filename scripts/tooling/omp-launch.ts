@@ -14,6 +14,7 @@ export const SESSION_OWNED_ENV = session
 	.filter(Boolean)
 	.map(item => {
 		if (item === "crate::procs::SESSION_TAG_ENV") return "MOMO_SESSION_TAG";
+		if (item === "crate::agent::worker_scratch::ENV") return "MOMO_SCRATCH_DIR";
 		if (item === "GH_GUARD_ENV") return GH_GUARD_ENV;
 		return JSON.parse(item) as string;
 	});
