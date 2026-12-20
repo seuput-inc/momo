@@ -4302,6 +4302,83 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn large_workspace_lookups_send_previews_and_support_exact_rereads() {
+        let ws = tempfile::tempdir().unwrap();
+        let file = format!("{}\n", "한".repeat(341)).repeat(256);
+        std::fs::write(ws.path().join("large"), &file).unwrap();
+        let mut hits = String::new();
+        for path in ["a.txt", "b.txt"] {
+            let mut contents = String::new();
+            for line in 1..=128 {
+                let prefix = format!("{path}:{line}:");
+                let row = format!("hit {}\n", ".".repeat(1024 - prefix.len() - 5));
+                contents.push_str(&row);
+                hits.push_str(&prefix);
+                hits.push_str(&row);
+            }
+            std::fs::write(ws.path().join(path), contents).unwrap();
+        }
+        assert_eq!((file.len(), hits.len()), (256 * 1024, 256 * 1024));
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            scripted_round(&[
+                ("file", "read_file", r#"{"path":"large"}"#),
+                ("search", "grep", r#"{"pattern":"^hit","glob":"*.txt"}"#),
+            ]),
+            scripted_round(&[
+                (
+                    "lines",
+                    "read_file",
+                    r#"{"path":"large","start_line":221,"end_line":256}"#,
+                ),
+                (
+                    "last",
+                    "grep",
+                    r#"{"pattern":"^hit","glob":"*.txt","start_match":256,"max_results":1}"#,
+                ),
+            ]),
+            scripted_round(&[]),
+        ]));
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(ws.path())),
+        )
+        .with_api_key("test")
+        .with_transport(transport.clone());
+        let mut spec = SessionSpec::new("previews", ws.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        send_text(&adapter, &session, "inspect").await;
+        let events = finished_turn(session.events_mut().unwrap()).await;
+        let sizes = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ToolCallFinished {
+                    output: Some(output),
+                    is_error: false,
+                    ..
+                } => Some(output.len()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        eprintln!("tool bytes: {sizes:?}");
+        let requests = transport.captured();
+        let results = &requests[1].body["messages"][2]["content"];
+        let read = results[0]["content"].as_str().unwrap();
+        let grep = results[1]["content"].as_str().unwrap();
+        eprintln!("model bytes: read_file={} grep={}", read.len(), grep.len());
+        assert_eq!(&sizes[..2], &[read.len(), grep.len()]);
+        assert!(read.len() < 2048 && read.starts_with(&file[..1024]));
+        assert!(read.contains("256 lines") && read.contains("262144 bytes"));
+        assert!(read.contains("start_line") && read.contains("end_line"));
+        assert!(grep.len() < 2048 && grep.starts_with(&hits[..1024]));
+        assert!(grep.contains("256 matches") && grep.contains("2 files"));
+        assert!(grep.contains("path") && grep.contains("glob") && grep.contains("start_match"));
+        let rereads = &requests[2].body["messages"][4]["content"];
+        assert_eq!(rereads[0]["content"], &file[220 * 1024..]);
+        assert_eq!(rereads[1]["content"], &hits[255 * 1024..]);
+    }
+
+    #[tokio::test]
     async fn tool_output_only_shortens_success_in_the_model_request() {
         struct Log;
         impl ToolExecutor for Log {

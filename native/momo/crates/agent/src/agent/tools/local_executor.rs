@@ -32,6 +32,9 @@ pub const DEFAULT_MAX_LIST_ENTRIES: usize = 500;
 pub const DEFAULT_MAX_COMMAND_OUTPUT_BYTES: usize = 128 * 1024;
 pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 300;
 const MAX_COMMAND_TIMEOUT_SECS: u64 = 600;
+const PREVIEW_THRESHOLD: usize = 16 * 1024;
+// Leave space for the reread hint below Direct API's 2048-byte pressure pruning.
+const PREVIEW_BYTES: usize = 1792;
 
 /// Resource limits and confinement policy for [`LocalToolExecutor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,12 +88,13 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         "max_results":positive,
     });
     let mut grep = search.clone();
+    grep["start_match"] = positive.clone();
     grep["literal"] = json!({"type":"boolean"});
     grep["glob"] = json!({"type":"string","description":"File filter, e.g. **/*.rs"});
     let mut schemas = vec![
         schema(
             "grep",
-            "UTF-8 search (Rust regex or literal) honoring .gitignore. Returns path:line:text.",
+            "UTF-8 Rust regex or literal, honors .gitignore. path:line:text, 1-based start_match.",
             grep,
             &["pattern"],
         ),
@@ -117,7 +121,7 @@ pub fn builtin_tool_schemas(include_run_command: bool) -> Vec<ToolSchema> {
         ),
         schema(
             "read_file",
-            "Read UTF-8 up to max_bytes. Use grep hits and 1-based start_line/end_line for files or logs.",
+            "UTF-8 up to max_bytes. Large reads preview unless end_line is set. Lines are 1-based.",
             json!({"path":path,"start_line":positive,"end_line":positive,"max_bytes":positive}),
             &["path"],
         ),
@@ -388,7 +392,7 @@ fn exec_read_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolEx
         Err(error) => return tool_err(format!("failed to open `{req_path}`: {error}")),
     };
 
-    read_lines(&file, req_path, args, policy.max_read_bytes)
+    read_lines_inner(&file, req_path, args, policy.max_read_bytes, true)
 }
 
 // The caller either opened a confined workspace file or owns an anonymous
@@ -398,6 +402,17 @@ pub(in crate::agent) fn read_lines(
     req_path: &str,
     args: &Value,
     limit: usize,
+) -> ToolExecutionResult {
+    // Archive reads already have their own preview and range policy.
+    read_lines_inner(file, req_path, args, limit, false)
+}
+
+fn read_lines_inner(
+    file: &File,
+    req_path: &str,
+    args: &Value,
+    limit: usize,
+    preview: bool,
 ) -> ToolExecutionResult {
     let start_line = arg_usize(args, "start_line").unwrap_or(1).max(1);
     let end_line = arg_usize(args, "end_line");
@@ -417,13 +432,14 @@ pub(in crate::agent) fn read_lines(
     let mut out = String::new();
     let mut line_buf = String::new();
     let mut line_no = 0usize;
+    let mut bytes = 0u64;
     let mut truncated = false;
 
     loop {
         line_buf.clear();
         match reader.read_line(&mut line_buf) {
             Ok(0) => break,
-            Ok(_) => {}
+            Ok(n) => bytes += n as u64,
             Err(error) => return tool_err(format!("failed reading `{req_path}`: {error}")),
         }
         line_no += 1;
@@ -443,25 +459,34 @@ pub(in crate::agent) fn read_lines(
         if line_buf.len() <= remaining {
             out.push_str(&line_buf);
         } else {
-            let cut = floor_char_boundary(&line_buf, remaining);
+            let cut = line_buf.floor_char_boundary(remaining);
             out.push_str(&line_buf[..cut]);
             truncated = true;
             break;
         }
     }
 
+    if preview && end_line.is_none() && out.len() > PREVIEW_THRESHOLD {
+        // Do not scan beyond the old read limit just to count the rest of a large file.
+        let size = if truncated {
+            file.metadata().map_or(bytes, |m| m.len().max(bytes))
+        } else {
+            bytes
+        };
+        let qualifier = if truncated { "at least " } else { "" };
+        out.truncate(out.floor_char_boundary(PREVIEW_BYTES));
+        let next = start_line + out.bytes().filter(|&b| b == b'\n').count();
+        if let Some(last) = out.rfind('\n') {
+            out.truncate(last + 1);
+        }
+        out.push_str(&format!(
+            "\n[Preview. File has {qualifier}{line_no} lines, {size} bytes. Continue with read_file on the same path, start_line={next} and end_line={next} or higher.]"
+        ));
+    }
     if truncated {
         out.push_str(&format!("\n[truncated at {max_bytes} bytes]"));
     }
     tool_ok(out)
-}
-
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-    while index > 0 && !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    index
 }
 
 fn exec_write_file(root: &Path, args: &Value, policy: &LocalToolPolicy) -> ToolExecutionResult {
@@ -707,6 +732,7 @@ fn exec_search(
         .min(policy.max_list_entries);
     let mut out = String::new();
     let mut count = 0;
+    let mut preview = (0, 0);
     let mut append = |line: &str| {
         if count >= limit || out.len() + line.len() + 1 > policy.max_read_bytes {
             return false;
@@ -714,8 +740,15 @@ fn exec_search(
         count += 1;
         out.push_str(line);
         out.push('\n');
+        if out.len() <= PREVIEW_BYTES {
+            preview = (count, out.len());
+        }
         true
     };
+    let start_match = arg_usize(args, "start_match");
+    let start = start_match.unwrap_or(1).max(1);
+    let mut skip = start - 1;
+    let mut files = 0;
     let mut truncated = false;
     let walk = ignore::WalkBuilder::new(&target)
         .require_git(false)
@@ -746,6 +779,7 @@ fn exec_search(
         };
         let mut file = BufReader::new(File::open(entry.path()).map_err(|e| e.to_string())?);
         let mut line = Vec::new();
+        let mut matched = false;
         for number in 1usize.. {
             if cancel.try_recv() != Err(tokio::sync::oneshot::error::TryRecvError::Empty) {
                 break 'files;
@@ -762,11 +796,37 @@ fn exec_search(
                 break;
             };
             let text = text.trim_end_matches(['\r', '\n']);
-            if regex.is_match(text) && !append(&format!("{display}:{number}:{text}")) {
+            if !regex.is_match(text) {
+                continue;
+            }
+            if skip > 0 {
+                skip -= 1;
+                continue;
+            }
+            if !append(&format!("{display}:{number}:{text}")) {
                 truncated = true;
                 break 'files;
             }
+            if !matched {
+                files += 1;
+                matched = true;
+            }
         }
+    }
+    // Page the same sorted walk, without storing potentially private search output.
+    // A single explicitly requested hit can exceed the preview budget.
+    let exact = start_match.is_some() && limit == 1;
+    if !glob && !exact && out.len() > PREVIEW_THRESHOLD {
+        let (shown, end) = preview;
+        out.truncate(if shown == 0 {
+            out.floor_char_boundary(PREVIEW_BYTES)
+        } else {
+            end
+        });
+        let next = start + shown;
+        out.push_str(&format!(
+            "\n[Preview. Collected {count} matches in {files} files. Narrow with path/glob or repeat grep with start_match={next}. Add max_results=1 for one full hit.]"
+        ));
     }
     if truncated {
         out.push_str("[truncated]");
@@ -1173,7 +1233,11 @@ mod tests {
         let tools = builtin_tool_schemas(true);
         assert_eq!(builtin_tool_schemas(false), tools[..7]);
         let contracts = [
-            ("grep", "pattern", "path max_results literal glob"),
+            (
+                "grep",
+                "pattern",
+                "path max_results literal glob start_match",
+            ),
             ("glob", "pattern", "path max_results"),
             ("edit_file", "path old_string new_string", "replace_all"),
             ("apply_patch", "path patch", ""),
@@ -1207,7 +1271,8 @@ mod tests {
                     "timeout_ms" => {
                         json!({"type":"integer","minimum":1,"maximum":600000,"default":300000})
                     }
-                    "start_line" | "end_line" | "max_bytes" | "max_entries" | "max_results" => {
+                    "start_line" | "end_line" | "max_bytes" | "max_entries" | "max_results"
+                    | "start_match" => {
                         json!({"type":"integer","minimum":1})
                     }
                     _ => json!({"type":"string"}),
@@ -1304,6 +1369,59 @@ mod tests {
             .unwrap(),
             "a\r\nc\r\n"
         );
+    }
+
+    #[tokio::test]
+    async fn large_workspace_lookups_keep_ranges_byte_caps_and_utf8() {
+        let ws = tempfile::tempdir().unwrap();
+        let path = ws.path().join("data");
+        let executor = LocalToolExecutor::with_root(ws.path());
+        let read = |args| executor.execute(invoke(ws.path(), "read_file", args));
+        let small = "한글\r\n".repeat(2048);
+        assert_eq!(small.len(), 16 * 1024);
+        fs::write(&path, &small).unwrap();
+        assert_eq!(read(json!({"path":"data"})).await.unwrap().output, small);
+
+        let long = "한".repeat(10000);
+        fs::write(&path, format!("first\n{long}")).unwrap();
+        let preview = read(json!({"path":"data","start_line":2})).await.unwrap();
+        assert!(preview.output.len() < 16 * 1024);
+        assert!(preview.output.starts_with("한") && !preview.output.contains('�'));
+        assert!(preview.output.contains("2 lines") && preview.output.contains("30006 bytes"));
+        assert!(preview.output.contains("start_line=2"));
+        let range = json!({"path":"data","start_line":2,"end_line":2});
+        assert_eq!(read(range).await.unwrap().output, long);
+        let capped = read(json!({"path":"data","start_line":2,"max_bytes":5}))
+            .await
+            .unwrap();
+        assert_eq!(capped.output, "한\n[truncated at 5 bytes]");
+        let bad = read(json!({"path":"data","start_line":2,"end_line":1}))
+            .await
+            .unwrap();
+        assert!(bad.is_error);
+        assert_eq!(bad.output, "end_line (1) must be >= start_line (2)");
+        fs::write(&path, [small.as_bytes(), b"\n\xff"].concat()).unwrap();
+        assert!(read(json!({"path":"data"})).await.unwrap().is_error);
+    }
+
+    #[tokio::test]
+    async fn large_workspace_lookups_can_reread_a_single_long_match_without_archiving() {
+        let ws = tempfile::tempdir().unwrap();
+        let line = format!("{} Authorization: Basic dGVzdDp0ZXN0", "한".repeat(10000));
+        fs::write(ws.path().join("data"), format!("{line}\n한\n")).unwrap();
+        let executor = LocalToolExecutor::with_root(ws.path());
+        let grep = |args| executor.execute(invoke(ws.path(), "grep", args));
+        let preview = grep(json!({"pattern":"한","max_results":1}))
+            .await
+            .unwrap()
+            .output;
+        assert!(preview.starts_with("data:1:한") && preview.len() < 16 * 1024);
+        assert!(preview.contains("start_match=1") && preview.contains("[truncated]"));
+        assert!(!preview.contains("momo-output://") && !preview.contains("Authorization"));
+        let exact = grep(json!({"pattern":"한","start_match":1,"max_results":1}))
+            .await
+            .unwrap();
+        assert_eq!(exact.output, format!("data:1:{line}\n[truncated]"));
     }
 
     #[tokio::test]
