@@ -6,10 +6,10 @@
 export type HomeWork = "review" | "reviewing" | "running";
 
 /**
- * The groups a bot Home lists its items in (the owner's request, #323, after #234): needs you, ready to review and
- * merge, a worker at work, in progress without one, waiting, planned, then closed (done and canceled as one group).
+ * A bot Home lists items in this order (#899): needs you, running workers, other work in progress, items awaiting
+ * or under review, waiting, planned, then closed (done and canceled together).
  */
-const GROUPS = ["needs_you", "review", "running", "working", "waiting", "planned", "closed"] as const;
+const GROUPS = ["needs_you", "running", "working", "review", "waiting", "planned", "closed"] as const;
 const GROUP_RANK = new Map<string, number>(GROUPS.map((group, index) => [group, index]));
 const CLOSED_RANK = GROUPS.indexOf("closed");
 

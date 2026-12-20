@@ -20,10 +20,10 @@ describe("a bot Home's item order (#323)", () => {
 		).toEqual(["w", "p", "d", "x"]);
 	});
 
-	it("reads in-progress items by their worker: ready to merge, at work, then the ones no worker is at", () => {
+	it("lists running workers first, then other work in progress, then items under or awaiting review (#899)", () => {
 		const work: Record<string, HomeWork> = {
 			"316": "review",
-			"319": "review",
+			"319": "reviewing",
 			"311": "running",
 			"318": "running",
 			"320": "running",
@@ -38,7 +38,7 @@ describe("a bot Home's item order (#323)", () => {
 			row("ask", "needs_you", 400),
 			row("wait", "waiting", 100),
 		];
-		const expected = ["ask", "316", "319", "311", "318", "320", "317", "wait"];
+		const expected = ["ask", "311", "318", "320", "317", "316", "319", "wait"];
 		expect(ids(homeItemOrder(rows, item => work[item.id]))).toEqual(expected);
 		expect(ids(homeItemOrder([...rows].reverse(), item => work[item.id]))).toEqual(expected);
 	});
@@ -46,7 +46,7 @@ describe("a bot Home's item order (#323)", () => {
 	it("ranks a waiting or planned item a worker took with the ones at work, and never moves needs you or a closed one", () => {
 		expect(homeItemRank("planned", "running")).toBe(homeItemRank("working", "running"));
 		expect(homeItemRank("waiting", "review")).toBe(homeItemRank("working", "review"));
-		expect(homeItemRank("working", "review")).toBeLessThan(homeItemRank("working", "running"));
+		expect(homeItemRank("working")).toBeLessThan(homeItemRank("working", "review"));
 		expect(homeItemRank("working", "reviewing")).toBe(homeItemRank("working", "review"));
 		expect(homeItemRank("working", "running")).toBeLessThan(homeItemRank("working"));
 		expect(homeItemRank("needs_you", "running")).toBe(homeItemRank("needs_you"));

@@ -6,8 +6,8 @@
  * - Needs you (N): its items waiting on the owner's answer, one line each (attention mark, number, the question's first line);
  *   left out while nothing waits. A question opens its card over the chat's composer (`BotQuestionsDock`, one question
  *   at a time, its quick replies in full and Reply yourself); an item without one opens in place.
- * - Items (`할일목록` in Korean): open items by state, then by number (`homeItemOrder`, #323: ready to review and
- *   merge, a worker at work, in progress without one, waiting, planned), any active unlinked worker
+ * - Items (`할일목록` in Korean): open items by state, then by number (`homeItemOrder`, #899: running workers,
+ *   other work in progress, items awaiting or under review, waiting, planned), any active unlinked worker
  *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated;
  *   so does a session that reviews an item's branch, #762: the row says Reviewing and what the reviewer does),
  *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76), the latest

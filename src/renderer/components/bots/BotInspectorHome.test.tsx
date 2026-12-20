@@ -880,6 +880,11 @@ describe("the bot Home's operations", () => {
 });
 
 describe("the bot Home's items in progress (#79)", () => {
+	const openItemIds = () =>
+		[...document.querySelectorAll("[data-inspector-open-item]")].map(row =>
+			row.getAttribute("data-inspector-open-item"),
+		);
+
 	const runner = {
 		session: "/s/run.jsonl",
 		title: "Before starting, reset to dev",
@@ -1323,11 +1328,7 @@ describe("the bot Home's items in progress (#79)", () => {
 			expect(text("elapsed")).toBe("3m 14s");
 			expect(line?.querySelector("[data-particles]")).not.toBeNull();
 			// Reviewing is a step of the same stage: the row stays among the ones waiting for their merge.
-			const order = () =>
-				[...document.querySelectorAll("[data-inspector-open-item]")].map(entry =>
-					entry.getAttribute("data-inspector-open-item"),
-				);
-			expect(order()).toEqual([built.id, merge.id, planned.id]);
+			expect(openItemIds()).toEqual([built.id, merge.id, planned.id]);
 
 			// Its actions reach the reviewer, not the worker that finished.
 			await act(async () => {
@@ -1348,7 +1349,7 @@ describe("the bot Home's items in progress (#79)", () => {
 				);
 				expect(document.querySelector("[data-inspector-item-elapsed], [data-particles]")).toBeNull();
 				expect(document.querySelector("[data-bot-worker]")).toBeNull();
-				expect(order()).toEqual([built.id, merge.id, planned.id]);
+				expect(openItemIds()).toEqual([built.id, merge.id, planned.id]);
 			}
 		},
 	);
@@ -1872,7 +1873,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		}
 	});
 
-	it("keeps one state together: ready to merge, a worker at work, in progress without one, waiting, planned, then done by the latest (#323)", async () => {
+	it("groups running workers, other work in progress, review, waiting, planned, then the latest done items (#323, #899)", async () => {
 		const stamp = (minute: number) => new Date(Date.parse(AT) + minute * 60_000).toISOString();
 		const session = (id: string) => `/s/${id}.jsonl`;
 		const work = (id: string, number: number, status: Item["status"] = "working") =>
@@ -1926,14 +1927,14 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(
 			rows.map(row => row.getAttribute("data-inspector-open-item") ?? row.getAttribute("data-inspector-done-item")),
 		).toEqual([
-			"review-316",
-			"review-319",
 			"run-311",
 			"run-313",
 			"run-318",
 			"run-320",
 			"idle-312",
 			"lead-317",
+			"review-316",
+			"review-319",
 			"wait-321",
 			"plan-322",
 			// Done at the same time: the higher number first.
@@ -1941,8 +1942,8 @@ describe("the bot Home's items in progress (#79)", () => {
 			"done-310",
 			"done-314",
 		]);
-		expect(rows.slice(0, 2).map(row => row.getAttribute("data-inspector-item-state"))).toEqual(["review", "review"]);
-		// A worker that finishes moves its row up to the ones waiting for their merge; the rest keep their places.
+		expect(rows.slice(6, 8).map(row => row.getAttribute("data-inspector-item-state"))).toEqual(["review", "review"]);
+		// When a worker finishes, its row moves down into the review group in number order.
 		await show(
 			{
 				...owner,
@@ -1952,11 +1953,18 @@ describe("the bot Home's items in progress (#79)", () => {
 			},
 			items,
 		);
-		expect(
-			[...globalThis.document.querySelectorAll("[data-inspector-items] [data-inspector-open-item]")]
-				.slice(0, 6)
-				.map(row => row.getAttribute("data-inspector-open-item")),
-		).toEqual(["review-316", "run-318", "review-319", "run-311", "run-313", "run-320"]);
+		expect(openItemIds()).toEqual([
+			"run-311",
+			"run-313",
+			"run-320",
+			"idle-312",
+			"lead-317",
+			"review-316",
+			"run-318",
+			"review-319",
+			"wait-321",
+			"plan-322",
+		]);
 	});
 
 	it("counts from the item's last move and says Working… while no worker is linked, and offers no worker action", async () => {
@@ -1980,30 +1988,29 @@ describe("the bot Home's items in progress (#79)", () => {
 		async ({ device, sheet }) => {
 			const owner: Bot = { ...bot, device, workers: [{ ...runner, branch: null, state: "idle" }] };
 			const idle = { ...linked, links: [{ kind: "session", ref: runner.session, state: "done" }] } satisfies Item;
-			const earlier = item("earlier", 1, {});
+			const inProgress = item("in-progress", 9, {});
 			const row = await show(
 				owner,
-				[idle, earlier, waiting, asking].map(it => ({ ...it, device })),
+				[idle, inProgress, waiting, asking].map(it => ({ ...it, device })),
 				sheet,
 			);
 			if (sheet) await click('[data-panel-section="items"] [data-row-hit]');
 			const activity = () => row(idle.id)?.querySelector("[data-inspector-item-activity]")?.textContent;
 			expect(activity()).toBe("Idle");
+			expect(openItemIds()).toEqual([idle.id, inProgress.id, waiting.id]);
 			const reported: Item = {
 				...idle,
 				events: [{ id: 1, at: AT, actor: "bot", kind: "worker", state: "done", link: runner.session }],
 			};
 			const feed = projectLegacyItemsV2(
 				{ protocol: 2, action: "itemsFeed" },
-				{ version: "fixture.2", state: { bots: [bot], items: [reported, earlier, waiting, asking] } },
+				{ version: "fixture.2", state: { bots: [bot], items: [reported, inProgress, waiting, asking] } },
 			);
 			if (feed.kind !== "seed") throw new Error("expected an item feed seed");
 			await act(async () =>
 				useBotsStore.setState({ state: { bots: [owner], items: feed.open.map(it => ({ ...it, device })) } }),
 			);
-			expect(document.querySelector("[data-inspector-open-item]")?.getAttribute("data-inspector-open-item")).toBe(
-				idle.id,
-			);
+			expect(openItemIds()).toEqual([inProgress.id, idle.id, waiting.id]);
 			expect(row(idle.id)?.getAttribute("data-inspector-item-state")).toBe("review");
 			expect(activity()).toBe("Worker done · Pending review");
 			expect(row(idle.id)?.querySelector("[data-bot-item-worker-done]")?.textContent).toBe(activity());
