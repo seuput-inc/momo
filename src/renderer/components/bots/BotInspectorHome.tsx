@@ -6,12 +6,12 @@
  * - Needs you (N): its items waiting on the owner's answer, one line each (attention mark, number, the question's first line);
  *   left out while nothing waits. A question opens its card over the chat's composer (`BotQuestionsDock`, one question
  *   at a time, its quick replies in full and Reply yourself); an item without one opens in place.
- * - Items (`할일목록` in Korean): open items by state, then by number (`homeItemOrder`, #323: ready to review and
- *   merge, a worker at work, in progress without one, waiting, planned), any active unlinked worker
+ * - Items (`할일목록` in Korean): open items by state, then by number (`homeItemOrder`, #899: running workers,
+ *   other work in progress, items awaiting or under review, waiting, planned), any active unlinked worker
  *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated;
  *   so does a session that reviews an item's branch, #762: the row says Reviewing and what the reviewer does),
- *   followed by the three latest done items and a foldable scrollable list of earlier done items (#76), the latest
- *   done first. In-progress
+ *   followed by done items in descending number order, with all but the first three folded into a scrollable list (#76).
+ *   In-progress
  *   items render in two lines (#79) from the single host-authoritative live snapshot (`useBotHome`: tool/detail, plan
  *   progress or model, elapsed clock, tokens and output rate) with integrated Open (↗) and Stop (■) actions.
  * - Routines (N): host-authoritative routines (`botHome.routines`, falling back to `useSchedulesOf` on legacy hosts),
@@ -1025,7 +1025,7 @@ export function BotInspectorHome({
 		syncBotFeed(bot.device ?? null, true);
 	}, [bot.device, feedMismatchKey]);
 
-	// The done rows, the latest done first (#323); the three latest show before the fold (#76).
+	// Show the three highest done numbers before the fold (#76, #899).
 	const doneRows = useMemo(() => homeItemOrder(done.rows), [done.rows]);
 	const recentDone = useMemo(() => doneRows.slice(0, RECENT_DONE), [doneRows]);
 	const earlierCount = (done.total ?? doneRows.length) - RECENT_DONE;
@@ -1072,7 +1072,7 @@ export function BotInspectorHome({
 		);
 	};
 	const hasRows = rest.length > 0 || unlinkedWorkers.length > 0 || recentDone.length > 0;
-	// The open items by state and number, plus any active unlinked workers; under them the three latest done, earlier behind one line.
+	// Open items and active unlinked workers sit above the done rows.
 	const itemRows = hasRows ? (
 		<>
 			{(rest.length > 0 || unlinkedWorkers.length > 0) && (

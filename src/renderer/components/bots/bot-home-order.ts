@@ -6,14 +6,14 @@
 export type HomeWork = "review" | "reviewing" | "running";
 
 /**
- * The groups a bot Home lists its items in (the owner's request, #323, after #234): needs you, ready to review and
- * merge, a worker at work, in progress without one, waiting, planned, then closed (done and canceled as one group).
+ * A bot Home lists items in this order (#899): needs you, running workers, other work in progress, items awaiting
+ * or under review, waiting, planned, then closed (done and canceled together).
  */
-const GROUPS = ["needs_you", "review", "running", "working", "waiting", "planned", "closed"] as const;
+const GROUPS = ["needs_you", "running", "working", "review", "waiting", "planned", "closed"] as const;
 const GROUP_RANK = new Map<string, number>(GROUPS.map((group, index) => [group, index]));
 const CLOSED_RANK = GROUPS.indexOf("closed");
 
-type Ordered = { id: string; number: number; status: string; closedAt?: string; updatedAt?: string };
+type Ordered = { id: string; number: number; status: string };
 
 /**
  * The group an item reads in. Needs you and a closed status keep their own whatever a worker does; any other item
@@ -27,22 +27,17 @@ export function homeItemRank(status: string, work?: HomeWork): number {
 	return GROUP_RANK.get(work === "reviewing" ? "review" : (work ?? status)) ?? GROUPS.length;
 }
 
-/** When a closed item closed: its close time, else its last change. */
-const closedTime = (item: Ordered): number => Date.parse(item.closedAt ?? "") || Date.parse(item.updatedAt ?? "") || 0;
-
 const byId = (a: Ordered, b: Ordered): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /**
- * A bot Home's item order (#323): by group first (`homeItemRank`), so one state always reads together. Inside an open
- * group by number, lowest first (the order they were made in), so a row at work never jumps as it works; inside the
- * closed group by close time, latest first, then by number, highest first. The id settles what is still equal, so no
- * two rows swap between renders.
+ * Within each group, sort by number, ascending for open items and descending for closed items (#899).
+ * The id breaks ties so rows keep their places between renders.
  */
 export function compareHomeItems<T extends Ordered>(a: T, b: T, workOf?: (item: T) => HomeWork | undefined): number {
 	const rank = homeItemRank(a.status, workOf?.(a));
 	const group = rank - homeItemRank(b.status, workOf?.(b));
 	if (group !== 0) return group;
-	if (rank === CLOSED_RANK) return closedTime(b) - closedTime(a) || b.number - a.number || byId(a, b);
+	if (rank === CLOSED_RANK) return b.number - a.number || byId(a, b);
 	return a.number - b.number || byId(a, b);
 }
 
