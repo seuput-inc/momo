@@ -535,13 +535,54 @@ fn summary(line: &str) -> bool {
         || line.starts_with("===") && line.contains(" passed")
 }
 
-fn diagnostic(line: &str, kind: Kind) -> bool {
+// Listing tools and Git conflicts can report trouble without a word like
+// "error". Keep these rows even when a chain also contains other producers.
+fn listing_issue(line: &str) -> bool {
+    static ISSUE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?ix)
+                ^(?:find|ls|pwd|git): | \b(?:error|fatal|warn(?:ing)?|panic):
+                | permission\sdenied | no\ssuch\sfile
+                | \bunmerged\s+paths\b | ^unmerged(?:\s|:|$)
+                | ^(?:both\s(?:modified|added|deleted)|(?:added|deleted)\sby\s(?:us|them))\b
+                | ^(?:u\s)?(?:DD|AU|UD|UA|DU|AA|UU)\s",
+        )
+        .expect("listing diagnostics and unmerged status codes")
+    });
+    ISSUE.is_match(line)
+}
+
+// Only a standalone listing identifies these as names. Recognize ls -l,
+// Git's status columns and labels, and bare names or paths. Leave ambiguous
+// messages (especially a diagnostic followed by a colon) to the usual check.
+fn listing_path(line: &str) -> bool {
+    // A blank index or worktree column is significant. "A failure occurred"
+    // lacks the separator after the two columns that "A  failure.ts" has.
+    static STATUS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:[MADRCT][ MADRCT]| [MADRCT]|\?\?|!!|[12]\s[.MADRCT]{2})\s")
+            .expect("Git status columns")
+    });
+    static PATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?x)^(
+                [bcdlps-][rwxStTs-]{9}[@+.]?\s+
+                | (?:modified|deleted|new\sfile|renamed|copied|typechange):\s+
+                | [\w.@+-]+$
+                | (?:[a-zA-Z]:)?[^:\s]*[/\\][^:]*$
+            )",
+        )
+        .expect("listing entry")
+    });
+    STATUS.is_match(line) || PATH.is_match(line.trim_start())
+}
+
+fn diagnostic(raw: &str, kind: Kind) -> bool {
     // Only a standalone log identifies the producer of each line. A chain
     // can include a build diagnostic with a hash-like prefix.
-    if kind == Kind::History && commit_line(line) {
+    if kind == Kind::History && commit_line(raw) {
         return false;
     }
-    let line = line.trim();
+    let line = raw.trim();
     if passing_test(line)
         || (line.starts_with("test result: ok.")
             && line
@@ -549,12 +590,14 @@ fn diagnostic(line: &str, kind: Kind) -> bool {
                 .nth(1)
                 .is_some_and(|s| s.trim() == "0 failed"))
         || (line.starts_with("✓ ") && line.contains(" tests)"))
-        || (kind == Kind::Listing && line.starts_with("-rw"))
     {
         return false;
     }
+    if matches!(kind, Kind::Listing | Kind::Chain) && listing_issue(line) {
+        return true;
+    }
     let lower = line.to_ascii_lowercase();
-    [
+    let marked = [
         "error",
         "warn",
         "stderr",
@@ -575,7 +618,8 @@ fn diagnostic(line: &str, kind: Kind) -> bool {
         "--> ",
     ]
     .iter()
-    .any(|word| lower.contains(word))
+    .any(|word| lower.contains(word));
+    marked && !(kind == Kind::Listing && listing_path(raw.trim_end()))
 }
 
 // Only the preview drops progress and blank rows. Preserve spaces in
@@ -1335,6 +1379,97 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listing_paths_with_diagnostic_words_shorten_and_reread_verbatim() {
+        for (command, paths) in [
+            (
+                "find src -maxdepth 3",
+                "src/renderer/components/common/PanelErrorBoundary.tsx\nsrc/shared/preload-failure.ts\nsrc/lib/toastError\n",
+            ),
+            (
+                "ls",
+                "error.ts\nwarning.ts\npanic-handler\nerrors\nwarning\n",
+            ),
+            (
+                "ls -la",
+                "drwxr-xr-x  2 user staff 64 Dec 20 12:00 errors\n",
+            ),
+            ("pwd", "/project/failing-tests\nC:\\project\\error logs\n"),
+            (
+                "git status --short",
+                " M src/error.ts\n?? error-log.txt\nM  src/old warning.ts\n",
+            ),
+            (
+                "git status --porcelain",
+                " M src/error.ts\nA  src/error.ts\n?? error.log\n!! warn.log\n",
+            ),
+            (
+                "git status --porcelain=v2",
+                "1 .M N... 100644 100644 100644 abc def src/error.ts\n",
+            ),
+            ("git status", "\tmodified:   src/warning.ts\n"),
+        ] {
+            let archive = Archive::default();
+            let raw = paths.repeat(MIN_BYTES / paths.len() + 1);
+            let args = json!({"command":command,"result":{"exit_code":0,"output":raw}});
+            let short = archive.call(&args).await.expect(command);
+            assert!(
+                short.len() < raw.len() && short.contains(paths.trim_end()),
+                "{command}"
+            );
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
+        }
+    }
+
+    #[tokio::test]
+    async fn listing_diagnostics_and_conflicts_keep_the_full_output_on_repeats() {
+        let archive = Archive::default();
+        let paths = "src/renderer/components/common/file.ts\n".repeat(60);
+        for (command, issue) in [
+            ("find src", "find: src/private: Permission denied"),
+            ("find src", "find: unknown predicate"),
+            ("ls", "ls: missing: No such file or directory"),
+            ("ls", "ls: cannot access 'src'"),
+            ("pwd", "pwd: cannot determine current directory"),
+            ("ls", "Permission denied"),
+            ("find src", "No such file or directory"),
+            ("git status", "git: unable to read index"),
+            ("git status", "fatal: not a git repository"),
+            ("git status", "error: unable to read tree"),
+            ("git status --short", "A failure occurred"),
+            ("git status --porcelain", "A fatal error occurred"),
+            ("ls", "! error occurred"),
+            ("find src", "? warning"),
+            ("ls", "⚠ unusual permissions"),
+            ("find src", "src/x.ts:7: error: bad input"),
+            (
+                "git status",
+                "\x1b[33mwarning:\x1b[0m unable to access file",
+            ),
+            ("git status", "Unmerged paths:"),
+            ("git status", "\tboth modified:   src/index.ts"),
+            ("git status --short", "UU src/index.ts"),
+            (
+                "git status --porcelain=v2",
+                "u AA N... 100644 100644 100644",
+            ),
+            ("ls", "password=synthetic"),
+            ("ls && cargo test", "src/error.ts"),
+            ("git status && cargo build", "warning: unused import"),
+            ("find src && cargo check", "find: unknown predicate"),
+        ] {
+            let raw = format!("{paths}{issue}\n{paths}");
+            for _ in 0..2 {
+                assert!(
+                    archive.shorten(command, &raw, false).await.is_none(),
+                    "{issue}"
+                );
+            }
+        }
+        assert!(archive.files.relock().is_empty());
+    }
+
+    #[tokio::test]
     async fn regression_status_verbose_abbreviations_keep_the_first_output() {
         let raw = "modified: path/to/file\n".repeat(200);
         for flag in ["--v", "--ve", "--ver", "--verb", "--verbose", "-vv"] {
@@ -1370,6 +1505,8 @@ mod tests {
                 assert!(archive.shorten(command, &changed, false).await.is_none());
                 let repeat = archive.shorten(command, &raw, false).await.unwrap();
                 assert!(repeat.contains("Same output"));
+                let id = archive.files.relock().front().unwrap().id.clone();
+                assert_eq!(archive.call(&json!({"id":id})).await.unwrap(), raw);
             }
         }
     }
