@@ -222,14 +222,18 @@ function bashExcerpt(
 	seen: Set<string>,
 	input: Record<string, unknown>,
 	details: unknown,
-	text: string,
+	resultText: string,
 ): string | undefined {
+	if (typeof input.command !== "string" || input.name || input.async) return undefined;
+	const info = record(details);
+	// Stock tools/bash.ts appends a separate duration paragraph on slow runs. Only split
+	// that marked suffix: the command itself may print "[took ...s]" or end in blank lines.
+	const timing = info.wallTimeNoticeEmitted === true ? (resultText.match(/\n\n\[took \d+\.\d{2}s\]$/)?.[0] ?? "") : "";
+	const text = timing ? resultText.slice(0, -timing.length) : resultText;
 	const bytes = Buffer.byteLength(text);
-	if (bytes <= 4096 || bytes > 50 * 1024 || typeof input.command !== "string" || input.name || input.async)
-		return undefined;
+	if (bytes <= 4096 || bytes > 50 * 1024) return undefined;
 	const producer = bashProducer(input.command);
 	if (!producer || alreadyShortened(details, text)) return undefined;
-	const info = record(details);
 	for (const data of [info, record(info.meta)]) {
 		if (
 			data.minimized ||
@@ -270,15 +274,15 @@ function bashExcerpt(
 	seen.add(key);
 	if (seen.size > 64) seen.delete(seen.values().next().value!);
 	const count = `${rows.length} line${rows.length === 1 ? "" : "s"}`;
-	if (repeated) return `[Same output as earlier in this session; ${count}]`;
+	if (repeated) return `[Same output as earlier in this session; ${count}]${timing}`;
 	if (!["find", "ls", "status", "log"].includes(producer)) return undefined;
 
 	const notice = `[Momo excerpt of ${count}, ${bytes} bytes. Narrow the path, range or pattern.]\n`;
-	const budget = EXCERPT_BYTES - Buffer.byteLength(notice);
+	const budget = EXCERPT_BYTES - Buffer.byteLength(notice + timing);
 	const output = Buffer.from(text);
 	const end = output.lastIndexOf("\n", Math.floor(budget / 2) - 1) + 1;
 	const start = output.indexOf("\n", bytes - (budget - end) - 1);
-	return output.toString("utf8", 0, end) + notice + (start < 0 ? "" : output.toString("utf8", start + 1));
+	return output.toString("utf8", 0, end) + notice + (start < 0 ? "" : output.toString("utf8", start + 1)) + timing;
 }
 
 /**

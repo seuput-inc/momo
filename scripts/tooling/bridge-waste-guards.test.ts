@@ -82,6 +82,36 @@ describe("bash output left whole by stock", () => {
 		expect(result(bash("cat a"))).toBeUndefined();
 	});
 
+	it("compares the exact bash body and preserves stock's current duration on repeats", () => {
+		const { result } = hooks();
+		const timed = (body: string, seconds: string) => ({
+			...bash("cat a", `${body}\n\n[took ${seconds}s]`),
+			details: { wallTimeNoticeEmitted: true, wallTimeMs: Number(seconds) * 1000 },
+		});
+		const repeat = "[Same output as earlier in this session; 300 lines]";
+		expect(result(timed(rows, "1.22"))).toBeUndefined();
+		expect(result(bash("cat a"))?.content[0].text).toBe(repeat);
+		expect(result(timed(rows, "2.50"))?.content[0].text).toBe(`${repeat}\n\n[took 2.50s]`);
+		expect(result(timed(rows.trimEnd(), "2.50"))).toBeUndefined();
+		// A command can print the same footer itself, even when stock adds one too.
+		const printed = `${rows}\n\n[took 1.22s]`;
+		expect(result(bash("cat a", printed))).toBeUndefined();
+		expect(result(timed(printed, "3.00"))?.content[0].text).toContain("303 lines]");
+	});
+
+	it("budgets the duration separately from the listing it describes", () => {
+		const { result } = hooks();
+		const timing = "\n\n[took 1.23s]";
+		const listing = result({
+			...bash("ls", rows + timing),
+			details: { wallTimeNoticeEmitted: true, wallTimeMs: 1234 },
+		}).content[0].text;
+		expect(listing).toContain(`[Momo excerpt of 300 lines, ${Buffer.byteLength(rows)} bytes.`);
+		expect(listing.endsWith(timing)).toBe(true);
+		expect(Buffer.byteLength(listing)).toBeLessThanOrEqual(1792);
+		expect(result(bash("ls"))?.content[0].text).toContain("Same output");
+	});
+
 	it.each(["session_compact", "session_clear", "auto_compaction_end"])(
 		"delivers the full read again after %s removes earlier context",
 		type => {
