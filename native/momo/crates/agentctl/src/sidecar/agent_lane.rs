@@ -2246,6 +2246,7 @@ pub(super) struct AgentBackend {
     // The account (and its alias table) arrives after construction. Never use this hint as a model.
     pending_claude_default: bool,
     pub sub_provider: Option<String>,
+    scratch: Option<Arc<crate::agent::worker_scratch::Scratch>>,
     pub control_env: BTreeMap<String, String>,
     pub isolated_env: BTreeMap<String, String>,
     pub direct_api: Option<DirectApiConfig>,
@@ -2520,6 +2521,7 @@ impl AgentBackend {
                     .is_some_and(crate::accounts::models::is_default_alias),
             model: model.as_deref().and_then(concrete_model).map(str::to_owned),
             sub_provider: None,
+            scratch: None,
             control_env: BTreeMap::new(),
             isolated_env: BTreeMap::new(),
             direct_api,
@@ -3137,9 +3139,24 @@ impl AgentBackend {
         )
     }
 
+    // Issued before the adapter starts, even when the worker contract arrives later.
+    pub(super) fn prepare_scratch(&mut self) {
+        if self.scratch.is_none() {
+            match crate::agent::worker_scratch::Scratch::new() {
+                Ok(dir) => {
+                    self.control_env
+                        .insert(crate::agent::worker_scratch::ENV.into(), dir.path());
+                    self.scratch = Some(Arc::new(dir));
+                }
+                Err(error) => eprintln!("Worker scratch unavailable: {error}"),
+            }
+        }
+    }
+
     /// Marks the chat a worker (`agent_control_worker`). A backend without an instruction channel gets the contract
     /// ahead of its prompts until one is delivered: its conversation keeps it from there on.
     pub(super) fn mark_worker(&mut self) {
+        self.prepare_scratch();
         if !self.worker {
             self.worker = true;
             self.worker_contract_pending = !super::bot_rules::takes_instructions(self.backend);
@@ -4451,6 +4468,7 @@ impl AgentBackend {
             spec.initial_history.clone_from(&self.handoff_history);
         }
         spec.env.clone_from(&self.control_env);
+        spec.worker_scratch.clone_from(&self.scratch);
         spec.isolated_env = self.own_isolated_env();
         spec.api_config = self.own_api_config();
         // The MCP servers the person installed and signed in to in Momo (`agent::user_mcp`), in a bot's folder only the
@@ -7110,6 +7128,8 @@ impl AgentBackend {
         self.transcript.clear_conversation();
         self.mcp_context = None;
         self.worker = false;
+        self.scratch = None;
+        self.control_env.remove(crate::agent::worker_scratch::ENV);
         self.plain_worker = false;
         self.worker_contract_pending = false;
         self.contract_sent = false;
@@ -8604,6 +8624,57 @@ mod tests {
             },
         })
         .to_string()
+    }
+
+    #[test]
+    fn worker_scratch_is_detached_from_a_new_conversation() {
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            None,
+            None,
+            None,
+        );
+        lane.mark_worker();
+        let old = lane.build_spec("t", "/repo");
+        let dir = PathBuf::from(&old.env[crate::agent::worker_scratch::ENV]);
+        lane.begin_new_session().unwrap();
+        let new = lane.build_spec("t", "/repo");
+        assert!(new.worker_scratch.is_none());
+        assert!(!new.env.contains_key(crate::agent::worker_scratch::ENV));
+        assert!(dir.exists());
+        drop(old);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn worker_scratch_is_private_stable_and_removed_on_close() {
+        let new = || {
+            AgentBackend::new(
+                BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+                None,
+                None,
+                None,
+            )
+        };
+        let mut lane = new();
+        let key = "MOMO_SCRATCH_DIR";
+        assert!(!lane.build_spec("tab", "/repo").env.contains_key(key));
+        lane.mark_worker();
+        let path = PathBuf::from(&lane.build_spec("tab", "/repo").env[key]);
+        assert!(path.is_absolute() && path.is_dir());
+        std::fs::create_dir_all(path.join("copy/project")).unwrap();
+        lane.mark_worker();
+        assert_eq!(
+            PathBuf::from(&lane.build_spec("tab", "/repo").env[key]),
+            path
+        );
+        let mut sibling = new();
+        sibling.mark_worker();
+        let other = PathBuf::from(&sibling.build_spec("tab", "/repo").env[key]);
+        assert_ne!(path, other);
+        drop(lane);
+        assert!(!path.exists());
+        assert!(other.is_dir());
     }
 
     #[test]

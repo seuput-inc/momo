@@ -36,6 +36,7 @@ pub mod tools;
 pub mod turn_state;
 pub mod types;
 pub mod user_mcp;
+pub mod worker_scratch;
 
 /// Same contract as `concreteModelId` in src/shared/model-restore.ts. Only the
 /// stock selector is reserved after a slash: `vendor/default` is a real id.

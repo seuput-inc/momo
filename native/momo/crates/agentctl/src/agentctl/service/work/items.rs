@@ -1045,7 +1045,15 @@ impl AgentControl {
                         .map_or_else(String::new, |state| format!(" ({state})"))
                 ));
             }
-            for event in read.events.iter().rev().take(10) {
+            let recent = read.events.iter().rev().take(10);
+            if let Some(q) = &read.question
+                && !q.decisions.is_empty()
+                && !q.text.is_empty()
+                && !recent.clone().any(|event| event.id == q.id)
+            {
+                lines.push(format!("Question context: {}", q.text));
+            }
+            for event in recent {
                 lines.push(format!(
                     "{} {} {}{}{}",
                     event.at,

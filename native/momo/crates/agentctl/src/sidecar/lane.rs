@@ -825,6 +825,8 @@ pub struct OpenParams {
     pub items_file: Option<String>,
     #[serde(default)]
     pub resume_worker: bool,
+    #[serde(default)]
+    pub worker_scratch: bool,
     /// The journal of the person's queued messages (`held_queue.rs`); absent: kept in memory only (tests).
     pub held_queue_file: Option<String>,
     /// Where a tab on another backend keeps its last prompt suggestion (`suggest_kept.rs`); absent: not kept (tests).
@@ -1516,6 +1518,7 @@ impl Lane {
             }
         });
         let desktop_chat = desktop.is_some();
+        let paired_worker = params.item_worker_peer.is_some();
         let mut lane = Lane {
             desktop,
             after_checkpoint: None,
@@ -1627,6 +1630,9 @@ impl Lane {
                 }
                 agent =
                     agent.with_account(params.account_id, params.sub_provider, params.isolated_env);
+                if params.worker_scratch || paired_worker || agent.worker {
+                    agent.prepare_scratch();
+                }
                 if params.resume_worker && !is_omp {
                     agent.mark_worker();
                 }
@@ -4966,6 +4972,10 @@ impl Lane {
                     std::path::Path::new(&start.cwd),
                     &mut start.env,
                 );
+                let scratch = crate::agent::worker_scratch::ENV;
+                if let Some(path) = self.agent.control_env.get(scratch) {
+                    start.env.insert(scratch.into(), path.clone());
+                }
                 start.env.remove("MOMO_ITEM_WORK");
                 let mut proof = None;
                 let assignment = self.assignment();
