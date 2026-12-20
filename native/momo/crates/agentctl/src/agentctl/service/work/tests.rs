@@ -201,8 +201,17 @@ async fn bot_worker_snapshots_mark_only_live_throwaway_tabs() {
     let peer = host
         .items_query_from(&json!({"protocol": 2, "action": "itemsFeed"}))
         .unwrap();
-    for snapshot in [host.bots_state(), peer] {
-        let workers = &snapshot["bots"][0]["workers"];
+    let query = json!({"protocol": 2, "action": "botHome", "bot": id});
+    let peer_home = host.items_answer_from(&query).await.unwrap();
+    let mut local_query = query;
+    local_query["device"] = Value::Null;
+    let home = host.items_query(local_query).await.unwrap();
+    for workers in [
+        &host.bots_state()["bots"][0]["workers"],
+        &peer["bots"][0]["workers"],
+        &home["workers"],
+        &peer_home["workers"],
+    ] {
         assert_eq!(workers[0]["tabId"], "send1");
         assert!(workers[0].get("throwaway").is_none());
         assert_eq!(workers[1]["tabId"], "work1");

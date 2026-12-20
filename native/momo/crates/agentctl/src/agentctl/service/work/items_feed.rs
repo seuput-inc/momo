@@ -19,9 +19,7 @@ use super::super::types::{
 };
 use super::super::util::join;
 use super::super::wrap::AGENT_SCHEDULE_PREFIX;
-use super::bots::{
-    BotView, collect_worker_items, new_id, validate_item_batch, worker_json, worker_tab,
-};
+use super::bots::{BotView, collect_worker_items, new_id, validate_item_batch, worker_tab};
 use super::items::{item_sessions, item_store_error, read_facts, session_state, work_tab};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{ItemRecord, Items, STATUSES, parse_iso};
@@ -748,10 +746,7 @@ impl AgentControl {
         };
 
         let kept_workers = &bot.workers[bot.workers.len().saturating_sub(WORKERS_KEPT)..];
-        let mut workers_json: Vec<Value> = kept_workers
-            .iter()
-            .map(|worker| worker_json(worker, &state.tabs, Some(&item_links)))
-            .collect();
+        let mut workers_json = self.bot_worker_rows(kept_workers, &state.tabs, Some(&item_links));
 
         // Deduplicate every busy tab across both workers and working items so each live session is queried once.
         let mut busy_tabs: HashMap<String, ControlTab> = HashMap::new();

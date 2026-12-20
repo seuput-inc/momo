@@ -920,8 +920,7 @@ describe("the bot Home's items in progress (#79)", () => {
 		useBotsStore.setState({ hostLive: () => true });
 		const running = { ...runner, state: "working" as const, throwaway: true };
 		const lookup = {
-			...runner,
-			state: "working" as const,
+			...running,
 			session: "/s/check.jsonl",
 			tabId: "check",
 			cwd: "/check",
@@ -933,14 +932,12 @@ describe("the bot Home's items in progress (#79)", () => {
 			parseItemsV2Reply(request, {
 				protocol: 2,
 				bot: bot.id,
-				workers: [running, sheet ? lookup : { ...lookup, throwaway: true }, plain],
+				workers: [running, lookup, plain],
 				live: [],
 				routines: [],
 				identity: { soulExists: true, memoryExists: false },
 			});
-		// A live botHome response can omit the flag carried by the host's itemsFeed.
-		const workersAtOpen = [running, { ...lookup, throwaway: true }, { ...plain, tabId: "old", throwaway: true }];
-		const row = await show({ ...bot, workers: workersAtOpen }, [linked], sheet);
+		const row = await show({ ...bot, workers: [running] }, [linked], sheet);
 		const workers = [...document.querySelectorAll("[data-bot-worker]")];
 		expect(workers).toHaveLength(2);
 		expect(workers.find(worker => worker.textContent?.includes("Check logs"))?.textContent).toContain("Lookup");
