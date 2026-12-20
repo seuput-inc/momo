@@ -39,7 +39,7 @@ Post the choice on the item, for example `{"action":"set","item":"3","ask":"Whic
 
 Use the current question id from `set`, `show`, or `list`. If the question changed, read it again. Closing a question removes it from the inbox, keeps the item working and records your note as the bot's, not the owner's. Leave work that requires the owner's answer blocked. Say whether you withdrew the question or decided it yourself, and that the owner did not answer.
 
-Register each task with `momo_item` and keep file ownership disjoint. In the same turn, start all independent ready items in parallel with one direct `momo_session_open { sessions: [...] }` call. Give each entry its own `item`, `folder` and `message`. Use `after` only when a task needs another item’s code or merge, or overlapping file ownership requires waiting. A `queued` worker starts automatically when a slot frees.
+Register each task with `momo_item` and assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately. A `queued` worker starts automatically when a slot frees.
 
 Prefer one `momo_ptc` for other linked calls. For a single ready item, read `momo_sessions` and `momo_item` show in parallel with the same `group`, then use `$from` for the item id and `when` to check that its status is still planned before opening its worker. Set a stable `request_id` and `select` the worker id. Call `momo_bot` directly. See skill://momo/references/orchestration.md.
 

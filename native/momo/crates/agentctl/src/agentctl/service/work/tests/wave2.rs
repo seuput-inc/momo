@@ -134,6 +134,7 @@ async fn a_later_item_starts_only_once_its_predecessor_is_done_and_then_once() {
         )
         .await;
     assert!(!done.is_error, "{}", done.text);
+    assert!(done.text.contains("Ready: #2 ·"), "{}", done.text);
     assert_eq!(
         delivered(&mails, &format!("item-ready-{deploy}-{review}")),
         1
@@ -1328,6 +1329,35 @@ async fn parallel_planned_hints_only_for_ready_work_on_add_open_and_done() {
         );
     }
     receiver.lock().unwrap().take();
+}
+
+#[tokio::test]
+async fn parallel_planned_add_and_done_prompt_the_whole_batch_this_turn() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Default::default(), |_, _| None).await;
+    add(&control, "First", None).await;
+    add(&control, "Next A", Some("1")).await;
+    add(&control, "Next B", Some("1")).await;
+    let added = item_call(&control, json!({"action":"add","title":"Independent"})).await;
+    let done = item_call(&control, json!({"action":"done","item":"1"})).await;
+    let mails = notices(&asked, "Next A");
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    let mail = mails[0]["content"].as_str().unwrap();
+    for (text, numbers) in [
+        (added.as_str(), &["#1", "#4"][..]),
+        (done.as_str(), &["#2", "#3", "#4"][..]),
+    ] {
+        let hint = text
+            .lines()
+            .find(|line| line.starts_with("Ready:"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(numbers.iter().all(|&n| hint.contains(n)), "{hint}");
+        assert!(hint.contains("whole batch this turn"), "{hint}");
+    }
+    for text in [added.as_str(), done.as_str(), mail] {
+        assert!(text.contains("together") && text.contains(BATCH), "{text}");
+    }
+    assert!(mail.contains("Next B"), "{mail}");
 }
 
 #[tokio::test]

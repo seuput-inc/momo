@@ -91,6 +91,7 @@ it("keeps the bot section in sync with the native sidecar fixtures", () => {
 	const common = cases.withSoul.split("\n\nYou are the bot ")[0];
 	expect(common).toContain("coordinator-only");
 	expect(common).toContain("momo_session_open");
+	expect(common).toContain("Parallel by default.");
 	const other = botSection({ ...bot, name: "Ben", folder: "/x/ben" }, "Another role");
 	expect(other.startsWith(`${common}\n\nYou are the bot "Ben"`)).toBe(true);
 });
@@ -102,6 +103,19 @@ it("shows the same planned item states in live and restored turn notes as the na
 	for (const bot of [live, restored]) {
 		expect(bot && botNote(bot, [], "status")?.digest).toBe(digest);
 	}
+});
+
+it("nudges only active bots with multiple ready items, even with no free slots", () => {
+	const { context } = cases.planned;
+	const note = (data: typeof context) => {
+		const bot = parseBotContext(data);
+		return bot && botNote(bot, [], "status")?.content;
+	};
+	const hint = "Start all independent ready items in parallel this turn.";
+	const batch = { ...context, host: "active workers 3/3 (all bots)" };
+	expect(note(batch)).toContain(hint);
+	expect(note({ ...batch, bot: { ...batch.bot, paused: true } })).not.toContain(hint);
+	expect(note({ ...batch, items: batch.items.slice(0, -1) })).not.toContain(hint);
 });
 
 it("keeps coordinator batching guidance aligned with the host plan schema", () => {
@@ -119,8 +133,14 @@ it("keeps coordinator batching guidance aligned with the host plan schema", () =
 		for (const term of ["momo_ptc", "group", "$from", "when", "request_id", "select"]) expect(text).toContain(term);
 		expect(text).toContain("momo_session_open { sessions: [...] }");
 		expect(text).toContain("same turn");
+		expect(text).toContain("all independent ready items");
 		expect(text).toContain("Use `after` only");
 		expect(text).toContain("`queued`");
+	}
+	for (const text of [bot, orchestration, guide("bots")]) {
+		expect(text).toContain("Parallel by default.");
+		expect(text).toContain("never one at a time");
+		expect(text).toContain("newly ready");
 	}
 	for (const text of [bot, orchestration]) {
 		const rule = text.split("\n").find(line => line.includes("2+ calls"));
