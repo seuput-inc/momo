@@ -755,8 +755,8 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         return Err(error);
     }
     let mut reply = json!({"tabId":tab});
-    if start.model_id.is_some() {
-        reply["selectedModel"] = request["requestedModel"].clone();
+    if let Some(route) = &start.worker_route {
+        reply["selectedModel"] = route["requestedModel"].clone();
     }
     if let Some(tree) = request.get("worktree") {
         let slug = paired
@@ -798,7 +798,9 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         worktree: reply.get("worktree").cloned(),
         role,
         backend_preflight: true,
-        worker_route: request.get("workerRoute").filter(|r| !r.is_null()).cloned(),
+        worker_route: start
+            .worker_route
+            .or_else(|| request.get("workerRoute").filter(|r| !r.is_null()).cloned()),
         task: request["task"].as_str().map(str::to_owned),
         ..start
     };
