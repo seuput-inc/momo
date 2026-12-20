@@ -3158,6 +3158,7 @@ impl Ctx {
                                 .and_then(|_| tab["liveOpener"].as_str())
                                 .map(str::to_owned),
                             agent_opened: tab["agentOpened"].as_bool() == Some(true),
+                            remote_parent: false,
                             former_ids: None,
                             backend_preflight: false,
                             backend: tab.get("backend").filter(|v| !v.is_null()).and_then(|v| {

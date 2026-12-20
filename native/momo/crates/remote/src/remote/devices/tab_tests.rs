@@ -255,6 +255,7 @@ fn options() -> TabOptions {
         cwd: "/p".into(),
         kind: "agent".into(),
         fresh: true,
+        agent_opened: false,
         worker_route: None,
         backend: None,
         resume_handle: None,
@@ -312,6 +313,31 @@ async fn drop_and_return(rig: &Rig, attached: bool) {
     rig.link.attach(attached);
     rig.tab.link_state_changed(LinkState::Online);
     settle().await;
+}
+
+#[tokio::test]
+async fn paired_worker_scratch_is_requested_before_start_even_for_throwaway_workers() {
+    for route in [
+        Some(json!({"role":"worker","slot":0})),
+        Some(json!({"role":"worker","slot":1,"nature":"light"})),
+        None, // Explicit model.
+    ] {
+        let mut opts = options();
+        opts.agent_opened = true;
+        opts.worker_route = route.clone();
+        let r = rig_with(opts);
+        r.tab.start();
+        settle().await;
+        assert_eq!(r.link.methods(), ["tab.open", "tab.start"]);
+        let open = &r.link.sent()[0].params;
+        assert_eq!(open.get("workerRoute"), route.as_ref());
+        assert_eq!(open["workerScratch"], true);
+        r.tab.lock().resume = Some("saved-thread".into());
+        let resumed = r.tab.open_params(&r.tab.lock());
+        assert!(resumed.get("workerScratch").is_none());
+        assert!(resumed.get("workerRoute").is_none());
+        r.tab.dispose();
+    }
 }
 
 #[tokio::test]

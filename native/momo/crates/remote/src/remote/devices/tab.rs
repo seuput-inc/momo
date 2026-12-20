@@ -182,6 +182,7 @@ pub struct TabOptions {
     pub cwd: String,
     pub kind: String,
     pub fresh: bool,
+    pub agent_opened: bool,
     pub worker_route: Option<Value>,
     pub backend: Option<Value>,
     pub resume_handle: Option<Value>,
@@ -703,6 +704,7 @@ pub struct RemoteTab {
     tab_prefix: &'static str,
     kind: String,
     fresh: bool,
+    agent_opened: bool,
     worker_route: Option<Value>,
     lists_ref: Option<ListsRef>,
     offline_message: Arc<dyn Fn() -> String + Send + Sync>,
@@ -765,6 +767,7 @@ impl RemoteTab {
             rtab: options.rtab,
             kind: options.kind,
             fresh: options.fresh,
+            agent_opened: options.agent_opened,
             worker_route: options.worker_route,
             lists_ref: options.lists_ref,
             offline_message: options.offline_message,
@@ -1842,6 +1845,11 @@ impl RemoteTab {
         params.insert("cwd".into(), Value::String(st.cwd.clone()));
         params.insert("kind".into(), Value::String(self.kind.clone()));
         params.insert("fresh".into(), Value::Bool(self.fresh));
+        // The worker command follows tab.start. An explicit model has no workerRoute.
+        // Send only the hint, never this computer's path or session identity.
+        if self.fresh && self.agent_opened && st.resume.is_none() {
+            params.insert("workerScratch".into(), Value::Bool(true));
+        }
         if let Some(route) = &self.worker_route
             && st.resume.is_none()
         {
