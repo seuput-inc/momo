@@ -264,7 +264,7 @@ it("#2 #3 opens the stage through a clip that can animate and closes it as the r
 	await show(<LiveStepPeek thinkingLive={false} toolCallIds={["run"]} />);
 	const shell = container.querySelector(".omp-work-stage-shell");
 	expect(shell?.firstElementChild?.className).toBe("omp-work-stage-clip");
-	expect(shell?.firstElementChild?.firstElementChild?.className).toBe("omp-work-stage");
+	expect(shell?.firstElementChild?.firstElementChild?.matches(".omp-work-stage[data-card][role=region]")).toBe(true);
 	expect(rule(".omp-work-stage-clip")).toContain("min-height: 0");
 	expect(rule(".omp-work-stage-clip")).toContain("overflow: hidden");
 	expect(rule(".omp-work-stage-shell")).toContain("transition: grid-template-rows");

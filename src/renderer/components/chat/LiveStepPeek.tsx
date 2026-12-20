@@ -32,8 +32,10 @@ import { type SubagentNode, type SubagentsStore, useSubagentsStore } from "../..
 import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { selectToolEntry, type ToolEntry, type ToolsStore, useToolsStore } from "../../stores/tools";
+import { Card } from "../common";
 import { getToolHeader, getToolRenderer, type ToolHeader } from "../tools/index";
 import { isSilentCommand } from "../tools/renderers/BashRenderer";
+import { GenericRenderer, visibleToolArgs } from "../tools/renderers/GenericRenderer";
 import { lastNonBlankLine } from "../tools/renderers/live-lines";
 import { ToolPathTarget } from "../tools/ToolCard";
 import { ChildrenAtWork, waitsOnChildren } from "./work/ChildrenAtWork";
@@ -732,7 +734,10 @@ export function LiveStepPeek({
 			{!nested && (stageOpen || stagePresent) ? (
 				<div className="omp-work-stage-shell" data-open={stageOpen} aria-hidden={!stageOpen} inert={!stageOpen}>
 					<div className="omp-work-stage-clip">
-						<div
+						<Card
+							padding="none"
+							radius="lg"
+							surface="elevated"
 							className="omp-work-stage"
 							role="region"
 							aria-label={t("chat.work.surface")}
@@ -743,7 +748,7 @@ export function LiveStepPeek({
 							>
 								{stageOpen ? renderStage() : retainedSurface.current}
 							</LaneStripSlot.Provider>
-						</div>
+						</Card>
 					</div>
 				</div>
 			) : null}
@@ -846,6 +851,16 @@ export function LiveStepPeek({
 		const headingLabel = header?.labelKey
 			? t(header.labelKey, header.labelParams)
 			: (header?.tool ?? t("chat.thinking.live"));
+		// The top-level narrative already identifies this call. Keep the step clock, but use the
+		// heading for its fields. Replays and nested lanes still need the call's own title.
+		const repeatedHeading =
+			!nested &&
+			live &&
+			id === surfaceKey &&
+			entry &&
+			Renderer === GenericRenderer &&
+			narrative ===
+				t("chat.work.activity", { tool: headingLabel, target: header?.path || header?.target || "" }).trim();
 		const calmWait = kind === "wait" && !entry?.isError && entry?.status !== "error" && entry?.status !== "aborted";
 		const isPartial = entry?.status === "pending" || entry?.status === "running";
 		// A command that has printed nothing keeps the stage calm: its command line and clock sit at the top of the
@@ -875,17 +890,25 @@ export function LiveStepPeek({
 		return showSurface || id !== surfaceKey ? (
 			<div className="omp-work-surface" data-tool={kind}>
 				<div className="omp-live-work-heading">
-					<Icon aria-hidden className="omp-live-step-icon" />
-					<span className="omp-live-work-label min-w-0 max-w-[60%] shrink-0 truncate" title={headingLabel}>
-						{headingLabel}
-					</span>
-					{header?.path ? (
-						<ToolPathTarget path={header.path} />
-					) : header?.target && kind !== "bash" && kind !== "eval" ? (
-						<span className="min-w-0 truncate font-mono text-(--sc-text-muted)" title={header.target}>
-							{header.target}
-						</span>
-					) : null}
+					{repeatedHeading ? (
+						Object.keys(visibleToolArgs(entry.args)).length > 0 && (
+							<span className="font-semibold">{t("tools.generic.args")}</span>
+						)
+					) : (
+						<>
+							<Icon aria-hidden className="omp-live-step-icon" />
+							<span className="omp-live-work-label min-w-0 max-w-[60%] shrink-0 truncate" title={headingLabel}>
+								{headingLabel}
+							</span>
+							{header?.path ? (
+								<ToolPathTarget path={header.path} />
+							) : header?.target && kind !== "bash" && kind !== "eval" ? (
+								<span className="min-w-0 truncate font-mono text-(--sc-text-muted)" title={header.target}>
+									{header.target}
+								</span>
+							) : null}
+						</>
+					)}
 					{!following && !pinnedLive ? (
 						<span className="omp-live-work-mode" data-mode="replay">
 							{t("chat.work.replay")}

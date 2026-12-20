@@ -1942,13 +1942,7 @@ html[data-input="touch"] [data-update-notice] {
 	padding-block: var(--sc-space-0-5) var(--sc-space-1);
 }
 
-/* Work card: one frame. The head, the row of facts, the agents and notes, the outcome, the replay strip and, opened,
-   the steps all live inside it; spacing separates them, never a rule. A run that ended with a failed check or
-   command (or failed outright) edges the frame in danger. */
-/* Lines, not boxes (#48, sheets A1/A2): a work card draws no box, fill or border of its own. A settled turn is one
-   line of type (its mark, "Worked for 4m 12s", a short hairline, what it did, the step toggle); a running turn is its
-   title line over one 1 px hairline spine that holds its steps, the live mark in `--sc-working`. A failure says itself
-   in its mark and its verdict block, not in a frame. */
+/* The summary stays in the flow of the chat. Only the live preview and opened steps get a surface. */
 .omp-execution-group {
 	margin: var(--sc-space-1) 0 var(--sc-space-2);
 }
@@ -2146,10 +2140,10 @@ html[data-input="touch"]
 	background: var(--sc-working);
 }
 
-/* A running turn's steps hang on one hairline spine under its mark: no fill, no frame, no pill. */
+/* A running turn's agent lanes and notes share a spine above the preview. */
 .omp-execution-group[data-state="running"]
 	> .omp-live-step
-	> :is(.omp-work-map, .omp-children-at-work, .omp-work-notes, .omp-work-stage-shell, .omp-live-work-strip) {
+	> :is(.omp-work-map, .omp-children-at-work, .omp-work-notes, .omp-live-work-strip) {
 	margin-inline-start: calc(var(--sc-icon-sm) / 2);
 	padding-inline-start: var(--sc-space-3);
 	border-inline-start: var(--sc-hairline) solid var(--sc-line-strong);
@@ -2162,6 +2156,10 @@ html[data-input="touch"]
 
 .omp-execution-group .omp-work-frame[data-incoming] {
 	background: var(--sc-surface-canvas);
+}
+
+.omp-execution-group .omp-work-stage .omp-work-frame[data-incoming] {
+	background: var(--sc-surface-elevated);
 }
 
 /* What a settled turn did reads as words, not chips; only a failure's verdict block keeps its ground. */
@@ -2329,12 +2327,39 @@ html[data-input="touch"]
 	margin-inline-start: 0;
 }
 
-/* The opened steps sit inside the card on a quiet code well. */
-/* The opened steps hang on the same hairline spine as a running turn's, on the page itself. */
+/* The steps share a single list. An open row keeps its heading and detail on the same ground. */
 .omp-execution-group-body {
-	margin: 0 0 0 calc(var(--sc-icon-sm) / 2);
-	border-inline-start: var(--sc-hairline) solid var(--sc-line-strong);
-	padding: var(--sc-space-1) 0 var(--sc-space-1) var(--sc-space-3);
+	margin-block-start: var(--sc-space-1-5);
+	padding: var(--sc-space-1);
+	border-radius: var(--sc-radius-lg);
+	background: var(--sc-surface-sidebar);
+}
+
+.omp-execution-group-body:empty {
+	display: none;
+}
+
+.omp-execution-group-body .omp-tool-header {
+	min-height: var(--sc-control-md);
+	padding-inline: var(--sc-space-2);
+}
+
+.omp-execution-group-body :is(.omp-tool-card, .omp-step-group, .omp-read-group):has(> .omp-tool-header[aria-expanded="true"]) {
+	border-radius: var(--sc-radius-md);
+	background: var(--sc-surface-canvas);
+}
+
+.omp-execution-group-body .omp-tool-body {
+	margin-inline-end: var(--sc-space-2);
+}
+
+.omp-tool-field {
+	min-height: var(--sc-control-md);
+	padding: var(--sc-space-1) var(--sc-space-1-5);
+}
+
+html[data-input="touch"] :is(.omp-tool-field, .omp-execution-group-body .omp-tool-header) {
+	min-height: var(--sc-row-touch);
 }
 
 /* Reduce nested border stacking inside a work card's steps or live stage. */
