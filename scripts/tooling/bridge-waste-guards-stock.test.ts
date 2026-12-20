@@ -105,9 +105,9 @@ describe.skipIf(!existsSync(omp)).concurrent("waste guards, on stock omp", () =>
 			.filter(frame => frame.type === "tool_execution_end")
 			.map(frame => (frame.result as { content: { text: string }[] }).content[0].text);
 		expect(texts).toHaveLength(3);
-		expect(texts[0].includes("[Momo excerpt")).toBe(true);
+		expect(texts[0]).toContain("[Momo excerpt");
 		expect(texts[1]).toContain(rows[50]);
-		expect(texts[2].startsWith("[Same output as earlier")).toBe(true);
+		expect(texts[2]).toMatch(/^\[Same output as earlier in this session; 100 lines\]/);
 		for (const [index, text] of texts.entries())
 			expect(provider.bodies[index + 1]).toContain(JSON.stringify(text).slice(1, -1));
 	}, 180_000);
