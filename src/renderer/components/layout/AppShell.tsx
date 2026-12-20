@@ -348,7 +348,7 @@ export function followPageFocus(page: () => HTMLElement | null): () => void {
  * Returns whether the store matches `drawer` yet: the drawer mounts only after the layout effect closed the
  * sidebar (still before paint), so it never opens for a frame, pushes a history entry and takes it back.
  */
-function useDrawerSidebarSync(drawer: boolean): boolean {
+export function useDrawerSidebarSync(drawer: boolean): boolean {
 	const docked = useRef<boolean | null>(null);
 	const [syncedFor, setSyncedFor] = useState<boolean | null>(null);
 	useLayoutEffect(() => {
