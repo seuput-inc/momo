@@ -283,9 +283,9 @@ pub fn build_claude_command(
     } else if crate::agent::tool_output::enabled(spec)
         && turn.is_none_or(|t| t.permission_scope.is_none())
     {
-        // PostToolUse runs on success only. It needs no tool grant and may
-        // replace just stdout. An unavailable helper leaves the result intact.
-        let settings = serde_json::json!({"hooks":{"PostToolUse":[{"matcher":"^Bash$","hooks":[{
+        // Claude Code 2.1.121+ accepts updatedToolOutput for built-ins. No new
+        // tool grant is needed. An unavailable helper leaves the result intact.
+        let settings = serde_json::json!({"hooks":{"PostToolUse":[{"matcher":"^(Bash|Read|Grep)$","hooks":[{
             "type":"command","command":r#""$MOMO_CLI_COMMAND" output-hook || printf '{}'"#,"timeout":5
         }]}]}});
         args.extend(["--settings".to_owned(), settings.to_string()]);
@@ -1669,6 +1669,16 @@ mod tests {
         spec.env
             .insert(crate::agent::lease::ENV.into(), "synthetic".into());
         assert!(has_hook(&spec));
+        let args = build_claude_command("claude".into(), &spec, None, None, false, None, None).args;
+        let settings = args
+            .windows(2)
+            .find(|pair| pair[0] == "--settings")
+            .unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings[1]).unwrap();
+        assert_eq!(
+            settings["hooks"]["PostToolUse"][0]["matcher"],
+            "^(Bash|Read|Grep)$"
+        );
         for mode in [
             ApprovalMode::Ask,
             ApprovalMode::ReadOnly,

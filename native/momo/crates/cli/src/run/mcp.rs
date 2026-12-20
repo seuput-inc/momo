@@ -71,26 +71,133 @@ fn bash_result(event: &Value) -> Option<Value> {
     }}))
 }
 
+// Match the local executor's unbounded read/search previews. The CLI has no
+// agent dependency and only works on the returned data, never on the files.
+const PREVIEW_THRESHOLD: usize = 16 * 1024;
+const PREVIEW_BYTES: usize = 1792;
+
+// A single oversized first line is re-read from its start.
+fn preview_text(content: &mut Value) -> Option<usize> {
+    let text = content.as_str()?;
+    if text.len() <= PREVIEW_THRESHOLD || text.contains('\0') {
+        return None;
+    }
+    let prefix = &text[..text.floor_char_boundary(PREVIEW_BYTES)];
+    let end = prefix.rfind('\n').map_or(prefix.len(), |i| i + 1);
+    let shown = prefix.matches('\n').count();
+    *content = json!(&prefix[..end]);
+    Some(shown)
+}
+
+fn grep_preview(response: &mut Value, input: &Value) -> Option<String> {
+    let (shown, summary) =
+        if let Some(text) = response["content"].as_str().filter(|s| !s.is_empty()) {
+            let summary = if let Some(matches) = response["numMatches"].as_u64() {
+                format!("{matches} matches")
+            } else {
+                let lines = response["totalLines"]
+                    .as_u64()
+                    .or_else(|| response["numLines"].as_u64())
+                    .unwrap_or_else(|| text.lines().count() as u64);
+                format!("{lines} result lines")
+            };
+            (preview_text(&mut response["content"])?, summary)
+        } else {
+            let files = response["filenames"].as_array()?;
+            let count = response["totalFiles"]
+                .as_u64()
+                .or_else(|| response["numFiles"].as_u64())
+                .unwrap_or(files.len() as u64);
+            let mut bytes = 0;
+            let mut shown = 0;
+            for (i, file) in files.iter().enumerate() {
+                bytes += file.as_str()?.len() + usize::from(i > 0);
+                if bytes <= PREVIEW_BYTES {
+                    shown += 1;
+                }
+            }
+            if bytes <= PREVIEW_THRESHOLD {
+                return None;
+            }
+            response["filenames"].as_array_mut()?.truncate(shown);
+            (shown, format!("{count} files"))
+        };
+    let offset = response["appliedOffset"]
+        .as_u64()
+        .or_else(|| input["offset"].as_u64())
+        .unwrap_or(0);
+    let next = offset.saturating_add(shown as u64);
+    Some(format!(
+        "Grep preview ({summary}). Narrow path or glob, or repeat Grep with offset={next} and head_limit=1 or higher."
+    ))
+}
+
+fn hook_output(response: Value) -> Value {
+    json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":response}})
+}
+
+fn preview_result(mut event: Value) -> Option<Value> {
+    let response = &event["tool_response"];
+    if event["hook_event_name"] != "PostToolUse"
+        || [&event, response]
+            .iter()
+            .any(|v| v["is_error"] == true || v["isError"] == true || !v["error"].is_null())
+    {
+        return None;
+    }
+    let mut response = event.get_mut("tool_response")?.take();
+    let input = event.get("tool_input")?.as_object()?;
+    // Keep guidance outside the data so it cannot become a source line or a filename.
+    let hint = match event["tool_name"].as_str()? {
+        "Read" if !input.contains_key("limit") && response["type"] == "text" => {
+            let file = &mut response["file"];
+            if !file["notText"].is_null() {
+                return None;
+            }
+            let total = file["totalLines"].as_u64()?;
+            let start = file["startLine"].as_u64()?;
+            let shown = preview_text(&mut file["content"])?;
+            let next = start.saturating_add(shown as u64);
+            format!(
+                "Read preview ({total} lines in file). Repeat Read with offset={next} and limit=1 or higher."
+            )
+        }
+        "Grep" if !input.contains_key("head_limit") => {
+            grep_preview(&mut response, &event["tool_input"])?
+        }
+        _ => return None,
+    };
+    let mut hook = hook_output(response);
+    hook["hookSpecificOutput"]["additionalContext"] = hint.into();
+    Some(hook)
+}
+
 pub(super) fn output_hook(io: &mut Io) -> Option<Value> {
     let mut event: Value = serde_json::from_reader(io.stdin.take(MAX_FRAME_BYTES as u64)).ok()?;
-    let query = bash_result(&event)?;
+    let query = bash_result(&event);
+    let mut hook = if query.is_some() {
+        hook_output(event["tool_response"].take())
+    } else {
+        preview_result(event)?
+    };
     let (endpoint, hello) =
         session_hello(None, None, Some(io.env.get("MOMO_SESSION_LEASE")?), io).ok()?;
-    let result = tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .ok()?
         .block_on(async {
             let mut stream = session(&endpoint.path, &hello).await.ok()?;
-            exchange(&mut stream, 2, query).await.ok()
-        })?;
-    if result["isError"] != false || result["text"].as_str()?.is_empty() {
-        return None;
-    }
-    event["tool_response"]["stdout"] = result["text"].clone();
-    Some(
-        json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","updatedToolOutput":event["tool_response"]}}),
-    )
+            // Authenticate all replacements. Only Bash sends output to momo_output.
+            if let Some(query) = query {
+                let mut result = exchange(&mut stream, 2, query).await.ok()?;
+                if result["isError"] != false || result["text"].as_str()?.is_empty() {
+                    return None;
+                }
+                hook["hookSpecificOutput"]["updatedToolOutput"]["stdout"] = result["text"].take();
+            }
+            Some(hook)
+        })
 }
 
 type RpcResult = Result<Value, (i32, String)>;
@@ -310,6 +417,138 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_event(content: &str) -> Value {
+        json!({"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"a","offset":7},
+            "tool_response":{"type":"text","file":{"filePath":"a","content":content,
+                "numLines":content.lines().count(),"startLine":7,"totalLines":50000}}})
+    }
+
+    fn grep_event(content: &str) -> Value {
+        json!({"hook_event_name":"PostToolUse","tool_name":"Grep","tool_input":{"pattern":"a","offset":3},
+            "tool_response":{"mode":"content","filenames":[],"numFiles":1,"content":content,
+                "numLines":content.lines().count(),"numMatches":40000,"appliedOffset":3}})
+    }
+
+    #[test]
+    fn tool_output_hook_previews_read_and_grep_without_changing_metadata() {
+        let content = "a:1:한\n".repeat(32768);
+        assert_eq!(content.len(), 256 * 1024);
+        for (event, field, summary, retry) in [
+            (
+                read_event(&content),
+                "/file/content",
+                "50000 lines",
+                "offset=231 and limit=1",
+            ),
+            (
+                grep_event(&content),
+                "/content",
+                "40000 matches",
+                "offset=227 and head_limit=1",
+            ),
+        ] {
+            let result = preview_result(event.clone()).unwrap();
+            let hook = &result["hookSpecificOutput"];
+            let response = &hook["updatedToolOutput"];
+            let excerpt = response.pointer(field).unwrap().as_str().unwrap();
+            assert_eq!(hook["hookEventName"], "PostToolUse");
+            assert!(
+                content.starts_with(excerpt) && excerpt.ends_with('\n') && excerpt.len() <= 1792
+            );
+            let mut expected = event["tool_response"].clone();
+            *expected.pointer_mut(field).unwrap() = json!(excerpt);
+            assert_eq!(*response, expected);
+            let hint = hook["additionalContext"].as_str().unwrap();
+            assert!(hint.contains(summary) && hint.contains(retry));
+            if field == "/content" {
+                assert!(hint.contains("path") && hint.contains("glob"));
+            }
+            println!(
+                "{} content {} -> {}, response {} -> {}, hook {} bytes",
+                event["tool_name"],
+                content.len(),
+                excerpt.len(),
+                event["tool_response"].to_string().len(),
+                response.to_string().len(),
+                result.to_string().len()
+            );
+        }
+    }
+
+    #[test]
+    fn tool_output_hook_preserves_explicit_limits_errors_and_non_text() {
+        let small = "x".repeat(16384);
+        let large = format!("{small}한");
+        for (make, limit) in [
+            (read_event as fn(&str) -> Value, "limit"),
+            (grep_event, "head_limit"),
+        ] {
+            assert!(preview_result(make(&small)).is_none());
+            for value in [0, 10] {
+                let mut event = make(&large);
+                event["tool_input"][limit] = json!(value);
+                assert!(preview_result(event).is_none());
+            }
+            for key in [
+                "/is_error",
+                "/tool_response/is_error",
+                "/tool_response/isError",
+            ] {
+                let mut event = make(&large);
+                let (parent, name) = key.rsplit_once('/').unwrap();
+                event.pointer_mut(parent).unwrap()[name] = json!(true);
+                assert!(preview_result(event).is_none());
+            }
+            let mut event = make(&large);
+            event["hook_event_name"] = json!("PostToolUseFailure");
+            assert!(preview_result(event).is_none());
+        }
+        for kind in ["image", "pdf", "binary", "notebook"] {
+            let mut event = read_event(&large);
+            event["tool_response"]["type"] = json!(kind);
+            assert!(preview_result(event).is_none());
+        }
+        let mut event = read_event(&large);
+        event["tool_response"]["file"]["notText"] = json!("not_utf8");
+        assert!(preview_result(event).is_none());
+        assert!(preview_result(read_event(&format!("{large}\0"))).is_none());
+    }
+
+    #[test]
+    fn tool_output_hook_keeps_whole_lines_and_utf8() {
+        let long = "한".repeat(5462);
+        for (content, expected) in [
+            (format!("abc\r\n{long}"), "abc\r\n"),
+            (long.clone(), &long[..1791]),
+        ] {
+            let result = preview_result(read_event(&content)).unwrap();
+            assert_eq!(
+                result["hookSpecificOutput"]["updatedToolOutput"]["file"]["content"],
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn tool_output_hook_previews_grep_filenames_as_whole_paths() {
+        let files: Vec<_> = (0..4096).map(|i| format!("dir/{i}.rs")).collect();
+        let mut event = grep_event("");
+        event["tool_response"] =
+            json!({"mode":"files_with_matches","numFiles":4096,"filenames":files});
+        let result = preview_result(event).unwrap();
+        let hook = &result["hookSpecificOutput"];
+        let shown = hook["updatedToolOutput"]["filenames"].as_array().unwrap();
+        assert!(!shown.is_empty() && shown.len() < files.len());
+        assert_eq!(json!(shown), json!(files[..shown.len()]));
+        assert!(files[..shown.len()].join("\n").len() <= 1792);
+        assert!(
+            hook["additionalContext"]
+                .as_str()
+                .unwrap()
+                .contains("4096 files")
+        );
+    }
 
     #[test]
     fn tool_output_hook_leaves_nonzero_and_background_results_alone() {
