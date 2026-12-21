@@ -48,6 +48,8 @@ Object.defineProperty(document, "oninput", { value: null, writable: true, config
 // Deferred until after the globals above: react-dom-client computes its DOM
 // support flags (canUseDOM, isInputEventSupported) at evaluation time.
 const { createRoot } = await import("react-dom/client");
+// Warm both lazy prompt chunks before exercising their synchronous keyboard contracts.
+await Promise.all([import("./prompt/PromptSurface"), import("./prompt/QuestionCard")]);
 
 interface TestElement {
 	textContent: string | null;
@@ -221,7 +223,7 @@ describe("ExtensionDialog select", () => {
 });
 
 // React's value tracker ignores linkedom input events.
-async function typeInto(field: HTMLInputElement, value: string) {
+async function typeInto(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
 	field.value = value;
 	const record: Record<string, unknown> = Object(field);
 	const propsKey = Object.getOwnPropertyNames(record).find(key => key.startsWith("__reactProps$"));
@@ -279,6 +281,41 @@ describe("ExtensionDialog native RPC form", () => {
 			{ type: "extension_ui_response", id: "native-1", data: { n: 3 } },
 			"paired-pane",
 		);
+	});
+
+	it("keeps projected defaults and multiline edits through a validation error", async () => {
+		const command = vi
+			.fn<SessionRuntime["command"]>()
+			.mockResolvedValueOnce(
+				ok({
+					questions: [
+						{
+							...question,
+							question: "Details",
+							multi: true,
+							options: [{ label: "Unit" }],
+							formField: { custom: true, multiline: true, initialText: "First", checked: ["Unit"] },
+						},
+					],
+				}),
+			)
+			.mockResolvedValueOnce(ok({ index: 0, problem: "More detail" }));
+		await mount({ runtime: { tabId: "paired-pane", command, stores: new Map() } });
+		await push({ type: "extension_ui_request", method: "form", id: "notes", html });
+		const field = document.querySelector("[data-ask-answer-field]") as unknown as HTMLTextAreaElement;
+		expect(field.tagName).toBe("TEXTAREA");
+		expect(field.value).toBe("First");
+		expect(document.querySelector("[data-choice]")?.getAttribute("aria-checked")).toBe("true");
+		await typeInto(field, "First\nSecond");
+		await submit();
+		expect(command.mock.calls[1]?.[0]).toEqual({
+			type: "project_ask_form",
+			html,
+			answers: [{ id: "field-0", selectedOptions: ["Unit"], customInput: "First\nSecond" }],
+		});
+		expect(document.querySelector('[role="alert"]')?.textContent).toBe("More detail");
+		expect(field.value).toBe("First\nSecond");
+		expect(submitWorkQuestion).not.toHaveBeenCalled();
 	});
 
 	it("cancels instead of answering when validation finishes after the person dismisses the card", async () => {
@@ -421,6 +458,46 @@ describe("ExtensionDialog ask", () => {
 		expect(Array.from(document.querySelectorAll("[data-ask-context] annotation"), node => node.textContent)).toEqual([
 			String.raw`\pi r^2`,
 		]);
+	});
+
+	it("restores picks and free text across steps without auto-advancing on restore", async () => {
+		useTimeoutClock();
+		await mount({ withComposerDock: true });
+		await push({
+			type: "extension_ui_request",
+			id: "restore",
+			method: "ask",
+			questions: [
+				{
+					id: "one",
+					question: "Environment",
+					options: Array.from({ length: 16 }, (_, i) => ({ label: `Region ${i}` })),
+				},
+				{ id: "two", question: "Checks", multi: true, options: [{ label: "Unit" }, { label: "Build" }] },
+			],
+		});
+		const rows = () => document.querySelectorAll("[data-a2ui-choices] [data-choice]");
+		expect(rows()).toHaveLength(16);
+		await click(rows()[15] as unknown as TestElement);
+		await advance(210);
+		await click(rows()[0] as unknown as TestElement);
+		const field = () => document.querySelector("[data-ask-answer-field]") as unknown as HTMLInputElement;
+		await typeInto(field(), "Manual");
+		await press(rows()[0], "ArrowLeft");
+		await advance(210);
+		expect(rows()[15]?.getAttribute("aria-checked")).toBe("true");
+		await press(rows()[15], "ArrowRight");
+		expect(field().value).toBe("Manual");
+		expect(rows()[0]?.getAttribute("aria-checked")).toBe("true");
+		await press(dockedCard(), "Enter", { metaKey: true });
+		expect(respondExtensionUi).toHaveBeenCalledWith({
+			type: "extension_ui_response",
+			id: "restore",
+			answers: [
+				{ id: "one", selectedOptions: ["Region 15"] },
+				{ id: "two", selectedOptions: ["Unit"], customInput: "Manual" },
+			],
+		});
 	});
 
 	it("reports the chat redirect as a cancel (stock ask has no chat answer)", async () => {
@@ -832,6 +909,31 @@ describe("ExtensionDialog docked prompts", () => {
 		});
 	});
 
+	it("wraps focus over confirm actions, ignores composing keys and sends false on Deny", async () => {
+		await mount();
+		await push({
+			type: "extension_ui_request",
+			method: "confirm",
+			id: "confirm-actions",
+			title: "Continue?",
+			message: "",
+		});
+		const choices = document.querySelectorAll('[data-a2ui-surface="confirm"] [data-a2ui-action]');
+		expect(choices).toHaveLength(2);
+		const deny = choices[1] as unknown as HTMLButtonElement;
+		const focus = vi.spyOn(deny, "focus");
+		expect(await press(choices[0], "ArrowUp", { isComposing: true })).toBe(false);
+		expect(focus).not.toHaveBeenCalled();
+		expect(await press(choices[0], "ArrowUp")).toBe(true);
+		expect(focus).toHaveBeenCalledOnce();
+		await click(deny);
+		expect(respondExtensionUi).toHaveBeenCalledWith({
+			type: "extension_ui_response",
+			id: "confirm-actions",
+			confirmed: false,
+		});
+	});
+
 	it("offers a visible Cancel on a confirm", async () => {
 		await mount({ withComposerDock: true });
 		await push({
@@ -924,6 +1026,7 @@ describe("ExtensionDialog docked prompts", () => {
 		const card = document.querySelector(".omp-ask-dock [data-prompt-card]") as unknown as TestElement | null;
 		if (!card) throw new Error("approval is not docked above the composer");
 		expect(document.querySelector("pre")?.textContent).toBe(operation);
+		expect(document.querySelector("[data-a2ui-surface]")).toBeNull();
 		expect((document.activeElement as unknown as TestElement | null)?.textContent ?? "").not.toBe("Approve");
 		const escapeKey = new Event("keydown", { bubbles: true, cancelable: true });
 		Object.assign(escapeKey, { key: "Escape" });
@@ -985,7 +1088,7 @@ describe("ExtensionDialog docked prompts", () => {
 async function press(
 	target: object,
 	key: string,
-	modifiers: { metaKey?: boolean; ctrlKey?: boolean } = {},
+	modifiers: { metaKey?: boolean; ctrlKey?: boolean; isComposing?: boolean } = {},
 ): Promise<boolean> {
 	const event = new Event("keydown", { bubbles: true, cancelable: true });
 	Object.assign(event, { key, metaKey: false, ctrlKey: false, altKey: false, ...modifiers });
@@ -1029,6 +1132,20 @@ describe("ExtensionDialog input", () => {
 		if (!field) throw new Error("missing input field");
 		return field;
 	}
+
+	it("keeps composition in the A2UI field and closes once if another device answered", async () => {
+		const field = await showInput();
+		expect(field.closest('[data-a2ui-surface="input"]')).not.toBeNull();
+		await typeInto(field, "한글");
+		await press(field, "Enter", { isComposing: true });
+		await press(field, "Escape", { isComposing: true });
+		expect(respondExtensionUi).not.toHaveBeenCalled();
+		respondExtensionUi.mockRejectedValueOnce(new Error("[already_answered] closed"));
+		await click(buttonWithText("Submit") as TestElement);
+		expect(respondExtensionUi).toHaveBeenCalledWith({ type: "extension_ui_response", id: "input-1", value: "한글" });
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("extDialog.answeredElsewhere"));
+		expect(useExtensionUiStore.getState().pendingRequests).toEqual([]);
+	});
 
 	it("docks without a scrim, keeps focus off the buttons, and Enter submits the typed value", async () => {
 		const field = await showInput();
@@ -1473,6 +1590,20 @@ describe("a child's question in its opener's dock", () => {
 			expect(chosen.getAttribute("aria-checked") ?? chosen.getAttribute("aria-pressed")).toBe("true");
 			await advance(260);
 			expect(shownQuestion()).toContain("When?");
+		});
+
+		it("lets a custom answer replace the pick before its advance fires", async () => {
+			useTimeoutClock();
+			await mount({ withComposerDock: true });
+			await push(twoQuestions);
+			await press(dockedCard(), "1");
+			const field = document.querySelector("[data-ask-answer-field]") as unknown as HTMLInputElement;
+			await typeInto(field, "Canary");
+			await advance(250);
+			expect(shownQuestion()).toContain("Where?");
+			expect(document.querySelector("[data-choice]")?.getAttribute("aria-checked")).toBe("false");
+			expect(field.value).toBe("Canary");
+			expect(respondExtensionUi).not.toHaveBeenCalled();
 		});
 
 		it("folds the card to a strip above the composer and back, sending nothing (Orca's prompt collapse)", async () => {

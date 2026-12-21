@@ -16,6 +16,7 @@ import {
 	Fragment,
 	type KeyboardEvent as ReactKeyboardEvent,
 	type ReactNode,
+	Suspense,
 	useEffect,
 	useMemo,
 	useRef,
@@ -34,6 +35,7 @@ import type {
 } from "../../../shared/rpc-types";
 import { useExtensionUiResponder } from "../../hooks/use-extension-ui";
 import { AnsiText, hasAnsi, parseAnsi } from "../../lib/ansi";
+import { lazyChunk } from "../../lib/chunk-load";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
@@ -44,12 +46,15 @@ import { isApprovalRequest, openUrlTarget, useExtensionUiStore } from "../../sto
 import { useFocusedTabDevice } from "../../stores/remote";
 import { useRuntimeTabId, useTabCommand } from "../../stores/session-runtime-context";
 import { toast } from "../../stores/toast";
-import { Button, Card, ChoiceList, Input, Kbd, TextArea } from "../common";
+import { Button, Card, ChoiceList, Kbd, TextArea } from "../common";
 import { A2uiWaitingRow } from "../tools";
 import { ApprovalCard } from "./prompt/ApprovalCard";
 import { useAskDock, useBelowEditorDock } from "./prompt/ask-dock";
 import { PromptCard, PromptQueueContext, splitTitle, TimeoutFooter, useActiveTabFocus } from "./prompt/PromptCard";
-import { type FormProblem, QuestionCard } from "./prompt/QuestionCard";
+import type { FormProblem } from "./prompt/QuestionCard";
+
+const PromptSurface = lazyChunk(() => import("./prompt/PromptSurface"));
+const QuestionCard = lazyChunk(() => import("./prompt/QuestionCard").then(m => ({ default: m.QuestionCard })));
 
 const NON_DIALOG_METHODS = new Set(["notify", "setStatus", "setWidget", "setTitle", "set_editor_text", "cancel"]);
 const TIMED_METHODS = new Set(["select", "confirm", "input", "ask", "form"]);
@@ -221,11 +226,11 @@ function TextPromptDialog(p: {
 }) {
 	const t = useT();
 	const signInHost = useExtensionUiStore(s => s.lastOpenUrlHost);
-	const inputRef = useRef<HTMLInputElement>(null);
+	const [input, setInput] = useState("");
 	const areaRef = useRef<HTMLTextAreaElement>(null);
 	const { request } = p;
 	const isEditor = request.method === "editor";
-	useActiveTabFocus(isEditor ? areaRef : inputRef);
+	useActiveTabFocus(areaRef);
 
 	const oauthPaste = !isEditor && (request.title === OAUTH_PASTE_PROMPT || request.placeholder === OAUTH_PASTE_PROMPT);
 	const { label, body } = oauthPaste
@@ -238,12 +243,14 @@ function TextPromptDialog(p: {
 		: splitTitle(request.title);
 	const promptStyle = isEditor && request.promptStyle === true;
 	const prefill = isEditor ? (request.prefill ?? "") : "";
-	const submit = () => p.onValue((isEditor ? areaRef.current?.value : inputRef.current?.value) ?? "");
-	const onKeyDown = (event: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+	const submit = () => p.onValue(isEditor ? (areaRef.current?.value ?? "") : input);
+	const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement | HTMLTextAreaElement>) => {
 		if (event.key !== "Enter" || isImeKeyEvent(event.nativeEvent)) return;
 		if (isEditor && !(event.metaKey || event.ctrlKey || (promptStyle && !event.shiftKey))) return;
 		event.preventDefault();
-		submit();
+		if (event.target instanceof HTMLElement && event.target.matches("input, textarea")) {
+			p.onValue((event.target as HTMLInputElement | HTMLTextAreaElement).value);
+		}
 	};
 
 	return (
@@ -287,12 +294,16 @@ function TextPromptDialog(p: {
 					spellCheck={false}
 				/>
 			) : (
-				<Input
-					aria-label={oauthPaste ? t("extDialog.oauthPaste.field") : label}
-					onKeyDown={onKeyDown}
-					placeholder={oauthPaste ? undefined : request.placeholder}
-					ref={inputRef}
-				/>
+				<div onKeyDown={onKeyDown}>
+					<PromptSurface
+						autoFocus
+						kind="input"
+						label={oauthPaste ? t("extDialog.oauthPaste.field") : label}
+						placeholder={oauthPaste ? undefined : request.placeholder}
+						onChange={setInput}
+						value={input}
+					/>
+				</div>
 			)}
 		</PromptCard>
 	);
@@ -395,15 +406,21 @@ function NativeFormDialog(p: {
 	);
 }
 
-function ActiveDialog({
-	request,
-	remaining,
-	arrivedAt,
-}: {
+function ActiveDialog(props: ActiveDialogProps) {
+	return (
+		<Suspense fallback={null}>
+			<DialogContent {...props} />
+		</Suspense>
+	);
+}
+
+interface ActiveDialogProps {
 	request: ExtensionUIRequest;
 	remaining: number | null;
 	arrivedAt: number | undefined;
-}) {
+}
+
+function DialogContent({ request, remaining, arrivedAt }: ActiveDialogProps) {
 	const t = useT();
 	const device = useFocusedTabDevice();
 	const sendResponse = useExtensionUiResponder();
@@ -431,53 +448,35 @@ function ActiveDialog({
 	const cancel = () => respond({ cancelled: true });
 
 	switch (request.method) {
-		case "select": {
-			const selectReq = request;
+		case "select":
+		case "confirm": {
+			const prompt = request;
 			if (isApprovalRequest(request))
 				return <ApprovalCard arrivedAt={arrivedAt} onRespond={respond} remaining={remaining} request={request} />;
-			const { label, body } = splitTitle(selectReq.title);
-			const choose = (value: string) => respond({ value }, true);
+			const confirm = prompt.method === "confirm";
+			const { label, body } = confirm ? { label: prompt.title, body: prompt.message } : splitTitle(prompt.title);
+			const choose = (index: number) => {
+				if (confirm) {
+					if (index === 0 || index === 1) void respond({ confirmed: index === 0 });
+				} else {
+					const value = prompt.options[index];
+					if (value !== undefined) void respond({ value }, true);
+				}
+			};
 			return (
 				<PromptCard
-					digitCount={selectReq.options.length}
+					digitCount={confirm ? 2 : prompt.options.length}
 					footer={<PromptCancelFooter onCancel={cancel} remaining={remaining} />}
-					icon={ListChecks}
+					icon={confirm ? ShieldQuestion : ListChecks}
 					label={label}
 					onCancel={cancel}
-					onDigit={n => selectReq.options[n - 1] !== undefined && choose(selectReq.options[n - 1])}
+					onDigit={n => choose(n - 1)}
 				>
-					<PromptBody text={body} />
-					<ChoiceList
-						choices={selectReq.options.map((option, i) => ({
-							key: option,
-							label: option,
-							description: selectReq.optionDetails?.[i]?.description,
-						}))}
-						onChoose={choose}
-					/>
+					<PromptBody secondary={confirm} text={body} />
+					<PromptSurface kind="choices" onPick={choose} request={prompt} />
 				</PromptCard>
 			);
 		}
-		case "confirm":
-			return (
-				<PromptCard
-					digitCount={2}
-					footer={<PromptCancelFooter onCancel={cancel} remaining={remaining} />}
-					icon={ShieldQuestion}
-					label={request.title}
-					onCancel={cancel}
-					onDigit={n => (n === 1 || n === 2) && respond({ confirmed: n === 1 })}
-				>
-					<PromptBody secondary text={request.message} />
-					<ChoiceList
-						choices={[
-							{ key: "approve", label: t("approval.approve") },
-							{ key: "deny", label: t("approval.deny"), tone: "danger" },
-						]}
-						onChoose={key => respond({ confirmed: key === "approve" })}
-					/>
-				</PromptCard>
-			);
 		case "input":
 		case "editor":
 			return (
@@ -631,5 +630,7 @@ export function ChildAskCard() {
 	const request = pending.find(req => isDialogRequest(req) && !Object.hasOwn(loginRequestIds, req.id)) ?? null;
 	const arrivedAt = request ? arrivals[request.id] : undefined;
 	const remaining = useCountdown(request, arrivedAt);
-	return request ? <ActiveDialog arrivedAt={arrivedAt} remaining={remaining} request={request} /> : null;
+	return request ? (
+		<ActiveDialog arrivedAt={arrivedAt} key={request.id} remaining={remaining} request={request} />
+	) : null;
 }
