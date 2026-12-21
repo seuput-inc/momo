@@ -92,9 +92,39 @@ fn manual_edit_mtime_and_tombstones_abort_before_installing() {
 }
 
 #[test]
-fn only_owned_dated_facts_can_be_retired_and_duplicate_evidence_refreshes_them() {
+fn owner_markers_allow_korean_particles_and_keep_english_word_boundaries() {
     assert!(protected_line("Fact(x): 오너 원칙"));
+    assert!(protected_line("Fact(x): 오너 원칙은 지켜라"));
+    assert!(protected_line("Fact(x): 사용자 원칙입니다"));
     assert!(protected_line("Fact(x): owner principle"));
+    assert!(!protected_line("Fact(x): coowner principle"));
+}
+
+#[test]
+fn facts_and_preferences_with_the_same_key_accumulate_and_change_independently() {
+    let mut pos = Position::default();
+    let mut evidence = Vec::new();
+    for at in [1, 2] {
+        pos.observe("Fact(lang): Rust", at, false, &mut evidence);
+        pos.observe("Prefers(lang): ko", at, false, &mut evidence);
+    }
+    assert_eq!(evidence.len(), 2);
+    let mut review = Review::default();
+    let first = review.plan("", evidence, 2, &[]);
+    assert!(first.after.contains("Fact(lang): Rust"));
+    assert!(first.after.contains("Prefers(lang): ko"));
+
+    let mut update = Vec::new();
+    pos.observe("Fact(lang): Go", 3, true, &mut update);
+    let next = review.plan(&first.after, update, 3, &[]);
+    assert!(next.after.contains("Fact(lang): Go"));
+    assert!(next.after.contains("Prefers(lang): ko"));
+    assert_eq!(next.archived.len(), 1);
+    assert!(next.archived[0].contains("Fact(lang): Rust"));
+}
+
+#[test]
+fn only_owned_dated_facts_can_be_retired_and_duplicate_evidence_refreshes_them() {
     let mut review = Review::default();
     let memory = "Fact(db): manual\r\n- 2026-01-01 Fact(repo): typed\r\n- 2026-01-01 Fact(mode): owner rule\r\n- 2026-01-01 Prefers(lang): en\r\n";
     for f in facts(memory) {

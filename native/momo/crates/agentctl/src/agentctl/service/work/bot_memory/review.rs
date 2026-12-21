@@ -124,7 +124,7 @@ impl Position {
         {
             return;
         }
-        let key = fingerprint(topic(&text));
+        let key = fingerprint(&topic(&text));
         let hash = fingerprint(&text);
         let repeated = self
             .pending
@@ -139,14 +139,17 @@ impl Position {
     }
 }
 
-fn topic(text: &str) -> &str {
-    curator::fact_key(text)
-        .or_else(|| {
-            text.strip_prefix("Prefers(")?
-                .split_once("):")
-                .map(|p| p.0.trim())
-        })
-        .unwrap_or(text)
+fn topic(text: &str) -> String {
+    if let Some(key) = curator::fact_key(text) {
+        format!("fact:{key}")
+    } else if let Some((key, _)) = text
+        .strip_prefix("Prefers(")
+        .and_then(|s| s.split_once("):"))
+    {
+        format!("prefers:{}", key.trim())
+    } else {
+        format!("line:{text}")
+    }
 }
 
 struct Plan {
@@ -174,7 +177,7 @@ impl Review {
         evidence.sort_by_key(|c| c.at);
         for c in evidence {
             if !curator::expired(&c.text, today) && now.saturating_sub(c.at) < RETENTION {
-                active.insert(topic(&c.text).to_owned(), c);
+                active.insert(topic(&c.text), c);
             }
         }
         let editable = editable_lines(memory, &all);
@@ -188,13 +191,13 @@ impl Review {
         for fact in &all {
             let key = topic(&fact.text);
             let hash = fingerprint(fact.raw);
-            if !editable.contains(&fact.index) || count[key] != 1 {
+            if !editable.contains(&fact.index) || count[&key] != 1 {
                 continue;
             }
             let Some(last) = self.owned.get_mut(&hash) else {
                 continue;
             };
-            let next = active.get(key);
+            let next = active.get(&key);
             if let Some(c) = next
                 && c.text == fact.text
             {
@@ -238,7 +241,7 @@ impl Review {
             }
         }
         for (key, c) in active {
-            if count.contains_key(key.as_str())
+            if count.contains_key(&key)
                 || !keep_out(std::slice::from_ref(&c.text), moved, "").is_empty()
             {
                 continue;

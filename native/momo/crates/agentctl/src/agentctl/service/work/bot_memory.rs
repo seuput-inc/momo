@@ -591,19 +591,20 @@ const FORBID_ENDINGS: &[&str] = &[
     "지 마", "지마", "지 말", "지말", "지 않", "지않", "면 안", "안 돼", "안돼", "말고", "말아",
 ];
 
+fn contains_word(text: &str, word: &str) -> bool {
+    if word.is_ascii() {
+        has_phrase(text, word)
+    } else {
+        text.contains(word)
+    }
+}
+
 /// Whether `clause` holds one of `words`, English ones as whole words, Korean ones as written, that is not one of the
 /// line's own words (`own`).
 fn holds_word(clause: &str, own: &str, words: &[&str]) -> bool {
-    let found = |text: &str, word: &str| {
-        if word.is_ascii() {
-            has_phrase(text, word)
-        } else {
-            text.contains(word)
-        }
-    };
     words
         .iter()
-        .any(|word| found(clause, word) && !found(own, word))
+        .any(|word| contains_word(clause, word) && !contains_word(own, word))
 }
 
 /// Whether one clause (lowercase) forbids what it names, with no "restore" in it ("don't touch X", "X 금지",
@@ -786,7 +787,7 @@ pub fn protected_line(text: &str) -> bool {
         "owner decided",
     ]
     .iter()
-    .any(|mark| has_phrase(&lower, mark))
+    .any(|mark| contains_word(&lower, mark))
         || (has_phrase(&lower, "use") && has_phrase(&lower, "instead"));
     let opening = lower
         .split([':', ';', '.', '!', '?', ',', '(', '\u{2013}', '\u{2014}'])
