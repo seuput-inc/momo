@@ -115,20 +115,11 @@ const initialBots = useBotsStore.getState();
 const initialTabs = useTabsStore.getState();
 const initialUi = useUiStore.getState();
 
-async function flush(turns = 3): Promise<void> {
-	for (let i = 0; i < turns; i++) {
-		await act(async () => {
-			await new Promise(resolve => setTimeout(resolve, 0));
-		});
-	}
-}
-
 async function click(element: Element | null): Promise<void> {
 	if (!element) throw new Error("Expected element to click");
 	await act(async () => {
 		element.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
 	});
-	await flush();
 }
 
 const EMPTY_SCHEDULES: SchedulesState = { schedules: [], paused: false, runs: [], nextRuns: {} };
@@ -217,15 +208,14 @@ function setupHost(initialState: BotsState, initialSchedules: SchedulesState = E
 }
 
 async function mountTree(node: ReactNode): Promise<void> {
-	// Ensure the lazy card body chunk is loaded before asserting on first mount.
-	await import("./SessionQuestionsCardBody");
 	container = document.createElement("div") as unknown as HTMLElement;
 	document.body.appendChild(container as never);
 	root = createRoot(container as unknown as Element);
 	await act(async () => {
 		root?.render(<I18nProvider>{node}</I18nProvider>);
 	});
-	await flush(6);
+	// Both the access card body and a child's confirmation controls load on demand.
+	await act(() => vi.dynamicImportSettled());
 }
 
 afterEach(async () => {
@@ -380,7 +370,6 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 			setter?.call(box, "Split, per release branch");
 			box?.dispatchEvent(new Event("input", { bubbles: true }));
 		});
-		await flush();
 		await click(card()?.querySelector("[data-bot-question-send-text]") ?? null);
 		expect(host.answered.at(-1)).toEqual(
 			expect.objectContaining({ id: "q2", text: "Split, per release branch", question: 22 }),
@@ -455,14 +444,12 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 				message: "",
 			});
 		});
-		await flush();
 		expect(document.querySelector(".omp-ask-dock [data-session-question]")).toBeNull();
 
 		// Remove the blocking request: SessionQuestionsCard immediately returns, and Allow answers inline.
 		await act(async () => {
 			extUi?.getState().removeRequest("blocking-1");
 		});
-		await flush();
 		await click(document.querySelector(".omp-ask-dock [data-inline-access-allow]"));
 		expect(schedulesCommand).toHaveBeenCalledWith({
 			action: "answerAsker",
@@ -549,7 +536,7 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 			</TabRuntimeProvider>,
 		);
 
-		expect(document.querySelector("[data-prompt-from-child]")).not.toBeNull();
+		expect(document.querySelector(".omp-ask-dock [data-prompt-from-child]")?.textContent).toContain("Worker child");
 		expect(document.querySelector(".omp-ask-dock [data-prompt-card]")?.textContent).toContain(
 			"Approve child deploy?",
 		);
@@ -558,7 +545,7 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 		await act(async () => {
 			childUi.getState().removeRequest("child-approval");
 		});
-		await flush(4);
+		await act(() => vi.dynamicImportSettled());
 		expect(document.querySelector("[data-prompt-from-child]")).toBeNull();
 		expect(document.querySelector(".omp-ask-dock [data-inline-access-allow]")).not.toBeNull();
 	});
@@ -589,7 +576,6 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 		expect(document.querySelector("[data-session-question-collapsed]")).not.toBeNull();
 
 		await act(async () => pushSchedules(asking(["Ada", "u-ada"], ["Grace", "u-grace"])));
-		await flush(4);
 		expect(document.querySelector("[data-session-question-collapsed]")).toBeNull();
 		expect(document.querySelectorAll(".omp-ask-dock [data-inline-question-tab]")).toHaveLength(2);
 	});
@@ -619,7 +605,7 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 
 		shouldFail = false;
 		await click(retryBtn);
-		await flush(4);
+		await act(() => vi.dynamicImportSettled());
 		expect(useInlineQuestionsUi.getState().loadFailedByTab[TAB_ID]).toBe(false);
 		expect(document.querySelector("[data-session-question-load-error]")).toBeNull();
 		expect(document.querySelector(".omp-ask-dock [data-inline-access-allow]")).not.toBeNull();
