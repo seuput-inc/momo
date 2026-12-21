@@ -1461,10 +1461,16 @@ impl AgentControl {
                 outcome,
                 Posted::Delivered | Posted::Queued | Posted::Duplicate
             )
-            && (kind_name == "done" || kind_name == "blocked")
+            && matches!(kind_name, "done" | "blocked" | "review")
         {
-            self.item_worker_report(caller, kind_name, &args.text, &mail.id, checked)
-                .await?;
+            self.item_worker_report(
+                caller,
+                kind_name,
+                &args.text,
+                &mail.id,
+                args.checks.as_deref(),
+            )
+            .await?;
         }
         if matches!(outcome, Posted::Delivered | Posted::Queued) {
             if let Some(passed) = checked {
@@ -1475,7 +1481,6 @@ impl AgentControl {
             // sends a normal done report. Keep its mailbox and cleanup semantics.
             let automatic_review = kind_name == "done"
                 && to_parent
-                && checked.is_none()
                 && self.mem().throwaway.contains(&caller.tab_id)
                 && args
                     .text
@@ -1493,6 +1498,14 @@ impl AgentControl {
                     && (to_parent || sibling.is_some())
                     && let Some(tab) = &self.review_subject(caller, opener, sibling)
                 {
+                    self.item_worker_report(
+                        tab,
+                        "review",
+                        &args.text,
+                        &mail.id,
+                        args.checks.as_deref(),
+                    )
+                    .await?;
                     self.skill_evidence(tab, format!("review:{}", mail.id), passed)
                         .await;
                 }

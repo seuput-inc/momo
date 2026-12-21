@@ -41,6 +41,33 @@ const detail = { protocol: 2, action: "itemDetail", id: "i1", bot: bot.id } as c
 const receipt = { protocol: 2, action: "itemReceipt", id: "i1", bot: bot.id, requestId: "retry" } as const;
 
 describe("protocol 2 across host versions", () => {
+	it("keeps individual check receipts on details only, including superseded results and their report", () => {
+		const evidence = [
+			{ report: "m1", source: "review", command: "inspect", status: "unknown", generation: 0 },
+			{
+				report: "m1",
+				source: "check",
+				command: "lint",
+				status: "stale",
+				generation: 1,
+				fingerprint: "old",
+				run: "r1",
+				doneMeans: "lint passes",
+				passed: true,
+			},
+		];
+		const events = [{ id: 1, actor: "bot", at, kind: "worker", report: "m1" }];
+		const state = old([{ ...item(1), events, evidence }]);
+		const reply = parseItemsV2Reply(detail, projectLegacyItemsV2(detail, state));
+		expect(reply.item.evidence).toEqual(evidence);
+		expect(reply.events).toEqual(events);
+		expect(projectLegacyItemsV2(page, state).closed[0]).not.toHaveProperty("evidence");
+		for (const bad of [{ source: "other" }, { status: "ok" }, { generation: -1 }]) {
+			const changed = { ...reply.item, evidence: [{ ...evidence[0], ...bad }] };
+			expect(() => parseItemsV2Reply(detail, { ...reply, item: changed })).toThrow();
+		}
+	});
+
 	it("restores observed worker links in a cached itemsFeed seed and botHome (#943)", () => {
 		const worker = { session: "old", title: "", cwd: "/w", branch: null, since: at, state: "idle" };
 		const workers = [

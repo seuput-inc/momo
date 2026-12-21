@@ -720,6 +720,29 @@ impl AgentControl {
         match query {
             Query::Live { bot } => self.items_live(bot).await,
             Query::BotHome { bot } => self.bot_home_snapshot(bot).await,
+            Query::Detail {
+                bot,
+                id,
+                before,
+                after,
+            } => {
+                let control = self.clone();
+                let bot = bot.to_owned();
+                let id = id.clone();
+                tokio::task::spawn_blocking(move || {
+                    control.read_items_v2(
+                        Query::Detail {
+                            bot: &bot,
+                            id: &id,
+                            before,
+                            after,
+                        },
+                        peer,
+                    )
+                })
+                .await
+                .map_err(|e| Fail::other(e.to_string()))?
+            }
             query => self.read_items_v2(query, peer),
         }
     }
@@ -1053,6 +1076,13 @@ impl AgentControl {
                     .and_then(|id| items.get(id))
                     .ok_or_else(invalid)?;
                 decorate(&mut detail["item"], item, Some(bot), &state, now, true);
+                let mut evidence = item.evidence.clone();
+                drop(items);
+                drop(bots);
+                if !evidence.is_empty() {
+                    ItemRecord::refresh_checks(&mut evidence);
+                    detail["item"]["evidence"] = json!(evidence);
+                }
                 detail
             }
             Query::Receipt {

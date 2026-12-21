@@ -276,6 +276,41 @@ impl ItemWork {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EvidenceSource {
+    Worker,
+    Review,
+    Check,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EvidenceStatus {
+    Passed,
+    Failed,
+    Unknown,
+    Stale,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemEvidence {
+    pub report: String,
+    pub source: EvidenceSource,
+    pub command: String,
+    pub status: EvidenceStatus,
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done_means: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ItemRecord {
@@ -296,6 +331,8 @@ pub struct ItemRecord {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub done_means: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<ItemEvidence>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<ItemQuestion>,
@@ -335,6 +372,53 @@ pub struct ItemRecord {
 }
 
 impl ItemRecord {
+    pub fn evidence_generation(&self) -> u64 {
+        self.work.as_ref().map_or(0, |w| w.generation)
+    }
+
+    // Reports without a native run attest to the item specification, not a runner's environment.
+    pub fn specification(&self) -> String {
+        crate::sha256_hex(
+            &serde_json::to_vec(&(&self.id, &self.title, &self.description, &self.done_means))
+                .expect("item strings"),
+        )
+    }
+
+    pub fn refresh_checks(rows: &mut [ItemEvidence]) {
+        if !rows.iter().any(|e| e.run.is_some()) {
+            return;
+        }
+        let receipts = momo_checks::check::Receipts::read();
+        for e in rows {
+            if let Some(id) = &e.run
+                && e.status != EvidenceStatus::Stale
+                && e.fingerprint.is_some()
+            {
+                if !receipts.files_match(id, e.fingerprint.as_deref()) {
+                    e.status = EvidenceStatus::Stale
+                } else if e.passed == Some(true) {
+                    e.status = EvidenceStatus::Passed
+                }
+            }
+        }
+    }
+
+    pub fn expire_evidence(&mut self) {
+        if self.evidence.is_empty() {
+            return;
+        }
+        let generation = self.evidence_generation();
+        let spec = self.specification();
+        for e in &mut self.evidence {
+            if generation != e.generation
+                || self.done_means != e.done_means
+                || (e.run.is_none() && e.fingerprint.as_ref() != Some(&spec))
+            {
+                e.status = EvidenceStatus::Stale;
+            }
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         is_open(&self.status)
     }
@@ -367,6 +451,18 @@ impl ItemRecord {
             title: self.title.clone(),
             description: self.description.clone(),
             done_means: self.done_means.clone(),
+            // Legacy summaries do not walk worktrees. Only a refreshed detail can attest to a native pass.
+            evidence: self
+                .evidence
+                .iter()
+                .cloned()
+                .map(|mut row| {
+                    if row.run.is_some() && row.status == EvidenceStatus::Passed {
+                        row.status = EvidenceStatus::Unknown;
+                    }
+                    row
+                })
+                .collect(),
             status: self.status.clone(),
             question: self.question.clone(),
             wait: self.wait.clone(),

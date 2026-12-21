@@ -25,6 +25,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::ptc::{self, OpStatus};
+use super::super::types::ReportCheck;
 use super::super::types::{ControlTab, ItemArgs, TabStatus};
 use super::super::util::{Flight, join};
 use super::auto::same_worker_session;
@@ -35,9 +36,11 @@ use crate::agentctl::journal::items::{
     DECISIONS_MAX, ItemDecision, ItemLink, ItemQuestion, ItemRecord, ItemWait, ItemWork, STATUSES,
     is_open, parse_iso,
 };
+use crate::agentctl::journal::items::{EvidenceSource, EvidenceStatus, ItemEvidence};
 use crate::agentctl::rules::mail::{Mail, MailKind, mail_text};
 use crate::aimemory::value::iso;
 use crate::relock::Relock;
+use momo_checks::check::{Receipt, Receipts};
 
 /// An item's title, at most.
 pub const TITLE_MAX: usize = 200;
@@ -420,6 +423,127 @@ fn item_link_tab<'a>(
         return work_tab(state, work);
     }
     link_tab(state, target)
+}
+
+fn record_evidence(
+    item: &mut ItemRecord,
+    report: &str,
+    kind: &str,
+    text: &str,
+    checks: &[ReportCheck],
+    runs: &[Receipt],
+) {
+    let generation = item.evidence_generation();
+    let spec = item.specification();
+    let review = kind == "review" || item.work.as_ref().is_some_and(|w| w.review);
+    let source = if review {
+        EvidenceSource::Review
+    } else {
+        EvidenceSource::Worker
+    };
+    let mut rows = Vec::new();
+    let mut add = |command: String, passed: Option<bool>, run: Option<&Receipt>| {
+        let status = match passed {
+            _ if run.is_some_and(|r| r.stale || r.passed != passed) => EvidenceStatus::Stale,
+            Some(true) if run.is_none_or(|r| r.fingerprint.is_some()) => EvidenceStatus::Passed,
+            Some(false) => EvidenceStatus::Failed,
+            _ => EvidenceStatus::Unknown,
+        };
+        rows.push(ItemEvidence {
+            report: report.to_owned(),
+            source: if run.is_some() {
+                EvidenceSource::Check
+            } else {
+                source
+            },
+            command,
+            status,
+            generation,
+            passed,
+            fingerprint: run.map_or_else(|| Some(spec.clone()), |r| r.fingerprint.clone()),
+            done_means: item.done_means.clone(),
+            run: run.map(|r| r.id.clone()),
+        });
+    };
+    let mut recorded: HashSet<_> = item
+        .evidence
+        .iter()
+        .filter_map(|row| row.run.as_ref())
+        .collect();
+    for check in checks {
+        let command = check
+            .command
+            .strip_prefix("momo check -- ")
+            .unwrap_or(&check.command);
+        let receipt = runs.iter().rev().find(|r| r.command == command);
+        if let Some(r) = receipt {
+            recorded.insert(&r.id);
+        }
+        add(check.command.clone(), Some(check.passed), receipt);
+    }
+    if review {
+        add(
+            cut(text.lines().next().unwrap_or_default(), 240),
+            super::super::messages::review_decision(text),
+            None,
+        );
+    }
+    for run in runs {
+        if recorded.insert(&run.id) {
+            add(run.command.clone(), run.passed, Some(run));
+        }
+    }
+    item.evidence.extend(rows);
+}
+
+#[test]
+fn report_rows_keep_original_results_but_never_pass_after_input_or_generation_changes() {
+    let mut item = ItemRecord {
+        done_means: Some("Tests and lint".into()),
+        ..Default::default()
+    };
+    let checks = [
+        ReportCheck {
+            command: "test".into(),
+            passed: true,
+        },
+        ReportCheck {
+            command: "lint".into(),
+            passed: false,
+        },
+    ];
+    record_evidence(&mut item, "r", "done", "ok", &checks, &[]);
+    record_evidence(&mut item, "v", "review", "APPROVE", &[], &[]);
+    record_evidence(&mut item, "v2", "review", "pending", &[], &[]);
+    let data = json!(item);
+    assert_eq!(data["evidence"][0]["status"], "passed");
+    assert_eq!(data["evidence"][0]["doneMeans"], "Tests and lint");
+    assert_eq!(data["evidence"][1]["status"], "failed");
+    assert_eq!(data["evidence"][2]["source"], "review");
+    assert_eq!(data["evidence"][3]["status"], "unknown");
+    let mut restored: ItemRecord = serde_json::from_value(data).unwrap();
+    restored.work = Some(
+        serde_json::from_value(json!({"generation":1,"requestedBy":"bot","effectKey":"one"}))
+            .unwrap(),
+    );
+    restored.expire_evidence();
+    assert!(
+        restored
+            .evidence
+            .iter()
+            .all(|e| e.status == EvidenceStatus::Stale)
+    );
+    item.evidence[0].fingerprint = Some("old".into());
+    item.expire_evidence();
+    assert_eq!(item.evidence[0].status, EvidenceStatus::Stale);
+    assert_eq!(item.evidence[0].passed, Some(true));
+    item.done_means = None;
+    item.expire_evidence();
+    assert!(
+        item.evidence
+            .iter()
+            .all(|e| e.status == EvidenceStatus::Stale)
+    );
 }
 
 fn record_worker_event(
@@ -1007,7 +1131,16 @@ impl AgentControl {
         };
         if args.action == "show" {
             let state = self.host.state();
-            let read = self.read_item(&state, Some(&bot), &found, now);
+            let mut read = self.read_item(&state, Some(&bot), &found, now);
+            if read.evidence.iter().any(|e| e.run.is_some()) {
+                let mut rows = std::mem::take(&mut read.evidence);
+                read.evidence = tokio::task::spawn_blocking(move || {
+                    ItemRecord::refresh_checks(&mut rows);
+                    rows
+                })
+                .await
+                .map_err(|e| Fail::other(e.to_string()))?;
+            }
             self.emit_item(caller, &found);
             let mut lines = vec![item_line(&read)];
             if let Some(work) = &found.work
@@ -1034,6 +1167,12 @@ impl AgentControl {
             }
             if let Some(done) = &read.done_means {
                 lines.push(format!("done means: {done}"));
+            }
+            for row in &read.evidence {
+                lines.push(format!(
+                    "evidence: {}",
+                    serde_json::to_string(row).expect("item evidence")
+                ));
             }
             for link in &read.links {
                 lines.push(format!(
@@ -1834,7 +1973,7 @@ impl AgentControl {
         kind: &str,
         text: &str,
         report: &str,
-        checks: Option<bool>,
+        checks: Option<&[ReportCheck]>,
     ) -> R<()> {
         let path = caller.session_path.clone().filter(|path| !path.is_empty());
         let mut targets = vec![caller.tab_id.as_str()];
@@ -1842,10 +1981,40 @@ impl AgentControl {
             targets.push(path);
         }
         let now = self.now();
-        if self.items().linking(&targets, now).is_empty() {
+        let bindings = {
+            let store = self.items();
+            store
+                .linking(&targets, now)
+                .into_iter()
+                .filter_map(|id| {
+                    let item = store.get(&id)?;
+                    (item.is_open() && accepts_report(item, caller))
+                        .then(|| (id, (item.evidence_generation(), item.specification())))
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        if bindings.is_empty() {
             return Ok(());
         }
-        let tokens = self.final_worker_tokens(caller).await;
+        let runs = if let Some(tag) = caller
+            .process_tag
+            .clone()
+            .filter(|_| caller.device.is_none() && kind != "review")
+        {
+            tokio::task::spawn_blocking(move || Receipts::read().for_session(&tag))
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let checks = checks.unwrap_or_default();
+        let checked =
+            (!checks.is_empty() && kind == "done").then(|| checks.iter().all(|c| c.passed));
+        let tokens = if kind == "review" {
+            0
+        } else {
+            self.final_worker_tokens(caller).await
+        };
         let mut store = self.items();
         // A late result is not the item's: one closed meanwhile (the owner stopped it), or one whose work moved on
         // from this worker (released, or a newer generation holds it) keeps its state (Orca's stale-result rule).
@@ -1853,9 +2022,13 @@ impl AgentControl {
             .linking(&targets, now)
             .into_iter()
             .filter(|id| {
-                store
-                    .get(id)
-                    .is_some_and(|item| item.is_open() && accepts_report(item, caller))
+                store.get(id).is_some_and(|item| {
+                    item.is_open()
+                        && accepts_report(item, caller)
+                        && bindings.get(id).is_some_and(|(generation, _)| {
+                            *generation == item.evidence_generation()
+                        })
+                })
             })
             .collect();
         if ids.is_empty() {
@@ -1866,15 +2039,28 @@ impl AgentControl {
         let result = ids.into_iter().try_for_each(|id| {
             // The same report once: an item that holds its event already is left as it is.
             if store.get(&id).is_some_and(|item| {
-                item.events
-                    .iter()
-                    .any(|event| event.kind == "worker" && event.report.as_deref() == Some(report))
+                item.evidence.iter().any(|e| e.report == report)
+                    || item.events.iter().any(|event| {
+                        event.kind == "worker" && event.report.as_deref() == Some(report)
+                    })
             }) {
                 return Ok(());
             }
             let updated = store.change(&id, |item| {
-                record_worker_event(item, &link, kind, text, report, checks, now);
-                keep_tokens(item, caller, tokens);
+                let start = item.evidence.len();
+                record_evidence(item, report, kind, text, checks, &runs);
+                if item.specification() != bindings[&id].1 {
+                    for row in &mut item.evidence[start..] {
+                        row.status = EvidenceStatus::Stale;
+                    }
+                }
+                if kind == "review" {
+                    // A review says nothing about whether the holder's own dispatch finished.
+                    item.version += 1;
+                } else {
+                    record_worker_event(item, &link, kind, text, report, checked, now);
+                    keep_tokens(item, caller, tokens);
+                }
             })?;
             changed |= updated.is_some();
             Ok(())

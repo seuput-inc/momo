@@ -107,6 +107,52 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
+it("shows the condition with each check and never treats an earlier pass as current after a change", async () => {
+	const doneMeans = "All checks pass";
+	const pass = { report: "m1", generation: 1, doneMeans, passed: true, status: "passed", fingerprint: "abc" } as const;
+	item.doneMeans = doneMeans;
+	item.evidence = [
+		{ ...pass, source: "check", command: "lint" },
+		{ ...pass, source: "worker", command: "test", passed: false, status: "failed" },
+		{ report: "m2", generation: 1, doneMeans, source: "review", command: "read", status: "unknown" },
+		{ ...pass, source: "check", command: "build", status: "stale" },
+		{ ...pass, source: "worker", command: "old", doneMeans: "Previous criterion" },
+	];
+	publish();
+	await mount();
+	await click('[data-bot-item-open="i"]');
+	const checks = () => document.querySelector("[data-bot-item-checks]");
+	expect(document.body.textContent).toContain(doneMeans);
+	expect([...document.querySelectorAll("[data-bot-item-checks] li")].map(row => row.textContent)).toEqual([
+		"PassedlintLocal",
+		"FailedtestWorker",
+		"UnverifiedreadReview",
+		"StalebuildLocal",
+		"StaleoldWorker",
+	]);
+	const setOnline = (online: boolean) =>
+		useBotsStore.setState(({ state }) => ({
+			state: { ...state, remote: state.remote?.map(host => ({ ...host, online })) },
+		}));
+	await act(async () => setOnline(false));
+	expect(checks()?.textContent).not.toContain("Passed");
+	await act(async () => setOnline(true));
+	expect(checks()?.textContent).toContain("Passed");
+	expect(itemsV2).toHaveBeenLastCalledWith("desk", expect.objectContaining({ afterEvent: 52 }));
+	await act(async () => {
+		item.version++;
+		item.doneMeans = "Different criterion";
+		publish();
+	});
+	expect(checks()?.textContent).not.toContain("Passed");
+	await act(async () => {
+		item.version++;
+		delete item.evidence;
+		publish();
+	});
+	expect(checks()?.textContent).toBe("Unverified");
+});
+
 it("keeps a reported worker in review on the paired list and detail until a session resumes", async () => {
 	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
 	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/worker" });
@@ -272,6 +318,7 @@ it("reports a stalled peer cursor without duplicating the last visible page", as
 });
 
 it("keeps the last good cached page when an offline cursor cycles", async () => {
+	item.evidence = [{ report: "m1", generation: 1, source: "check", command: "lint", status: "passed" }];
 	const head = projectLegacyItemsV2(
 		{ protocol: 2, action: "itemDetail", bot: bot.id, id: item.id },
 		{ version: "test.2", state: { bots: [bot], items: [item] } },
@@ -296,6 +343,7 @@ it("keeps the last good cached page when an offline cursor cycles", async () => 
 		expect(itemsV2).not.toHaveBeenCalled();
 		expect(document.querySelectorAll('[data-bot-item-comment="52"]')).toHaveLength(1);
 		expect(document.querySelector('[data-bot-item-comment="53"]')?.textContent).toContain("Cached tail");
+		expect(document.querySelector("[data-bot-item-checks]")?.textContent).toBe("StalelintLocal");
 	} finally {
 		read.mockRestore();
 	}

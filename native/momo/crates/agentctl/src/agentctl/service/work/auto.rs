@@ -32,6 +32,40 @@ use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 use crate::agentctl::rules::tab_close::{TabCloseFacts, TabCloseStep, tab_close_step};
 use crate::relock::Relock;
 
+fn turn_checks(messages: &[AgentMessage]) -> Option<Vec<super::super::types::ReportCheck>> {
+    let start = messages
+        .iter()
+        .rposition(|m| m.role == "user" && m.synthetic != Some(true))
+        .map_or(0, |i| i + 1);
+    let checks = super::super::text::checks_run(&messages[start..]);
+    (!checks.is_empty()).then(|| {
+        checks
+            .into_iter()
+            .map(|c| super::super::types::ReportCheck {
+                command: c.command,
+                passed: c.passed,
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn automatic_checks_only_include_the_last_assignment() {
+    let messages = serde_json::from_value::<Vec<AgentMessage>>(json!([
+    {"role":"bashExecution","command":"cargo test old","exitCode":0},
+    {"role":"user","content":"next"},
+    {"role":"bashExecution","command":"cargo test","exitCode":0},
+    {"role":"bashExecution","command":"cargo clippy","exitCode":1}
+    ]))
+    .unwrap();
+    let checks = turn_checks(&messages).unwrap();
+    assert_eq!(checks.len(), 2);
+    assert_eq!(checks[0].command, "cargo test");
+    assert!(checks[0].passed);
+    assert!(!checks[1].passed);
+    assert!(turn_checks(&[]).is_none());
+}
+
 /// How many ids of a closed child's tab its record keeps (`MAX_CLOSED_TAB_IDS`).
 const MAX_CLOSED_TAB_IDS: usize = 9;
 
@@ -987,12 +1021,18 @@ impl AgentControl {
         // An item needs the same dispatch receipt and worker event even without a Result line.
         // The bot still owns review and closure. This only records the end of the worker turn.
         if facts.throwaway || verdict || report_answer {
+            let messages = self.transcript(tab, tab.status == TabStatus::Asleep).await;
+            if self.moved(tab) {
+                return Ok(false);
+            }
+            let checks = turn_checks(&messages);
             self.report(
                 tab,
                 tabs,
                 ReportArgs {
                     kind: "done".to_owned(),
                     text: cut(answer, MESSAGE_MAX_CHARS),
+                    checks,
                     dispatch,
                     ..ReportArgs::default()
                 },

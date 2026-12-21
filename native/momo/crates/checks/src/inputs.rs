@@ -400,6 +400,11 @@ impl Outputs {
     }
 }
 
+/// Only a complete input digest is comparable. Two absent or malformed receipts never match.
+pub(crate) fn same_inputs(recorded: Option<&str>, current: Option<&str>) -> bool {
+    recorded.is_some_and(|digest| hex(digest, 64) && current == Some(digest))
+}
+
 fn digest_entry(hasher: &mut Sha256, path: &str, hash: &str) {
     hasher.update(path.as_bytes());
     hasher.update([0]);
@@ -925,6 +930,60 @@ impl InputSet {
     }
 
     /// `F`, `X`, `E`, `T` lines: files, outside files, environment, tools.
+    /// Recheck file inputs without executing the command or probing tools from a board read.
+    /// Use the runner's recorded environment and tool observations, never the GUI's environment.
+    pub(crate) fn evidence_digest(
+        root: &Path,
+        cwd: &Path,
+        argv: &[String],
+        detail: &str,
+        cache: &mut StatCache,
+    ) -> io::Result<String> {
+        let boundary = Boundary::load(root, cwd, argv)?;
+        let ignored = boundary.is_none().then(|| ignored(root)).flatten();
+        let mut set = Self {
+            files: snapshot(root, ignored.as_deref(), boundary.as_ref(), cache)?,
+            argv: argv.to_vec(),
+            ..Default::default()
+        };
+        for row in detail.lines() {
+            let mut fields = row.splitn(3, '\t');
+            let (Some(kind), Some(key), Some(value)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return Err(invalid("missing input"));
+            };
+            match kind {
+                "F" => continue,
+                "E" => {
+                    set.env.insert(key.into(), value.into());
+                }
+                "T" => {
+                    set.tools.insert(key.into(), value.into());
+                }
+                "X" => {
+                    if key != "@executable" {
+                        let path = Path::new(key);
+                        let meta = fs::metadata(path)?;
+                        if !meta.is_file() {
+                            return Err(invalid("missing command input"));
+                        }
+                        let mut hash = hash_file(path)?;
+                        if stat_of(&meta).exec {
+                            hash.push('x')
+                        }
+                        if hash != value {
+                            return Err(invalid("changed command input"));
+                        }
+                    }
+                    set.outside.insert(key.into(), value.into());
+                }
+                _ => return Err(invalid("unknown input")),
+            }
+        }
+        Ok(set.digest())
+    }
+
     pub fn to_tsv(&self) -> String {
         let mut out = String::new();
         for (p, h) in &self.files.files {
@@ -1246,6 +1305,15 @@ mod tests {
         assert_eq!(first.digest(), touched.digest());
 
         fs::write(root.join("a.ts"), "two").unwrap();
+        let set = InputSet {
+            files: first.clone(),
+            argv: vec!["test".into()],
+            ..Default::default()
+        };
+        assert_ne!(
+            set.digest(),
+            InputSet::evidence_digest(&root, &root, &set.argv, &set.to_tsv(), &mut cache).unwrap()
+        );
         let edited = snapshot(&root, None, &mut cache);
         assert_ne!(first.digest(), edited.digest());
         assert_eq!(changed_paths(&first, &edited), vec!["a.ts".to_string()]);

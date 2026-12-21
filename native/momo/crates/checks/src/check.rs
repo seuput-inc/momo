@@ -77,6 +77,84 @@ pub(crate) fn open_store() -> io::Result<Store> {
     Store::open(checks_dir())
 }
 
+/// A read-only check receipt. Do not forward the runner's environment, paths or output.
+#[derive(Debug)]
+pub struct Receipt {
+    pub id: String,
+    pub command: String,
+    pub fingerprint: Option<String>,
+    pub passed: Option<bool>,
+    pub stale: bool,
+}
+
+/// The latest observation of each exact (checkout, directory, argv) invalidates
+/// older input sets even if a different session started the newer check.
+pub struct Receipts(Vec<Run>);
+
+impl Receipts {
+    pub fn read() -> Self {
+        Self(Store { dir: checks_dir() }.all())
+    }
+
+    fn current(&self, run: &Run, digest: Option<&str>) -> bool {
+        run.changed_during.is_empty()
+            && inputs::same_inputs(run.inputs.as_deref(), digest)
+            && self
+                .0
+                .iter()
+                .find(|r| r.key == run.key)
+                .is_some_and(|latest| {
+                    latest.changed_during.is_empty()
+                        && inputs::same_inputs(latest.inputs.as_deref(), digest)
+                })
+    }
+
+    pub fn matches(&self, id: &str, digest: Option<&str>) -> bool {
+        self.0
+            .iter()
+            .find(|run| run.id == id)
+            .is_some_and(|run| self.current(run, digest))
+    }
+
+    pub fn files_match(&self, id: &str, digest: Option<&str>) -> bool {
+        if !self.matches(id, digest) {
+            return false;
+        }
+        let Some(run) = self.0.iter().find(|r| r.id == id) else {
+            return false;
+        };
+        let store = Store { dir: checks_dir() };
+        let Some(detail) = store.input_detail(id) else {
+            return false;
+        };
+        let root = Path::new(&run.root);
+        let mut cache = StatCache::load(&store.dir, root);
+        InputSet::evidence_digest(root, Path::new(&run.cwd), &run.argv, &detail, &mut cache)
+            .is_ok_and(|now| inputs::same_inputs(digest, Some(&now)))
+    }
+
+    /// Only the host's process tag binds a check to a worker. Never infer ownership from a cwd.
+    pub fn for_session(&self, tag: &str) -> Vec<Receipt> {
+        self.0
+            .iter()
+            .rev()
+            .filter(|run| !tag.is_empty() && run.session.as_deref() == Some(tag))
+            .map(|run| Receipt {
+                id: run.id.clone(),
+                command: run.argv.join(" "),
+                fingerprint: run.inputs.clone(),
+                passed: match run.state {
+                    State::Passed => Some(true),
+                    State::Failed => Some(false),
+                    _ => None,
+                },
+                stale: !run.changed_during.is_empty()
+                    || (run.inputs.is_some() && !self.current(run, run.inputs.as_deref())),
+            })
+            .collect()
+    }
+}
+
 /// The Momo session this process runs in; none in a plain terminal.
 pub(crate) fn session_tag() -> Option<String> {
     env(SESSION_ENV).filter(|tag| !tag.is_empty())
@@ -212,7 +290,8 @@ pub fn start(opts: Start) -> i32 {
             detected.kind,
             &store,
         );
-        let same_inputs = now.is_ok_and(|set| running.inputs.as_ref() == Some(&set.digest()));
+        let same_inputs = now
+            .is_ok_and(|set| inputs::same_inputs(running.inputs.as_deref(), Some(&set.digest())));
         if same_inputs && !opts.full && running.release == opts.release {
             eprintln!(
                 "momo check: run {} of this check is already under way on the same inputs (started {}); following \
@@ -1957,6 +2036,31 @@ mod tests {
         .unwrap();
         store.create(&run).unwrap();
         run
+    }
+
+    #[test]
+    fn worker_receipts_require_the_actual_session_and_current_inputs() {
+        let store = cache_store("receipts");
+        let a = "a".repeat(64);
+        let b = "b".repeat(64);
+        let mut old = earlier_run(&store, "old", "passed", &a);
+        old.session = Some("mine".into());
+        let mut next = earlier_run(&store, "next", "failed", &b);
+        next.session = Some("other".into());
+        let mut receipts = Receipts(vec![old.clone()]);
+        assert!(receipts.matches("old", Some(&a)));
+        assert!(!receipts.matches("old", Some(&b)));
+        assert!(!receipts.matches("old", None));
+        receipts.0.insert(0, next);
+        let rows = receipts.for_session("mine");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].passed, Some(true));
+        assert!(rows[0].stale);
+        assert_eq!(receipts.for_session("other")[0].passed, Some(false));
+        assert!(!receipts.matches("old", Some(&a)));
+        old.changed_during.push("file".into());
+        assert!(Receipts(vec![old]).for_session("mine")[0].stale);
+        fs::remove_dir_all(store.dir).unwrap();
     }
 
     const CACHE_NOW: u64 = 1_794_536_107_000;

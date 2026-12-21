@@ -36,7 +36,14 @@ export function ItemInspector({
 	const archiveRevision = useBotsStore(() => (row ? undefined : itemCounts(bot.device, bot.id)?.archiveRevision));
 	const legacy = row && row.bot === bot.id && "events" in row ? row : undefined;
 	const signal = row ?? archiveRevision;
-	const { detail, earlier, error, paging, retry } = useItemHistory(bot.id, id, bot.device, signal, !!legacy, online);
+	const { detail, evidenceCurrent, earlier, error, paging, retry } = useItemHistory(
+		bot.id,
+		id,
+		bot.device,
+		signal,
+		!!legacy,
+		online,
+	);
 	const history = detail?.item;
 	const item =
 		legacy ??
@@ -55,6 +62,7 @@ export function ItemInspector({
 		<BotItemPage
 			bot={bot}
 			item={item}
+			evidenceCurrent={evidenceCurrent}
 			asks={detail?.asks}
 			order={order}
 			onBack={onBack}
