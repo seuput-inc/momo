@@ -173,6 +173,14 @@ use crate::agent::journal::{
     image_reference_len, usable_session_title,
 };
 
+async fn include_recovery(recovery: Option<super::handoff::Recovery>, input: &mut TurnInput) {
+    if let Some(recovery) = recovery
+        && let Some(note) = recovery.current().await
+    {
+        context_compiler::append_turn_context(input, &note);
+    }
+}
+
 /// Provider journals keep the user input, not its system instructions. Carry
 /// just the route marker in the existing hidden bot note so every adapter can
 /// replay the same activity without copying procedures to the user message.
@@ -2348,6 +2356,7 @@ pub(super) struct AgentBackend {
     turn_observer: TurnObserver,
     /// Native Goal mode state for non-OMP tabs (`set_goal` / `get_goal`).
     pub(super) goal: Option<goal::NativeGoal>,
+    pub(super) inherited_goal: Option<super::handoff::Goal>,
     /// Cumulative tokens and USD observed on this session (`get_session_stats`).
     pub(super) session_tokens: u64,
     output_rate: super::OutputRate,
@@ -2580,6 +2589,7 @@ impl AgentBackend {
             scopes: turn_scope::Scopes::default(),
             turn_observer: TurnObserver::default(),
             goal: None,
+            inherited_goal: None,
             session_tokens: 0,
             output_rate: Default::default(),
             session_cost_usd: 0.0,
@@ -5621,6 +5631,7 @@ impl AgentBackend {
                     self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
                 );
                 self.include_bot_note(&mut input);
+                let recovery = self.recovery(tab);
                 let registered_backend = self.account_id.as_ref().map(|_| self.backend);
                 let response_command = if wire_command == "steer" {
                     "steer"
@@ -5651,6 +5662,7 @@ impl AgentBackend {
                     let mut submitted = false;
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
+                        include_recovery(recovery, &mut input).await;
                         submitted = true;
                         adapter.send_turn(&guard, input).await
                     } else if let Some((
@@ -5712,6 +5724,7 @@ impl AgentBackend {
                                             });
                                             Err(err)
                                         } else {
+                                            include_recovery(recovery, &mut input).await;
                                             submitted = true;
                                             let res = adapter.send_turn(&session, input).await;
                                             let history = adapter.session_messages(&session).await;
@@ -6898,6 +6911,7 @@ impl AgentBackend {
 
         match action {
             Some("pause") => {
+                self.inherited_goal = None;
                 let data = if let Some(goal) = self.goal.as_mut() {
                     goal.status = goal::GoalStatus::Paused;
                     self.outbox.push(goal.updated_frame());
@@ -6908,6 +6922,7 @@ impl AgentBackend {
                 ok(data)
             }
             Some("drop") => {
+                self.inherited_goal = None;
                 self.goal = None;
                 self.outbox.push(goal::dropped_goal_frame());
                 ok(json!({ "enabled": false }))
@@ -6945,6 +6960,7 @@ impl AgentBackend {
                 };
                 let data = goal.state_json();
                 self.outbox.push(goal.updated_frame());
+                self.inherited_goal = None;
                 self.goal = Some(goal);
                 if let Err(err) = self.start_goal_turn(tab, cwd, seq, generation, now_ms, inbox) {
                     self.goal = None;
@@ -7105,6 +7121,23 @@ impl AgentBackend {
         (sections, stable)
     }
 
+    pub(super) fn recovery(&self, tab: &str) -> Option<super::handoff::Recovery> {
+        let session = self.resume_handle.as_ref()?.native_id.clone();
+        let goal = self
+            .goal
+            .as_ref()
+            .filter(|goal| goal.status == goal::GoalStatus::Active)
+            .map(|goal| goal.objective.clone());
+        super::handoff::Recovery::prepare(
+            tab,
+            self.backend,
+            session,
+            goal,
+            self.bot.as_ref().map(|bot| bot.id.clone()),
+            self.inherited_goal.as_ref(),
+        )
+    }
+
     /// Both prompts and steers use exactly the inspector's sections. A worker on
     /// a generic PTY gets its contract in `prompt_text` instead.
     fn turn_input(&self, text: String) -> TurnInput {
@@ -7158,6 +7191,7 @@ impl AgentBackend {
         self.title_epoch += 1;
         self.turn_observer = TurnObserver::default();
         self.goal = None;
+        self.inherited_goal = None;
         self.session_tokens = 0;
         self.output_rate = Default::default();
         self.session_cost_usd = 0.0;
@@ -8676,6 +8710,7 @@ mod tests {
         );
         lane.mark_worker("/repo");
         lane.bot = Some(super::super::bot_rules::BotRules {
+            id: "b1".into(),
             name: "Ada".into(),
             folder: "/bot".into(),
             first_run: false,
@@ -8773,6 +8808,7 @@ mod tests {
             let worker = lane.standing_instructions().unwrap();
             lane.worker = false;
             lane.bot = Some(super::super::bot_rules::BotRules {
+                id: "b1".into(),
                 name: "Ada".into(),
                 folder: folder.path().to_string_lossy().into_owned(),
                 first_run: false,
@@ -8840,6 +8876,7 @@ mod tests {
             lane.worker = true;
             lane.approval_prefs = Some(prefs.clone());
             lane.bot = Some(super::super::bot_rules::BotRules {
+                id: "b1".into(),
                 name: name.into(),
                 folder: cwd.to_string_lossy().into_owned(),
                 first_run: false,
@@ -8881,6 +8918,320 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn recovery_after_compaction_uses_only_current_owned_work() {
+        use crate::agent::ProviderCliKind::{Antigravity, ClaudeCode, Codex};
+        use crate::agentctl::journal::{
+            bots::BotRecord,
+            items::{EvidenceSource, EvidenceStatus, ItemEvidence, ItemRecord},
+            system_clock,
+        };
+        use crate::agentctl::service::{self, Files, host::Caps, tuning::Tuning};
+        use crate::ports::{Port, apply_state};
+        let id = 0x952_0000_0000;
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let port =
+            Port::open(&crate::server::test_events(&frames), id, Default::default()).unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let control = AgentControl::new(
+            port.clone(),
+            Caps::default(),
+            &Files {
+                items: Some(scratch.path().join("items.json")),
+                ..Default::default()
+            },
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        let session = "recovery-952";
+        let tab = "recovery-lane-952";
+        control.bots().add(BotRecord {
+            id: "ada952".into(),
+            folder: "/ada952".into(),
+            home: Some(session.into()),
+            ..Default::default()
+        });
+        let mut item = ItemRecord {
+            id: "i952".into(),
+            bot: "ada952".into(),
+            session: session.into(),
+            title: "작업".into(),
+            done_means: Some("승인 기준 token=hidden_token".into()),
+            status: "working".into(),
+            ..Default::default()
+        };
+        for status in [
+            EvidenceStatus::Passed,
+            EvidenceStatus::Failed,
+            EvidenceStatus::Unknown,
+            EvidenceStatus::Stale,
+        ] {
+            item.evidence.push(ItemEvidence {
+                status,
+                source: EvidenceSource::Worker,
+                report: "private report".into(),
+                command: format!("test-{status:?} password=hidden_pw"),
+                generation: 0,
+                passed: Some(status != EvidenceStatus::Failed),
+                fingerprint: Some(item.specification()),
+                done_means: item.done_means.clone(),
+                run: None,
+            });
+        }
+        control.items().add(item).unwrap();
+        for (bot, path) in [("ada952", "elsewhere"), ("foreign", session)] {
+            control
+                .items()
+                .add(ItemRecord {
+                    id: format!("{bot}-{path}"),
+                    bot: bot.into(),
+                    session: path.into(),
+                    status: "working".into(),
+                    title: "unrelated".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        service::test_register(id, control.clone());
+        for (index, backend) in [
+            BackendId::ProviderCli(ClaudeCode),
+            BackendId::ProviderCli(Codex),
+            BackendId::ProviderCli(Antigravity),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+            BackendId::Omp,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"tab952","laneTab":tab,"sessionPath":session,"cwd":"/ada952","backend":backend}]});
+            let seq = 10 * index as u64 + 1;
+            apply_state(&port, seq, &state.to_string()).unwrap();
+            let mut lane = AgentBackend::new(
+                backend,
+                None,
+                None,
+                Some(ResumeHandle::new(backend, session)),
+            );
+            lane.goal = Some(goal::NativeGoal {
+                objective: "목표 🚀 Bearer hidden_key".into(),
+                status: goal::GoalStatus::Active,
+                token_budget: None,
+            });
+            lane.translate_current(
+                &AgentEvent::SessionStateChanged {
+                    state: crate::agent::SessionLifecycleState::Running,
+                    detail: Some(DETAIL_COMPACTED.into()),
+                },
+                session,
+                123,
+            );
+            let mut input = lane.turn_input("continue".into());
+            include_recovery(lane.recovery(tab), &mut input).await;
+            let text = input.system_prompt.unwrap();
+            for expected in [
+                "목표 🚀",
+                "승인 기준",
+                "작업",
+                "Passed \"test-Passed",
+                "Failed \"test-Failed",
+                "Unknown \"test-Unknown",
+                "Stale \"test-Stale",
+            ] {
+                assert!(text.contains(expected), "{text}");
+            }
+            assert!(
+                !text.contains("unrelated")
+                    && !text.contains("hidden_")
+                    && !text.contains("private report")
+            );
+            assert_eq!(input.prompt, "continue");
+            let wrong = super::super::handoff::Recovery::prepare(
+                tab,
+                backend,
+                session.to_owned(),
+                None,
+                Some("foreign".into()),
+                None,
+            )
+            .unwrap();
+            assert!(wrong.current().await.is_none());
+            let pending = lane.recovery(tab).unwrap();
+            state["deleted"] = json!({"byPath":[{"path":session,"at":1}]});
+            apply_state(&port, seq + 1, &state.to_string()).unwrap();
+            assert!(pending.current().await.is_none());
+            state["deleted"] = json!({});
+            state["enabled"] = false.into();
+            apply_state(&port, seq + 2, &state.to_string()).unwrap();
+            assert!(lane.recovery(tab).is_none());
+        }
+        // A live selection keeps the goal while Momo promotes the board
+        // and the new adapter publishes its own (account-local) handle.
+        let mut lane = AgentBackend::new(BackendId::ProviderCli(ClaudeCode), None, None, None);
+        lane.goal = Some(goal::NativeGoal {
+            objective: "switch objective".into(),
+            status: goal::GoalStatus::Active,
+            token_budget: None,
+        });
+        let mut previous = session.to_owned();
+        for (i, (account, backend, model, changed)) in [
+            ("one", BackendId::ProviderCli(ClaudeCode), "opus", true),
+            ("one", BackendId::ProviderCli(ClaudeCode), "sonnet", false),
+            ("two", BackendId::ProviderCli(ClaudeCode), "opus", true),
+            ("three", BackendId::ProviderCli(Codex), "codex", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                lane.apply_selection(
+                    account.into(),
+                    backend,
+                    model.into(),
+                    None,
+                    BTreeMap::new(),
+                    None
+                )
+                .unwrap(),
+                changed
+            );
+            if changed {
+                let next = format!("recovery-promoted-{i}");
+                control
+                    .items()
+                    .promote_local_session(&previous, &next)
+                    .unwrap();
+                control
+                    .bots()
+                    .change("ada952", |bot| bot.home = Some(next.clone()));
+                lane.adopt_handle(ResumeHandle::new(backend, &next));
+                previous = next;
+            }
+            let state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"tab952","laneTab":tab,"sessionPath":previous,"cwd":"/ada952","backend":backend}]});
+            apply_state(&port, 60 + i as u64, &state.to_string()).unwrap();
+            let note = lane.recovery(tab).unwrap().current().await.unwrap();
+            assert!(
+                note.contains("switch objective")
+                    && note.contains("승인 기준")
+                    && note.contains("Unknown")
+                    && note.contains("Stale")
+            );
+            assert!(lane.handoff_history.is_empty());
+        }
+        // A replacement uses only the masked objective from the old lane.
+        // Its first request reads the promoted session's live board.
+        let exported = lane.recovery(tab).unwrap().export_goal().unwrap();
+        let wire = serde_json::to_value(&exported).unwrap();
+        let source = previous;
+        let previous = "after-switch-952".to_owned();
+        control
+            .items()
+            .promote_local_session(&source, &previous)
+            .unwrap();
+        control
+            .bots()
+            .change("ada952", |bot| bot.home = Some(previous.clone()));
+        let mut state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"tab952","laneTab":"stock952","sessionPath":previous,"cwd":"/ada952"}]});
+        apply_state(&port, 70, &state.to_string()).unwrap();
+        let mut stock = super::super::handoff::Handoff::default();
+        stock.goal = serde_json::from_value(wire).unwrap();
+        let request = |stock: &super::super::handoff::Handoff| {
+            stock
+                .stock_recovery(
+                    "stock952",
+                    previous.clone(),
+                    "stock-id",
+                    Some("ada952".into()),
+                )
+                .unwrap()
+        };
+        // Even this bot's other chats are ineligible until the host confirms
+        // this exact old -> new identity as one continued conversation.
+        assert!(request(&stock).current().await.is_none());
+        control
+            .bots()
+            .change("ada952", |bot| bot.continue_session(&source, &previous));
+        let note = request(&stock).current().await.unwrap();
+        assert!(
+            note.contains("switch objective")
+                && note.contains("승인 기준")
+                && note.contains("Unknown")
+                && note.contains("Stale")
+        );
+        let returned = request(&stock).export_goal().unwrap();
+        assert!(
+            stock
+                .stock_recovery("stock952", source.clone(), "stock-id", None)
+                .is_none()
+        );
+        state["tabs"][0]["tabId"] = "another-tab".into();
+        apply_state(&port, 71, &state.to_string()).unwrap();
+        assert!(request(&stock).current().await.is_none());
+        state["tabs"][0]["tabId"] = "tab952".into();
+        state["deleted"] = json!({"byPath":[{"path":source,"at":1}]});
+        apply_state(&port, 72, &state.to_string()).unwrap();
+        assert!(request(&stock).current().await.is_none());
+        state["deleted"] = json!({"byId":{"stock-id":1.0}});
+        apply_state(&port, 73, &state.to_string()).unwrap();
+        assert!(request(&stock).current().await.is_none());
+        stock.commit();
+        assert!(stock.goal.is_none());
+        state["deleted"] = json!({});
+        state["tabs"][0]["backend"] = json!(BackendId::ProviderCli(Codex));
+        state["tabs"][0]["laneTab"] = tab.into();
+        apply_state(&port, 74, &state.to_string()).unwrap();
+        lane.goal = None;
+        lane.inherited_goal = Some(returned);
+        lane.adopt_handle(ResumeHandle::new(BackendId::ProviderCli(Codex), &previous));
+        assert!(
+            lane.recovery(tab)
+                .unwrap()
+                .current()
+                .await
+                .unwrap()
+                .contains("switch objective")
+        );
+        lane.begin_new_session().unwrap();
+        assert!(lane.inherited_goal.is_none());
+        assert!(lane.recovery(tab).is_none());
+        let session = previous.as_str();
+        let worker = "worker952";
+        let state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"worker","laneTab":tab,"sessionPath":worker,"agentWorker":true}]});
+        apply_state(&port, 100, &state.to_string()).unwrap();
+        let assign = |generation| {
+            let work = serde_json::from_value(json!({
+                "generation":generation,"requestedBy":session,"effectKey":"dispatch",
+                "session":worker,"acceptedTab":"worker"
+            }))
+            .unwrap();
+            control.items().commit_work("i952", work).unwrap()
+        };
+        let prepare = || {
+            super::super::handoff::Recovery::prepare(
+                tab,
+                BackendId::Omp,
+                worker.into(),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        assign(1);
+        let old = prepare();
+        assign(2);
+        assert!(old.current().await.is_none());
+        let now = prepare().current().await.unwrap();
+        assert!(
+            now.contains("승인 기준") && now.contains("Stale") && !now.contains("Worker Passed")
+        );
+        let pending = prepare();
+        control.bots().change("ada952", |bot| bot.paused = true);
+        assert!(pending.current().await.is_none());
+        service::test_unregister(id);
+        port.close();
+    }
+
     #[test]
     fn compiler_keeps_identity_and_inventory_static_across_live_turns() {
         use super::super::bot_rules;
@@ -8897,6 +9248,7 @@ mod tests {
         ] {
             let mut lane = AgentBackend::new(backend, None, None, None);
             lane.bot = Some(bot_rules::BotRules {
+                id: "b1".into(),
                 name: "Ada".into(),
                 folder: folder.path().to_string_lossy().into_owned(),
                 first_run: false,
@@ -8958,6 +9310,7 @@ mod tests {
             None,
         );
         lane.bot = Some(super::super::bot_rules::BotRules {
+            id: "b1".into(),
             name: "Ada".into(),
             folder: folder.path().to_string_lossy().into_owned(),
             first_run: false,

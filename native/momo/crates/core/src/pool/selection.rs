@@ -1407,9 +1407,31 @@ impl<'a> Change<'a> {
                 .zip(entry.bot_chat_port)
                 .map(|(id, port)| json!({"botChatId":id,"botChatPort":port}))
         })?;
+        // Read from the same source as the history, never from a provider's
+        // private session. The candidate will re-check ownership on every use.
+        let goal = if let (Some(source), Some(session)) = (
+            self.current(|entry| entry.local_lane.clone())?,
+            self.file.as_ref(),
+        ) {
+            self.check_source(&source)?;
+            let goal = source
+                .command(
+                    LocalCommand::internal(json!({
+                        "type":"get_recovery_goal","session":session
+                    })),
+                    READ_WAIT,
+                )
+                .await
+                .ok()
+                .flatten();
+            self.check_source(&source)?;
+            goal
+        } else {
+            None
+        };
         let result = self.ctx.desktop_lane(&json!({
             "tab":self.tab, "lane":id, "win":win, "cwd":cwd.ok_or_else(missing)?, "fresh":!preserve,
-            "sessionPath":file, "backend":self.target.backend, "resumeHandle":handle, "initialHistory":history,"botChat":bot,
+            "sessionPath":file, "backend":self.target.backend, "resumeHandle":handle, "initialHistory":history,"initialGoal":goal,"botChat":bot,
             "restoredAccount":{"accountId":self.target.account, "model":self.target.model, "subProvider":self.target.provider},
         }))?;
         if result["lane"] != id {
