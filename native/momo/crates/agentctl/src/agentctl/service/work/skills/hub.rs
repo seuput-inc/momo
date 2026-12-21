@@ -290,29 +290,15 @@ impl Store {
         let mut unavailable = vec![];
         for target in targets {
             let scope = target.scope.label();
-            match self.rows(&target) {
+            match self.rows(&target, control) {
                 Ok(items) => {
-                    for mut item in items {
-                        let name = item["name"].as_str().unwrap_or_default();
+                    for item in items {
                         if item["unavailable"] == true {
+                            let name = item["name"].as_str().unwrap_or_default();
                             unavailable.push(format!("{scope}:{name}"));
-                            continue;
+                        } else {
+                            rows.push(item);
                         }
-                        // Only a recorded verdict can expire. Recheck the same revision.
-                        if let Some(control) = control
-                            && matches!(item["evidence"].as_str(), Some("passed" | "failed"))
-                        {
-                            let digest = item["digest"].as_str().unwrap_or_default();
-                            let Ok(mut skill) = self.checked_skill(&target, name, digest) else {
-                                unavailable.push(format!("{scope}:{name}"));
-                                continue;
-                            };
-                            if skill.history.refresh(control) {
-                                item["evidence"] = json!("stale");
-                                item.as_object_mut().unwrap().remove("rollbackCandidate");
-                            }
-                        }
-                        rows.push(item);
                     }
                 }
                 Err(_) => unavailable.push(scope.to_owned()),
@@ -428,11 +414,11 @@ mod tests {
             .set_enabled(&project, "audit", &scoped, false)
             .unwrap();
         assert!(
-            !store.rows(&project).unwrap()[0]["enabled"]
+            !store.rows(&project, None).unwrap()[0]["enabled"]
                 .as_bool()
                 .unwrap()
         );
-        assert_eq!(store.rows(&bot).unwrap()[0]["enabled"], true);
+        assert_eq!(store.rows(&bot, None).unwrap()[0]["enabled"], true);
         let warn = Candidate::parse(doc("See .env")).unwrap();
         assert!(warn.verify(&warn.digest, false).is_err());
         warn.verify(&warn.digest, true).unwrap();
