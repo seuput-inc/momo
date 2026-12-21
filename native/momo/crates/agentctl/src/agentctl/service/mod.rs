@@ -19,6 +19,8 @@
 
 pub mod a2ui;
 pub mod attach;
+#[path = "work/continuation.rs"]
+mod continuation;
 pub mod desktop;
 pub mod fail;
 mod gui_tools;
@@ -157,12 +159,7 @@ pub struct Mem {
     /// Per child tab, the dispatch and ended turn whose `done` report or fallback wakeup main sent for it
     /// (`#autoDoneFor`): `dN#turn`.
     pub auto_done_for: HashMap<String, String>,
-    /// Per live worker tab, the evidence fingerprint already checked on each dispatch.
-    finish_checks: HashMap<String, HashMap<String, String>>,
-    /// Removing a worker's ticket cancels even a short-lived Stop or outbox reservation.
-    finish_pending: HashMap<String, tokio::sync::watch::Sender<()>>,
-    /// The exact ended turn to report on the next sweep, and openers due a pass.
-    finish_fallback: HashMap<String, String>,
+    /// Openers due a pass after the current sweep.
     finish_resweep: HashSet<String>,
     /// Per child tab, a `done`/`review` report it sent its opener while its turn still ran (or a `momo_merge` the
     /// opener was refused while it worked): the opener is woken once more when that turn really ends (#447).
@@ -277,6 +274,10 @@ pub struct Inner {
     pub tuning: Tuning,
     pub clock: Clock,
     mem: Mutex<Mem>,
+    /// Acquired last, after Mem or Items. Never consult a store or the host
+    /// while holding this lock. A writer can revoke a queued lane ticket
+    /// before releasing Items without taking Mem.
+    continuations: Mutex<continuation::Mailbox>,
     /// Woken at every arrival (`arrive`), so a blocking wait notices at once.
     pub arrived: tokio::sync::Notify,
     fates: Mutex<SessionFates>,
@@ -362,8 +363,12 @@ impl Inner {
     }
 
     /// The items.
-    pub fn items(&self) -> MutexGuard<'_, Items> {
-        self.items.relock()
+    pub fn items(&self) -> continuation::ItemsGuard<'_> {
+        continuation::ItemsGuard::new(self.items.relock(), &self.continuations)
+    }
+
+    fn continuations(&self) -> MutexGuard<'_, continuation::Mailbox> {
+        self.continuations.relock()
     }
 
     /// The bot groups and their rooms.
@@ -545,6 +550,7 @@ impl AgentControl {
                 .map(|items| items.with_file_name("bot-config")),
             clock,
             mem: Mutex::new(Mem::default()),
+            continuations: Default::default(),
             arrived: tokio::sync::Notify::new(),
             app: std::sync::OnceLock::new(),
         }));
@@ -566,7 +572,11 @@ impl AgentControl {
 
     /// A message reached `tab_id`: a blocking wait of its own ends (`#arrived`).
     pub fn arrive(&self, tab_id: &str) {
-        *self.mem().arrivals.entry(tab_id.to_owned()).or_default() += 1;
+        {
+            let mut mem = self.mem();
+            self.continuations().interrupt(tab_id);
+            *mem.arrivals.entry(tab_id.to_owned()).or_default() += 1;
+        }
         self.arrived.notify_waiters();
     }
 
@@ -629,7 +639,11 @@ impl AgentControl {
         tab_id: &str,
         session: Option<&ReleasedSession>,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        let closing = self.mem().closing.contains(tab_id);
+        let closing = {
+            let mem = self.mem();
+            self.continuations().interrupt(tab_id);
+            mem.closing.contains(tab_id)
+        };
         if let Some(session) = session
             && !closing
         {
@@ -685,10 +699,9 @@ impl AgentControl {
             mem.routes.remove(tab_id);
             mem.last_spend.remove(tab_id);
             mem.watched.remove(tab_id);
-            mem.finish_pending.remove(tab_id);
-            mem.finish_fallback.remove(tab_id);
+            mem.arrivals.remove(tab_id);
             mem.finish_resweep.remove(tab_id);
-            mem.finish_checks.remove(tab_id).is_some()
+            self.continuations().release(tab_id)
         };
         self.mailbox.forget(tab_id);
         if checked {
