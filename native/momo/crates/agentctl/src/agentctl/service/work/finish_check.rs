@@ -1152,6 +1152,33 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn publication_revokes_late_binding_without_interrupting_the_current_generation() {
+        let ctl = rig();
+        let state = ctl.host.state();
+        let tab = &state.tabs[1];
+        let old = ctl.finish_assignment(tab).unwrap().unwrap();
+        ctl.items()
+            .change("job", |item| item.work.as_mut().unwrap().generation += 1)
+            .unwrap();
+        let current = ctl.finish_assignment(tab).unwrap().unwrap();
+        let offer = |key, item: &Assignment| {
+            let mut mailbox = ctl.continuations();
+            let Admission::Drain(live) = mailbox.offer("kid", key) else {
+                panic!("missing ticket");
+            };
+            mailbox.bind("kid", Some(item));
+            live
+        };
+        let stale = offer("d1#1", &old);
+        ctl.items_changed(false);
+        assert!(stale.has_changed().is_err());
+        let fresh = offer("d2#2", &current);
+        ctl.items_changed(false);
+        assert!(fresh.has_changed().is_ok());
+        assert!(ctl.continuations().pending("kid"));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn priority_events_revoke_the_queued_admission_before_the_next_poll() {
         for event in [
             "person",

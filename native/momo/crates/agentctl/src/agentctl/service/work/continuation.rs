@@ -89,9 +89,16 @@ impl DerefMut for ItemsGuard<'_> {
 
 impl Drop for ItemsGuard<'_> {
     fn drop(&mut self) {
-        if !self.writing {
-            return;
+        if self.writing {
+            self.cancel_stale_finishes();
         }
+    }
+}
+
+impl ItemsGuard<'_> {
+    // Publication also fences a check that captured the old assignment but
+    // bound its ticket between the write and the board notification.
+    pub(super) fn cancel_stale_finishes(&self) {
         let mut mailbox = self.mailbox.relock();
         let stale: Vec<_> = mailbox
             .pending

@@ -1802,6 +1802,7 @@ impl AgentControl {
     }
 
     fn publish_items(&self, context: bool, nudge: bool) {
+        self.items().cancel_stale_finishes();
         self.arrived.notify_waiters();
         self.items_v2_changed(false, context);
         self.legacy_bots_changed();
