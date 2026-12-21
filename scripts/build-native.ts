@@ -79,6 +79,7 @@ export function sourceFiles(root = REPO_ROOT): string[] {
 		"resources/gui-bridge/modes/a2ui-schema.json",
 		"resources/gui-bridge/modes/bot-section.json",
 		"resources/gui-bridge/modes/bot-write-policy.json",
+		"resources/gui-bridge/modes/context-compiler.json",
 		"resources/gui-bridge/modes/default-browser-section.json",
 		"resources/gui-bridge/modes/person-sections.json",
 		"resources/gui-bridge/shell-delete-policy.json",

@@ -27,6 +27,7 @@ use std::path::Path;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::agent::backends::context_compiler::{BUDGETS, bounded};
 use crate::agent::types::HistoryMessage;
 use crate::agent::{BackendId, ProviderCliKind};
 use crate::agentctl::service::a2ui::{A2UI_MCP_TOOL, A2UI_USE_HINT};
@@ -55,6 +56,7 @@ struct Section {
     memory_cap: usize,
     memory_label: String,
     memory_more: String,
+    memory_changed: String,
 }
 
 const WORKER_JSON: &str =
@@ -264,19 +266,40 @@ pub(super) fn quoted_memory(memory: Option<&str>) -> String {
     } else {
         loaded.as_str()
     };
-    let mut longest = 0;
-    let mut run = 0;
-    for c in body.chars() {
-        run = if c == '>' { run + 1 } else { 0 };
-        longest = longest.max(run);
-    }
-    let fence = (longest + 1).max(3);
+    // Reserve both labels (OMP can send a replacement), separators and
+    // the unforgeable closing fence. Never truncate already quoted data.
+    let room = BUDGETS.memory - words.memory_changed.len() - words.memory_label.len() - 5;
+    let (body, fence) = memory_body(body, room);
     format!(
         "{}\n{}\n{body}\n{}",
         words.memory_label,
         "<".repeat(fence),
         ">".repeat(fence)
     )
+}
+
+/// Track the last prefix that still fits with a marker. A long run of
+/// '>' can make the pair of fences more expensive than the body itself.
+fn memory_body(text: &str, room: usize) -> (std::borrow::Cow<'_, str>, usize) {
+    let mut fence = 3;
+    let mut run = 0;
+    let mut kept = (0, fence);
+    for (i, c) in text.char_indices() {
+        run = if c == '>' { run + 1 } else { 0 };
+        fence = fence.max(run + 1);
+        let end = i + c.len_utf8();
+        if end + 2 * fence > room {
+            let (end, fence) = kept;
+            return (
+                format!("{}{}", &text[..end], BUDGETS.truncated).into(),
+                fence,
+            );
+        }
+        if end + 2 * fence + BUDGETS.truncated.len() <= room {
+            kept = (end, fence);
+        }
+    }
+    (text.into(), fence)
 }
 
 /// A text field as the bridge's `line` keeps it: whitespace runs to one space, trimmed, at most 400 UTF-16 units.
@@ -329,6 +352,7 @@ fn digest_item(value: &Value, ready: &mut usize) -> Option<String> {
                                 .iter()
                                 .map(|o| brief_line(Some(o)))
                                 .filter(|o| !o.is_empty())
+                                .take(10)
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -392,24 +416,37 @@ pub(super) fn digest(context: &Value) -> String {
             .collect();
         (lines, ready)
     };
-    let (mut items, ready) = list("items");
+    let (items, ready) = list("items");
     let (needs_you, _) = list("needsYou");
-    let live: Vec<String> = context
-        .get("live")
-        .and_then(Value::as_array)
-        .map(|live| {
-            live.iter()
-                .map(|name| brief_line(Some(name)))
-                .filter(|name| !name.is_empty())
-                .take(LIST_MAX)
-                .collect()
-        })
-        .unwrap_or_default();
+    let lines = |key: &str| {
+        context
+            .get(key)
+            .and_then(Value::as_array)
+            .map(|live| {
+                live.iter()
+                    .map(|name| brief_line(Some(name)))
+                    .filter(|name| !name.is_empty())
+                    .take(LIST_MAX)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let live = lines("live");
+    let summary = |key, label, budget| {
+        let rows = lines(key);
+        if rows.is_empty() {
+            String::new()
+        } else {
+            bounded(format!("{label}:\n{}", rows.join("\n")), budget)
+        }
+    };
     let host = brief_line(context.get("host"));
     let paused = context.pointer("/bot/paused").and_then(Value::as_bool) == Some(true);
-    if !paused && ready >= 2 {
-        items.push(section_text().ready_hint.clone());
-    }
+    let hint = if !paused && ready >= 2 {
+        format!("\n{}", section_text().ready_hint)
+    } else {
+        String::new()
+    };
     let scope = match context.get("hostMcp") {
         None | Some(Value::Null) => String::new(),
         Some(Value::Array(names)) => {
@@ -441,24 +478,35 @@ pub(super) fn digest(context: &Value) -> String {
         if items.is_empty() {
             "No open items.".to_owned()
         } else {
-            format!("Open items:\n{}", items.join("\n"))
+            bounded(
+                format!("Open items:\n{}", items.join("\n")),
+                BUDGETS.items - hint.len(),
+            ) + &hint
         },
         if needs_you.is_empty() {
             String::new()
         } else {
-            format!("Waiting on the owner:\n{}", needs_you.join("\n"))
+            bounded(
+                format!("Waiting on the owner:\n{}", needs_you.join("\n")),
+                BUDGETS.needs_you,
+            )
         },
         if live.is_empty() {
             String::new()
         } else {
-            format!("Your other chats at work now: {}.", live.join("; "))
+            bounded(
+                format!("Your other chats at work now: {}.", live.join("; ")),
+                BUDGETS.live,
+            )
         },
         if host.is_empty() {
             String::new()
         } else {
-            format!("Host: {host}.")
+            bounded(format!("Host: {host}."), BUDGETS.host)
         },
         scope,
+        summary("activeGoals", "Active goals", BUDGETS.active_goals),
+        summary("recentEvents", "Recent events", BUDGETS.recent_events),
     ]
     .into_iter()
     .filter(|part| !part.is_empty())
@@ -741,6 +789,57 @@ mod tests {
         let said = format!("hi there\n\n{}", note("No open items."));
         assert!(owner_typed(&said));
         assert_eq!(typed_words(&said), "hi there");
+    }
+
+    #[test]
+    fn oversized_turn_matches_omp_without_crowding_out_host_or_scope() {
+        let case: Value =
+            serde_json::from_str(include_str!("context_compiler_cases.json")).unwrap();
+        let row = case["row"].as_str().unwrap();
+        let lines = vec![row.repeat(140); 50];
+        let items: Vec<_> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, title)| {
+                json!({
+                    "number": i+1, "title": title, "status": "planned", "ready": true
+                })
+            })
+            .collect();
+        let context = json!({
+            "items": items, "needsYou": items, "live": lines, "host": case["host"],
+            "hostMcp": [], "activeGoals": lines, "recentEvents": lines
+        });
+        let text = digest(&context);
+        assert_eq!(text, digest(&context));
+        assert_eq!(crate::sha256_hex(text.as_bytes()), case["digestSha256"]);
+        assert!(text.contains(&section_text().ready_hint));
+        assert!(text.contains("Host: RAM low · slots 1/2."));
+        assert!(text.contains("no host MCP servers"));
+        let parts: Vec<_> = text.split("\n\n").collect();
+        for (i, budget) in [
+            (0, BUDGETS.items),
+            (1, BUDGETS.needs_you),
+            (2, BUDGETS.live),
+            (5, BUDGETS.active_goals),
+            (6, BUDGETS.recent_events),
+        ] {
+            assert!(parts[i].len() <= budget);
+            assert!(parts[i].contains(&BUDGETS.truncated));
+        }
+        let memory = quoted_memory(Some(&row.repeat(9000)));
+        assert_eq!(
+            crate::sha256_hex(memory.as_bytes()),
+            case["quotedMemorySha256"]
+        );
+        assert!(memory.len() <= BUDGETS.memory);
+        let malicious = quoted_memory(Some(&">".repeat(100_000)));
+        assert!(malicious.len() <= BUDGETS.memory);
+        let lines: Vec<_> = malicious.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert!(lines[2].ends_with(&BUDGETS.truncated));
+        assert_eq!(lines[1].len(), lines[3].len());
+        assert!(!lines[2].contains(lines[3]));
     }
 
     #[test]

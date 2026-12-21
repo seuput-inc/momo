@@ -1,0 +1,10 @@
+{
+	"items": 8192,
+	"needsYou": 8192,
+	"live": 2048,
+	"host": 2048,
+	"activeGoals": 4096,
+	"recentEvents": 4096,
+	"memory": 16384,
+	"truncated": "… [truncated]"
+}

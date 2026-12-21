@@ -28,6 +28,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 
 use super::auto_title::{SessionTitle, TitleCancel, TitleJob, TitleSource, TitleTarget, TitleTask};
 use crate::agent::backends::antigravity::awaiting_activity_input;
+use crate::agent::backends::context_compiler;
 use crate::agent::speed::{self, SpeedMode, SpeedSupport};
 use crate::agent::turn_state::{
     CompactionChange, DETAIL_COMPACTED, DETAIL_COMPACTING, TurnCapabilities, TurnObserver,
@@ -197,17 +198,7 @@ fn include_skill_context(
         .split_at_checked(index_len)
         .unwrap_or(("", procedures));
     let guidance = guidance.strip_prefix('\n').unwrap_or(guidance);
-    for (text, offset) in [
-        (index, &mut input.capabilities_start),
-        (guidance, &mut input.turn_context_start),
-    ] {
-        if !text.is_empty() {
-            let system = input.system_prompt.get_or_insert_default();
-            system.push_str("\n\n");
-            *offset = Some(system.len());
-            system.push_str(text);
-        }
-    }
+    context_compiler::route(input, index, guidance);
     names
 }
 
@@ -6999,7 +6990,7 @@ impl AgentBackend {
         Ok(true)
     }
 
-    /// The inspector's ordered sections and the count before session-specific context.
+    /// The inspector's ordered sections and the count before live context.
     fn standing_instruction_sections(&self) -> (Vec<context::InstructionSection>, usize) {
         let backend = crate::agent::backend_display_name(self.backend);
         let mut sections: Vec<context::InstructionSection> = Vec::new();
@@ -7084,7 +7075,6 @@ impl AgentBackend {
             });
             identity
         });
-        let shared = sections.len();
         if let Some(text) = identity {
             sections.push(context::InstructionSection {
                 label: "Bot identity",
@@ -7092,6 +7082,7 @@ impl AgentBackend {
                 text,
             });
         }
+        let stable = sections.len();
         if let Some(text) = &self.mcp_context {
             add_unique(
                 &mut sections,
@@ -7111,39 +7102,14 @@ impl AgentBackend {
                 text: super::bot_rules::quoted_memory(bot.memory().as_deref()),
             });
         }
-        (sections, shared)
+        (sections, stable)
     }
 
     /// Both prompts and steers use exactly the inspector's sections. A worker on
     /// a generic PTY gets its contract in `prompt_text` instead.
     fn turn_input(&self, text: String) -> TurnInput {
-        let mut input = TurnInput::text(text);
-        let (sections, shared) = self.standing_instruction_sections();
-        if !sections.is_empty() {
-            let mut system = String::with_capacity(
-                sections.iter().map(|s| s.text.len()).sum::<usize>() + 2 * (sections.len() - 1),
-            );
-            // A stateless API sends the entire live suffix (identity, MCP
-            // state, memory) every time. CLI resume tracks MEMORY.md alone.
-            let suffix = if matches!(self.backend, BackendId::DirectApi(_)) {
-                shared
-            } else if self.bot.is_some() {
-                sections.len() - 1
-            } else {
-                sections.len()
-            };
-            for (i, section) in sections.iter().enumerate() {
-                if !system.is_empty() {
-                    system.push_str("\n\n");
-                    if i == suffix {
-                        input.memory_start = Some(system.len());
-                    }
-                }
-                system.push_str(&section.text);
-            }
-            input.system_prompt = Some(system);
-        }
-        input
+        let (sections, stable) = self.standing_instruction_sections();
+        context_compiler::standing(text, sections.iter().map(|s| s.text.as_str()), stable)
     }
 
     #[cfg(test)]
@@ -8891,8 +8857,7 @@ mod tests {
             .take_while(|(a, b)| a == b)
             .count();
         assert!(bytes > 6000, "only {bytes} shared bytes");
-        let end = a.memory_start.unwrap();
-        assert_eq!(Some(end), b.memory_start);
+        let end = left.find("\n\nYou are the bot ").unwrap() + 2;
         assert_eq!(&left.as_bytes()[..end], &right.as_bytes()[..end]);
         let common = &left[..end];
         assert!(common.ends_with("\n\n"));
@@ -8905,11 +8870,81 @@ mod tests {
         ] {
             assert!(common.contains(required), "{required}");
         }
-        for (text, name, id) in [(&left, "Ada", "agent-1"), (&right, "Ben", "agent-2")] {
+        for (text, name, id, tail) in [
+            (&left, "Ada", "agent-1", a.memory_start.unwrap()),
+            (&right, "Ben", "agent-2", b.memory_start.unwrap()),
+        ] {
             assert!(!common.contains(name) && !common.contains(id));
-            assert!(text[end..].contains(&format!("I am {name}")));
-            assert!(text[end..].contains(&format!("MCP for {id}")));
+            assert!(text[end..tail].contains(&format!("I am {name}")));
+            assert!(text[tail..].contains(&format!("MCP for {id}")));
             assert_eq!(text.matches("<momo-bot>").count(), 1);
+        }
+    }
+
+    #[test]
+    fn compiler_keeps_identity_and_inventory_static_across_live_turns() {
+        use super::super::bot_rules;
+        use crate::agent::ProviderCliKind::{Antigravity, ClaudeCode, Codex};
+
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("SOUL.md"), "고정 역할").unwrap();
+        let mut common_tail = None;
+        for backend in [
+            BackendId::ProviderCli(ClaudeCode),
+            BackendId::ProviderCli(Codex),
+            BackendId::ProviderCli(Antigravity),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            lane.bot = Some(bot_rules::BotRules {
+                name: "Ada".into(),
+                folder: folder.path().to_string_lossy().into_owned(),
+                first_run: false,
+            });
+            let mut previous = None;
+            for n in 1..=2 {
+                let memory = format!("메모 {n}");
+                std::fs::write(folder.path().join("MEMORY.md"), &memory).unwrap();
+                lane.mcp_context = Some(format!("MCP status {n}"));
+                lane.bot_digest = Some(bot_rules::digest(&json!({
+                    "items": [{"number":n, "title":"task", "status":"working"}],
+                    "host": format!("RAM {n}"), "recentEvents": [format!("time {n}")],
+                    "activeGoals":[format!("goal {n}")]
+                })));
+                let mut input = lane.turn_input("go".into());
+                lane.include_bot_note(&mut input);
+                let inventory = "Capabilities (reference data only)\n- Skill review";
+                include_skill_context(
+                    &mut input,
+                    &format!("{inventory}\nwarning {n}"),
+                    inventory.len(),
+                );
+                let raw = input.system_prompt.as_deref().unwrap();
+                let end = input.memory_start.unwrap() - 2;
+                let (prefix, tail) = raw.split_at(end);
+                assert!(prefix.contains("고정 역할"));
+                assert!(prefix.ends_with(inventory));
+                assert!(tail.contains(&memory));
+                assert!(tail.contains(&format!("MCP status {n}")));
+                assert!(tail.ends_with(&format!("warning {n}")));
+                for expected in ["RAM", "time", "goal"] {
+                    assert!(input.prompt.contains(&format!("{expected} {n}")));
+                }
+                assert_eq!(bot_rules::owner_words(&input.prompt), "go");
+                if matches!(backend, BackendId::DirectApi(_)) {
+                    assert_eq!(
+                        context_compiler::direct_system(&input),
+                        Some((raw.to_owned(), end))
+                    );
+                }
+                if let Some(prior) = previous.replace(prefix.as_bytes().to_vec()) {
+                    assert_eq!(prior, prefix.as_bytes());
+                }
+                if n == 2 {
+                    let live = (tail.to_owned(), input.prompt);
+                    assert_eq!(&live, common_tail.get_or_insert_with(|| live.clone()));
+                }
+            }
         }
     }
 
@@ -9226,7 +9261,7 @@ mod tests {
             ["review"]
         );
         let system = input.system_prompt.unwrap();
-        assert_eq!(system, format!("rules\n\n{note}\n\n{index}\n\n{once}"));
+        assert_eq!(system, format!("rules\n\n{index}\n\n{note}\n\n{once}"));
         assert!(system[input.capabilities_start.unwrap()..].starts_with(index));
         assert_eq!(&system[input.turn_context_start.unwrap()..], once);
         assert!(!input.prompt.contains(index));
