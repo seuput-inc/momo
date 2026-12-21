@@ -83,6 +83,23 @@ describe("AGENTS.md and the area rules", () => {
 		}
 	});
 
+	it("keeps rule globs unique and free of the retired src/main tree", () => {
+		for (const name of ruleNames) {
+			const front = readFileSync(path.join(RULES, `${name}.md`), "utf8").split("---", 2)[1] ?? "";
+			const globs = [...front.matchAll(/^ {2}- "(.+)"$/gm)].map(match => match[1]);
+			expect(new Set(globs).size, name).toBe(globs.length);
+			expect(globs, name).not.toContainEqual(expect.stringMatching(/^src\/main\//));
+		}
+	});
+
+	it("documents the native menu check and updater without their removed clients", () => {
+		const native = readFileSync(path.join(RULES, "native-rust.md"), "utf8");
+		expect(native).not.toContain("scripts/mac-menu-quit.ts");
+		expect(native).not.toContain("src/main/update-release.ts");
+		expect(native).toContain("scripts/mac-launch-check.sh");
+		expect(native).toContain("crates/core/src/app_update/desktop.rs");
+	});
+
 	// Release › Steps once gave `--release --sha` as an aside to `<run-id>`; read as one call, the script refused it
 	// (run 49679378404). Every watch command the rules give is a whole call the script takes.
 	it("gives scripts/watch-run.ts only whole command lines it accepts", () => {

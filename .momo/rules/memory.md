@@ -1,7 +1,6 @@
 ---
 description: "Momo rules: ai-memory: the Memory page, client, binary build and staging, service lifecycle, coverage, learning, care, recall, sync between computers, privacy. Read before changing these files."
 globs:
-  - "src/main/ai-memory/**"
   - "native/memory/**"
   - "src/renderer/components/settings/memory/**"
   - "resources/gui-bridge/memory-prompt.ts"

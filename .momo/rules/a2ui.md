@@ -9,7 +9,6 @@ globs:
   - "scripts/gen-a2ui-schema.ts"
   - "src/renderer/lib/a2ui/**"
   - "src/renderer/components/tools/renderers/A2uiRenderer*"
-  - "src/main/bridge-a2ui*"
 ---
 ## A2UI
 

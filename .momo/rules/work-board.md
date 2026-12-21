@@ -15,7 +15,6 @@ globs:
   - "src/renderer/lib/question-inbox.ts"
   - "src/renderer/hooks/use-question-inbox.ts"
   - "src/renderer/components/bots/QuestionInbox.tsx"
-  - "src/main/tray-labels.ts"
   - "src/renderer/web/chrome.ts"
 ---
 ## Panels, sidebar and work views

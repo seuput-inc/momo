@@ -1,9 +1,6 @@
 ---
 description: "Momo rules: Momo's updater: auth, release lookup, install modes, automatic install timing, update log. Read before changing these files."
 globs:
-  - "src/main/updater*.ts"
-  - "src/main/update-*.ts"
-  - "src/main/app-update-*.ts"
   - "native/momo/crates/core/src/app_update/**"
   - "native/momo/crates/core/src/update_feed/**"
   - "native/momo/crates/core/src/ipc/updater.rs"

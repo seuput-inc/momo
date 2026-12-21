@@ -4,8 +4,6 @@ globs:
   - "native/momo/crates/tauri-shell/src/labels.rs"
   - "native/momo/crates/tauri-shell/src/tray.rs"
   - "src/renderer/**"
-  - "src/main/i18n*"
-  - "src/main/tray-labels*"
   - "src/shared/ui-language*"
   - "scripts/lint-controls*"
 ---
