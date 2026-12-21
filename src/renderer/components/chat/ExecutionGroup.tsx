@@ -7,10 +7,11 @@ import type { AgentMessage } from "../../../shared/rpc-types";
 import { githubItemLink } from "../../../shared/session-links";
 import { useFrameSelector } from "../../hooks/use-frame-selector";
 import { agentDesktopCall } from "../../lib/agent-desktop-name";
-import { cx, resultText } from "../../lib/format";
+import { cx, formatTokens, resultText, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { learningActivity } from "../../lib/learning-activity";
 import { isExternalWebUrl, openExternal } from "../../lib/open-external";
+import type { summarizeMessagesUsage } from "../../lib/turn-meter";
 import { asRecord } from "../../lib/wire-value";
 import { xdevWriteTarget } from "../../lib/xdev";
 import { useSessionStore } from "../../stores/session";
@@ -19,12 +20,13 @@ import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { callIdOfEntryKey, selectToolEntry, type ToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { Badge, Card, Collapse, CopyButton } from "../common";
+import { Badge, Collapse, CopyButton } from "../common";
+import { sessionCost } from "../layout/session-metrics";
 import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer";
 import { getToolActivity } from "../tools/index";
 import type { WorkTurn } from "./chat-stream-utils";
 import { LiveStepPeek } from "./LiveStepPeek";
-import { LiveTurnMeter, OutputMeter } from "./TurnOutputMeter";
+import { formatTokenRate, LiveTurnMeter } from "./TurnOutputMeter";
 import { revealStep, type StepReveal, StepRevealContext } from "./work/reveal-step";
 import { durationUnits, runSentenceWords } from "./work/run-sentence-words";
 import { useRunOutcome, useRunStores, useTurnScope } from "./work/use-work-run";
@@ -44,8 +46,8 @@ interface ExecutionGroupProps {
 	expanded: boolean;
 	failureCount?: number;
 	live?: boolean;
-	/** Output figures for finished work (provider usage of the group's messages). */
-	output?: { tokens: number; rate: number };
+	/** Usage of the finished group's assistant messages. */
+	usage?: ReturnType<typeof summarizeMessagesUsage>;
 	onExpandedChange: (expanded: boolean) => void;
 	stepCount: number;
 	toolCallIds: readonly string[];
@@ -110,16 +112,7 @@ function rememberTurnGoal(key: string, goal: string): void {
 }
 
 export function WorkFrame({ className, ...props }: ComponentPropsWithRef<"section">) {
-	return (
-		<Card
-			as="section"
-			padding="none"
-			radius="lg"
-			surface="elevated"
-			className={cx("omp-execution-group min-w-0 overflow-clip", className)}
-			{...props}
-		/>
-	);
+	return <section className={cx("omp-execution-group min-w-0", className)} {...props} />;
 }
 
 export function ExecutionGroup({
@@ -128,7 +121,7 @@ export function ExecutionGroup({
 	expanded,
 	failureCount = 0,
 	live = false,
-	output,
+	usage,
 	onExpandedChange,
 	stepCount,
 	toolCallIds,
@@ -473,7 +466,7 @@ export function ExecutionGroup({
 			aria-expanded={expanded}
 			data-row-hit
 			className={cx(
-				"omp-execution-group-header omp-execution-group-header--embedded flex min-h-7 w-fit max-w-full min-w-0 items-center gap-1.5 rounded-(--sc-radius-sm) px-1.5 text-left text-sc-sm transition-colors duration-(--sc-duration-instant) hover:bg-(--sc-hover)",
+				"omp-execution-group-header omp-execution-group-header--embedded flex min-h-7 w-fit max-w-full min-w-0 items-center gap-1.5 rounded-(--sc-radius-sm) px-1.5 text-left text-sc-sm transition-colors duration-(--sc-duration-instant)",
 				state === "failed"
 					? "text-(--sc-danger)"
 					: "text-(--sc-text-muted) hover:text-(--sc-text) aria-expanded:text-(--sc-text-secondary)",
@@ -486,9 +479,8 @@ export function ExecutionGroup({
 			// The words the toggle shows come first, so a voice command can name it by them; every fact follows.
 			aria-label={`${[toggleDuration, counts].filter(Boolean).join(" · ")}. ${t("chat.process.title")}: ${summary}${duration && !toggleDuration ? ` · ${duration}` : ""}`}
 		>
-			{/* One line of whole parts — the run's time first, where the live clock stood, then the
-			    facts, then the meter. A card too narrow for them all drops whole parts from the end
-			    (the button's label still reads every one) instead of cutting each one mid-word. */}
+			{/* Keep the time and activity on one line. A narrow header drops whole facts
+			    from the end, while its accessible name still reads every one. */}
 			<span className={cx("omp-summary-line", state !== "running" && hasLearning && "@container/activity flex-1")}>
 				<span className="omp-summary-facts">
 					{toggleDuration ? (
@@ -517,11 +509,7 @@ export function ExecutionGroup({
 						</span>
 					) : null}
 				</span>
-				{state === "running" ? (
-					<LiveTurnMeter />
-				) : output ? (
-					<OutputMeter average estimated={false} rate={output.rate} tokens={output.tokens} />
-				) : null}
+				{state === "running" ? <LiveTurnMeter /> : null}
 			</span>
 			<ChevronRight
 				aria-hidden="true"
@@ -536,13 +524,31 @@ export function ExecutionGroup({
 		onExpandedChange(true);
 		if (key) setReveal({ key });
 	};
+	const usageText =
+		usage &&
+		[
+			usage.tokens > 0 && t("chat.meter.tokens", { tokens: formatTokens(usage.tokens) }),
+			usage.costKnown && sessionCost(usage),
+		]
+			.filter(Boolean)
+			.join(" · ");
+	const usageTitle =
+		usage &&
+		[
+			usage.tokens > 0 && t("chat.meter.tokens", { tokens: usage.tokens.toLocaleString(uiLocale()) }),
+			usage.rate > 0 && t("chat.meter.average", { rate: formatTokenRate(usage.rate) }),
+		]
+			.filter(Boolean)
+			.join(" · ");
 	const copyButton = (
 		<CopyButton
 			className="omp-work-copy"
 			label={t("chat.work.copySummary")}
 			text={() =>
 				workSummaryText({
-					head: [headline, [duration, ...facts].filter(Boolean).join(" · ")].filter(Boolean).join("\n"),
+					head: [headline, [toggleDuration, ...facts].filter(Boolean).join(" · "), usageText]
+						.filter(Boolean)
+						.join("\n"),
 					cause: error?.cause,
 					files: outcome.files,
 					checks: checkLabels,
@@ -828,8 +834,21 @@ export function ExecutionGroup({
 			});
 		}
 	}
-	const findings = metrics.length ? <WorkMetrics facts={metrics} /> : null;
-	const canCopy = metrics.length > 0 || (state !== "running" && skills.length > 0);
+	const findings =
+		metrics.length || usageText ? (
+			<WorkMetrics
+				facts={metrics}
+				folded={!expanded}
+				usage={
+					usageText && (
+						<span className="omp-work-usage" title={usageTitle}>
+							{usageText}
+						</span>
+					)
+				}
+			/>
+		) : null;
+	const canCopy = state !== "running";
 
 	return (
 		<WorkFrame
@@ -863,25 +882,27 @@ export function ExecutionGroup({
 				headline={headline}
 				runStartedAt={clock.startedAt}
 			/>
-			<StepRevealContext.Provider value={reveal}>
-				<div className="omp-execution-group-body">
-					{routedSkills?.length ? (
-						<Collapse open={expanded}>
-							{routedSkills.map(name => (
-								<div
-									key={name}
-									className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
-								>
-									<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
-									<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
-									<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
-								</div>
-							))}
-						</Collapse>
-					) : null}
-					{children}
-				</div>
-			</StepRevealContext.Provider>
+			{(live || expanded) && (
+				<StepRevealContext.Provider value={reveal}>
+					<div className="omp-execution-group-body">
+						{routedSkills?.length ? (
+							<Collapse open={expanded}>
+								{routedSkills.map(name => (
+									<div
+										key={name}
+										className="omp-routed-skill flex min-w-0 items-center gap-2 text-sc-sm text-(--sc-text-secondary)"
+									>
+										<BookOpen aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-accent)" />
+										<Badge size="xs">{t("chat.work.routedSkill")}</Badge>{" "}
+										<span className="min-w-0 wrap-anywhere text-(--sc-text-muted)">{name}</span>
+									</div>
+								))}
+							</Collapse>
+						) : null}
+						{children}
+					</div>
+				</StepRevealContext.Provider>
+			)}
 		</WorkFrame>
 	);
 }

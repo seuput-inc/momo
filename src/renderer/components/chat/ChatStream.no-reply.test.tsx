@@ -202,8 +202,8 @@ describe("a bare NO_REPLY in the transcript", () => {
 			expect(host.querySelector('[data-work-finding="error"]')).toBeNull();
 			expect(host.querySelector('[data-work-finding="intermediate"]')).toBeTruthy();
 			if (answer === "NO_REPLY") {
-				expect(host.querySelector(".omp-output-meter")?.textContent).toContain("218");
-				await act(async () => host.querySelector(".omp-output-meter")?.closest("button")?.click());
+				expect(host.querySelector(".omp-work-usage")?.getAttribute("title")).toContain("540,318");
+				await act(async () => host.querySelector<HTMLButtonElement>(".omp-execution-group-header")?.click());
 				expect(host.querySelectorAll(".omp-usage-row")).toHaveLength(1);
 				expect(text()).not.toContain("NO_REPLY");
 			}

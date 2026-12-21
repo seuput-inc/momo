@@ -103,7 +103,7 @@ for (const fail of shots ? [false, true] : []) {
 				if (!process.env.MOMO_WORK_CARD_OUT) {
 					await page.setViewportSize({ width: 1440, height: 900 });
 					await card.locator(".omp-execution-group-header").first().click();
-					await expect(card.locator(".omp-process-group[data-preview]")).toBeVisible();
+					await expect(card.locator(".omp-process-group, .omp-tool-header")).toHaveCount(0);
 					await card.locator(fail ? '[data-work-finding="error"]' : '[data-work-finding="tests"]').click();
 					const target = card.locator(".omp-tool-card").filter({ hasText: fail ? "check:types" : "vitest" });
 					await expect(target.locator("button[aria-expanded]").first()).toHaveAttribute("aria-expanded", "true");

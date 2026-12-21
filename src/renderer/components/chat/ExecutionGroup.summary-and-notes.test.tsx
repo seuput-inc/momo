@@ -71,7 +71,7 @@ describe("summary row on a narrow card", () => {
 						stepCount={2}
 						toolCallIds={["edit-1", "bash-1"]}
 						turnGoal={turnGoal}
-						output={{ tokens: 408, rate: 46 }}
+						usage={{ tokens: 408, rate: 46, cost: 0.12, costKnown: true, costPartial: false }}
 					>
 						<div />
 					</ExecutionGroup>
@@ -80,15 +80,12 @@ describe("summary row on a narrow card", () => {
 		);
 		const line = container.querySelector(".omp-summary-line");
 		const parts = [...(line?.querySelectorAll(".omp-summary-part") ?? [])].map(part => part.textContent);
-		// Seen as "2 commands · 2 age… · 2.1s · 408 tokens · avg 46 …" in a 2×2 pane: every figure is its own part, so
-		// a narrow card drops whole parts from the end instead. The head's own parts are the time, the step count
-		// and the meter; the file and the command are the chips' (and the label's).
-		expect(parts).toEqual([
-			...(turnGoal ? ["16s"] : []),
-			"Edited 1 file and ran 1 command",
-			"· 408 tokens",
-			" · avg 46 tok/s",
-		]);
+		expect(parts).toEqual([...(turnGoal ? ["16s"] : []), "Edited 1 file and ran 1 command"]);
+		expect(line?.querySelector(".omp-output-meter")).toBeNull();
+		const usage = container.querySelector(".omp-work-metrics > .omp-work-usage");
+		expect(usage?.textContent).toBe("408 tokens · $0.12");
+		expect(usage?.getAttribute("title")).toContain("avg 46 tok/s");
+		expect(usage?.nextElementSibling?.hasAttribute("data-work-finding")).toBe(true);
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe(
 			"Edited 1 file and ran 1 command",
 		);

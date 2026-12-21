@@ -71,61 +71,68 @@ function FactIcon({ fact }: { fact: WorkFact }) {
  * the dev server opens Preview, the skills read show the first read, files another live session also changed open
  * that session.
  */
-export function WorkMetrics({ facts }: { facts: readonly WorkFact[] }) {
+export function WorkMetrics({
+	facts,
+	usage,
+	folded,
+}: {
+	facts: readonly WorkFact[];
+	usage?: ReactNode;
+	folded: boolean;
+}) {
 	const blocks = facts.filter(fact => fact.tone === "fail");
 	const chips = facts.filter(fact => fact.tone !== "fail");
 	return (
-		<div className="omp-work-facts">
-			{blocks.map(fact => (
-				<div className="omp-work-verdict-group" key={fact.key}>
-					{/* controls-ok: the omp-work-verdict class draws the whole control */}
-					<button
-						aria-label={fact.detail ? `${fact.sentence}: ${fact.detail}` : fact.sentence}
-						className="omp-work-verdict"
-						data-work-finding={fact.finding}
-						onClick={fact.onSelect}
-						title={fact.detail ?? fact.title}
-						type="button"
-					>
-						<FactIcon fact={fact} />
-						<span className="omp-work-verdict-label">{fact.label}</span>
-						{fact.meta ? <span className="omp-work-verdict-meta tabular-nums">{fact.meta}</span> : <span />}
-						{fact.detail ? <span className="omp-work-verdict-cause">{fact.detail}</span> : null}
-					</button>
-					{fact.more ? (
-						// controls-ok: the omp-work-verdict-more class draws the whole control
+		<div className="omp-work-facts" data-folded={folded || undefined}>
+			<div className="omp-work-metrics">
+				{usage}
+				{blocks.map(fact => (
+					<div className="omp-work-verdict-group" key={fact.key}>
+						{/* controls-ok: the omp-work-verdict class draws the whole control */}
 						<button
-							className="omp-work-verdict-more"
-							data-work-finding="more-failed"
-							onClick={fact.more.onSelect}
-							type="button"
-						>
-							{fact.more.label}
-						</button>
-					) : null}
-				</div>
-			))}
-			{chips.length ? (
-				<div className="omp-work-metrics">
-					{chips.map(fact => (
-						// controls-ok: the omp-work-metric class draws the whole control
-						<button
-							aria-label={fact.sentence}
-							className="omp-work-metric"
-							data-tone={fact.tone}
+							aria-label={fact.detail ? `${fact.sentence}: ${fact.detail}` : fact.sentence}
+							className="omp-work-verdict"
 							data-work-finding={fact.finding}
-							key={fact.key}
 							onClick={fact.onSelect}
-							title={fact.title}
+							title={fact.detail ?? fact.title}
 							type="button"
 						>
 							<FactIcon fact={fact} />
-							<span className="omp-work-metric-label">{fact.label}</span>
-							{fact.figure ? <span className="omp-work-metric-figure tabular-nums">{fact.figure}</span> : null}
+							<span className="omp-work-verdict-label">{fact.label}</span>
+							{fact.meta ? <span className="omp-work-verdict-meta tabular-nums">{fact.meta}</span> : <span />}
+							{fact.detail ? <span className="omp-work-verdict-cause">{fact.detail}</span> : null}
 						</button>
-					))}
-				</div>
-			) : null}
+						{fact.more ? (
+							// controls-ok: the omp-work-verdict-more class draws the whole control
+							<button
+								className="omp-work-verdict-more"
+								data-work-finding="more-failed"
+								onClick={fact.more.onSelect}
+								type="button"
+							>
+								{fact.more.label}
+							</button>
+						) : null}
+					</div>
+				))}
+				{chips.map(fact => (
+					// controls-ok: the omp-work-metric class draws the whole control
+					<button
+						aria-label={fact.sentence}
+						className="omp-work-metric"
+						data-tone={fact.tone}
+						data-work-finding={fact.finding}
+						key={fact.key}
+						onClick={fact.onSelect}
+						title={fact.title}
+						type="button"
+					>
+						<FactIcon fact={fact} />
+						<span className="omp-work-metric-label">{fact.label}</span>
+						{fact.figure ? <span className="omp-work-metric-figure tabular-nums">{fact.figure}</span> : null}
+					</button>
+				))}
+			</div>
 		</div>
 	);
 }

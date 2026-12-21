@@ -242,18 +242,19 @@ describe("ExecutionGroup", () => {
 		expect(container.querySelector('[data-work-finding="changes"]')?.textContent).toContain("1");
 	});
 
-	it("keeps the timeline mounted under the summary through expansion and folding", async () => {
+	it("mounts a finished timeline only while expanded", async () => {
 		await mount();
 		expect(container.querySelector(".omp-execution-group-summary")?.textContent).toBe("2 steps");
-		const timeline = container.querySelector('[data-testid="details"]');
-		expect(timeline).not.toBeNull();
+		const timeline = () => container.querySelector('[data-testid="details"]');
+		expect(timeline()).toBeNull();
 		const header = container.querySelector(".omp-execution-group-header");
 		expect(header?.getAttribute("aria-expanded")).toBe("false");
 		await toggleWork();
 		expect(header?.getAttribute("aria-expanded")).toBe("true");
+		expect(timeline()).not.toBeNull();
 		await toggleWork();
 		expect(header?.getAttribute("aria-expanded")).toBe("false");
-		expect(container.querySelector('[data-testid="details"]')).toBe(timeline);
+		expect(timeline()).toBeNull();
 	});
 
 	it("keeps failed work compact while preserving its error summary and details", async () => {

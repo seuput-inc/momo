@@ -4,16 +4,8 @@ import { useDisplayPreference } from "../../lib/display-preferences";
 import { cx, formatDuration, formatTokens, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { effortLabel } from "../../lib/thinking-label";
-import { averageTokensPerSecond } from "../../lib/turn-meter";
+import { averageTokensPerSecond, readMessageUsage } from "../../lib/turn-meter";
 import { ChatModelLabel } from "../settings/ModelLabel";
-
-interface MessageUsage {
-	input: number;
-	output: number;
-	cacheRead: number;
-	cacheWrite: number;
-	costTotal: number | undefined;
-}
 
 /**
  * The usage slice UsageRow renders: a full finalized assistant message or the
@@ -42,31 +34,8 @@ export function replyEffort(message: UsageSource): string {
 	return "";
 }
 
-/**
- * Narrow the pi-ai `usage` payload that rides on finalized assistant messages
- * (absent on other roles). Returns null when nothing billable was recorded —
- * aborted/errored turns carry an all-zero usage block not worth a row.
- */
-export function readUsage(message: UsageSource): MessageUsage | null {
-	const usage = message.usage;
-	if (usage == null || typeof usage !== "object") return null;
-	const record = usage as Record<string, unknown>;
-	const read = (key: string): number => {
-		const value = record[key];
-		return typeof value === "number" && Number.isFinite(value) ? value : 0;
-	};
-	const input = read("input");
-	const output = read("output");
-	const cacheRead = read("cacheRead");
-	const cacheWrite = read("cacheWrite");
-	let costTotal: number | undefined;
-	const cost = record.cost;
-	if (cost != null && typeof cost === "object") {
-		const total = (cost as Record<string, unknown>).total;
-		if (typeof total === "number" && Number.isFinite(total) && total > 0) costTotal = total;
-	}
-	if (input + output + cacheRead + cacheWrite <= 0 && costTotal === undefined) return null;
-	return { input, output, cacheRead, cacheWrite, costTotal };
+export function readUsage(message: UsageSource) {
+	return readMessageUsage(message.usage);
 }
 
 function formatCost(total: number): string {
@@ -148,7 +117,7 @@ export function UsageRow({ message }: { message: UsageSource }) {
 		t("chat.usage.inputTokens", { count: totalInput.toLocaleString(uiLocale()) }),
 		t("chat.usage.outputTokens", { count: usage.output.toLocaleString(uiLocale()) }),
 		usage.cacheRead > 0 && t("chat.usage.cachedTokens", { count: usage.cacheRead.toLocaleString(uiLocale()) }),
-		usage.costTotal !== undefined && `${t("chat.usage.cost")}: ${formatCost(usage.costTotal)}`,
+		usage.costTotal !== undefined && usage.costTotal > 0 && `${t("chat.usage.cost")}: ${formatCost(usage.costTotal)}`,
 		durationText && `${t("chat.usage.duration")}: ${durationText}`,
 		ttftText && `${t("chat.usage.ttft")}: ${ttftText}`,
 		rateText && `${t("chat.usage.throughput")}: ${rateText}`,
@@ -186,7 +155,7 @@ export function UsageRow({ message }: { message: UsageSource }) {
 						{t("chat.usage.cached", { tokens: formatTokens(usage.cacheRead) })}
 					</span>
 				)}
-				{usage.costTotal !== undefined && (
+				{usage.costTotal !== undefined && usage.costTotal > 0 && (
 					<span className={SEGMENT} data-usage-segment="cost">
 						<DollarSign aria-hidden />
 						{formatCost(usage.costTotal)}

@@ -114,6 +114,7 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 				],
 				stopReason: "toolUse",
 				timestamp: 2 + index * 2,
+				usage: { input: 100, output: 10, cacheRead: 50, cacheWrite: 5, cost: index ? { total: 0.04 } : undefined },
 			},
 			{
 				role: "toolResult",
@@ -124,21 +125,34 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 				isError: false,
 			},
 		]),
-		{ role: "assistant", content: [{ type: "text", text: "Updated." }], stopReason: "stop", timestamp: 11 },
+		{
+			role: "assistant",
+			content: [{ type: "text", text: "Updated." }],
+			stopReason: "stop",
+			timestamp: 11,
+			usage: { output: 200, cost: { total: 2 } },
+		},
 	];
 	await preloadFileChangeRenderers();
 	await open();
 	await act(async () => hydrateSession());
 	expect(transcript().cards).toBe(1);
-	const card = host.querySelector("section.omp-execution-group[data-card]");
+	const card = host.querySelector("section.omp-execution-group");
+	expect(card?.hasAttribute("data-card")).toBe(false);
+	expect(card?.querySelector(".omp-work-usage")?.textContent).toBe("660 tokens · ~$0.12");
 	const header = card?.querySelector<HTMLButtonElement>(".omp-execution-group-header");
 	expect(header?.textContent).toContain("Thinking · 4 tools · 1 skill");
 	expect(header?.getAttribute("aria-expanded")).toBe("false");
 	expect(card?.querySelector(".omp-live-step[data-compact]")).not.toBeNull();
-	const preview = card?.querySelector(".omp-process-group[data-preview]");
-	expect(preview?.querySelectorAll(".omp-tool-header")).toHaveLength(4);
-	expect(preview?.querySelector(".omp-thinking-header")).toBeNull();
-	const edit = preview?.querySelector<HTMLButtonElement>("[data-tool-call-id='edit_file'] .omp-tool-header");
+	expect(card?.querySelector(".omp-process-group, .omp-tool-header")).toBeNull();
+	await act(async () => header?.click());
+	expect(header?.getAttribute("aria-expanded")).toBe("true");
+	expect(card?.querySelector(".omp-process-group[data-preview]")).toBeNull();
+	expect(card?.querySelector(".omp-live-step[data-compact]")).toBeNull();
+	expect(card?.querySelector('[data-work-finding="skills"]')).toBeNull();
+	const body = card?.querySelector(".omp-execution-group-body");
+	expect(body?.querySelectorAll(".omp-tool-header")).toHaveLength(4);
+	const edit = body?.querySelector<HTMLButtonElement>("[data-tool-call-id='edit_file'] .omp-tool-header");
 	await act(async () => edit?.click());
 	const change = card?.querySelector(".omp-tool-edit");
 	expect(change?.textContent).not.toMatch(/Target|Replacement|no output|Result/);
@@ -148,13 +162,6 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 	await act(async () => toggle?.click());
 	expect(toggle?.getAttribute("aria-expanded")).toBe("false");
 	await act(async () => edit?.click());
-	await act(async () => header?.click());
-	expect(header?.getAttribute("aria-expanded")).toBe("true");
-	expect(card?.querySelector(".omp-process-group[data-preview]")).toBeNull();
-	expect(card?.querySelector(".omp-live-step[data-compact]")).toBeNull();
-	expect(card?.querySelector('[data-work-finding="skills"]')).toBeNull();
-	const body = card?.querySelector(".omp-execution-group-body");
-	expect(body?.querySelectorAll(".omp-tool-header")).toHaveLength(4);
 	const command = body?.querySelector("[data-tool-call-id=bash] .omp-tool-header");
 	expect(command?.querySelector('.omp-tool-status-icon[data-step-state="done"]')).not.toBeNull();
 	const action = command?.querySelector(".omp-tool-action");
@@ -170,7 +177,7 @@ it("keeps reasoning, a command, a skill, MCP and a replacement in one expandable
 	expect(thought?.getAttribute("aria-expanded")).toBe("true");
 	await act(async () => header?.click());
 	expect(header?.getAttribute("aria-expanded")).toBe("false");
-	expect(card?.querySelectorAll(".omp-process-group[data-preview] .omp-tool-header")).toHaveLength(4);
+	expect(card?.querySelector(".omp-process-group, .omp-tool-header")).toBeNull();
 	expect(card?.querySelector(".omp-thinking-header")).toBeNull();
 });
 
