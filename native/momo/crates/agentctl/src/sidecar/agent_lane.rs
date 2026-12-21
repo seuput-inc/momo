@@ -9137,9 +9137,20 @@ mod tests {
         stock.goal = serde_json::from_value(wire).unwrap();
         let request = |stock: &super::super::handoff::Handoff| {
             stock
-                .stock_recovery("stock952", previous.clone(), Some("ada952".into()))
+                .stock_recovery(
+                    "stock952",
+                    previous.clone(),
+                    "stock-id",
+                    Some("ada952".into()),
+                )
                 .unwrap()
         };
+        // Even this bot's other chats are ineligible until the host confirms
+        // this exact old -> new identity as one continued conversation.
+        assert!(request(&stock).current().await.is_none());
+        control
+            .bots()
+            .change("ada952", |bot| bot.continue_session(&source, &previous));
         let note = request(&stock).current().await.unwrap();
         assert!(
             note.contains("switch objective")
@@ -9150,7 +9161,7 @@ mod tests {
         let returned = request(&stock).export_goal().unwrap();
         assert!(
             stock
-                .stock_recovery("stock952", source.clone(), None)
+                .stock_recovery("stock952", source.clone(), "stock-id", None)
                 .is_none()
         );
         state["tabs"][0]["tabId"] = "another-tab".into();
@@ -9160,12 +9171,15 @@ mod tests {
         state["deleted"] = json!({"byPath":[{"path":source,"at":1}]});
         apply_state(&port, 72, &state.to_string()).unwrap();
         assert!(request(&stock).current().await.is_none());
+        state["deleted"] = json!({"byId":{"stock-id":1.0}});
+        apply_state(&port, 73, &state.to_string()).unwrap();
+        assert!(request(&stock).current().await.is_none());
         stock.commit();
         assert!(stock.goal.is_none());
         state["deleted"] = json!({});
         state["tabs"][0]["backend"] = json!(BackendId::ProviderCli(Codex));
         state["tabs"][0]["laneTab"] = tab.into();
-        apply_state(&port, 73, &state.to_string()).unwrap();
+        apply_state(&port, 74, &state.to_string()).unwrap();
         lane.goal = None;
         lane.inherited_goal = Some(returned);
         lane.adopt_handle(ResumeHandle::new(BackendId::ProviderCli(Codex), &previous));

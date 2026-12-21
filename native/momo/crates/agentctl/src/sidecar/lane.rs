@@ -6193,7 +6193,10 @@ impl Lane {
         }
         let run = self.running.as_ref()?;
         let pinned = run.bot.as_ref().map(|b| b.id.as_str());
-        if self.held_session().as_deref() != Some(session)
+        let identity = self.session.as_ref()?;
+        if identity.session_file.as_deref() != Some(session)
+            || run.bot.as_ref().is_some_and(|bot| !bot.current(&self.cwd))
+            || self.held_session().as_deref() != Some(session)
             || run
                 .pending
                 .iter()
@@ -6205,6 +6208,7 @@ impl Lane {
         self.handoff.stock_recovery(
             &self.tab,
             session.to_owned(),
+            identity.session_id.as_deref()?,
             pinned.or(bot).map(str::to_owned),
         )
     }
@@ -6222,10 +6226,7 @@ impl Lane {
         let request = self
             .session
             .as_ref()
-            .filter(|s| {
-                s.session_file.as_deref() == Some(session)
-                    && s.session_id.as_deref() == frame["sessionId"].as_str()
-            })
+            .filter(|s| s.session_id.as_deref() == frame["sessionId"].as_str())
             .and_then(|_| self.recovery(session, frame["bot"].as_str()));
         let bridge = run.bridge.clone();
         let id = id.to_owned();
@@ -7961,6 +7962,30 @@ mod codex_r10_lane_tests {
             },
         ]);
         (lane, rx, frames_tx, frames_rx)
+    }
+
+    #[tokio::test]
+    async fn stock_recovery_follows_only_an_active_goal_in_the_current_session() {
+        let (mut lane, _rx, _tx, _frames) = omp_handoff_lane("goal952");
+        for status in ["active", "paused", "active", "completed"] {
+            let frame = json!({"type":"goal_updated","goal":{"status":status,"objective":"Ship token=hidden_key"}});
+            lane.route_frame(value_frame(&frame), None);
+            assert_eq!(lane.handoff.active_goal.is_some(), status == "active");
+            if let Some(goal) = &lane.handoff.active_goal {
+                assert!(goal.contains("Ship") && !goal.contains("hidden_key"));
+            }
+        }
+        lane.route_frame(
+            value_frame(
+                &json!({"type":"goal_updated","goal":{"status":"active","objective":"old"}}),
+            ),
+            None,
+        );
+        lane.handoff.commit();
+        assert!(lane.handoff.active_goal.is_none());
+        assert!(
+            crate::sidecar::LocalCommand::from_page(&json!({"type":"get_recovery_goal"})).is_none()
+        );
     }
 
     #[tokio::test]

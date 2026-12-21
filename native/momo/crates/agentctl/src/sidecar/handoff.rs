@@ -53,6 +53,7 @@ use crate::sessions::deleted;
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Goal {
     source: String,
+    stock_id: Option<String>,
     backend: BackendId,
     tab: String,
     bot: Option<String>,
@@ -66,6 +67,7 @@ pub(super) struct Recovery {
     tab: String,
     backend: BackendId,
     session: String,
+    stock_id: Option<String>,
     goal: Option<String>,
     inherited: Option<Goal>,
     bot: Option<String>,
@@ -98,6 +100,7 @@ impl Recovery {
             tab: tab.tab_id,
             backend,
             session,
+            stock_id: None,
             goal,
             inherited: inherited.cloned(),
             bot,
@@ -115,6 +118,7 @@ impl Recovery {
         }
         Some(Goal {
             source: self.session.clone(),
+            stock_id: self.stock_id.clone(),
             backend: self.backend,
             tab: self.tab.clone(),
             bot: self
@@ -134,11 +138,12 @@ impl Recovery {
     }
 
     fn rows(&self, control: &AgentControl, tab: &ControlTab) -> Option<Vec<ItemRecord>> {
-        if control
-            .host
-            .state()
-            .deleted_at_path(&self.session, None)
-            .is_some()
+        let state = control.host.state();
+        if state.deleted_at_path(&self.session, None).is_some()
+            || self
+                .stock_id
+                .as_ref()
+                .is_some_and(|id| state.deleted_local_id(id).is_some())
             || tab.tab_id != self.tab
             || tab.hidden
             || tab.session_moved
@@ -172,8 +177,17 @@ impl Recovery {
             }
             let bots = control.bots();
             let owner = bots.of_session(&item.session)?;
-            return (owner.id == item.bot && !owner.paused && owner.moving.is_none())
-                .then(|| vec![item]);
+            return (owner.id == item.bot
+                && !owner.paused
+                && owner.moving.is_none()
+                && !bots
+                    .all()
+                    .iter()
+                    .any(|other| other.id != owner.id && other.has_session(&item.session))
+                && !owner.chat_pins.iter().any(|pin| {
+                    pin.path == item.session && state.deleted_local_id(&pin.id).is_some()
+                }))
+            .then(|| vec![item]);
         }
         let board = {
             let bots = control.bots();
@@ -185,6 +199,20 @@ impl Recovery {
             };
             if self.bot.as_ref() != Some(&owner.id)
                 || tab.agent_worker
+                || bots.all().iter().any(|other| {
+                    other.id != owner.id
+                        && (other.has_session(&self.session)
+                            || other.chat_pins.iter().any(|pin| pin.path == self.session))
+                })
+                || owner.chat_pins.iter().any(|pin| {
+                    pin.path == self.session
+                        && (self.stock_id.as_ref() != Some(&pin.id)
+                            || state.deleted_local_id(&pin.id).is_some())
+                })
+                || self.inherited.as_ref().is_some_and(|goal| {
+                    goal.source != self.session
+                        && owner.superseded_sessions.get(&goal.source) != Some(&self.session)
+                })
                 || owner.paused
                 || owner.moving.is_some()
                 || !crate::agentctl::runtime::same_bot_cwd(&owner.folder, &tab.cwd)
@@ -216,15 +244,16 @@ impl Recovery {
                 .bot
                 .as_ref()
                 .or_else(|| rows.first().map(|row| &row.bot));
+            let state = control.host.state();
             if goal.tab != tab.tab_id
                 || goal.bot.as_ref() != owner
                 || goal.assignment != self.assignment
                 || !visible(&goal.source, Some(goal.backend))
-                || control
-                    .host
-                    .state()
-                    .deleted_at_path(&goal.source, None)
-                    .is_some()
+                || state.deleted_at_path(&goal.source, None).is_some()
+                || goal
+                    .stock_id
+                    .as_ref()
+                    .is_some_and(|id| state.deleted_local_id(id).is_some())
             {
                 return None;
             }
@@ -462,19 +491,22 @@ impl Handoff {
         &self,
         lane: &str,
         session: String,
+        stock_id: &str,
         bot: Option<String>,
     ) -> Option<Recovery> {
-        if self.verify.is_some() {
+        if self.verify.is_some() || stock_id.is_empty() {
             return None;
         }
-        Recovery::prepare(
+        let mut request = Recovery::prepare(
             lane,
             BackendId::Omp,
             session,
             self.active_goal.clone(),
             bot,
             self.goal.as_ref(),
-        )
+        )?;
+        request.stock_id = Some(stock_id.to_owned());
+        Some(request)
     }
 
     pub fn stage(&mut self, history: Vec<HistoryMessage>) {
