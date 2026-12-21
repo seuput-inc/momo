@@ -39,6 +39,7 @@ mod scratch;
 pub use scratch::owners::KIND as SCRATCH_OWNERS;
 mod sizes;
 pub mod space;
+pub mod temp_cleanup;
 mod temp_sweep;
 pub mod tree;
 mod usage;

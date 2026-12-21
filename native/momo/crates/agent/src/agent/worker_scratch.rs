@@ -1,5 +1,6 @@
 //! A private temporary root per lane. Only the host creates a Scratch.
 //! Never recover deletion authority from a journal, tool arguments or environment.
+use momo_base::disk::temp_cleanup::worker::{RANDOM, ROOT, owner, private_root};
 use momo_base::fs::disk::{linked, spelled};
 use std::{
     fs, io,
@@ -16,55 +17,8 @@ fn directory(path: &Path) -> bool {
         && fs::canonicalize(path).is_ok_and(|real| real == path)
 }
 
-const ROOT: &str = "momo-worker-scratch";
-const RANDOM: usize = 20;
-
 fn changed() -> io::Error {
     io::Error::other("Worker scratch directory changed")
-}
-
-// A shared system temp folder may already contain someone else's directory.
-fn private_root(path: &Path) -> bool {
-    let valid = path.file_name().is_some_and(|name| name == ROOT) && directory(path);
-    #[cfg(windows)]
-    {
-        valid
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if !valid {
-            return false;
-        }
-        #[cfg(target_os = "macos")]
-        let uid = crate::sys::own_uid();
-        #[cfg(not(target_os = "macos"))]
-        let Ok(uid) = fs::metadata("/proc/self").map(|m| m.uid()) else {
-            return false;
-        };
-        fs::symlink_metadata(path).is_ok_and(|m| m.uid() == uid && m.mode() & 0o077 == 0)
-    }
-}
-
-fn owner(slot: &Path) -> Option<u32> {
-    let (id, nonce) = slot.file_name()?.to_str()?.split_once('-')?;
-    let pid = id.parse::<u32>().ok()?;
-    (pid != 0
-        && id == pid.to_string()
-        && nonce.len() == RANDOM
-        && nonce.bytes().all(|b| b.is_ascii_alphanumeric()))
-    .then_some(pid)
-}
-
-fn exited(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        i32::try_from(pid).is_ok() && !crate::sys::alive(pid)
-    }
-    #[cfg(windows)]
-    {
-        matches!(crate::sys::process_started_ms(pid), Ok(None))
-    }
 }
 
 fn cleanup(run: impl FnOnce() + Send + 'static) {
@@ -132,24 +86,6 @@ fn remove_slot(slot: &Path) {
     }
 }
 
-fn sweep(root: &Path) {
-    if !private_root(root) {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let slot = entry.path();
-        if let Some(pid) = owner(&slot)
-            && pid != std::process::id()
-            && exited(pid)
-        {
-            remove_slot(&slot);
-        }
-    }
-}
-
 impl Scratch {
     pub fn new() -> io::Result<Self> {
         Self::new_in(&std::env::temp_dir())
@@ -189,7 +125,8 @@ impl Scratch {
             return Err(changed());
         }
         let _ = root.keep();
-        cleanup(move || sweep(&base));
+        // Other lanes belong to the desktop retirement sweep. Only it can
+        // check their age, policy, open tabs and surviving processes.
         Ok(Self(path))
     }
 
@@ -386,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_scratch_sweeps_only_an_exited_owners_private_copy() {
+    fn creating_a_worker_leaves_exited_owners_to_the_guarded_sweep() {
         const CHILD: &str = "MOMO_TEST_WORKER_SCRATCH_CHILD";
         if let Some(temp) = std::env::var_os(CHILD) {
             let abandoned = Scratch::new_in(Path::new(&temp)).unwrap();
@@ -420,7 +357,8 @@ mod tests {
         directory_link(outside.path(), &fake);
         let next = Scratch::new_in(temp.path()).unwrap();
         assert!(keep.exists() && linked(&fs::symlink_metadata(&fake).unwrap()));
-        assert!(!abandoned.exists());
+        assert_eq!(owner(&abandoned), Some(pid));
+        assert!(abandoned.join("work/abandoned").is_dir());
         assert!(unknown.exists() && live.valid() && next.valid());
     }
 

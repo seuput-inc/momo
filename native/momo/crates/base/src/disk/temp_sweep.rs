@@ -12,6 +12,7 @@
 //! anything new appeared meanwhile: no recursive walk. Nothing is kept of what goes. (A setup command's log,
 //! `momo-isolated-<uuid>.log`, is not swept: whether its command still runs cannot be told.)
 
+use crate::fs::disk::linked;
 use crate::handle;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,26 +30,14 @@ pub struct Swept {
     pub bytes: u64,
 }
 
-fn hex(text: &str, len: usize) -> bool {
+pub(super) fn hex(text: &str, len: usize) -> bool {
     text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
-fn is_link(meta: &fs::Metadata) -> bool {
-    // A symlink everywhere; on Windows also any reparse point (a junction).
-    #[cfg(windows)]
-    let reparse = {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    };
-    #[cfg(not(windows))]
-    let reparse = false;
-    meta.file_type().is_symlink() || reparse
 }
 
 /// The files of a dump folder by its exact layout, with their bytes and newest write; none when it is anything else.
 fn proven(folder: &Path, id: &str) -> Option<(Vec<std::path::PathBuf>, u64, SystemTime)> {
     let meta = fs::symlink_metadata(folder).ok()?;
-    if !meta.is_dir() || is_link(&meta) {
+    if !meta.is_dir() || linked(&meta) {
         return None;
     }
     let mut newest = meta.modified().ok()?;
@@ -59,7 +48,7 @@ fn proven(folder: &Path, id: &str) -> Option<(Vec<std::path::PathBuf>, u64, Syst
         let name = entry.file_name().into_string().ok()?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() || is_link(&meta) {
+        if !meta.is_file() || linked(&meta) {
             return None;
         }
         if let Some(code) = name.strip_prefix("receipt-")
@@ -121,6 +110,9 @@ fn atomic_temp_name(name: &str) -> bool {
 }
 
 fn sweep_files(dir: &Path, now: SystemTime) -> usize {
+    if !fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir() && !linked(&meta)) {
+        return 0;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };
@@ -131,10 +123,11 @@ fn sweep_files(dir: &Path, now: SystemTime) -> usize {
                 return false;
             }
             let path = entry.path();
-            let Ok(meta) = fs::metadata(&path) else {
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 return false;
             };
             meta.is_file()
+                && !linked(&meta)
                 && meta
                     .modified()
                     .is_ok_and(|mtime| now.duration_since(mtime).unwrap_or_default() >= STALE_AGE)
@@ -172,6 +165,28 @@ pub(super) fn register(registry: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_staging_skips_linked_folders_and_files() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let old = root.path().join("state.json.23-1.tmp");
+        let keep = other.path().join("state.json.23-2.tmp");
+        fs::write(&old, b"stale").unwrap();
+        fs::write(&keep, b"outside").unwrap();
+        let link = root.path().join("linked");
+        #[cfg(windows)]
+        crate::sys::junction(other.path(), &link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(other.path(), &link).unwrap();
+        let file = root.path().join("state.json.23-3.tmp");
+        let made = crate::fs::disk::test_symlink(&keep, &file);
+        let now = SystemTime::now() + STALE_AGE + Duration::from_secs(120);
+        assert_eq!(sweep_files(&link, now), 0);
+        assert_eq!(sweep_files(root.path(), now), 1);
+        assert!(!old.exists() && keep.exists());
+        assert!(!made || file.is_symlink());
+    }
 
     fn temp(name: &str) -> std::path::PathBuf {
         let root =
