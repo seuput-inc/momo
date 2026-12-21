@@ -11,7 +11,8 @@
 
 use crate::agent::attachments::{InlineImageSet, InlineMedia, decoded, decoded_len};
 use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole, excerpt};
-use crate::agent::types::{self, AgentError, HistoryMessage, TurnAttachment, TurnInput};
+use crate::agent::backends::image_budget::image_reference;
+use crate::agent::types::{self, AgentError, HistoryMessage, TurnInput};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use std::io::Write;
 
@@ -22,8 +23,11 @@ pub(super) const REQUEST_LIMIT: u64 = 24 * MIB;
 /// new one: well under [`REQUEST_LIMIT`], leaving room for images agy's own tools add (screenshots, image files it
 /// reads), which Momo does not see.
 pub(super) const CONVERSATION_BUDGET: u64 = 16 * MIB;
-/// Leave room for agy's own tools even with many small screenshots.
-const CONVERSATION_IMAGES: usize = 12;
+/// Keep the twelfth image slot free for agy's own tools.
+const CONVERSATION_LIMIT: InlineMedia = InlineMedia {
+    count: 11,
+    bytes: CONVERSATION_BUDGET,
+};
 /// agy can silently cut the tail of a replay before the model sees it. Use the conservative
 /// UTF-8 limit from stock's antigravity-cli/reconcile.ts (replayPrompt). This native ACP
 /// client also reserves the session's appended instructions, which agy can count as input.
@@ -37,14 +41,6 @@ pub(super) const LIMIT_CODE: &str = "antigravity_media_limit";
 pub(super) const RECOVERY_CODE: &str = "antigravity_media_recovery_failed";
 pub(super) const REFUSED: &str =
     "Antigravity couldn't take this request's images. Send fewer or smaller images.";
-
-fn image_reference(image: &TurnAttachment) -> String {
-    let name = image.name.trim();
-    match &image.path {
-        Some(path) => format!("[image left out: {name} ({})]", path.display()),
-        None => format!("[image left out: {name}]"),
-    }
-}
 
 /// A screenshot's transport copy only. The ACP adapter runs outside omp, so stock's
 /// Bun-based resizeImage cannot run here. Never rasterize animation or drop transparency.
@@ -149,7 +145,9 @@ pub(super) fn prepare(input: &mut TurnInput) -> Result<Vec<tempfile::TempPath>, 
             files.push(file.into_temp_path());
         }
         input.prompt.push('\n');
-        input.prompt.push_str(&image_reference(&image));
+        input
+            .prompt
+            .push_str(&image_reference(&image.name, image.path.as_deref()));
     }
     Ok(files)
 }
@@ -207,9 +205,7 @@ fn exceeded(text: &str) -> bool {
 
 /// Only earlier turns can make opening another conversation useful.
 pub(super) fn over_budget(held: InlineMedia, incoming: InlineMedia) -> bool {
-    held.count > 0
-        && (held.bytes.saturating_add(incoming.bytes) > CONVERSATION_BUDGET
-            || held.count.saturating_add(incoming.count) >= CONVERSATION_IMAGES)
+    held.count > 0 && !held.fits_with(incoming, CONVERSATION_LIMIT)
 }
 
 /// Only history may shrink. Even when a message alone exceeds the replay budget, send it as typed.
@@ -324,7 +320,7 @@ fn as_text(message: &ConversationMessage, compact: bool) -> Option<HistoryMessag
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(&image_reference(image));
+                text.push_str(&image_reference(&image.name, image.path.as_deref()));
             }
             ("user", text)
         }
@@ -408,6 +404,7 @@ fn clip(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::agent::backends::direct_api::RecordedToolCall;
+    use crate::agent::types::TurnAttachment;
 
     fn image(name: &str) -> TurnAttachment {
         TurnAttachment {
@@ -565,6 +562,34 @@ mod tests {
         assert!(over_budget(1, CONVERSATION_BUDGET));
         assert!(!over_budget(1, CONVERSATION_BUDGET - 1));
         assert!(over_budget(u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn the_twelfth_image_starts_a_continuation_without_changing_the_source() {
+        let mut picture = image("  shot.png ");
+        picture.path = Some("shots/shot.png".into());
+        let held = vec![picture; 10];
+        let incoming = crate::agent::attachments::pictures();
+        assert!(!over_budget(
+            InlineMedia::images(&held),
+            InlineMedia::images(&incoming[..1])
+        ));
+        assert!(over_budget(
+            InlineMedia::images(&held),
+            InlineMedia::images(&incoming)
+        ));
+        let earlier = [ConversationMessage::user_with_attachments(
+            "compare",
+            held.clone(),
+        )];
+        let text = continuation_prompt(&earlier, "next", false, REPLAY_BYTES);
+        assert_eq!(
+            text.matches("[image left out: shot.png (shots/shot.png)]")
+                .count(),
+            10
+        );
+        assert!(!text.contains("iVBOR"));
+        assert_eq!(earlier[0].attachments, held);
     }
 
     /// Images become placeholders, the answers keep their text but never an envelope agy appended (#650), Momo's

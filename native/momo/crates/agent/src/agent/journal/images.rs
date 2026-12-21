@@ -315,11 +315,7 @@ fn load(root: &Path, data: &mut String) -> Result<(), AgentError> {
 type Visit<'a> = &'a mut dyn FnMut(&Path, &mut String) -> Result<(), AgentError>;
 
 fn attachment(root: &Path, item: &mut TurnAttachment, visit: Visit<'_>) -> Result<(), AgentError> {
-    if item
-        .mime_type
-        .trim()
-        .get(..6)
-        .is_some_and(|mime| mime.eq_ignore_ascii_case("image/"))
+    if crate::agent::attachments::is_image(item)
         && let Some(data) = &mut item.data_base64
     {
         visit(root, data)?;
@@ -888,6 +884,28 @@ mod tests {
         externalize_attachment(dir.path(), &mut file).unwrap();
         restore_attachment(dir.path(), &mut file).unwrap();
         assert_eq!(file, original);
+    }
+
+    #[test]
+    fn image_budget_matches_inline_and_compact_history_with_mixed_attachments() {
+        use crate::agent::attachments::InlineMedia;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut items = [picture("AQI="), picture("b2s="), picture("")];
+        items[0].mime_type = " IMAGE/PNG ".into();
+        items[1].mime_type = "text/plain".into();
+        items[2].path = Some("shot.png".into());
+        items[2].data_base64 = None;
+        let original = items.clone();
+        let expected = InlineMedia { count: 1, bytes: 2 };
+        assert_eq!(InlineMedia::images(&items), expected);
+        for item in &mut items {
+            externalize_attachment(dir.path(), item).unwrap();
+        }
+        assert_eq!(InlineMedia::images(&items), expected);
+        assert_eq!(items[1..], original[1..]);
+        restore_attachment(dir.path(), &mut items[0]).unwrap();
+        assert_eq!(items, original);
     }
 
     #[test]
