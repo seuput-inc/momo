@@ -157,6 +157,13 @@ pub struct Mem {
     /// Per child tab, the dispatch and ended turn whose `done` report or fallback wakeup main sent for it
     /// (`#autoDoneFor`): `dN#turn`.
     pub auto_done_for: HashMap<String, String>,
+    /// Per live worker tab, the evidence fingerprint already checked on each dispatch.
+    finish_checks: HashMap<String, HashMap<String, String>>,
+    /// Removing a worker's ticket cancels even a short-lived Stop or outbox reservation.
+    finish_pending: HashMap<String, tokio::sync::watch::Sender<()>>,
+    /// The exact ended turn to report on the next sweep, and openers due a pass.
+    finish_fallback: HashMap<String, String>,
+    finish_resweep: HashSet<String>,
     /// Per child tab, a `done`/`review` report it sent its opener while its turn still ran (or a `momo_merge` the
     /// opener was refused while it worked): the opener is woken once more when that turn really ends (#447).
     pub settle_owed: HashMap<String, SettleOwed>,
@@ -662,7 +669,7 @@ impl AgentControl {
             _ => None,
         };
         self.app_released(tab_id);
-        {
+        let checked = {
             let mut mem = self.mem();
             mem.opened.remove(tab_id);
             mem.collected.remove(tab_id);
@@ -678,8 +685,15 @@ impl AgentControl {
             mem.routes.remove(tab_id);
             mem.last_spend.remove(tab_id);
             mem.watched.remove(tab_id);
-        }
+            mem.finish_pending.remove(tab_id);
+            mem.finish_fallback.remove(tab_id);
+            mem.finish_resweep.remove(tab_id);
+            mem.finish_checks.remove(tab_id).is_some()
+        };
         self.mailbox.forget(tab_id);
+        if checked {
+            self.arrived.notify_waiters();
+        }
         let Some(session) = session.filter(|s| s.device.is_none()) else {
             return told;
         };

@@ -753,7 +753,7 @@ impl AgentControl {
                 .parent_of(&target.tab_id)
                 .map(str::to_owned)
         };
-        self.mem().closing.insert(target.tab_id.clone());
+        self.begin_closing(&target.tab_id);
         if let Some(opener) = &opener {
             self.host.review_changed(opener);
         }

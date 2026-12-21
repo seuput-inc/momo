@@ -1,4 +1,4 @@
-//! Tool-disabled, ephemeral helper sessions for prompt suggestions.
+//! Tool-disabled, ephemeral helper sessions for prompt suggestions and worker finish checks.
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -145,21 +145,7 @@ fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHe
             format!("Agent backend `{}` is not registered", resolved.backend),
         );
     };
-    let direct_api = match resolved.backend {
-        BackendId::DirectApi(provider) => {
-            resolved
-                .custom_base_url
-                .clone()
-                .map(|base_url| DirectApiConfig {
-                    provider,
-                    base_url: Some(base_url),
-                    api_key_env: None,
-                    max_output_tokens: None,
-                    max_tool_rounds: None,
-                })
-        }
-        _ => None,
-    };
+    let direct_api = api_config(&resolved);
     FastHelper::Ready(
         adapter,
         Chosen {
@@ -173,6 +159,79 @@ fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHe
             effort: role.effort,
         },
     )
+}
+
+fn api_config(resolved: &crate::accounts::ResolvedAccountSession) -> Option<DirectApiConfig> {
+    match resolved.backend {
+        BackendId::DirectApi(provider) => {
+            resolved
+                .custom_base_url
+                .clone()
+                .map(|base_url| DirectApiConfig {
+                    provider,
+                    base_url: Some(base_url),
+                    api_key_env: None,
+                    max_output_tokens: None,
+                    max_tool_rounds: None,
+                })
+        }
+        _ => None,
+    }
+}
+
+/// Only a local adapter can supply both a verified account and a revocable turn target.
+/// Run the helper in its own task so cancellation can stop a session even during startup.
+pub(crate) async fn finish_check(
+    lane: &super::LocalLane,
+    state: &Value,
+    prompt: String,
+    cancel: watch::Receiver<bool>,
+) -> Option<String> {
+    let accounts = crate::accounts::shared_registry();
+    let resolved = accounts
+        .resolve_session(state["accountId"].as_str()?)
+        .ok()?;
+    if !resolved.backend.uses_session_cli() || state["backend"] != json!(resolved.backend) {
+        return None;
+    }
+    let own = Own {
+        backend: resolved.backend,
+        direct_api: api_config(&resolved),
+        account_id: Some(resolved.account_id),
+        isolated_env: resolved.isolated_env,
+        model: state["model"]["id"].as_str().map(str::to_owned),
+        sub_provider: state["model"]["subProvider"].as_str().map(str::to_owned),
+    };
+    let mut request = helper(
+        crate::agent::ipc::shared_service().registry(),
+        &accounts,
+        own,
+        std::env::temp_dir(),
+    )
+    .ok()?;
+    if lane.inbox.is_closed() || *cancel.borrow() {
+        return None;
+    }
+    if let Some(BackendId::DirectApi(provider)) = request.spec.backend {
+        let config = request.spec.api_config.get_or_insert(DirectApiConfig {
+            provider,
+            base_url: None,
+            api_key_env: None,
+            max_output_tokens: None,
+            max_tool_rounds: None,
+        });
+        config.max_output_tokens = Some(config.max_output_tokens.unwrap_or(512).min(512));
+    }
+    tokio::spawn(generate_limited(
+        request,
+        prompt,
+        cancel,
+        Duration::from_secs(12),
+        4096,
+    ))
+    .await
+    .ok()?
+    .ok()
 }
 
 pub(super) fn helper(
@@ -276,8 +335,29 @@ async fn stop(adapter: &Arc<dyn AgentAdapter>, session: &mut AgentSession) {
 pub(super) async fn generate(
     helper: Helper,
     prompt: String,
+    cancel: watch::Receiver<bool>,
+    timeout: Duration,
+) -> Result<String, Failure> {
+    generate_limited(helper, prompt, cancel, timeout, usize::MAX).await
+}
+
+fn append_delta(text: &mut String, delta: &str, limit: usize) -> Result<(), Failure> {
+    if delta.len() > limit.saturating_sub(text.len()) {
+        return Err(Failure::new(
+            "refused",
+            "helper reply exceeds its byte limit",
+        ));
+    }
+    text.push_str(delta);
+    Ok(())
+}
+
+async fn generate_limited(
+    helper: Helper,
+    prompt: String,
     mut cancel: watch::Receiver<bool>,
     timeout: Duration,
+    limit: usize,
 ) -> Result<String, Failure> {
     let Helper {
         adapter, mut spec, ..
@@ -329,7 +409,9 @@ pub(super) async fn generate(
             let mut text = String::new();
             while let Some(event) = events.recv().await {
                 match event {
-                    AgentEvent::TextDelta { text: delta, .. } => text.push_str(&delta),
+                    AgentEvent::TextDelta { text: delta, .. } => {
+                        append_delta(&mut text, &delta, limit)?
+                    }
                     AgentEvent::TurnFinished { reason, .. } => {
                         return match reason {
                             TurnFinishReason::Completed
@@ -405,6 +487,15 @@ async fn wait_started(
 mod tests {
     use super::super::suggest::TIMEOUT;
     use super::*;
+    #[test]
+    fn a_finish_reply_over_budget_is_rejected_without_a_partial_delta() {
+        let mut text = String::new();
+        append_delta(&mut text, "끝", 4).unwrap();
+        assert!(append_delta(&mut text, "남", 4).is_err());
+        assert_eq!(text, "끝");
+        append_delta(&mut text, "!", 4).unwrap();
+    }
+
     #[test]
     fn failures_name_a_reason_and_never_carry_a_secret() {
         let failure = Failure::new(

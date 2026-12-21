@@ -50,7 +50,7 @@ mod person_rules;
 mod process;
 mod queue;
 mod queue_commands;
-mod single_shot;
+pub(crate) mod single_shot;
 mod stop;
 mod stream;
 mod suggest;
