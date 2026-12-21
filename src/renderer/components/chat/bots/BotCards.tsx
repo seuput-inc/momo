@@ -104,8 +104,11 @@ const FRAME_CONTENT = cx(
 );
 // layout.css gives standalone touch buttons the full row minimum outside Tailwind's layers.
 // Inline actions keep their compact box, with the shared ::after extending the touch target.
-const INLINE_ACTION =
-	"[&_button]:min-h-6! [&_button]:min-w-0! [&_button]:p-0 [&_button]:block [&_button]:truncate! [&_button]:text-sc-sm [&_button]:text-inherit";
+const TOUCH_REACH = "[&_[data-a2ui-surface]]:[--hit-gap-y:calc(36px_-_100%)]!";
+const INLINE_ACTION = cx(
+	TOUCH_REACH,
+	"[&_button]:min-h-6! [&_button]:min-w-0! [&_button]:p-0 [&_button]:text-sc-sm [&_button]:text-inherit [&_button]:whitespace-nowrap! [&_button]:justify-start [&_button>*]:min-w-0 [&_button>*]:truncate [&_[data-a2ui-row]]:overflow-x-clip",
+);
 
 function HideButton({ kind }: { kind: BotCardKind }) {
 	const t = useT();
@@ -163,7 +166,7 @@ function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; t
 	const open = bot && number > 0 ? () => showBotItemInPanel(bot, item?.id ?? number) : undefined;
 	const icon = shown ? <ItemStatusIcon status={shown} /> : <ListTodo aria-hidden className="size-(--sc-icon-sm)" />;
 	const tooltip = shown ? `${label}, ${statusName(shown, t)}` : label;
-	// Keep the button static even on touch so its ::after covers the chip, including the status glyph.
+	// Anchor ::after to the whole chip, including its glyph. mobile.css extends it vertically to the row edges.
 	return (
 		<Chip
 			className="relative max-w-64 shrink focus-within:ring-2 focus-within:ring-(--sc-focus-ring)"
@@ -174,7 +177,8 @@ function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; t
 			<A2uiSurface
 				className={cx(
 					PLAIN,
-					"[&_button]:block [&_button]:truncate! [&_button]:static! [&_button]:min-h-0! [&_button]:min-w-0! [&_button]:p-0 [&_button]:text-sc-xs [&_button]:text-inherit [&_button]:after:absolute [&_button]:after:inset-0 [&_p]:truncate [&_p]:text-sc-xs [&_p]:text-(--sc-text-secondary)",
+					TOUCH_REACH,
+					"[&_button]:block [&_button]:truncate! [&_button]:static! [&_button]:min-h-0! [&_button]:min-w-0! [&_button]:p-0 [&_button]:text-sc-xs [&_button]:text-inherit [&_button]:after:absolute [&_button]:after:inset-x-0 [html:not([data-input=touch])_&_button]:after:inset-y-0 [&_p]:truncate [&_p]:text-sc-xs [&_p]:text-(--sc-text-secondary)",
 				)}
 				fallback={<span>{label}</span>}
 				messages={itemSurface(label, !!open)}
@@ -281,8 +285,11 @@ export function ItemNote({ message }: { message: AgentMessage }) {
 			})}
 			{more && (
 				<A2uiSurface
-					className={cx("ms-5.5 self-start text-(--sc-text-muted)", INLINE_ACTION)}
-					fallback={<span className="ms-5.5 truncate text-sc-xs text-(--sc-text-muted)">{more}</span>}
+					className={cx(
+						"ms-5.5 self-start text-(--sc-text-muted) min-h-(--sc-row-touch) justify-center",
+						INLINE_ACTION,
+					)}
+					fallback={<span className="ms-5.5 truncate text-sc-sm text-(--sc-text-muted)">{more}</span>}
 					messages={moreItemsSurface(more)}
 					onAction={action => {
 						if (action.name === "more") setAll(true);
