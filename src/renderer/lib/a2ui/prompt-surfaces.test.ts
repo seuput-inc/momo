@@ -6,6 +6,26 @@ import { choiceSurface, fieldSurface, questionSurface } from "./prompt-surfaces"
 const request = { type: "extension_ui_request", id: "prompt", title: "Choose" } as const;
 
 describe("local extension prompt surfaces", () => {
+	it("leaves the outer frame to PromptCard for every prompt", () => {
+		const surfaces = [
+			choiceSurface({ ...request, method: "select", options: ["One"] }, translate).surface,
+			choiceSurface({ ...request, method: "confirm", message: "Continue?" }, translate).surface,
+			questionSurface({ id: "q", question: "Where?", options: [{ label: "Here" }] }, translate).surface,
+			fieldSurface("input", "Code"),
+			fieldSurface("custom", "Answer"),
+			fieldSurface("note", "Note"),
+		];
+		for (const surface of surfaces) {
+			const components = surface.componentsModel;
+			expect(components.get(surface.rootId)?.type, surface.id).toBe("Column");
+			expect(
+				[...components.values].map(component => component.type),
+				surface.id,
+			).not.toContain("Card");
+			surface.dispose();
+		}
+	});
+
 	it("keeps approval requests outside the catalog", () => {
 		expect(() =>
 			choiceSurface(
@@ -48,7 +68,7 @@ describe("local extension prompt surfaces", () => {
 			{ id: "q", question: "Where?", multi, recommended: 0, options: [{ label: "Test", description: "Internal" }] },
 			translate,
 		);
-		expect(surface.componentsModel.get("root")?.properties).toMatchObject({
+		expect(surface.componentsModel.get("picker")?.properties).toMatchObject({
 			options: [{ value: "Test", label: `Test · ${translate("extDialog.ask.recommended")}\nInternal` }],
 			variant: multi ? "multipleSelection" : "mutuallyExclusive",
 			value: { "@path": "/value" },

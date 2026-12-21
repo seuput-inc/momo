@@ -10,7 +10,7 @@ import { createA2uiCatalog } from "./catalog";
 export type ChoiceRequest = Extract<ExtensionUIRequest, { method: "select" | "confirm" }>;
 type Translate = ReturnType<typeof useT>;
 
-function localSurface(id: string) {
+function localSurface(id: string, children: string[]) {
 	const catalog = createA2uiCatalog(uiLocale());
 	const surface = new SurfaceModel(id, catalog);
 	const add = (
@@ -18,12 +18,13 @@ function localSurface(id: string) {
 		type: "Text" | "Button" | "Column" | "ChoicePicker" | "TextField",
 		props: Record<string, unknown>,
 	) => surface.componentsModel.addComponent(new ComponentModel(id, type, props, catalog));
+	// PromptCard already supplies the border and padding for every prompt.
+	add("root", "Column", { children });
 	return { surface, add };
 }
 
 export function choiceSurface(request: ChoiceRequest, t: Translate) {
 	if (isApprovalSelect(request)) throw new Error("Tool approvals require ApprovalCard");
-	const { surface, add } = localSurface(request.method);
 	const choices =
 		request.method === "confirm"
 			? [
@@ -34,26 +35,26 @@ export function choiceSurface(request: ChoiceRequest, t: Translate) {
 					const description = request.optionDetails?.[index]?.description;
 					return { key, text: description ? `${key}\n${description}` : key };
 				});
-	const children = choices.map(({ text }, index) => {
-		const id = `option-${index}`;
+	const children = choices.map((_, index) => `option-${index}`);
+	const { surface, add } = localSurface(request.method, children);
+	choices.forEach(({ text }, index) => {
+		const id = children[index];
 		const child = `label-${index}`;
 		add(child, "Text", { text, weight: 1 });
 		add(id, "Button", { child, variant: "borderless", action: { event: { name: "choose", context: { index } } } });
-		return id;
 	});
-	add("root", "Column", { children });
 	return { surface, keys: choices.map(choice => choice.key) };
 }
 
 /** Chip mode keeps every option a button, including single-choice lists longer than 15. */
 export function questionSurface(question: ExtensionAskDialogQuestion, t: Translate) {
-	const { surface, add } = localSurface("ask");
+	const { surface, add } = localSurface("ask", ["picker"]);
 	surface.dataModel.set("/value", question.formField?.checked ?? []);
 	const options = question.options.map(({ label, description }, index) => {
 		const name = question.recommended === index ? `${label} · ${t("extDialog.ask.recommended")}` : label;
 		return { label: description ? `${name}\n${description}` : name, value: label };
 	});
-	add("root", "ChoicePicker", {
+	add("picker", "ChoicePicker", {
 		displayStyle: "chips",
 		variant: question.multi ? "multipleSelection" : "mutuallyExclusive",
 		options,
@@ -63,9 +64,9 @@ export function questionSurface(question: ExtensionAskDialogQuestion, t: Transla
 }
 
 export function fieldSurface(id: "input" | "custom" | "note", label: string, placeholder?: string, multiline = false) {
-	const { surface, add } = localSurface(id);
+	const { surface, add } = localSurface(id, ["field"]);
 	surface.dataModel.set("/value", "");
-	add("root", "TextField", {
+	add("field", "TextField", {
 		label,
 		...(placeholder ? { placeholder } : {}),
 		variant: multiline ? "longText" : "shortText",
