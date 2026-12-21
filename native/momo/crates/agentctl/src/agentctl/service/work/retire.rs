@@ -9,12 +9,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+
+use crate::agentctl::journal::items::{same_local_worker, worker_session_key};
+use crate::relock::Relock;
 
 use super::super::AgentControl;
 use super::super::host::canonical_local_path_key;
 use super::super::text::waits;
 use super::super::types::{ControlTab, StoredSession, TabStatus};
-use super::auto::{SavedEnding, same_worker_session};
+use super::auto::{SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp};
 use crate::agent::types::{BackendId, DirectApiProvider, ProviderCliKind};
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
 use crate::agentctl::journal::session_fates::{FateState, FatedSession};
@@ -103,31 +107,94 @@ fn linked_root(cwd: &Path) -> Option<PathBuf> {
 }
 
 // Read each opener once per sweep, off the runtime thread. Its journal outlives the outbox.
-type Receipts = HashMap<String, HashSet<String>>;
+type HeldMail = Arc<HashSet<String>>;
+pub(super) type Receipts = HashMap<String, HeldMail>;
+
+static STOCK_RECEIPTS: LazyLock<Mutex<SavedFiles<HeldMail>>> = LazyLock::new(Mutex::default);
+
+async fn opener_mail(path: String, profile: Option<PathBuf>, bot: BotRecord) -> HeldMail {
+    let stamp = if path.ends_with(".jsonl") {
+        saved_stamp(None, &path).await
+    } else {
+        None
+    };
+    if let Some(stamp) = stamp
+        && let Some(ids) = STOCK_RECEIPTS.relock().get(&path, stamp)
+    {
+        return ids;
+    }
+    let source = path.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        if source.ends_with(".jsonl") {
+            return crate::agent::ipc::saved_session_mail(&source).ok();
+        }
+        let handle = super::bot_home::stored_native(&profile?, &bot, &source)?;
+        crate::agent::ipc::shared_service()
+            .registry()
+            .persisted_journaled_mail(&handle)
+            .ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(ids) = result else {
+        return HeldMail::default();
+    };
+    let held: HeldMail = Arc::new(ids.into_iter().collect());
+    if let Some(stamp) = stamp {
+        STOCK_RECEIPTS.relock().keep(path, stamp, held.clone());
+    }
+    held
+}
+
+fn bot_opener<'a>(bot: &'a BotRecord, worker: &'a BotWorker) -> Option<&'a str> {
+    let from = worker.opened_by_session.as_deref()?;
+    bot.home
+        .iter()
+        .chain(&bot.sessions)
+        .find(|path| same_local_worker(path, from))
+        .map(String::as_str)
+}
 
 fn legacy_link(bot: &BotRecord, worker: &BotWorker) -> bool {
-    worker.origin.is_none()
-        && worker.device.is_none()
-        && worker
-            .opened_by_session
-            .as_deref()
-            .is_some_and(|path| bot.has_session(path))
+    worker.origin.is_none() && worker.device.is_none() && bot_opener(bot, worker).is_some()
 }
 
 fn automatic_id(session: &str, opener: &str, saved: &SavedEnding) -> Option<String> {
     let ending = &saved.ending;
-    if saved.dispatch == 0
-        || ending.waiting
-        || !ending.replied
-        || matches!(ending.stop_reason.as_deref(), Some("error" | "aborted"))
-    {
+    if saved.dispatch == 0 || ending.waiting || !ending.replied {
         return None;
     }
     let dispatch = format!("d{}", saved.dispatch);
-    let text = super::super::js::cut(ending.last.as_deref()?, super::MESSAGE_MAX_CHARS);
+    let failure;
+    let answer = match ending.stop_reason.as_deref() {
+        Some(reason @ ("error" | "aborted")) => {
+            failure = failed_answer(
+                ending.last.as_deref(),
+                saved.error_message.as_deref().unwrap_or(reason),
+            );
+            &failure
+        }
+        _ => ending.last.as_deref()?,
+    };
+    let text = super::super::js::cut(answer, super::MESSAGE_MAX_CHARS);
     Some(super::super::messages::report_id(&[
         session, opener, "done", &dispatch, &text,
     ]))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkerLink {
+    Spawn,
+    Legacy,
+    Observed,
+    Unknown,
+}
+
+impl WorkerLink {
+    pub(super) fn candidate(self) -> bool {
+        matches!(self, Self::Spawn | Self::Legacy)
+    }
 }
 
 /// What a stored pass decided for one session.
@@ -266,106 +333,113 @@ impl AgentControl {
             && tab.device.is_none()
             && self.worker_item_finished(tab).is_none()
             && !super::worker_opener::has_live_opener(&self.host.state(), &tab.tab_id)
-            && self.bot_spawn(tab)
+            && self.worker_link(tab).candidate()
     }
 
-    pub(super) fn bot_spawn(&self, tab: &ControlTab) -> bool {
-        self.bots().all().iter().any(|bot| {
-            bot.workers.iter().any(|worker| {
-                worker.device == tab.device
-                    && same_worker_session(tab, &worker.session)
-                    && (self.worker_opened_by_bot(bot, worker)
-                        || (tab.agent_worker && legacy_link(bot, worker)))
-            })
-        })
-    }
-
-    // auto_done runs outside the worker, so there is no tool result in its transcript.
-    // Reconstruct only the exact automatic report for the last numbered assignment.
-    pub(super) fn saved_delivery(&self, session: &str, saved: &SavedEnding) -> bool {
-        let ending = &saved.ending;
-        if ending.waiting || !ending.replied {
-            return false;
+    pub(super) fn worker_link(&self, tab: &ControlTab) -> WorkerLink {
+        let bots = self.bots();
+        let mut link = WorkerLink::Unknown;
+        for bot in bots.all() {
+            for worker in &bot.workers {
+                if worker.device != tab.device || !same_worker_session(tab, &worker.session) {
+                    continue;
+                }
+                if self.worker_opened_by_bot(bot, worker) {
+                    return WorkerLink::Spawn;
+                }
+                if tab.agent_worker && legacy_link(bot, worker) {
+                    link = WorkerLink::Legacy;
+                } else if link == WorkerLink::Unknown {
+                    link = WorkerLink::Observed;
+                }
+            }
         }
-        if ending.delivered {
-            return true;
-        }
-        self.host.outbox().is_some_and(|outbox| {
-            self.bots()
-                .all()
-                .iter()
-                .flat_map(|bot| &bot.workers)
-                .any(|worker| {
-                    worker.device.is_none()
-                        && worker.session == session
-                        && worker.origin != Some(WorkerOrigin::Handed)
-                        && worker
-                            .opened_by_session
-                            .as_deref()
-                            .and_then(|opener| automatic_id(session, opener, saved))
-                            .is_some_and(|id| outbox.delivered_done_id(&id))
-                })
-        })
+        link
     }
 
-    async fn retirement_delivery(
+    // An old link can be a hand or a reopen. A tool result alone does not identify its receiver.
+    // Hash the original wire spellings, after checking the paths identify the same local files.
+    pub(super) async fn retirement_delivery(
         &self,
         session: &str,
         saved: &SavedEnding,
         receipts: &mut Receipts,
     ) -> bool {
-        if self.saved_delivery(session, saved)
-            || self
-                .items()
-                .worker_reported(session, |opener| automatic_id(session, opener, saved))
+        if saved.ending.waiting || saved.ending.person_prompted || !saved.ending.replied {
+            return false;
+        }
+        let mut candidates = Vec::new();
         {
+            let bots = self.bots();
+            let mut linked = false;
+            for bot in bots.all() {
+                for worker in &bot.workers {
+                    if worker.device.is_some() || !same_local_worker(&worker.session, session) {
+                        continue;
+                    }
+                    linked = true;
+                    if worker.origin == Some(WorkerOrigin::Opened) && saved.ending.delivered {
+                        return true;
+                    }
+                    if !matches!(worker.origin, None | Some(WorkerOrigin::Opened)) {
+                        continue;
+                    }
+                    let Some(opener) = bot_opener(bot, worker) else {
+                        continue;
+                    };
+                    let mut ids = HashSet::new();
+                    for sender in [&worker.session[..], session] {
+                        for receiver in [
+                            worker.opened_by_session.as_deref().unwrap_or(opener),
+                            opener,
+                        ] {
+                            if let Some(id) = automatic_id(sender, receiver, saved) {
+                                ids.insert(id);
+                            }
+                        }
+                    }
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    if self
+                        .host
+                        .outbox()
+                        .is_some_and(|outbox| ids.iter().any(|id| outbox.delivered_done_id(id)))
+                    {
+                        return true;
+                    }
+                    candidates.push((bot.id.clone(), opener.to_owned(), ids));
+                }
+            }
+            if !linked && saved.ending.delivered {
+                return true;
+            }
+        }
+        if self.items().worker_reported(session, |sender, opener, id| {
+            automatic_id(sender, opener, saved).as_deref() == Some(id)
+        }) {
             return true;
         }
-        let (opener, id, profile, bot) = {
-            let bots = self.bots();
-            let Some((bot, opener)) = bots.all().iter().find_map(|bot| {
-                let worker = bot.workers.iter().find(|w| {
-                    w.device.is_none()
-                        && w.session == session
-                        && w.origin != Some(WorkerOrigin::Handed)
-                })?;
-                let opener = worker.opened_by_session.as_deref()?;
-                bot.has_session(opener).then_some((bot, opener))
-            }) else {
-                return false;
+        for (bot_id, opener, ids) in candidates {
+            let key = worker_session_key(None, &opener);
+            let held = if let Some(held) = receipts.get(&key) {
+                held
+            } else {
+                let (profile, bot) = {
+                    let bots = self.bots();
+                    let Some(bot) = bots.find(&bot_id) else {
+                        continue;
+                    };
+                    (bots.profile().map(Path::to_owned), bot.clone())
+                };
+                let held = opener_mail(opener, profile, bot).await;
+                receipts.entry(key).or_insert(held)
             };
-            let Some(id) = automatic_id(session, opener, saved) else {
-                return false;
-            };
-            if let Some(held) = receipts.get(opener) {
-                return held.contains(&id);
+            if !held.is_disjoint(&ids) {
+                return true;
             }
-            (
-                opener.to_owned(),
-                id,
-                bots.profile().map(Path::to_owned),
-                bot.clone(),
-            )
-        };
-        let path = opener.clone();
-        let held = tokio::task::spawn_blocking(move || {
-            if path.ends_with(".jsonl") {
-                return crate::agent::ipc::saved_session_mail(&path).ok();
-            }
-            let handle = super::bot_home::stored_native(&profile?, &bot, &path)?;
-            crate::agent::ipc::shared_service()
-                .registry()
-                .persisted_journaled_mail(&handle)
-                .ok()
-        })
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-        receipts
-            .entry(opener)
-            .or_insert_with(|| held.into_iter().collect())
-            .contains(&id)
+        }
+        false
     }
 
     fn stored_finished(&self, session: &str, saved: &SavedEnding) -> bool {
@@ -374,7 +448,7 @@ impl AgentControl {
             self.bots().all().iter().any(|bot| {
                 bot.workers.iter().any(|worker| {
                     worker.device.is_none()
-                        && worker.session == session
+                        && same_local_worker(&worker.session, session)
                         && (self.worker_opened_by_bot(bot, worker)
                             // Before origin was saved, require a bot's own link, a first agent
                             // assignment and a verified delivery. No plain session link qualifies.
@@ -567,8 +641,15 @@ impl AgentControl {
             return Judged::Settled;
         }
         let finished = || self.stored_finished(session, &saved);
+        // A catalog path may be the original spelling on the wire. Native journal refs
+        // still use the provider conversation id recorded by the worker.
+        let sender = if session_file.is_some() {
+            row.path.as_str()
+        } else {
+            session
+        };
         if !finished()
-            || !self.retirement_delivery(session, &saved, receipts).await
+            || !self.retirement_delivery(sender, &saved, receipts).await
             || self.send_outbox.as_ref().is_some_and(|outbox| {
                 !outbox.owed_to(session, None).is_empty()
                     || !outbox.owed_to(&row.path, None).is_empty()
@@ -672,8 +753,8 @@ impl AgentControl {
                 .flat_map(|bot| &bot.workers)
                 .any(|w| {
                     w.device.is_none()
-                        && w.origin != Some(WorkerOrigin::Handed)
-                        && w.session == session
+                        && matches!(w.origin, None | Some(WorkerOrigin::Opened))
+                        && same_local_worker(&w.session, session)
                         && w.branch.as_ref() == Some(&worktree.branch)
                 })
         {
@@ -714,6 +795,24 @@ mod tests {
 
     use super::super::auto::tests::{append, boss, saved_file, saved_reads, saved_rig};
     use crate::agentctl::service::types::ControlTab;
+
+    #[tokio::test]
+    async fn unchanged_opener_files_reuse_receipts_across_sweeps_until_append() {
+        let file = saved_file("receipts");
+        let read = async || {
+            super::opener_mail(
+                file.to_string_lossy().into_owned(),
+                None,
+                Default::default(),
+            )
+            .await
+        };
+        let first = read().await;
+        assert!(std::sync::Arc::ptr_eq(&first, &read().await));
+        append(&file);
+        assert!(!std::sync::Arc::ptr_eq(&first, &read().await));
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
 
     /// A worker a relaunch restored is judged by its saved transcript on each sweep that reaches it: its file is read
     /// again only once it changed (#786), and one on another computer is asked every time.

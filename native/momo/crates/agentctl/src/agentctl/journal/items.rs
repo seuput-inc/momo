@@ -466,12 +466,21 @@ pub struct Items {
 
 /// What tells two bindings of one worker session apart: a local session file's key that a Windows spelling does not
 /// change (`canonical_local_path_key`), and any other session (a native id, a paired host's file) as it is.
-fn worker_session_key(device: Option<&str>, session: &str) -> String {
+pub(crate) fn worker_session_key(device: Option<&str>, session: &str) -> String {
     if device.is_none() && session.ends_with(".jsonl") {
         crate::agentctl::service::host::canonical_local_path_key(session)
     } else {
         session.to_owned()
     }
+}
+
+pub(crate) fn same_local_worker(a: &str, b: &str) -> bool {
+    a == b
+        || (a.ends_with(".jsonl")
+            && b.ends_with(".jsonl")
+            // Do not resolve every unrelated file in a bot's history on each sweep.
+            && a.rsplit(['/', '\\']).next() == b.rsplit(['/', '\\']).next()
+            && worker_session_key(None, a) == worker_session_key(None, b))
 }
 
 impl Items {
@@ -655,23 +664,33 @@ impl Items {
     pub(crate) fn worker_reported(
         &self,
         session: &str,
-        report_id: impl Fn(&str) -> Option<String>,
+        matches: impl Fn(&str, &str, &str) -> bool,
     ) -> bool {
-        self.worker_bindings(None)
-            .any(|(device, path, finished, item)| {
-                if !finished || device.is_some() || path != session {
-                    return false;
-                }
-                let Some(id) = item.work.as_ref().and_then(|w| report_id(&w.requested_by)) else {
-                    return false;
+        for (device, path, finished, item) in self.worker_bindings(None) {
+            if !finished || device.is_some() || !same_local_worker(&path, session) {
+                continue;
+            }
+            let Some(work) = item.work.as_ref() else {
+                continue;
+            };
+            for event in &item.events {
+                let (Some(link), Some(id)) = (event.link.as_deref(), event.report.as_deref())
+                else {
+                    continue;
                 };
-                item.events.iter().any(|event| {
-                    event.kind == "worker"
-                        && event.state.as_deref() == Some("done")
-                        && event.link.as_deref() == Some(session)
-                        && event.report.as_ref() == Some(&id)
-                })
-            })
+                // Compare identities by key, but the report id hashed the original wire spelling.
+                if event.kind == "worker"
+                    && event.state.as_deref() == Some("done")
+                    && same_local_worker(link, session)
+                    && [link, &path, session]
+                        .iter()
+                        .any(|sender| matches(sender, &work.requested_by, id))
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub(crate) fn worker_session_status(

@@ -80,6 +80,9 @@ async fn only_the_fresh_spawn_binds_the_new_file_not_a_reopen_or_a_switch_in_its
             .find(|worker| worker.session == path)
             .unwrap();
         assert_eq!(restored.worker_opened_by_bot(&ada, worker), owned, "{path}");
+        if !owned {
+            assert_eq!(worker.origin, Some(WorkerOrigin::Observed), "{path}");
+        }
     }
 }
 

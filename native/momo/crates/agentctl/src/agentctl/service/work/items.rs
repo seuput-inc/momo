@@ -1392,7 +1392,10 @@ impl AgentControl {
             // Follow-up reviewers have session links but never own the assignment.
             // Only schedule a normal sweep for a verified spawn, never grant collection by link.
             for (tab, _) in item_sessions(&state, &changed) {
-                if tab.agent_worker && !children.contains(&tab.tab_id) && self.bot_spawn(tab) {
+                if tab.agent_worker
+                    && !children.contains(&tab.tab_id)
+                    && self.worker_link(tab).candidate()
+                {
                     children.push(tab.tab_id.clone());
                 }
             }
