@@ -1979,6 +1979,8 @@ mod tests {
 
     #[tokio::test]
     async fn late_window_owner_is_joined_and_other_acquire_failures_never_point_to_a_tab() {
+        // Loopback registers a process-wide device. Other tests need naming::sole().
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
         let home = tempfile::tempdir().unwrap();
         let (events, _keep, _frames) = Events::capture();
         let wire = Loopback::open(home.path(), events, |_, _, _, _, _, _| unreachable!()).await;

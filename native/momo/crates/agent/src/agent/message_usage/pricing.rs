@@ -4,16 +4,29 @@
 use super::{
     BackendId, TokenUsage, output_includes_reasoning, total_tokens, uncached_input_tokens,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
 use std::sync::LazyLock;
+
+// Workspace builds enable serde_json/arbitrary_precision through momo-cli.
+// Serde buffers flattened decimals as private number maps, which Number can
+// decode but f64 cannot. Convert once when loading the catalog.
+fn token_rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    serde_json::Number::deserialize(deserializer)?
+        .as_f64()
+        .ok_or_else(|| serde::de::Error::custom("API token rate out of range"))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Rates {
+    #[serde(deserialize_with = "token_rate")]
     input: f64,
+    #[serde(deserialize_with = "token_rate")]
     output: f64,
+    #[serde(deserialize_with = "token_rate")]
     cache_read: f64,
+    #[serde(deserialize_with = "token_rate")]
     cache_write: f64,
 }
 
@@ -151,6 +164,26 @@ mod tests {
     const DECEMBER: u64 = 1_796_112_000_000;
 
     #[test]
+    fn every_embedded_model_loads_and_prices_a_request() {
+        assert_eq!(PRICES.len(), 129);
+        for model in PRICES.keys() {
+            let usage = TokenUsage {
+                model: Some(model.clone()),
+                input_tokens: 100_000,
+                cache_read_tokens: 60_000,
+                cache_write_tokens: 4_000,
+                output_tokens: 10_000,
+                ..Default::default()
+            };
+            let cost = cost_usd(BackendId::ProviderCli(Cli::Codex), &usage, DECEMBER);
+            assert!(
+                cost.is_some_and(|usd| usd.is_finite() && usd > 0.),
+                "{model}: {cost:?}"
+            );
+        }
+    }
+
+    #[test]
     fn cache_and_reasoning_are_priced_once_on_every_backend() {
         for (backend, input, output) in [
             (BackendId::ProviderCli(Cli::Codex), 100000, 10000),
@@ -194,6 +227,12 @@ mod tests {
                 at,
             )
         };
+        assert_eq!(price("gpt-5.4", 100000, DECEMBER), Some(0.265));
+        assert_eq!(
+            price("gemini-3.1-pro-preview", 100000, DECEMBER),
+            Some(0.212)
+        );
+        assert_eq!(price("claude-sonnet-4-6", 100000, DECEMBER), Some(0.288));
         assert_eq!(price("codex/gpt-6.3-astra", 272000, DECEMBER), Some(2.12));
         assert_eq!(price("gpt-6.3-astra", 272001, DECEMBER), Some(4.040016));
         assert_eq!(price("gemini-4-carbon", 100000, DECEMBER - 1), Some(0.186));
