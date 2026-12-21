@@ -176,6 +176,19 @@ describe("vanished sessions (a deleted session's tab leaves the strip)", () => {
 });
 
 describe("one tab per session", () => {
+	it.each([undefined, "studio"])("reuses an id-only native session on %s and keeps its first slot", async device => {
+		const sessionId = "thread_home";
+		const saved = tab("saved", { device, sessionId, cwd: "/bots/스풋게임즈" });
+		const side = tab("side", { device, sessionPath: "thread_side", cwd: saved.cwd });
+		useTabsStore.setState({ tabs: [saved, side], activeTabId: "side", listed: true });
+		expect(await useTabsStore.getState().openTab({ device, sessionPath: sessionId })).toBe("saved");
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		const live = tab("live", { device, sessionPath: sessionId, status: "running" });
+		const state = { tabs: [saved, side, live], activeTabId: "live", split: null };
+		expect(stripTabsOf(state).map(entry => entry.id)).toEqual(["live", "side"]);
+		expect(stripTabsOf({ ...state, activeTabId: "side" }).map(entry => entry.id)).toEqual(["saved", "side"]);
+	});
+
 	it("shows one chip for two tabs of the same session, by file (any spelling) or session id, per computer", () => {
 		const state = {
 			tabs: [

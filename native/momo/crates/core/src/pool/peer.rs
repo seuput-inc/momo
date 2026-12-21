@@ -1675,6 +1675,31 @@ async fn readopt_over(
     }
 }
 
+/// A CLI may have named the conversation while we were away. Match the
+/// host's current rtab to this device's tab or a saved id of that same
+/// provisional conversation. A folder can hold several independent chats.
+fn provisional_holder(ctx: &Ctx, device: &str, kept: &Kept) -> Option<(String, bool)> {
+    use crate::agent::journal::is_pending_native_id;
+    let file = &kept.session_path;
+    if !crate::schedules::rules::native_session_id(file)
+        || file.contains(':')
+        || is_pending_native_id(file)
+    {
+        return None;
+    }
+    ctx.with(|p| {
+        let entry = p.entries.iter().find(|e| {
+            e.device.as_deref() == Some(device)
+                && e.session_file.as_deref().is_some_and(is_pending_native_id)
+                && (e.tab_id == kept.rtab
+                    || e.former.as_ref().is_some_and(|(path, ids)| {
+                        e.session_file.as_ref() == Some(path) && ids.contains(&kept.rtab)
+                    }))
+        })?;
+        Some((entry.tab_id.clone(), entry.status == "asleep"))
+    })
+}
+
 /// The log's row of the tab that came back. None when its session stays as it is: a tab here already shows it, it
 /// was closed or deleted here, or no window can take it.
 async fn adopt(
@@ -1689,23 +1714,46 @@ async fn adopt(
     if !current() || ctx.with(|p| p.quitting) {
         return Ok(None);
     }
-    let holder = ctx.with(|p| {
+    let mut holder = ctx.with(|p| {
         let entry = p.owner_entry(Some(device), file)?;
         Some((entry.tab_id.clone(), entry.status == "asleep"))
     });
-    let held = holder.is_some();
     let was_closed = |row: &Closed| row.names(device, &kept.rtab, file);
-    if held {
+    if holder.is_some() {
         // Shown here again: a close before its file was known names it no more.
         closed(ctx, |rows| rows.retain(|row| !was_closed(row)));
+    } else {
+        if closed(ctx, |rows| rows.iter().any(was_closed)) != Some(false)
+            || AcquireRefusal::for_file(file, Some(device), None).is_some()
+        {
+            return Ok(None);
+        }
+        holder = provisional_holder(ctx, device, kept);
+        // Live tabs receive the host's session frame on their own link.
+        // A sleeping tab needs the new id before start_tab opens that link.
+        if let Some((tab, true)) = &holder {
+            ctx.with(|p| {
+                if let Some(entry) = p.entry_mut(tab)
+                    && let Some(handle) = &mut entry.resume_handle
+                    && Some(&handle.native_id) == entry.session_file.as_ref()
+                {
+                    file.clone_into(&mut handle.native_id);
+                }
+            });
+            ctx.feed(
+                tab,
+                "session",
+                &json!({"sessionFile":file,"sessionId":file}),
+                true,
+            )
+            .await?;
+        }
     }
+    let held = holder.is_some();
     let tab = match holder {
         Some((_, false)) => return Ok(None),
         Some((tab, true)) => tab,
         None => {
-            if closed(ctx, |rows| rows.iter().any(was_closed)) != Some(false) {
-                return Ok(None);
-            }
             let Some(win) = ctx.with(|p| p.desktop.as_ref()?.published.first().copied()) else {
                 return Ok(None);
             };
@@ -2440,6 +2488,41 @@ mod tests {
 
     async fn launched() {
         crate::pool::desktop_resume::launch().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn kept_promotion_reuses_the_restored_tab_and_its_position() {
+        let (_home, device) = Device::open();
+        launched().await;
+        device.restore("back", "momo-pending-home").await;
+        device.restore("side", "momo-pending-side").await;
+        device.ctx.with(|p| {
+            let entry = p.entry_mut("back").unwrap();
+            entry.former = Some(("momo-pending-home".into(), vec!["original".into()]));
+            entry.resume_handle = Some(crate::agent::ResumeHandle::new(
+                crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+                "momo-pending-home",
+            ));
+        });
+        let mut kept = working("original");
+        kept["sessionPath"] = json!("thread_home");
+        device.online(json!([kept])).await;
+        assert_eq!(device.sessions(), ["thread_home", "momo-pending-side"]);
+        let tabs = device.tabs();
+        assert_eq!(tabs[1].0, "back");
+        assert_eq!(tabs[1].2, "starting");
+        device.online(json!([kept])).await;
+        assert_eq!(device.tabs(), tabs);
+        device.ctx.with(|p| {
+            let status = p.tab_status(p.entry("back").unwrap(), "/host/work");
+            assert_eq!(status["previousPendingId"], "momo-pending-home");
+            assert_eq!(status["resumeHandle"]["nativeId"], "thread_home");
+            for file in ["momo-pending-home", "thread_home"] {
+                assert_eq!(p.owner_entry(Some("studio"), file).unwrap().tab_id, "back");
+            }
+        });
+        assert_eq!(device.in_front().as_deref(), Some("held"));
+        assert_eq!(device.ctx.former_tab_ids("back"), ["original"]);
     }
 
     #[tokio::test]

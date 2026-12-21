@@ -1002,6 +1002,9 @@ impl Pool {
         if let Some(id) = &entry.session_id {
             payload.insert("sessionId".into(), Value::from(id.clone()));
         }
+        if let Some(previous) = &entry.provisional_file {
+            payload.insert("previousPendingId".into(), Value::from(previous.clone()));
+        }
         if let Some(backend) = entry.backend
             && let Ok(value) = serde_json::to_value(backend)
         {

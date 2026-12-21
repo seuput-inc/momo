@@ -68,10 +68,10 @@ import type {
 	TabStatus,
 } from "../../shared/ipc-types";
 import { concreteModelId, legacyModelAlias } from "../../shared/model-restore";
-import { isNonFileSessionKey } from "../../shared/native-session";
+import { isNativeSessionId, isNonFileSessionKey } from "../../shared/native-session";
 import { isAgentBranch, pathBaseName } from "../../shared/project-origin";
 import { BLOCKING_UI_METHODS, type ExtensionUIRequest, type RpcSessionState } from "../../shared/rpc-types";
-import { findSessionTab, normalizeSessionPathKey, sameSessionPath } from "../../shared/session-path-match";
+import { normalizeSessionPathKey, sameSessionPath } from "../../shared/session-path-match";
 import { failureOf } from "../../shared/session-summary";
 import { attachTabSession, hydrateTabSession, resetRetryPending, supersedeTabHydration } from "../hooks/use-rpc-events";
 import { maxSplitPanes } from "../hooks/use-shell-mode";
@@ -112,6 +112,7 @@ import type { MessagesStore } from "./messages";
 import { useNextPromptStore } from "./next-prompt";
 import { answerHeld } from "./outbox";
 import type { QueueStore } from "./queue";
+import { sessionPathOptionsForDevice } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
 import {
 	deleteSessionRuntime,
@@ -180,6 +181,8 @@ export interface SessionTab {
 	/** Main-owned transcript identity, available even before session_info_update. */
 	sessionPath?: string;
 	sessionId?: string;
+	/** The core's original registration, for matching a ghost saved before CLI promotion. */
+	previousPendingId?: string;
 	/** A run completed while this tab was in the background. */
 	unreadDone: boolean;
 	/** Session to open once this tab's sidecar first reports ready (the
@@ -294,14 +297,31 @@ function inTabOrder<T>(
 	return [...result, ...remaining.values()];
 }
 
+/** Native sessions reopen by id. A light status can carry it before the list supplies sessionPath. */
+export function tabSessionPath(tab: Pick<SessionTab, "sessionPath" | "sessionId" | "pendingSessionPath">) {
+	return (
+		tab.sessionPath ??
+		tab.pendingSessionPath ??
+		(tab.sessionId && isNativeSessionId(tab.sessionId) ? tab.sessionId : undefined)
+	);
+}
+
+function openSessionTab(tabs: readonly SessionTab[], path: string, device?: string) {
+	const options = sessionPathOptionsForDevice(device);
+	return tabs.find(tab => !tab.ghost && tab.device === device && sameSessionPath(tabSessionPath(tab), path, options));
+}
+
 /**
  * The session a tab holds, by every identity it carries (the normalized session file and the session id, each on its
  * computer); empty for a tab with no session yet. Two tabs sharing any key show the same session.
  */
-export function tabSessionKeys(tab: Pick<SessionTab, "sessionPath" | "sessionId" | "device">): string[] {
+export function tabSessionKeys(
+	tab: Pick<SessionTab, "sessionPath" | "sessionId" | "pendingSessionPath" | "device">,
+): string[] {
 	const device = tab.device ?? "";
 	const keys: string[] = [];
-	if (tab.sessionPath) keys.push(`${device}\0path\0${normalizeSessionPathKey(tab.sessionPath)}`);
+	const path = tabSessionPath(tab);
+	if (path) keys.push(`${device}\0path\0${normalizeSessionPathKey(path, sessionPathOptionsForDevice(tab.device))}`);
 	if (tab.sessionId) keys.push(`${device}\0id\0${tab.sessionId}`);
 	return keys;
 }
@@ -364,15 +384,19 @@ function ghostTabs(): { tabs: SessionTab[]; activeTabId: string | null } | null 
 function takeGhost(ghosts: SessionTab[], listed: IpcTabInfo, pushed?: SessionTab): SessionTab | undefined {
 	if (!ghosts.length) return undefined;
 	const info = {
-		sessionPath: pushed?.sessionPath ?? listed.sessionPath,
+		sessionPath: pushed?.sessionPath ?? listed.sessionPath ?? undefined,
 		sessionId: pushed?.sessionId ?? listed.sessionId,
 		device: pushed?.device ?? listed.device,
 		botChatId: pushed?.botChatId ?? listed.botChatId,
 	};
+	const path = tabSessionPath(info);
+	const options = sessionPathOptionsForDevice(info.device);
+	const previous = pushed?.previousPendingId ?? listed.previousPendingId;
 	let index = ghosts.findIndex(ghost => {
 		if (ghost.device !== info.device) return false;
-		if (info.sessionPath && ghost.sessionPath) return sameSessionPath(ghost.sessionPath, info.sessionPath);
-		return !!info.sessionId && info.sessionId === ghost.sessionId;
+		if (previous && previous === tabSessionPath(ghost)) return true;
+		if (sameSessionPath(tabSessionPath(ghost), path, options)) return true;
+		return !(info.sessionPath && ghost.sessionPath) && !!info.sessionId && info.sessionId === ghost.sessionId;
 	});
 	// A worker waiting for its first session file must never take a user's blank tab and draft.
 	if (index < 0 && !info.sessionPath && !info.sessionId) {
@@ -765,6 +789,7 @@ function projectSessionTab(
 		lastRun: sessionChanged || info.status === "running" ? undefined : (info.lastRun ?? previous?.lastRun),
 		sessionPath: info.sessionPath === undefined ? previous?.sessionPath : (info.sessionPath ?? undefined),
 		sessionId: info.sessionId ?? (sessionChanged ? undefined : previous?.sessionId),
+		previousPendingId: info.previousPendingId,
 		unreadDone: sessionChanged ? false : completedInBackground || (previous?.unreadDone ?? false),
 		pendingSessionPath:
 			info.status === "running" || (sessionChanged && previous?.sessionId)
@@ -1596,8 +1621,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				// A session this window already shows gets its tab back, never a second one beside it (one chip per session).
 				const shownTab =
 					args?.sessionPath && args.localBot === undefined && !args.botHome && !args.restoreSaved
-						? (findSessionTab(stripTabsOf(state), args.sessionPath, device) ??
-							findSessionTab(state.tabs, args.sessionPath, device))
+						? (openSessionTab(stripTabsOf(state), args.sessionPath, device) ??
+							openSessionTab(state.tabs, args.sessionPath, device))
 						: undefined;
 				if (shownTab) {
 					if (shownTab.id === get().activeTabId) useUiStore.getState().closeDestination();
@@ -1716,6 +1741,21 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 				set(state => {
 					const existing = state.tabs.find(tab => tab.id === tabId);
 					if (existing) {
+						// The starting push may have arrived before the host named Home in its reply.
+						// Fill only an empty identity, never replace a newer session or queue a switch.
+						if (
+							args?.botHome &&
+							result.sessionPath &&
+							existing.status === "starting" &&
+							!existing.sessionId &&
+							!tabSessionPath(existing)
+						) {
+							return {
+								tabs: state.tabs.map(tab =>
+									tab === existing ? { ...tab, sessionPath: result.sessionPath, unstarted: false } : tab,
+								),
+							};
+						}
 						if (
 							args?.localBot !== undefined ||
 							!args?.sessionPath ||

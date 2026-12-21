@@ -706,6 +706,20 @@ describe("tabs store switch", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
 	});
 
+	it("keeps the resolved home when a pathless starting status beats the open response", async () => {
+		seedTabs();
+		const bot = { id: "bot", folder: "/bots/스풋게임즈", home: "thread_home" };
+		omp.tabs.openBotChat.mockImplementationOnce(async () => {
+			useTabsStore.getState().applyTabStatus({ ...tabInfo("home", bot.folder, "starting"), sessionPath: null });
+			return { tabId: "home", sessionPath: bot.home };
+		});
+		expect(await openBotHome(bot)).toBe("home");
+		await useTabsStore.getState().switchTab("t0");
+		expect(await openBotHome(bot)).toBe("home");
+		expect(omp.tabs.openBotChat).toHaveBeenCalledOnce();
+		expect(stripTabsOf(useTabsStore.getState()).map(tab => tab.id)).toEqual(["t0", "t1", "t2", "home"]);
+	});
+
 	it("explains a bot home launch refusal when no account is connected", async () => {
 		seedTabs();
 		omp.tabs.openBotChat.mockRejectedValueOnce(new Error("[needs_account] No account connected."));
@@ -4728,6 +4742,21 @@ describe("tabs of the last run (the tab snapshot)", () => {
 		...tabInfo(name, "/p"),
 		sessionPath: `/s/${name}.jsonl`,
 		...extra,
+	});
+	it.each([
+		["thread_home", undefined],
+		["momo-pending-home", "momo-pending-home"],
+	])("keeps a dismissed paired native tab hidden when %s returns as a path", async (sessionId, previousPendingId) => {
+		useTabsStore.setState({
+			tabs: [ghost("old", { device: "studio", sessionId, sessionPath: previousPendingId, stripHidden: true })],
+			activeTabId: null,
+		});
+		omp.tabs.list.mockResolvedValueOnce([
+			listed("mine", { active: true }),
+			listed("paired", { device: "studio", sessionPath: "thread_home", previousPendingId, status: "running" }),
+		]);
+		await useTabsStore.getState().reconcileTabs();
+		expect(strip()).toEqual(["mine"]);
 	});
 	const image: ComposerStore["images"][number] = {
 		content: { type: "image", data: "aW1hZ2U=", mimeType: "image/png" },
