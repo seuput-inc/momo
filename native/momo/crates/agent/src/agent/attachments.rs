@@ -40,6 +40,13 @@ impl InlineImageSet {
     }
 }
 
+pub(super) fn is_image(item: &TurnAttachment) -> bool {
+    item.mime_type
+        .trim()
+        .get(..6)
+        .is_some_and(|mime| mime.eq_ignore_ascii_case("image/"))
+}
+
 /// Decoded inline images. A report, a batch of reports and an agy prompt share the same ceiling.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InlineMedia {
@@ -56,7 +63,7 @@ impl InlineMedia {
     pub fn images<'a>(images: impl IntoIterator<Item = &'a TurnAttachment>) -> Self {
         let mut total = Self::default();
         for image in images {
-            if image.data_base64.is_none() {
+            if !is_image(image) || image.data_base64.is_none() {
                 continue;
             }
             total.count += 1;
@@ -65,9 +72,20 @@ impl InlineMedia {
         total
     }
 
+    /// Inclusive count and decoded byte ceilings, for a single image or a whole turn.
+    pub(super) fn fits_with(self, incoming: Self, limit: Self) -> bool {
+        self.count
+            .checked_add(incoming.count)
+            .is_some_and(|n| n <= limit.count)
+            && self
+                .bytes
+                .checked_add(incoming.bytes)
+                .is_some_and(|n| n <= limit.bytes)
+    }
+
     /// Reserve only a picture that fits, so a large file never crowds out a later small one.
     pub fn admit(&mut self, bytes: u64, limit: Self) -> bool {
-        if self.count >= limit.count || bytes > limit.bytes.saturating_sub(self.bytes) {
+        if !self.fits_with(Self { count: 1, bytes }, limit) {
             return false;
         }
         self.count += 1;

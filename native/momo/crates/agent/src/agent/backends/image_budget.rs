@@ -2,9 +2,9 @@
 //! have images removed by changing the local transcript.
 
 use super::direct_api::{ConversationMessage, ConversationRole};
-use crate::agent::attachments::{InlineMedia, MAX_IMAGES, decoded_len};
-use crate::agent::types::TurnAttachment;
+use crate::agent::attachments::{InlineMedia, MAX_IMAGES, decoded_len, is_image};
 use std::borrow::Cow;
+use std::path::Path;
 
 // Match attachment validation. 12 MiB decoded leaves the base64 portion of
 // the request around 16 MiB, separate from the model's text context budget.
@@ -13,11 +13,13 @@ const REQUEST: InlineMedia = InlineMedia {
     bytes: 12 * 1024 * 1024,
 };
 
-pub(super) fn is_image(item: &TurnAttachment) -> bool {
-    item.mime_type
-        .trim()
-        .get(..6)
-        .is_some_and(|mime| mime.eq_ignore_ascii_case("image/"))
+/// Only a backend that already exposes local file references supplies a path.
+pub(super) fn image_reference(name: &str, path: Option<&Path>) -> String {
+    let name = name.trim();
+    match path {
+        Some(path) => format!("[image left out: {name} ({})]", path.display()),
+        None => format!("[image left out: {name}]"),
+    }
 }
 
 pub(super) fn for_request(history: &[ConversationMessage]) -> Cow<'_, [ConversationMessage]> {
@@ -36,7 +38,7 @@ fn project(history: &[ConversationMessage], limit: InlineMedia) -> Cow<'_, [Conv
     let Some((_, current)) = users.next() else {
         return Cow::Borrowed(history);
     };
-    let mut used = InlineMedia::images(current.attachments.iter().filter(|a| is_image(a)));
+    let mut used = InlineMedia::images(&current.attachments);
     let cutoff = users.find_map(|(index, message)| {
         let slot = message.attachments.iter().rposition(|item| {
             is_image(item) && item.data_base64.is_some() && !used.admit(decoded_len(item), limit)

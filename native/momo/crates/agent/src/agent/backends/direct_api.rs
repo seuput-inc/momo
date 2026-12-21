@@ -786,7 +786,7 @@ fn build_user_content(
         if mime.starts_with("image/") {
             match att.data_base64.as_deref() {
                 Some(data) if !data.trim().is_empty() => blocks.push(image(att, &mime, data)),
-                None => blocks.push(text(&format!("[image left out: {}]", att.name.trim()))),
+                None => blocks.push(text(&image_budget::image_reference(&att.name, None))),
                 _ => {}
             }
         } else if is_supported_text_mime(&mime)
@@ -1841,7 +1841,7 @@ fn context_bytes(message: &ConversationMessage) -> usize {
             // Base64 is transport overhead. Estimate visual context separately
             // so one screenshot cannot cause a whole conversation summary.
             .map(|a| match &a.data_base64 {
-                Some(_) if image_budget::is_image(a) => 2048,
+                Some(_) if crate::agent::attachments::is_image(a) => 2048,
                 Some(data) => data.len(),
                 None => a.name.len() + 20,
             })
@@ -6595,6 +6595,7 @@ pub mod tests {
         let spec = SessionSpec::new("photos", "/repo");
         let mut mixed = crate::agent::attachments::pictures();
         mixed[0].mime_type = " IMAGE/PNG ".into();
+        mixed[0].path = Some("private/image.png".into());
         mixed.insert(
             1,
             TurnAttachment {
