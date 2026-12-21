@@ -78,10 +78,13 @@ export function ListView({ props }: ViewProps) {
 	);
 }
 
-export function CardView({ props }: ViewProps) {
+export function CardView({ node, props }: ViewProps) {
+	const child = isNode(props.child) ? <NodeView node={props.child} /> : null;
+	// The surface already groups its contents. Keep frames for items inside it.
+	if (node.componentId === "root") return child;
 	return (
 		<Card className="min-w-0 p-2" padding="none">
-			{isNode(props.child) ? <NodeView node={props.child} /> : null}
+			{child}
 		</Card>
 	);
 }

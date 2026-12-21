@@ -28,6 +28,7 @@ import {
 	model3dHeight,
 	model3dRenderMode,
 } from "../../resources/gui-bridge/modes/a2ui-model3d-contracts";
+import { a2uiLocalPath } from "../../resources/gui-bridge/modes/a2ui-rich-contracts";
 import { A2UI_SCHEMA_PACKAGE_DIR, a2uiSchemaText, buildA2uiSchema } from "../../scripts/gen-a2ui-schema";
 
 /**
@@ -145,6 +146,66 @@ describe("an a2ui call", () => {
 		expect(first([create("s", [text("root")], { metadata: { extensions: { "not-an-id": {} } } })]).path).toBe(
 			"/messages/0/createSurface/metadata/extensions/not-an-id",
 		);
+	});
+
+	it("checks File and Media paths before any host reads and decodes local file links once", () => {
+		const checkPath = (path: string) =>
+			check([
+				create("local", [
+					column("root", ["file", "media"]),
+					{ id: "file", component: "File", path },
+					{ id: "media", component: "Media", url: path },
+				]),
+			]).errors;
+		for (const [input, path] of [
+			["file://localhost/C:/demo%20clip.mp4", "C:/demo clip.mp4"],
+			["file:///tmp/demo.wav", "/tmp/demo.wav"],
+			["C:\\tmp\\demo.wav", "C:\\tmp\\demo.wav"],
+			["./demo.mp4", "./demo.mp4"],
+			["한글%2520clip.mp4", "한글%20clip.mp4"],
+		]) {
+			expect(checkPath(input)).toEqual([]);
+			expect(a2uiLocalPath(input)).toBe(path);
+		}
+		for (const path of [
+			"",
+			" ",
+			"//example.org/a",
+			"\\\\share\\a",
+			"/\\share",
+			"https://example.org/a",
+			"javascript:alert(1)",
+			"file://elsewhere/a",
+			"file:////share/a",
+			"C://share/a",
+			"%5c%5cshare",
+			"data:audio/mp3,secret",
+			"../a",
+			"folder\\..\\a",
+			"folder/.. /a",
+			"file:///tmp/%2E%2e%2fa",
+			"%00bad",
+			"%0abad",
+			"%ff",
+		]) {
+			expect(
+				checkPath(path).map(error => error.path),
+				path,
+			).toEqual(["/messages/0/createSurface/components/1/path", "/messages/0/createSurface/components/2/url"]);
+			expect(a2uiLocalPath(path)).toBeUndefined();
+		}
+		expect(a2uiLocalPath({ "@path": "/secret" })).toBeUndefined();
+	});
+
+	it("requires content for diagrams and unified patches, but permits empty file contents", () => {
+		for (const props of [
+			{ component: "Diagram", kind: "svg", source: "\n" },
+			{ component: "Diff", patch: " " },
+			{ component: "Diff", diff: "" },
+		]) {
+			expect(check([create("s", [{ id: "root", ...props }])]).errors[0].message).toContain("non-blank");
+		}
+		expect(check([create("s", [{ id: "root", component: "Diff", before: "", after: "" }])]).errors).toEqual([]);
 	});
 
 	it("takes a 3D model only as a model file, named by a literal url", () => {
@@ -307,6 +368,17 @@ describe("earlier calls on the branch", () => {
 });
 
 describe("the tool description", () => {
+	it("keeps Preview actions and points both gui_visualize definitions to inline A2UI", () => {
+		const desktop = JSON.parse(
+			readFileSync("native/momo/crates/agentctl/src/agentctl/service/desktop_tools.json", "utf8"),
+		);
+		const preview = JSON.parse(readFileSync("src/shared/visualize-tool.json", "utf8"));
+		expect(desktop.guiTools).toContainEqual(preview);
+		expect(preview.name).toBe("gui_visualize");
+		expect(preview.description).toContain("momo_a2ui (a2ui in OMP)");
+		expect(preview.parameters.properties.action.enum).toEqual(["open", "check", "choose", "close"]);
+	});
+
 	it("names every component and keeps the interactive example and safety rules within 3,500 bytes", () => {
 		const description = a2uiToolDescription();
 		for (const name of A2UI_COMPONENT_NAMES) expect(description).toContain(`${name}(`);
@@ -321,7 +393,22 @@ describe("the tool description", () => {
 	it("says when to draw a surface instead of a markdown table, and keeps owner approvals on momo_item", () => {
 		const description = a2uiToolDescription();
 		expect(description).toContain(A2UI_USE_HINT);
-		for (const name of ["Progress", "Stat", "Table", "Chart", "Card", "Model3D", "ChoicePicker"]) {
+		expect(description).toContain("Prefer a2ui for structured visuals");
+		expect(A2UI_USE_HINT).toContain("Make Column, Row or the content root. Skip the outer Card.");
+		expect(description).toContain("gui_visualize for custom interactive HTML");
+		for (const name of [
+			"Progress",
+			"Stat",
+			"Table",
+			"Chart",
+			"Card",
+			"Diagram",
+			"Media",
+			"File",
+			"Diff",
+			"Model3D",
+			"ChoicePicker",
+		]) {
 			expect(A2UI_USE_HINT).toContain(`(${name}`);
 			expect(A2UI_COMPONENT_NAMES).toContain(name);
 		}

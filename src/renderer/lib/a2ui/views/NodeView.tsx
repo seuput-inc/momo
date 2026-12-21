@@ -16,6 +16,7 @@ import { ButtonView, CheckBoxView, ChoicePickerView, DateTimeInputView, SliderVi
 import { CardView, ColumnView, DividerView, ListView, ModalView, RowView, TabsView } from "./layout";
 import { Model3DView } from "./Model3D";
 import type { ViewProps } from "./props";
+import { DiagramView, FileView, MediaView, RichDiffView } from "./rich";
 
 type View = ComponentType<ViewProps & { inline?: boolean }>;
 
@@ -38,6 +39,10 @@ export const A2UI_VIEWS: Record<string, View> = {
 	Slider: SliderView,
 	DateTimeInput: DateTimeInputView,
 	Chart: ChartView,
+	Diagram: DiagramView,
+	Media: MediaView,
+	File: FileView,
+	Diff: RichDiffView,
 	Badge: BadgeView,
 	Progress: ProgressView,
 	Stat: StatView,
@@ -49,7 +54,18 @@ export const A2UI_VIEWS: Record<string, View> = {
 
 // Size each child when its own props resolve. A streaming placeholder or a changed Image variant
 // can update without its parent Row rendering again.
-const ROW_BLOCKS = new Set(["Stat", "Model3D", "Card", "Callout", "Chart", "Table"]);
+const ROW_BLOCKS = new Set([
+	"Stat",
+	"Model3D",
+	"Card",
+	"Callout",
+	"Chart",
+	"Table",
+	"Diagram",
+	"Media",
+	"File",
+	"Diff",
+]);
 
 function isRowBlock(type: string, variant: unknown): boolean {
 	if (type === "Image") return variant !== "icon" && variant !== "avatar" && variant !== "smallFeature";

@@ -120,6 +120,33 @@ describe("§4 security rules in the renderer", () => {
 		expect(session.surface("s")?.componentsModel.has("i")).toBe(false);
 	});
 
+	it.each([
+		{ component: "Diagram", kind: "mermaid", source: "graph LR; A-->B" },
+		{ component: "Diagram", kind: "svg", source: "<svg/>" },
+		{ component: "Media", url: "clip.webm" },
+		{ component: "File", path: "data/report.csv" },
+		{ component: "Diff", before: "", after: "added" },
+		{ component: "Diff", patch: "-one\n+two" },
+		{ component: "Diff", diff: "-one\n+two" },
+	])("resolves a literal $component in web_core", component => {
+		const session = show([create(), components([{ id: "root", ...component }])]);
+		expect(session.call("call")?.errors).toEqual([]);
+		const [node] = nodes(session);
+		expect(node?.state).toBe("resolved");
+		expect(node?.type).toBe(component.component);
+	});
+
+	it.each([
+		{ component: "Diagram", kind: "html", source: "<script/>" },
+		{ component: "Diagram", kind: "svg", source: { "@path": "/typed" } },
+		{ component: "Media", url: { "@path": "/typed" } },
+		{ component: "File", path: { "@path": "/typed" } },
+		{ component: "Diff", diff: { "@path": "/typed" } },
+	])("rejects an invalid kind or bound $component payload before mounting", component => {
+		const session = show([create(), components([{ id: "root", ...component }])]);
+		expect(session.call("call")?.errors.map(e => e.error.code)).toEqual(["VALIDATION_FAILED"]);
+	});
+
 	it("has no password field (rule 5)", () => {
 		const session = show([
 			create(),

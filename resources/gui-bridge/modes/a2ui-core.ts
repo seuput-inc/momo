@@ -9,12 +9,22 @@
  * - the state rules: one `root`, every child reference resolves, no cycles, surface ids unique in the session, a surface
  *   changes only in the turn that created it, and the size caps;
  * - `Model3D.url` names a model file by its suffix (`a2ui-model3d-contracts.ts`): the viewer reads no other file.
+ * - File and Media allow only literal local paths. Diagram and patch text must have some content.
  * No agent-invoked renderer functions: `callRendererFunction` and `agentFunctionResponse` are refused.
  */
 import catalog from "./a2ui-catalog.json";
-import { A2UI_CATALOG_ID, type A2uiAction, type A2uiError, type A2uiToolDetails } from "./a2ui-contracts";
+import {
+	A2UI_CATALOG_ID,
+	A2UI_USE_HINT,
+	type A2uiAction,
+	type A2uiError,
+	type A2uiToolDetails,
+} from "./a2ui-contracts";
 import { MODEL3D_URL_MESSAGE, model3dFormat } from "./a2ui-model3d-contracts";
+import { a2uiLocalPath } from "./a2ui-rich-contracts";
 import schema from "./a2ui-schema.json";
+
+export { A2UI_USE_HINT };
 
 type Rec = Record<string, unknown>;
 
@@ -394,6 +404,16 @@ function checkEnvelope(envelope: unknown, at: string[], validate: SchemaValidate
 			if (type === "Model3D" && typeof component.url === "string" && !model3dFormat(component.url)) {
 				local([...path, "url"], MODEL3D_URL_MESSAGE);
 			}
+			if (type === "File" || type === "Media") {
+				const key = type === "File" ? "path" : "url";
+				const value = component[key];
+				if (typeof value === "string" && !a2uiLocalPath(value))
+					local([...path, key], "Use a local file path without parent directory segments.");
+			}
+			for (const key of type === "Diagram" ? ["source"] : type === "Diff" ? ["patch", "diff"] : []) {
+				const value = component[key];
+				if (typeof value === "string" && !value.trim()) local([...path, key], "Expected non-blank text.");
+			}
 			checkCalls(component, path, local);
 			const { "@metadata": _metadata, ...rest } = component;
 			// One component against its own schema: pointed errors instead of a failed oneOf over the catalog.
@@ -626,22 +646,14 @@ const EXAMPLE = [
 	},
 ];
 
-/**
- * When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of falling
- * back to a markdown table. A bot's owner-approval question still goes through `momo_item`. `momo_a2ui` says the same
- * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
- */
-export const A2UI_USE_HINT =
-	"Use unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use this for status and lookups, momo_item for owner approvals.";
-
 export function a2uiToolDescription(): string {
 	return [
-		"Show inline choices, confirmations or visuals on desktop and phone. Use ask for a quick question, gui_visualize or an SVG block for drawing.",
+		"Prefer a2ui for structured visuals. Use gui_visualize for custom interactive HTML, ask for quick questions.",
 		A2UI_USE_HINT,
-		'Use "version":"1.0" plus one of createSurface, updateComponents, updateDataModel, deleteSurface per message. Flat components, one "root". Reference child ids (letters, digits, _). Inputs write to dataModel via {"@path":"/json/pointer"}.',
-		"Event buttons wait for a press and return the action with resolved context. Set createSurface.sendDataModel=true for the whole model. Without an event button the call returns immediately.",
-		"Use a unique surfaceId per session. Update only in the creating turn. Create a new surface later. Never request passwords or other secrets. Answers stay in session.",
-		`Components (* required): ${A2UI_COMPONENT_NAMES.map(componentLine).join("; ")}.`,
+		'Each message: "version":"1.0" plus createSurface, updateComponents, updateDataModel or deleteSurface. Flat components, one root, child ids (letters, digits, _). Bind inputs via {"@path":"/key"}.',
+		"Returns immediately unless an event button waits for a press. Returns action with resolved context, plus model if createSurface.sendDataModel=true.",
+		"Unique surfaceId per session. Update only in the creating turn. Never request passwords or other secrets. Answers stay in session.",
+		`Components (* required, File/Media local paths only, Diff takes before+after or patch or diff): ${A2UI_COMPONENT_NAMES.map(componentLine).join("; ")}.`,
 		`Functions in values or @checks [{condition,message}] via {"@call":name,"args":{...}}: ${Object.keys(FUNCTIONS).join(", ")}, @index.`,
 		`Example: ${JSON.stringify(EXAMPLE)}`,
 	].join("\n");

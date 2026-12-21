@@ -6,7 +6,7 @@
 //!   (single source of truth; zero drift with the OMP bridge and renderer).
 //! - Enforces every security & integrity cap: messages ≤ 256 KB, ≤ 200 components/surface, nesting depth ≤ 20,
 //!   dataModel ≤ 256 KB, `Image.url` must be a literal string (no `@path`/`@call`), `Model3D.url` a literal string
-//!   naming a model file (`model3d_format`, the bridge's `a2ui-model3d-contracts.ts`), no `Video`/`AudioPlayer`,
+//!   naming a model file (`model3d_format`, the bridge's `a2ui-model3d-contracts.ts`), literal local `File.path` and `Media.url`,
 //!   no `TextField.variant == "obscured"`, no `callRendererFunction`/`agentFunctionResponse`, UAX #31 component
 //!   ids and metadata extension names, prototype-pollution path blocking, `openUrl` http(s) check, exactly one
 //!   `root` per surface, every child reference resolves, no cycles, unique `surfaceId` per session, updates only
@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 
 use icu_properties::CodePointSetData;
 use icu_properties::props::{XidContinue, XidStart};
+use momo_base::js_space::{is_js_space, js_trim};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -355,12 +356,12 @@ fn build_catalog_index() -> CatalogIndex {
         }
     }]);
     let description = [
-        "Show inline choices, confirmations or visuals on desktop and phone.",
+        "Prefer momo_a2ui for inline visuals. Use gui_visualize for custom HTML.",
         A2UI_USE_HINT,
-        r#"Use "version":"1.0" plus one of createSurface, updateComponents, updateDataModel, deleteSurface per message. Flat components, one "root". Reference child ids (letters, digits, _). Inputs write to dataModel via {"@path":"/json/pointer"}."#,
-        "Event buttons wait for a press and return the action with resolved context. Set createSurface.sendDataModel=true for the whole model. Without an event button the call returns immediately.",
-        "Use a unique surfaceId per session. Update only in the creating turn. Create a new surface later. Never request passwords or other secrets. Answers stay in session.",
-        &format!("Components (* required): {}.", component_lines.join("; ")),
+        r#""version":"1.0" + createSurface, updateComponents, updateDataModel or deleteSurface. Flat components, one root, child ids (letters, digits, _)."#,
+        "Only event buttons wait. They return resolved context and, with createSurface.sendDataModel, the model.",
+        "Unique surfaceId per session. Update only in the creating turn. Never request passwords or other secrets. Answers stay in session.",
+        &format!("Components (* required, File/Media local only, Diff takes before+after or patch or diff): {}.", component_lines.join("; ")),
         &format!(
             r#"Functions in values or @checks [{{condition,message}}] via {{"@call":name,"args":{{...}}}}: {}, @index."#,
             function_names.join(", ")
@@ -379,8 +380,8 @@ fn build_catalog_index() -> CatalogIndex {
 }
 
 /// When to reach for the tool, so a reply that shows progress, figures or a comparison draws them instead of a markdown
-/// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-core.ts`). A bot's owner-approval question stays on `momo_item`.
-pub const A2UI_USE_HINT: &str = "Use unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use this for status and lookups, momo_item for owner approvals.";
+/// table (the bridge's `A2UI_USE_HINT`, `modes/a2ui-contracts.ts`). A bot's owner-approval question stays on `momo_item`.
+pub const A2UI_USE_HINT: &str = "Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Use (Progress), (Stat), (Table), (Chart), (Diagram), (Media), (File), (Diff), (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals.";
 
 /// Tool schema exposed on the Momo MCP server (`hostTools`) and Direct API (`native_tools`).
 pub fn a2ui_tool_schema() -> ToolSchema {
@@ -879,6 +880,56 @@ pub fn model3d_format(url: &str) -> Option<&'static str> {
         .find(|format| suffix.eq_ignore_ascii_case(format))
 }
 
+/// Match a2uiLocalPath in a2ui-rich-contracts.ts. Check the original path before any URL
+/// normalization could erase traversal. Workspace access still belongs to the session host.
+fn is_local_asset(value: &str) -> bool {
+    let value = js_trim(value);
+    let file_path = ["file://", "file://localhost"].iter().find_map(|prefix| {
+        let (head, path) = value.split_at_checked(prefix.len())?;
+        (head.eq_ignore_ascii_case(prefix) && path.starts_with('/')).then_some(path)
+    });
+    // decodeURIComponent once, including encoded separators. Reject bad escapes and invalid UTF-8.
+    let mut parts = file_path.unwrap_or(value).split('%');
+    let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let Some((hex, rest)) = part.split_at_checked(2) else {
+            return false;
+        };
+        let Ok(byte) = u8::from_str_radix(hex, 16) else {
+            return false;
+        };
+        if hex.starts_with('+') {
+            return false;
+        }
+        bytes.push(byte);
+        bytes.extend_from_slice(rest.as_bytes());
+    }
+    let Ok(decoded) = String::from_utf8(bytes) else {
+        return false;
+    };
+    let path = js_trim(&decoded).replace('\\', "/");
+    if path.is_empty() || path.starts_with("//") || decoded.chars().any(char::is_control) {
+        return false;
+    }
+    let candidate = if file_path.is_some() {
+        path.strip_prefix('/').unwrap_or(&path)
+    } else {
+        &path
+    };
+    let rest = match candidate.as_bytes() {
+        [drive, b':', b'/', ..]
+            if drive.is_ascii_alphabetic() && !candidate[3..].starts_with('/') =>
+        {
+            &candidate[3..]
+        }
+        _ => candidate,
+    };
+    !rest.contains(':')
+        && !rest
+            .split('/')
+            .any(|p| p.trim_end_matches(is_js_space) == "..")
+}
+
 fn is_http_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let rest = if let Some(r) = lower.strip_prefix("https://") {
@@ -1130,6 +1181,31 @@ fn check_components(
                 }
                 Some(_) => {}
             }
+        }
+        // The catalog enforces literal strings and exactly one Diff form. Check their contents here.
+        let rich_fields: &[&str] = match kind {
+            "File" => &["path"],
+            "Media" => &["url"],
+            "Diagram" => &["source"],
+            "Diff" => &["patch", "diff"],
+            _ => &[],
+        };
+        for &key in rich_fields {
+            let Some(text) = comp.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            let message = match key {
+                "path" | "url" if !is_local_asset(text) => {
+                    "Use a local file path without parent directory segments."
+                }
+                "source" | "patch" | "diff" if js_trim(text).is_empty() => {
+                    "Expected non-blank text."
+                }
+                _ => continue,
+            };
+            let mut p = comp_path.clone();
+            p.push(key.to_owned());
+            local(&p, message.to_owned());
         }
         // Security §4: Chart series cap (1..=8).
         if kind == "Chart"
@@ -1984,6 +2060,10 @@ mod tests {
             "Table(",
             "Code(",
             "Callout(",
+            "Diagram(",
+            "Media(",
+            "File(",
+            "Diff(",
         ] {
             assert!(schema.description.contains(name), "missing {name}");
         }
@@ -1991,12 +2071,15 @@ mod tests {
             "Model3D(url*, description, height, renderMode: pbr|unlit|wireframe|normals, wireframe, showGrid, showAxes, showBounds, showSkeleton, showStats, background: dark|light|checker, autoRotate, animation)"
         ));
         assert!(A2UI_USE_HINT.contains("(Model3D)"));
-        assert_eq!(CATALOG.component_names.len(), 24);
+        assert_eq!(CATALOG.component_names.len(), 28);
         assert!(schema.description.contains("ChoicePicker("));
         assert!(!schema.description.contains("Video("));
         assert!(!schema.description.contains("AudioPlayer("));
         assert_eq!(schema.input_schema["required"], json!(["messages"]));
         assert!(schema.description.contains(A2UI_USE_HINT));
+        assert!(
+            A2UI_USE_HINT.contains("Make Column, Row or the content root. Skip the outer Card.")
+        );
         assert!(A2UI_USE_HINT.contains("momo_item"));
     }
 
@@ -2222,6 +2305,75 @@ mod tests {
         assert!(interactive.errors.is_empty(), "{:?}", interactive.errors);
         assert_eq!(interactive.touched, vec!["s2"]);
         assert!(interactive.interactive);
+    }
+
+    #[test]
+    fn validates_rich_views_and_restricts_local_assets() {
+        let errors = |mut view: Value| {
+            view["id"] = json!("root");
+            let messages = json!([{ "version": "1.0", "createSurface": { "surfaceId": "rich", "components": [view] } }]);
+            check_a2ui_call(Some(&messages), &[]).errors
+        };
+        for view in [
+            json!({"component":"Diagram","kind":"mermaid","source":"graph LR; A-->B","caption":"Flow"}),
+            json!({"component":"Diagram","kind":"svg","source":"<svg/>"}),
+            json!({"component":"Media","url":"./voice.wav","kind":"audio","description":"Voice"}),
+            json!({"component":"Media","url":"file://localhost/C:/My%20Files/video.mp4"}),
+            json!({"component":"File","path":r"C:\docs\note.md","label":"Note"}),
+            json!({"component":"File","path":"/tmp/%ED%95%9C.txt"}),
+            json!({"component":"Diff","before":"","after":"new","language":"ts","path":"x.ts"}),
+            json!({"component":"Diff","patch":"-old\n+new"}),
+            json!({"component":"Diff","diff":"-old\n+new"}),
+        ] {
+            let issues = errors(view.clone());
+            assert!(issues.is_empty(), "{view}: {issues:?}");
+        }
+        for view in [
+            json!({"component":"Diagram","source":"<svg/>"}),
+            json!({"component":"Diagram","kind":"html","source":"<script/>"}),
+            json!({"component":"Diagram","kind":"svg","source":" \n"}),
+            json!({"component":"Diagram","kind":"svg","source":{"@path":"/payload"}}),
+            json!({"component":"Media","url":"sound.wav","kind":"image"}),
+            json!({"component":"Media","url":{"@path":"/secret"}}),
+            json!({"component":"File","path":{"@path":"/secret"}}),
+            json!({"component":"Diff","before":"old"}),
+            json!({"component":"Diff","after":"new","patch":"-old"}),
+            json!({"component":"Diff","before":"","after":"","diff":"-old"}),
+            json!({"component":"Diff","patch":"-old","diff":"+new"}),
+            json!({"component":"Diff","patch":"   "}),
+            json!({"component":"Diff","diff":{"@path":"/patch"}}),
+        ] {
+            assert!(!errors(view.clone()).is_empty(), "{view}");
+        }
+        for path in [
+            "",
+            "  ",
+            "https://example.com/x",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "file://server/share",
+            r"\\server\share",
+            r"/\server",
+            "C://host",
+            "C:x",
+            "../secret",
+            r"dir\..\secret",
+            "file:///tmp/%2e%2e/secret",
+            "..%20%5csecret",
+            "%2F%2Fserver",
+            "x%00",
+            "x%FF",
+            "x%+1",
+            "x%",
+        ] {
+            for (component, key) in [("Media", "url"), ("File", "path")] {
+                let issues = errors(json!({"component":component, (key):path}));
+                assert!(
+                    issues.iter().any(|e| e.path.ends_with(key)),
+                    "{component}: {path} {issues:?}"
+                );
+            }
+        }
     }
 
     #[test]
