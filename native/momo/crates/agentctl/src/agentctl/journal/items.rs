@@ -385,19 +385,22 @@ impl ItemRecord {
     }
 
     pub fn refresh_checks(rows: &mut [ItemEvidence]) {
-        if !rows.iter().any(|e| e.run.is_some()) {
-            return;
-        }
-        let receipts = momo_checks::check::Receipts::read();
+        let receipts = std::cell::LazyCell::new(momo_checks::check::Receipts::read);
         for e in rows {
             if let Some(id) = &e.run
                 && e.status != EvidenceStatus::Stale
-                && e.fingerprint.is_some()
             {
-                if !receipts.files_match(id, e.fingerprint.as_deref()) {
-                    e.status = EvidenceStatus::Stale
+                let Some(digest) = e.fingerprint.as_deref() else {
+                    // An unfinished check may have no digest, but a pass requires one.
+                    if e.status == EvidenceStatus::Passed {
+                        e.status = EvidenceStatus::Stale;
+                    }
+                    continue;
+                };
+                if !receipts.files_match(id, Some(digest)) {
+                    e.status = EvidenceStatus::Stale;
                 } else if e.passed == Some(true) {
-                    e.status = EvidenceStatus::Passed
+                    e.status = EvidenceStatus::Passed;
                 }
             }
         }
@@ -869,3 +872,18 @@ impl Items {
 }
 
 pub use momo_base::clock::parse_iso;
+
+#[test]
+fn a_native_pass_without_a_fingerprint_is_stale() {
+    let mut rows: Vec<ItemEvidence> = serde_json::from_value(serde_json::json!([
+        {"source":"check","report":"r","command":"test","generation":1,
+         "run":"one","status":"passed","passed":true},
+        {"source":"check","report":"r","command":"lint","generation":1,
+         "run":"two","status":"unknown"}
+    ]))
+    .unwrap();
+    ItemRecord::refresh_checks(&mut rows);
+    assert_eq!(rows[0].status, EvidenceStatus::Stale);
+    assert_eq!(rows[0].passed, Some(true));
+    assert_eq!(rows[1].status, EvidenceStatus::Unknown);
+}

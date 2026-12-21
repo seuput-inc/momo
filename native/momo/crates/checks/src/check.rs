@@ -88,7 +88,7 @@ pub struct Receipt {
 }
 
 /// The latest observation of each exact (checkout, directory, argv) invalidates
-/// older input sets even if a different session started the newer check.
+/// older inputs or outcomes even if a different session started the newer check.
 pub struct Receipts(Vec<Run>);
 
 impl Receipts {
@@ -104,7 +104,8 @@ impl Receipts {
                 .iter()
                 .find(|r| r.key == run.key)
                 .is_some_and(|latest| {
-                    latest.changed_during.is_empty()
+                    latest.state == run.state
+                        && latest.changed_during.is_empty()
                         && inputs::same_inputs(latest.inputs.as_deref(), digest)
                 })
     }
@@ -2045,18 +2046,24 @@ mod tests {
         let b = "b".repeat(64);
         let mut old = earlier_run(&store, "old", "passed", &a);
         old.session = Some("mine".into());
-        let mut next = earlier_run(&store, "next", "failed", &b);
+        let mut next = earlier_run(&store, "next", "passed", &a);
         next.session = Some("other".into());
         let mut receipts = Receipts(vec![old.clone()]);
         assert!(receipts.matches("old", Some(&a)));
         assert!(!receipts.matches("old", Some(&b)));
         assert!(!receipts.matches("old", None));
         receipts.0.insert(0, next);
+        assert!(receipts.matches("old", Some(&a)));
+        receipts.0[0].state = State::Failed;
+        assert!(!receipts.matches("old", Some(&a)));
+        assert!(receipts.matches("next", Some(&a)));
         let rows = receipts.for_session("mine");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].passed, Some(true));
         assert!(rows[0].stale);
         assert_eq!(receipts.for_session("other")[0].passed, Some(false));
+        receipts.0[0].state = State::Passed;
+        receipts.0[0].inputs = Some(b);
         assert!(!receipts.matches("old", Some(&a)));
         old.changed_during.push("file".into());
         assert!(Receipts(vec![old]).for_session("mine")[0].stale);
