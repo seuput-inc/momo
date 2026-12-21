@@ -13,8 +13,8 @@ use crate::agentctl::runtime::{same_bot_cwd, saved_bot_chat};
 use crate::schedules::rules::native_session_id;
 use serde_json::{Value, json};
 
-fn reply(bot: &BotRecord, path: &str, handle: Option<&ResumeHandle>) -> Value {
-    json!({"cwd":bot.folder,"path":path,"resumeHandle":handle})
+fn reply(folder: &str, path: &str, handle: Option<&ResumeHandle>) -> Value {
+    json!({"cwd":folder,"path":path,"resumeHandle":handle})
 }
 
 fn bot_folder(path: Option<&Path>, bot: &BotRecord) -> bool {
@@ -196,6 +196,20 @@ impl AgentControl {
 
     /// A history click names a specific native chat, including a former Home.
     pub fn saved_native_bot_chat(&self, id: &str, session: &str) -> R<Value> {
+        let handle = self.saved_native_bot_handle(id, session)?;
+        let folder = handle
+            .cwd
+            .as_ref()
+            .and_then(|p| p.to_str())
+            .ok_or_else(|| Fail::Tool("Bot conversation unavailable".into()))?;
+        Ok(reply(folder, &handle.native_id, Some(&handle)))
+    }
+
+    pub(in crate::agentctl::service) fn saved_native_bot_handle(
+        &self,
+        id: &str,
+        session: &str,
+    ) -> R<ResumeHandle> {
         let bots = self.bots();
         let journal = session.starts_with("momo-journal:");
         let bot = bots
@@ -233,7 +247,7 @@ impl AgentControl {
             return fail("Bot conversation unavailable");
         }
         handle.cwd = Some(bot.folder.clone().into());
-        Ok(reply(bot, &handle.native_id, Some(&handle)))
+        Ok(handle)
     }
 
     /// The owner's Set as home chat: one of the bot's own chats becomes its Home, and the
@@ -671,6 +685,6 @@ impl AgentControl {
                 .map_err(Fail::Tool)?;
             self.bots_changed();
         }
-        Ok(reply(&bot, &path, handle.as_ref()))
+        Ok(reply(&bot.folder, &path, handle.as_ref()))
     }
 }

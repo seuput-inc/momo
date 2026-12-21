@@ -211,7 +211,7 @@ async fn visible(ctl: &AgentControl, ctx: &PtcContext, watch: &mut Visibility) -
             watch.stored.insert((t.device.clone(), path));
         }
         for device in watch.stored.iter().map(|(d, _)| d).collect::<HashSet<_>>() {
-            let rows = ctl
+            let mut rows = ctl
                 .host
                 .stored(device.as_deref(), None)
                 .await
@@ -221,6 +221,22 @@ async fn visible(ctl: &AgentControl, ctx: &PtcContext, watch: &mut Visibility) -
             if let Some(sources) = &watch.sources
                 && !sources.recalled.is_empty()
             {
+                if device.is_none()
+                    && sources.recalled.iter().any(|(_, owner, path)| {
+                        owner.is_none() && !rows.iter().any(|r| &r.path == path)
+                    })
+                {
+                    let tab = state
+                        .tabs
+                        .iter()
+                        .find(|t| t.tab_id == ctx.caller.tab)
+                        .ok_or("caller_gone")?;
+                    for row in ctl.recall_bot_rows(tab).await.map_err(|_| "hidden")? {
+                        if !rows.iter().any(|r| r.path == row.path) {
+                            rows.push(row);
+                        }
+                    }
+                }
                 let current = ctl.host.state();
                 let fates = ctl.fates();
                 for (id, owner, path) in &sources.recalled {

@@ -1,6 +1,6 @@
 //! Cross-session recall. Use the same host snapshot and visibility checks as
 //! momo_sessions. Native journals aren't JSONL and don't enter the stock cache.
-//! Index their text in RAM for this request only, so a hide/delete leaves no index.
+//! Search one journal at a time in memory. No second index survives a hide or deletion.
 use std::{collections::HashSet, path::Path, time::Duration};
 
 use serde::Deserialize;
@@ -13,8 +13,9 @@ use super::js::one_line;
 use super::text::{content_text, saved_id_of_path, utc_date};
 use super::types::{AgentMessage, ControlTab, StoredSession};
 
+mod bot;
+
 const NATIVE_WINDOW: usize = 32;
-const JOURNAL_BYTES: usize = 128_000;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,47 +37,111 @@ fn excerpt(text: &str) -> String {
     one_line(&crate::redact::secret_lines(&lines).join(" "), 600)
 }
 
-// Quote keywords as data. No MATCH operators, column expressions or SQL supplied by the caller.
-fn journal_hits(query: &str, docs: Vec<(StoredSession, String)>) -> rusqlite::Result<Vec<Value>> {
-    if docs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let db = rusqlite::Connection::open_in_memory()?;
-    db.execute_batch("CREATE VIRTUAL TABLE journal USING fts5(title, body)")?;
-    let mut insert = db.prepare("INSERT INTO journal(rowid,title,body) VALUES (?,?,?)")?;
-    for (i, (row, body)) in docs.iter().enumerate() {
-        insert.execute((i as i64, excerpt(&row.title), body))?;
-    }
-    let terms = query
-        .split_whitespace()
-        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    let mut stmt = db.prepare("SELECT rowid, snippet(journal,-1,'','',' … ',32) FROM journal WHERE journal MATCH ? ORDER BY rank")?;
-    stmt.query_map([terms], |r| {
-        let (row, _) = &docs[r.get::<_, i64>(0)? as usize];
-        Ok(journal_hit(row, &r.get::<_, String>(1)?))
-    })?
-    .collect()
+// Match literal terms in individual messages. unicode61 treats an entire
+// Korean word (including particles) as one token. Ranking a whole session
+// also lets recent replies bury the owner's original link.
+struct Keywords {
+    terms: Vec<String>,
+    youtube: bool,
 }
 
-fn journal_text(messages: &[AgentMessage]) -> String {
-    let mut body = String::new();
-    for message in messages
-        .iter()
-        .rev()
-        .filter(|m| matches!(m.role.as_str(), "assistant" | "user"))
-    {
-        let text = content_text(message.content.as_ref());
-        let end = text.floor_char_boundary(JOURNAL_BYTES - body.len());
-        body.push_str(&text[..end]);
-        if end < text.len() || body.len() == JOURNAL_BYTES {
-            break;
-        }
-        body.push('\n');
+impl Keywords {
+    fn new(query: &str) -> Self {
+        let terms: Vec<_> = query.split_whitespace().map(str::to_lowercase).collect();
+        let youtube = terms.iter().any(|s| Self::youtube_term(s));
+        Self { terms, youtube }
     }
-    let lines = body.lines().map(String::from).collect::<Vec<_>>();
-    crate::redact::secret_lines(&lines).join("\n")
+
+    fn youtube_term(term: &str) -> bool {
+        matches!(
+            term,
+            "유튜브" | "유튜브영상" | "youtube" | "youtube.com" | "youtu.be"
+        )
+    }
+
+    fn locate(&self, text: &str) -> Option<(bool, usize)> {
+        let lower = text.to_lowercase();
+        let link = ["youtu.be/", "youtube.com/", "youtube-nocookie.com/"]
+            .into_iter()
+            .find_map(|host| lower.find(host));
+        let mut first = lower.len();
+        for term in &self.terms {
+            let at = if self.youtube
+                && (Self::youtube_term(term) || matches!(term.as_str(), "영상" | "video"))
+            {
+                link.or_else(|| lower.find(term))?
+            } else {
+                lower.find(term)?
+            };
+            first = first.min(at);
+        }
+        // A case mapping can change byte lengths.
+        let offset = if text.len() == lower.len() {
+            text.floor_char_boundary(first)
+        } else {
+            text.char_indices()
+                .nth(lower[..first].chars().count())
+                .map_or(0, |(i, _)| i)
+        };
+        Some((
+            link.is_some() || lower.contains("https://") || lower.contains("http://"),
+            offset,
+        ))
+    }
+
+    fn snippet(&self, text: &str) -> Option<(bool, String)> {
+        self.locate(text)?;
+        // Mask complete lines (including multi-line keys) before cropping.
+        let clean =
+            crate::redact::secret_lines(&text.lines().map(String::from).collect::<Vec<_>>())
+                .join(" ");
+        let (link, at) = self.locate(&clean)?;
+        let start = clean[..at]
+            .char_indices()
+            .rev()
+            .nth(140)
+            .map_or(0, |(i, _)| i);
+        Some((link, one_line(&clean[start..], 600)))
+    }
+}
+
+#[derive(Default)]
+struct Matches(Vec<(u8, Value)>);
+
+impl Matches {
+    fn search(
+        &mut self,
+        query: &Keywords,
+        row: &StoredSession,
+        messages: impl DoubleEndedIterator<Item = (bool, String)>,
+        limit: usize,
+    ) {
+        let mut found = Vec::new();
+        for (owner, text) in messages.rev() {
+            if let Some((link, snippet)) = query.snippet(&text) {
+                let rank = if owner && !text.trim_start().starts_with("<momo-") {
+                    if link { 0 } else { 1 }
+                } else {
+                    2
+                };
+                let pos = found.partition_point(|(r, _)| *r <= rank);
+                if pos < limit && !found.iter().any(|(_, s)| *s == snippet) {
+                    found.insert(pos, (rank, snippet));
+                    found.truncate(limit);
+                }
+            }
+        }
+        if found.is_empty()
+            && let Some((_, snippet)) = query.snippet(&row.title)
+        {
+            found.push((2, snippet));
+        }
+        self.0.extend(
+            found
+                .into_iter()
+                .map(|(rank, s)| (rank, journal_hit(row, &s))),
+        );
+    }
 }
 
 fn journal_hit(row: &StoredSession, snippet: &str) -> Value {
@@ -220,13 +285,18 @@ impl AgentControl {
                 && actor.as_deref() != Some(id)
                 && state.deleted_at_id(id).is_none()
         });
-        let search_journals = journals && hits.len() < limit;
-        let rows = if search_journals || super::ptc::active() {
+        let mut rows = if journals || super::ptc::active() {
             state.stored_rows(None, None, rows)
         } else {
             Vec::new()
         };
-        if search_journals {
+        if journals {
+            let mut bot_rows = if folder.is_none_or(|cwd| cwd == Path::new(&caller.cwd)) {
+                self.recall_bot_rows(caller).await?
+            } else {
+                Vec::new()
+            };
+            bot_rows.retain(|row| !hidden.contains(&row.id) && in_range(&row.modified));
             let mut native = Vec::new();
             let mut stock = Vec::new();
             let needle = query.to_lowercase();
@@ -249,6 +319,7 @@ impl AgentControl {
                     || own_journal.as_ref() == Some(&row.path)
                     || row.tab_id.as_ref() == Some(&caller.tab_id)
                     || state.deleted_at_id(&row.id).is_some()
+                    || bot_rows.iter().any(|bot| bot.path == row.path)
                 {
                     continue;
                 }
@@ -269,26 +340,91 @@ impl AgentControl {
             if native.len() > NATIVE_WINDOW {
                 notes.push("Searched the 32 most recently modified native journals in range.");
             }
-            let mut docs = Vec::new();
-            for row in native.into_iter().take(NATIVE_WINDOW) {
-                // Re-check admission on the host immediately before opening a journal.
-                let Ok(messages) = self
-                    .host
-                    .ask::<Vec<AgentMessage>>("memory.journal", json!({"sessionPath":row.path}))
-                    .await
-                else {
-                    continue;
+            bot_rows.sort_by(|a, b| b.modified.cmp(&a.modified));
+            let mut matches = Vec::new();
+            let mut unavailable = false;
+            for row in bot_rows
+                .iter()
+                .chain(native.into_iter().take(NATIVE_WINDOW))
+            {
+                let messages = if row.native_handle.is_some() {
+                    None
+                } else {
+                    // Only the host may open stock files and ordinary journals.
+                    let Ok(messages) = self
+                        .host
+                        .ask::<Vec<AgentMessage>>("memory.journal", json!({"sessionPath":row.path}))
+                        .await
+                    else {
+                        unavailable = true;
+                        continue;
+                    };
+                    Some(messages)
                 };
-                docs.push((row.clone(), journal_text(&messages)));
-            }
-            let keywords = query.to_owned();
-            let matches = tokio::task::spawn_blocking(move || journal_hits(&keywords, docs))
+                let profile = self.bots().profile().map(Path::to_owned);
+                let keywords = Keywords::new(query);
+                let row = row.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    let mut found = Matches::default();
+                    if let Some(messages) = messages {
+                        found.search(
+                            &keywords,
+                            &row,
+                            messages.into_iter().filter_map(|m| {
+                                if !matches!(m.role.as_str(), "user" | "assistant")
+                                    || m.synthetic == Some(true)
+                                {
+                                    return None;
+                                }
+                                Some((
+                                    m.role == "user" && m.attribution.as_deref() != Some("agent"),
+                                    content_text(m.content.as_ref()),
+                                ))
+                            }),
+                            limit,
+                        );
+                    } else {
+                        found.search_bot(&keywords, &row, profile.as_deref()?, limit)?;
+                    }
+                    Some(found)
+                })
                 .await
-                .map_err(|_| Fail::other("Journal search interrupted"))?
-                .map_err(|_| Fail::other("Journal FTS5 search failed"))?;
-            hits.extend(matches);
-            hits.extend(stock);
-            hits.truncate(limit);
+                .map_err(|_| Fail::other("Journal search interrupted"))?;
+                if let Some(found) = result {
+                    matches.extend(found.0);
+                    matches.sort_by_key(|(rank, _)| *rank);
+                    matches.truncate(limit);
+                } else {
+                    unavailable = true;
+                }
+            }
+            if unavailable {
+                notes.push("Some journals were unavailable.");
+            }
+            matches.extend(hits.into_iter().map(|hit| (1, hit)));
+            matches.sort_by_key(|(rank, _)| *rank);
+            hits = matches
+                .into_iter()
+                .map(|(_, hit)| hit)
+                .chain(stock)
+                .take(limit)
+                .collect();
+            // A long scan can overlap a hide, deletion or transfer. Revalidate
+            // the bot's private sources before returning any excerpts.
+            if !bot_rows.is_empty() {
+                let visible = self.recall_bot_rows(caller).await?;
+                hits.retain(|hit| {
+                    !bot_rows.iter().any(|r| {
+                        hit["session"] == r.id
+                            && !visible.iter().any(|v| v.id == r.id && v.path == r.path)
+                    })
+                });
+                for row in visible {
+                    if !rows.iter().any(|r| r.path == row.path) {
+                        rows.push(row);
+                    }
+                }
+            }
         }
         super::ptc::remember_recalled(&hits, &rows)?;
         if !hits.is_empty()

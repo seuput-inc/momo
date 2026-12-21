@@ -754,7 +754,7 @@ pub(crate) struct BotChatJournals {
     pub(crate) title: Option<String>,
 }
 
-fn bot_chat_header_matches(
+pub(crate) fn bot_chat_header_matches(
     header: &JournalHeader,
     backend: BackendId,
     id: &str,
