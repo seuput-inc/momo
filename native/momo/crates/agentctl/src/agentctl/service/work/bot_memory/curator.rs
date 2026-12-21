@@ -113,12 +113,12 @@ fn edit(memory: &str, action: &MemoryAction, today: &str) -> R<String> {
 
 // Only an explicitly keyed, single-valued fact can supersede another.
 // Never infer a contradiction from shared words, especially negation.
-fn fact_key(text: &str) -> Option<&str> {
+pub(super) fn fact_key(text: &str) -> Option<&str> {
     let (name, value) = text.strip_prefix("Fact(")?.split_once("):")?;
     (!name.trim().is_empty() && !value.trim().is_empty()).then_some(name.trim())
 }
 
-fn expired(text: &str, today: &str) -> bool {
+pub(super) fn expired(text: &str, today: &str) -> bool {
     text.strip_suffix(']')
         .and_then(|s| s.rsplit_once("[expires="))
         .is_some_and(|(_, date)| valid_date(date) && date <= today)

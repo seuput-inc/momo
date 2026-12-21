@@ -42,6 +42,8 @@ use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{MemoryAuthor, MemoryChange};
 
 mod curator;
+mod delta;
+mod review;
 use curator::editable_lines;
 
 pub const MEMORY_FILE: &str = "MEMORY.md";
@@ -589,19 +591,20 @@ const FORBID_ENDINGS: &[&str] = &[
     "지 마", "지마", "지 말", "지말", "지 않", "지않", "면 안", "안 돼", "안돼", "말고", "말아",
 ];
 
+fn contains_word(text: &str, word: &str) -> bool {
+    if word.is_ascii() {
+        has_phrase(text, word)
+    } else {
+        text.contains(word)
+    }
+}
+
 /// Whether `clause` holds one of `words`, English ones as whole words, Korean ones as written, that is not one of the
 /// line's own words (`own`).
 fn holds_word(clause: &str, own: &str, words: &[&str]) -> bool {
-    let found = |text: &str, word: &str| {
-        if word.is_ascii() {
-            has_phrase(text, word)
-        } else {
-            text.contains(word)
-        }
-    };
     words
         .iter()
-        .any(|word| found(clause, word) && !found(own, word))
+        .any(|word| contains_word(clause, word) && !contains_word(own, word))
 }
 
 /// Whether one clause (lowercase) forbids what it names, with no "restore" in it ("don't touch X", "X 금지",
@@ -770,6 +773,9 @@ pub fn protected_line(text: &str) -> bool {
     let lower = text.to_lowercase();
     let marked = [
         "owner rule",
+        "owner principle",
+        "오너 원칙",
+        "사용자 원칙",
         "from now on",
         "going forward",
         "for all future",
@@ -781,7 +787,7 @@ pub fn protected_line(text: &str) -> bool {
         "owner decided",
     ]
     .iter()
-    .any(|mark| has_phrase(&lower, mark))
+    .any(|mark| contains_word(&lower, mark))
         || (has_phrase(&lower, "use") && has_phrase(&lower, "instead"));
     let opening = lower
         .split([':', ';', '.', '!', '?', ',', '(', '\u{2013}', '\u{2014}'])
@@ -1372,10 +1378,12 @@ impl AgentControl {
                 // First sight this launch: what is there is where the record starts.
                 self.mem().memory_known.insert(bot.id.clone(), now_text);
                 take_runs(self);
+                self.review_memory(bot, &chats).await;
                 continue;
             };
             if known == now_text {
                 take_runs(self);
+                self.review_memory(bot, &chats).await;
                 continue;
             }
             // One chat's turn ended: its words. Several: none is the owner's own word for all of it.
@@ -1457,6 +1465,7 @@ impl AgentControl {
             }
             self.mem().memory_known.insert(bot.id.clone(), final_text);
             take_runs(self);
+            self.review_memory(bot, &chats).await;
         }
     }
 

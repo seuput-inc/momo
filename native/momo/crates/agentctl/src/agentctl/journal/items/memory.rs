@@ -159,3 +159,43 @@ fn prune(tx: &rusqlite::Transaction<'_>, bot: &str, now: f64) -> io::Result<()> 
     .map_err(sql)?;
     Ok(())
 }
+
+impl Items {
+    /// Read the owner evidence of completed episodes touched since the review
+    /// cursor. The in-process tail can lose the owner's answer before close.
+    /// A close after an earlier pass over an open item must include that answer.
+    pub(crate) fn memory_episodes(
+        &self,
+        bot: &str,
+        session: &str,
+        after: u64,
+    ) -> io::Result<Vec<super::ItemEvent>> {
+        let mut stmt = self
+            .db
+            .prepare(
+                "WITH changed AS (SELECT DISTINCT item FROM item_event WHERE id > ?1)
+             SELECT e.event_json FROM changed c
+             JOIN item i ON i.id=c.item JOIN item_event e ON e.item=i.id
+             WHERE i.bot=?2 AND json_extract(i.current_json,'$.session')=?3
+               AND json_extract(i.current_json,'$.status')='done'
+               AND json_extract(e.event_json,'$.actor')='owner'
+               AND json_extract(e.event_json,'$.kind') IN ('answered','commented')
+               AND (e.id > ?1 OR (
+                 EXISTS (SELECT 1 FROM item_event d WHERE d.item=i.id AND d.id > ?1
+                   AND json_extract(d.event_json,'$.kind')='status'
+                   AND json_extract(d.event_json,'$.text')='done')
+                 AND e.id > coalesce((SELECT max(p.id) FROM item_event p
+                   WHERE p.item=i.id AND p.id <= ?1
+                   AND json_extract(p.event_json,'$.kind')='status'
+                   AND json_extract(p.event_json,'$.text')='done'),0)))
+             ORDER BY e.id",
+            )
+            .map_err(sql)?;
+        stmt.query_map(params![after as i64, bot, session], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(sql)?
+        .map(|row| Ok(serde_json::from_str(&row.map_err(sql)?)?))
+        .collect()
+    }
+}
