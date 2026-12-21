@@ -248,11 +248,26 @@ function checkCards() {
 	expect(cards.sort()).toEqual(calls.map(call => call.id).sort());
 	for (const type of customTypes)
 		expect(document.querySelector(`[data-row-key="message-card-${type}"]`)?.firstElementChild, type).toBeTruthy();
-	expect(document.querySelectorAll("[data-a2ui-surface]")).toHaveLength(
-		calls.filter(call => isA2uiToolName(call.name)).length,
+	// Bot notes use local surfaces too. Each stored tool must still own exactly its own inert surface.
+	const tools = calls.filter(call => isA2uiToolName(call.name));
+	const surfaces = [...document.querySelectorAll("[data-a2ui-surface]")].map(node =>
+		node.getAttribute("data-a2ui-surface"),
 	);
-	expect(document.querySelector('[data-bot-card="itemNotes"]')).toBeTruthy();
-	expect(document.querySelector('[data-bot-card="runResults"]')).toBeTruthy();
+	expect(surfaces.sort()).toEqual([...tools.map(call => call.name), "itemNotes", "runResults"].sort());
+	expect(document.querySelector("[data-a2ui-live]")).toBeNull();
+	for (const { id, name } of tools) {
+		const surface = document.querySelector(`[data-a2ui-card="${id}"] [data-a2ui-surface="${name}"]`);
+		expect(surface?.querySelector("[data-a2ui-action]")?.getAttribute("aria-disabled")).toBe("true");
+	}
+	expect(document.querySelector('[data-bot-card="itemNotes"] [data-a2ui-surface="itemNotes"]')?.textContent).toContain(
+		"#1 Example",
+	);
+	const run = document.querySelector("[data-bot-run-result]");
+	expect(run?.querySelector('[data-bot-card="runResults"]')).toBeTruthy();
+	expect(run?.querySelector('[data-a2ui-surface="runResults"]')?.textContent).toBe("Done");
+	expect(
+		document.querySelector("[data-bot-card] [data-a2ui-action], [data-bot-run-result] [data-a2ui-action]"),
+	).toBeNull();
 	expect(document.querySelector("[data-memory-recall-title]")?.textContent).toBe("Change");
 	expect.soft(document.querySelectorAll("[data-memory-recall-open],[data-memory-recall-rate]").length).toBe(0);
 	expect(document.querySelector('img[src="data:image/png;base64,YWJj"]')).toBeTruthy();
