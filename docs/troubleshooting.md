@@ -2,62 +2,81 @@
 
 [한국어](troubleshooting.ko.md) · [Back to the README](../README.md)
 
+First check **which computer runs the session**. Its tools, accounts and network determine whether the task can run. For a startup problem, check the computer where Momo fails to open. For evidence, see [Logs](#logs).
+
+## First launch and permissions
+
 | Symptom | What to check |
 |---|---|
-| macOS says the app is from an "unidentified developer" | Expected. The build is signed with a self-signed certificate and is not notarized by Apple. Close the warning, then within about an hour open **System Settings › Privacy & Security**, click **Open Anyway**, enter your password and click **Open**. Right-click → Open no longer skips this on macOS 15 and later. See [Signing and first launch](../SECURITY.md#signing-and-first-launch). |
-| Windows SmartScreen blocks the installer | The installer is unsigned. At **Windows protected your PC**, choose **More info → Run anyway**. If **Smart App Control** blocks it, there is no per-app exception. If a company policy blocks it, ask your administrator. |
-| Momo does not open on macOS 13 or older | Momo 0.132.0 and later need macOS 14 or newer. |
-| After an update the previous version is back | The new version did not install completely or did not start, so the previous one was restored. That version is not installed automatically again: **Restart & install** tries it once more, and a newer release replaces it. The `app-update` lines of the [log](#logs) say what happened. |
-| A HEIC photo does not open on Windows | Install Microsoft's **HEIF Image Extensions** from the Microsoft Store. |
-| I closed the window but the app is still running | By design. Closing the last window only hides it, and running tasks continue. On macOS click the Dock icon; on Windows use the tray icon or start the app again. Quit with ⌘Q, the menu, or the tray menu. With **Continue interrupted work after relaunch** on (the default) it quits without asking and the tasks continue on the next launch; with it off, it asks first if tasks are running. To quit on close on Windows, turn off **Keep running in the tray when closed** in **Settings › General**. A window that is not the last one closes normally. |
-| "omp not found" | Open the setup screen or **Settings › Updates & about › This computer**, read the reason, and press **Try again**. If you installed omp yourself, check `omp --version` in a terminal. If it lives somewhere unusual, set the `MOMO_OMP` environment variable to the executable's path. |
-| "omp is too old" | Momo installs the omp it was tested with by itself, at that exact version, and runs that one: through npm for an omp npm installed, else with Bun. An older omp that another tool installed (Homebrew, mise) stays where it is, untouched. If the install failed, the setup screen says why and **Retry** runs it again. omp 18.18.9 or newer is required. |
-| The app update fails with "rate limit exceeded" | Try again in a minute. An optional GitHub token raises the limit: `GH_TOKEN`, `gh auth login`, or the **GitHub token (optional)** field in **Settings › Updates & about**. See [Updates](updates.md). |
-| Pull request features don't work | Open a Git repository, then sign in under **Settings › General › GitHub account** (or check that `gh auth status` shows you signed in). |
-| Connecting to another computer says its Momo version is incompatible | The two computers run versions whose connection protocol differs. Update both with **Check for Updates…** in the app menu (or **Settings › Updates & about**), then connect again. **Settings › Devices & connections** names the version each connected computer runs. See [Remote devices](remote-devices.md). |
-| A connected computer keeps dropping, or comes back slowly | Momo reconnects by itself: at once when this computer wakes, unlocks, gets its network back or its window comes to the front, and when Tailscale shows the other computer again; every second while the other computer's Momo restarts (an update); otherwise after a wait that grows to 30 seconds. "Reconnecting…" shows only after the link has been down for a few seconds, and work on the other computer keeps running meanwhile. If it never comes back, check that both computers show in `tailscale status` and that the other one runs Momo with sharing on. The `remote-link` lines of the [log](#logs) say when the link dropped and why, each attempt, and how long the outage lasted. |
-| A connected computer's tab says "The device running this session is offline" while that computer shows connected | Pressing **Connect** again for a computer that was already connected (Settings › Devices & connections, or an agent's reconnect) left the open tabs on the old connection in Momo 0.61.0 and earlier. Update Momo; until then close the tab and open the session again from the sidebar. If it stays after that, press **Copy diagnostics** in Settings › Updates & about and send it with the report. |
-| A task stopped after the computer slept or the network dropped | Momo waits for the connection and retries by itself. Press **Cancel** to stop waiting. |
-| A tab shows "Waiting for the session" | That session is still open in another omp process: one you run in a terminal, or Momo's previous launch still closing after an update. Opening it in two places at once would split it into two files, so the tab waits and opens it by itself the moment the other one lets go; a turn the restart cut off then continues. A message you send meanwhile waits and goes out once it opens (up to 2 minutes). If it stays, close the session in the other omp (or quit that omp). **Restart** waits again. |
-| Computer use asked for permission on macOS | Computer use is on by default. In Settings › Device permissions, select the Mac and check **Accessibility** and **Screen & System Audio Recording**. Choose **Allow…**, then turn on Momo in the pane that opens on that Mac. A step that failed for a missing permission shows the same button. Turn computer use off for a session with `/computer off`. |
-| An MCP server is off, or its tools are missing | **Settings › Tools & extensions › MCP servers** says why on the server's row, with the fix beside it. A server found only in another tool's config (Codex, Claude Code, Cursor…) has **Use in omp**, which copies that one server into omp's own config; one turned off has **Turn on**; one marked **Sign-in needed** has **Sign in**, which opens the sign-in page on the device you are using (if the page then shows a code, paste it into the box Momo opens). Open sessions pick the change up by themselves: there is no need to restart them or to sign in from `omp` in a terminal. |
-| A worktree folder of an agent session is gone, or the disk filled up | Momo keeps the disk it fills in check by itself, once a day: worktrees idle for 3 days lose only what tools make again (build output, installed dependencies). Whole worktrees go only by **Settings › Updates & about › This computer › Automatic cleanup** (merged, unchanged, finished automation and released worker workspaces; never one with uncommitted or unpushed work, ignored files such as `.env`, an open tab or a running agent), or when you delete one in **Resources › Storage**. A deletion is real: nothing is saved first, a merged branch goes with it and an unmerged branch stays. The first run after the update only lists what it would delete. Worktrees an earlier Momo saved are still in **Saved worktrees** in the **Work tree** view, which puts one back with **Restore**. **Settings › Updates & about › This computer › Disk** shows what is in use and has **Clean up**. |
+| macOS blocks Momo or the app won't open | Use an Apple silicon Mac with macOS 14 or later. [Verify the download and signature](../SECURITY.md#signing-and-first-launch), copy Momo to Applications and open it there. If macOS warns about the developer, use **System Settings › Privacy & Security › Open Anyway** after verification. |
+| Windows blocks setup | Use the x64 installer. It is unsigned. [Check its SHA-256](../SECURITY.md#signing-and-first-launch) first. If SmartScreen offers **More info › Run anyway**, proceed only if policy permits. If blocked, contact your administrator. The desktop needs the WebView2 runtime. |
+| A HEIC photo has no thumbnail on Windows | Check that Windows can preview the photo. If needed, install **HEIF Image Extensions** from Microsoft Store. |
+| The agent can't see the screen or click on a Mac | In **Settings › Device permissions**, select the Mac running the session. Check **Screen & System Audio Recording** for screenshots and **Accessibility** for clicks and typing. Choose **Allow…** and grant the needed permission on that Mac. |
+| Preview can't find a browser | Install Google Chrome, Microsoft Edge or Chromium on the computer running Preview. Reopen Preview. |
+| Momo starts in safe mode after repeated failures | Use **Report…** to review the incident. Check the [shell log](#logs) if no window appears. Automatic setup pauses in safe mode. |
 
-## Install by hand
+### What first launch installs
 
-Momo installs Bun, omp and Git (on Windows) on first launch. To do it yourself:
+In the installed app, open **Settings › Updates & about › This computer**. Read the reason beside a failed item and choose **Retry** after correcting it. After three unsuccessful automatic attempts, Momo normally waits 24 hours before trying again. A manual retry skips that wait.
 
-```bash
-curl -fsSL https://bun.sh/install | bash        # Windows: powershell -c "irm bun.sh/install.ps1 | iex"
-bun install -g @oh-my-pi/pi-coding-agent
-omp --version
-```
+- **Bun and Git.** Momo checks Bun on both platforms. On Windows it also needs Git Bash. If Git is missing, setup verifies a pinned PortableGit download with SHA-256. On macOS, Git is optional and setup can request the Command Line Tools installer.
+- **omp.** Setup requires omp if you select it or have no enabled provider CLI or direct API account registered. Momo v0.18.30 requires [omp 19.2.0 or newer](../src/shared/omp-minimum.json) for those sessions. For a missing or outdated installation, setup targets the [tested 19.6.0](../src/shared/omp-tested.json) through npm for an npm installation or Bun otherwise. If you set `MOMO_OMP`, check that it points to an existing executable.
+- **Other tools.** Setup handles optional tools in the background, including GitHub CLI, Node.js and agent-desktop. Windows may ask for permission during an installation. Tailscale setup starts when you request a connection feature.
 
-## What first launch installs
+## Sessions, connections and storage
 
-| Item | How |
+| Symptom | What to check |
 |---|---|
-| Bun (required) | Bun's official install script, into `~/.bun`. No administrator rights. |
-| omp (required) | `bun install -g @oh-my-pi/pi-coding-agent@<version>`, the omp this Momo was tested with, also when the omp it found is older than 18.18.9; for an omp npm installed, `npm install -g --prefix <its prefix> @oh-my-pi/pi-coding-agent@<version>` instead. Momo never runs `omp update` here, because that installs the newest omp whatever its major version. |
-| Git for Windows (Windows, required) | Uses an existing install; otherwise a pinned PortableGit release, verified by SHA-256, unpacked under `%LOCALAPPDATA%\momo\tools\git`. No administrator rights. |
-| Git (macOS, optional) | `xcode-select --install`. |
-| GitHub CLI, Node.js (optional) | macOS: Homebrew if present, otherwise a checksum-verified archive in Momo's tools folder. Windows: `winget`, which may ask Windows for permission. |
+| Closing the last window leaves tasks running | Reopen from the Dock or Windows tray. To exit, choose **Quit** or press ⌘Q on macOS. On Windows, **Settings › General › Window › Keep running in the tray when closed** controls this behavior. **Continue interrupted work after relaunch** is on by default. |
+| A tab says **Waiting for the session** | Another process still holds that session. After an update, allow the previous process to finish. If you opened the same session in a terminal, close it there. The tab retries when it becomes available. |
+| A task paused after sleep or a network outage | Check the host's connection. Momo retries while waiting for the internet. If the agent stopped responding, review **Live log** and use **Restart** on the affected tab. |
+| A paired computer is offline or incompatible | Check both computers in `tailscale status`. Keep Momo running and sharing enabled on the host. Compare versions under **Settings › Devices & connections**. For a protocol mismatch, [update both computers](updates.md). See [reconnection and queued messages](remote-devices.md#reconnect-after-an-interruption). |
+| The phone won't connect or a file disappeared from a draft | Use the current Mobile web link, check the allowed account and device block list, and approve the connection if required. Temporary uploads expire after 24 hours. Attach the file again. See [Mobile web](mobile-web.md). |
+| An update failed or the previous version came back | Check `app-update` in [Logs](#logs). After a failed startup, Momo can restore the previous version and hold the failed update. Choose **Restart & install** to retry. For a GitHub rate limit, wait or check [update authentication](updates.md#github-access-and-diagnostics). |
+| Pull requests are unavailable | Open a Git repository and sign in under **Settings › General › GitHub account**. Check `gh auth status` on the computer running Git. |
+| Storage is full or a worktree is missing | Check **Settings › Updates & about › Storage & automatic cleanup**. Review **Disk** and **Automatic cleanup** before choosing **Clean up**. Free space and let Momo retry pending saves. Run `momo worktree ps` to locate recent session folders. Cleanup can delete a worktree permanently. |
 
-Required items finish first; optional ones install in the background. Status and **Try again** are in **Settings › Updates & about › This computer**.
+## Accounts and usage limits
+
+On the session host, open **Settings › Accounts** and check that the intended account is enabled and signed in. Review its usage and reset time. Adding a CLI to PATH alone does not connect an account.
+
+**Account rotation** automatically considers eligible accounts. **Quota rotation** (default) weighs remaining usage and reset times. **Drain rotation** keeps using the current account until it is exhausted or temporarily limited. If none can serve the model, check the configured fallback models, choose another available model or wait for the reset.
+
+**Credit use** is off by default. Where offered, enabling it allows ChatGPT credits or Claude extra usage after the plan limit. API keys can share an organization limit or balance, so a rejected key does not always trigger a switch.
+
+## MCP servers and skills
+
+- In the affected session, open **Settings › Tools & extensions › MCP servers**. If the tab is missing, let the session connect first. Check the server's status and the project or user scope. Use **Activate**, **Turn on** or **Sign in** as offered, then **Test connection**. For bots, check which servers the owner has allowed.
+- From a Momo chat, `momo mcp list` shows servers and `momo mcp test NAME` checks one. Replace `NAME` with its listed name. Use **Add server** for a new connection. Keep credentials out of commands and diagnostic reports.
+- In **Settings › Tools & extensions › Skills**, select **Refresh skills**, then check the source, scope and enabled state. Use **New managed skill** or the agent's `momo_skill` tool to manage skills. The CLI commands `momo skills list` and `momo skills get TOPIC` read the built-in catalog even with the app closed. Use a listed skill name for `TOPIC`.
+
+## Check a session from the CLI
+
+With Momo running, open its Terminal panel. Use `momo --help` to see the available commands. If the shell cannot find `momo`, invoke the copy supplied by Momo with `"$MOMO_CLI_COMMAND" --help` in a POSIX shell or `& $env:MOMO_CLI_COMMAND --help` in PowerShell.
+
+| Command | What it shows |
+|---|---|
+| `momo device list` | Paired computers and connection state |
+| `momo sessions --scope app` | Sessions in the app. Copy the ID for the next command. |
+| `momo state SESSION` | Replace `SESSION` with the ID to see whether the session is starting, working, blocked, idle or stopped. |
+| `momo sessions --scope stored --device Studio` | Saved sessions on a paired host. Replace `Studio` with its name or ID. |
+| `momo agent-context --json` | Command scopes, flags and exit codes, plus available app actions and devices when connected |
+
+If the control socket failed to start, restart Momo. If tools repeatedly lose their connection **inside a live bot chat**, have the bot use `momo_bot` with `action=restart_self` once. If MCP is unavailable, the bot can run `momo bot restart-self` as a standalone command in that chat. Use the session’s own CLI, for example `"$MOMO_CLI_COMMAND" bot restart-self` in a POSIX shell. This interrupts the turn and reloads only that chat. A permission refusal requires reviewing access.
 
 ## Logs
 
-| Log | Where |
+In **Settings › Updates & about › Diagnostics & about**, use **Live log** to search recent events, or **Copy diagnostics › Preview** to inspect the report before copying. It includes versions, setup state and the last 100 runtime log entries with repeats folded. Momo masks sensitive values. Review the result before sharing. For plugin problems, use **Plugin check › Run check** when available.
+
+| Platform | Default profile folder |
 |---|---|
-| Momo's own errors and restart decisions | `~/Library/Application Support/momo/logs/gui-runtime.jsonl` (Windows: `%APPDATA%\momo\logs\gui-runtime.jsonl`) |
-| omp's log | `~/.omp/logs/` (Windows: `%USERPROFILE%\.omp\logs\`) |
+| macOS | `~/Library/Application Support/momo/` |
+| Windows | `%APPDATA%\momo` |
 
-**Help › Send feedback** in the sidebar drafts a GitHub issue and can attach the recent Momo errors (never session content). Nothing is sent while you write it; **Continue on GitHub** opens the draft in your browser, which hands its text to GitHub in the page address, so review it there before you post.
+In that folder, `tauri-shell.jsonl` records desktop startup and `logs/gui-runtime.jsonl` records runtime events. Search for `setup`, `omp-update`, `app-update` or `remote-link`. Raw logs may contain private paths and addresses.
 
-**Settings › Updates & about › Copy diagnostics** puts the versions (with those of the paired computers connected now, never their names), how the window draws (software rendering, Reduce motion), the setup state and the last 100 entries of Momo's log (a repeated line shows once, with its count) on the clipboard with secrets, addresses and your user folder hidden (**Preview** shows exactly what is copied; nothing is uploaded). Prefer it to the raw files, which can hold file paths, addresses and other details of your machine: remove anything private before you paste lines from them.
-
-When one session misbehaves, **Save diagnostic bundle** in that session's menu (right-click its row, or the row's ⋯) writes a zip of its transcript, its subagents' transcripts and the last request it sent, plus the **Copy diagnostics** text, to a place you pick. Secrets, addresses and your user folder are hidden in every file, but the bundle still holds the conversation; **Save diagnostic bundle (anonymized)** (or holding Option/Alt) turns the conversation's text into size markers and its paths into mock ones, keeping metadata such as model names and timings. Nothing is uploaded: read the zip before you attach it to an issue.
+For a session that supports it, choose **Save diagnostic bundle** in its menu or beside **Preview**. The ZIP can include the transcript, subagent conversations and the last model request alongside diagnostics. **Save diagnostic bundle (anonymized)** replaces conversation text with size markers and masks paths. Inspect even an anonymized ZIP before attaching it.
 
 ## Still stuck
 
-Open an [issue](https://github.com/seuput-inc/momo/issues) with the steps to reproduce, `omp --version` and the **Copy diagnostics** text (or the Momo version, your OS and the relevant lines of the [logs](#logs)).
+**Help › Send feedback** drafts a GitHub issue. **Continue on GitHub** sends the draft text to GitHub in the browser address before publication. Remove sensitive details first. You can also [file a bug](https://github.com/seuput-inc/momo/issues/new?template=bug_report.yml) with reproduction steps, Momo and OS versions, `omp --version` if available, and redacted diagnostics. [Report vulnerabilities privately](../SECURITY.md#reporting-a-vulnerability).

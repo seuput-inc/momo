@@ -2,41 +2,69 @@
 
 [한국어](remote-devices.ko.md) · [Back to the README](../README.md)
 
-Work with another computer's omp, files, Git and accounts from this one. The tabs run on the other computer; you see and steer them here.
+Use **Momo sharing** to work in another computer’s projects and sessions. That computer (the host) runs the work with its files, Git, terminal, models and accounts. For a phone browser, see [Mobile web](mobile-web.md). For an SSH server or a local Windows project in WSL, see the separate setup steps below.
 
-![Settings › Devices & connections: sharing this computer, connecting to a device, SSH hosts and Mobile web](media/devices.webp)
+![Momo sharing, SSH hosts and Mobile web in Settings](media/devices.webp)
 
 ## Connect two computers
 
-Computers share over [Tailscale](https://tailscale.com) only. There is no pairing code: Tailscale tells each computer who connects.
+1. Run Momo on both computers and sign in to the same [Tailscale](https://tailscale.com) network. **Settings › Devices & connections** offers to install or open Tailscale if needed.
+2. On the host, go to **Settings › Devices & connections › Momo sharing › This computer**. Turn on **Let other devices use this computer** (off by default). Check **Allowed Tailscale users**. By default only the host’s Tailscale account has access.
+3. On the other computer, find **Computers on your tailnet** on the same settings page. Choose **Connect** beside the host marked **Shares Momo**. No pairing code is needed.
+4. Open a project or session under the host’s name in the sidebar. The device badge on a remote tab shows where it runs. You can change the device color from its sidebar header.
 
-1. Install Momo on both, and sign both in to Tailscale (the same account, or an account the other computer allows). Settings › Devices & connections offers to install or open Tailscale when it is missing or stopped.
-2. On the computer that **runs the work**, open **Settings › Devices & connections › Momo sharing** and turn on **Let other devices use this computer**.
-3. On the computer you are **sitting at**, the same page lists the **Computers on your tailnet**. Press **Connect** next to the one that shares Momo.
-4. Open the other computer's projects and sessions from the sidebar. Each computer has its own section there; a connected computer's header wears a color of its own, and its gear picks another color or none. A tab running there carries the same color on its device chip in the title bar.
+Momo listens only on the host’s Tailscale addresses. It checks the connecting device’s Tailscale identity, encrypts the link and remembers each computer’s key on first connection. Only allow devices you trust with the host’s files and terminal.
 
-The computer that shares itself listens on its Tailscale addresses only, never on your local network. Connections are encrypted end to end and pinned to each computer's key the first time they connect.
+## Control access on the host
 
-## Who may connect
+- **Approve new devices on this computer** is off by default. Turn it on to review new connections. Computers and Mobile web share this switch, the allowed users and the block list. You can share Momo with computers while Mobile web is off.
+- Under **Devices using this computer**, open the device’s **…** menu. **Limits** sets daily model requests and tokens, resetting at midnight on the host. **Remove** forgets the device, which can connect again if allowed. **Block** also denies its Tailscale device access to Mobile web until unblocked.
+- If a computer’s key changes, verify the change before removing the old entry on the side reporting the mismatch and reconnecting. For a protocol mismatch, check the versions on the device rows and [update both computers](updates.md).
+- If the host has no **Tailnet addresses**, check that Tailscale is running and signed in. Momo tries TCP ports 47821–47825 by default, then 41821, 38821, 35821, 32821 and 29821. If all are unavailable, Settings lists the ports and Momo retries automatically.
 
-- **Allowed Tailscale accounts**: by default only this computer's own account. Add others under the sharing switch; the list is the same one Mobile web uses.
-- **Approve new devices on this computer**: off by default. On, a computer connecting for the first time waits until you approve it.
-- **Remove** forgets a computer; it can connect again while its account is allowed. **Block** keeps its Tailscale device out (of Mobile web too) until you unblock it.
-- Each connected computer's row names the Momo version it runs and whether it is older or newer than this computer's, so the one to update is easy to spot. Two versions keep working together while their connection protocol is the same; when it is not, connecting says the version is incompatible, and updating both fixes it.
-- If another program holds Momo's port, sharing takes the next one (up to four more). When all are taken, Settings says which ports and sharing waits until one is free.
+## Work in the same session
 
-## Good to know
+- **Open a session.** The host updates the session list and activity indicators on connected devices. Opening a live session joins it. Everyone can type, and the first answer to a question wins. Closing a shared view leaves the session running. Closing the original tab ends its shared views.
+- **Move a saved session.** Open the same project on the destination first. If the project has a Git `origin`, the repository must match. Otherwise the folder path must match. When the local session is idle and its sidebar menu offers **Move to {device}**, choose the destination. Momo moves the transcript, session artifacts and referenced images. The working folder stays put. If the transfer is pending, reconnect the computers so Momo can confirm which one owns the session.
+- **Check what stays on each computer.** The host keeps the session history. The viewing computer can cache transcript pages and images. With memory running on both computers, durable pages and redacted excerpts of final answers sync both ways when the link comes up and every five minutes while connected. Raw observations stay on the computer that recorded them. Deleting a memory page on one computer leaves the other copy in place.
 
-- A remote tab uses that computer's omp, accounts, files, terminal and history. Its omp, extensions and tools are updated by that computer's own Momo.
-- If a device disconnects, its tabs keep running for 10 minutes, waiting for it to come back.
-- When the other computer restarts (an Momo update, a reboot), its tabs here read "Reconnecting to …" and the link comes back by itself the moment its Momo is up again; the conversation stays on screen and nothing is loaded twice.
-- Files you attach to a remote tab: pictures go with the message and text files go into it, as on this computer. A .docx, a PDF or any other file is sent to the computer that runs the tab (up to 25 MB each, deleted there after 24 hours; past 10 MB the other computer needs Momo 0.69.0 or later), and the agent reads it from there. A folder cannot be sent: attach the files in it instead. A phone viewing that tab does the same. Both computers need Momo 0.67 or later.
-- A file the agent hands over in a remote tab (a report, a page, an archive) shows as a card under its reply, read from the other computer. **Save to this computer** on the card brings it here (up to 1 GB, sent in parts; a file over 11 MB needs Momo 0.70.0 or later there). On a phone the same button saves it to the phone (up to 100 MB).
-- With **Continue interrupted work after relaunch** on (the default), quitting or updating Momo on the computer you sit at leaves its remote tabs running on the other computer, and they come back on the next launch. With it off, quitting asks first and then stops them.
-- The computer that runs the work shows those sessions in its own sidebar too, and you can type in them there; a question is answered by whichever side answers first.
-- A session the other computer is working on shows it in your sidebar (the moving light and the working circle, or the waiting colour for a question) even before you open it.
-- **Limits** on a device's row caps how much of this computer's models it may use a day, in requests and tokens.
-- Memory is shared: rules, decisions and each turn's conclusion saved on one computer are recalled on the other, while memory is on at both.
-- The computer that runs the work stays awake while a device is connected or its session runs. **Keep this computer awake while a device is using it** (on by default) turns that off.
-- Computers paired with a code by an older Momo stay connected when they are found on your tailnet; Settings names the others once, and you connect them again from the list.
-- This is separate from [Mobile web](mobile-web.md), which opens Momo from a phone browser over Tailscale.
+## Reconnect after an interruption
+
+Momo retries automatically. When the same session is still running, the tab catches up on messages and pending questions. After a disconnect the host checks every 10 minutes and closes idle tabs left without a viewer. Active work, open questions and other viewers can keep a tab alive longer.
+
+- If the title bar shows **Waiting for {device}**, a step needs that computer to reconnect. Bring the named computer back online with Momo running.
+- **Will send when connected** shows messages and question answers waiting to go out in order. You can edit or cancel a message. Answers go only to questions that are still open. Commands, shell input and queue lists stay in the composer until you send them online.
+- Under **Settings › General › Window**, **Continue interrupted work after relaunch** is on by default. Quitting or updating the viewing app leaves remote work on the host and Momo reconnects on relaunch. With this option off, quitting closes the remote tabs you started.
+- On the host, **Keep this computer awake while it is used** in the same section is on by default. It covers connected devices and running work.
+
+## Transfer files
+
+- When you attach files from this computer to a remote tab, supported images go with the message and text up to 5 MiB goes inline. Momo uploads documents such as PDFs, other binary files and larger text files to the host, up to 25 MiB per file and 200 MiB per device in 24 hours. Uploaded files expire after 24 hours. Attach individual files from a folder.
+- On a file card in a remote reply, choose **Save to this computer** for files up to 1 GiB. On Mobile web, **Save to this device** supports up to 100 MiB.
+
+## Find a paired host from the CLI
+
+With Momo running, use `momo device list` to find the host’s name or ID. Replace `Studio` with that value. Use `--on <device>` for the project list and `--device <device>` for the session and worktree lists.
+
+```sh
+momo device list
+momo repo list --on "Studio"
+momo sessions --scope stored --device "Studio"
+momo worktree ps --device "Studio"
+```
+
+## Connect to an SSH server
+
+SSH uses OpenSSH independently of Momo sharing. The host list follows the focused tab’s computer.
+
+1. Open **Settings › Devices & connections › SSH hosts › Add host**. Enter an alias and host, then the user and identity key path as needed. The default port is 22. Choose project scope (default) or user scope for all projects.
+2. Select **Test connection**, then **Save changes**. Check the connection log if the test fails.
+3. In a local tab, select a saved host to **Open terminal** or set up **Port forwarding**. A dropped forward retries for up to an hour by default. Verify the server’s key fingerprint before trusting a new or changed key.
+
+## Run a Windows project in WSL 2
+
+1. In Momo on Windows, focus a local, unshared tab. Open the sidebar menu for an existing local project and select **Execution host…**.
+2. Under **Run new sessions in**, choose a registered **WSL 2** distribution and save. Windows is the default. Existing WSL sessions still need their original distribution.
+3. If a session won’t start, check the distribution’s default Linux user (non-root), access to the project folder, Linux Git, Bun and omp. Momo checks the tools inside that distribution before launch.
+
+Momo uses the existing distribution without changing WSL settings or creating a container. The Linux user may be able to access Windows files and run Windows programs.

@@ -2,61 +2,64 @@
 
 [한국어](updates.ko.md) · [Back to the README](../README.md)
 
-Everything updates itself. Nothing here needs an account.
+Open **Settings › Updates & about**. **Install updates automatically** controls when Momo restarts. **CLI tools › Keep tools up to date** controls tool and extension updates on the selected computer. Both are on by default.
 
 ## Momo
 
-Use **Check for Updates…** in the app menu or **Settings › Updates & about**. On macOS, keep the app in a writable place such as the Applications folder; a restart is then all an update takes.
+Choose **Check for updates** to check now. The installed app checks shortly after launch and every 5 minutes while open. It uses the [latest public GitHub release](https://github.com/seuput-inc/momo/releases/latest) via `/releases/latest`. Pre-release checks are available only in development builds. There is no channel selector in the installed app.
 
-With **Continue interrupted work after relaunch** on (the default), restarting for an update does not ask: running tasks pick up on the first launch after the update. With it off, a dialog asks first when tasks are running.
+Momo matches the `momo-update` metadata in the release notes against the version tag and the installer name and size. It verifies the download against the metadata's SHA-512 before installation. Missing or inconsistent metadata or a failed verification stops the update. For a file you downloaded yourself, follow the [manual verification steps](../SECURITY.md#signing-and-first-launch) before opening it.
 
-When an install starts (**Restart & install**, or **Now** on the automatic notice), the sidebar and Settings read **Installing update X…** and the buttons wait: Momo closes by itself, installs and opens again, and a second click starts nothing. On Windows the window stays usable while the installer starts, which can take a few seconds while Windows scans the new setup file.
+### Install on this computer
 
-**Install updates automatically** (Settings › Updates & about, on by default) installs a downloaded update and restarts by itself. With **Continue interrupted work after relaunch** on, it restarts as soon as no question or approval waits for you and nothing is compacting: a running task continues after the relaunch. With that setting off, or after you press **Later**, it waits for a quiet moment instead: no tab running a turn, no question waiting, and either the window out of focus or no input for 2 minutes. A minute before restarting, one quiet line in the sidebar and in Settings says so, with **Now** and **Later**; it is never a dialog. Drafts and your window layout come back as after any restart. Where Momo cannot replace itself (a read-only location or App Translocation), the switch is disabled and says why; move the app to the Applications folder.
+- **macOS 14 or later, Apple silicon.** Keep Momo in Applications with write access to both the app and its folder. Momo downloads `momo-mac-arm64.dmg` in the background, mounts it read-only and checks the macOS requirement, app signature, bundle ID and version before replacing the app. If a release requires a newer macOS, Settings shows the requirement and you can keep using your current version.
+- **Mac running from a disk image, a read-only location or App Translocation.** Automatic installation is unavailable. Choose **Download installer**. The verified image opens from Downloads. Use **Open installer** to reopen it. Quit Momo, drag Momo to Applications, choose **Replace** if prompted, then reopen Momo.
+- **Windows x64.** Momo downloads the NSIS installer to `%LOCALAPPDATA%\momo-updater\pending\momo-windows-setup.exe`. Choose **Restart & install** or let Momo install it automatically. Windows may take a few seconds to start the installer. One click is enough.
 
-When an update installs on a restart (**Restart & install**, **Now**, or the automatic restart) and the new version does not install completely or does not start, the previous version comes back by itself, and that version is not installed automatically again: **Restart & install** tries it once more, and a newer release replaces it. On macOS, an update installed as you quit Momo is not checked for a failed start. Momo 0.132.0 and later need macOS 14 or newer.
+### When Momo restarts
 
-No GitHub account or token is needed: the repository is public, the app reads its GitHub releases directly, and it checks each download against the SHA-512 in the release metadata.
+Before an automatic restart, the sidebar and Settings show a **60-second countdown** with **Now** and **Later**. To stop scheduled restarts, turn off **Install updates automatically**. Momo still checks and downloads in the background where supported. A ready release installs when you choose **Restart & install** or fully quit Momo. Closing a window to the tray keeps Momo running.
 
-If you hit GitHub's rate limit often, you can **optionally** give the app a token. It only raises the limit; updates work without one. The app looks in this order:
+- **Settings › General › Window › Continue interrupted work after relaunch** is on by default. Running turns and background jobs can be interrupted. Momo restores drafts and layout and tries to continue interrupted work. Automatic restarts wait for compaction and normally for questions and approvals. If a card has held the restart for 10 minutes and this computer has also had no input for 10 minutes, Momo can restart with the card open. Input on a paired device does not reset the host's idle time.
+- **Later** asks Momo to wait until no tab is busy and either all Momo windows are unfocused or this computer has had no input for 2 minutes. With continuation on, the countdown can start after 30 minutes even during a turn. Momo checks again for pending cards and compaction at the deadline.
+- **With continuation off**, Momo waits for the same quiet conditions without the 30-minute limit. If work starts during the countdown and is still running at the deadline, Momo cancels the countdown and waits again.
+- **Restart & install** and **Now** can ask for confirmation if work is running. The scheduled restart itself does not ask.
 
-1. The `GH_TOKEN` or `GITHUB_TOKEN` environment variable
-2. The GitHub CLI login (`gh auth login`)
-3. A [token](https://github.com/settings/tokens) saved in the **GitHub token (optional)** field of **Settings › Updates & about**, stored encrypted with the OS secure storage
+On an update restart, the installer keeps the previous app while it waits up to about 2 minutes for the expected version to load its first window. If startup fails, it tries to restore the previous app. Momo holds a version with a recorded startup failure until you explicitly retry it or a newer release replaces it. Installing on a normal quit leaves Momo closed and skips the startup check on both platforms.
+
+### Paired computers and local builds
+
+With a paired host selected, use **Check on host** and **Install & restart host**. A busy host refuses a remote install except for **Now** during its countdown. Its tabs reconnect after Momo restarts. Complete a manual Mac installation at the host.
+
+To test a package you built, use **Advanced › Test a local build** in this computer's desktop window. Choose the DMG or Windows setup, then **Switch to this build** and **Restart & install**. Momo checks the app identity, version, platform, processor and data compatibility. A staged local build requires an explicit restart on this computer. It cannot be installed by a paired device, a scheduled restart or a normal quit.
+
+### GitHub access and diagnostics
+
+Public updates work without a GitHub account. If requests hit a rate limit, try again later. For a higher limit, Momo looks for `GH_TOKEN`, then `GITHUB_TOKEN`, then a GitHub CLI login, then a token saved in Momo. The **GitHub token (optional)** row appears when access is required, a token is saved or Momo needs to report a problem with a saved token. Saved tokens are encrypted on this computer.
+
+For a failed check or an unexpected restart, open [the runtime log](troubleshooting.md#logs) (`gui-runtime.jsonl`) and search for `app-update`. The entries cover checks, downloads, the restart decision and the installation result. **Diagnostics & about › Copy diagnostics** lets you review the report before sharing.
 
 ## omp
 
-omp updates itself. While Momo is open it asks `omp update --check` at launch and every 4 hours for the newest omp, in the registry you installed omp from, and updates the omp Momo runs, never another copy earlier on your `PATH`.
+With tool updates on, Momo checks its copy of omp after setup at launch, then normally every 4 hours. Check **CLI tools › OMP** for the installed version and any update being held.
 
-- **Within the major version Momo was tested with.** A newer omp of that major (18.x for an Momo tested with 18) installs on its own at its next check, at exactly that version. A new major version (18 → 19) is held: **Settings › Updates & about › This computer** says so, and **Update now** installs it. (A stricter mode, in which only versions GitHub's runners have tested against your Momo release install, of any major, is being tried and is off by default.)
-- **Installed the way you installed it.** An omp installed with Bun or npm is updated by Momo to the exact version it picked, with Bun or that npm. An omp installed any other way (Homebrew, mise, the standalone build) is not updated on its own; **Update now** runs that omp's own `omp update`, which installs the newest omp whatever its major version.
-- **omp's own auto-update is left as you set it** in the default mode; the stricter mode turns it off while it keeps omp current and back on when it stops, unless you changed it yourself in between.
-- **If you run an omp Momo has not checked** (one you updated yourself), Momo keeps it and does not move it back. The same row says that it has not passed Momo's checks and that some features may not work.
-- **Your work is not interrupted.** A running omp keeps the code it already loaded. Idle tabs restart on the new omp right away; busy tabs restart after their task finishes. Session history and drafts stay.
-- **Compatibility.** If the new omp lacks a feature Momo uses, a warning names the feature.
-- **On failure** the reason is kept in **Settings › Updates & about › This computer** and the next check tries again, backing off if the network keeps failing. On Windows, a locked omp file can make the install fail; the next check retries.
-- **To turn it off or run it by hand,** use the **Keep tools up to date** switch (on by default; it covers omp, the tool CLIs and extensions) and the **Update now** button in the same place, or run `omp update` in a terminal. With the switch off, Momo installs no omp update at all until you press **Update now**.
-- **What was installed, and when,** is in the `omp-update` lines of the [log](troubleshooting.md#logs): each check with the installed, newest and tested versions, a version held back, and each install's start and end with what started it (launch, scheduled, repair, manual or setup).
-- **Remote devices update themselves.** A connected computer's omp is updated by that computer's Momo, never by this one.
-- Development and test runs never update automatically.
+- **Automatic updates** target the exact version tested with this release ([19.6.0 for Momo v0.18.30](../src/shared/omp-tested.json)). Even a newer patch waits. If you already have a newer version that works, Momo keeps it. Required setup can still install or repair the tested package when the tools switch is off.
+- **Update now** on the OMP row, including its refresh icon, asks for the registry's newest version even if it is being held. Some features may not work with an untested version. Momo uses Bun or npm for packages they manage. For another supported installation, only a manual request can run omp's own updater.
+- After an update, idle tabs restart on the new omp. Busy tabs wait for their turn to finish. Check the `omp-update` log entries for the selected version and the reason for a hold or failure.
 
 ## Tool CLIs
 
-The command-line tools of your connected accounts (Claude Code, Codex CLI, Gemini CLI, Cursor Agent, GitHub Copilot CLI, the GitHub CLI) and the Node.js Momo installed also stay current: at launch and every 4 hours.
-
-- **Only what is installed.** Momo never installs one, never uses administrator rights, and leaves a copy the operating system owns, another app ships inside its bundle, or an administrator-only folder owns. A copy installed some other way (a version manager, one you placed yourself) is listed with the reason it is left alone.
-- **Updated by what owns it:** its own updater, npm or Bun, Homebrew, winget, or Momo's tools folder. A tool that is running updates at the next check after it quits.
-- **To turn it off or run it by hand,** use the **Keep tools up to date** switch (on by default) and the per-tool **Update now** buttons in **Settings › Updates & about › This computer**. Failures are listed there and retried at the next check.
-- **Remote devices update themselves.**
+- **CLI tools** shows the selected computer's Claude Code, Codex and Antigravity CLIs. Momo can install a missing CLI when you sign in, load models or start a session. It checks installed CLIs about 90 seconds after launch and then every 6 hours, respecting recent checks across restarts. With automatic tool updates off, it can still report available versions. Use **Update now** to install one.
+- Momo can install a managed version alongside a running one. An open session keeps its managed executable. An in-place update of a CLI in use may have to wait.
+- **This computer** lists setup tools and other supported installations. Checks normally run after setup and every 4 hours. These include GitHub CLI, Momo-managed Node.js and agent-desktop, and installed tools for connected accounts. Momo uses the tool's updater, its package manager or a verified download. It skips system and administrator-only installations. A locked file on Windows can delay an update until a retry.
 
 ## Plugins, marketplaces, skills and MCP servers
 
-Extensions omp loads stay current too: at launch and every 4 hours while Momo is open. Only what is installed is updated; nothing new is installed and no config file is edited.
+Under **This computer › Extensions**, review available updates, skipped items and failures. Automatic checks normally run after setup and every 4 hours. Repeated failures can extend the retry interval to 24 hours for these checks, omp and other tools on the 4-hour schedule.
 
-- **Marketplaces** refresh their catalog. **Plugins** installed from a marketplace, npm or git update the way omp upgrades them.
-- **Pinned versions are left alone.** An npm plugin installed as `pkg@1.2.3` (an exact version or a range), a git plugin pinned to a commit or version tag, an MCP server run as `pkg@1.2.3`, and a plugin linked from a local folder only report that a newer version exists.
-- **Skills** update only when installed from the skills registry. A plugin's skills follow that plugin; plain local files show "local, not updated". New versions that carry scripts need your approval, so they are not installed automatically.
-- **MCP servers:** unpinned `npx`, `bunx` and `uvx` packages fetch the latest on every start. Executables installed globally with `npm`, `bun`, `brew`, `pipx`, `uv` or `pip` update through the tool that installed them; installs that need system or administrator rights are left alone. Momo never edits MCP config files.
-- **Your work is not interrupted.** Idle tabs reload the way `/reload-plugins` does; busy tabs wait for their turn to end. An update that could break a running MCP server waits until it stops.
-- **To turn it off or run it by hand,** use the **Keep tools up to date** switch (on by default) and the per-item **Update now** buttons in **Settings › Updates & about › This computer › Extensions**. Failures and skips are listed there too.
-- **Remote devices update themselves.**
+Built-in skill packs can update independently. To refresh the list of plugins, skills and MCP servers in this update section, enable an OMP account.
+
+- **Marketplaces and plugins.** Momo refreshes catalogs and checks marketplace, npm and Git plugins. Pinned versions and linked folders stay in place. If a plugin declares new extensions, tools or hooks, review the changes before pressing that row's update button to approve them. If the proposed version or additions change, review them again.
+- **Skills.** Momo verifies each file in an updated built-in pack against its SHA-256 manifest. Plugin skills follow their plugin. Local skill files stay untouched. Manage your skills in **Settings › Tools & extensions › Skills**.
+- **MCP servers.** Checks cover user-level server entries. URL servers are skipped. Unpinned `npx`, `bunx` and `uvx` packages resolve at launch. Pinned packages stay pinned. Eligible global executables update through their package manager. The updater leaves MCP configuration unchanged.
+- Idle tabs can reload, restart or reconnect an affected server, depending on the change. Busy tabs apply changes after the turn.

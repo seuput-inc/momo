@@ -1,47 +1,44 @@
 # Contributing to Momo
 
-Thanks for helping. Momo is an unofficial desktop app for the [omp](https://github.com/can1357/oh-my-pi) agent.
+Momo is an unofficial desktop app for the [omp agent](https://github.com/can1357/oh-my-pi). We develop and ship it for Apple silicon Macs and Windows x64.
 
 ## Issues
 
-Issues are welcome.
+- [Report a bug](https://github.com/seuput-inc/momo/issues/new?template=bug_report.yml) with the Momo version, OS, `omp --version`, steps to reproduce, and expected and actual results. Review [diagnostics](docs/troubleshooting.md#logs) before sharing them.
+- [Suggest a feature](https://github.com/seuput-inc/momo/issues/new?template=feature_request.yml) by describing the problem and how you work around it today.
+- Report suspected vulnerabilities [privately](SECURITY.md#reporting-a-vulnerability). Keep credentials, private paths, network addresses and unredacted screenshots out of issues and commits.
 
-- **Bug:** include the Momo version, your OS, `omp --version`, and the steps to reproduce. [Logs](docs/troubleshooting.md#logs) help.
-- **Feature idea:** describe the problem you want solved, not only the solution.
-- **Vulnerability:** do not open an issue. Follow [SECURITY.md](SECURITY.md).
+## Run from source
 
-## Pull requests
+Read [AGENTS.md](AGENTS.md) and the relevant [area rules](.momo/rules) before editing. Use Git, Bun (CI pins 1.4.4), Node.js for tooling, rustup and an installed copy of stock omp. CI uses the [tested version](src/shared/omp-tested.json). On macOS use macOS 14 or newer with Xcode Command Line Tools. On Windows follow [Windows setup](docs/windows-dev.md#setup) before cloning.
 
-- Open an issue first for anything non-trivial.
-- Keep PRs small and focused on one change.
-- Before you push, run the checks CI runs on every pull request:
+From the root of a fresh clone on macOS, run
 
-  ```bash
-  bun run check:types
-  bunx biome check src e2e resources scripts
-  node scripts/lint-surfaces.mjs
-  bunx vitest run
-  ```
-
-  While you work, `bun run check:changed` runs the same checks on just what you changed (plus the end-to-end specs that touch it).
-  A clone that runs `git config core.hooksPath .githooks` (`.momo/worktree-setup` does) also runs the static checks on the commits of every `git push` (`scripts/pre-push-gate.ts`); `git push --no-verify` skips them.
-
-- Every user-visible string needs the same key in both `src/renderer/locales/en.ts` and `ko.ts`.
-- Build UI from the shared components in [`src/renderer/components/common`](src/renderer/components/common/README.md): its README says which one fits each need. The surface lint above refuses a new raw `<button>`, checkbox or radio, or a hand-made dialog outside that folder.
-- Do not add AI-attribution trailers to commit messages.
-- The maintainer commits locally and batches releases, so a PR may be merged by rebase or squash rather than as-is.
-
-Contributions are submitted under the [Apache License 2.0](LICENSE) (inbound = outbound, as its section 5 says), the same license as the project. There is no CLA.
-
-New source files may start with `// SPDX-License-Identifier: Apache-2.0`. It is optional, and please do not mass-edit existing headers.
-
-## Development rules
-
-Architecture, conventions and the full list of checks are in [AGENTS.md](AGENTS.md). To run from source:
-
-```bash
-bun install
+```sh
+.momo/worktree-setup
 bun run dev
 ```
 
-`bun run dev` builds the Rust parts on its first run, then opens the app from your checkout with its own settings folder (`momo-dev`); the page reloads as you edit it, and the app restarts when main changes.
+The setup hook installs dependencies from the frozen lockfile and configures Git hooks. Run it in each manually created worktree. Momo runs it automatically for worktrees it creates. The [development script](scripts/dev.ts) stages native binaries and the Tauri host as needed, uses the separate `momo-dev` profile, hot reloads the renderer and restarts the host when the preload rebuilds. Restart development after Rust changes.
+
+## Where to make a change
+
+- The React renderer calls `window.omp` through the [shared API](src/shared/omp-api.ts) and the [Tauri preload](src/preload/tauri.ts). The desktop shell uses WKWebView or WebView2. A paired web page connects to the core over WebSocket. Keep permissions explicit on both paths.
+- The [Rust workspace](native/momo/Cargo.toml) builds `momo-core` and the `momo` CLI (`momo-cli`). Its libraries cover agents and accounts (`momo-agent`), session control and schedules (`momo-agentctl`), pairing and web access (`momo-remote`), shared services (`momo-services`), files and processes (`momo-base`), reusable checks (`momo-checks`), shell environments (`momo-shellenv`) and system proxies (`momo-sysproxy`).
+- [Tauri](native/momo/crates/tauri-shell/Cargo.toml), [shell support](native/momo/crates/shell/Cargo.toml), [Preview](native/momo/crates/shell-preview/Cargo.toml) and [ai-memory](native/memory/Cargo.toml) have separate manifests outside that workspace. Run their own checks for changes there.
+- Reuse stock RPC and exports through [gui-bridge](resources/gui-bridge). Keep omp installed separately. Register internal touchpoints in [the boundary inventory](scripts/omp-boundary/touchpoints.ts) and cover them with tests.
+- Use [shared UI components](src/renderer/components/common/README.md) and matching keys in [English](src/renderer/locales/en.ts) and [Korean](src/renderer/locales/ko.ts). Check the desktop, a paired computer and the phone layout for affected flows.
+
+## Checks
+
+During development, run `bun run check:changed --no-e2e` for a quick check and `bunx vitest run scripts/changed-scope.test.ts` for a specific suite. Use `bun run check` for TypeScript, Biome and surface checks. The [PR checklist](.github/pull_request_template.md) includes the full Vitest suite (`bunx vitest run`). Run heavy suites and builds on GitHub as described in [Build, test, CI](AGENTS.md#build-test-ci). Documentation-only PRs can skip CI through its path filters, so check links, examples and translations directly.
+
+For Rust changes, run focused tests from `native/momo` with the [pinned toolchain](native/momo/rust-toolchain.toml), for example `cargo test --locked -p momo-cli`. Workspace CI covers formatting, Clippy with warnings denied, and unit and integration tests. [Windows E2E](docs/windows-dev.md#tests) uses the automation build of the Tauri host. macOS uses the [native smoke driver](scripts/tauri-native-smoke.ts).
+
+## Pull requests
+
+1. Open an issue first for a substantial change. Keep each PR focused, link the issue and describe what you tested. The integration branch is `dev`. Maintainers reserve `main` for releases and may rebase or squash commits.
+2. Include a regression test with a fix. The [commit check](scripts/lint-fix-tests.mjs) recognizes `fix:`, `fix(scope):` and breaking fixes such as `fix!:`. If a test is impossible, put `no-test: <reason>` on its own line in the commit body. Run `bun scripts/lint-fix-tests.mjs` to check unpublished commits. Omit AI attribution trailers.
+3. Keep the [pre-push hook](.githooks/pre-push) enabled. It checks the commits being pushed. For production dependency, vendored code or Cargo lockfile changes, follow the [packaging rules](.momo/rules/brand-packaging.md) to regenerate notices and licenses.
+
+Contributions use the project's [Apache License 2.0](LICENSE), including section 5. There is no CLA. New source files may start with `// SPDX-License-Identifier: Apache-2.0`. Please leave unrelated headers alone.
