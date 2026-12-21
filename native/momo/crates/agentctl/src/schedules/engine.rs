@@ -373,6 +373,15 @@ fn follow_up(schedule: &Object) -> Option<&Value> {
     schedule.get("routine")?.get("followUp")
 }
 
+/// Ordinary alarms can be moved and enabled again. An item's timed wake stays spent
+/// even after its run leaves history, without reporting a wait outcome to the UI.
+fn spend_once(schedule: &mut Object) {
+    schedule.insert("enabled".into(), false.into());
+    if follow_up(schedule).is_some() {
+        schedule.insert("followUpSpent".into(), true.into());
+    }
+}
+
 fn kind_of(schedule: &Object) -> Option<&str> {
     schedule.get("frequency")?.get("kind")?.as_str()
 }
@@ -428,6 +437,7 @@ fn webhook_event_mut(schedule: &mut Object) -> Option<&mut Object> {
 fn shown(schedule: &Object) -> Object {
     let mut shown = schedule.clone();
     shown.shift_remove("quotaCursor");
+    shown.shift_remove("followUpSpent");
     if shown.shift_remove("peerBotRequester").is_some() {
         shown.insert("needsHostActivation".into(), true.into());
         shown.insert("enabled".into(), false.into());
@@ -719,6 +729,16 @@ impl Engine {
                 });
             if kind == Some("look_around") || legacy_wake || obsolete.contains(id_of(row)) {
                 self.delete(at);
+            } else if follow_up(row).is_some()
+                && kind_of(row) == Some("once")
+                && !row.contains_key("followUpSpent")
+                && self.runs.iter().any(|run| {
+                    text(run, "scheduleId") == Some(id_of(row))
+                        && text(run, "trigger") == Some(Trigger::Schedule.name())
+                })
+            {
+                // Recover older journals' timed wakes before their runs can be trimmed.
+                spend_once(&mut self.schedules[at]);
             }
         }
         self.trim_runs(false);
@@ -786,7 +806,7 @@ impl Engine {
             let why = format!("Missed while Momo was closed (due {})", rules::iso(due));
             self.skipped(at, Trigger::Schedule, &why, None);
             if kind_of(&self.schedules[at]) == Some("once") {
-                self.schedules[at].insert("enabled".into(), false.into());
+                spend_once(&mut self.schedules[at]);
                 self.reschedule(at);
             }
         }
@@ -1705,6 +1725,7 @@ impl Engine {
                 || !matches!(request["action"].as_str(), Some("setEnabled" | "save"))
                 || self.active.contains_key(id_of(&self.schedules[at]))
                 || self.schedules[at].contains_key("fired")
+                || self.schedules[at].contains_key("followUpSpent")
                 || self.runs.iter().any(|r| {
                     text(r, "scheduleId") == Some(id_of(&self.schedules[at]))
                         && text(r, "status") != Some("failed")
@@ -2710,7 +2731,7 @@ impl Engine {
         self.pending.remove(&schedule);
         self.skipped_folding(at, trigger, &why, details.map(|details| details.join("\n")));
         if trigger == Trigger::Schedule && kind_of(&self.schedules[at]) == Some("once") {
-            self.schedules[at].insert("enabled".into(), false.into());
+            spend_once(&mut self.schedules[at]);
             self.reschedule(at);
         } else if trigger == Trigger::Schedule && self.deadline(at).is_some() {
             // A wait's deadline start the precheck refused is its outcome all the same: spent, never left armed with
@@ -2971,7 +2992,7 @@ impl Engine {
         };
         if spends {
             if once {
-                self.schedules[at].insert("enabled".into(), false.into());
+                spend_once(&mut self.schedules[at]);
                 self.durable = true;
             } else {
                 let outcome = if trigger == Trigger::Event {

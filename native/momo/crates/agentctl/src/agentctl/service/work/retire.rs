@@ -112,23 +112,27 @@ pub(super) type Receipts = HashMap<String, HeldMail>;
 
 static STOCK_RECEIPTS: LazyLock<Mutex<SavedFiles<HeldMail>>> = LazyLock::new(Mutex::default);
 
-async fn opener_mail(path: String, profile: Option<PathBuf>, bot: BotRecord) -> HeldMail {
+async fn opener_mail(
+    path: String,
+    key: &str,
+    profile: Option<PathBuf>,
+    bot: BotRecord,
+) -> HeldMail {
     let stamp = if path.ends_with(".jsonl") {
         saved_stamp(None, &path).await
     } else {
         None
     };
     if let Some(stamp) = stamp
-        && let Some(ids) = STOCK_RECEIPTS.relock().get(&path, stamp)
+        && let Some(ids) = STOCK_RECEIPTS.relock().get(key, stamp)
     {
         return ids;
     }
-    let source = path.clone();
     let result = tokio::task::spawn_blocking(move || {
-        if source.ends_with(".jsonl") {
-            return crate::agent::ipc::saved_session_mail(&source).ok();
+        if path.ends_with(".jsonl") {
+            return crate::agent::ipc::saved_session_mail(&path).ok();
         }
-        let handle = super::bot_home::stored_native(&profile?, &bot, &source)?;
+        let handle = super::bot_home::stored_native(&profile?, &bot, &path)?;
         crate::agent::ipc::shared_service()
             .registry()
             .persisted_journaled_mail(&handle)
@@ -142,7 +146,9 @@ async fn opener_mail(path: String, profile: Option<PathBuf>, bot: BotRecord) -> 
     };
     let held: HeldMail = Arc::new(ids.into_iter().collect());
     if let Some(stamp) = stamp {
-        STOCK_RECEIPTS.relock().keep(path, stamp, held.clone());
+        STOCK_RECEIPTS
+            .relock()
+            .keep(key.to_owned(), stamp, held.clone());
     }
     held
 }
@@ -432,7 +438,7 @@ impl AgentControl {
                     };
                     (bots.profile().map(Path::to_owned), bot.clone())
                 };
-                let held = opener_mail(opener, profile, bot).await;
+                let held = opener_mail(opener, &key, profile, bot).await;
                 receipts.entry(key).or_insert(held)
             };
             if !held.is_disjoint(&ids) {
@@ -799,18 +805,20 @@ mod tests {
     #[tokio::test]
     async fn unchanged_opener_files_reuse_receipts_across_sweeps_until_append() {
         let file = saved_file("receipts");
-        let read = async || {
-            super::opener_mail(
-                file.to_string_lossy().into_owned(),
-                None,
-                Default::default(),
-            )
-            .await
+        let read = async |path: String| {
+            let key = super::worker_session_key(None, &path);
+            super::opener_mail(path, &key, None, Default::default()).await
         };
-        let first = read().await;
-        assert!(std::sync::Arc::ptr_eq(&first, &read().await));
+        let path = file.to_string_lossy().into_owned();
+        let alias = file
+            .parent()
+            .unwrap()
+            .join(".")
+            .join(file.file_name().unwrap());
+        let first = read(alias.to_string_lossy().into_owned()).await;
+        assert!(std::sync::Arc::ptr_eq(&first, &read(path.clone()).await));
         append(&file);
-        assert!(!std::sync::Arc::ptr_eq(&first, &read().await));
+        assert!(!std::sync::Arc::ptr_eq(&first, &read(path).await));
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 

@@ -5,6 +5,7 @@ use super::*;
 use crate::agentctl::journal::{
     attachments::sha256_hex,
     items::{EvidenceSource, EvidenceStatus, ItemRecord},
+    session_fates::FateState,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -29,6 +30,13 @@ impl Proof {
             return EvidenceStatus::Stale;
         };
         let state = control.host.state();
+        let deleted = |path: &str| {
+            state.deleted_at_path(path, None).is_some()
+                || control
+                    .fates()
+                    .of(path, None)
+                    .is_some_and(|fate| fate.state == FateState::Deleted)
+        };
         let source = item
             .events
             .iter()
@@ -37,13 +45,13 @@ impl Proof {
         if sha256_hex(row.report.as_bytes()) != self.report
             || item.status == "canceled"
             || item.work.as_ref().is_some_and(|w| w.revoked)
-            || state.deleted_at_path(&item.session, None).is_some()
-            || source.is_some_and(|s| state.deleted_at_path(s, None).is_some())
+            || deleted(&item.session)
+            || source.is_some_and(deleted)
             || item
                 .work
                 .as_ref()
                 .and_then(|w| w.session.as_deref())
-                .is_some_and(|s| state.deleted_at_path(s, None).is_some())
+                .is_some_and(deleted)
         {
             return EvidenceStatus::Stale;
         }

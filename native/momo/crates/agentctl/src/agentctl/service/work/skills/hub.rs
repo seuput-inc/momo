@@ -111,7 +111,7 @@ impl AgentControl {
                 targets.push(target);
             }
         }
-        let (rows, unavailable) = self.skills.relock().inventory_rows(targets);
+        let (rows, unavailable) = self.skills.relock().inventory_rows(targets, Some(self));
         let builtins = self
             .builtin_skills
             .snapshot()
@@ -281,20 +281,38 @@ pub(super) fn review_owned(risk: scan::Risk) -> R<()> {
 }
 
 impl Store {
-    fn inventory_rows(&mut self, targets: Vec<Target>) -> (Vec<Value>, Vec<String>) {
+    fn inventory_rows(
+        &mut self,
+        targets: Vec<Target>,
+        control: Option<&AgentControl>,
+    ) -> (Vec<Value>, Vec<String>) {
         let mut rows = vec![];
         let mut unavailable = vec![];
         for target in targets {
             let scope = target.scope.label();
             match self.rows(&target) {
                 Ok(items) => {
-                    for item in items {
+                    for mut item in items {
+                        let name = item["name"].as_str().unwrap_or_default();
                         if item["unavailable"] == true {
-                            let name = item["name"].as_str().unwrap_or_default();
                             unavailable.push(format!("{scope}:{name}"));
-                        } else {
-                            rows.push(item);
+                            continue;
                         }
+                        // Only a recorded verdict can expire. Recheck the same revision.
+                        if let Some(control) = control
+                            && matches!(item["evidence"].as_str(), Some("passed" | "failed"))
+                        {
+                            let digest = item["digest"].as_str().unwrap_or_default();
+                            let Ok(mut skill) = self.checked_skill(&target, name, digest) else {
+                                unavailable.push(format!("{scope}:{name}"));
+                                continue;
+                            };
+                            if skill.history.refresh(control) {
+                                item["evidence"] = json!("stale");
+                                item.as_object_mut().unwrap().remove("rollbackCandidate");
+                            }
+                        }
+                        rows.push(item);
                     }
                 }
                 Err(_) => unavailable.push(scope.to_owned()),
@@ -484,7 +502,7 @@ mod tests {
             "Disabled",
         )
         .unwrap();
-        let (rows, unavailable) = Store::new(None).inventory_rows(vec![target]);
+        let (rows, unavailable) = Store::new(None).inventory_rows(vec![target], None);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "ok");
         assert_eq!(unavailable, ["project:conflict"]);

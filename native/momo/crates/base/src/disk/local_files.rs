@@ -108,12 +108,14 @@ fn is_regenerable_cache_entry(worktree: &Path, entry: &str) -> bool {
 // Require the Python environment marker. A directory named .venv alone
 // is not evidence that its contents can be rebuilt.
 fn virtual_environment(root: &Path, entry: &str) -> bool {
-    entry.ends_with('/')
-        && Path::new(entry)
-            .file_name()
-            .is_some_and(|name| name == ".venv")
-        && root
-            .join(entry)
+    // A trailing slash would make lstat follow a directory link.
+    if !entry.ends_with('/') || !Path::new(entry).ends_with(".venv") {
+        return false;
+    }
+    let dir = root.join(entry.trim_end_matches('/'));
+    dir.symlink_metadata()
+        .is_ok_and(|m| !crate::fs::disk::linked(&m) && m.is_dir())
+        && dir
             .join("pyvenv.cfg")
             .symlink_metadata()
             .is_ok_and(|m| m.is_file())
@@ -310,6 +312,21 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn a_link_to_a_python_environment_is_not_a_regenerable_directory() {
+        let worktree = tree(&[("real/.venv/pyvenv.cfg", "home = python")]);
+        let root = worktree.path();
+        let target = root.join("real/.venv");
+        let link = root.join(".venv");
+        #[cfg(windows)]
+        crate::sys::junction(&target, &link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(virtual_environment(root, "real/.venv/"));
+        assert!(link.join("pyvenv.cfg").is_file());
+        assert!(!virtual_environment(root, ".venv/"));
     }
 
     #[test]
