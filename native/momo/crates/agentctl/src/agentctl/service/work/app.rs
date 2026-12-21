@@ -482,7 +482,7 @@ impl AgentControl {
             };
             let tab_id = self.host.spawn(caller_tab_id, &request).await?.tab_id;
             // Its close and delete are no close of a session anyone was given an id for.
-            self.mem().closing.insert(tab_id.clone());
+            self.begin_closing(&tab_id);
             if let Err(error) = self.when_ready(&tab_id, caller_tab_id, None).await {
                 self.discard_utility(caller_tab_id, &tab_id).await;
                 return Err(error);

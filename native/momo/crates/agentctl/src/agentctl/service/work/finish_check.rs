@@ -159,21 +159,58 @@ fn ready(tab: &ControlTab) -> bool {
         && !waits(tab)
 }
 
-fn idle(data: &Value) -> bool {
-    serde_json::from_value::<SessionStateInfo>(data.clone()).is_ok_and(|s| {
-        data["turnState"]["cancelRequested"] != true
-            && data["turnState"]["pendingApprovals"]
-                .as_u64()
-                .unwrap_or_default()
-                == 0
-            && !s.is_streaming
-            && !s.is_compacting
-            && s.is_settled != Some(false)
-            && s.agent_messages_pending == Some(false)
-            && s.queued_message_count == Some(0.0)
-            && s.active_tool.is_none()
-            && s.turn_state.and_then(|t| t.phase).as_deref() == Some("idle")
-    })
+// Only positive signs of work defer the existing auto-report path. Missing
+// or malformed probe data must never strand a settled worker.
+#[derive(Debug, PartialEq)]
+enum Probe {
+    Active,
+    Unavailable,
+    Idle(Value),
+}
+
+fn probe(tab: &ControlTab, data: Option<Value>) -> Probe {
+    let Some(data) = data else {
+        return Probe::Unavailable;
+    };
+    if data["backend"] != json!(tab.backend) {
+        return Probe::Unavailable;
+    }
+    let turn = &data["turnState"];
+    if data["isStreaming"] == true
+        || data["isCompacting"] == true
+        || data["isSettled"] == false
+        || data["agentMessagesPending"] == true
+        || data["queuedMessageCount"].as_f64().is_some_and(|n| n > 0.)
+        || data["activeTool"].is_object()
+        || turn["active"] == true
+        || turn["cancelRequested"] == true
+        || turn["pendingApprovals"].as_u64().is_some_and(|n| n > 0)
+        || matches!(
+            turn["phase"].as_str(),
+            Some(
+                "starting"
+                    | "thinking"
+                    | "responding"
+                    | "tool_running"
+                    | "awaiting_approval"
+                    | "compacting"
+                    | "rate_limited"
+                    | "cancelling"
+            )
+        )
+    {
+        return Probe::Active;
+    }
+    if data["isStreaming"] != false
+        || data["isCompacting"] != false
+        || data["agentMessagesPending"] != false
+        || data["queuedMessageCount"].as_f64() != Some(0.)
+        || turn["phase"] != "idle"
+        || serde_json::from_value::<SessionStateInfo>(data.clone()).is_err()
+    {
+        return Probe::Unavailable;
+    }
+    Probe::Idle(data)
 }
 
 #[derive(PartialEq)]
@@ -388,7 +425,7 @@ impl Guard<'_> {
         &self,
         question: Question,
         judge: impl AsyncFnOnce(String, watch::Receiver<bool>) -> Option<String>,
-        send: impl AsyncFnOnce(String, watch::Receiver<()>) -> bool,
+        send: impl AsyncFnOnce(String) -> bool,
     ) -> bool {
         let Some(prompt) = question.prompt() else {
             return false;
@@ -408,7 +445,6 @@ impl Guard<'_> {
         }
         let (cancel, token) = watch::channel(false);
         let _cancel = Cancel(cancel);
-        let (_admission, live) = watch::channel(());
         let cancelled = self.cancelled();
         tokio::pin!(cancelled);
         let result = tokio::select! {
@@ -425,7 +461,7 @@ impl Guard<'_> {
         tokio::select! {
             biased;
             () = &mut cancelled => true,
-            sent = send(message, live) => sent || !self.current(),
+            sent = send(message) => sent || !self.current(),
         }
     }
 }
@@ -451,20 +487,39 @@ impl AgentControl {
         self.worker_item_finished(tab).is_none().then_some(None)
     }
 
-    async fn finish_state(&self, tab: &ControlTab) -> Option<Value> {
-        let data = self
-            .state_data(tab, json!({"type":"get_state","brief":true}))
-            .await?;
-        (idle(&data) && data["backend"] == json!(tab.backend)).then_some(data)
+    pub(in crate::agentctl::service) fn begin_closing(&self, tab: &str) -> bool {
+        let inserted = {
+            let mut mem = self.mem();
+            mem.finish_pending.remove(tab);
+            mem.closing.insert(tab.to_owned())
+        };
+        self.arrived.notify_waiters();
+        inserted
     }
 
-    pub(super) async fn check_finish(
+    pub(in crate::agentctl::service) fn cancel_finish(&self, tab: &str) {
+        // Revoke the queued lane ticket synchronously. Even a close that is
+        // refused or a message settled before the next poll ends this check.
+        self.mem().finish_pending.remove(tab);
+        self.arrived.notify_waiters();
+    }
+
+    async fn finish_state(&self, tab: &ControlTab) -> Probe {
+        let read = self.state_data(tab, json!({"type":"get_state","brief":true}));
+        let data = tokio::time::timeout(Duration::from_millis(self.tuning.state_timeout_ms), read)
+            .await
+            .ok()
+            .flatten();
+        probe(tab, data)
+    }
+
+    pub(super) fn start_finish(
         &self,
         caller: &ControlTab,
         tab: &ControlTab,
         dispatch: &str,
+        key: &str,
         answer: &str,
-        messages: &[AgentMessage],
     ) -> bool {
         let Some(lane) = tab.lane_tab.as_deref().and_then(crate::sidecar::local_lane) else {
             return false;
@@ -472,51 +527,139 @@ impl AgentControl {
         let Some(item) = self.finish_assignment(tab) else {
             return false;
         };
-        let guard = Guard {
-            ctl: self,
-            caller,
-            tab,
-            dispatch,
-            arrivals: self.arrivals(&tab.tab_id),
-            item,
-        };
-        let Some(question) = question(messages, answer, guard.item.as_ref(), dispatch) else {
+        let ctl = self.clone();
+        let caller = caller.clone();
+        let tab = tab.clone();
+        let dispatch = dispatch.to_owned();
+        let answer = answer.to_owned();
+        let arrivals = self.arrivals(&tab.tab_id);
+        self.queue_finish(
+            caller.tab_id.clone(),
+            tab.tab_id.clone(),
+            key,
+            move |live| async move {
+                let guard = Guard {
+                    ctl: &ctl,
+                    caller: &caller,
+                    tab: &tab,
+                    dispatch: &dispatch,
+                    arrivals,
+                    item,
+                };
+                tokio::select! {
+                    biased;
+                    () = guard.cancelled() => true,
+                    result = guard.check(&lane, &answer, live) => result,
+                }
+            },
+        )
+    }
+
+    // Reserve before spawning. No transcript, probe, judge or prompt wait
+    // holds the opener's sweeping flag. False lets this turn report normally.
+    fn queue_finish<F: Future<Output = bool> + Send + 'static>(
+        &self,
+        caller: String,
+        tab: String,
+        key: &str,
+        check: impl FnOnce(watch::Receiver<()>) -> F + Send + 'static,
+    ) -> bool {
+        let (ticket, mut live) = watch::channel(());
+        {
+            let mut mem = self.mem();
+            if mem.finish_pending.contains_key(&tab) || mem.closing.contains(&tab) {
+                return true;
+            }
+            if mem
+                .finish_fallback
+                .get(&tab)
+                .is_some_and(|done| done == key)
+            {
+                return false;
+            }
+            mem.finish_pending.insert(tab.clone(), ticket);
+        }
+        let ctl = self.clone();
+        let key = key.to_owned();
+        tokio::spawn(async move {
+            let admission = live.clone();
+            let defer = tokio::select! {
+                biased;
+                _ = live.changed() => return,
+                result = check(admission) => result,
+            };
+            {
+                let mut mem = ctl.mem();
+                if live.has_changed().is_err() {
+                    return;
+                }
+                mem.finish_pending.remove(&tab);
+                if defer {
+                    return;
+                }
+                mem.finish_fallback.insert(tab, key);
+            }
+            ctl.resume_finish_reports(caller);
+        });
+        true
+    }
+}
+
+impl Guard<'_> {
+    async fn check(
+        &self,
+        lane: &crate::sidecar::LocalLane,
+        answer: &str,
+        live: watch::Receiver<()>,
+    ) -> bool {
+        let timeout = Duration::from_millis(self.ctl.tuning.state_timeout_ms);
+        let Ok(messages) =
+            tokio::time::timeout(timeout, self.ctl.transcript(self.tab, false)).await
+        else {
             return false;
         };
-        let Ok(target) = lane.turn_target().await else {
+        let Some(q) = question(&messages, answer, self.item.as_ref(), self.dispatch) else {
             return false;
         };
-        let Some(before) = self.finish_state(tab).await else {
-            return true;
+        let Ok(Ok(target)) = tokio::time::timeout(timeout, lane.turn_target()).await else {
+            return false;
         };
-        guard
-            .run(
-                question,
-                async |prompt, token| {
-                    let result = single_shot::finish_check(&lane, &before, prompt, token).await?;
-                    let after = self.finish_state(tab).await?;
-                    [
-                        "turnState",
-                        "sessionId",
-                        "messageCount",
-                        "accountId",
-                        "model",
-                    ]
-                    .iter()
-                    .all(|key| before[*key] == after[*key])
-                    .then_some(result)
-                },
-                async |message, live| {
-                    let command =
-                        LocalCommand::internal(json!({"type":"prompt","message":message}));
-                    target
-                        .while_live(live)
-                        .adapter_command(command, Duration::from_millis(self.tuning.prompt_ms))
-                        .await
-                        .is_ok_and(|response| response["success"] == true)
-                },
-            )
-            .await
+        let before = match self.ctl.finish_state(self.tab).await {
+            Probe::Active => return true,
+            Probe::Unavailable => return false,
+            Probe::Idle(data) => data,
+        };
+        self.run(
+            q,
+            async |prompt, token| single_shot::finish_check(lane, &before, prompt, token).await,
+            async |message| {
+                let after = match self.ctl.finish_state(self.tab).await {
+                    Probe::Active => return true,
+                    Probe::Unavailable => return false,
+                    Probe::Idle(data) => data,
+                };
+                if [
+                    "turnState",
+                    "sessionId",
+                    "messageCount",
+                    "accountId",
+                    "model",
+                ]
+                .iter()
+                .any(|key| before[*key] != after[*key])
+                    || !self.current()
+                {
+                    return true;
+                }
+                let command = LocalCommand::internal(json!({"type":"prompt","message":message}));
+                target
+                    .while_live(live)
+                    .adapter_command(command, Duration::from_millis(self.ctl.tuning.prompt_ms))
+                    .await
+                    .is_ok_and(|response| response["success"] == true)
+            },
+        )
+        .await
     }
 }
 
@@ -667,7 +810,7 @@ mod tests {
                     asks.set(asks.get() + 1);
                     Some(YES.to_owned())
                 },
-                async |message, _| {
+                async |message| {
                     assert!(message.contains("dispatch d1"));
                     assert!(!message.contains("Tests are still pending"));
                     sends.set(sends.get() + 1);
@@ -759,6 +902,7 @@ mod tests {
             "dispatch",
             "owed",
             "touch",
+            "closing",
             "stop",
             "close",
             "approval",
@@ -798,16 +942,22 @@ mod tests {
                             "dispatch" => {
                                 ctl.mailbox.dispatch("kid");
                             }
-                            "owed" => ctl.send_outbox.as_ref().unwrap().keep(OutboxSend::new(
-                                "mark".into(),
-                                Some(2),
-                                "kid-session".into(),
-                                None,
-                                "boss-session".into(),
-                                "new".into(),
-                                "new".into(),
-                                ctl.now(),
-                            )),
+                            "owed" => {
+                                ctl.send_outbox.as_ref().unwrap().keep(OutboxSend::new(
+                                    "mark".into(),
+                                    Some(2),
+                                    "kid-session".into(),
+                                    None,
+                                    "boss-session".into(),
+                                    "new".into(),
+                                    "new".into(),
+                                    ctl.now(),
+                                ));
+                                ctl.cancel_finish("kid");
+                            }
+                            "closing" => {
+                                assert!(ctl.begin_closing("kid"));
+                            }
                             "touch" => tab["userTouched"] = json!(true),
                             "stop" => tab["lastRun"]["stopReason"] = json!("aborted"),
                             "close" => {
@@ -831,7 +981,10 @@ mod tests {
                                 ctl.items_changed(false);
                             }
                         }
-                        if !matches!(event, "done" | "generation" | "criteria" | "arrival") {
+                        if !matches!(
+                            event,
+                            "done" | "generation" | "criteria" | "arrival" | "closing" | "owed"
+                        ) {
                             crate::ports::apply_state(ctl.host.port(), 2, &snapshot.to_string())
                                 .unwrap();
                         }
@@ -840,7 +993,7 @@ mod tests {
                         }
                         Some(yes)
                     },
-                    async |_, _| panic!("sent after {event}"),
+                    async |_| panic!("sent after {event}"),
                 );
                 let checked = tokio::time::timeout(Duration::from_secs(1), pending)
                     .await
@@ -874,7 +1027,7 @@ mod tests {
                 assert!(ctl.released("kid", None).is_none());
                 std::future::pending().await
             },
-            async |_, _| panic!("continued a released tab"),
+            async |_| panic!("continued a released tab"),
         );
         assert!(
             tokio::time::timeout(Duration::from_secs(1), pending)
@@ -920,39 +1073,150 @@ mod tests {
         assert!(question(&history, ANSWER, None, "d1").is_none());
     }
 
-    #[tokio::test]
-    async fn withdrawing_a_queued_turn_revokes_its_lane_ticket() {
-        let ctl = rig();
-        let state = ctl.host.state();
-        let g = guard(&ctl, &state);
-        let q = question(&messages(ANSWER), ANSWER, g.item.as_ref(), "d1").unwrap();
-        let mut ticket = None;
-        assert!(
-            g.run(
-                q,
-                async |_, _| Some(YES.into()),
-                async |_, live| {
-                    ticket = Some(live);
-                    ctl.arrive("kid");
+    #[tokio::test(start_paused = true)]
+    async fn closing_and_owed_cancel_the_background_ticket_even_if_already_cleared() {
+        for close in [true, false] {
+            let ctl = rig();
+            let (started, ticket) = tokio::sync::oneshot::channel();
+            let (stopped, dropped) = tokio::sync::oneshot::channel::<()>();
+            assert!(ctl.queue_finish(
+                "boss".into(),
+                "kid".into(),
+                "d1#1",
+                move |live| async move {
+                    let _stopped = stopped;
+                    started.send(live).unwrap();
                     std::future::pending().await
                 }
-            )
+            ));
+            let live = ticket.await.unwrap();
+            let notified = ctl.arrived.notified();
+            let now = tokio::time::Instant::now();
+            if close {
+                assert!(ctl.begin_closing("kid"));
+                ctl.mem().closing.remove("kid");
+            } else {
+                let outbox = ctl.send_outbox.as_ref().unwrap();
+                outbox.keep(OutboxSend::new(
+                    "new".into(),
+                    Some(2),
+                    "kid-session".into(),
+                    None,
+                    "boss".into(),
+                    "msg".into(),
+                    "msg".into(),
+                    ctl.now(),
+                ));
+                ctl.cancel_finish("kid");
+                outbox.settle("kid-session", None, "new");
+            }
+            assert!(live.has_changed().is_err());
+            tokio::time::timeout(Duration::from_secs(1), async {
+                notified.await;
+                assert!(dropped.await.is_err());
+            })
             .await
-        );
-        assert!(ticket.unwrap().has_changed().is_err());
+            .unwrap();
+            assert_eq!(now, tokio::time::Instant::now());
+            assert!(ctl.mem().finish_pending.is_empty());
+        }
     }
 
-    #[test]
-    fn admission_requires_a_quiet_lane() {
-        let mut data = json!({"isStreaming":false,"isCompacting":false,"queuedMessageCount":0,
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_check_does_not_hold_a_sibling_and_fallback_wakes_the_opener_once() {
+        use crate::agentctl::service::tests::play_main;
+        let mut snapshot = world();
+        let mut sibling = snapshot["tabs"][1].clone();
+        sibling["tabId"] = json!("other");
+        sibling["sessionPath"] = json!("other-session");
+        snapshot["tabs"].as_array_mut().unwrap().push(sibling);
+        snapshot["parents"]["other"] = json!({"callerTabId":"boss"});
+        snapshot["windowOf"] = json!({"boss":"w","kid":"w","other":"w"});
+        let (port, lines) = port_for(snapshot);
+        let (tx, mut mail) = tokio::sync::mpsc::unbounded_channel();
+        let _asked = play_main(port.clone(), lines, move |method, args| {
+            if method == "mail" {
+                tx.send(args["details"]["from"].clone()).unwrap();
+                return Ok(json!(true));
+            }
+            Ok(match args["command"]["type"].as_str() {
+                Some("get_state") => {
+                    json!({"success":true,"data":{"isStreaming":false,"isSettled":true}})
+                }
+                Some("get_last_assistant_text") => json!({"success":true,"data":{"text":ANSWER}}),
+                Some("get_transcript_page") => {
+                    json!({"success":true,"data":{"messages":[],"totalMessages":0}})
+                }
+                _ => Value::Null,
+            })
+        });
+        let ctl = AgentControl::new(
+            port,
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        ctl.mailbox.dispatch("kid");
+        ctl.mailbox.dispatch("other");
+        let (finish, waiting) = tokio::sync::oneshot::channel();
+        assert!(
+            ctl.queue_finish("boss".into(), "kid".into(), "d1#1", move |_| async move {
+                waiting.await.unwrap();
+                false
+            })
+        );
+        ctl.auto_close("boss").await.unwrap();
+        assert_eq!(mail.try_recv().unwrap(), "other");
+        assert!(!ctl.mem().sweeping.contains("boss"));
+        assert!(
+            ctl.queue_finish("boss".into(), "kid".into(), "d1#1", |_| async {
+                panic!("duplicate")
+            })
+        );
+        finish.send(()).unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), mail.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            "kid"
+        );
+        assert!(
+            !ctl.queue_finish("boss".into(), "kid".into(), "d1#1", |_| async {
+                panic!("repeat after fallback")
+            })
+        );
+        assert!(mail.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_positive_activity_defers_a_report_on_probe_failure() {
+        let ctl = rig();
+        let state = ctl.host.state();
+        let tab = &state.tabs[1];
+        let mut data = json!({"backend":tab.backend,"isStreaming":false,"isCompacting":false,"queuedMessageCount":0,
             "agentMessagesPending":false,"turnState":{"phase":"idle"}});
-        assert!(idle(&data));
+        assert!(matches!(probe(tab, Some(data.clone())), Probe::Idle(_)));
+        assert_eq!(probe(tab, None), Probe::Unavailable);
+        assert_eq!(
+            probe(tab, Some(json!({"backend":tab.backend}))),
+            Probe::Unavailable
+        );
+        let mut mismatch = data.clone();
+        mismatch["backend"] = json!({"kind":"omp"});
+        assert_eq!(probe(tab, Some(mismatch)), Probe::Unavailable);
+        assert_eq!(ctl.finish_state(tab).await, Probe::Unavailable);
         for key in ["isStreaming", "isCompacting", "agentMessagesPending"] {
             data[key] = json!(true);
-            assert!(!idle(&data));
+            assert_eq!(probe(tab, Some(data.clone())), Probe::Active);
             data[key] = json!(false);
         }
+        data["activeTool"] = json!({"name":"test"});
+        assert_eq!(probe(tab, Some(data.clone())), Probe::Active);
+        data["activeTool"] = Value::Null;
         data["turnState"]["phase"] = json!("awaiting_approval");
-        assert!(!idle(&data));
+        assert_eq!(probe(tab, Some(data)), Probe::Active);
     }
 }

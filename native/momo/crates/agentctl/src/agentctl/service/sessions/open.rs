@@ -1833,6 +1833,7 @@ impl AgentControl {
             }
             if let Some((outbox, entry)) = &kept {
                 outbox.try_keep(entry.clone()).map_err(Fail::Tool)?;
+                self.cancel_finish(tab_id);
             }
             if let Some(number) = dispatch_number {
                 self.mailbox.issue(tab_id, number as u64);

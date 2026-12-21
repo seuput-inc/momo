@@ -468,12 +468,42 @@ impl AgentControl {
         if caller.session_path.as_deref().is_none_or(str::is_empty) {
             return Ok(());
         }
-        if !self.mem().sweeping.insert(caller_tab_id.to_owned()) {
-            return Ok(());
+        {
+            let mut mem = self.mem();
+            if !mem.sweeping.insert(caller_tab_id.to_owned()) {
+                return Ok(());
+            }
+            if only.is_none() {
+                mem.finish_resweep.remove(caller_tab_id);
+            }
         }
         let swept = self.auto_close_pass(&caller, &tabs, only).await;
-        self.mem().sweeping.remove(caller_tab_id);
+        let again = {
+            let mut mem = self.mem();
+            mem.sweeping.remove(caller_tab_id);
+            mem.finish_resweep.remove(caller_tab_id)
+        };
+        if again {
+            self.resume_finish_reports(caller_tab_id.to_owned());
+        }
         swept
+    }
+
+    // A quick negative answer can arrive before its original pass releases
+    // sweeping. Coalesce those wakeups, then read fresh facts for every child.
+    fn resume_finish_reports(&self, caller: String) {
+        let ctl = self.clone();
+        {
+            let mut mem = ctl.mem();
+            if !mem.finish_resweep.insert(caller.clone()) || mem.sweeping.contains(&caller) {
+                return;
+            }
+        }
+        tokio::spawn(async move {
+            if let Err(e) = ctl.auto_close(&caller).await {
+                eprintln!("[auto-close] finish report: {}", e.message());
+            }
+        });
     }
 
     /// The tabs `opener_tab_id` opened, read as its tab goes (`released`), before that forgets them.
@@ -520,7 +550,7 @@ impl AgentControl {
                 || tab.user_touched
                 || tab.hidden
                 || !(tab.auto_closable || tab.agent_worker)
-                || !self.mem().closing.insert(child.clone())
+                || !self.begin_closing(&child)
             {
                 continue;
             }
@@ -1023,28 +1053,22 @@ impl AgentControl {
         if self.moved(tab) {
             return Ok(false);
         }
-        let report = facts.throwaway || verdict || report_answer;
-        let check = dispatch
-            .as_deref()
-            .filter(|_| finish_check::ambiguous(tab, facts, answer));
-        let messages = if report || check.is_some() {
-            let messages = self.transcript(tab, tab.status == TabStatus::Asleep).await;
-            if self.moved(tab) {
-                return Ok(false);
-            }
-            messages
-        } else {
-            Vec::new()
-        };
-        if let Some(id) = check
-            && self.check_finish(caller, tab, id, answer, &messages).await
+        if self.mem().finish_pending.contains_key(&tab.tab_id) {
+            return Ok(true);
+        }
+        if let Some(id) = dispatch.as_deref()
+            && finish_check::ambiguous(tab, facts, answer)
+            && self.start_finish(caller, tab, id, &dispatch_key, answer)
         {
-            // The worker continued or the original ending lost its authority.
             return Ok(true);
         }
         // An item needs the same dispatch receipt and worker event even without a Result line.
         // The bot still owns review and closure. This only records the end of the worker turn.
-        if report {
+        if facts.throwaway || verdict || report_answer {
+            let messages = self.transcript(tab, tab.status == TabStatus::Asleep).await;
+            if self.moved(tab) {
+                return Ok(false);
+            }
             let checks = turn_checks(&messages);
             self.report(
                 tab,
@@ -1523,7 +1547,7 @@ impl AgentControl {
             || self.moved_from(tab, |now| {
                 !now.looked && now.agent_worker && now.auto_closable == tab.auto_closable
             })
-            || !self.mem().closing.insert(tab.tab_id.clone())
+            || !self.begin_closing(&tab.tab_id)
         {
             return;
         }
@@ -1557,7 +1581,7 @@ impl AgentControl {
         ) {
             return Ok(());
         }
-        if !self.mem().closing.insert(tab.tab_id.clone()) {
+        if !self.begin_closing(&tab.tab_id) {
             return Ok(());
         }
         let done = self

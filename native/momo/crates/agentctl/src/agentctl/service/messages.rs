@@ -823,6 +823,7 @@ impl AgentControl {
                 made.attachments = Some(carried.set.clone());
             }
             kept.outbox.try_keep(made.clone()).map_err(Fail::Tool)?;
+            self.cancel_finish(&target.tab_id);
             entry = Some(made);
         }
         // The turn it ended before this dispatch is not this dispatch's ending: a pass that runs before the new turn
