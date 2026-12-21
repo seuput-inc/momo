@@ -9,6 +9,32 @@ import { A2uiSurfaceBody } from "../A2uiSurfaceBody";
 import { click, mounted, sessionOf } from "./views-test-kit";
 
 describe("A2UI containers", () => {
+	it("lets the root Card's table draw its own frame", async () => {
+		const session = sessionOf([
+			{ id: "root", component: "Card", child: "table" },
+			{ id: "table", component: "Table", columns: [{ key: "x", label: "X" }], rows: [{ x: "Value" }] },
+		]);
+		await mounted(session, true, document => {
+			expect(document.querySelector("[data-a2ui-surface] > [data-a2ui-table]")?.textContent).toContain("Value");
+			expect(document.querySelectorAll("[data-card]")).toHaveLength(1);
+		});
+	});
+
+	it.each(["Row", "List"])("keeps individual cards inside a root Card's %s", async component => {
+		const session = sessionOf([
+			{ id: "root", component: "Card", child: "items" },
+			{ id: "items", component, children: ["first", "second"] },
+			{ id: "first", component: "Card", child: "a" },
+			{ id: "second", component: "Card", child: "b" },
+			{ id: "a", component: "Text", text: "One" },
+			{ id: "b", component: "Text", text: "Two" },
+		]);
+		await mounted(session, false, document => {
+			expect([...document.querySelectorAll("[data-card]")].map(card => card.textContent)).toEqual(["One", "Two"]);
+			expect(document.querySelector("[data-a2ui-surface] > [data-card]")).toBeNull();
+		});
+	});
+
 	it("bounds the reach of a form and its adjacent Skip and gives both a full touch row", () => {
 		const css = readFileSync(new URL("./layout.css", import.meta.url), "utf8");
 		const reach = css.split(":is([data-a2ui-surface], [data-a2ui-skip]) {")[1]?.split("}")[0];

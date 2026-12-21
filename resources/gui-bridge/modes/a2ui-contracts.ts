@@ -30,7 +30,7 @@ export const A2UI_ANSWER_MAX_CHARS = 65_536;
  * (agentctl `service/a2ui.rs`, byte-equal; chats there also get it in their Tools section, `sidecar/bot_rules.rs`).
  */
 export const A2UI_USE_HINT =
-	"Use unprompted when clearer than prose. Show progress (Progress), figures (Stat), comparisons (Table), trends (Chart), summaries (Card), diagrams (Diagram), local media (Media), files (File), changes (Diff), 3D files (Model3D) or forms (ChoicePicker, TextField). In bot chats use this for status and lookups, momo_item for owner approvals.";
+	"Use unprompted when clearer than prose. Make Column, Row or the content root. Skip the outer Card. Use (Progress), (Stat), (Table), (Chart), (Diagram), (Media), (File), (Diff), (Model3D), (ChoicePicker, TextField) or grouped items (Card). In bot chats use this for status and lookups, momo_item for owner approvals.";
 
 /**
  * Whether a tool call name belongs to Momo's A2UI tool across all backends:

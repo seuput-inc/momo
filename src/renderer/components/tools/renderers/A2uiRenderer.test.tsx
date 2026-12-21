@@ -170,7 +170,11 @@ async function showReport(items: { id: string; component: string; [key: string]:
 		v({
 			updateComponents: {
 				surfaceId: "report",
-				components: [{ id: "root", component: "Row", children: items.map(item => item.id) }, ...items],
+				components: [
+					{ id: "root", component: "Card", child: "body" },
+					{ id: "body", component: "Row", children: items.map(item => item.id) },
+					...items,
+				],
 			},
 		}),
 	];
@@ -179,7 +183,9 @@ async function showReport(items: { id: string; component: string; [key: string]:
 		content: [{ type: "toolCall", id, name: "mcp__momo__momo_a2ui", arguments: { messages } }],
 		timestamp: 1,
 	};
-	return show([report], { live: true, pending: false }, id);
+	const card = await show([report], { live: true, pending: false }, id);
+	expect(card.querySelector("[data-a2ui-surface] > [data-a2ui-row]")).not.toBeNull();
+	return card;
 }
 
 it("reads an extensionless report image through the workspace for a path or file URL", async () => {

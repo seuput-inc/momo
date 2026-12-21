@@ -30,6 +30,7 @@ The design record is `docs/design/a2ui.md`; this file holds the rules a change m
 - **Bundle**: the engine, views and the dock row live in the lazy `A2uiRenderer` chunk; the phone's first screen carries only the row placement and one loader. `scripts/check-main-bundle.ts` refuses `lit` in any renderer asset and fails when no asset carries web_core (so the refusal saw the chunk).
 
 ### Inline visuals
+- Use Column, Row or the content itself as `root`. If a message wraps the surface in a root Card, `CardView` renders its child directly. Nested cards still frame individual items, including those in a Row or List.
 - Prefer `momo_a2ui` (`a2ui` in OMP) for charts, diagrams, media, files, diffs and 3D models. Keep `gui_visualize` for pages, versioned previews and custom HTML. Its definitions in `desktop_tools.json` and `src/shared/visualize-tool.json` agree.
 - `Diagram` takes literal Mermaid or SVG source through the chat's `MermaidBlock` or `SvgBlock`. Keep the sanitized image and lazy Mermaid import. Captions are text.
 - `Media.url` and `File.path` are literal local paths on the session host. Both validators and the views reject remote and parent paths after one decode (`a2ui-rich-contracts.ts`, `is_local_asset`). Keep workspace checks and stream lifetimes in `ChatMedia` and `FileCard`.

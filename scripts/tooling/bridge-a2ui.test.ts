@@ -394,6 +394,7 @@ describe("the tool description", () => {
 		const description = a2uiToolDescription();
 		expect(description).toContain(A2UI_USE_HINT);
 		expect(description).toContain("Prefer a2ui for structured visuals");
+		expect(A2UI_USE_HINT).toContain("Make Column, Row or the content root. Skip the outer Card.");
 		expect(description).toContain("gui_visualize for custom interactive HTML");
 		for (const name of [
 			"Progress",
