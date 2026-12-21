@@ -381,6 +381,7 @@ impl DirectSseParser {
                 .max(cache_read_tokens)
                 .saturating_add(output_tokens);
             let usage = TokenUsage {
+                model: None,
                 input_tokens,
                 output_tokens,
                 cache_read_tokens,
@@ -815,6 +816,7 @@ fn parse_openai_usage(usage: &Map<String, Value>) -> TokenUsage {
         .max(cache_read_tokens)
         .saturating_add(output_tokens);
     TokenUsage {
+        model: None,
         input_tokens,
         output_tokens,
         cache_read_tokens,
@@ -1006,6 +1008,7 @@ mod tests {
             events[5],
             AgentEvent::Usage {
                 usage: TokenUsage {
+                    model: None,
                     input_tokens: 80,
                     output_tokens: 33,
                     cache_read_tokens: 20,
@@ -1087,6 +1090,7 @@ mod tests {
             events[5],
             AgentEvent::Usage {
                 usage: TokenUsage {
+                    model: None,
                     input_tokens: 210,
                     output_tokens: 60,
                     cache_read_tokens: 50,

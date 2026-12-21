@@ -38,6 +38,8 @@ impl Sample {
             cached: self.cached,
             cost: cost.unwrap_or_default(),
             cost_known: cost.is_some(),
+            missing: u64::from(cost.is_none()),
+            provisional: false,
             duration: 0,
         })
     }
@@ -51,6 +53,10 @@ pub(crate) struct Totals {
     cost: f64,
     #[serde(default, rename = "costKnown")]
     cost_known: bool,
+    #[serde(default)]
+    missing: u64,
+    #[serde(skip)]
+    provisional: bool,
     duration: u64,
 }
 
@@ -60,6 +66,9 @@ impl Totals {
         self.prompt = self.prompt.saturating_add(other.prompt);
         self.cached = self.cached.saturating_add(other.cached);
         self.cost += other.cost;
+        self.missing += other.missing.max(u64::from(
+            other.tokens > 0 && !other.cost_known && other.cost == 0.,
+        ));
         // Older ledgers map both missing and free usage to zero.
         self.cost_known |= other.cost_known || self.cost > 0.;
         self.duration = self.duration.saturating_add(other.duration);
@@ -77,7 +86,7 @@ impl Coverage {
     // only after collecting all of this session's readings for the day.
     fn observe(&mut self, session: Totals) {
         self.known |= session.cost_known;
-        self.missing |= session.tokens > 0 && !session.cost_known;
+        self.missing |= session.missing > 0 || (session.tokens > 0 && !session.cost_known);
     }
 
     fn partial(&self) -> bool {
@@ -149,6 +158,8 @@ struct Record {
     history: Daily,
     #[serde(skip)]
     running: Option<u64>,
+    #[serde(skip)]
+    pending: Daily,
 }
 
 type Records = HashMap<String, Record>;
@@ -164,10 +175,23 @@ struct Book {
 
 impl Book {
     fn load(path: &Path) -> Self {
-        std::fs::read(path)
+        let mut book: Self = std::fs::read(path)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A new bill can arrive before the first read upgrades the old ledger.
+        for record in book
+            .bots
+            .values_mut()
+            .flat_map(|records| records.values_mut())
+        {
+            for day in record.live.values_mut() {
+                if day.tokens > 0 && !day.cost_known && day.cost == 0. {
+                    day.missing = day.missing.max(1);
+                }
+            }
+        }
+        book
     }
 
     fn save(&self, path: &Path) {
@@ -206,12 +230,30 @@ impl Book {
         record.first_live.get_or_insert(days.now);
         match event {
             Event::Start => {
+                if record.running.is_none() {
+                    record.pending.clear();
+                }
                 record.running.get_or_insert(days.now);
                 record.live.entry(days.today).or_default();
                 self.tabs.insert(owner.tab, (bot, owner.session));
             }
-            Event::Bill(usage) => record.live.entry(days.today).or_default().add(usage),
+            Event::Bill(usage) => {
+                if usage.provisional {
+                    record.pending.entry(days.today).or_default().add(usage);
+                } else if usage.tokens == 0 && usage.cost_known {
+                    // A separate result delta covers the streamed calls in this turn.
+                    for (day, pending) in record.pending.drain() {
+                        if let Some(live) = record.live.get_mut(&day) {
+                            live.cost = (live.cost - pending.cost).max(0.);
+                            live.missing = live.missing.saturating_sub(pending.missing);
+                            live.cost_known = true;
+                        }
+                    }
+                }
+                record.live.entry(days.today).or_default().add(usage);
+            }
             Event::End => {
+                record.pending.clear();
                 self.tabs.remove(&owner.tab);
                 if let Some(start) = record.running.take() {
                     for day in [days.yesterday, days.today] {
@@ -260,6 +302,7 @@ fn merge(records: &mut Records, mut samples: Vec<Sample>, days: Days, chats: &Ha
     // Journal tool activity and model calls can overlap. Merge intervals within
     // each session, then add independently running workers' execution times.
     samples.sort_unstable_by(|a, b| (&a.session, a.at).cmp(&(&b.session, b.at)));
+    let mut replay = HashMap::<(String, u64), Totals>::new();
     let mut prior = String::new();
     let mut end = 0;
     for sample in samples {
@@ -270,10 +313,23 @@ fn merge(records: &mut Records, mut samples: Vec<Sample>, days: Days, chats: &Ha
                 ..Default::default()
             });
         let cutoff = record.first_live.unwrap_or(days.now.saturating_add(1));
+        let bill = sample.bill();
+        let day = if sample.at < days.today {
+            days.yesterday
+        } else {
+            days.today
+        };
         if sample.at >= cutoff {
+            if let Some(bill) = bill
+                && record
+                    .live
+                    .get(&day)
+                    .is_some_and(|live| live.missing > 0 || (!live.cost_known && live.cost == 0.))
+            {
+                replay.entry((sample.session, day)).or_default().add(bill);
+            }
             continue;
         }
-        let bill = sample.bill();
         if prior != sample.session {
             prior = sample.session;
             end = 0;
@@ -282,11 +338,6 @@ fn merge(records: &mut Records, mut samples: Vec<Sample>, days: Days, chats: &Ha
         if sample.at >= days.yesterday
             && let Some(bill) = bill
         {
-            let day = if sample.at < days.today {
-                days.yesterday
-            } else {
-                days.today
-            };
             record.history.entry(day).or_default().add(bill);
         }
         if sample.duration > 0 {
@@ -298,6 +349,55 @@ fn merge(records: &mut Records, mut samples: Vec<Sample>, days: Days, chats: &Ha
                     record.history.entry(day).or_default().duration += duration;
                 }
             }
+        }
+    }
+    // Upgrade live totals too, without counting any call twice or losing
+    // duration/removed workers. A truncated journal cannot replace a day.
+    for ((session, day), priced) in replay {
+        if let Some(live) = records.get_mut(&session).and_then(|r| r.live.get_mut(&day))
+            && (live.tokens, live.prompt, live.cached)
+                == (priced.tokens, priced.prompt, priced.cached)
+            && priced.cost_known
+            && priced.cost >= live.cost
+        {
+            live.cost = priced.cost;
+            live.cost_known = true;
+            live.missing = priced.missing;
+        }
+    }
+}
+
+// Stock messages and the dashboard store uncached input, and can include
+// additional tokens in their own total. Preserve the latter independently.
+#[derive(Deserialize)]
+struct DashboardRow {
+    session: String,
+    at: u64,
+    duration: u64,
+    tokens: u64,
+    model: Option<String>,
+    input_tokens: u64,
+    output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+    cost: Option<f64>,
+}
+
+impl From<DashboardRow> for Sample {
+    fn from(row: DashboardRow) -> Self {
+        let usage = TokenUsage {
+            model: row.model,
+            input_tokens: row.input_tokens,
+            output_tokens: row.output_tokens,
+            cache_read_tokens: row.cache_read_tokens,
+            cache_write_tokens: row.cache_write_tokens,
+            cost_usd: row.cost,
+            ..Default::default()
+        };
+        Self {
+            tokens: row.tokens,
+            duration: row.duration,
+            ..Self::usage(&row.session, row.at, BackendId::Omp, &usage)
         }
     }
 }
@@ -323,8 +423,8 @@ async fn dashboard(sessions: Vec<String>, days: Days) -> Vec<Sample> {
         None
     };
     let sql = "SELECT session_file AS session,timestamp AS at,COALESCE(duration,0) AS duration,
-        total_tokens AS tokens,input_tokens+cache_read_tokens+cache_write_tokens AS prompt,
-        cache_read_tokens AS cached,cost_total AS cost FROM messages
+        total_tokens AS tokens,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,
+        CASE WHEN cost_unpriced = 1 AND cost_total = 0 THEN NULL ELSE cost_total END AS cost FROM messages
         WHERE session_file IN (SELECT value FROM json_each(?1)) AND timestamp>=?2 AND timestamp<?3";
     let line = json!({"botSql":sql,"sessions":sessions,"since":days.yesterday,"until":days.now+1})
         .to_string();
@@ -339,7 +439,9 @@ async fn dashboard(sessions: Vec<String>, days: Days) -> Vec<Sample> {
         };
         sender.send(page::Query { line, reply }).await.ok()?;
         let raw = rx.await.ok()?;
-        serde_json::from_slice(raw.get(page::RECORDS.len()..)?).ok()
+        let rows: Vec<DashboardRow> =
+            serde_json::from_slice(raw.get(page::RECORDS.len()..)?).ok()?;
+        Some(rows.into_iter().map(Sample::from).collect())
     };
     tokio::time::timeout(Duration::from_secs(2), read)
         .await
@@ -428,28 +530,28 @@ impl Event {
         if usage.is_empty() {
             return None;
         }
-        Sample::usage("", 0, backend, &usage).bill().map(Self::Bill)
+        let mut bill = Sample::usage("", now_ms(), backend, &usage).bill()?;
+        bill.provisional = usage.cost_usd.is_none();
+        Some(Self::Bill(bill))
     }
     pub fn message(msg: &Value) -> Option<Self> {
         if msg["role"] != "assistant" {
             return None;
         }
         let u = msg.get("usage")?;
-        let cached = u["cacheRead"].as_u64().unwrap_or(0);
-        let prompt =
-            u["input"].as_u64().unwrap_or(0) + cached + u["cacheWrite"].as_u64().unwrap_or(0);
-        let tokens = u["totalTokens"]
-            .as_u64()
-            .unwrap_or_else(|| prompt + u["output"].as_u64().unwrap_or(0));
-        Sample {
-            tokens,
-            prompt,
-            cached,
-            cost: u["cost"]["total"].as_f64(),
+        let usage = TokenUsage {
+            model: msg["model"].as_str().map(str::to_owned),
+            input_tokens: u["input"].as_u64().unwrap_or(0),
+            cache_read_tokens: u["cacheRead"].as_u64().unwrap_or(0),
+            cache_write_tokens: u["cacheWrite"].as_u64().unwrap_or(0),
+            output_tokens: u["output"].as_u64().unwrap_or(0),
+            cost_usd: u["cost"]["total"].as_f64(),
             ..Default::default()
-        }
-        .bill()
-        .map(Self::Bill)
+        };
+        let at = msg["timestamp"].as_u64().unwrap_or_else(now_ms);
+        let mut sample = Sample::usage("", at, BackendId::Omp, &usage);
+        sample.tokens = u["totalTokens"].as_u64().unwrap_or(sample.tokens);
+        sample.bill().map(Self::Bill)
     }
 }
 

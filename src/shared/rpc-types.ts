@@ -3215,6 +3215,9 @@ export interface SessionStats {
 	};
 	premiumRequests: number;
 	cost: number;
+	/** Native session coverage. Stock and older hosts provide only the amount. */
+	costKnown?: boolean;
+	costPartial?: boolean;
 	credits?: {
 		cost: number;
 		committedCost: number;

@@ -352,3 +352,176 @@ async fn bot_home_and_side_chat_recover_a_retired_item_and_ignore_other_bots() {
     );
     control.host.port().close();
 }
+
+#[test]
+fn subscription_cost_uses_uncached_input_and_preserves_provider_deltas() {
+    let bill = |kind, model: &str, input, cost: Option<f64>| {
+        let Some(Event::Bill(t)) = Event::usage(&json!({
+            "backend":BackendId::ProviderCli(kind),
+            "event":{"usage":{"model":model,"inputTokens":input,"cacheReadTokens":60000,
+                "outputTokens":10000,"costUsd":cost}}
+        })) else {
+            panic!("expected bill")
+        };
+        t.cost_known.then_some(t.cost)
+    };
+    use ProviderCliKind::*;
+    assert_eq!(
+        bill(Codex, "openai/gpt-5.4-2026-03-05", 100000, None),
+        Some(0.265)
+    );
+    assert_eq!(
+        bill(Antigravity, "gemini-3.1-pro", 40000, None),
+        Some(0.212)
+    );
+    assert_eq!(
+        bill(ClaudeCode, "claude-sonnet-4-6", 40000, None),
+        Some(0.288)
+    );
+    assert_eq!(
+        bill(ClaudeCode, "claude-sonnet-4-6", 40000, Some(0.1)),
+        Some(0.1)
+    );
+    assert_eq!(
+        bill(ClaudeCode, "claude-sonnet-4-6", 40000, Some(0.)),
+        Some(0.)
+    );
+    assert_eq!(bill(Antigravity, "gemini-helium", 40000, None), None);
+}
+
+#[test]
+fn streamed_estimates_are_replaced_only_for_the_settled_turn() {
+    let days = days();
+    let mut book = Book::default();
+    let observe =
+        |book: &mut Book, event| book.observe(owner("a"), event, days, "bot".into(), false);
+    let event = |usage| {
+        Event::usage(&json!({"backend":BackendId::ProviderCli(ProviderCliKind::ClaudeCode),"event":{"usage":usage}})).unwrap()
+    };
+    let call = || event(json!({"model":"claude-sonnet-4-6","inputTokens":10000}));
+    let today = |book: &Book| summary(&book.bots["bot"], days, days.today);
+    observe(&mut book, Event::Start);
+    observe(&mut book, call());
+    observe(&mut book, Event::End);
+    observe(&mut book, Event::Start);
+    observe(&mut book, call());
+    observe(
+        &mut book,
+        event(json!({"model":"unlisted","inputTokens":200})),
+    );
+    assert_eq!(today(&book)["costPartial"], true);
+    assert_eq!(today(&book)["cost"], 0.06);
+    observe(&mut book, event(json!({"costUsd":0.5})));
+    assert_eq!(today(&book)["cost"], 0.53);
+    assert_eq!(today(&book)["costPartial"], false);
+    assert_eq!(today(&book)["tokens"], 20200);
+}
+
+#[test]
+fn old_live_ledger_uses_journal_models_for_both_days_once() {
+    use crate::agent::{
+        AdapterRegistry, ConversationMessage,
+        backends::direct_api::ReplyMeta,
+        journal::{JournalEntry, JournalHeader, JournalStore},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bot-usage.json");
+    let store = JournalStore::new(dir.path().join("agent-journals"));
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let id = AdapterRegistry::journal_id(backend, "chat").unwrap();
+    let mut header = JournalHeader::new(&id, backend);
+    header.model = Some("gpt-5.4".into());
+    store.create_new(&header).unwrap();
+    let days = days();
+    let old = json!({"tokens":110000,"prompt":100000,"cached":60000,"duration":91,"cost":0,"costKnown":false});
+    std::fs::write(
+        &path,
+        json!({"bots":{"bot":{"chat":{"worker":false,"first_live":days.yesterday,"history":{},
+            "live":{(days.today.to_string()):old,(days.yesterday.to_string()):old}
+        }}}})
+        .to_string(),
+    )
+    .unwrap();
+    for (seq, day, model) in [
+        (1, days.yesterday, "gpt-5.4"),
+        (3, days.today, "gpt-6.3-astra"),
+    ] {
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Usage {
+                    seq,
+                    timestamp_ms: day + 1,
+                    usage: TokenUsage {
+                        input_tokens: 100000,
+                        cache_read_tokens: 60000,
+                        output_tokens: 10000,
+                        ..Default::default()
+                    },
+                },
+            )
+            .unwrap();
+        let mut message = ConversationMessage::assistant("answer");
+        message.reply = Some(Box::new(ReplyMeta {
+            model: Some(model.into()),
+            usage: serde_json::from_value(json!({"recorded":true,"input":40000})).unwrap(),
+            ..Default::default()
+        }));
+        store
+            .append_entry(
+                &id,
+                &JournalEntry::Message {
+                    seq: seq + 1,
+                    timestamp_ms: day + 2,
+                    message,
+                },
+            )
+            .unwrap();
+    }
+    let sessions = HashSet::from(["chat".to_owned()]);
+    for _ in 0..2 {
+        let mut book = Book::load(&path);
+        let records = book.bots.get_mut("bot").unwrap();
+        merge(
+            records,
+            journals::read(dir.path(), &sessions, days.yesterday, days.now),
+            days,
+            &sessions,
+        );
+        for (day, expected) in [(days.yesterday, 0.265), (days.today, 0.744)] {
+            let result = summary(records, days, day);
+            assert_eq!(result["cost"], expected);
+            assert_eq!(result["tokens"], 110000);
+            assert_eq!(result["durationMs"], 91);
+            assert_eq!(result["costKnown"], true);
+            assert_eq!(result["costPartial"], false);
+        }
+        book.save(&path);
+    }
+    let restored = store.catalog_mail(&id).unwrap();
+    assert_eq!(restored.usage_records.len(), 2);
+    assert_eq!(restored.usage_records[1].cost_usd, Some(0.744));
+}
+
+#[test]
+fn dashboard_and_live_stock_messages_keep_explicit_zero_and_agree_on_missing_cost() {
+    for (price, expected) in [(None, 0.265), (Some(0.), 0.), (Some(0.8), 0.8)] {
+        let row: DashboardRow = serde_json::from_value(json!({
+            "at":1,"duration":3,"session":"stock","tokens":110000,
+            "model":"gpt-5.4","input_tokens":40000,"output_tokens":10000,
+            "cache_read_tokens":60000,"cache_write_tokens":0,"cost":price
+        }))
+        .unwrap();
+        let sample = Sample::from(row);
+        let Some(Event::Bill(bill)) = Event::message(&json!({
+            "role":"assistant","model":"gpt-5.4","usage":{
+                "input":40000,"output":10000,"cacheRead":60000,"cost":{"total":price}
+            }
+        })) else {
+            panic!("stock bill")
+        };
+        assert_eq!(sample.cost, Some(expected));
+        assert_eq!(bill.cost, expected);
+        assert_eq!(sample.tokens, bill.tokens);
+    }
+}

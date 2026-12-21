@@ -92,13 +92,7 @@ impl ContextUsageTracker {
             .cumulative
             .reasoning_tokens
             .saturating_add(usage.reasoning_tokens);
-        if let Some(cost) = usage.cost_usd
-            && cost.is_finite()
-            && cost > 0.0
-        {
-            self.cumulative.cost_usd = Some(self.cumulative.cost_usd.unwrap_or(0.0) + cost);
-        }
-
+        // Monetary totals are settled by the lane, including late provider deltas.
         self.reading.observe(usage);
 
         if total_tokens(backend, usage) > 0 {

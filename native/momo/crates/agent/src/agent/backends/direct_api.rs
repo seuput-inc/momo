@@ -3250,6 +3250,8 @@ impl AgentAdapter for DirectApiAdapter {
                                 }
                                 AgentEvent::TextDelta { text: delta, .. } => text.push_str(delta),
                                 AgentEvent::Usage { usage: value } if !value.is_empty() => {
+                                    value.model =
+                                        reported_model.clone().or_else(|| requested_model.clone());
                                     usage.push(value.clone())
                                 }
                                 AgentEvent::ToolCallStarted { call_id, name, .. } => {
@@ -3375,7 +3377,12 @@ impl AgentAdapter for DirectApiAdapter {
                     } else {
                         None
                     };
-                    let usage = outcome.usage;
+                    let mut usage = outcome.usage;
+                    for reading in &mut usage {
+                        if reading.model.is_none() {
+                            reading.model.clone_from(&reply_model);
+                        }
+                    }
                     let written = if reply.is_some() || !usage.is_empty() {
                         runtime_bg
                             .journal(move |rt| rt.record_step(reply, &usage, false, None))

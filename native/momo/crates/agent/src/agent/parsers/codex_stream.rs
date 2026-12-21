@@ -933,6 +933,7 @@ fn parse_codex_usage(usage: &Map<String, Value>) -> TokenUsage {
         .max(cache_read_tokens)
         .saturating_add(output_tokens);
     TokenUsage {
+        model: None,
         input_tokens,
         output_tokens,
         cache_read_tokens,

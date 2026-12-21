@@ -11,7 +11,7 @@ import { MessageSquare, RefreshCw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import type { SessionStats } from "../../../shared/rpc-types";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
-import { basename, formatTokens, formatUsd, uiLocale } from "../../lib/format";
+import { basename, formatTokens, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useTabRpc } from "../../lib/tab-rpc";
 import { useMessagesStore } from "../../stores/messages";
@@ -28,6 +28,7 @@ import {
 	SessionTitle,
 	SkeletonRows,
 } from "../common";
+import { sessionCost } from "../layout/session-metrics";
 import { MetricCard, MetricGrid } from "../stats/shared";
 import { AdvisorInsights } from "./AdvisorInsights";
 import { ContextBreakdown } from "./ContextBreakdown";
@@ -207,7 +208,7 @@ export function SessionInsights() {
 						})}
 						value={formatTokens(totalTokens)}
 					/>
-					<MetricCard label={t("usage.cost")} value={formatUsd(history?.cost ?? stats.cost)} />
+					<MetricCard label={t("usage.cost")} value={sessionCost(history ?? stats)} />
 					<MetricCard
 						label={t("sessionInfo.section.messages")}
 						sub={t("insights.session.turns", { user: stats.userMessages, assistant: stats.assistantMessages })}
@@ -227,7 +228,10 @@ export function SessionInsights() {
 			{history && <p className="mt-3 text-sc-md text-(--sc-text-muted)">{t("sessionInfo.scope")}</p>}
 
 			<ModelUsage stats={stats} />
-			<AdvisorInsights refreshKey={`${trigger}:${refreshKey}`} sessionCost={history?.cost ?? stats.cost} />
+			<AdvisorInsights
+				refreshKey={`${trigger}:${refreshKey}`}
+				sessionCost={history?.cost ?? (stats.costKnown === false || stats.costPartial ? null : stats.cost)}
+			/>
 
 			<SectionLabel className="mt-8 mb-3 first:mt-0" size="title">
 				{t("sessionInfo.contextWindow")}
@@ -259,7 +263,7 @@ export function SessionInsights() {
 								...(stats.premiumRequests > 0
 									? [{ label: t("sessionInfo.premiumRequests"), value: String(stats.premiumRequests) }]
 									: []),
-								{ label: t("sessionInfo.cost"), value: formatUsd(stats.cost) },
+								{ label: t("sessionInfo.cost"), value: sessionCost(stats) },
 								{ label: t("sessionInfo.toolResults"), value: String(stats.toolResults) },
 								...(history?.compactions !== undefined
 									? [{ label: t("sessionInfo.compactions"), value: String(history.compactions) }]

@@ -1982,6 +1982,7 @@ fn parse_antigravity_usage(obj: &Map<String, Value>) -> TokenUsage {
             .or_else(|| obj.get("cachedWriteTokens")),
     );
     TokenUsage {
+        model: None,
         input_tokens,
         output_tokens,
         cache_read_tokens,
@@ -6225,6 +6226,7 @@ mod tests {
         assert_eq!(
             usages(&resumed),
             [&TokenUsage {
+                model: None,
                 input_tokens: 2307,
                 output_tokens: 52,
                 cache_read_tokens: 17369,

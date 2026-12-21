@@ -2184,7 +2184,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/omp-stats/db",
 			"@oh-my-pi/omp-stats/aggregator",
 			"@oh-my-pi/omp-stats/live",
-			"messages.session_file, timestamp, duration, total_tokens, input_tokens, cache_read_tokens, cache_write_tokens, cost_total",
+			"messages.session_file, timestamp, duration, model, total_tokens, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_total, cost_unpriced",
 			"@oh-my-pi/pi-coding-agent/judgment/standalone",
 			"@oh-my-pi/pi-catalog/provider-models",
 			"openStandaloneJudge",
@@ -2767,5 +2767,24 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-catalog/wire/codex",
 		],
 		tests: ["native/momo/crates/agent/src/agent/image_http.rs"],
+	},
+	{
+		id: "C23",
+		area: "copy",
+		contract: "internal",
+		disposition: {
+			kind: "registered",
+			reason:
+				"Native CLI and API sessions can run without omp. The synchronous ledger also prices historical usage offline.",
+		},
+		summary:
+			"API token cards generated from stock pi-catalog/models and native pricing following calculateUsageCost.",
+		files: [
+			"scripts/omp-bump/api-prices.ts",
+			"native/momo/crates/agent/src/agent/api-prices.json",
+			"native/momo/crates/agent/src/agent/message_usage/pricing.rs",
+		],
+		stock: ["@oh-my-pi/pi-catalog/models", "getBundledModels", "getModelPricingStatus", "calculateUsageCost"],
+		tests: ["scripts/tooling/api-prices-stock.test.ts", "native/momo/crates/core/src/stats/bot/tests.rs"],
 	},
 ];

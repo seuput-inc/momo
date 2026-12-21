@@ -32,6 +32,7 @@ const stats = {
 	assistantMessages: 7,
 	tokens: { total: 381_700 },
 	cost: 1.84,
+	costPartial: true,
 } as unknown as SessionStats;
 
 let container: InstanceType<typeof HTMLElement>;
@@ -81,8 +82,8 @@ describe("ModelUsage", () => {
 
 		const rows = Array.from(container.querySelectorAll("[data-model-usage] > li")).map(row => row.textContent ?? "");
 		expect(rows).toHaveLength(2);
-		expect(rows.some(row => row.startsWith("Main agent"))).toBe(true);
-		expect(rows.some(row => row.startsWith("Subagents: 2"))).toBe(true);
+		expect(rows.find(row => row.startsWith("Main agent"))).toContain("~$1.84");
+		expect(rows.find(row => row.startsWith("Subagents: 2"))).toContain("$2.10");
 		expect(rows.every(row => row.includes("claude-sonnet-5-5") && !row.includes("anthropic/"))).toBe(true);
 	});
 });

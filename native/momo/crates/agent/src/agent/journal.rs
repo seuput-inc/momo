@@ -1800,7 +1800,20 @@ impl JournalStore {
             context_reading: state.context_reading(),
             mail,
             mail_positions: state.mail_positions.clone(),
-            usage_records: state.usage_records.clone(),
+            usage_records: {
+                let mut records = state.usage_records.clone();
+                if let Some(backend) = state.backend {
+                    records.extend(
+                        index
+                            .progress
+                            .billing
+                            .clone()
+                            .drain(backend)
+                            .map(|(_, usage)| usage),
+                    );
+                }
+                records
+            },
         })
     }
 
@@ -2321,6 +2334,9 @@ fn apply_entry(
         JournalEntry::Header(header) => {
             snapshot.backend = Some(header.backend);
             snapshot.cwd = header.cwd;
+            if replay == Replay::State {
+                progress.billing.header(header.model.clone());
+            }
             snapshot.model = header.model;
             snapshot.system_prompt = header.system_prompt;
             snapshot.created_at_ms = Some(header.created_at_ms);
@@ -2353,6 +2369,12 @@ fn apply_entry(
                     }
                 }
             }
+            if replay == Replay::State
+                && message.role == ConversationRole::Assistant
+                && let (Some(backend), Some(reply)) = (snapshot.backend, message.reply.as_deref())
+            {
+                progress.billing.reply(backend, timestamp_ms, reply);
+            }
             if replay != Replay::State {
                 snapshot.messages.push(message);
                 snapshot.message_timestamps.push(timestamp_ms);
@@ -2366,7 +2388,13 @@ fn apply_entry(
             snapshot.usage_timestamps.push(timestamp_ms);
             snapshot.last_seq = snapshot.last_seq.max(seq);
             accumulate_usage(&mut snapshot.total_usage, &usage);
-            snapshot.usage_records.push(usage);
+            if replay == Replay::State
+                && let Some(backend) = snapshot.backend
+            {
+                progress.billing.push(backend, timestamp_ms, usage);
+            } else {
+                snapshot.usage_records.push(usage);
+            }
         }
         JournalEntry::Metadata {
             seq, key, value, ..
@@ -2404,6 +2432,17 @@ fn apply_entry(
             }
         }
         JournalEntry::Checkpoint { seq, turn, .. } => {
+            if replay == Replay::State
+                && let Some(backend) = snapshot.backend
+                && matches!(
+                    turn,
+                    Some(TurnCheckpoint::InputAccepted { .. } | TurnCheckpoint::Finished { .. })
+                )
+            {
+                snapshot
+                    .usage_records
+                    .extend(progress.billing.drain(backend).map(|(_, usage)| usage));
+            }
             snapshot.last_seq = snapshot.last_seq.max(seq);
             match turn {
                 None => {}
@@ -3248,7 +3287,12 @@ impl CliTranscriptJournal {
                 if self.store.is_some() && (fields.is_some() || usage.cost_usd == Some(0.0)) {
                     // The projection below describes the latest call for the context panel.
                     // Accounting must survive even when the call produces no assistant text.
-                    self.calls.push((now_unix_ms(), usage.clone()));
+                    let mut reading = usage.clone();
+                    if reading.model.is_none() {
+                        reading.model =
+                            self.next_reply.model.clone().or_else(|| self.model.clone());
+                    }
+                    self.calls.push((now_unix_ms(), reading));
                 }
                 if let Some(fields) = fields {
                     // A final cost event can follow the last tool result.
@@ -5037,6 +5081,23 @@ mod tests {
             .load(&cli_journal_id(crash_backend(), CRASH_NATIVE_ID))
             .unwrap();
         assert_eq!(snapshot.usage_records.len(), 3);
+        assert!(
+            snapshot
+                .usage_records
+                .iter()
+                .all(|u| u.model.as_deref() == Some("claude-sonnet-4-6"))
+        );
+        let restored = store
+            .catalog_mail(&cli_journal_id(crash_backend(), CRASH_NATIVE_ID))
+            .unwrap();
+        assert_eq!(
+            restored
+                .usage_records
+                .iter()
+                .filter_map(|u| u.cost_usd)
+                .sum::<f64>(),
+            0.25
+        );
         assert_eq!(snapshot.total_usage.output_tokens, 84);
         assert_eq!(snapshot.total_usage.cost_usd, Some(0.25));
         assert_eq!(

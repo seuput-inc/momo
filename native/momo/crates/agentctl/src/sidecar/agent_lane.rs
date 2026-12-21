@@ -2361,6 +2361,10 @@ pub(super) struct AgentBackend {
     pub(super) session_tokens: u64,
     output_rate: super::OutputRate,
     pub(super) session_cost_usd: f64,
+    priced: bool,
+    missing_prices: u64,
+    provisional_cost: f64,
+    provisional_missing: u64,
     /// Per-session context usage, runtime context window, and cumulative token breakdown (`context.rs`).
     context_usage: context::ContextUsageTracker,
     /// Frames a command produced besides its answer (the approval cards a Stop closed): the lane sends them right
@@ -2588,6 +2592,10 @@ impl AgentBackend {
             session_tokens: 0,
             output_rate: Default::default(),
             session_cost_usd: 0.0,
+            priced: false,
+            missing_prices: 0,
+            provisional_cost: 0.,
+            provisional_missing: 0,
             context_usage: context::ContextUsageTracker::default(),
             outbox: Vec::new(),
         }
@@ -3603,18 +3611,46 @@ impl AgentBackend {
         self.session_tokens = self
             .session_tokens
             .saturating_add(context::total_tokens(self.backend, usage));
-        if let Some(cost) = usage.cost_usd
-            && cost.is_finite()
-            && cost > 0.0
-        {
+        if let Some(cost) = usage.cost_usd.filter(|c| c.is_finite() && *c >= 0.) {
             self.session_cost_usd += cost;
+            self.priced = true;
+        } else if context::total_tokens(self.backend, usage) > 0 {
+            self.missing_prices += 1;
         }
         self.context_usage.observe(self.backend, usage);
     }
 
+    pub(super) fn usage_model(&self) -> Option<&str> {
+        self.transcript
+            .model
+            .as_deref()
+            .and_then(concrete_model)
+            .or_else(|| self.model.as_deref().and_then(concrete_model))
+    }
+
     fn record_usage(&mut self, usage: &crate::agent::types::TokenUsage) {
-        self.record_usage_stats(usage);
-        if let Some(msg_usage) = context::message_usage_json(self.backend, usage) {
+        let mut reading = usage.clone();
+        if reading.model.is_none() {
+            reading.model = self.usage_model().map(str::to_owned);
+        }
+        reading.cost_usd = crate::agent::message_usage::cost_usd(
+            self.backend,
+            &reading,
+            momo_base::clock::now_ms(),
+        );
+        if context::total_tokens(self.backend, usage) > 0 {
+            if usage.cost_usd.is_none() {
+                self.provisional_cost += reading.cost_usd.unwrap_or_default();
+                self.provisional_missing += u64::from(reading.cost_usd.is_none());
+            }
+        } else if reading.cost_usd.is_some() {
+            // Claude streams tokens first, then settles the turn with one cost-only delta.
+            self.session_cost_usd =
+                (self.session_cost_usd - std::mem::take(&mut self.provisional_cost)).max(0.);
+            self.missing_prices -= std::mem::take(&mut self.provisional_missing);
+        }
+        self.record_usage_stats(&reading);
+        if let Some(msg_usage) = context::message_usage_json(self.backend, &reading) {
             self.transcript.record_step_usage(msg_usage);
         }
     }
@@ -3776,6 +3812,8 @@ impl AgentBackend {
     /// (their requests answered as cancelled) and a compaction it ran ends unconfirmed, so no window keeps a dead
     /// card or a compaction row, and the pool no longer counts the tab busy compacting.
     fn follow_turn(&mut self, turn_gen: u64, turn_id: Option<String>, now: u64) -> Vec<Value> {
+        self.provisional_cost = 0.;
+        self.provisional_missing = 0;
         // ACP may open the transcript only when its first complete tool arrives.
         self.output_rate.boundary("agent_start", now);
         let was_compacting = self.turn_observer.begin_turn(Some(turn_gen), turn_id);
@@ -6630,6 +6668,8 @@ impl AgentBackend {
                     },
                     "premiumRequests": 0,
                     "cost": self.session_cost_usd,
+                    "costKnown": self.priced,
+                    "costPartial": self.priced && self.missing_prices > 0,
                 });
                 if let Some(usage) = snapshot.context_usage_json() {
                     data["contextUsage"] = usage;
@@ -7155,6 +7195,10 @@ impl AgentBackend {
         self.session_tokens = 0;
         self.output_rate = Default::default();
         self.session_cost_usd = 0.0;
+        self.priced = false;
+        self.missing_prices = 0;
+        self.provisional_cost = 0.;
+        self.provisional_missing = 0;
         self.context_usage.clear();
         Ok(())
     }
@@ -15861,6 +15905,38 @@ the task"
     }
 
     #[test]
+    fn billing_lane_prices_streamed_tokens_until_the_provider_settles() {
+        use crate::agent::{ProviderCliKind, TokenUsage};
+        let mut lane = AgentBackend::new(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            None,
+            None,
+            None,
+        );
+        lane.model = Some("claude-sonnet-4-6".into());
+        let call = TokenUsage {
+            input_tokens: 10000,
+            ..Default::default()
+        };
+        lane.record_usage(&call);
+        assert_eq!(lane.session_cost_usd, 0.03);
+        lane.begin_turn(None);
+        lane.record_usage(&call);
+        lane.record_usage(&TokenUsage {
+            model: Some("unknown".into()),
+            ..call
+        });
+        assert_eq!(lane.missing_prices, 1);
+        lane.record_usage(&TokenUsage {
+            cost_usd: Some(0.5),
+            ..Default::default()
+        });
+        assert_eq!(lane.session_cost_usd, 0.53);
+        assert_eq!(lane.missing_prices, 0);
+        assert_eq!(lane.session_tokens, 30000);
+    }
+
+    #[test]
     fn billing_lane_adds_only_deltas_and_keeps_equal_direct_api_charges() {
         use crate::agent::{ClaudeStreamParser, DirectApiProvider, ProviderCliKind, TokenUsage};
 
@@ -16063,6 +16139,7 @@ the task"
         agy.translate_current(
             &AgentEvent::Usage {
                 usage: TokenUsage {
+                    model: None,
                     input_tokens: 23_524,
                     output_tokens: 445,
                     cache_read_tokens: 33_769,
@@ -16197,6 +16274,7 @@ the task"
             None,
         );
         claude.record_usage(&TokenUsage {
+            model: None,
             input_tokens: 4,
             output_tokens: 207,
             cache_read_tokens: 35_895,
@@ -16228,6 +16306,7 @@ the task"
             None,
         );
         codex.record_usage(&TokenUsage {
+            model: None,
             input_tokens: 12_000,
             output_tokens: 300,
             cache_read_tokens: 8_000,
@@ -16261,6 +16340,7 @@ the task"
             None,
         );
         direct_anth.record_usage(&TokenUsage {
+            model: None,
             input_tokens: 800,
             output_tokens: 200,
             cache_read_tokens: 4_000,
@@ -16281,6 +16361,7 @@ the task"
             None,
         );
         direct_custom.record_usage(&TokenUsage {
+            model: None,
             input_tokens: 1_500,
             output_tokens: 100,
             cache_read_tokens: 0,
