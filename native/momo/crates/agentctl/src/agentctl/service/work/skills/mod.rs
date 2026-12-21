@@ -674,21 +674,16 @@ impl Store {
         let revision = history.revision(next, action, Some(now), reason.clone())?;
         history.stage(revision);
         self.save(key, history)?;
-        if old.is_none() && guard.is_some_and(|(_, check)| !check()) {
-            return fail("The skill session or destination changed.");
-        }
-        let written = if let Some((control, check)) = guard
-            && old.is_some()
-        {
+        let written = if let Some((control, check)) = guard {
             let stamp = history.modified();
-            let still = || {
+            bot_files::replace_text_guarded(folder, rel, old, next, &|| {
                 check()
                     && history.fresh(control)
                     && (action != "auto_rollback" || history.can_revert(control))
-                    && stamp.is_some_and(|time| modified(folder, rel).ok() == Some(time))
+                    && (old.is_none()
+                        || stamp.is_some_and(|time| modified(folder, rel).ok() == Some(time)))
                     && self.staged(key, history)
-            };
-            guarded_write(folder, rel, old, next, &still)?
+            })?
         } else {
             bot_files::replace_text(folder, rel, old, next)?
         };
@@ -722,33 +717,4 @@ struct Change<'a> {
     action: &'a str,
     now: u64,
     reason: Option<String>,
-}
-
-// Keep the file's current permissions, as in bot_files::replace_text. This
-// writer also has to validate the journal and session on every rename retry.
-fn guarded_write(
-    folder: &Path,
-    rel: &str,
-    old: Option<&str>,
-    next: &str,
-    guard: &dyn Fn() -> bool,
-) -> R<bool> {
-    let path = bot_files::inside(folder, rel)?;
-    #[cfg(unix)]
-    let mode = {
-        use std::os::unix::fs::PermissionsExt;
-        Some(
-            fs::symlink_metadata(&path)
-                .map_err(|e| Fail::other(e.to_string()))?
-                .permissions()
-                .mode()
-                & 0o7777,
-        )
-    };
-    #[cfg(not(unix))]
-    let mode = None;
-    crate::disk::tree::write_atomic_if(&path, next.as_bytes(), mode, 0o777, &|| {
-        guard() && matches!(bot_files::read_text(folder, rel), Ok(now) if now.as_deref() == old)
-    })
-    .or_else(|fault| fail(format!("Could not write {rel}: {}", fault.message)))
 }
