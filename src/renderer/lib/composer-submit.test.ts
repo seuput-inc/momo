@@ -174,6 +174,48 @@ describe("planComposerSubmit", () => {
 		subcommands: [{ name: "soft" }, { name: "remote" }, { name: "snapcompact" }, { name: "handoff" }],
 	};
 
+	it("keeps attachment text out of local commands and stock compaction arguments", async () => {
+		const omp = installMockOmp();
+		const plan = (message: string, commands: AvailableCommand[] = [], isStreaming = false) =>
+			planComposerSubmit({ message, promptMessage: `${message}\n@report.pdf`, images: [], commands, isStreaming });
+		expect(plan("/clear").kind).toBe("clear");
+		expect(plan("/clear", [], true).kind).toBe("blocked");
+		expect(plan("/new", [], true).kind).toBe("blocked");
+		expect(plan("/btw question").kind).toBe("handled");
+		expect(useUiStore.getState().btwRequest).toBe("question");
+		expect(plan("/mcp enable foo").kind).toBe("handled");
+		expect(omp.rpc.mcpAction).toHaveBeenCalledExactlyOnceWith("foo", "enable");
+		for (const message of ["/compact", "/compact keep decisions", "/compact soft"]) {
+			const submit = plan(message, [compactCommand]);
+			if (submit.kind !== "send") throw new Error("expected send");
+			expect(submit.usesFiles).toBe(false);
+			await submit.request();
+		}
+		expect(omp.rpc.compact).toHaveBeenNthCalledWith(1, undefined);
+		expect(omp.rpc.compact).toHaveBeenNthCalledWith(2, "keep decisions");
+		expect(omp.rpc.prompt).toHaveBeenCalledExactlyOnceWith("/compact soft", []);
+	});
+
+	it.each(["/new", "/clear extra", "/mcp resources"])("keeps files out of stock command %s", async message => {
+		const omp = installMockOmp();
+		const promptMessage = `${message}\n@report.pdf`;
+		const submit = planComposerSubmit({ message, promptMessage, images: [], isStreaming: false, commands: [] });
+		if (submit.kind !== "send") throw new Error("expected send");
+		expect(submit.usesFiles).toBe(false);
+		await submit.request();
+		expect(omp.rpc.prompt).toHaveBeenCalledExactlyOnceWith(message, []);
+	});
+
+	it.each(["/plan", "/review changes"])("keeps files in the model prompt for %s", async message => {
+		const omp = installMockOmp();
+		const promptMessage = `${message}\n@report.pdf`;
+		const submit = planComposerSubmit({ message, promptMessage, images: [], isStreaming: false, commands: [] });
+		if (submit.kind !== "send") throw new Error("expected send");
+		expect(submit.usesFiles).toBe(true);
+		await submit.request();
+		expect(omp.rpc.prompt).toHaveBeenCalledExactlyOnceWith(promptMessage, []);
+	});
+
 	it("sends /compact <focus> through the compact RPC with the focus as its instructions", async () => {
 		const omp = installMockOmp();
 		const submit = planComposerSubmit({

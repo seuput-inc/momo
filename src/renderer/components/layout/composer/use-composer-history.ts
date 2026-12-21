@@ -4,6 +4,7 @@
  */
 import { useEffect, useRef } from "react";
 import { historyDraft, historyImages, rememberHistoryImages } from "../../../lib/history-images";
+import { parseComposerMode } from "../../../lib/input-modes";
 import { expandPasteMarkers } from "../../../lib/paste-blobs";
 import type { TabRpc } from "../../../lib/tab-rpc";
 import { type DraftFile, type DraftPictureSlot, useComposerStore } from "../../../stores/composer";
@@ -113,8 +114,9 @@ export function useComposerHistory({
 		},
 		record: text => {
 			const body = expandPasteMarkers(text);
-			const prompt = withDraftFiles(body, files);
-			if (files.length) rememberHistoryImages(prompt, [], files, body);
+			const attachments = parseComposerMode(text.trim()) ? [] : files;
+			const prompt = withDraftFiles(body, attachments);
+			if (attachments.length) rememberHistoryImages(prompt, [], attachments, body);
 			useInputHistoryStore.getState().record(prompt, cwd, rpc, device);
 		},
 	};

@@ -300,6 +300,7 @@ afterEach(async () => {
 	useFirstRunStore.getState().reset();
 	useToastStore.setState({ toasts: [], heldSince: null });
 	useUiStore.setState({
+		btwRequest: null,
 		panelTab: "diff",
 		branchPickerOpen: false,
 		modesOpen: false,
@@ -2189,6 +2190,73 @@ describe("InputArea composer keys", () => {
 		await pressKey({ key: "Enter" });
 		await flush();
 		expect(prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["/clear", "/compact", "/btw a question", "/mcp enable foo"])(
+		"runs %s without consuming or recording the file chip",
+		async command => {
+			await mountIdle();
+			const clearContext = vi.fn(async () => ok({ droppedCount: 1 }));
+			const compact = vi.fn(async () => ok());
+			const mcpAction = vi.fn(async () => ok());
+			Object.assign(window.omp.rpc, { clearContext, compact, mcpAction });
+			await act(async () => useComposerStore.getState().setFiles(["report.pdf"]));
+			await typeInto(findTextarea(), command);
+			await pressEnter(findTextarea());
+			await flush();
+			expect(prompt).not.toHaveBeenCalled();
+			expect(steer).not.toHaveBeenCalled();
+			if (command === "/clear") expect(clearContext).toHaveBeenCalledExactlyOnceWith();
+			if (command === "/compact") expect(compact).toHaveBeenCalledExactlyOnceWith(undefined);
+			if (command.startsWith("/mcp")) expect(mcpAction).toHaveBeenCalledExactlyOnceWith("foo", "enable");
+			if (command.startsWith("/btw")) expect(useUiStore.getState().btwRequest).toBe("a question");
+			expect(useComposerStore.getState().draft).toBe("");
+			expect(useComposerStore.getState().files).toEqual(["report.pdf"]);
+			expect(document.querySelector("[data-draft-file-cards]")?.textContent).toContain("report.pdf");
+			expect(useInputHistoryStore.getState().entries[0]?.prompt).toBe(command);
+			await typeInto(findTextarea(), "/review changes");
+			await pressEnter(findTextarea());
+			await flush();
+			expect(prompt.mock.calls[0]?.[0]).toBe("/review changes\n@report.pdf");
+			expect(useComposerStore.getState().files).toEqual([]);
+		},
+	);
+
+	it("restores a refused /clear without reviving a chip removed while waiting", async () => {
+		await mountIdle();
+		const deferred = Promise.withResolvers<RpcResponse>();
+		Object.assign(window.omp.rpc, { clearContext: () => deferred.promise });
+		await act(async () => useComposerStore.getState().setFiles(["report.pdf"]));
+		await typeInto(findTextarea(), "/clear");
+		await pressEnter(findTextarea());
+		expect(useComposerStore.getState().files).toEqual(["report.pdf"]);
+		await act(async () => useComposerStore.getState().setFiles([]));
+		deferred.resolve({ type: "response", command: "clear_context", success: false, error: "busy" });
+		await flush();
+		expect(useComposerStore.getState()).toMatchObject({ draft: "/clear", files: [] });
+		expect(useInputHistoryStore.getState().entries).toHaveLength(0);
+	});
+
+	it("keeps a blocked /clear and its file chip untouched", async () => {
+		await mount();
+		await act(async () => useComposerStore.getState().setFiles(["report.pdf"]));
+		await typeInto(findTextarea(), "/clear");
+		await pressEnter(findTextarea());
+		await flush();
+		expect(useComposerStore.getState()).toMatchObject({ draft: "/clear", files: ["report.pdf"] });
+		expect(prompt).not.toHaveBeenCalled();
+		expect(steer).not.toHaveBeenCalled();
+		expect(useInputHistoryStore.getState().entries).toHaveLength(0);
+	});
+
+	it.each(["! echo test", "$ print(1)"])("keeps hidden file paths out of double-Esc history for %s", async command => {
+		await mountIdle();
+		await act(async () => useComposerStore.getState().setFiles(["report.pdf"]));
+		await typeInto(findTextarea(), command);
+		setCaret(command.length);
+		await pressKey({ key: "Escape" });
+		await pressKey({ key: "Escape" });
+		expect(useInputHistoryStore.getState().entries[0]?.prompt).toBe(command);
 	});
 
 	it("collapses a selection on Esc, then clears the draft on a second Esc into ↑ history", async () => {

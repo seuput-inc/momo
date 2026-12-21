@@ -19,7 +19,7 @@ import { isSlashCommandText, parseSlashCommand } from "./slash-command";
 import type { TabRpc } from "./tab-rpc";
 
 /** Builtin slash commands that replace the session server-side. */
-const SESSION_REPLACING_COMMANDS: Record<string, true> = { new: true, clear: true };
+const SESSION_REPLACING_COMMANDS = new Set(["new", "clear"]);
 // The desktop requires a visible preview/start step even when Core exposes a
 // directly executable text command, or command discovery has not completed.
 // `drop` is a GUI alias for `delete`, no longer advertised by Core.
@@ -51,7 +51,7 @@ export type ComposerSubmit =
 	/** A GUI-native command opened/executed its affordance synchronously. */
 	| { kind: "handled" }
 	/** Dispatch this lazy request; on success call {@link settleComposerResponse}. */
-	| { kind: "send"; isCommand: boolean; request: () => Promise<RpcResponse> };
+	| { kind: "send"; isCommand: boolean; usesFiles: boolean; request: () => Promise<RpcResponse> };
 
 function runGuiAffordance(affordance: CommandAffordance, args?: string): boolean {
 	const reportFailure = (cause: unknown): void => {
@@ -139,7 +139,10 @@ export function isComposerCommand(typed: string, commands: AvailableCommand[]): 
 }
 
 export function planComposerSubmit(input: {
+	/** Expanded user text. Only this text can supply arguments to a command. */
 	message: string;
+	/** The same text with picked files appended for delivery to the model. */
+	promptMessage?: string;
 	/** The draft as the user saw it (paste markers folded); a slash command is read from it. Defaults to `message`. */
 	typed?: string;
 	images: ImageContent[];
@@ -156,12 +159,11 @@ export function planComposerSubmit(input: {
 	const { message, images, isStreaming, commands, rpc = window.omp.rpc } = input;
 	const typed = input.typed ?? message;
 	const isSlashCommand = isComposerCommand(typed, commands);
-	if (isSlashCommand && isStreaming) {
-		const commandName = parseSlashCommand(message)?.name;
-		if (commandName !== undefined && SESSION_REPLACING_COMMANDS[commandName]) {
-			toast({ variant: "warning", message: translate("sessionSwitch.busyBlocked") });
-			return { kind: "blocked" };
-		}
+	const commandName = isSlashCommand ? parseSlashCommand(message)?.name : undefined;
+	const replacesSession = commandName !== undefined && SESSION_REPLACING_COMMANDS.has(commandName);
+	if (isStreaming && replacesSession) {
+		toast({ variant: "warning", message: translate("sessionSwitch.busyBlocked") });
+		return { kind: "blocked" };
 	}
 	// Typed `/clear` (no args) takes the native clear_context RPC — forwarding it
 	// as prompt text would fall through the TUI-only builtin and reach the model
@@ -178,6 +180,7 @@ export function planComposerSubmit(input: {
 		return {
 			kind: "send",
 			isCommand: true,
+			usesFiles: false,
 			request: async () => {
 				const { response, cancelled, skipped } = await runManualMaintenance("compact", () =>
 					rpc.compact(compact.instructions),
@@ -197,13 +200,17 @@ export function planComposerSubmit(input: {
 	// Stock sends a `/skill:<name>` token for a skill that is off (or missing) as plain text: say so.
 	for (const name of unavailableSkillTokens(message, commands))
 		toast({ variant: "warning", message: translate("input.skills.off", { name }) });
+	// Stock also handles compaction modes, session commands and MCP queries via prompt. Keep their arguments intact.
+	const usesFiles = !replacesSession && commandName !== "compact" && commandName !== "mcp";
+	const prompt = usesFiles ? (input.promptMessage ?? message) : message;
 	if (!isSlashCommand && isStreaming && !input.hostDecides)
-		return { kind: "send", isCommand: false, request: () => rpc.steer(message, images) };
+		return { kind: "send", isCommand: false, usesFiles, request: () => rpc.steer(prompt, images) };
 	// Only stock knows whether a goal or another sender started a turn since Enter.
 	return {
 		kind: "send",
 		isCommand: isSlashCommand,
-		request: () => (isSlashCommand ? rpc.prompt(message, images) : rpc.prompt(message, images, "steer")),
+		usesFiles,
+		request: () => (isSlashCommand ? rpc.prompt(prompt, images) : rpc.prompt(prompt, images, "steer")),
 	};
 }
 

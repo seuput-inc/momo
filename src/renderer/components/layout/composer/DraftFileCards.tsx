@@ -60,7 +60,7 @@ export function DraftFileCards({
 					data-strip-item=""
 					key={`inline:${index}`}
 					onRemove={() => {
-						setFiles(files.filter(item => item !== file));
+						setFiles(current => current.filter(item => item !== file));
 						focusField();
 					}}
 					removeAttrs={{ "data-strip-remove": "", "data-strip-stop": "" }}
@@ -75,7 +75,7 @@ export function DraftFileCards({
 					hideMissing={!attached.has(path)}
 					key={path}
 					onRemove={() => {
-						if (attached.has(path)) setFiles(files.filter(file => file !== path));
+						if (attached.has(path)) setFiles(current => current.filter(file => file !== path));
 						onRemove(path);
 						focusField();
 					}}

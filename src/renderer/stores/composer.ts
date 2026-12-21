@@ -172,7 +172,7 @@ export interface EditingQueued {
 export interface ComposerStore {
 	draft: string;
 	files: DraftFile[];
-	setFiles: (files: DraftFile[]) => void;
+	setFiles: (next: DraftFile[] | ((current: DraftFile[]) => DraftFile[])) => void;
 	/** Add uploads atomically, returning the number already attached or typed. */
 	attachFiles: (added: DraftFile[]) => number;
 	sending: boolean;
@@ -252,7 +252,8 @@ export const createComposerStore = (tabId?: string) =>
 	createStore<ComposerStore>()((set, get) => ({
 		draft: "",
 		files: [],
-		setFiles: files => set({ files, stopArmedAt: null }),
+		setFiles: next =>
+			set(state => ({ files: typeof next === "function" ? next(state.files) : next, stopArmedAt: null })),
 		attachFiles: added => {
 			const { draft, files } = get();
 			const held = new Set([...extractFileMentions(draft), ...files]);
