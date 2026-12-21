@@ -237,6 +237,22 @@ export interface ItemLink {
 	state?: "working" | "waiting" | "done" | "failed" | "stopped" | "gone";
 }
 
+export const ITEM_EVIDENCE_SOURCES = ["worker", "review", "check"] as const;
+export const ITEM_EVIDENCE_STATUSES = ["passed", "failed", "unknown", "stale"] as const;
+
+/** Status is the host's current verdict. The original report can still say passed after its inputs changed. */
+export interface ItemEvidence {
+	report: string;
+	source: (typeof ITEM_EVIDENCE_SOURCES)[number];
+	command: string;
+	status: (typeof ITEM_EVIDENCE_STATUSES)[number];
+	generation: number;
+	passed?: boolean;
+	fingerprint?: string;
+	doneMeans?: string;
+	run?: string;
+}
+
 export interface ItemEvent {
 	/** Counted across all items: what an item's question, an answer and a bot's seen mark name. */
 	id: number;
@@ -270,7 +286,9 @@ export interface ItemEvent {
 	question?: number;
 	/** `unsnoozed`: a question or a close ended it before its time. */
 	early?: boolean;
-	/** `worker`: the linked session (`link`) and how it ended (`done`, `blocked`); `text` is its report's first line. */
+	/** `worker`: the report ID linking this event to the item's checks. */
+	report?: string;
+	/** The linked session and how it ended (`done`, `blocked`). `text` is the report's first line. */
 	link?: string;
 	state?: string;
 }
@@ -288,6 +306,7 @@ export interface Item {
 	description?: string;
 	/** What "done" means for it. */
 	doneMeans?: string;
+	evidence?: ItemEvidence[];
 	status: ItemStatus;
 	/** Set while `status` is `needs_you`. */
 	question?: ItemQuestion;

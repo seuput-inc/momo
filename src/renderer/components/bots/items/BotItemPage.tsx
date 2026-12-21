@@ -64,7 +64,7 @@ import { openExternal } from "../../../lib/open-external";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
-import { Button, Card, IconButton, LinkButton, MenuButton, PathText, TextArea } from "../../common";
+import { Button, Card, IconButton, LinkButton, MenuButton, PathText, StatusDot, TextArea } from "../../common";
 import { openBotChat } from "../bot-launch";
 import { botChatHome, itemWorkerIndex } from "../bot-view";
 import { formatSnooze } from "./BotItemDialogs";
@@ -132,6 +132,7 @@ const ItemArtifacts = lazy(() => import("./ItemArtifacts"));
 export function BotItemPage({
 	bot,
 	item,
+	evidenceCurrent = true,
 	asks,
 	earlier,
 	paging,
@@ -142,6 +143,7 @@ export function BotItemPage({
 }: {
 	bot: Bot;
 	item: ListedItem;
+	evidenceCurrent?: boolean;
 	asks?: ReadonlyMap<number, ItemEvent>;
 	earlier?: () => void;
 	paging?: boolean;
@@ -328,7 +330,7 @@ export function BotItemPage({
 							<span className="text-(--sc-text)">{item.closeNote}</span>
 						</p>
 					)}
-					<dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1 text-sc-xs">
+					<dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1 text-sc-xs">
 						<dt className="text-(--sc-text-muted)">{t("bots.items.field.chat")}</dt>
 						<dd>
 							<LinkButton onClick={() => void openBotChat(bot, item.session).catch(() => {})} tone="inherit">
@@ -347,9 +349,10 @@ export function BotItemPage({
 						{"doneMeans" in item && item.doneMeans && (
 							<>
 								<dt className="text-(--sc-text-muted)">{t("bots.items.field.doneMeans")}</dt>
-								<dd>{item.doneMeans}</dd>
+								<dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.doneMeans}</dd>
 							</>
 						)}
+						{"events" in item && <ItemChecks current={evidenceCurrent} item={item} />}
 					</dl>
 				</div>
 				{!item.device && (
@@ -384,6 +387,39 @@ export function BotItemPage({
 			<CommentBox bot={bot} boxRef={boxRef} item={item} question={question} t={t} />
 			{moves.dialog}
 		</div>
+	);
+}
+
+const EVIDENCE_TONE = { passed: "success", failed: "danger", unknown: "neutral", stale: "warning" } as const;
+
+function ItemChecks({ item, current }: { item: Item; current: boolean }) {
+	const t = useT();
+	if (!item.doneMeans && !item.evidence?.length) return null;
+	return (
+		<>
+			<dt className="text-(--sc-text-muted)">{t("bots.items.field.checks")}</dt>
+			<dd data-bot-item-checks>
+				{item.evidence?.length ? (
+					<ul className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-2 gap-y-1">
+						{item.evidence.map((check, index) => {
+							const status = current && check.doneMeans === item.doneMeans ? check.status : "stale";
+							return (
+								<li
+									className="col-span-full grid grid-cols-subgrid items-baseline"
+									key={`${check.report}-${index}`}
+								>
+									<StatusDot label={t(`bots.items.check.${status}`)} tone={EVIDENCE_TONE[status]} />
+									<span className="[overflow-wrap:anywhere]">{check.command}</span>
+									<span className="text-(--sc-text-muted)">{t(`bots.items.check.${check.source}`)}</span>
+								</li>
+							);
+						})}
+					</ul>
+				) : (
+					<StatusDot label={t("bots.items.check.unknown")} tone="neutral" />
+				)}
+			</dd>
+		</>
 	);
 }
 

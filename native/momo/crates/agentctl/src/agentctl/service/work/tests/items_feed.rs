@@ -39,6 +39,41 @@ fn own_rows(host: &AgentControl, root: &Scratch, label: &str) {
     host.items().add(row).unwrap();
 }
 
+#[tokio::test]
+async fn report_evidence_replays_once_and_expires_on_the_detail_even_without_new_events() {
+    let root = Scratch::new();
+    let (host, _) = rig(
+        bot_world("demo"),
+        Caps::default(),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    own_rows(&host, &root, "Checks");
+    let caller = host.host.state().tabs[3].clone();
+    let checks = serde_json::from_value::<Vec<crate::agentctl::service::types::ReportCheck>>(
+        json!([{"command":"build","passed":true},{"command":"test","passed":false}]),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        host.item_worker_report(&caller, "done", "Done", "r1", Some(&checks))
+            .await
+            .unwrap();
+    }
+    let request = json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"});
+    let detail = host.items_answer_from(&request).await.unwrap();
+    assert_eq!(detail["item"]["evidence"].as_array().unwrap().len(), 2);
+    assert_eq!(detail["item"]["evidence"][0]["status"], "passed");
+    assert_eq!(detail["item"]["evidence"][1]["status"], "failed");
+    assert_eq!(detail["item"]["status"], "working");
+    host.items()
+        .change("collision", |item| {
+            item.done_means = Some("More".into());
+            item.version += 1;
+        })
+        .unwrap();
+    let detail = host.items_answer_from(&request).await.unwrap();
+    assert_eq!(detail["item"]["evidence"][0]["status"], "stale");
+}
+
 fn peer_feed(host: &AgentControl, since: Option<&Value>) -> Value {
     let mut query = json!({"protocol":2,"action":"itemsFeed"});
     if let Some(base) = since {

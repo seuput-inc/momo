@@ -77,7 +77,8 @@ export function useItemHistory(
 		);
 	});
 	const current = useRef(detail);
-	const liveHead = useRef(false);
+	// A cached page can paint the history but cannot certify a check against current inputs.
+	const liveHead = useRef<{ signal: typeof signal | null } | null>(null);
 	const [error, setError] = useState("");
 	const [attempt, retry] = useState(0);
 	const [before, setBefore] = useState<number | null>(null);
@@ -92,7 +93,11 @@ export function useItemHistory(
 				liveHead.current && current.current
 					? { ...head, afterEvent: current.current.item.events.at(-1)?.id ?? 0 }
 					: head;
-			if (!online && current.current) return;
+			if (!online && current.current) {
+				// Keep the cursor for reconnect, but wait for that read to reconfirm the checks.
+				if (liveHead.current) liveHead.current.signal = null;
+				return;
+			}
 			let cursors: Set<number> | undefined;
 			for (;;) {
 				const page = await queryItems(device ?? null, request);
@@ -114,7 +119,7 @@ export function useItemHistory(
 					false,
 					device,
 				);
-				liveHead.current = true;
+				liveHead.current = { signal };
 				setDetail(current.current);
 				if (failedBefore.current === null) setError("");
 				if (page.afterEvent === null) break;
@@ -158,6 +163,7 @@ export function useItemHistory(
 	}, [bot, id, device, online, before]);
 	return {
 		detail,
+		evidenceCurrent: online && (legacy || (!error && !!liveHead.current && liveHead.current.signal === signal)),
 		error,
 		retry: () => (failedBefore.current !== null ? setBefore(failedBefore.current) : retry(n => n + 1)),
 		earlier: () => setBefore(current.current?.beforeEvent ?? null),

@@ -56,6 +56,7 @@ fn save_row(
     start: usize,
     insert: bool,
 ) -> io::Result<()> {
+    item.expire_evidence();
     let mut events = std::mem::take(&mut item.events);
     let row = serde_json::to_string(item)?;
     if insert {

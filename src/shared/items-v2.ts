@@ -3,6 +3,8 @@ import {
 	BOT_WORKER_ORIGINS,
 	type BotsState,
 	type BotWorker,
+	ITEM_EVIDENCE_SOURCES,
+	ITEM_EVIDENCE_STATUSES,
 	ITEM_STATUSES,
 	type Item,
 	linkedWorkerIndex,
@@ -151,11 +153,23 @@ const link = z.object({
 	title: optionalText,
 	state: z.optional(z.enum(["working", "waiting", "done", "failed", "stopped", "gone"])),
 });
+const evidence = z.object({
+	report: text,
+	source: z.enum(ITEM_EVIDENCE_SOURCES),
+	command: text,
+	status: z.enum(ITEM_EVIDENCE_STATUSES),
+	generation: nat,
+	passed: z.optional(z.boolean()),
+	fingerprint: optionalText,
+	doneMeans: optionalText,
+	run: optionalText,
+});
 const details = z.object({
 	...fields,
 	touched: z.optional(z.number()),
 	description: optionalText,
 	doneMeans: optionalText,
+	evidence: z.optional(z.array(evidence)),
 	closeNote: optionalText,
 	links: z.array(link),
 });
@@ -184,6 +198,7 @@ const event = z.object({
 	before: optionalText,
 	after: optionalText,
 	request: optionalText,
+	report: optionalText,
 	question: z.optional(positive),
 	early: z.optional(z.boolean()),
 	link: optionalText,
@@ -449,6 +464,7 @@ function summarize({
 	events,
 	description: _description,
 	doneMeans: _doneMeans,
+	evidence: _evidence,
 	closeNote: _closeNote,
 	...row
 }: LegacyItem): ItemSummary {

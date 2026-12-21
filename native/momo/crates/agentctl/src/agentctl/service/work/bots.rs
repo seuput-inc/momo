@@ -1613,16 +1613,10 @@ impl AgentControl {
                 };
                 let changes = args
                     .changes
-                    .clone()
                     .unwrap_or_default()
                     .into_iter()
-                    .map(serde_json::from_value)
-                    .collect::<Result<Vec<super::bot_memory::TidyOp>, _>>()
-                    .map_err(|error| {
-                        Fail::Tool(format!(
-                            "memory_tidy takes changes, each {{op: merge|replace|file|archive, …}}: {error}"
-                        ))
-                    })?;
+                    .map(tidy_change)
+                    .collect::<R<Vec<_>>>()?;
                 self.memory_tidy(&bot, changes)
             }
             "hand" => {
@@ -2784,6 +2778,14 @@ impl AgentControl {
     }
 }
 
+fn tidy_change(change: Value) -> R<super::bot_memory::TidyOp> {
+    serde_json::from_value(change).map_err(|error| {
+        Fail::Tool(format!(
+            "memory_tidy takes changes, each {{op: merge|file|archive, …}}: {error}"
+        ))
+    })
+}
+
 /// `BotContext` (`resources/gui-bridge/modes/bots-contracts.ts`) for the chat `tab_id` of `bot`.
 pub(super) fn bot_context(
     bot: &BotRecord,
@@ -3100,6 +3102,15 @@ fn holds_home(tab: &ControlTab, home: &StoredSession) -> bool {
                 || path.starts_with("momo-journal:")
                     && journal_refs(&home.path).iter().any(|j| j == path)
         })
+}
+
+#[test]
+fn memory_tidy_only_suggests_supported_operations() {
+    let Err(Fail::Tool(message)) = tidy_change(json!({"op": "replace"})) else {
+        panic!("memory_tidy must reject replace");
+    };
+    // The parser's diagnostic can quote the rejected operation after the guidance.
+    assert!(message.starts_with("memory_tidy takes changes, each {op: merge|file|archive, …}: "));
 }
 
 #[test]
