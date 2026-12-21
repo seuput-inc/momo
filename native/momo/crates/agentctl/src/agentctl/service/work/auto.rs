@@ -32,10 +32,15 @@ use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 use crate::agentctl::rules::tab_close::{TabCloseFacts, TabCloseStep, tab_close_step};
 use crate::relock::Relock;
 
+#[path = "finish_check.rs"]
+mod finish_check;
+
 fn turn_checks(messages: &[AgentMessage]) -> Option<Vec<super::super::types::ReportCheck>> {
     let start = messages
         .iter()
-        .rposition(|m| m.role == "user" && m.synthetic != Some(true))
+        .rposition(|m| {
+            m.role == "user" && m.synthetic != Some(true) && !finish_check::is_continuation(m)
+        })
         .map_or(0, |i| i + 1);
     let checks = super::super::text::checks_run(&messages[start..]);
     (!checks.is_empty()).then(|| {
@@ -1018,13 +1023,28 @@ impl AgentControl {
         if self.moved(tab) {
             return Ok(false);
         }
-        // An item needs the same dispatch receipt and worker event even without a Result line.
-        // The bot still owns review and closure. This only records the end of the worker turn.
-        if facts.throwaway || verdict || report_answer {
+        let report = facts.throwaway || verdict || report_answer;
+        let check = dispatch
+            .as_deref()
+            .filter(|_| finish_check::ambiguous(tab, facts, answer));
+        let messages = if report || check.is_some() {
             let messages = self.transcript(tab, tab.status == TabStatus::Asleep).await;
             if self.moved(tab) {
                 return Ok(false);
             }
+            messages
+        } else {
+            Vec::new()
+        };
+        if let Some(id) = check
+            && self.check_finish(caller, tab, id, answer, &messages).await
+        {
+            // The worker continued or the original ending lost its authority.
+            return Ok(true);
+        }
+        // An item needs the same dispatch receipt and worker event even without a Result line.
+        // The bot still owns review and closure. This only records the end of the worker turn.
+        if report {
             let checks = turn_checks(&messages);
             self.report(
                 tab,

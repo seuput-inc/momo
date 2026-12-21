@@ -1,4 +1,4 @@
-//! Tool-disabled, ephemeral helper sessions for prompt suggestions.
+//! Tool-disabled, ephemeral helper sessions for prompt suggestions and worker finish checks.
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -145,21 +145,7 @@ fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHe
             format!("Agent backend `{}` is not registered", resolved.backend),
         );
     };
-    let direct_api = match resolved.backend {
-        BackendId::DirectApi(provider) => {
-            resolved
-                .custom_base_url
-                .clone()
-                .map(|base_url| DirectApiConfig {
-                    provider,
-                    base_url: Some(base_url),
-                    api_key_env: None,
-                    max_output_tokens: None,
-                    max_tool_rounds: None,
-                })
-        }
-        _ => None,
-    };
+    let direct_api = api_config(&resolved);
     FastHelper::Ready(
         adapter,
         Chosen {
@@ -173,6 +159,65 @@ fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHe
             effort: role.effort,
         },
     )
+}
+
+fn api_config(resolved: &crate::accounts::ResolvedAccountSession) -> Option<DirectApiConfig> {
+    match resolved.backend {
+        BackendId::DirectApi(provider) => {
+            resolved
+                .custom_base_url
+                .clone()
+                .map(|base_url| DirectApiConfig {
+                    provider,
+                    base_url: Some(base_url),
+                    api_key_env: None,
+                    max_output_tokens: None,
+                    max_tool_rounds: None,
+                })
+        }
+        _ => None,
+    }
+}
+
+impl super::LocalLane {
+    /// Only a local adapter can supply both a verified account and a revocable turn target.
+    /// Run the helper in its own task so cancellation can stop a session even during startup.
+    pub(crate) async fn finish_check(
+        &self,
+        state: &Value,
+        prompt: String,
+        cancel: watch::Receiver<bool>,
+    ) -> Option<String> {
+        let accounts = crate::accounts::shared_registry();
+        let resolved = accounts
+            .resolve_session(state["accountId"].as_str()?)
+            .ok()?;
+        if !resolved.backend.uses_session_cli() || state["backend"] != json!(resolved.backend) {
+            return None;
+        }
+        let own = Own {
+            backend: resolved.backend,
+            direct_api: api_config(&resolved),
+            account_id: Some(resolved.account_id),
+            isolated_env: resolved.isolated_env,
+            model: state["model"]["id"].as_str().map(str::to_owned),
+            sub_provider: state["model"]["subProvider"].as_str().map(str::to_owned),
+        };
+        let request = helper(
+            crate::agent::ipc::shared_service().registry(),
+            &accounts,
+            own,
+            std::env::temp_dir(),
+        )
+        .ok()?;
+        if self.inbox.is_closed() || *cancel.borrow() {
+            return None;
+        }
+        tokio::spawn(generate(request, prompt, cancel, Duration::from_secs(12)))
+            .await
+            .ok()?
+            .ok()
+    }
 }
 
 pub(super) fn helper(
