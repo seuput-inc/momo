@@ -1,24 +1,50 @@
 # Migrating a host store
 
-A store owns its database, writer lock and recovery. Do not put unrelated stores in that database. The items database (`items.sqlite3`) needs transactions because one owner request can change several items and owe one notice per chat. It was not chosen for faster queries: the file-layout comparison used an in-memory index for paging, and its startup time was estimated.
+**Items at v0.18.30.** The [items journal](../native/momo/crates/agentctl/src/agentctl/journal/items.rs) in `momo-agentctl` owns the database, writer lock and recovery on the computer hosting each bot. One owner request can affect several items and owe a notice to each of several chats. A single SQLite transaction keeps those changes, request results and delivery intents consistent.
 
-1. Parse the original as a whole. A file not found on first use is different from an unreadable file, a short read, malformed data or conflicting identities. Stop on the latter; never skip a row to complete an import.
-2. Apply schema versions in order. Import current state, full history and legacy request identities, and record the completed schema version in the same transaction. Expose neither rows nor a success result before commit. Keep the original untouched as recovery input.
-3. After migration, open the committed database or report an error. A zero-filled, truncated, unsupported or corrupt database is not an empty store. Do not overwrite it or automatically restore the legacy file: it cannot contain post-migration writes. There is no in-place downgrade. For manual recovery, stop all writers and preserve the original, the database and any SQLite journal files together before restoring a known good backup.
-4. Commit item changes, the request outcome and each chat's mail intent together. Deliver after commit. Keep the intent until the intended session confirms that the mail ID is in its flushed journal. Retrying a request reads its committed outcome; retrying delivery uses the same mail ID. These are separate acknowledgements.
+## Opening and upgrading
 
-The items host uses SQLite's `DELETE` rollback journal with `synchronous=EXTRA`. In addition to syncing the transaction, this asks SQLite to sync the parent directory after removing the journal. `fullfsync=ON` requests the stronger flush on macOS. These settings depend on the filesystem and hardware honoring flushes. A failed commit changes neither the v1 cache nor the outbox; the caller sees the failure. The host does not send mail on the assumption that a later write will succeed.
+The [open path and recovery tests](../native/momo/crates/agentctl/src/agentctl/journal/items/open.rs) distinguish three cases.
 
-On open, the host checks the schema and version, file length against SQLite's page count, integrity and foreign keys. It does not treat zeros in unused page space as evidence of damage. A receiver running an older bridge cannot acknowledge item mail: the host keeps the original ID pending until a capable receiver flushes the intended chat.
+1. **First use.** With neither `items.sqlite3` nor `items.sqlite3.committed` present, initialize a temporary database in the same directory. If `items.json` exists, read the whole file, validate the items, board numbers and event references, and import the retained history and legacy request identities. Missing event IDs are assigned during import. Unreadable input, invalid rows or duplicate IDs fail the import. Never invent history pruned by a previous version.
+2. **First successful import.** Create the schema and import rows in one transaction. Close the temporary database and publish it without overwriting another file. Verify the database before creating a new commitment marker. The original JSON content stays in place and becomes read-only.
+3. **Reopen.** An existing marker locks out competing writers during recovery. A missing database beside the marker is an error. Check the application ID, supported version, full WAL checkpoint, file length against the recovered page count, schema definitions, integrity and foreign keys. A pinned reader can delay recovery. Upgrade a verified older schema in a transaction before loading the item cache.
 
-For items, `items.sqlite3.committed` remains beside the database so that a missing database cannot be mistaken for first use. Back up that file too. A migration failure prevents the agent-control service from opening; it is not a successful startup with an empty Items tab.
+The database schema and the client protocol have independent version numbers.
 
-The v1 API is a read projection: seven days of closed items and up to fifty events per visible item. It is not a retention rule. Data already deleted by an older host cannot be reconstructed during import.
+| Database schema | Change |
+| --- | --- |
+| [v1](../native/momo/crates/agentctl/src/agentctl/journal/items_v1.sql) | Item rows, ordered events, legacy request index, owner request outcomes, per-bot number counters and pending chat notices |
+| [v2](../native/momo/crates/agentctl/src/agentctl/journal/items_v2.sql) | Session and question-wakeup indexes for pending mail |
+| [v3](../native/momo/crates/agentctl/src/agentctl/journal/items_v3.sql) | [Bot memory change history](../native/momo/crates/agentctl/src/agentctl/journal/items/memory.rs) with authorship, provenance and masked line changes. The database stores no file snapshots. |
 
-Item readers opt in to protocol 2 with `itemsFeed`. A missing or obsolete cursor gets an open-item seed; a matching base gets changed summaries, removed IDs and affected bots' absolute counts. Do not put summaries into a v1 `items` array. `itemsPage` reads one bot's closed items in descending activity-time/number order, 50 at a time. `itemDetail` pages through events in append order using an event ID as the cursor. `itemReceipt` is scoped to the host, bot, item, request and optionally question. An `unknown` receipt is not proof that a write failed.
+## Durability and recovery
 
-A previous paired host can serve only its retained history. Its projected replies carry `legacy: true`; only an explicit unknown-method response permits this fallback. Disconnects and malformed replies are errors, not an empty archive.
+Only the verified database at its final name switches to `journal_mode=WAL`. The writer uses `synchronous=FULL`, `fullfsync=OFF` and foreign keys. Automatic checkpoints start at 256 pages. The 1 MiB journal size limit applies on reuse. A reader holding an older snapshot can temporarily keep a larger log.
 
-Current clients read local and paired feeds separately. A write names its source device and returns only its refusal or batch outcome; it never installs an unversioned list. The session dock asks for item links by session, including archived items. A v1 list request subscribes that connection to the old projection until it disconnects. A v2 connection does not pay for building or sending that projection unless it also requests v1.
+**Preserve the entire store before recovery.** Stop writers and retain the original JSON, database, commitment marker and any SQLite side files together. Committed pages can still be in the WAL. A missing, zero-filled, truncated, incompatible or corrupt committed database must fail to open. The original JSON lacks later writes. Never silently reimport it, replace the database with an empty store or attempt an in-place downgrade. Restore a known good backup as a unit.
 
-The paired copy is a cache, not a second authority. It keeps its last seed and up to 4 MiB of feed patches for crash recovery. A partial or oversized patch log cannot confirm an offline read. Previously saved v1 histories can still be shown as legacy data; a summary is never expanded into an invented history. Reconnect to the owning computer for the authoritative version.
+[Owner writes](../native/momo/crates/agentctl/src/agentctl/journal/items/storage.rs) update the in-memory view after commit. A failed transaction leaves the previous rows and outbox intact. A retry of the same request reads its recorded outcome. [Chat delivery](../native/momo/crates/agentctl/src/agentctl/service/work/bots.rs) retries the same mail ID and removes the intent only after the receiver confirms journaling. An older receiver that cannot confirm leaves the mail pending.
+
+[Messages addressed to an assigned worker](../native/momo/crates/agentctl/src/agentctl/service/messages/item_mail.rs) have a separate receipt tied to the assignment generation. Pending delivery can end in delivery, a holder change, access revocation, an unsupported receiver or expiry.
+
+## Readers and paired computers
+
+The legacy v1 projection includes closed items for seven days and up to 50 recent events per item. Closing an item preserves its stored history. A [legacy subscription](../native/momo/crates/agentctl/src/routines/item_feeds.rs) requests full state separately from the protocol 2 feed.
+
+[Protocol 2](../src/shared/items-v2.ts) names the source device explicitly. Local and paired feeds have their own cursors. The [host service](../native/momo/crates/agentctl/src/agentctl/service/work/items_feed.rs) validates requests and the [journal indexes](../native/momo/crates/agentctl/src/agentctl/journal/items/queries.rs) answer the following reads.
+
+| Read | Result |
+| --- | --- |
+| `itemsFeed` | A seed of open summaries when the cursor is missing or obsolete. A usable base returns changed rows, removed IDs and absolute counts for affected bots. |
+| `itemsPage` | One bot's archived items, up to 50 in descending activity-time and item-number order, with optional unread filtering. |
+| `itemDetail` | Up to 50 events in append order. Use one event cursor, either before or after, scoped to the item. |
+| `itemsLinked` | Session links that can include archived items. |
+| `itemReceipt` | Outcome scoped to the bot, item, request and optional question. An unknown result leaves the write unconfirmed. |
+| `itemsLive`, `botHome` | Fresh activity or a bot's home snapshot from its host. |
+
+The [paired mirror](../native/momo/crates/core/src/hub/desktop/bots/mirror.rs) follows protocol 2 and requests legacy lists separately when needed. Older projections carry only retained history. A disconnected host cannot accept an item change. A malformed response or missing acknowledgement cannot establish a successful write or an empty archive.
+
+The [paired cache](../native/momo/crates/agentctl/src/agentctl/service/work/bots_share.rs) keeps a seed and up to 4 MiB of patches for crash recovery. An incomplete or oversized patch log requires a fresh copy from the host. The [renderer's launch cache](../src/renderer/stores/item-feed.ts) can paint earlier rows but clears its version before requesting a feed. [Page queries](../src/renderer/stores/item-query.ts) always fetch receipts, live activity and bot home from the host.
+
+Regression coverage includes [migration, invalid input and request replay](../native/momo/crates/agentctl/src/agentctl/journal/items/tests.rs), [feed and receipt behavior](../native/momo/crates/agentctl/src/agentctl/service/work/tests/items_feed.rs) and [client protocol tests](../src/shared/items-v2.test.ts).

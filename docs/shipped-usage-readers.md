@@ -1,35 +1,37 @@
-# What the account usage panel can show (#50)
+# What the account usage panel can show
 
-The desktop status-bar popover, the phone sidebar and Insights › Usage read the same overview, which the core's usage book builds from each registered OMP account's stock reports (and from Claude Code and Codex rate-limit events while those CLIs run; `native/momo/crates/agent/src/usage`). A **window** is a quota with a measurable used share. **Credits** are a separate figure on the account that owns the balance or monthly allowance. A window measured in credits or dollars is not necessarily money left to spend. **Not shown** means neither a bar nor a credit figure, not that the provider is unsupported elsewhere.
+**v0.18.30, tested with [omp 19.6.0](../src/shared/omp-tested.json).** The [usage book](../native/momo/crates/agent/src/usage/mod.rs) combines readings for registered accounts. The desktop status-bar popover and the phone or tablet sidebar share [UsagePanel](../src/renderer/components/usage/UsagePanel.tsx). [Insights](../src/renderer/components/usage/UsageDetails.tsx) reads the same [overview](../src/renderer/stores/usage-overview.ts) and can request history.
 
-The inventory was audited against stock **19.2.0**, the app's [tested version](../src/shared/omp-tested.json) at the time. Stock 19.6.0 (tested from #603) also registers `kimi-code-global`, `google-ai-ultra` and `venice` and no longer registers `google-antigravity`; this table has not been audited for those changes yet. The [pi-ai registry](https://unpkg.com/@oh-my-pi/pi-ai@19.2.0/src/usage/registry.ts) lists 22 default registrations, including separate Ollama registrations. In the [coding agent](https://unpkg.com/@oh-my-pi/pi-coding-agent@19.2.0/src/config/model-registry.ts), `#syncLiteLLMUsage` registers LiteLLM separately. Its aliases reuse that reader. Evidence paths below are relative to `pi-ai/src/usage/`.
+## Sources
 
-| Stock reader | Panel can show | Evidence in the stock reader |
-| --- | --- | --- |
-| alibaba-token-plan | Windows | `alibaba-token-plan.ts`: 5-hour, 7-day and monthly credit utilization percentages. |
-| openai-codex | Windows + credits | `openai-codex.ts`: primary, secondary and model-specific windows; the fetched report's raw `credits` block distinguishes a balance from unlimited. |
-| kimi-code | Windows | `kimi.ts`: measured usage rows and reset windows, including a 7-day summary. |
-| minimax-code | Windows | `minimax-code.ts`: per-model interval utilization and reset. |
-| muse-code | Windows | `muse-code.ts`: rolling-window and weekly percentages. |
-| google-antigravity | Windows | `google-antigravity.ts`: model quota buckets and reset windows; an amount without a measurable fraction is not a bar. |
-| ollama | Not shown | `ollama.ts`: `ollamaUsageProvider` returns an empty limit list and an explanatory note. |
-| factory-droid | Windows + credits | `factory-droid.ts`: pool consumption windows and a distinct USD `extra-balance` limit. |
-| ollama-cloud | Not shown | `ollama.ts`: `ollamaCloudUsageProvider` uses the same empty-limit report. |
-| anthropic | Windows + credits | `claude.ts`: 5-hour, 7-day and model-specific limits; capped monthly extra usage has USD remaining. |
-| cline-pass | Windows | `cline-pass.ts`: 5-hour, weekly and monthly utilization. |
-| zai | Windows | `zai.ts`: token, request and credit quotas with windows; none is a separate balance. |
-| umans | Windows | `umans.ts`: rolling request usage, soft cap and burst ceiling. |
-| opencode-go | Windows | `opencode-go.ts`: 5-hour, weekly and monthly limit descriptors. |
-| github-copilot | Windows | `github-copilot.ts`: monthly premium requests or AI-credit allowance; overage requests do not report a prepaid balance. |
-| cursor | Windows + credits | `cursor.ts`: included usage and prepaid usage use distinct windows; only the prepaid individual API rail contributes the separate balance. |
-| synthetic | Windows | `synthetic.ts`: 7-day regenerating credit quota measured as a percentage. |
-| xai-oauth | Windows | `xai-oauth.ts`: weekly credits and product windows, plus monthly included usage; these are quotas. |
-| devin | Windows + credits | `devin.ts`: quota percentages and plan-period buckets; `overageBalanceUsd` is separate from those buckets. |
-| charm-hyper | Credits | `charm-hyper.ts`: credit balance with a remaining amount but no quota window. |
-| commandcode | Windows + credits | `commandcode.ts`: 5-hour and weekly limits; a separate balance sums monthly, purchased and free credits. |
-| kiro | Windows | `kiro.ts`: monthly usage, bonus and add-on limits. The credit unit does not itself make these limits a separate balance. |
-| LiteLLM | Windows | `litellm.ts`: `budgetLimit` compares spend with the key or user budget; a USD cap is not a prepaid balance. |
+| Account | Where readings come from |
+| --- | --- |
+| [OMP](../native/momo/crates/agent/src/usage/active/omp.rs) | The registered profile's stock usage reports or live tab bridge. The active reader also handles legacy Gemini CLI quotas. Google AI Ultra uses account-wide quota reads with omp 19.6.0, and per-model windows retain their model identity. |
+| [Claude Code](../native/momo/crates/agent/src/usage/active/claude.rs) | Active usage reads with the account's own sign-in and rate-limit events during turns. |
+| [Codex](../native/momo/crates/agent/src/usage/active/codex.rs) | Active usage reads and app-server rate-limit snapshots. A monthly spend-only limit can supply the sole window. An API-key sign-in has no plan windows on this route. |
+| [Antigravity](../native/momo/crates/agent/src/usage/active/antigravity.rs) | The registered account's CLI usage report, including model pools. |
 
-These are possible outcomes, not a claim that all plans return every field. [The bridge](../resources/gui-bridge/account-credits.ts) recognizes a positive balance, a monthly cap with a positive remainder, or an explicit unlimited Codex balance. [The core's usage book](../native/momo/crates/agent/src/usage/normalize.rs) keeps such a sign-in as an entry with no window (`no_data`), and its credits only when the bridge recognized them. In particular, an empty, missing or zero balance does not become a credit badge. OpenRouter has no stock usage reader in this inventory.
+[Active refresh](../native/momo/crates/agent/src/usage/active/mod.rs) can run without an open chat. [Usage IPC](../native/momo/crates/agent/src/usage/ipc.rs) exposes the overview, history and refresh. A provider may have more than one account or multiple sign-ins. The selected sign-in and source of each reading matter when comparing figures.
 
-[The capture scenario](../e2e/shipped-credits.e2e.ts) uses two synthetic accounts with the same two windows. Only one has monthly extra usage left. It compares the window edges on each surface; on v0.152.0 the same accounts and windows appear without the separate credit figure. It does not contact any provider or exercise 23 live accounts.
+## Windows and credits
+
+A window describes a quota over a period or for a model. For stock limits the [normalizer](../native/momo/crates/agent/src/usage/normalize.rs) looks for a used fraction, used amount divided by a positive limit, a percentage, then the inverse of a remaining fraction. A warning or exhausted status can survive without a measured fraction. The panel draws bars only for measured windows.
+
+A credit figure is the amount the account can still spend. A quota denominated in dollars or credits does not by itself establish a balance. [Bridge settings](../resources/gui-bridge/settings.ts) use the [credit reader](../resources/gui-bridge/account-credits.ts) to recognize the following cases when stock supplies the relevant fields.
+
+| Stock report | Separate figure |
+| --- | --- |
+| Anthropic | Positive remainder under a positive monthly extra-usage cap |
+| Factory Droid | Extra balance in USD |
+| Cursor | Prepaid individual API usage, distinguished from the included allowance |
+| Charm Hyper and CommandCode | Remaining credit balance |
+| Devin | Positive overage balance from subscription metadata |
+| OpenAI Codex | Explicit unlimited credits or a positive balance when the fetched response confirms credits. [Per-account report state](../resources/gui-bridge/last-reports.ts) remembers the result when stock's cached report omits the raw response. |
+
+A zero or missing balance produces no badge. The usage book keeps a reading with credits even when it has no measured window. The normalizer excludes the matching credit limit from the window list to avoid counting the same figure twice. [CreditsFigure](../src/renderer/components/settings/providers/AccountQuota.tsx) provides the compact value and accessible explanation.
+
+## Coverage and historical evidence
+
+[Native usage tests](../native/momo/crates/agent/src/usage/tests.rs) cover account attribution and quota normalization. [Panel tests](../src/renderer/components/usage/UsagePanel.test.tsx) include credits on distinct sign-ins. The [historical #50 capture](../e2e/shipped-credits.e2e.ts) uses two synthetic accounts and checks geometry and attribution on both surfaces. It makes no provider requests.
+
+The [earlier 23-reader survey](https://github.com/seuput-inc/momo/blob/2ffb51e6ec7b31df35d653e7cdfdc0a02c60d515/docs/shipped-usage-readers.md) was specific to stock 19.2.0 and the [historical comparison](shipped-captures.md). Reader registration changes independently of the panel. The [bridge registry](../resources/gui-bridge/omp/pi-ai/usage/registry.ts) delegates to the installed stock package. The table above describes Momo's current credit mappings and makes no claim that every subscription returns a report.

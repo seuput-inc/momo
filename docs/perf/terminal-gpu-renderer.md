@@ -1,9 +1,15 @@
-# Terminal GPU renderer (unit 14, T05): measured decision
+# Terminal GPU renderer
 
-**Decision (2 Dec 2026): ship.** The Terminal panel draws with xterm's WebGL addon (`@xterm/addon-webgl` 0.19.0, its own
-lazy chunk) where WebGL is a hardware GPU's, and keeps xterm's DOM renderer everywhere else. A switch in Settings ›
-Appearance › Terminal turns it off on a device. Lifecycle rules: `.momo/rules/panels-sidebar.md` › Side panel ("Drawn by
-the GPU where there is one"); code: `src/renderer/lib/terminal-gpu.ts`.
+**v0.18.30 implementation.** The terminal shares a [WebGL pool](../../src/renderer/lib/terminal-gpu.ts) per page.
+It loads the xterm WebGL addon on demand after a hardware probe. Software rendering, context loss or a disabled
+GPU setting leaves the DOM renderer available. The pool gives back hidden contexts after five seconds.
+[Unit tests](../../src/renderer/lib/terminal-gpu.test.ts) exercise teardown and fallback. The
+[Playwright suite](../../e2e/terminal-gpu.e2e.ts) contains the browser checks and optional benchmark.
+
+**Decision and measurements from 2 December 2026 (T05).** These results led to enabling the hardware path by
+default with a device switch in Settings › Appearance › Terminal. The measurements and bundle sizes below belong
+to that experiment. The current [bundle check](../../scripts/check-main-bundle.ts) sets the phone first-screen
+JavaScript budget at 2,334,000 bytes.
 
 ## How it was measured
 
@@ -82,8 +88,8 @@ All 72 replays: 0 page errors, every one ended with 10 071 buffer lines.)
   5 s after hidden, nothing rebuilt when shown sooner), a second loss stopping the page, the software mark and the
   setting under open panes, and a pane closed while the chunk loads.
 
-## Bundle
+## Bundle measured in December 2026
 
-The phone's first screen loads 2,225,190 bytes of JavaScript (budget 2,260,334), none of it a terminal chunk. The addon is its own chunk,
+The phone's first screen loaded 2,225,190 bytes of JavaScript (budget 2,260,334), none of it a terminal chunk. The addon was its own chunk,
 `xterm-webgl` (112,678 bytes, 26,720 brotli), loaded the first time a terminal mounts on a hardware GPU with the switch
-on; xterm's own chunk is 371,098 bytes.
+on. The xterm chunk itself was 371,098 bytes.

@@ -1,19 +1,32 @@
 # Motion design
 
-How Momo moves, why it moves that way, and the rules that keep it so. One motion scale (`src/renderer/styles/tokens.css`), one set of CSS utilities (`src/renderer/styles/global.css`, sheets in `mobile.css`), one script side (`src/renderer/lib/motion.ts` and the hooks built on it). The rules are tests, not prose: `src/renderer/styles/motion-system.test.ts`.
+Momo v0.18.30 uses [shared tokens](../src/renderer/styles/tokens.css) for CSS and script-driven
+motion. [Global utilities](../src/renderer/styles/global.css) and [sheet styles](../src/renderer/styles/sheets.css)
+handle transitions. [The script API](../src/renderer/lib/motion.ts) reads the same durations.
+Sections 1, 2 and 5 preserve the original design research, baseline and measurements from 2026.
+They predate today's work rail and folded timeline. The current phone bundle budget lives in
+[the build check](../scripts/check-main-bundle.ts).
 
-The owner's decisions this system keeps (each pinned by its own tests; see `.momo/rules/composer.md` › Working cue, `.momo/rules/no-loading-screens.md`, `.momo/rules/work-board.md`):
-
-- Working state is a light over content already on screen: no border light, no comet. Background work is the same light at lower contrast.
-- No loading shimmer and no skeleton sweep; a spinner turns only for work happening.
-- Unfocused window: endless cues step at 10 fps (`lib/cue-clock.ts`); hidden: paused.
-- Reduced motion: still or instant. `html[data-gpu="software"]`: one-shots instant, the loops held at 10 fps by the cue clock (4 Nov 2026; a still cue read as the app having stopped).
-- Anything that loops animates transform and opacity only; the work board runs one animation.
-- Bot faces live at rest (owner, 7 Dec 2026, #105) with no keyframes and no fixed places to look (owner, 13 Dec 2026, #555): `lib/bot-face-life.ts` is a seeded behaviour machine per face (saccades and fixations sampled in continuous space, single, double and slow blinks at uneven intervals, a breath of sines that never line up, each state its own temper), `lib/bot-face-rig.ts` takes the eyes there on a fast spring and the head, its light and its contact shadow on a softer one, and writes the DOM itself in one shared `requestAnimationFrame` loop for every awake face (no React render). Contours are redrawn only while a spring or a lid moves; breath, sway and drift are transform and opacity. `styles/bot-face.css` holds no animation. The loop runs only once the face rig is live (never in a test run), steps at ten frames a second where the cue clock holds loops (unfocused window, software compositing), and a face off screen, in a hidden window or under reduced motion leaves it; the idle cost row below predates them.
+- [The composer](../src/renderer/components/layout/composer/ComposerLive.tsx) shows a particle field
+  whose intensity follows token rate, concurrent activity and token volume. Background work can
+  sustain it between turns. A blocking question or approval takes precedence and keeps a still tint.
+  Reduced motion keeps the rim still and removes particles. A separate hand-off glow signals text
+  delivered to the composer. [Composer tests](../src/renderer/components/layout/composer/ComposerLive.test.tsx)
+  cover each state. Loading skeletons remain still.
+- The [work card](work-card-design.md) moves the latest grouped steps into its folded preview.
+  The [work board](work-board-design.md) uses a head pulse and one-time row transitions.
+- [The cue clock](../src/renderer/lib/cue-clock.ts) limits repeating CSS cues to 10 fps in a
+  visible, unfocused window, under software compositing or during sustained frame drops. Hidden
+  windows pause the cues. Reduced motion makes them still. Software compositing keeps activity
+  visible while making one-time transitions instant.
+- [Bot face behaviour](../src/renderer/lib/bot-face-life.ts) generates independent glances, blinks
+  and breathing. [The shared frame loop](../src/renderer/lib/bot-face-rig.ts) updates the eyes,
+  head, lighting and shadow without React renders. Hidden, off-screen and motion-reduced faces
+  leave the loop. [Face styles](../src/renderer/styles/bot-face.css) contain no animation.
 
 ## 1. Prior art
 
-Numbers are labelled: **measured** (read from shipped CSS/JS or an official token file), **stated** (official docs or a blog), **inferred** (computed). Linear, Raycast, Arc and Cursor numbers come from their public websites' CSS, not their apps. ChatGPT web and the Codex desktop app (`/Applications/ChatGPT.app`, `openai-codex-electron` 26.1013.40934, its `app.asar` unpacked) ship the same motion tokens, so they share a table.
+Numbers are labelled: **measured** (read from shipped CSS/JS or an official token file), **stated** (official docs or a blog), **inferred** (computed). Linear, Raycast, Arc and Cursor numbers come from their public websites' CSS, not their apps. The sampled ChatGPT web and Codex desktop builds shared motion tokens.
 
 ### Apple (HIG, SwiftUI)
 
@@ -70,7 +83,7 @@ Numbers are labelled: **measured** (read from shipped CSS/JS or an official toke
 
 | Pattern | Duration | Curve | Properties | Label | Source |
 | --- | --- | --- | --- | --- | --- |
-| Duration tokens | basic 150, moderate 200, relaxed 300 | — | — | measured | chatgpt.com CSS; Codex `app.asar` `webview/assets/app-initial-*.css` |
+| Duration tokens | basic 150, moderate 200, relaxed 300 | — | — | measured | ChatGPT and Codex stylesheets |
 | Curve tokens | — | enter (.19,1,.22,1); exit (.8,0,.4,1); move (.65,0,.35,1); spring-snappy `linear()` without overshoot | — | measured | same |
 | Menu | in 150 / out 100 | enter / exit | opacity, scale .95↔1 | measured | same |
 | Side panel | open 250 / close 200 | enter / exit | opacity, translateX | measured | same |
@@ -135,7 +148,7 @@ Inventory of `main` at 4d8e3398, from reading the styles and components (notes k
 
 ## 3. The system
 
-### Tokens (`styles/tokens.css`)
+### Tokens
 
 | Token | Value | Use |
 | --- | --- | --- |
@@ -156,16 +169,16 @@ Inventory of `main` at 4d8e3398, from reading the styles and components (notes k
 
 **Exits run one step shorter than their enter** (popover fast → instant, dialog med → fast, sheet slow → med): the consensus puts exits at 50–80 % of enters.
 
-**Motion off in one place.** Under `prefers-reduced-motion: reduce` and `html[data-gpu="software"]` every duration token and the stagger read `0s` (the tail of `tokens.css`). Every transition and one-shot animation timed by a token is instant there, and so is everything the script side times (`motionMs` reads 0), without a rule per surface. Loops keep their own clocks (`--sc-motion-spin`, the working cue's `--live-period`) and `global.css` rests them as before.
+**One-time transitions.** Under `prefers-reduced-motion: reduce` and `html[data-gpu="software"]` every duration token and the stagger read `0s` (the end of the token stylesheet). Every transition and one-shot animation timed by a token is instant there, and so is everything the script side times (`motionMs` reads 0), without a rule per surface. Loops use independent clocks such as `--sc-motion-spin` and `--sc-motion-loop`.
 
 ### Patterns
 
 | Need | Use |
 | --- | --- |
-| Enter | `.omp-fade-up` (rise, med), `.omp-fade-in` (fast), `.omp-scale-in` (dialog), `.omp-pop-in` (menu or popover from `--omp-pop-origin`), `.omp-toast-in`, `.omp-slide-in-right`, sheets `.omp-sheet-in-bottom`/`-left` (slow, emphasized) |
-| Exit | `.omp-fade-out`, `.omp-scale-out`, `.omp-pop-out`, `.omp-toast-out`, `.omp-sheet-out`; kept mounted by `useOverlayPresence(open, exitToken)` (or `useHeldOverlay` for an overlay whose content is its data), or by a clone that plays the exit where it stood (`leaveGhost` in `lib/motion-play.ts`) for a surface whose owner unmounts it at once (context menu, the agent's prompt card) |
+| Enter | `.omp-fade-up` (rise, med), `.omp-fade-in` (fast), `.omp-scale-in` (dialog), `.omp-pop-in` (menu or popover from `--sc-pop-origin`), `.omp-toast-in`, `.omp-slide-in-right`, sheets `.omp-sheet-in-bottom`/`-left` (slow, emphasized) |
+| Exit | `.omp-fade-out`, `.omp-scale-out`, `.omp-pop-out`, `.omp-toast-out`, `.omp-sheet-out`; kept mounted by `useOverlayPresence(open, exitToken)` (or `useHeldOverlay` for an overlay whose content is its data), or by a clone that plays the exit where it stood (`leaveGhost` in `src/renderer/lib/motion-play.ts`) for a surface whose owner unmounts it at once (context menu, the agent's prompt card) |
 | Press | `.omp-pressable`: `scale: var(--sc-motion-press-scale)` at once on `:active`, springing back on release; compact controls only (buttons, icon buttons, chips, segments). Rows and cards never scale |
-| Expand and collapse | `common/Collapse.tsx`: mounts on open and grows its height from 0 (med, enter), shrinks on close (fast, exit) inert, then unmounts. No animation on the first render, where motion is off, or above the window's height. The two always-mounted live shells of the work card keep their `grid-template-rows` (they follow content that grows while open) |
+| Expand and collapse | `src/renderer/components/common/Collapse.tsx`: mounts on open and grows its height from 0 (med, enter), shrinks on close (fast, exit) inert, then unmounts. No animation on the first render, where motion is off, or above the window's height. The work card uses `grid-template-rows` for the live detail line and output stage so changing content can grow during the transition |
 | A list that changes on screen | `useListMotion(listRef)` with `data-flip-key` per row: rows that moved glide from where they were (transform, med, spring); `enter` rises new rows in with the stagger; `usePresence(items, key, exitToken)` keeps a removed row for its exit. The list's own DOM says when it changed (a MutationObserver), not the commits of the component holding the hook: a family block that opens itself commits without its list's owner, and a FLIP keyed to the owner's commits glided every row from its old place on the owner's next commit, under a pressed pointer. Places are layout offsets (`offsetTop`), never the drawn box: a row read again mid-glide kept the glide's passing offset as its resting place |
 | A page or section swap | `transitionView` (View Transitions API): opacity cross-fade, fast |
 | A finished thing | `.omp-done-pop` once: scale .6 → 1.12 → 1 (slow, enter). Played on the live finish only (claimed once per card or row key: never on hydration, scroll back or remount) |
@@ -190,22 +203,28 @@ The system is tokens all the way down, so a direction is a token set, not code. 
 
 ## 4. Rules and their tests
 
-`src/renderer/styles/motion-system.test.ts` reads every stylesheet and every renderer source (tests aside, comments blanked):
+[The motion checks](../src/renderer/styles/motion-system.test.ts) scan CSS directly in
+`src/renderer/styles` and renderer TypeScript, excluding tests, declaration files, the development
+harness and test support. They check the following conventions.
 
-1. Every `@keyframes` sets only `transform`, `translate`, `scale`, `rotate` and `opacity`.
-2. Every `transition` and `animation` duration and curve in a stylesheet is a token (`var(…)`); a loop with its own clock says why with `motion-ok: <reason>` on the line.
-3. No transition of a layout property (`width`, `height`, `inset`, edges, `margin`, `padding`, `grid-template-*`, `all`) in a stylesheet or a Tailwind `transition-[…]`/`transition-all`; the two live work-card shells and the tour spotlight are the marked exceptions.
-4. No Tailwind default `duration-NNN`, `ease-in/out/in-out`, `delay-NNN` or `animate-pulse/bounce/ping` in a component.
-5. `element.animate([…])` only in `lib/motion-play.ts` (the play-time half of the script side, loaded right after the first screen so the paired phone's first screen does not carry it).
-6. Every duration token and the stagger are zeroed both under reduced motion and under software compositing.
+1. Keyframes animate transforms and opacity. Exceptions carry a reason on the affected line, such
+   as the scroll-driven edge fade in [the work card](../src/renderer/styles/work-card.css).
+2. Use tokenized durations and curves. Explain exceptions with `motion-ok: <reason>`.
+3. Avoid transitions of layout properties, including Tailwind's `transition-all`. The work card's
+   changing live content and fixed composer box are examples with documented exceptions.
+4. Avoid default Tailwind durations, curves, delays and animation loops.
+5. Keep Web Animations calls in [motion-play](../src/renderer/lib/motion-play.ts), loaded after
+   the first screen.
+6. Zero duration tokens and stagger under reduced motion and software compositing.
 
-`lib/motion.test.ts` pins the script side (tokens read, motion off in the three places, FLIP glides and enters, height open and close), `common/Collapse.test.tsx` the disclosure (first render at once, open, inert close, instant where motion is off). The motion lint that `scripts/lint-surfaces.mjs` ran over `styles/*.css` is gone: rule 2 covers it and TSX too.
+[Motion tests](../src/renderer/lib/motion.test.ts), [list motion tests](../src/renderer/hooks/use-list-motion.test.tsx)
+and [disclosure tests](../src/renderer/components/common/Collapse.test.tsx) exercise the script side.
 
-## 5. Results
+## 5. Historical results
 
 ### Frame strips
 
-`e2e/motion-captures.e2e.ts` filmed 26 flows on the dev harness, each wide (1440 × 900) and on a phone (390 × 844, touch), light and dark: 78 tests per side, run on `main` (the before) and on this change (the after) with the same spec. Strips and frames are in `~/motion-shots/{before,after}/<step>/<viewport>-<theme>.png`, an index per side in `index.md`. Light theme, distinct frames of 8 (0 = the change was complete before the first frame: a cut):
+`e2e/motion-captures.e2e.ts` filmed 26 flows on the dev harness, each wide (1440 × 900) and on a phone (390 × 844, touch), light and dark: 78 tests per side, run on `main` (the before) and on this change (the after) with the same spec. The original local captures are outside the repository. Light theme, distinct frames of 8 (0 = the change was complete before the first frame: a cut):
 
 | Step | Wide before → after | Phone before → after | What changed |
 | --- | --- | --- | --- |
@@ -260,4 +279,4 @@ The list hook was rebuilt last (it watches the list's DOM, see Patterns), so the
 
 A streaming row in a 500-row sidebar costs about 2 points more: each burst of changes reads the rows' places once, on a task after the frame's layout, so the next added or moved row glides from where it really was.
 
-The paired phone's first-screen JavaScript grew 15,148 bytes (3,294,067 → 3,309,215 on 3dbeeff4; the budget rose by exactly that, 3,294,200 → 3,309,348): the exits, folds and list keys of the components on that screen. The play-time half (`lib/motion-play.ts`: FLIP, height, the leaving clone) loads right after the first screen and is not counted.
+The paired phone's first-screen JavaScript grew 15,148 bytes (3,294,067 → 3,309,215 on 3dbeeff4; the budget rose by exactly that, 3,294,200 → 3,309,348): the exits, folds and list keys of the components on that screen. The play-time half (`src/renderer/lib/motion-play.ts`: FLIP, height, the leaving clone) loads right after the first screen and is not counted.

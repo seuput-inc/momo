@@ -1,7 +1,18 @@
-# First-launch warnings: evidence (v0.1.1, 2026-11-30)
+# First-launch warnings measured on v0.1.1
 
-Evidence behind the first-launch notes in `README.md`, `README.ko.md`, `SECURITY.md` and `docs/troubleshooting*.md`.
-Gathered on the maintainer's MacBook without launching the downloaded app; the temp files were deleted afterwards.
+**Archived evidence from 30 November 2026.** The hashes, file sizes, tool output and support-page excerpts below
+describe that release only. Never use these hashes to check a newer download. See [Security](../SECURITY.md)
+and [Troubleshooting](troubleshooting.md) for installation guidance.
+
+**Source review for v0.18.30.** The [release workflow](../.github/workflows/release.yml) still publishes the
+Mac disk image and Windows installer under the same names. The [Mac signing configuration](../scripts/mac-signing.json)
+retains the certificate fingerprint recorded below. The [Windows package](../electron-builder.win.yml) uses
+NSIS and specifies an unsigned build. The [feed parser](../native/momo/crates/core/src/update_feed/metadata.rs)
+reads the release metadata and the [downloader](../native/momo/crates/core/src/update_feed/net.rs) checks SHA-512.
+No first-launch test was repeated for this source review.
+
+The maintainer gathered the following evidence on a MacBook without launching the downloaded app and then removed
+the temporary files.
 
 ## Machine
 
@@ -69,7 +80,7 @@ Notary Ticket Missing — Severity: Fatal — A Notarization ticket is not stapl
 Conclusion: the signature is intact and matches the pinned certificate, but Gatekeeper rejects the app because the
 certificate is self-signed (no Team ID) and nothing is notarized. A downloaded copy is blocked on first launch.
 
-## macOS: how to allow it (Apple's current docs)
+## macOS guidance consulted in November 2026
 
 - Apple Developer News, "Updates to runtime protection in macOS Sequoia" (2024-08-06), <https://developer.apple.com/news/?id=saqachfa>:
   "In macOS Sequoia, users will no longer be able to Control-click to override Gatekeeper when opening software that isn't
@@ -83,14 +94,14 @@ certificate is self-signed (no Team ID) and nothing is notarized. A downloaded c
   after "Open Anyway" the warning reappears and you click "Open" (ko: '열기').
 - Neither Apple page mentions Control-click/right-click any more. Right-click > Open still worked on macOS 14; Momo
   supports macOS 14+, so the docs give the Privacy & Security path, which works on every supported version.
-- `xattr -dr com.apple.quarantine /Applications/Momo.app` removes the download flag so Gatekeeper never assesses the app.
-  Documented only in `SECURITY.md`, after the checksum check, with the risk stated: it skips the one check macOS makes, so
-  it is only safe for a file whose hash you verified. (The in-app updater already does this for the staged update after the
-  SHA-512 check: `src/main/updater-state.ts`.)
+
+For the separate rollback flow in v0.18.30, the [native launcher](../native/momo/crates/shell/src/launcher_main.rs)
+checks a downloaded archive before staging the app and clearing quarantine. That code path does not establish
+the first-launch behavior of a browser download.
 
 ## Windows: the installer is unsigned
 
-PE Certificate Table (data directory index 4), read with a 20-line Python reader (`python3 -I pecert.py momo-windows-setup.exe`):
+A temporary Python script read the PE Certificate Table at data directory index 4.
 
 ```
 machine=0x014c optional_magic=0x10b NumberOfRvaAndSizes=16
@@ -100,7 +111,7 @@ UNSIGNED (no Authenticode signature)
 
 Nothing was run on the Windows desktop.
 
-## Windows: what users see
+## Windows guidance consulted in November 2026
 
 - Microsoft Defender SmartScreen overview, <https://learn.microsoft.com/en-us/windows/security/operating-system-security/virus-and-threat-protection/microsoft-defender-smartscreen/>:
   "If there's no reputation, the item is marked as a higher risk and presents a warning to the user."
