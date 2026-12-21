@@ -3,7 +3,6 @@
 use super::{
     AgentControl, ControlTab, Fail, Keywords, Matches, R, StoredSession, saved_id_of_path,
 };
-use crate::agent::backends::direct_api::ConversationRole;
 use crate::agent::journal::JournalStore;
 use crate::agentctl::runtime::{same_bot_cwd, saved_bot_chat};
 use crate::sessions;
@@ -153,26 +152,24 @@ impl Matches {
     ) -> Option<()> {
         let handle = row.native_handle.as_ref()?;
         let store = JournalStore::new(profile.join("agent-journals"));
-        let snapshot = store.catalog_history(&handle.journal_id()?).ok()?;
-        if snapshot.backend != Some(handle.backend)
-            || !same_bot_cwd(snapshot.cwd.as_deref()?.to_str()?, &row.cwd)
-            || snapshot
-                .metadata
-                .get("catalogNativeId")
-                .is_some_and(|id| id != &handle.native_id)
+        let id = handle.journal_id()?;
+        let (header, mut file) = store.catalog_file(&id).ok()?;
+        if !sessions::bot_chat_header_matches(&header, handle.backend, &handle.native_id, &row.cwd)
         {
             return None;
         }
+        let cache = profile
+            .join("recall-offsets")
+            .join(crate::sha256_hex(row.path.as_bytes()));
+        let (index, _) = super::offsets::Index::load(&mut file, &cache).ok()?;
+        let mut partial = index.partial;
         self.search(
             query,
             row,
-            snapshot.messages.into_iter().filter_map(|m| match m.role {
-                ConversationRole::User => Some((true, m.content)),
-                ConversationRole::Assistant => Some((false, m.content)),
-                ConversationRole::Tool => None,
-            }),
+            index.messages(&mut file, query, &mut partial),
             limit,
         );
+        self.partial = partial;
         Some(())
     }
 }

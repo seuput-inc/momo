@@ -760,6 +760,14 @@ async fn recall_finds_owner_links_before_rollover_in_the_registered_home() {
         }
         out.flush().unwrap();
     }
+    let old = std::time::Instant::now();
+    assert_eq!(store.catalog_history(&id).unwrap().messages.len(), 4332);
+    let replay = old.elapsed();
+    let cache = root.0.join("recall-offsets").join(crate::sha256_hex(
+        crate::sessions::journal_ref(backend, &id).as_bytes(),
+    ));
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    std::fs::write(&cache, br#"{"version":0,"end":99999999,"rows":[]}"#).unwrap();
     let recall = async |query: &str| {
         let result = ctl
             .run(
@@ -787,6 +795,29 @@ async fn recall_finds_owner_links_before_rollover_in_the_registered_home() {
             "{result}"
         );
     }
+    let started = std::time::Instant::now();
+    let compact = ctl
+        .run(
+            "bot1",
+            "momo_recall",
+            json!({"query":"유튜브 영상","project":folder}),
+            None,
+        )
+        .await;
+    assert!(
+        !compact.is_error
+            && compact.text.len() < 640
+            && compact.text.matches("Ab12Cd34Ef5").count() == 1
+            && !compact.text.contains("noise")
+            && !compact.text.contains("최근 처리"),
+        "{}",
+        compact.text
+    );
+    println!(
+        "4332 rows: full replay {replay:?}, warm recall {:?}, response {} bytes",
+        started.elapsed(),
+        compact.text.len()
+    );
     let plan = json!({"request_id":"recall","steps":[{"id":"r","tool":"momo_recall","args":{"query":"별빛정원","limit":1}}],"select":["r/hits"]});
     let batch = async |call: &str| {
         ctl.run(
@@ -832,6 +863,7 @@ async fn recall_finds_owner_links_before_rollover_in_the_registered_home() {
     .unwrap();
     assert!(!recall("별빛정원").await.to_string().contains("Ab12Cd34Ef5"));
     let replay = batch("again").await;
+    crate::prefs::flush(std::time::Duration::from_secs(2));
     assert!(
         replay.is_error && !replay.text.contains("Ab12Cd34Ef5"),
         "{}",
@@ -904,5 +936,28 @@ async fn recall_searches_registered_stock_chat_through_the_host_and_keeps_memory
         .run("bot1", "momo_memory", json!({"action":"read"}), None)
         .await;
     assert!(read.text.contains(fact), "{}", read.text);
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn recall_deduplicates_and_bounds_multibyte_results() {
+    let (ctl, _) = rig(
+        family(),
+        Caps::default(),
+        main_of(|method, _| match method {
+            "stored" => Some(json!([])),
+            "memory.query" => Some(
+                json!({"result":{"hits":(0..30).map(|n| json!({"path":"notes/example.md","snippet":format!("{}-{}",n/2,"검색결과".repeat(200))})).collect::<Vec<_>>()}}),
+            ),
+            _ => None,
+        }),
+    );
+    let (body, err) = run(&ctl, "momo_recall", json!({"query":"검색","limit":30})).await;
+    assert!(!err && body.len() <= 8192);
+    let result: Value = serde_json::from_str(&body).unwrap();
+    let hits = result["hits"].as_array().unwrap();
+    assert!(hits.len() > 1 && hits.len() < 15);
+    assert_ne!(hits[0]["excerpt"], hits[1]["excerpt"]);
+    assert!(hits[0]["excerpt"].as_str().unwrap().chars().count() <= 240);
     ctl.host.port().close();
 }

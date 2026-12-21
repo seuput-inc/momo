@@ -1,6 +1,6 @@
 //! Cross-session recall. Use the same host snapshot and visibility checks as
-//! momo_sessions. Native journals aren't JSONL and don't enter the stock cache.
-//! Search one journal at a time in memory. No second index survives a hide or deletion.
+//! momo_sessions. Native bot journals keep only an offset cache. All text
+//! comes from the currently authorized journal, never from a cached result.
 use std::{collections::HashSet, path::Path, time::Duration};
 
 use serde::Deserialize;
@@ -14,8 +14,15 @@ use super::text::{content_text, saved_id_of_path, utc_date};
 use super::types::{AgentMessage, ControlTab, StoredSession};
 
 mod bot;
+mod offsets;
 
 const NATIVE_WINDOW: usize = 32;
+const EXCERPT: usize = 240;
+const RESPONSE_BYTES: usize = 8192;
+
+fn owner_text(text: &str) -> bool {
+    crate::agent::journal::usable_session_title(text) && !text.trim_start().starts_with("<momo-")
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +41,7 @@ fn date(value: &str) -> R<f64> {
 
 fn excerpt(text: &str) -> String {
     let lines = text.lines().map(String::from).collect::<Vec<_>>();
-    one_line(&crate::redact::secret_lines(&lines).join(" "), 600)
+    one_line(&crate::redact::secret_lines(&lines).join(" "), EXCERPT)
 }
 
 // Match literal terms in individual messages. unicode61 treats an entire
@@ -75,6 +82,11 @@ impl Keywords {
             };
             first = first.min(at);
         }
+        if self.youtube
+            && let Some(url) = link
+        {
+            first = url;
+        }
         // A case mapping can change byte lengths.
         let offset = if text.len() == lower.len() {
             text.floor_char_boundary(first)
@@ -99,35 +111,43 @@ impl Keywords {
         let start = clean[..at]
             .char_indices()
             .rev()
-            .nth(140)
+            .nth(64)
             .map_or(0, |(i, _)| i);
-        Some((link, one_line(&clean[start..], 600)))
+        Some((link, one_line(&clean[start..], EXCERPT)))
     }
 }
 
 #[derive(Default)]
-struct Matches(Vec<(u8, Value)>);
+struct Matches {
+    hits: Vec<(u8, Value)>,
+    partial: bool,
+}
 
 impl Matches {
     fn search(
         &mut self,
         query: &Keywords,
         row: &StoredSession,
-        messages: impl DoubleEndedIterator<Item = (bool, String)>,
+        messages: impl Iterator<Item = (bool, String)>,
         limit: usize,
     ) {
         let mut found = Vec::new();
-        for (owner, text) in messages.rev() {
+        for (owner, text) in messages {
+            if row.native_handle.is_some() && !owner && !found.is_empty() {
+                break;
+            }
+            if owner && !owner_text(&text) {
+                continue;
+            }
             if let Some((link, snippet)) = query.snippet(&text) {
-                let rank = if owner && !text.trim_start().starts_with("<momo-") {
-                    if link { 0 } else { 1 }
-                } else {
-                    2
-                };
+                let rank = if owner { if link { 0 } else { 1 } } else { 2 };
                 let pos = found.partition_point(|(r, _)| *r <= rank);
                 if pos < limit && !found.iter().any(|(_, s)| *s == snippet) {
                     found.insert(pos, (rank, snippet));
                     found.truncate(limit);
+                    if found.len() == limit && found.last().is_some_and(|(rank, _)| *rank == 0) {
+                        break;
+                    }
                 }
             }
         }
@@ -136,7 +156,12 @@ impl Matches {
         {
             found.push((2, snippet));
         }
-        self.0.extend(
+        // Show replies only when the owner did not supply the evidence.
+        if let Some((rank, _)) = found.first() {
+            let rank = *rank;
+            found.retain(|(r, _)| *r == rank);
+        }
+        self.hits.extend(
             found
                 .into_iter()
                 .map(|(rank, s)| (rank, journal_hit(row, &s))),
@@ -249,9 +274,17 @@ impl AgentControl {
             .map_err(|_| Fail::Tool("Memory timed out".into()))?
         };
         // The host supplies hidden flags even for rows it withheld snippets from.
-        let listed = self
-            .host
-            .ask::<Vec<ListedSession>>("stored", json!({"query":journals.then_some(query)}));
+        // The stock search is global. A registered bot will search its own
+        // journals below, so ask only for the visibility snapshot here.
+        let bot_scope = caller
+            .session_path
+            .as_ref()
+            .is_some_and(|p| self.bots().of_session(p).is_some())
+            && folder.is_none_or(|cwd| cwd == Path::new(&caller.cwd));
+        let listed = self.host.ask::<Vec<ListedSession>>(
+            "stored",
+            json!({"query":(journals && !bot_scope).then_some(query)}),
+        );
         let (pages, rows) = tokio::join!(memory, listed);
         let rows = rows?;
         let state = self.host.state();
@@ -340,9 +373,18 @@ impl AgentControl {
             if native.len() > NATIVE_WINDOW {
                 notes.push("Searched the 32 most recently modified native journals in range.");
             }
-            bot_rows.sort_by(|a, b| b.modified.cmp(&a.modified));
+            let current = |row: &StoredSession| {
+                own_journal.as_ref() == Some(&row.path)
+                    || caller.session_path.as_ref() == Some(&row.path)
+            };
+            bot_rows.sort_by(|a, b| {
+                current(b)
+                    .cmp(&current(a))
+                    .then_with(|| b.modified.cmp(&a.modified))
+            });
             let mut matches = Vec::new();
             let mut unavailable = false;
+            let mut partial = false;
             for row in bot_rows
                 .iter()
                 .chain(native.into_iter().take(NATIVE_WINDOW))
@@ -370,16 +412,14 @@ impl AgentControl {
                         found.search(
                             &keywords,
                             &row,
-                            messages.into_iter().filter_map(|m| {
+                            messages.into_iter().rev().filter_map(|m| {
                                 if !matches!(m.role.as_str(), "user" | "assistant")
                                     || m.synthetic == Some(true)
+                                    || m.attribution.as_deref() == Some("agent")
                                 {
                                     return None;
                                 }
-                                Some((
-                                    m.role == "user" && m.attribution.as_deref() != Some("agent"),
-                                    content_text(m.content.as_ref()),
-                                ))
+                                Some((m.role == "user", content_text(m.content.as_ref())))
                             }),
                             limit,
                         );
@@ -391,12 +431,20 @@ impl AgentControl {
                 .await
                 .map_err(|_| Fail::other("Journal search interrupted"))?;
                 if let Some(found) = result {
-                    matches.extend(found.0);
+                    partial |= found.partial;
+                    matches.extend(found.hits);
                     matches.sort_by_key(|(rank, _)| *rank);
                     matches.truncate(limit);
+                    if matches.len() == limit && matches.last().is_some_and(|(rank, _)| *rank == 0)
+                    {
+                        break;
+                    }
                 } else {
                     unavailable = true;
                 }
+            }
+            if partial {
+                notes.push("Some large journal entries exceeded the search budget.");
             }
             if unavailable {
                 notes.push("Some journals were unavailable.");
@@ -425,6 +473,25 @@ impl AgentControl {
                     }
                 }
             }
+        }
+        let mut seen = HashSet::new();
+        let mut bytes = 0;
+        let mut clipped = false;
+        hits.retain(|hit| {
+            let text = hit["excerpt"].as_str().unwrap_or_default();
+            if !text.is_empty() && !seen.insert(text.to_string()) {
+                return false;
+            }
+            let size = hit.to_string().len() + 1;
+            if bytes + size > RESPONSE_BYTES - 512 {
+                clipped = true;
+                return false;
+            }
+            bytes += size;
+            true
+        });
+        if clipped {
+            notes.push("Refine keywords or dates for more matches.");
         }
         super::ptc::remember_recalled(&hits, &rows)?;
         if !hits.is_empty()
