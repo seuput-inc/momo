@@ -1,6 +1,7 @@
 import { BrushCleaning, Clock3, RefreshCw, Search, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Bot, BotLearningRequest, BotSkill } from "../../../shared/bots";
+import { SkillLearningSchema, type SkillPatch } from "../../../shared/skills-hub";
 import { useT } from "../../lib/i18n";
 import { MarkdownRenderer } from "../../lib/markdown";
 import { useSkillHub } from "../../lib/skills-hub";
@@ -54,6 +55,51 @@ function useRead<T>(read: () => Promise<T>) {
 	return { data, setData, refresh, state: { loading, error, hasData: data !== undefined, onRetry: refresh } };
 }
 
+const evidenceTone = { passed: "success", failed: "error", stale: "warning", unverified: "default" } as const;
+
+function Evidence({ status }: { status: SkillPatch["evidence"] }) {
+	const t = useT();
+	return (
+		status && (
+			<Badge size="xs" variant={evidenceTone[status]}>
+				{t(`bots.learning.${status}`)}
+			</Badge>
+		)
+	);
+}
+
+// Evidence describes the revision that prompted a patch, not the result of the patch.
+function PatchEvidence({ patch }: { patch: SkillPatch }) {
+	const t = useT();
+	return (
+		<span className="flex flex-wrap items-center gap-1.5 text-sc-xs text-(--sc-text-secondary) tabular-nums">
+			{patch.fromVersion !== undefined && <span>v{patch.fromVersion}</span>}
+			<Evidence status={patch.evidence} />
+			{patch.fromVersion !== undefined && <span>→</span>}
+			<span>v{patch.version}</span>
+			{patch.restoredVersion !== undefined && t("bots.learning.restored", { version: patch.restoredVersion })}
+		</span>
+	);
+}
+
+function PatchHistory({ patches }: { patches: SkillPatch[] }) {
+	const t = useT();
+	const { shown, more } = useShowMore(
+		patches.filter(p => p.evidence || p.restoredVersion),
+		3,
+	);
+	if (!shown.length) return null;
+	return (
+		<div className="flex flex-col gap-1.5 py-2">
+			<SectionLabel as="h4">{t("bots.learning.evidence")}</SectionLabel>
+			{shown.map(patch => (
+				<PatchEvidence key={patch.version} patch={patch} />
+			))}
+			{more}
+		</div>
+	);
+}
+
 function Preview({ ask, skill: { name, digest } }: { ask: Ask; skill: BotSkill }) {
 	const t = useT();
 	const { data, state } = useRead(useCallback(() => ask({ op: "preview", name, digest }), [ask, name, digest]));
@@ -70,8 +116,11 @@ function Preview({ ask, skill: { name, digest } }: { ask: Ask; skill: BotSkill }
 						{t("bots.learning.history")}
 					</SectionLabel>
 					{data.patches.map(patch => (
-						<div className="flex items-baseline gap-2 text-sc-xs text-(--sc-text-muted)" key={patch.version}>
-							<span className="shrink-0 font-mono">v{patch.version}</span>
+						<div
+							className="flex flex-wrap items-baseline gap-2 text-sc-xs text-(--sc-text-muted)"
+							key={patch.version}
+						>
+							<PatchEvidence patch={patch} />
 							<span className="min-w-0 flex-1 wrap-anywhere text-(--sc-text-secondary)">{patch.reason}</span>
 							{patch.at !== null && <TimeAgo className="shrink-0" iso={new Date(patch.at).toISOString()} />}
 						</div>
@@ -127,6 +176,7 @@ function Skills({ ask, device }: { ask: Ask; device: string | null }) {
 								</li>
 							);
 						const expanded = open === name;
+						const learning = skill.version === undefined ? undefined : SkillLearningSchema.safeParse(skill).data;
 						const stats = t("bots.learning.stats", {
 							uses: skill.uses,
 							rate: skill.successRate === null ? "—" : `${Math.round(100 * skill.successRate)}%`,
@@ -153,7 +203,17 @@ function Skills({ ask, device }: { ask: Ask; device: string | null }) {
 													{t(skill.generated ? "bots.learning.auto" : "bots.learning.manual")}
 												</Badge>
 											</span>
-											<span className="text-sc-xs text-(--sc-text-muted) tabular-nums">{stats}</span>
+											<span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sc-xs text-(--sc-text-muted) tabular-nums">
+												<span>{stats}</span>
+												<Evidence status={learning?.evidence} />
+												{learning?.rollbackCandidate !== undefined && (
+													<span className="text-(--sc-text-secondary)">
+														{t("bots.learning.rollbackCandidate", {
+															version: learning.rollbackCandidate,
+														})}
+													</span>
+												)}
+											</span>
 										</span>
 									</DisclosureButton>
 									<Switch
@@ -170,6 +230,7 @@ function Skills({ ask, device }: { ask: Ask; device: string | null }) {
 									/>
 								</div>
 								<Collapse open={expanded}>
+									{learning?.patches && <PatchHistory patches={learning.patches} />}
 									{skill.version !== undefined ? (
 										<SkillVersions key={skill.digest} skill={skill} ask={hub} refresh={refresh} />
 									) : (

@@ -109,10 +109,17 @@ impl Store {
     }
 
     pub(super) fn rows(&mut self, target: &Target) -> R<Vec<Value>> {
+        self.learning_rows(target, None)
+    }
+
+    fn learning_rows(&mut self, target: &Target, control: Option<&AgentControl>) -> R<Vec<Value>> {
         let mut rows = vec![];
         for name in names(&target.folder, target.scope)? {
             match self.owner_skill(target, &name) {
-                Ok(Some(skill)) => {
+                Ok(Some(mut skill)) => {
+                    if let Some(control) = control {
+                        skill.history.refresh(control);
+                    }
                     let mut row = skill.history.owner_summary(&name, skill.enabled);
                     let doc = routing::Document::parse(&skill.content);
                     row["description"] = json!(doc.description);
@@ -143,7 +150,11 @@ impl AgentControl {
             Request::Memory | Request::Curate => {
                 return self.learning_memory(bot, matches!(request, Request::Curate));
             }
-            Request::Skills => return Ok(json!({"skills":self.skills.relock().rows(&target)?})),
+            Request::Skills => {
+                return Ok(
+                    json!({"skills":self.skills.relock().learning_rows(&target,Some(self))?}),
+                );
+            }
             Request::Toggle { name, digest, .. }
             | Request::Preview { name, digest }
             | Request::Delete { name, digest } => (name, digest),

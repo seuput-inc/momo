@@ -7,6 +7,7 @@ pub(super) mod episode;
 mod history;
 mod hub;
 mod learning;
+mod ledger;
 mod routing;
 mod scan;
 mod source;
@@ -81,6 +82,8 @@ pub(crate) struct Args {
     #[serde(skip)]
     owner_authored: bool,
     #[serde(skip)]
+    patch_base: Option<PatchBase>,
+    #[serde(skip)]
     session: Option<attribution::SessionId>,
     scope: Option<RequestedScope>,
     name: Option<String>,
@@ -141,7 +144,75 @@ fn safe_reason(text: &str) -> String {
     }
 }
 
+struct PatchBase {
+    key: String,
+    modified: std::time::SystemTime,
+    version: u32,
+    digest: String,
+}
+
+fn modified(folder: &Path, rel: &str) -> R<std::time::SystemTime> {
+    fs::symlink_metadata(bot_files::inside(folder, rel)?)
+        .and_then(|m| m.modified())
+        .map_err(|e| Fail::other(e.to_string()))
+}
+
 impl AgentControl {
+    fn current_skill_session(&self, tab: &ControlTab) -> bool {
+        let state = self.host.state();
+        if !super::capabilities::current(&state, tab) || self.worker_revoked(tab) {
+            return false;
+        }
+        if let Some(path) = tab.session_path.as_deref()
+            && (state.deleted_at_path(path, None).is_some()
+                || self.fates().of(path, None).is_some_and(|f| {
+                    f.state == crate::agentctl::journal::session_fates::FateState::Deleted
+                }))
+        {
+            return false;
+        }
+        let key = routing::session_key(self, tab);
+        !key.split_once(':')
+            .is_some_and(|(_, id)| state.deleted_local_id(id).is_some())
+    }
+
+    fn patch_base(
+        &self,
+        caller: &ControlTab,
+        scope: Scope,
+        bot: Option<&str>,
+        name: &str,
+        confirmed_version: Option<u32>,
+    ) -> R<PatchBase> {
+        let target = hub::Target::new(self.skill_folder(caller, scope), scope, bot)?;
+        let key = target.key(name);
+        let rel = scope.file(name);
+        let modified = modified(&target.folder, &rel)?;
+        let mut store = self.skills.relock();
+        let Some(skill) = store.owner_skill(&target, name)? else {
+            return fail("Skill not found.");
+        };
+        if !skill.enabled
+            || routing::Document::parse(&skill.content).manual
+            || skill
+                .history
+                .modified()
+                .is_some_and(|time| time != modified)
+            || skill.history.protected()
+                && !(confirmed_version == Some(skill.history.version())
+                    && skill.history.owner_authored())
+            || !skill.history.fresh(self)
+        {
+            return fail("Skill is protected or its evidence changed. Review it in Settings.");
+        }
+        Ok(PatchBase {
+            key,
+            modified,
+            version: skill.history.version(),
+            digest: skill.history.digest().into(),
+        })
+    }
+
     pub(in crate::agentctl::service) async fn skill_tool(
         &self,
         caller: &ControlTab,
@@ -203,6 +274,34 @@ impl AgentControl {
             let name = required("name", &args.name)?;
             if !valid_name(name) || args.name.as_deref() != Some(name) {
                 return fail("Invalid skill name.");
+            }
+            if args.scope.is_none()
+                && matches!(args.action.as_str(), "patch" | "delete" | "record_outcome")
+                && !bot_files::inside(self.skill_folder(caller, scope), &scope.file(name))?
+                    .is_file()
+                && self
+                    .builtin_skills
+                    .snapshot()
+                    .iter()
+                    .any(|s| s.name == name)
+            {
+                return fail(READ_ONLY);
+            }
+            if args.action == "patch" {
+                let control = self.clone();
+                let chat = caller.clone();
+                let owner = bot.clone();
+                let skill = name.to_owned();
+                let version = args.version.filter(|_| !state.full_enabled);
+                args.patch_base = Some(
+                    tokio::task::spawn_blocking(move || {
+                        let _lifecycle = control.bot_moves.blocking_read();
+                        control.review_skills(&chat, None);
+                        control.patch_base(&chat, scope, owner.as_deref(), &skill, version)
+                    })
+                    .await
+                    .map_err(|e| Fail::other(e.to_string()))??,
+                );
             }
             if !state.full_enabled
                 && matches!(
@@ -280,6 +379,7 @@ impl AgentControl {
         {
             return fail("The local session or its skill folder changed.");
         }
+        self.review_skills(caller, None);
         let target = |scope| hub::Target::new(self.skill_folder(caller, scope), scope, bot);
         let local_scopes = [Scope::Bot, Scope::Project, Scope::Global]
             .into_iter()
@@ -318,17 +418,6 @@ impl AgentControl {
                 }
             }
             let target = target(scope)?;
-            if args.scope.is_none()
-                && matches!(args.action.as_str(), "patch" | "delete" | "record_outcome")
-                && !bot_files::inside(&target.folder, &scope.file(name))?.is_file()
-                && self
-                    .builtin_skills
-                    .snapshot()
-                    .iter()
-                    .any(|s| s.name == name)
-            {
-                return fail(READ_ONLY);
-            }
             let mut store = self.skills.relock();
             if let Some(candidate) = candidate {
                 let existing = store.owner_skill(&target, name)?;
@@ -343,7 +432,18 @@ impl AgentControl {
                         .to_string(),
                 );
             }
-            let result = store.apply(&target, args, self.now() as u64)?;
+            let guard = || {
+                self.current_skill_session(caller)
+                    && args
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.current(self, caller))
+                    && self.skill_bot(caller).as_deref() == bot
+                    && hub::Target::new(self.skill_folder(caller, scope), scope, bot)
+                        .is_ok_and(|current| current.key(name) == target.key(name))
+            };
+            let result =
+                store.apply_checked(&target, args, self.now() as u64, Some((self, &guard)))?;
             return Ok(result.to_string());
         }
         let mut rows = Vec::new();
@@ -410,6 +510,16 @@ impl Store {
     }
 
     fn apply(&mut self, target: &hub::Target, args: &Args, now: u64) -> R<Value> {
+        self.apply_checked(target, args, now, None)
+    }
+
+    fn apply_checked(
+        &mut self,
+        target: &hub::Target,
+        args: &Args,
+        now: u64,
+        guard: Option<Guard<'_>>,
+    ) -> R<Value> {
         let name = required("name", &args.name)?;
         if !valid_name(name) {
             return fail("Invalid skill name.");
@@ -460,6 +570,23 @@ impl Store {
                 )
             }
             "patch" => {
+                let Some(base) = &args.patch_base else {
+                    return fail("Missing skill revision.");
+                };
+                if args
+                    .session
+                    .as_ref()
+                    .is_none_or(|session| !self.uses.matches_use(session, key, name, &history))
+                    || base.key != *key
+                    || base.digest != history.digest()
+                    || base.version != history.version()
+                    || base.modified != modified(folder, &rel)?
+                    || guard.is_none_or(|(_, check)| !check())
+                    || bot_files::read_text(folder, &scope.disabled(name))?.is_some()
+                {
+                    return fail("Skill or session changed. View it again.");
+                }
+                history.stamp(base.modified);
                 let reason = safe_reason(required("reason", &args.reason)?);
                 let workaround = required("workaround", &args.workaround)?;
                 format!(
@@ -507,11 +634,21 @@ impl Store {
             now,
             reason: args.reason.clone(),
         };
-        self.replace(&change, &mut history, &next)?;
+        self.replace_checked(&change, &mut history, &next, guard)?;
         Ok(history.describe(name, scope.label(), None))
     }
 
     fn replace(&mut self, change: &Change<'_>, history: &mut History, next: &str) -> R<()> {
+        self.replace_checked(change, history, next, None)
+    }
+
+    fn replace_checked(
+        &mut self,
+        change: &Change<'_>,
+        history: &mut History,
+        next: &str,
+        guard: Option<Guard<'_>>,
+    ) -> R<()> {
         let Change {
             folder,
             key,
@@ -537,11 +674,32 @@ impl Store {
         let revision = history.revision(next, action, Some(now), reason.clone())?;
         history.stage(revision);
         self.save(key, history)?;
-        if !bot_files::replace_text(folder, rel, old, next)? {
+        if old.is_none() && guard.is_some_and(|(_, check)| !check()) {
+            return fail("The skill session or destination changed.");
+        }
+        let written = if let Some((control, check)) = guard
+            && old.is_some()
+        {
+            let stamp = history.modified();
+            let still = || {
+                check()
+                    && history.fresh(control)
+                    && (action != "auto_rollback" || history.can_revert(control))
+                    && stamp.is_some_and(|time| modified(folder, rel).ok() == Some(time))
+                    && self.staged(key, history)
+            };
+            guarded_write(folder, rel, old, next, &still)?
+        } else {
+            bot_files::replace_text(folder, rel, old, next)?
+        };
+        if !written {
             return fail("Skill changed while editing. View it again.");
         }
         self.prune_snapshot(key, history);
         history.commit_staged();
+        if let Ok(time) = modified(folder, rel) {
+            history.stamp(time);
+        }
         // The digest-bound pending revision already covers a failed final
         // save. Finalize it now so even an immediate manual edit keeps it.
         if let Err(error) = self.save(key, history) {
@@ -554,6 +712,8 @@ impl Store {
     }
 }
 
+type Guard<'a> = (&'a AgentControl, &'a dyn Fn() -> bool);
+
 struct Change<'a> {
     folder: &'a Path,
     key: &'a str,
@@ -562,4 +722,33 @@ struct Change<'a> {
     action: &'a str,
     now: u64,
     reason: Option<String>,
+}
+
+// Keep the file's current permissions, as in bot_files::replace_text. This
+// writer also has to validate the journal and session on every rename retry.
+fn guarded_write(
+    folder: &Path,
+    rel: &str,
+    old: Option<&str>,
+    next: &str,
+    guard: &dyn Fn() -> bool,
+) -> R<bool> {
+    let path = bot_files::inside(folder, rel)?;
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        Some(
+            fs::symlink_metadata(&path)
+                .map_err(|e| Fail::other(e.to_string()))?
+                .permissions()
+                .mode()
+                & 0o7777,
+        )
+    };
+    #[cfg(not(unix))]
+    let mode = None;
+    crate::disk::tree::write_atomic_if(&path, next.as_bytes(), mode, 0o777, &|| {
+        guard() && matches!(bot_files::read_text(folder, rel), Ok(now) if now.as_deref() == old)
+    })
+    .or_else(|fault| fail(format!("Could not write {rel}: {}", fault.message)))
 }

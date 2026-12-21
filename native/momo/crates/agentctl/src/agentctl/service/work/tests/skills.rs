@@ -1608,6 +1608,9 @@ async fn patch_regression(full: bool) {
     }
     assert_eq!(restored["version"], 3);
     assert_eq!(restored["history"][2]["action"], "auto_rollback");
+    assert_eq!(restored["history"][2]["basis"], "failed");
+    assert_eq!(restored["history"][2]["restored"], 1);
+    assert_eq!(restored["history"][1]["basis"], "passed");
     assert_eq!(restored["content"], original["content"]);
     assert_eq!(restored["history"][1]["counts"]["failures"], 2);
     for i in 5..=7 {
@@ -1723,6 +1726,17 @@ async fn exposure_distinguishes_verified_recovery_from_untrusted_work_notes() {
                 .is_error
         );
     }
+    let link = item(json!({"action":"link","item":"1","session":"work1"})).await;
+    assert!(!link.is_error, "{}", link.text);
+    let worker = control.host.state().tabs[3].clone();
+    let checks = serde_json::from_value::<Vec<crate::agentctl::service::types::ReportCheck>>(
+        json!([{"command":"private-value","passed":true}]),
+    )
+    .unwrap();
+    control
+        .item_worker_report(&worker, "done", "Verified", "verified", Some(&checks))
+        .await
+        .unwrap();
     let done = item(json!({"action":"done","item":"1"})).await;
     let candidate = done
         .text
@@ -2699,4 +2713,231 @@ async fn missing_ponytail_surfaces(control: &AgentControl) -> Vec<&'static str> 
     .into_iter()
     .filter_map(|(name, ok)| (!ok).then_some(name))
     .collect()
+}
+
+#[tokio::test]
+async fn skill_ledger_resumes_after_item_commit_and_expires_before_patching() {
+    let root = Scratch::new();
+    let files = kept_files(&root);
+    let (control, _, bot) = ada_in(&root, &files, Mails::default(), approve).await;
+    let mut world = bot_world(&control.host.state().tabs[1].cwd);
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    call(&control, create()).await;
+    for args in [
+        json!({"action":"add","title":"Verify release"}),
+        json!({"action":"link","item":"1","session":"work1"}),
+    ] {
+        let result = control.run("bot1", "momo_item", args, None).await;
+        assert!(!result.is_error, "{}", result.text);
+    }
+    let state = control.host.state();
+    let worker = &state.tabs[3];
+    let checks = |passed: bool| {
+        serde_json::from_value::<Vec<crate::agentctl::service::types::ReportCheck>>(
+            json!([{"command":"test","passed":passed},{"command":"lint","passed":true}]),
+        )
+        .unwrap()
+    };
+    control
+        .item_worker_report(worker, "done", "Old", "before", Some(&checks(false)))
+        .await
+        .unwrap();
+    let (brief, _) = control
+        .worker_skills(&state.tabs[1], worker, &[NAME.into()])
+        .await;
+    assert!(brief.contains("Check logs"), "{brief}");
+    control
+        .item_worker_report(worker, "done", "Verified", "one", Some(&checks(true)))
+        .await
+        .unwrap();
+    // No live delivery. The first turn after restart must consume only "one".
+    drop(control);
+    for round in 0..2 {
+        let (control, _) = rig_files(
+            world.clone(),
+            Caps::default(),
+            &files,
+            bots_main(Mails::default(), approve),
+        );
+        control.bot_skill_context(worker, NAME, None).await;
+        let view = call(&control, json!({"action":"view","name":NAME})).await;
+        assert_eq!(view["successes"], 1, "{view}");
+        assert_eq!(view["failures"], round);
+        assert_eq!(
+            view["evidence"],
+            if round == 0 { "passed" } else { "failed" }
+        );
+        if round == 0 {
+            control
+                .item_worker_report(worker, "done", "Failed", "two", Some(&checks(false)))
+                .await
+                .unwrap();
+            continue;
+        }
+        let id = control.items().find(&bot, "1").unwrap().unwrap().id.clone();
+        control
+            .items()
+            .change(&id, |item| {
+                item.done_means = Some("Different checks".into());
+                item.expire_evidence();
+            })
+            .unwrap();
+        let path = root.0.join("ada/skills/release-check/SKILL.md");
+        let before = fs::read(&path).unwrap();
+        let patch =
+            json!({"action":"patch","name":NAME,"version":1,"reason":"test","workaround":"Retry."});
+        assert!(control.run("bot1", TOOL, patch, None).await.is_error);
+        control.bot_skill_context(worker, NAME, None).await;
+        let view = call(&control, json!({"action":"view","name":NAME})).await;
+        assert_eq!(view["evidence"], "stale");
+        assert_eq!(view["uses"], 2);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn patch_rechecks_manual_edits_mtime_deleted_skills_and_session_before_publish() {
+    use std::time::{Duration, UNIX_EPOCH};
+    for change in ["manual", "mtime", "delete", "session", "project"] {
+        let root = Scratch::new();
+        let dir = root.0.join("ada");
+        let path = dir.join(".momo/skills/release-check/SKILL.md");
+        let other = root.0.join("other");
+        fs::create_dir(&other).unwrap();
+        let edit = path.clone();
+        let replacement = other.clone();
+        let current = Arc::new(Mutex::new(None::<AgentControl>));
+        let receiver = current.clone();
+        let (control, _, _) = ada(&root, Mails::default(), move |method, args| {
+            if method == "confirm"
+                && let Some(control) = receiver.lock().unwrap().as_ref()
+            {
+                match change {
+                    "manual" => fs::write(&edit, "Owner rule").unwrap(),
+                    "mtime" => fs::File::options()
+                        .write(true)
+                        .open(&edit)
+                        .unwrap()
+                        .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+                        .unwrap(),
+                    "delete" => fs::remove_file(&edit).unwrap(),
+                    _ => {
+                        let mut world = bot_world(&control.host.state().tabs[1].cwd);
+                        if change == "session" {
+                            world["deleted"] = json!({"byPath":[{"path":"/s/bot.jsonl","at":1}]});
+                        } else {
+                            world["tabs"][1]["cwd"] = json!(replacement);
+                        }
+                        crate::ports::apply_state(control.host.port(), 1, &world.to_string())
+                            .unwrap();
+                    }
+                }
+            }
+            approve(method, args)
+        })
+        .await;
+        let mut skill = create();
+        skill["scope"] = json!("project");
+        call(&control, skill).await;
+        let original = fs::read_to_string(&path).unwrap();
+        *current.lock().unwrap() = Some(control.clone());
+        let reply=control.run("bot1",TOOL,json!({"action":"patch","scope":"project","name":NAME,"reason":"test","workaround":"Retry."}),None).await;
+        current.lock().unwrap().take();
+        assert!(reply.is_error, "{change}: {}", reply.text);
+        assert!(!other.join(".momo").exists());
+        if change == "delete" {
+            assert!(!path.exists());
+        } else {
+            assert_eq!(
+                fs::read_to_string(path).unwrap(),
+                if change == "manual" {
+                    "Owner rule"
+                } else {
+                    &original
+                }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn ledger_verdict_wins_over_mail_and_rollback_names_both_revisions() {
+    let root = Scratch::new();
+    let (control, _, bot) = ada(&root, Mails::default(), approve).await;
+    call(&control, create()).await;
+    let folder = control.host.state().tabs[1].cwd.clone();
+    for i in 1..=4 {
+        let mut world = bot_world(&folder);
+        world["fullEnabled"] = json!(true);
+        world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+        world["tabs"][3]["sessionPath"] = json!(format!("/s/worker-{i}.jsonl"));
+        crate::ports::apply_state(control.host.port(), i, &world.to_string()).unwrap();
+        for args in [
+            json!({"action":"add","title":format!("Release {i}")}),
+            json!({"action":"link","item":i.to_string(),"session":"work1"}),
+        ] {
+            let result = control.run("bot1", "momo_item", args, None).await;
+            assert!(!result.is_error, "{}", result.text);
+        }
+        let state = control.host.state();
+        let worker = &state.tabs[3];
+        let (brief, _) = control
+            .worker_skills(&state.tabs[1], worker, &[NAME.into()])
+            .await;
+        assert!(brief.contains("Check logs"), "{brief}");
+        let passed = i <= 2;
+        let report = format!("report-{i}");
+        let checks = serde_json::from_value::<Vec<crate::agentctl::service::types::ReportCheck>>(
+            json!([{"command":"test","passed":passed}]),
+        )
+        .unwrap();
+        control
+            .item_worker_report(worker, "done", "Check", &report, Some(&checks))
+            .await
+            .unwrap();
+        control
+            .skill_evidence(worker, format!("report:{report}"), !passed)
+            .await;
+        if i == 2 {
+            call(&control,json!({"action":"patch","name":NAME,"version":1,"reason":"test","workaround":"Retry."})).await;
+        }
+    }
+    let response = control
+        .bots_command(json!({"action":"learning","id":bot,"device":null,"request":{"op":"skills"}}))
+        .await
+        .unwrap();
+    let row = &response["skills"][0];
+    assert_eq!(row["uses"], 4, "{response}");
+    assert_eq!(row["successes"], 2);
+    assert_eq!(
+        row["patches"],
+        json!([
+            {"version":3,"fromVersion":2,"restoredVersion":1,"evidence":"failed"},
+            {"version":2,"fromVersion":1,"evidence":"passed"}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_view_cannot_patch_a_recreated_skill_with_the_same_bytes_and_version() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    call(&control, create()).await;
+    call(&control, json!({"action":"view","name":NAME})).await;
+    call(&control, json!({"action":"delete","name":NAME})).await;
+    call(&control, create()).await;
+    let patch =
+        json!({"action":"patch","name":NAME,"version":1,"reason":"test","workaround":"Retry."});
+    assert!(
+        control
+            .run("bot1", TOOL, patch.clone(), None)
+            .await
+            .is_error
+    );
+    assert_eq!(
+        call(&control, json!({"action":"view","name":NAME})).await["version"],
+        1
+    );
+    assert_eq!(call(&control, patch).await["version"], 2);
 }

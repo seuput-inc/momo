@@ -799,6 +799,7 @@ impl AgentControl {
         tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
             let child = child.as_ref();
+            control.review_skills(child.unwrap_or(&caller), None);
             let Some(mut candidates) = control.skill_candidates(&caller, child) else {
                 return Default::default();
             };

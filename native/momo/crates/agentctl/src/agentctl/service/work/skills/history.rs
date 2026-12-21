@@ -10,11 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::ReviewTarget;
+use super::ledger::Proof;
 use super::{
     ControlTab, Fail, R,
     attribution::{Activity, Exposure, Exposures, Uses},
     bot_files,
 };
+use crate::agentctl::journal::items::EvidenceStatus;
 use crate::agentctl::journal::{attachments::sha256_hex, write_text};
 use crate::disk::saves::{remove_kept, waiting_content};
 
@@ -168,6 +170,24 @@ impl Store {
         Ok(history)
     }
 
+    pub(super) fn staged(&self, key: &str, expected: &History) -> bool {
+        let stored: Option<History> = match &self.dir {
+            Some(dir) => Self::read_file(dir, &Self::file(key))
+                .ok()
+                .flatten()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+            None => self.volatile.get(key).cloned(),
+        };
+        stored.is_some_and(|h| {
+            h.version() == expected.version()
+                && h.digest() == expected.digest()
+                && h.pending
+                    .as_ref()
+                    .zip(expected.pending.as_ref())
+                    .is_some_and(|(a, b)| a.version == b.version && a.digest == b.digest)
+        })
+    }
+
     pub(super) fn save(&mut self, key: &str, history: &History) -> R<()> {
         if let Some(path) = self.path(key)? {
             let text = serde_json::to_string(history).map_err(|e| Fail::other(e.to_string()))?;
@@ -281,7 +301,11 @@ pub(super) struct History {
     #[serde(default)]
     generated: bool,
     #[serde(default)]
-    activity: Activity,
+    pub(super) activity: Activity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    proof: Option<Proof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline: Option<Proof>,
     #[serde(default)]
     rollback_candidate: Option<u32>,
     current: Revision,
@@ -302,6 +326,18 @@ pub(super) struct Revision {
     #[serde(default)]
     exposures: Exposures,
     counts: Counts,
+    #[serde(default)]
+    verified: Counts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    modified: Option<std::time::SystemTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    evidence: Option<EvidenceStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    basis: Option<EvidenceStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restored: Option<u32>,
 }
 
 #[derive(Default, Clone, Serialize, Deserialize)]
@@ -331,7 +367,93 @@ impl Counts {
     }
 }
 
+fn label(status: Option<EvidenceStatus>) -> &'static str {
+    match status {
+        Some(EvidenceStatus::Passed) => "passed",
+        Some(EvidenceStatus::Failed) => "failed",
+        Some(EvidenceStatus::Stale) => "stale",
+        _ => "unverified",
+    }
+}
+
+impl Revision {
+    fn managed(&self) -> bool {
+        matches!(
+            self.action.as_str(),
+            "create" | "install" | "patch" | "auto_rollback"
+        )
+    }
+}
+
 impl History {
+    pub(super) fn modified(&self) -> Option<std::time::SystemTime> {
+        self.current.modified
+    }
+
+    pub(super) fn stamp(&mut self, time: std::time::SystemTime) {
+        self.current.modified = Some(time);
+    }
+
+    pub(super) fn owner_authored(&self) -> bool {
+        self.current.action == "author"
+    }
+
+    pub(super) fn can_revert(&self, control: &super::AgentControl) -> bool {
+        self.current.action == "patch"
+            && self.previous.last().is_some_and(Revision::managed)
+            && self
+                .baseline
+                .as_ref()
+                .is_none_or(|proof| proof.status(control) == EvidenceStatus::Passed)
+    }
+
+    pub(super) fn protected(&self) -> bool {
+        !self.current.managed()
+    }
+
+    pub(super) fn evidence(&mut self, status: EvidenceStatus, proof: Option<Proof>) {
+        self.current.evidence = Some(status);
+        if let Some(row) = &proof {
+            self.current.report_digest = Some(row.report.clone());
+        } else if status != EvidenceStatus::Stale {
+            self.current.report_digest = None;
+        }
+        self.proof = proof;
+        if matches!(status, EvidenceStatus::Stale | EvidenceStatus::Unknown) {
+            self.rollback_candidate = None;
+            self.streak = 0;
+            self.activity.reset_failures();
+        }
+    }
+
+    pub(super) fn fresh(&self, control: &super::AgentControl) -> bool {
+        !matches!(
+            self.current.evidence,
+            Some(EvidenceStatus::Unknown | EvidenceStatus::Stale)
+        ) && self
+            .proof
+            .as_ref()
+            .is_none_or(|p| Some(p.status(control)) == self.current.evidence)
+    }
+
+    pub(super) fn refresh(&mut self, control: &super::AgentControl) -> bool {
+        if self.proof.is_some()
+            && !self.fresh(control)
+            && !matches!(
+                self.current.evidence,
+                Some(EvidenceStatus::Unknown | EvidenceStatus::Stale)
+            )
+        {
+            self.evidence(EvidenceStatus::Stale, None);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn rollback(&self) -> Option<u32> {
+        self.rollback_candidate
+    }
+
     fn sanitize_reasons(&mut self) -> bool {
         let mut changed = false;
         for reason in self.last_failure.iter_mut().chain(
@@ -364,12 +486,18 @@ impl History {
     }
 
     pub(super) fn owner_summary(&self, name: &str, enabled: bool) -> Value {
-        json!({
+        let mut row = json!({
             "name": name, "digest": self.digest(), "generated": self.generated(),
             "version": self.version(), "successes":self.total.successes,"failures":self.total.failures,
             "learned":self.generated() || self.previous.iter().chain([&self.current]).any(|r|r.action=="patch"),
             "enabled": enabled, "uses": self.total.uses(), "successRate": self.total.rate()
-        })
+        });
+        row["evidence"] = json!(label(self.current.evidence));
+        if let Some(target) = self.rollback_candidate {
+            row["rollbackCandidate"] = json!(target);
+        }
+        row["patches"] = Value::Array(self.patches(false));
+        row
     }
 
     pub(super) fn preview(&self, body: &str) -> Value {
@@ -377,21 +505,35 @@ impl History {
         // Mask the whole file before the router separates metadata from the body.
         let masked = crate::redact::secret_lines(&lines).join("\n");
         let content = super::routing::Document::parse(&masked).body;
-        let patches = self
-            .previous
+        json!({"content": content, "patches": self.patches(true)})
+    }
+
+    fn patches(&self, details: bool) -> Vec<Value> {
+        self.previous
             .iter()
             .chain([&self.current])
             .rev()
-            .filter(|rev| rev.action == "patch")
+            .filter(|rev| matches!(rev.action.as_str(), "patch" | "auto_rollback"))
             .map(|rev| {
+                let mut row = json!({"version":rev.version, "evidence":label(rev.basis)});
+                if rev.version > 1 {
+                    row["fromVersion"] = json!(rev.version - 1);
+                }
+                if let Some(version) = rev.restored {
+                    row["restoredVersion"] = json!(version);
+                }
+                if !details {
+                    return row;
+                }
                 let reason = rev.reason.as_deref().map(|text| {
                     let lines = text.lines().map(String::from).collect::<Vec<_>>();
                     super::super::one_line(&crate::redact::secret_lines(&lines).join(" "), 240)
                 });
-                json!({"version": rev.version, "at": rev.at_ms, "reason": reason})
+                row["at"] = json!(rev.at_ms);
+                row["reason"] = json!(reason);
+                row
             })
-            .collect::<Vec<_>>();
-        json!({"content": content, "patches": patches})
+            .collect()
     }
 
     pub(super) fn version(&self) -> u32 {
@@ -415,7 +557,15 @@ impl History {
             at_ms,
             reason: reason.as_deref().map(super::safe_reason),
             exposures: Exposures::default(),
-            counts: Counts::default(),
+            basis: matches!(action, "patch" | "auto_rollback")
+                .then_some(self.current.evidence)
+                .flatten(),
+            restored: if action == "auto_rollback" {
+                self.rollback_candidate
+            } else {
+                None
+            },
+            ..Default::default()
         })
     }
 
@@ -439,6 +589,12 @@ impl History {
         }
         self.streak = 0;
         self.activity = Activity::default();
+        self.baseline = if self.current.action == "patch" {
+            self.proof.take()
+        } else {
+            None
+        };
+        self.proof = None;
         self.rollback_candidate = None;
     }
 
@@ -462,11 +618,12 @@ impl History {
     // Only two consecutive independent failures against a proven baseline
     // can revert a patch. A rollback is a fresh revision, never itself eligible.
     pub(super) fn rollback_target(&mut self, session: &str, passed: bool, now: u64) -> Option<u32> {
+        self.current.verified.record(passed, 0);
         if self.current.action != "patch" || !self.activity.repeated_failure(session, passed) {
             return None;
         }
         let old = self.previous.last()?;
-        let baseline = old.counts.rate()?;
+        let baseline = old.verified.rate()?;
         let cooling = self
             .previous
             .iter()
@@ -474,9 +631,9 @@ impl History {
             .find(|r| r.action == "auto_rollback")
             .and_then(|r| r.at_ms)
             .is_some_and(|at| now.saturating_sub(at) < 86_400_000);
-        (old.counts.successes >= 2
+        (old.verified.successes >= 2
             && baseline >= 0.5
-            && self.success_rate()? <= baseline - 0.25
+            && self.current.verified.rate()? <= baseline - 0.25
             && !cooling)
             .then_some(old.version)
     }
@@ -504,7 +661,7 @@ impl History {
             None
         };
         let mut result = json!({
-            "name":name, "scope":scope, "version":self.version(),
+            "name":name, "scope":scope, "version":self.version(), "evidence":label(self.current.evidence),
             "uses":self.total.uses(), "success_rate":self.total.rate(),
             "successes":self.total.successes,"failures":self.total.failures,"tokens_saved":self.total.tokens_saved,
             "exposures":self.current.exposures,"consecutive_failures":self.streak,"trigger":trigger
@@ -556,11 +713,25 @@ mod tests {
     }
 
     #[test]
+    fn unverified_baseline_does_not_authorize_a_rollback() {
+        let mut h = History::default();
+        h.commit(h.revision("v1", "create", Some(1), None).unwrap());
+        h.record(true, 0, None);
+        h.record(true, 0, None);
+        h.commit(h.revision("v2", "patch", Some(2), None).unwrap());
+        for id in ["one", "two", "three"] {
+            h.record(false, 0, None);
+            assert_eq!(h.rollback_target(id, false, 100), None);
+        }
+    }
+
+    #[test]
     fn a_second_patch_is_protected_during_the_rollback_cooldown() {
         let mut h = History::default();
         h.commit(h.revision("v1", "auto_rollback", Some(1), None).unwrap());
         for _ in 0..2 {
             h.record(true, 0, None);
+            h.rollback_target("stable", true, 1);
         }
         h.commit(h.revision("v2", "patch", Some(2), None).unwrap());
         for session in ["one", "two"] {
