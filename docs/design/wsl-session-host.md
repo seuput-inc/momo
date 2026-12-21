@@ -1,6 +1,6 @@
 # WSL session host contract
 
-This is the contract for moving a Windows tab's omp into a WSL 2 distribution. Accepting a paired WSL UNC folder and allowing checker-owned temporary output do not switch the execution host.
+**v0.18.30** implements a Windows-hosted WSL 2 path for eligible stock agent tabs. This document describes the protocol and its recovery requirements. The [project chooser](../../src/renderer/components/layout/sidebar/WslProjectDialog.tsx), [Windows project selection](../../native/momo/crates/core/src/setup/wsl/project.rs), [guest lane](../../native/momo/crates/agentctl/src/sidecar/wsl_lane.rs) and [bridge helpers](../../resources/gui-bridge/wsl/) are the implementation entry points. Accepting a paired WSL UNC folder and allowing checker-owned temporary output do not switch the execution host.
 
 ## What crosses the boundary
 
@@ -8,13 +8,13 @@ The Windows core owns host selection, the registered distribution ID, the projec
 
 Windows resolves the WSL 2 registration and opens the system `wsl.exe --distribution-id <guid>` over stdio. This avoids reopening a different installation that reuses the same display name. A guest supervisor starts stock omp from an installed package, not from the project. The supervisor uses a Linux filesystem for the tab's scratch and temporary directory. A second stdio connection reaches the bridge through the spawn's Unix socket in a `0700` directory. No Windows named pipe or TCP listener is exported. Receiving a bridge connection is distinct from starting the process and from having an account that can answer a prompt.
 
-A `host_tool_call` is a request, not a grant. The receiving host binds the request to the tab, live spawn, and grants for that execution host. A guest cannot select a different tab, pass a Windows environment, or turn a guest path into an arbitrary host file. The same rule applies to unsolicited bridge events. A `0700` directory excludes other users, not other processes of the guest user. WSL drive mounts and Windows interop are not an isolation boundary for account credentials.
+The [guest boundary](../../native/momo/crates/agentctl/src/sidecar/wsl_boundary.rs) reconstructs only `get_state`, `get_messages`, `abort` and text `prompt` commands. It rejects image payloads and accepts only `momo_execution_host` with empty arguments as a host tool. The receiving host binds the request to the tab, live spawn, and grants for that execution host. A guest cannot select a different tab, pass a Windows environment, or turn a guest path into an arbitrary host file. The same rule applies to unsolicited bridge events. A `0700` directory excludes other users, not other processes of the guest user. WSL drive mounts and Windows interop are not an isolation boundary for account credentials.
 
 ## The original stays inside the distribution
 
 Windows creates the conversation key and records its parent, registered distribution and project. The guest gets the opaque key, never the path of the Windows copy. Guest stock keeps its original in a private directory on persistent Linux storage. Only the guest supervisor resolves the basename that stock reports. Neither that name nor a cwd or parent in a guest-written header selects a Windows path.
 
-The Windows copy is read-only to viewers. Only the Windows host writes it. `sidecar/lane.rs` must return the host's key both to its observer of `get_state` and to the RPC caller. `src/main/tab-spawn.ts` must reopen by the host's record of the key, parent and project, not by the guest journal header. The host must never launch Windows stock on a viewer's copy. Existing Windows files, keys and parent relationships do not change.
+Only the Windows host writes the viewer copy. The [lane](../../native/momo/crates/agentctl/src/sidecar/lane.rs) must expose the host key to both the state observer and the RPC caller. [Layout restoration](../../native/momo/crates/core/src/pool/layout.rs) and guest admission use the [host registration](../../native/momo/crates/agentctl/src/wsl_copy/) for the key, parent and project. Guest journal headers have no authority to choose them. The host must never launch Windows stock on a viewer's copy. Existing Windows files, keys and parent relationships do not change.
 
 ### Windows-side identity
 
@@ -38,7 +38,7 @@ If the distribution stops mid-turn, leave the prior verified version in place an
 
 ### Checkpoint wire, version 1
 
-Launch takes `sessionKey` (32 lowercase hex digits), not a `sessionDir`. The guest resolves it beneath its private, persistent `$HOME/.momo-sessions/`. A fresh launch creates a new key directory exclusively. Resume opens an existing directory and a single regular, owned `.jsonl` file there. A missing original is not a fresh launch.
+The [guest sender](../../resources/gui-bridge/wsl/checkpoint.ts) and [Windows receiver](../../native/momo/crates/agentctl/src/wsl_copy/wire.rs) implement this framing. Launch takes `sessionKey` (32 lowercase hex digits), not a `sessionDir`. The guest resolves it beneath its private, persistent `$HOME/.momo-sessions/`. A fresh launch creates a new key directory exclusively. Resume opens an existing directory and a single regular, owned `.jsonl` file there. A missing original is not a fresh launch.
 
 The Windows receiver selects the bound distribution, key, spawn and stock session ID **before** starting the checkpoint subprocess. Its stdout consists of one LF-terminated UTF-8 JSON header `{"v":1,"sessionKey":"…","spawnId":"…","stockId":"…","bytes":123,"source":"dev:ino"}`, exactly `bytes` of complete original JSONL records, and one LF-terminated JSON seal `{"sha256":"…"}` followed by successful process exit. `source` is two decimal Linux device/inode numbers separated by `:`; it is diagnostic identity, never a path. The header and seal are each limited to 4 KiB. The guest opens one private regular file without following links. It seals only after rereading that prefix from the still-named original, checking length, identity and SHA-256. An append after the cut waits for the next snapshot; a rewrite during transfer invalidates it.
 
@@ -72,4 +72,4 @@ The local Windows project menu stores a distribution GUID for new desktop agent 
 
 ## Evidence still required
 
-A guest protocol probe does not prove the packaged app selects that host. The execution test requires a genuine agent turn that runs a synthetic project's checker on a Linux filesystem. The checker rejects DrvFS and creates and removes its own work directory. No customer repository is used. The installed-build flows for fresh and existing Windows users, including installation, administrator approval, restart, resume, and preservation of session identity, remain unverified until tested on a separate VM.
+The [checkpoint tests](../../scripts/wsl-checkpoint.test.ts) and [host copy tests](../../native/momo/crates/agentctl/src/wsl_copy/tests.rs) cover the protocol. A guest protocol probe does not prove the packaged app selects that host. The execution test requires a genuine agent turn that runs a synthetic project's checker on a Linux filesystem. The checker rejects DrvFS and creates and removes its own work directory. No customer repository is used. The installed-build flows for fresh and existing Windows users, including installation, administrator approval, restart, resume, and preservation of session identity, remain unverified until tested on a separate VM.

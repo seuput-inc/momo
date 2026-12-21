@@ -1,57 +1,98 @@
 # Why bots cannot answer Momo confirmation cards
 
-`cards.answer` remains unavailable to agents in this implementation. A registered bot chat can answer an ordinary work question routed to it. That answer is not the person's approval. A host-routed message identifies a session and registry membership, not who authorized its contents.
+In v0.18.30 the application catalog classifies `cards.answer` as `Never`. A person answers a
+`[Momo]` confirmation. Even full control cannot answer a card that already exists.
+[Bot runtime identity](bot-runtime-identity.md) identifies a caller. It grants no approval.
 
-The work-question journal records submissions on a best-effort basis, not successful delivery or approval. If the receiving sidecar exits or its journal write fails, a submitted answer can have no entry. A missing record does not mean nobody answered. Any view of these receipts must make that clear, including when it shows no records.
+## Three different requests
 
-The 2026-11-28 design review identified two prerequisites for an exclusive delegation guarantee:
+- The [confirmation transport](../../native/momo/crates/agentctl/src/agentctl/service/host.rs)
+  sends the caller tab, title and message. The [desktop callback](../../native/momo/crates/core/src/pool/desktop_control/callbacks.rs)
+  refuses an outside caller. For a live session it checks the affirmative result of
+  [the bridge confirmation](../../resources/gui-bridge/agent-control.ts). Dismissal grants nothing.
+- The [worker question router](../../native/momo/crates/agentctl/src/agentctl/service/route.rs)
+  can send an ordinary ask or form to the bot whose dispatch began the run. The bot names that
+  open request to answer or escalate it to the owner. A late answer cannot apply to the next card.
+  Sign-in prompts, approvals, Momo confirmations and A2UI interaction markers stay out of this route.
+- The [session answer handler](../../native/momo/crates/agentctl/src/agentctl/service/messages.rs)
+  filters Momo confirmations out entirely. For an eligible tool approval in another session,
+  approving requires the effective approval permission. Denial is allowed without it.
+  Provider safety approvals remain interactive.
 
-1. A protected designation and revocation path that requires the person's confirmation. Neither an agent tool nor a process running with the agent's OS privileges may grant or widen it. Revocation must apply to open cards. The current [same-user threat model](../../.momo/rules/multi-viewer-web.md) does not provide that isolation.
-2. A host-issued runtime identity that another session cannot obtain. A sidecar identifies its tab. The [bot registry](../../native/momo/crates/agentctl/src/agentctl/journal/bots.rs) recognizes more than one chat, including sessions observed in the bot's folder. Neither identifies a privileged bot runtime.
-
-On 2026-11-28 the coordinator reported the owner's decision to accept impersonation by other processes under the same OS user. That accepts a limit of OS isolation; it does not turn every chat registered to the same bot into one authenticated caller. App-boundary tests could check a host-issued caller, default-off configuration, denial of agent configuration writes, revocation and one-shot request consumption. They would not prove that a same-user process could not impersonate a caller or tamper with local state. See [residual risk and the local control socket](../../.momo/rules/multi-viewer-web.md#threat-model). No grant or card-answer API is added here.
-
-Even then, the host would need to issue and consume one live request for one immutable operation and target, reject replacements and retries, and distinguish person and bot decisions in the audit. A release needs the exact repo, ref and commit. The current [confirmation transport](../../src/main/agent-control/host.ts) passes a title and message and returns a boolean.
+The work-question journal records submissions on a best-effort basis. A missing entry cannot
+establish whether anyone answered. An entry cannot prove delivery or authorization. See the
+[routing tests](../../native/momo/crates/agentctl/src/agentctl/service/route_tests.rs).
 
 ## Which agent-control operations raise cards?
 
-Inventory at `6a6c5b9f9`. **A** means the manage switch does not lift the catalog card; **M** means it does. Full control skips both catalog classes; it does not let an agent answer an existing card. **S** denotes a service-specific condition. “Candidate” is a design assessment, not a grant.
+For the catalog, **A** asks even with Manage enabled and **M** asks when Manage is off.
+Full control skips both catalog classes. **S** marks a service-specific check described below.
+The assessment column preserves the November 2026 design review. A candidate has no delegated
+authority.
 
 | Operation | Gate | Effect and reversibility | Assessment |
 |---|---|---|---|
-| `sessions.delete` | A | Erases a saved session permanently | Person: data loss |
-| `sessions.hand_off` | M | Moves a session to another device; can move it back | Person: cannot recall disclosed data |
-| `updates.check` | M | Checks a release server; installs nothing | Candidate: a read for one host |
-| `updates.download` | M | Downloads a removable file; installs nothing | Candidate only for a pinned artifact and host |
-| `updates.apply` | A | Installs code and restarts the app; rollback not assured | Person: affects other sessions |
-| `app.quit` | A | Ends all running turns; reopening may resume them | Person: interrupts others |
-| `accounts.github_sign_in` | A | Starts account linking; disconnecting is separate | Person: account access |
-| `accounts.provider_sign_in` | A | Starts provider login; disconnecting is separate | Person: account access |
-| `mobile_web.set_enabled` | A on, M off | Changes network access; switch is reversible | Person: access policy |
-| `extensions.install_plugin` | A | Installs executable code; removing it cannot undo execution | Person: code installation |
-| `extensions.install_mcp` | A | Adds executable code or a network endpoint | Person: removing configuration does not undo access |
-| `extensions.mcp_use` | A | Enables another tool's server definition | Person: enables execution or network access |
-| `extensions.mcp_sign_in` | A | Starts server login; revocation is separate | Person: account access |
-| `memory.purge` | A | Erases all memory permanently | Person: data loss |
-| `memory.delete_page` | A | Removes a page; restore is available | Person: deleting user data |
-| `memory.sweep` | A | Evicts pages without a batch restore guarantee | Person: data loss |
-| `remote.connect` | A | Connects a device; can block it later | Person: access policy |
-| `remote.block` | M | Blocks a device; can unblock | Person: access policy |
-| `remote.unblock` | A | Lets a blocked device reconnect | Person: access policy |
-| `remote.set_allowed_users` | A | Changes allowed accounts; previous list can be restored | Person: access policy |
-| `settings.proxy` | A | Redirects app traffic; restoring the setting cannot undo disclosure | Person: privacy |
-| `settings.appAutoUpdate` | M | Changes automatic app installation; reversible setting | Person: future code changes |
-| `settings.toolsAutoUpdate` | M | Changes automatic tool installation; reversible setting | Person: future code changes |
-| `settings.rotation` | M | Changes which account runs a session | Person: account and billing attribution |
-| `app.undo` | S | Restores the last eligible setting | Person: depends on the actual setting and restored value |
-| Bot creation | S | Creates a persistent agent; removing it does not undo its work | Person: future activity |
-| Session stop | S | Interrupts another session's work | Person: exact run may not resume |
-| Session close | S | Closes another session's tab | Person: active work may be interrupted |
-| Open-session deletion | S | Erases the session file permanently | Person: data loss |
-| Stored-session deletion | S | Erases the session file permanently | Person: data loss |
-| Worktree merge | S | Changes the parent checkout; a later commit can revert it | Person: current card does not pin both commits |
-| Schedule creation | S | Creates future runs; cancellation cannot undo prior runs | Person: effects not yet known |
-| Schedule creation with a precheck | S | Schedules a command | Person: cancellation cannot undo command effects |
-| Schedule update with a new precheck | S | Replaces an executable command | Person: cannot undo prior execution |
+| `sessions.delete` | A | Erases a saved session permanently | Person — data loss |
+| `sessions.hand_off` | M | Moves a session to another device. It can be moved back. | Person — cannot recall disclosed data |
+| `updates.check` | M | Checks a release server. It installs nothing. | Candidate — a read for one host |
+| `updates.download` | M | Downloads a removable file. It installs nothing. | Candidate only for a pinned artifact and host |
+| `updates.apply` | A | Installs code and restarts the app. Rollback is uncertain. | Person — affects other sessions |
+| `app.quit` | A | Ends all running turns. Reopening may resume them. | Person — interrupts others |
+| `accounts.github_sign_in` | A | Starts account linking. Disconnecting is separate. | Person — account access |
+| `accounts.provider_sign_in` | A | Starts provider login. Disconnecting is separate. | Person — account access |
+| `mobile_web.set_enabled` | A on, M off | Changes network access. The switch is reversible. | Person — access policy |
+| `extensions.install_plugin` | A | Installs executable code. Removing it cannot undo execution. | Person — code installation |
+| `extensions.install_mcp` | A | Adds executable code or a network endpoint | Person — removing configuration does not undo access |
+| `extensions.mcp_install_preset` | A | Installs a catalog preset across projects | Person, since the preset can run code or contact a service |
+| `extensions.mcp_manage` | A | Tests, enables, disables or removes an installed server | Person, since testing can start a program and changes affect other sessions |
+| `extensions.mcp_use` | A | Enables another tool's server definition | Person — enables execution or network access |
+| `extensions.mcp_sign_in` | A | Starts server login. Revocation is separate. | Person — account access |
+| `memory.purge` | A | Erases all memory permanently | Person — data loss |
+| `memory.delete_page` | A | Removes a page. Restore is available. | Person — deleting user data |
+| `memory.sweep` | A | Evicts pages without a batch restore guarantee | Person — data loss |
+| `remote.connect` | A | Connects a device. It can be blocked later. | Person — access policy |
+| `remote.block` | M | Blocks a device. It can be unblocked. | Person — access policy |
+| `remote.unblock` | A | Lets a blocked device reconnect | Person — access policy |
+| `remote.set_allowed_users` | A | Changes allowed accounts. The previous list can be restored. | Person — access policy |
+| `settings.proxy` | A | Redirects app traffic. Restoring the setting cannot undo disclosure. | Person — privacy |
+| `settings.appAutoUpdate` | M | Changes automatic app installation through a reversible setting | Person — future code changes |
+| `settings.toolsAutoUpdate` | M | Changes automatic tool installation through a reversible setting | Person — future code changes |
+| `settings.rotation` | M | Changes which account runs a session | Person — account and billing attribution |
+| `app.undo` | S | Restores the last eligible setting | Person — depends on the actual setting and restored value |
+| Bot creation | S | Creates a persistent agent. Removing it does not undo its work. | Person — future activity |
+| Session stop | S | Interrupts another session's work | Person — exact run may not resume |
+| Session close | S | Closes another session's tab | Person — active work may be interrupted |
+| Open-session deletion | S | Erases the session file permanently | Person — data loss |
+| Stored-session deletion | S | Erases the session file permanently | Person — data loss |
+| Worktree merge | S | Changes the parent checkout. A later commit can revert it. | Person — current card does not pin both commits |
+| Schedule creation | S | Creates future runs. Cancellation cannot undo prior runs. | Person — effects not yet known |
+| Schedule creation with a precheck | S | Schedules a command | Person — cancellation cannot undo command effects |
+| Schedule update with a new precheck | S | Replaces an executable command | Person — cannot undo prior execution |
 
-Sources: [catalog](../../native/momo/crates/agentctl/src/agentctl/app/catalog.rs), [settings](../../native/momo/crates/agentctl/src/agentctl/app/settings.rs), [catalog gate and undo](../../native/momo/crates/agentctl/src/agentctl/app/control.rs), [session stop](../../native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs), [merge](../../native/momo/crates/agentctl/src/agentctl/service/work.rs), [bots](../../native/momo/crates/agentctl/src/agentctl/service/work/bots.rs), [schedules](../../native/momo/crates/agentctl/src/agentctl/service/work/schedule.rs). `agent_power.set` requires full control; it does not issue a card. Provider and desktop safety confirmations are separate and remain person-only.
+## Where the checks apply
+
+The [catalog](../../native/momo/crates/agentctl/src/agentctl/app/catalog.rs),
+[MCP actions](../../native/momo/crates/agentctl/src/agentctl/app/catalog/mcp.rs) and
+[settings](../../native/momo/crates/agentctl/src/agentctl/app/settings.rs) declare the gates.
+[App control](../../native/momo/crates/agentctl/src/agentctl/app/control.rs) evaluates the current
+tier when undoing a change. `agent_power.set` requires full control and offers no card to elevate it.
+
+- [Session stop](../../native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs) checks
+  ownership and whether a person is using the session. Closing a resting tab can proceed without
+  a card. Deleting another session the caller did not open requires a card unless full control is on.
+- [Merge](../../native/momo/crates/agentctl/src/agentctl/service/work.rs) and
+  [bot creation](../../native/momo/crates/agentctl/src/agentctl/service/work/bots.rs)
+  request confirmation when effective management permission is off.
+- [Schedule creation](../../native/momo/crates/agentctl/src/agentctl/service/work/schedule.rs)
+  also checks management permission. Supplying a nonempty local precheck on creation or update
+  separately requires confirmation. A remote device's precheck cannot be set through this route.
+
+## November 2026 design review
+
+The review considered what would be necessary to delegate a specific decision. A protected
+designation would have to be revocable even for open cards. The host would have to bind a one-use
+request to an immutable operation and target, reject replacements and retries, and distinguish a
+person's decision from a bot's in the audit. For a release, the target would include the repository,
+ref and commit. The current boolean confirmation contract does not implement such delegation.
+The [same-user threat model](../../.momo/rules/multi-viewer-web.md#threat-model) also leaves local
+processes under the same OS user outside the isolation guarantee.
