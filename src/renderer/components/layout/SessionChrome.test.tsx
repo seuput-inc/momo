@@ -105,7 +105,16 @@ const statsResponse = (day = today) => ({
 });
 const getSessionStats = vi.fn(async () => statsResponse());
 
+// SessionUsage also refreshes on minute changes, including while the figures load.
+function freezeUsageClock() {
+	vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+	onTestFinished(() => {
+		vi.useRealTimers();
+	});
+}
+
 function selectBotChat() {
+	freezeUsageClock();
 	useTabsStore.setState({
 		tabs: [
 			{ id: "tab-1", botChatId: "bot-1", cwd: "/tmp/project", status: "ready", kind: "chat", unreadDone: false },
@@ -230,6 +239,7 @@ it.each(["web", "desktop"])("keeps a registered Home title and removes rename fr
 
 describe("WebSessionBar", () => {
 	it("reads only the registered chat on its host, never ordinary tabs or a worker in the same folder", async () => {
+		freezeUsageClock();
 		const state = useBotsStore.getState().state;
 		onTestFinished(() => useBotsStore.setState({ state }));
 		const side = "/sessions/side.jsonl";
@@ -266,6 +276,7 @@ describe("WebSessionBar", () => {
 			setLanguageOverride(lang);
 			selectBotChat();
 			await mount();
+			expect(getSessionStats).toHaveBeenCalledTimes(1);
 			const ko = lang === "ko";
 			const trigger = document.querySelector<HTMLButtonElement>(".omp-session-status-trigger");
 			expect(trigger?.getAttribute("aria-label")).toBe(
@@ -273,6 +284,7 @@ describe("WebSessionBar", () => {
 			);
 			expect(trigger?.textContent).toBe("$2.82 ($1.40)");
 			await act(async () => trigger?.click());
+			expect(getSessionStats).toHaveBeenCalledTimes(2);
 			await act(async () => vi.dynamicImportSettled());
 			const popover = document.querySelector(`[role="dialog"][aria-label="${ko ? "봇 상태" : "Bot status"}"]`);
 			expect(popover?.querySelector('[data-status-dot="success"]')?.textContent).toBe(ko ? "준비됨" : "Ready");
@@ -362,13 +374,13 @@ describe("WebSessionBar", () => {
 	});
 
 	it("refreshes a quiet chat across midnight without waiting for a new message", async () => {
-		vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
-		onTestFinished(() => {
-			vi.useRealTimers();
-		});
-		vi.setSystemTime(new Date(2026, 11, 14, 23, 59, 59));
 		selectBotChat();
+		vi.setSystemTime(new Date(2026, 11, 14, 23, 59, 58));
 		await mount();
+		expect(getSessionStats).toHaveBeenCalledTimes(1);
+		await act(async () => {
+			vi.advanceTimersByTime(1_000);
+		});
 		expect(getSessionStats).toHaveBeenCalledTimes(1);
 		getSessionStats.mockResolvedValueOnce(
 			statsResponse({ ...today, cost: 0, tokens: 0, workerCost: 0, workerTokens: 0, workers: 0 }),
