@@ -85,20 +85,76 @@ export function applyTurnMeterEvent(meter: TurnMeter, event: AgentSessionEvent, 
 			return meter;
 	}
 }
-/** Finished run aggregates are GUI presentation, not stock's live rate window. */
-export function summarizeMessagesOutput(messages: readonly AgentMessage[]): { tokens: number; rate: number } {
+
+interface MessageUsage {
+	totalTokens: number;
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
+	costTotal: number | undefined;
+	costPartial: boolean;
+}
+
+/**
+ * Narrow the pi-ai `usage` payload that rides on finalized assistant messages
+ * (absent on other roles). Returns null when nothing billable was recorded —
+ * aborted/errored turns carry an all-zero usage block not worth a row.
+ */
+export function readMessageUsage(usage: unknown): MessageUsage | null {
+	if (usage == null || typeof usage !== "object") return null;
+	const record = usage as Record<string, unknown>;
+	const read = (key: string): number => {
+		const value = record[key];
+		return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
+	};
+	const input = read("input");
+	const output = read("output");
+	const cacheRead = read("cacheRead");
+	const cacheWrite = read("cacheWrite");
+	// Native messages split out cache tokens. Reasoning may already be included in output.
+	const totalTokens = read("totalTokens") || input + output + cacheRead + cacheWrite;
+	let costTotal: number | undefined;
+	const cost = record.cost;
+	if (cost != null && typeof cost === "object") {
+		const total = (cost as Record<string, unknown>).total;
+		if (typeof total === "number" && Number.isFinite(total) && total >= 0 && record.costKnown !== false)
+			costTotal = total;
+	}
+	if (totalTokens === 0 && !costTotal) return null;
+	return { totalTokens, input, output, cacheRead, cacheWrite, costTotal, costPartial: record.costPartial === true };
+}
+
+/** Group-local totals. A price is partial only when some recorded usage lacks a price. */
+export function summarizeMessagesUsage(messages: readonly AgentMessage[]) {
 	let tokens = 0;
+	let cost = 0;
+	let priced = false;
+	let unpriced = false;
 	let timedTokens = 0;
 	let durationMs = 0;
 	for (const message of messages) {
 		if (message.role !== "assistant") continue;
-		const output = reportedOutputTokens(message);
-		if (output === 0) continue;
-		tokens += output;
-		if (timedOutput(message.duration)) {
-			timedTokens += output;
+		const usage = readMessageUsage(message.usage);
+		if (!usage) continue;
+		tokens += usage.totalTokens;
+		if (usage.costTotal !== undefined) {
+			priced = true;
+			cost += usage.costTotal;
+			unpriced ||= usage.costPartial;
+		} else {
+			unpriced = true;
+		}
+		if (usage.output && timedOutput(message.duration)) {
+			timedTokens += usage.output;
 			durationMs += message.duration;
 		}
 	}
-	return { tokens, rate: averageTokensPerSecond(timedTokens, durationMs) };
+	return {
+		tokens,
+		cost,
+		costKnown: priced,
+		costPartial: priced && unpriced,
+		rate: averageTokensPerSecond(timedTokens, durationMs),
+	};
 }

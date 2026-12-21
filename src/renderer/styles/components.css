@@ -1942,7 +1942,7 @@ html[data-input="touch"] [data-update-notice] {
 	padding-block: var(--sc-space-0-5) var(--sc-space-1);
 }
 
-/* The summary, live stage and timeline share one frame. */
+/* The summary, live stage and timeline sit directly on the transcript canvas. */
 .omp-execution-group {
 	margin: var(--sc-space-1) 0 var(--sc-space-2);
 }
@@ -2030,8 +2030,8 @@ html[data-input="touch"] .omp-execution-group > .omp-live-step > .omp-work-head 
 	font-variant-numeric: tabular-nums;
 }
 
-.omp-execution-group:not([data-state="running"]) .omp-execution-group-summary {
-	color: var(--sc-text-muted);
+.omp-execution-group-header:is(:hover, [aria-expanded="true"]) :is(.omp-execution-group-summary, .omp-disclosure-chevron) {
+	color: var(--sc-text);
 }
 
 /* The copy button waits for the pointer or the keyboard over the facts' end, just before the chevron, so every
@@ -2047,7 +2047,7 @@ html:not([data-input="touch"])
 	inset-inline-end: calc(var(--sc-space-6) + var(--sc-space-3));
 	margin: 0;
 	translate: 0 -50%;
-	background: var(--sc-surface-elevated);
+	background: var(--sc-surface-canvas);
 }
 
 html:not([data-input="touch"])
@@ -2082,7 +2082,7 @@ html[data-input="touch"]
 		margin-block-start: calc((var(--sc-work-head-line) - var(--sc-control-sm)) / 2);
 	}
 	/* Let the one-line summary drop whole counts before abbreviating every one. */
-	.omp-execution-group[data-state="running"] .omp-summary-facts {
+	.omp-execution-group .omp-summary-facts {
 		display: contents;
 	}
 }
@@ -2176,8 +2176,9 @@ html[data-input="touch"]
 	border-top: 0;
 }
 
+/* Keep crossfades opaque without drawing an elevated rectangle behind the title. */
 .omp-execution-group .omp-work-frame[data-incoming] {
-	background: var(--sc-surface-elevated);
+	background: var(--sc-surface-canvas);
 }
 
 .omp-execution-group > .omp-live-step {
@@ -2228,6 +2229,43 @@ html[data-input="touch"]
 	--hit-gap-x: var(--sc-space-1);
 }
 
+.omp-work-usage {
+	margin-inline-end: var(--sc-space-1);
+	color: var(--sc-text-muted);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+
+/* The folded verdict shares the usage line. Its button keeps the full cause in
+   its title and accessible name, and reveals the failing step on activation. */
+.omp-work-facts:not([data-folded]) .omp-work-verdict-group {
+	order: -1;
+	flex-basis: 100%;
+}
+
+.omp-work-facts[data-folded] .omp-work-verdict-group {
+	display: flex;
+	align-items: center;
+	max-width: 100%;
+	border: 0;
+}
+
+.omp-work-facts[data-folded] .omp-work-verdict {
+	width: auto;
+	column-gap: var(--sc-space-1);
+	font-size: var(--sc-font-xs);
+}
+
+.omp-work-facts[data-folded] .omp-work-verdict-more {
+	width: auto;
+	padding-inline: var(--sc-space-1);
+	white-space: nowrap;
+}
+
+.omp-work-facts[data-folded] :is(.omp-work-verdict-cause, .omp-work-verdict-meta) {
+	display: none;
+}
+
 .omp-work-metric {
 	display: inline-flex;
 	align-items: center;
@@ -2239,8 +2277,6 @@ html[data-input="touch"]
 	padding: 0 var(--sc-space-1-5);
 	border: var(--sc-hairline) solid transparent;
 	border-radius: var(--sc-radius-full);
-	background: color-mix(in srgb, var(--sc-text) 5%, transparent);
-	color: var(--sc-text-muted);
 	white-space: nowrap;
 	transition:
 		background-color var(--sc-duration-instant) var(--sc-ease-standard),
@@ -2254,21 +2290,27 @@ html[data-input="touch"]
 	font-weight: var(--sc-weight-medium);
 }
 
+.omp-work-metric,
+.omp-tool-action {
+	background: color-mix(in srgb, var(--sc-text) 5%, var(--sc-surface-canvas));
+	color: var(--sc-text-secondary);
+}
+
 .omp-work-metric:hover {
 	border-color: var(--sc-line);
-	background: var(--sc-hover);
+}
+
+.omp-work-metric:is(:hover, :focus-visible:where(:not(html[data-focus-modality="pointer"] *))),
+.omp-tool-header:is(:hover, :focus-visible:where(:not(html[data-focus-modality="pointer"] *)), [aria-expanded="true"]) .omp-tool-action {
+	background: color-mix(in srgb, var(--sc-text) 9%, var(--sc-surface-canvas));
 	color: var(--sc-text);
 }
 
-/* A failed check or command is one verdict block, the only loud part of the card: its verdict and exit code, then the
-   cause under them (two lines at most), all one button that shows the failing step. The group carries the danger
-   ground, so the quiet "+N more failed" line under the button sits inside the same block. */
+/* A single accent connects the verdict, its cause and any further failures. */
 .omp-work-verdict-group {
 	min-width: 0;
-	border: var(--sc-hairline) solid color-mix(in srgb, var(--sc-danger) 22%, transparent);
-	border-radius: var(--sc-radius-md);
-	background: var(--sc-danger-soft);
-	color: var(--sc-danger-on-soft);
+	border-inline-start: 2px solid var(--sc-danger);
+	color: var(--sc-danger);
 	font-size: var(--sc-font-sm);
 }
 
@@ -2288,7 +2330,8 @@ html[data-input="touch"]
 
 .omp-work-verdict:hover,
 .omp-work-verdict-more:hover {
-	background: color-mix(in srgb, var(--sc-danger) 10%, transparent);
+	background: var(--sc-danger-soft);
+	color: var(--sc-danger-on-soft);
 }
 
 .omp-work-verdict-more {
@@ -2297,7 +2340,6 @@ html[data-input="touch"]
 	padding: var(--sc-space-0-5) var(--sc-space-2) var(--sc-space-1) calc(var(--sc-space-2) * 2 + var(--sc-icon-sm));
 	border-radius: var(--sc-radius-md);
 	font-size: var(--sc-font-xs);
-	opacity: 0.8;
 	text-align: start;
 }
 
@@ -2334,10 +2376,10 @@ html[data-input="touch"]
 /* Steps share one surface. The marks line up with the head and interrupt the connecting line. */
 .omp-execution-group-body {
 	padding: var(--sc-space-1);
-	background: var(--sc-surface-sidebar);
 }
 
 .omp-execution-group-body .omp-process-group {
+	position: relative;
 	padding-block: 0;
 }
 
@@ -2375,8 +2417,8 @@ html[data-input="touch"] .omp-process-group[data-preview] {
 .omp-execution-group-body :is(.omp-tool-status-icon, .omp-thinking-icon) {
 	position: relative;
 	border-radius: 50%;
-	background: var(--sc-surface-sidebar);
-	box-shadow: 0 0 0 var(--sc-space-1) var(--sc-surface-sidebar);
+	background: var(--sc-surface-canvas);
+	box-shadow: 0 0 0 var(--sc-space-1) var(--sc-surface-canvas);
 }
 
 .omp-execution-group-body .omp-tool-status-icon[data-step-state="error"] {
@@ -2410,6 +2452,8 @@ html[data-input="touch"] .omp-process-group[data-preview] {
 
 /* Only the action hugs its contents. The whole disclosure remains clickable through the time and chevron. */
 .omp-tool-action {
+	/* A folder's subtle text loses contrast on the darker hover fill. */
+	--sc-text-subtle: var(--sc-text-secondary);
 	display: inline-flex;
 	align-items: center;
 	gap: var(--sc-space-1-5);
@@ -2418,13 +2462,7 @@ html[data-input="touch"] .omp-process-group[data-preview] {
 	min-height: var(--sc-control-sm);
 	padding-inline: var(--sc-space-2);
 	border-radius: var(--sc-radius-full);
-	background: color-mix(in srgb, var(--sc-text) 6%, var(--sc-surface-sidebar));
-	color: var(--sc-text-muted);
-}
-
-.omp-tool-header:is(:hover, :focus-visible:where(:not(html[data-focus-modality="pointer"] *)), [aria-expanded="true"]) .omp-tool-action {
-	background: color-mix(in srgb, var(--sc-text) 10%, var(--sc-surface-sidebar));
-	color: var(--sc-text);
+	transition: background-color var(--sc-duration-instant) var(--sc-ease-standard);
 }
 
 .omp-tool-action .omp-tool-path-name {
@@ -2434,8 +2472,8 @@ html[data-input="touch"] .omp-process-group[data-preview] {
 	background: transparent;
 }
 
-.omp-tool-action .omp-tool-summary {
-	color: var(--sc-text-muted);
+.omp-tool-action :is(.omp-tool-summary, .omp-tool-named) {
+	color: inherit;
 }
 
 .omp-tool-action + .omp-tool-meta {
@@ -2528,10 +2566,10 @@ html[data-input="touch"] .omp-execution-group-body
 	overscroll-behavior: contain;
 }
 
-/* Step rows (work summary, tool, read group, thinking): hover and the open
+/* Step rows (tool, read group, thinking): hover and the open
    state firm up the disclosure chevron, so the row reads as one control. */
 .omp-transcript-editorial
-	:is(.omp-execution-group-header, .omp-tool-header, .omp-thinking-header):is(:hover, [aria-expanded="true"])
+	:is(.omp-tool-header, .omp-thinking-header):is(:hover, [aria-expanded="true"])
 	.omp-disclosure-chevron {
 	color: var(--sc-text-muted);
 }

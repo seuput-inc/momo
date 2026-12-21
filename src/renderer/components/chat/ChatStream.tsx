@@ -40,7 +40,7 @@ import { useNowTick } from "../../lib/now-tick";
 import { pointerFocusMark } from "../../lib/pointer-focus";
 import { collapsibleReadTarget, groupReadRows, type ReadGroupEntry } from "../../lib/read-group";
 import { useTabRpc } from "../../lib/tab-rpc";
-import { summarizeMessagesOutput } from "../../lib/turn-meter";
+import { summarizeMessagesUsage } from "../../lib/turn-meter";
 import { chromePlatform } from "../../lib/window-chrome";
 import { useFirstRunStore } from "../../stores/first-run";
 import { transcriptRows, useMessagesStore } from "../../stores/messages";
@@ -1602,10 +1602,12 @@ export const ProcessGroup = memo(function ProcessGroup({
 	const changeExpanded = useCallback((next: boolean) => onExpandedChange(rowKey, next), [onExpandedChange, rowKey]);
 	const stageCall = useMemo(createStageCall, []);
 	const quietUsage = endsTurn && turn?.answer?.usage && quietMarker(turn.answer) ? turn.answer : undefined;
-	const output = useMemo(
-		() => summarizeMessagesOutput(quietUsage ? [...row.messages, quietUsage] : row.messages),
-		[row.messages, quietUsage],
-	);
+	const usage = useMemo(() => {
+		if (live) return undefined;
+		// A quiet answer split from its thinking retains the same usage object.
+		const extra = quietUsage && !row.messages.some(message => message.usage === quietUsage.usage);
+		return summarizeMessagesUsage(extra ? [...row.messages, quietUsage] : row.messages);
+	}, [live, row.messages, quietUsage]);
 	// Non-live rows select constants, so tool and token events never re-render them.
 	const streamingMessage = useMessagesStore(s => (live ? s.streamingMessage : null));
 	const hasThinking = useMessagesStore(s => live && isRenderableMessageText(s.streamingThinking));
@@ -1646,7 +1648,7 @@ export const ProcessGroup = memo(function ProcessGroup({
 								stoppedAt={row.stoppedAt}
 								live={live}
 								onExpandedChange={changeExpanded}
-								output={output}
+								usage={usage}
 								notes={row.notes}
 								leadingSkills={row.skills}
 								routedSkills={row.routedSkills}

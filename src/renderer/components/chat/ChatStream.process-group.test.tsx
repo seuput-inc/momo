@@ -38,10 +38,6 @@ const row = {
 let root: Root;
 let container: HTMLElement;
 const mounted = () => container.querySelectorAll(".omp-process-group [data-tool-call-id]").length;
-const previewIds = () =>
-	[...container.querySelectorAll(".omp-process-group[data-preview] [data-tool-call-id]")].map(step =>
-		step.getAttribute("data-tool-call-id"),
-	);
 const show = (expanded: boolean) =>
 	act(async () =>
 		root.render(
@@ -66,8 +62,7 @@ afterEach(async () => {
 describe("expanding a huge finished work card", () => {
 	it("mounts the first slice with the click and the rest on later tasks", async () => {
 		await show(false);
-		const tail = row.toolCallIds.slice(-4);
-		expect(previewIds()).toEqual(tail);
+		expect(mounted()).toBe(0);
 		await show(true);
 		expect(container.querySelector(".omp-process-group[data-preview]")).toBeNull();
 		const first = mounted();
@@ -79,7 +74,7 @@ describe("expanding a huge finished work card", () => {
 			});
 		expect(mounted()).toBe(STEPS);
 		await show(false);
-		expect(previewIds()).toEqual(tail);
+		expect(mounted()).toBe(0);
 	});
 
 	it("mounts a small card whole with the click", async () => {
