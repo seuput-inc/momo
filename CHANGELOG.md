@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.31] - 2026-12-22
+
+작업 항목을 마감하면 봇이 연 대화가 사이드바에서 자동으로 정리되고, 채팅에서는 완료된 작업을 두 줄로 확인할 수 있습니다.
+
+- **사이드바** — 작업 항목을 마감하면 봇이 일회성 작업이나 검토를 위해 연 대화를 함께 정리합니다. 업데이트 전에 남은 대화도 앱을 시작할 때와 이후 주기적으로 확인해 정리합니다. 직접 다시 열거나 다른 대화로 전환한 탭, 메시지를 입력한 대화, 아직 병합하지 않은 작업이 있는 대화는 그대로 둡니다. (#943)
+- **채팅 작업상자** — 작업상자를 감싸던 테두리를 없애 작업 내용이 대화에 자연스럽게 이어집니다. 완료된 작업을 접으면 첫 줄에 걸린 시간과 사고·도구·스킬 사용 내역이, 둘째 줄에 총 토큰 수와 예상 비용, 작업 결과가 보입니다. 예상 비용은 `$0.12`처럼 표시하고, 일부 비용만 알 때는 `~$0.12`처럼 표시합니다. 진행 중에는 최근 세 단계와 그 앞 단계의 반 줄이 계속 보입니다. (#942)
+- **도움말** — 한국어와 영어로 된 소개 문서와 모바일 웹, 원격 기기, 업데이트, 문제 해결 안내를 최신 화면과 동작에 맞췄습니다. 운영·보안·기여 가이드와 개발 문서, 작업 규칙도 갱신했습니다. (#939, #940, #941, #944)
+
+<!-- en -->
+
+Momo now clears bot chats from the sidebar when you close a work item and shows a two-line summary of completed work in chat.
+
+- **Sidebar** — Closing a work item clears the one-off chats and review threads the bot opened for it, even when several reviewers took part. Momo also checks for leftover chats from earlier versions at startup and periodically afterward. It keeps tabs you reopened or switched to another conversation, chats you typed in, and chats with unmerged work. (#943)
+- **Work in chat** — Work now appears directly in the conversation without an outer border. Collapse a finished task to see elapsed time, reasoning, tools and skills on the first line, then total tokens, estimated cost and results on the second. If only part of the cost is known, the amount appears as `~$0.12` instead of `$0.12`. While work continues, you still see the latest three steps and half a line of the previous step. (#942)
+- **Guides** — The English and Korean introductions and guides to mobile web, remote devices, updates and troubleshooting now reflect the current app. We also updated the operations, security and contributor guides, technical documentation and development rules. (#939, #940, #941, #944)
+
 ## [0.18.30] - 2026-12-21
 
 채팅에서 첨부 파일은 이름만 보이고, 작업상자를 접어도 최근 단계를 실시간으로 확인할 수 있습니다.
